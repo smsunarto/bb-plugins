@@ -1,0 +1,903 @@
+#!/usr/bin/env bun
+/**
+ * A separate bb for plugin verification, kept in step with live.
+ *
+ *   bun scripts/test-instance.ts up      # launch (or reuse) this thread's instance, then sync
+ *   bun scripts/test-instance.ts sync    # copy source, reload changed plugins, mirror plugins and settings
+ *   bun scripts/test-instance.ts status  # every instance: owner, server, running, memory
+ *   bun scripts/test-instance.ts down    # stop this thread's instance and delete it
+ *   bun scripts/test-instance.ts gc      # delete stopped instances whose owner thread is archived
+ *
+ * The instance is named after BB_THREAD_ID; pass `--name <name>` outside a
+ * thread or to share one. Everything it owns lives in
+ * ~/.bb-test/instances/<name>/: `data` (bb's data directory), `src` (a copy of
+ * this checkout that the test server builds and loads plugins from), `bb` (the
+ * bb CLI routed to the test server), `state.json`, and `parity.json`.
+ *
+ * `up` and `sync` are safe to repeat and to rerun after a crash: each step
+ * reads what exists and applies only the difference. The server stops by
+ * itself after `--hours` (default 4); the next `up` relaunches it on the kept
+ * data and source in seconds.
+ *
+ * Live is only ever read. Every write goes through `testBb`, which pins the
+ * test server, drops the calling thread's BB_* variables, and refuses a target
+ * that is live's.
+ *
+ * What `sync` leaves different from live, and prints as exceptions:
+ * - settings that hold a path, URL, or a live project/host/thread id;
+ * - plugins whose settings default to a real path (such as a repository):
+ *   they are installed but left disabled, so the test server cannot act on it;
+ * - secrets, schedules, projects, threads, and plugin databases, never copied.
+ */
+import { spawn, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { homedir } from "node:os";
+import { join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const CHECKOUT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+const ROOT = process.env.BB_TEST_INSTANCE_ROOT ?? join(homedir(), ".bb-test", "instances");
+
+export type State = {
+  name: string;
+  owner: string | null;
+  serverPort: number;
+  daemonPort: number;
+  pid: number | null;
+  startedAt: string | null;
+  expiresAt: string | null;
+  version: string;
+  checkout: string;
+  live: { serverUrl: string; dataDir: string };
+};
+
+export type Plugin = {
+  id: string;
+  enabled: boolean;
+  version: string;
+  source: string;
+  rootDir: string;
+};
+export type PluginAction =
+  /** `path` is a directory in the source copy, or a `builtin:` source live uses. */
+  { kind: "install"; id: string; path: string } | { kind: "enable" | "disable"; id: string };
+export type SettingWrite = { args: string[]; label: string };
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+const dirs = (name: string) => {
+  const dir = join(ROOT, name);
+  return { dir, data: join(dir, "data"), src: join(dir, "src"), state: join(dir, "state.json") };
+};
+const serverUrl = (state: State) => `http://127.0.0.1:${state.serverPort}`;
+
+// ---------------------------------------------------------------- pure logic
+
+/** Live calls this script may make. Anything else is a bug, not a request. */
+const LIVE_READS = [
+  /^--version$/,
+  /^plugin list --json$/,
+  /^settings show --json$/,
+  /^settings ui list --json$/,
+  /^plugin config [\w-]+ --json$/,
+  /^thread show thr_\w+ --json$/,
+];
+export function isLiveRead(args: string[]): boolean {
+  const command = args.join(" ");
+  return LIVE_READS.some((allowed) => allowed.test(command));
+}
+
+/** Throws unless the instance is separate from live in every way a write could cross. */
+export function assertSeparate(
+  state: State,
+  liveHostDaemonPort: number,
+  { data, root } = { data: dirs(state.name).data, root: ROOT },
+): void {
+  const livePort = Number(new URL(state.live.serverUrl).port || 80);
+  if (resolve(data) === resolve(state.live.dataDir))
+    throw new Error("refusing: test data dir is live's");
+  if (!resolve(data).startsWith(resolve(root) + sep))
+    throw new Error(`refusing: ${data} is outside ${root}`);
+  if (state.serverPort === livePort || state.daemonPort === liveHostDaemonPort) {
+    throw new Error("refusing: test ports are live's");
+  }
+  if (state.serverPort === state.daemonPort)
+    throw new Error("refusing: server and daemon share a port");
+}
+
+/** A stable first guess per name, so reruns reuse it and two names rarely meet. */
+export function portCandidates(
+  name: string,
+  attempt: number,
+): { serverPort: number; daemonPort: number } {
+  let hash = 2166136261;
+  for (const char of name) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0;
+  const serverPort = 40000 + (((hash % 4000) + attempt * 7) % 4000) * 2;
+  return { serverPort, daemonPort: serverPort + 1 };
+}
+
+/** rsync `--itemize-changes` lines for files that were added, changed, or deleted. */
+export function changedPaths(itemized: string): string[] {
+  const paths: string[] = [];
+  for (const line of itemized.split("\n")) {
+    const match = /^(\S+)\s+(.+)$/.exec(line.trim());
+    if (!match) continue;
+    const [, flags, path] = match;
+    if (flags === "*deleting") paths.push(path!);
+    else if (flags![0] !== "." && flags![1] !== "d") paths.push(path!);
+  }
+  return paths;
+}
+
+/** Plugin directories (relative to the checkout) a set of changed paths touches; `*` for shared code. */
+export function touchedPluginDirs(paths: string[]): Set<string> {
+  const touched = new Set<string>();
+  for (const path of paths) {
+    const parts = path.split("/");
+    if (parts[0] === "plugins" && parts[1]) touched.add(`plugins/${parts[1]}`);
+    else if (parts[0] === "packages") touched.add("*");
+  }
+  return touched;
+}
+
+/**
+ * A setting value that means the same thing on another instance. Paths, URLs,
+ * and ids of live resources do not: copied, they would bind test to live.
+ */
+export function isPortable(value: Json): boolean {
+  if (value === null || typeof value === "boolean" || typeof value === "number") return true;
+  if (typeof value === "string") {
+    return !/^(~|\/|\.\.?\/)|^[a-z][a-z0-9+.-]*:\/\/|\b(proj|host|thr|env)_[a-z0-9]{6,}\b/.test(
+      value,
+    );
+  }
+  if (Array.isArray(value)) return value.every(isPortable);
+  return Object.values(value).every(isPortable);
+}
+
+type ConfigSchema = Record<string, { type?: string; default?: Json }>;
+
+/** A plugin whose settings default to a real path would act on that path the moment it is enabled. */
+export function defaultsToRealPath(schema: ConfigSchema): string | null {
+  for (const [key, field] of Object.entries(schema)) {
+    if (typeof field.default === "string" && /^(~|\/)/.test(field.default)) return key;
+  }
+  return null;
+}
+
+type PluginPlanInput = {
+  live: Plugin[];
+  test: Plugin[];
+  checkout: string;
+  src: string;
+  isolated: Map<string, string>;
+};
+
+/** Where the test server should load a live plugin from, or why it cannot. */
+function testSource(plugin: Plugin, input: PluginPlanInput): { source: string } | { skip: string } {
+  if (!plugin.source.startsWith("path:")) return { source: plugin.source };
+  const rel = relative(input.checkout, plugin.rootDir);
+  if (rel.startsWith("..")) {
+    return { skip: `live loads it from ${plugin.rootDir}, outside this checkout; not installed` };
+  }
+  return { source: `path:${join(input.src, rel)}` };
+}
+
+export function planPlugins(input: PluginPlanInput): {
+  actions: PluginAction[];
+  exceptions: string[];
+} {
+  const actions: PluginAction[] = [];
+  const exceptions: string[] = [];
+  const test = new Map(input.test.map((plugin) => [plugin.id, plugin]));
+  const wanted = new Set<string>();
+  for (const plugin of input.live.filter((entry) => entry.enabled)) {
+    const target = testSource(plugin, input);
+    if ("skip" in target) {
+      exceptions.push(`plugin ${plugin.id}: ${target.skip}`);
+      continue;
+    }
+    const current = test.get(plugin.id);
+    const installed = current?.source === target.source;
+    if (!installed) {
+      actions.push({ kind: "install", id: plugin.id, path: target.source.replace(/^path:/, "") });
+    } else if (current.version !== plugin.version) {
+      exceptions.push(`plugin ${plugin.id}: test ${current.version}, live ${plugin.version}`);
+    }
+    const reason = input.isolated.get(plugin.id);
+    if (reason) {
+      exceptions.push(`plugin ${plugin.id}: left disabled, ${reason}`);
+      if (!installed || current.enabled) actions.push({ kind: "disable", id: plugin.id });
+      continue;
+    }
+    wanted.add(plugin.id);
+    if (installed && !current.enabled) actions.push({ kind: "enable", id: plugin.id });
+  }
+  const extra = input.test.filter(
+    (plugin) => plugin.enabled && !wanted.has(plugin.id) && !input.isolated.has(plugin.id),
+  );
+  actions.push(...extra.map((plugin) => ({ kind: "disable" as const, id: plugin.id })));
+  return { actions, exceptions };
+}
+
+type Shortcut = {
+  key: string;
+  mod?: boolean;
+  meta?: boolean;
+  control?: boolean;
+  alt?: boolean;
+  shift?: boolean;
+};
+export function formatShortcut(shortcut: Shortcut | null): string {
+  if (!shortcut) return "disabled";
+  const parts = [
+    shortcut.mod && "Mod",
+    shortcut.meta && "Meta",
+    shortcut.control && "Ctrl",
+    shortcut.alt && "Alt",
+    shortcut.shift && "Shift",
+    shortcut.key,
+  ];
+  return parts.filter(Boolean).join("+");
+}
+
+const cliValue = (value: Json) => (typeof value === "string" ? value : JSON.stringify(value));
+const same = (a: Json | undefined, b: Json | undefined) =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** General settings that describe the instance itself, or reach an outside service. */
+const GENERAL_SKIP = new Set(["machineServerUrl", "onboardingCompletedAt", "telemetryEnabled"]);
+
+type Settings = {
+  generalSettings: Record<string, Json>;
+  experiments: Record<string, Json>;
+  keybindingOverrides: { command: string; shortcut: Shortcut | null }[];
+  appearance: { themeId: string };
+  dataDir: string;
+  serverUrl: string;
+  hostDaemonPort: number;
+};
+
+type Plan = { writes: SettingWrite[]; exceptions: string[] };
+
+function planGeneral(live: Settings, test: Settings): Plan {
+  const plan: Plan = { writes: [], exceptions: [] };
+  for (const [key, value] of Object.entries(live.generalSettings)) {
+    if (GENERAL_SKIP.has(key) || same(value, test.generalSettings[key])) continue;
+    if (value === null || !isPortable(value))
+      plan.exceptions.push(`setting general.${key}: not copied`);
+    else
+      plan.writes.push({
+        args: ["settings", "general", key, cliValue(value)],
+        label: `general.${key}`,
+      });
+  }
+  if (test.generalSettings.telemetryEnabled !== false) {
+    plan.writes.push({
+      args: ["settings", "general", "telemetryEnabled", "false"],
+      label: "general.telemetryEnabled=false",
+    });
+  }
+  if (live.generalSettings.telemetryEnabled !== false) {
+    plan.exceptions.push("setting general.telemetryEnabled: off in test");
+  }
+  if (!test.generalSettings.onboardingCompletedAt) {
+    plan.writes.push({
+      args: ["settings", "general", "onboardingCompletedAt", new Date().toISOString()],
+      label: "general.onboardingCompletedAt",
+    });
+  }
+  return plan;
+}
+
+function planKeys(live: Settings, test: Settings): SettingWrite[] {
+  const writes: SettingWrite[] = [];
+  const liveKeys = new Map(
+    live.keybindingOverrides.map((entry) => [entry.command, entry.shortcut]),
+  );
+  const testKeys = new Map(
+    test.keybindingOverrides.map((entry) => [entry.command, entry.shortcut]),
+  );
+  for (const command of testKeys.keys()) {
+    if (liveKeys.has(command)) continue;
+    writes.push({ args: ["settings", "keyboard", "reset", command], label: `key ${command}` });
+  }
+  for (const [command, shortcut] of liveKeys) {
+    if (testKeys.has(command) && same(testKeys.get(command) as Json, shortcut as Json)) continue;
+    writes.push({
+      args: ["settings", "keyboard", "set", command, formatShortcut(shortcut)],
+      label: `key ${command}`,
+    });
+  }
+  return writes;
+}
+
+export function planSettings(live: Settings, test: Settings): Plan {
+  const plan = planGeneral(live, test);
+  for (const [key, value] of Object.entries(live.experiments)) {
+    if (same(value, test.experiments[key])) continue;
+    plan.writes.push({
+      args: ["settings", "experiment", key, cliValue(value)],
+      label: `experiment.${key}`,
+    });
+  }
+  plan.writes.push(...planKeys(live, test));
+  if (live.appearance.themeId !== test.appearance.themeId) {
+    const id = live.appearance.themeId;
+    plan.writes.push({ args: ["theme", "set", id], label: `theme ${id}` });
+  }
+  return plan;
+}
+
+type UiPreferences = Record<string, { value: Json }>;
+export function planUi(
+  live: UiPreferences,
+  test: UiPreferences,
+): { writes: SettingWrite[]; exceptions: string[] } {
+  const writes: SettingWrite[] = [];
+  const exceptions: string[] = [];
+  for (const [key, { value }] of Object.entries(live)) {
+    if (same(value, test[key]?.value)) continue;
+    if (!isPortable(value)) exceptions.push(`ui ${key}: names live projects or hosts; not copied`);
+    else writes.push({ args: ["settings", "ui", "set", key, cliValue(value)], label: `ui ${key}` });
+  }
+  return { writes, exceptions };
+}
+
+type PluginConfig = { schema: ConfigSchema; values: Record<string, Json> };
+export function planPluginConfig(
+  id: string,
+  live: PluginConfig,
+  test: PluginConfig,
+): { writes: SettingWrite[]; exceptions: string[] } {
+  const writes: SettingWrite[] = [];
+  const exceptions: string[] = [];
+  for (const [key, field] of Object.entries(live.schema)) {
+    const value = live.values[key] ?? null;
+    if (!(key in test.schema) || same(value, test.values[key])) continue;
+    if (
+      field.type === "secret" ||
+      value === null ||
+      !isPortable(value) ||
+      field.type === "project"
+    ) {
+      exceptions.push(`plugin ${id} setting ${key}: not copied`);
+    } else {
+      writes.push({
+        args: ["plugin", "config", id, "set", key, cliValue(value)],
+        label: `${id}.${key}`,
+      });
+    }
+  }
+  return { writes, exceptions };
+}
+
+// ------------------------------------------------------------------ effects
+
+function run(
+  command: string,
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
+) {
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+    ...options,
+  });
+  return { ok: result.status === 0, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+/** Read live through the bb this thread already targets. Never writes. */
+function liveRead<T>(args: string[]): T {
+  if (!isLiveRead(args)) throw new Error(`refusing live call: bb ${args.join(" ")}`);
+  const result = run("bb", args);
+  if (!result.ok)
+    throw new Error(`live bb ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
+  return (args.at(-1) === "--json" ? JSON.parse(result.stdout) : result.stdout.trim()) as T;
+}
+
+/** The thread's own BB_* variables point at live; only the pooled login may cross. */
+function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const keep = new Set(["BB_ACCOUNT_POOL_PARENT_URL", "BB_ACCOUNT_POOL_PARENT_TOKEN"]);
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith("BB_") || keep.has(key)) env[key] = value;
+  }
+  return { ...env, ...extra };
+}
+
+function appPaths(state: State) {
+  const app = join(state.live.dataDir, "app-versions", state.version, "node_modules", "bb-app");
+  const paths = {
+    launcher: join(app, "dist", "bb-app.js"),
+    cli: join(app, "host-daemon", "dist", "bb"),
+  };
+  for (const path of Object.values(paths)) {
+    if (!existsSync(path))
+      throw new Error(
+        `bb ${state.version} is not at ${path}; this script needs the packaged app live runs`,
+      );
+  }
+  return paths;
+}
+
+let liveDaemonPort: number | null = null;
+function testBb(state: State, args: string[]) {
+  if (liveDaemonPort === null) throw new Error("testBb called before live was read");
+  assertSeparate(state, liveDaemonPort);
+  return run(appPaths(state).cli, args, {
+    env: cleanEnv({
+      BB_SERVER_URL: serverUrl(state),
+      BB_HOST_DAEMON_PORT: String(state.daemonPort),
+    }),
+    cwd: dirs(state.name).dir,
+  });
+}
+function testJson<T>(state: State, args: string[]): T {
+  const result = testBb(state, args);
+  if (!result.ok)
+    throw new Error(`test bb ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
+  return JSON.parse(result.stdout) as T;
+}
+
+function readState(name: string): State | null {
+  const { state } = dirs(name);
+  return existsSync(state) ? (JSON.parse(readFileSync(state, "utf8")) as State) : null;
+}
+function writeState(state: State): void {
+  const { dir, state: path } = dirs(state.name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+function instanceNames(): string[] {
+  if (!existsSync(ROOT)) return [];
+  return readdirSync(ROOT).filter((name) => existsSync(dirs(name).state));
+}
+
+/** The recorded process, only while it is still the launcher for this data directory. */
+function runningPid(state: State): number | null {
+  if (!state.pid) return null;
+  const args = run("ps", ["-o", "args=", "-p", String(state.pid)]).stdout;
+  return args.includes(dirs(state.name).data) ? state.pid : null;
+}
+
+async function portFree(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const server = createServer();
+    server.once("error", () => done(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => done(true)));
+  });
+}
+
+async function pickPorts(name: string): Promise<{ serverPort: number; daemonPort: number }> {
+  const reserved = new Set<number>();
+  for (const other of instanceNames()) {
+    const state = readState(other);
+    if (state && other !== name) reserved.add(state.serverPort).add(state.daemonPort);
+  }
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const ports = portCandidates(name, attempt);
+    if (reserved.has(ports.serverPort) || reserved.has(ports.daemonPort)) continue;
+    if ((await portFree(ports.serverPort)) && (await portFree(ports.daemonPort))) return ports;
+  }
+  throw new Error("no free port pair between 40000 and 48000");
+}
+
+async function healthy(state: State): Promise<boolean> {
+  try {
+    return (await fetch(serverUrl(state), { signal: AbortSignal.timeout(2000) })).ok;
+  } catch {
+    return false;
+  }
+}
+
+async function launch(state: State, hours: number): Promise<State> {
+  const { dir, data } = dirs(state.name);
+  mkdirSync(data, { recursive: true });
+  const seconds = Math.round(hours * 3600);
+  // `sh` leads a new process group: the app and the timer that stops it. When
+  // the app exits, however it exits, `kill 0` ends whatever is left of the group.
+  const script =
+    'node "$1" start --data-dir "$2" --server-port "$3" --host-daemon-port "$4" --no-in-app-updates & app=$!; (sleep "$5"; kill "$app") & wait "$app"; trap "" TERM; kill 0';
+  const log = openSync(join(dir, "launcher.log"), "a");
+  const child = spawn(
+    "sh",
+    [
+      "-c",
+      script,
+      "test-instance",
+      appPaths(state).launcher,
+      data,
+      String(state.serverPort),
+      String(state.daemonPort),
+      String(seconds),
+    ],
+    { detached: true, stdio: ["ignore", log, log], env: cleanEnv(), cwd: dir },
+  );
+  child.unref();
+  const next: State = {
+    ...state,
+    pid: child.pid ?? null,
+    startedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + seconds * 1000).toISOString(),
+  };
+  writeState(next);
+  for (let i = 0; i < 90; i++) {
+    if (await healthy(next)) return next;
+    if (!runningPid(next)) break;
+    await Bun.sleep(1000);
+  }
+  throw new Error(`bb did not come up; read ${join(dir, "launcher.log")}`);
+}
+
+function stop(state: State): void {
+  const { data } = dirs(state.name);
+  // Read the group before the app stops: its leader exits with the app.
+  const pid = runningPid(state);
+  if (existsSync(data)) {
+    run("node", [appPaths(state).launcher, "stop", "--data-dir", data], { env: cleanEnv() });
+  }
+  if (pid) {
+    try {
+      process.kill(-pid, "SIGTERM");
+    } catch {
+      // The group already exited.
+    }
+  }
+}
+
+function syncSource(src: string): string[] {
+  mkdirSync(src, { recursive: true });
+  const result = run("rsync", [
+    "-a",
+    "--delete",
+    "--itemize-changes",
+    // A plugin's own build output is rebuilt by the test server. Vendored and
+    // dependency `dist` directories are source and must be copied.
+    "--exclude=/plugins/*/dist/",
+    "--exclude=/packages/*/dist/",
+    "--exclude=node_modules/",
+    "--exclude=/.git",
+    "--exclude=/.claude/",
+    "--exclude=/.scratch/",
+    "--include=/.bb/plugins.json",
+    "--exclude=/.bb/*",
+    "--exclude=*.tsbuildinfo",
+    "--exclude=/*.png",
+    "--exclude=/*.pid",
+    `${CHECKOUT}/`,
+    `${src}/`,
+  ]);
+  if (!result.ok) throw new Error(`rsync failed: ${result.stderr}`);
+  return changedPaths(result.stdout);
+}
+
+function installDependencies(src: string, changed: string[]): void {
+  const manifestChanged = changed.some((path) => /(^|\/)(package\.json|bun\.lock)$/.test(path));
+  if (existsSync(join(src, "node_modules")) && !manifestChanged) return;
+  // Dependency install scripts stay off: lefthook's would repoint the checkout's git hooks.
+  const install = run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"], {
+    cwd: src,
+    env: cleanEnv(),
+  });
+  if (!install.ok) throw new Error(`bun install failed in ${src}: ${install.stderr}`);
+  const manifest = JSON.parse(readFileSync(join(src, "package.json"), "utf8")) as {
+    scripts?: Record<string, string>;
+  };
+  if (manifest.scripts?.postinstall) {
+    const post = run("bun", ["run", "postinstall"], { cwd: src, env: cleanEnv() });
+    if (!post.ok) throw new Error(`postinstall failed in ${src}: ${post.stderr}`);
+  }
+}
+
+function writeWrapper(state: State): string {
+  const path = join(dirs(state.name).dir, "bb");
+  const lines = [
+    "#!/usr/bin/env bash",
+    `# The bb CLI routed to the ${state.name} test server. Written by scripts/test-instance.ts.`,
+    'for name in "${!BB_@}"; do case "$name" in BB_ACCOUNT_POOL_PARENT_URL|BB_ACCOUNT_POOL_PARENT_TOKEN) ;; *) unset "$name" ;; esac; done',
+    `export BB_SERVER_URL=${serverUrl(state)} BB_HOST_DAEMON_PORT=${state.daemonPort}`,
+    `exec "${appPaths(state).cli}" "$@"`,
+    "",
+  ];
+  writeFileSync(path, lines.join("\n"));
+  chmodSync(path, 0o755);
+  return path;
+}
+
+type Report = { reloaded: string[]; applied: string[]; failed: string[]; exceptions: string[] };
+
+type Mirror = { state: State; report: Report; liveConfigs: Map<string, PluginConfig> };
+
+function applyWrites({ state, report }: Mirror, writes: SettingWrite[]): void {
+  for (const write of writes) {
+    const result = testBb(state, write.args);
+    (result.ok ? report.applied : report.failed).push(write.label);
+  }
+}
+
+const testPlugins = (state: State) =>
+  testJson<{ plugins: Plugin[] }>(state, ["plugin", "list", "--json"]).plugins;
+
+/** Same plugins enabled as live, loaded from the test-owned copy. Returns the ids just installed. */
+function mirrorPlugins(mirror: Mirror): Set<string> {
+  const { state, report } = mirror;
+  const live = liveRead<{ plugins: Plugin[] }>(["plugin", "list", "--json"]).plugins;
+  const isolated = new Map<string, string>();
+  for (const plugin of live.filter((entry) => entry.enabled)) {
+    const config = liveRead<Partial<PluginConfig>>(["plugin", "config", plugin.id, "--json"]);
+    if (!config.schema) continue;
+    mirror.liveConfigs.set(plugin.id, { schema: config.schema, values: config.values ?? {} });
+    const key = defaultsToRealPath(config.schema);
+    if (!key) continue;
+    isolated.set(
+      plugin.id,
+      `its ${key} setting defaults to a real path; point it at a disposable copy before enabling`,
+    );
+  }
+  const plan = planPlugins({
+    live,
+    test: testPlugins(state),
+    checkout: CHECKOUT,
+    src: dirs(state.name).src,
+    isolated,
+  });
+  report.exceptions.push(...plan.exceptions);
+  const installed = new Set<string>();
+  for (const action of plan.actions) {
+    const install = action.kind === "install";
+    const args = install
+      ? ["plugin", "install", "--yes", action.path]
+      : ["plugin", action.kind, action.id];
+    const result = testBb(state, args);
+    (result.ok ? report.applied : report.failed).push(`${action.kind} ${action.id}`);
+    if (install && result.ok) installed.add(action.id);
+  }
+  return installed;
+}
+
+/** Reload the enabled plugins whose copied source changed, unless they were just installed. */
+function reloadChanged(
+  mirror: Mirror,
+  plugins: Plugin[],
+  changed: string[],
+  installed: Set<string>,
+): void {
+  const { state, report } = mirror;
+  const touched = touchedPluginDirs(changed);
+  const { src } = dirs(state.name);
+  const stale = (plugin: Plugin) =>
+    plugin.enabled &&
+    plugin.source.startsWith("path:") &&
+    !installed.has(plugin.id) &&
+    (touched.has("*") || touched.has(relative(src, plugin.rootDir)));
+  for (const plugin of plugins.filter(stale)) {
+    // bb rebuilds only when a source file is newer than the bundle. A restored
+    // or deleted file is not, so drop the copy's bundle to force the build.
+    if (plugin.rootDir.startsWith(src + sep)) {
+      rmSync(join(plugin.rootDir, "dist"), { recursive: true, force: true });
+    }
+    // A reload whose rebuild failed still exits 0 and keeps serving the old bundle.
+    const result = testBb(state, ["plugin", "reload", plugin.id]);
+    const error = /rebuild failed[^\n]*(\n[^\n]*ERROR[^\n]*)?/.exec(
+      result.stdout + result.stderr,
+    )?.[0];
+    if (result.ok && !error) report.reloaded.push(plugin.id);
+    else report.failed.push(`reload ${plugin.id}${error ? `: ${error.replace(/\s+/g, " ")}` : ""}`);
+  }
+}
+
+/** Copy the settings that mean the same thing here; list the rest. */
+function mirrorSettings(mirror: Mirror, plugins: Plugin[], testSettings: Settings): void {
+  const { state, report } = mirror;
+  const general = planSettings(liveRead<Settings>(["settings", "show", "--json"]), testSettings);
+  const ui = planUi(
+    liveRead<{ preferences: UiPreferences }>(["settings", "ui", "list", "--json"]).preferences,
+    testJson<{ preferences: UiPreferences }>(state, ["settings", "ui", "list", "--json"])
+      .preferences,
+  );
+  applyWrites(mirror, [...general.writes, ...ui.writes]);
+  report.exceptions.push(...general.exceptions, ...ui.exceptions);
+  for (const plugin of plugins.filter((entry) => entry.enabled)) {
+    const liveConfig = mirror.liveConfigs.get(plugin.id);
+    if (!liveConfig) continue;
+    const config = testJson<Partial<PluginConfig>>(state, [
+      "plugin",
+      "config",
+      plugin.id,
+      "--json",
+    ]);
+    const test = { schema: config.schema ?? {}, values: config.values ?? {} };
+    const planned = planPluginConfig(plugin.id, liveConfig, test);
+    applyWrites(mirror, planned.writes);
+    report.exceptions.push(...planned.exceptions);
+  }
+}
+
+function mirror(state: State, changed: string[]): Report {
+  const report: Report = { reloaded: [], applied: [], failed: [], exceptions: [] };
+  const testSettings = testJson<Settings>(state, ["settings", "show", "--json"]);
+  if (resolve(testSettings.dataDir) !== resolve(dirs(state.name).data)) {
+    throw new Error(
+      `refusing: ${serverUrl(state)} serves ${testSettings.dataDir}, not this instance`,
+    );
+  }
+  const context: Mirror = { state, report, liveConfigs: new Map() };
+  const installed = mirrorPlugins(context);
+  const plugins = testPlugins(state);
+  reloadChanged(context, plugins, changed, installed);
+  mirrorSettings(context, plugins, testSettings);
+  writeFileSync(join(dirs(state.name).dir, "parity.json"), `${JSON.stringify(report, null, 2)}\n`);
+  return report;
+}
+
+function readLive(): { version: string; settings: Settings } {
+  const settings = liveRead<Settings>(["settings", "show", "--json"]);
+  if (resolve(settings.dataDir).startsWith(resolve(ROOT) + sep)) {
+    throw new Error("bare `bb` targets a test instance here; run this where it targets live");
+  }
+  liveDaemonPort = settings.hostDaemonPort;
+  return { version: liveRead<string>(["--version"]), settings };
+}
+
+function print(state: State, report: Report, wrapper: string): void {
+  const lines = [
+    `test instance ${state.name}`,
+    `  server   ${serverUrl(state)}  (bb ${state.version}, stops ${state.expiresAt})`,
+    `  cli      ${wrapper}`,
+    `  source   ${dirs(state.name).src}`,
+    `  reloaded ${report.reloaded.join(" ") || "nothing"}`,
+    `  applied  ${report.applied.length} change(s)${report.applied.length ? `: ${report.applied.join(", ")}` : ""}`,
+  ];
+  if (report.failed.length) lines.push(`  FAILED   ${report.failed.join(", ")}`);
+  lines.push(
+    `  exceptions (differences from live; list them in the handoff): ${report.exceptions.length || "none"}`,
+  );
+  for (const exception of report.exceptions) lines.push(`    - ${exception}`);
+  console.log(lines.join("\n"));
+}
+
+async function up(name: string, hours: number, launchIfStopped: boolean): Promise<number> {
+  const live = readLive();
+  let state = readState(name);
+  if (!state) {
+    if (!launchIfStopped) throw new Error(`no instance ${name}; run \`up\` first`);
+    state = {
+      name,
+      owner: process.env.BB_THREAD_ID ?? null,
+      ...(await pickPorts(name)),
+      pid: null,
+      startedAt: null,
+      expiresAt: null,
+      version: live.version,
+      checkout: CHECKOUT,
+      live: { serverUrl: live.settings.serverUrl, dataDir: live.settings.dataDir },
+    };
+    writeState(state);
+  }
+  assertSeparate(state, live.settings.hostDaemonPort);
+  const changed = syncSource(dirs(name).src);
+  installDependencies(dirs(name).src, changed);
+  if (!runningPid(state) || !(await healthy(state))) {
+    if (!launchIfStopped) throw new Error(`instance ${name} is not running; run \`up\``);
+    stop(state);
+    if (state.version !== live.version) state = { ...state, version: live.version };
+    if (!(await portFree(state.serverPort)) || !(await portFree(state.daemonPort))) {
+      state = { ...state, ...(await pickPorts(name)) };
+    }
+    state = await launch(state, hours);
+  }
+  const report = mirror(state, changed);
+  print(state, report, writeWrapper(state));
+  return report.failed.length ? 1 : 0;
+}
+
+function remove(state: State): void {
+  const { dir } = dirs(state.name);
+  stop(state);
+  // bb copies read-only skill files into its data directory.
+  run("chmod", ["-R", "u+w", dir]);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+function status(): number {
+  const names = instanceNames();
+  if (!names.length) console.log(`no test instances under ${ROOT}`);
+  for (const name of names) {
+    const state = readState(name)!;
+    const pid = runningPid(state);
+    const rss = pid
+      ? run("ps", ["-o", "rss=", "-g", String(pid)])
+          .stdout.split("\n")
+          .reduce((sum, line) => sum + (Number(line) || 0), 0)
+      : 0;
+    const running = pid
+      ? `running pid ${pid}, ${Math.round(rss / 1024)} MB, stops ${state.expiresAt}`
+      : "stopped";
+    console.log(`${name}  ${serverUrl(state)}  owner ${state.owner ?? "none"}  ${running}`);
+  }
+  return 0;
+}
+
+function gc(): number {
+  readLive();
+  for (const name of instanceNames()) {
+    const state = readState(name)!;
+    if (runningPid(state) || !state.owner) continue;
+    let archived = false;
+    try {
+      const shown = liveRead<{ thread: { archivedAt?: number | null } }>([
+        "thread",
+        "show",
+        state.owner,
+        "--json",
+      ]);
+      archived = Boolean(shown.thread.archivedAt);
+    } catch (error) {
+      // Only a thread bb says is gone counts; any other failure keeps the instance.
+      archived = /thread_not_found|Thread not found/.test((error as Error).message);
+    }
+    if (!archived) continue;
+    remove(state);
+    console.log(`removed ${name} (owner ${state.owner} is archived or gone)`);
+  }
+  return 0;
+}
+
+export function parseArgs(argv: string[]): { command: string; name: string; hours: number } {
+  const [command = "", ...rest] = argv;
+  let name = process.env.BB_THREAD_ID ?? "";
+  let hours = 4;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === "--name") name = rest[++i] ?? "";
+    else if (rest[i] === "--hours") hours = Number(rest[++i]);
+    else throw new Error(`unknown argument ${rest[i]}`);
+  }
+  if (!["up", "sync", "status", "down", "gc"].includes(command)) {
+    throw new Error(
+      "usage: bun scripts/test-instance.ts up|sync|status|down|gc [--name <name>] [--hours <n>]",
+    );
+  }
+  if (["up", "sync", "down"].includes(command) && !/^[\w-]+$/.test(name)) {
+    throw new Error("pass --name <name> (letters, digits, - and _) when BB_THREAD_ID is not set");
+  }
+  if (!(hours > 0 && hours <= 24)) throw new Error("--hours takes a number up to 24");
+  return { command, name, hours };
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const { command, name, hours } = parseArgs(argv);
+  if (command === "status") return status();
+  if (command === "gc") return gc();
+  if (command === "down") {
+    const state = readState(name);
+    if (!state) {
+      console.log(`no instance ${name}`);
+      return 0;
+    }
+    remove(state);
+    console.log(`removed ${name}`);
+    return 0;
+  }
+  return up(name, hours, command === "up");
+}
+
+if (import.meta.main) {
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (error: Error) => {
+      console.error(error.message);
+      process.exit(1);
+    },
+  );
+}
