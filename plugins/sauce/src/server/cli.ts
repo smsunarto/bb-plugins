@@ -715,7 +715,8 @@ export function sauceCli(core: SauceCore): PluginCliRegistration {
         positionals: [
           {
             name: "action",
-            description: "home, rotate (look again before touching), or restart-app",
+            description:
+              "home, rotate (toggles portrait/landscape, never landscape-left/right; look again before touching), or restart-app",
             required: true,
           },
         ],

@@ -18,6 +18,7 @@ Older hunt prompts say to open Sauce Live in a local Chrome, sign in through Goo
 - **Virtual devices:** only real devices are listed.
 - **iOS:** only when `bb sauce apps` lists an iOS build (`.ipa`); otherwise report no iOS build in Sauce storage.
 - **Two-finger input:** one finger only; report pinch and multi-touch checks as a gap.
+- **Landscape-left/right flips:** `device rotate` only toggles portrait and landscape (see Rules); report a left/right flip as a gap.
 
 ## Workflow
 
@@ -50,12 +51,13 @@ Older hunt prompts say to open Sauce Live in a local Chrome, sign in through Goo
 - **Coordinates differ between devices:** read positions off the latest look; do not reuse them from another aspect ratio.
 - **Only `bb sauce` touches the Sauce browser.** Never run `agent-browser` against it, not even to read: a command with other launch settings restarts the browser and closes the live session. A script that drives it directly also bypasses the lease.
 - **Builds:** `bb sauce upload <file>` puts an `.apk` or `.ipa` in Sauce app storage; do not upload through a browser.
+- **Rotate toggles portrait and landscape:** `bb sauce device rotate` presses Sauce's Rotate Device, which turns a landscape device to portrait and a portrait one to landscape. It cannot flip landscape-left to landscape-right. For a landscape app, leave the device as `start` held it, or rotate twice to return to landscape, then look again.
 - **iOS** has no ADB shell; looks, touches, rotation, and the device log still work.
 - **Evidence:** cite look and log paths from thread storage. Sauce's own session video and logs stay in the Sauce account under the session URL.
 
 ## Rampage notes
 
-- The game runs landscape. Looks come back upright whichever way the device is held.
+- The game runs landscape; keep the device landscape. Skip `device rotate`; if you rotate, rotate again to return to landscape before the next capture. A look is saved upright in either orientation, so an upright portrait look does not mean the game works in portrait.
 - First launch: tap SKIP on the cinematic, tap the title screen, then accept the guest prompt. Matches start from the HQ DEPLOY table, then DEPLOY on the ops table.
 - Joystick: drag from the stick's centre toward the direction with `--hold` for as long as the character should move.
 - Unity logs reach the device log: `bb sauce log --grep "Unity|Exception"` searches all of it; `bb sauce log --new --grep "Exception"` shows only what the panel printed since your last check.
