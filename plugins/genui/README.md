@@ -2,7 +2,9 @@
 
 This package is maintained in `smsunarto/bb-plugins`. It imports
 [ComicBit/bb-plugin-genui](https://github.com/ComicBit/bb-plugin-genui) version
-0.3.2 at commit `d8cac8d1781bac336214cc38981aba4a58d9c1c0`.
+0.3.2 at commit `d8cac8d1781bac336214cc38981aba4a58d9c1c0` (2026-11-07; last
+synced with upstream `main` on 2026-11-28, still at
+`d8cac8d1781bac336214cc38981aba4a58d9c1c0` with no newer commits on `main`).
 The upstream Apache-2.0 license and bundled font license are preserved.
 
 Local changes: workspace package metadata and dependency management, local
