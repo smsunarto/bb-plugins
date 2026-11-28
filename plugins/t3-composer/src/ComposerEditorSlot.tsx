@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 import { EditorContent, type Editor } from "@tiptap/react";
 import { COARSE_POINTER_TEXT_BASE_CLASS } from "@/components/ui/coarse-pointer-sizing";
+import { isNonImeKey } from "@/lib/ime-keyboard";
 import { cn } from "@/lib/utils";
 import {
   PromptMentionLinkContext,
@@ -61,7 +62,7 @@ export function ComposerEditorSlot({
         <EditorContent
           editor={editor}
           onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
+            if (!isNonImeKey(event, "Escape")) return;
             if (editor === null || editor.isEditable) return;
             event.preventDefault();
             blurPromptEditor(editor);

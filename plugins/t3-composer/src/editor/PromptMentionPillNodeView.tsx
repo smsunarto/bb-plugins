@@ -6,6 +6,7 @@ import {
   experimental_PromptMentionIcon as PromptMentionIcon,
   experimental_useThreadTitleDisplayText as useThreadTitleDisplayText,
 } from "@get-bb/plugin-sdk/app";
+import { isNonImeKey } from "@/lib/ime-keyboard";
 import { cn } from "@/lib/utils";
 import { PromptMentionLinkContext } from "./prompt-mention-link";
 import { parsePromptEditorMentionAttrs } from "./prompt-editor-serialization";
@@ -66,7 +67,7 @@ export function PromptMentionPillNodeView({ node, decorations }: NodeViewProps) 
     : undefined;
   const handleKeyDown = activate
     ? (event: KeyboardEvent<HTMLElement>) => {
-        if (event.key !== "Enter" && event.key !== " ") {
+        if (!isNonImeKey(event, "Enter") && event.key !== " ") {
           return;
         }
         event.preventDefault();
