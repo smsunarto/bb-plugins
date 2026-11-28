@@ -30,9 +30,9 @@ const NON_FF_RE = /non-fast-forward|fetch first/iu;
 const VERIFIED_FILE = "verified.json";
 const WORKDIR_MARKER = ".captain-direct-ship-workdir";
 const WORKDIR_MARKER_KIND = "captain-direct-ship";
-// Defense-in-depth checks on bare clones. `push` and `confirm` create brand-new ephemeral bare
-// clones outside `<workdir>` so checks cannot tamper with them; these checks and the
-// GIT_GRAFT_FILE / GIT_SHALLOW_FILE env pins remain as cheap defense in depth.
+// Defense-in-depth checks on bare clones. `verify` (for `already-landed`), `push`, and `confirm`
+// create brand-new ephemeral bare clones outside `<workdir>` so checks cannot tamper with them;
+// these checks and the GIT_GRAFT_FILE / GIT_SHALLOW_FILE env pins remain as cheap defense in depth.
 const FORBIDDEN_BARE_PATHS = ["info/grafts", "shallow", "objects/info/alternates"];
 const NONEXISTENT_GRAFT_FILE = "/dev/null/direct-ship-no-grafts";
 const NONEXISTENT_SHALLOW_FILE = "/dev/null/direct-ship-no-shallow";
@@ -61,7 +61,7 @@ const STRIPPED_GIT_ENV = new Set([
 
 /** @typedef {{ status: number; stdout: string; stderr: string }} GitResult */
 
-/** @typedef {{ repo: string; ssh: boolean }} WorkdirMarker */
+/** @typedef {{ repo: string; ssh: boolean; verified: boolean }} WorkdirMarker */
 
 /** @typedef {{ repo: string; ssh: boolean; sha: string; target: string; target_sha: string }} VerifiedState */
 
@@ -77,7 +77,7 @@ const STRIPPED_GIT_ENV = new Set([
 let rollbackWorkdir = null;
 /** @type {Set<string>} */
 const rollbackPaths = new Set();
-/** Fresh mkdtemp dir created by `push` or `confirm`, removed on every exit except `landing-uncertain`. */
+/** Fresh mkdtemp dir created by `verify`, `push`, or `confirm`, removed on every script exit except `landing-uncertain`. */
 /** @type {string | null} */
 let ephemeralDirToClean = null;
 
@@ -113,11 +113,16 @@ function readWorkdirMarker(dir) {
       !("repo" in parsed) ||
       !isValidRepo(parsed.repo) ||
       !("ssh" in parsed) ||
-      typeof parsed.ssh !== "boolean"
+      typeof parsed.ssh !== "boolean" ||
+      ("verified" in parsed && typeof parsed.verified !== "boolean")
     ) {
       return null;
     }
-    return { repo: parsed.repo, ssh: parsed.ssh };
+    return {
+      repo: parsed.repo,
+      ssh: parsed.ssh,
+      verified: "verified" in parsed && parsed.verified === true,
+    };
   } catch {
     return null;
   }
@@ -330,23 +335,37 @@ function cleanEnv() {
 /**
  * @param {string[]} args
  * @param {{ trimStdout?: boolean }} [options]
- * @returns {GitResult}
+ * @returns {{ ok: true; result: GitResult } | { ok: false; error: string }}
  */
-function spawnGitSync(args, { trimStdout = true } = {}) {
+function trySpawnGitSync(args, { trimStdout = true } = {}) {
   const res = spawnSync("git", args, {
     env: cleanEnv(),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (res.error) {
-    fail(`failed to execute git: ${res.error.message}`);
+    return { ok: false, error: `failed to execute git: ${res.error.message}` };
   }
   const rawStdout = res.stdout ?? "";
   return {
-    status: res.status ?? 1,
-    stdout: trimStdout ? rawStdout.trim() : rawStdout,
-    stderr: (res.stderr ?? "").trim(),
+    ok: true,
+    result: {
+      status: res.status ?? 1,
+      stdout: trimStdout ? rawStdout.trim() : rawStdout,
+      stderr: (res.stderr ?? "").trim(),
+    },
   };
+}
+
+/**
+ * @param {string[]} args
+ * @param {{ trimStdout?: boolean }} [options]
+ * @returns {GitResult}
+ */
+function spawnGitSync(args, options) {
+  const spawned = trySpawnGitSync(args, options);
+  if (!spawned.ok) fail(spawned.error);
+  return spawned.result;
 }
 
 /**
@@ -357,7 +376,9 @@ function spawnGitSync(args, { trimStdout = true } = {}) {
  * @returns {{ ok: true; result: GitResult } | { ok: false; error: string }}
  */
 function tryRunGitChecked(flags, args, { allowExit1 = false, trimStdout = true } = {}) {
-  const result = spawnGitSync([...flags, ...args], { trimStdout });
+  const spawned = trySpawnGitSync([...flags, ...args], { trimStdout });
+  if (!spawned.ok) return spawned;
+  const { result } = spawned;
   if (AMBIGUOUS_LINE_RE.test(result.stderr)) {
     return {
       ok: false,
@@ -387,13 +408,23 @@ function runGitChecked(flags, args, options) {
 
 /**
  * Resolve `rev` inside `bareDir`, returning `null` if absent and an error if git emits an
- * ambiguity warning.
+ * ambiguity warning or fails to spawn.
  * @param {string} bareDir
  * @param {string} rev
  * @returns {{ ok: true; sha: string | null } | { ok: false; error: string }}
  */
 function tryRevParse(bareDir, rev) {
-  const res = spawnGitSync([...BARE_FLAGS, "-C", bareDir, "rev-parse", "--verify", "--quiet", rev]);
+  const spawned = trySpawnGitSync([
+    ...BARE_FLAGS,
+    "-C",
+    bareDir,
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    rev,
+  ]);
+  if (!spawned.ok) return spawned;
+  const res = spawned.result;
   if (AMBIGUOUS_LINE_RE.test(res.stderr)) {
     return { ok: false, error: `stop: git warned about ambiguous ref on ${rev}: ${res.stderr}` };
   }
@@ -597,7 +628,7 @@ function createScriptWorkdir(requestedDir, repo, ssh) {
   try {
     writeFileSync(
       markerPath,
-      `${JSON.stringify({ kind: WORKDIR_MARKER_KIND, version: 1, repo, ssh })}\n`,
+      `${JSON.stringify({ kind: WORKDIR_MARKER_KIND, version: 1, repo, ssh, verified: false })}\n`,
       { flag: "wx" },
     );
   } catch (error) {
@@ -673,6 +704,28 @@ function formatEscapedCommitLog(rawStdout) {
 }
 
 /**
+ * Record `verified: true` in `.captain-direct-ship-workdir` so a second `verify` on this workdir
+ * is refused even if `checks/` and `verified.json` are later removed.
+ * @param {string} dir
+ * @param {WorkdirMarker} marker
+ */
+function markWorkdirVerified(dir, marker) {
+  const markerPath = join(dir, WORKDIR_MARKER);
+  try {
+    if (!lstatSync(markerPath).isFile()) {
+      fail(`stop: workdir marker missing or invalid in ${dir}; run cleanup, then clone`);
+    }
+    writeFileSync(
+      markerPath,
+      `${JSON.stringify({ kind: WORKDIR_MARKER_KIND, version: 1, repo: marker.repo, ssh: marker.ssh, verified: true })}\n`,
+    );
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    fail(`stop: could not update workdir marker in ${dir}: ${msg}`);
+  }
+}
+
+/**
  * Decide `already-landed` from a brand-new ephemeral bare clone outside `<workdir>` using the
  * same `tryCheckTargetAndLanded` path `confirm` uses. No landed decision reads `<workdir>/bare.git`.
  * @param {string} repo
@@ -681,6 +734,7 @@ function formatEscapedCommitLog(rawStdout) {
  * @param {string} targetRef
  * @param {string} sha
  * @param {string} localTarget
+ * @returns {{ landed: true; targetSha: string } | { landed: false }}
  */
 function checkAlreadyLandedFresh(repo, url, ssh, targetRef, sha, localTarget) {
   try {
@@ -689,14 +743,49 @@ function checkAlreadyLandedFresh(repo, url, ssh, targetRef, sha, localTarget) {
     const check = tryCheckTargetAndLanded(fresh.bareDir, targetRef, sha, { fetchFirst: false });
     if (!check.ok) fail(check.error);
     if (check.targetSha !== localTarget) {
-      fail(`stop: target ${targetRef} mismatch (bare=${localTarget}, fresh=${check.targetSha})`);
+      exitStatus(`status: stale-clone\nref: ${targetRef}\nremote_sha: ${check.targetSha}`, 6);
     }
     if (check.landed) {
-      exitAlreadyLanded(check.targetSha);
+      return { landed: true, targetSha: check.targetSha };
     }
+    return { landed: false };
   } finally {
     cleanupEphemeralDir();
   }
+}
+
+/**
+ * Validate workdir ownership, prior verify state, bare clone, and `--repo`/`--ssh` match BEFORE
+ * registering rollback so precondition/argument mistakes never delete the workdir.
+ * @param {string} dir
+ * @param {string} repo
+ * @param {boolean} ssh
+ * @param {string} bareDir
+ * @param {string} checksDir
+ * @param {string} verifiedPath
+ * @returns {WorkdirMarker}
+ */
+function assertVerifyPreconditions(dir, repo, ssh, bareDir, checksDir, verifiedPath) {
+  const marker = readWorkdirMarker(dir);
+  if (marker === null) {
+    fail(`stop: ${dir} was not created by direct-ship.mjs; refusing verify`);
+  }
+  if (
+    marker.verified ||
+    pathExistsIncludingSymlink(checksDir) ||
+    pathExistsIncludingSymlink(verifiedPath)
+  ) {
+    fail(`stop: verify already ran in ${dir}; run cleanup, then clone and verify again`);
+  }
+  if (!existsSync(bareDir)) {
+    fail(`stop: missing bare clone at ${bareDir}; run cleanup, then clone`);
+  }
+  if (marker.repo !== repo || marker.ssh !== ssh) {
+    fail(
+      `stop: verify (${repo}, ssh=${ssh}) does not match cloned workdir (${marker.repo}, ssh=${marker.ssh})`,
+    );
+  }
+  return marker;
 }
 
 /** @param {CliOptions} opts */
@@ -712,22 +801,7 @@ function cmdVerify(opts) {
   const bareDir = join(dir, "bare.git");
   const checksDir = join(dir, "checks");
   const verifiedPath = join(dir, VERIFIED_FILE);
-  if (!existsSync(bareDir)) fail(`stop: missing bare clone at ${bareDir}; run clone first`);
-  if (existsSync(checksDir)) {
-    fail(`stop: ${checksDir} already exists; run cleanup and re-clone from scratch`);
-  }
-
-  // Validate workdir ownership, --repo/--ssh against clone, and --target existence BEFORE
-  // registering rollback so argument mistakes never delete the workdir.
-  const marker = readWorkdirMarker(dir);
-  if (marker === null) {
-    fail(`stop: ${dir} was not created by direct-ship.mjs; refusing verify`);
-  }
-  if (marker.repo !== repo || marker.ssh !== ssh) {
-    fail(
-      `stop: verify (${repo}, ssh=${ssh}) does not match cloned workdir (${marker.repo}, ssh=${marker.ssh})`,
-    );
-  }
+  const marker = assertVerifyPreconditions(dir, repo, ssh, bareDir, checksDir, verifiedPath);
 
   const targetRef = `refs/heads/${target}`;
   const crewRef = `refs/heads/${branch}`;
@@ -749,7 +823,11 @@ function cmdVerify(opts) {
   }
 
   // Check 2: already landed. Checked in a fresh ephemeral clone (never `<workdir>/bare.git`).
-  checkAlreadyLandedFresh(repo, url, ssh, targetRef, sha, localTarget);
+  const landedCheck = checkAlreadyLandedFresh(repo, url, ssh, targetRef, sha, localTarget);
+  if (landedCheck.landed) {
+    markWorkdirVerified(dir, marker);
+    exitAlreadyLanded(landedCheck.targetSha);
+  }
 
   // Check 3: crew branch exists on origin and in bare clone at exact `<sha>`.
   const remoteCrew = exactLsRemote(bareDir, crewRef);
@@ -784,6 +862,10 @@ function cmdVerify(opts) {
     { trimStdout: false },
   ).stdout;
   const commits = formatEscapedCommitLog(rawLog);
+
+  // Mark the workdir verified before creating `checks/` so a second verify is refused even if
+  // `checks/` and `verified.json` are later removed.
+  markWorkdirVerified(dir, marker);
 
   // Build fresh checks clone with hooks and fsmonitor disabled (own `.git` dir, never worktree).
   runGitChecked(CHECKS_FLAGS, ["clone", "-q", "--no-checkout", url, checksDir]);
@@ -889,11 +971,13 @@ function exitTargetMovedOrNotFf(bareDir, targetRef, sha, currentTargetSha, verif
  * @returns {VerifiedState}
  */
 function assertPushMatchesVerified(dir, repo, ssh, target, sha) {
-  const bareDir = join(dir, "bare.git");
-  if (!existsSync(bareDir)) fail(`stop: missing bare clone at ${bareDir}; run clone first`);
   const marker = readWorkdirMarker(dir);
   if (marker === null) {
     fail(`stop: ${dir} was not created by direct-ship.mjs; refusing push`);
+  }
+  const bareDir = join(dir, "bare.git");
+  if (!existsSync(bareDir)) {
+    fail(`stop: missing bare clone at ${bareDir}; run cleanup, then clone and verify again`);
   }
   const verified = readVerifiedState(dir);
   const mismatch =
@@ -944,7 +1028,7 @@ function cmdPush(opts) {
       exitTargetMovedOrNotFf(freshBareDir, targetRef, sha, prePush.targetSha, verified.target_sha);
     }
 
-    const res = spawnGitSync([
+    const pushSpawn = trySpawnGitSync([
       ...BARE_FLAGS,
       "-C",
       freshBareDir,
@@ -952,6 +1036,15 @@ function cmdPush(opts) {
       "origin",
       `${sha}^{commit}:refs/heads/${target}`,
     ]);
+    if (!pushSpawn.ok) {
+      keepEphemeral = true;
+      exitStatus(
+        `status: landing-uncertain\nreason: ${pushSpawn.error}\nephemeral_dir: ${fresh.dir}`,
+        4,
+        { rollback: false, keepEphemeral: true },
+      );
+    }
+    const res = pushSpawn.result;
     if (res.status !== 0) {
       const check = tryCheckTargetAndLanded(freshBareDir, targetRef, sha, { fetchFirst: true });
       if (!check.ok) {

@@ -172,6 +172,30 @@ function makeGitShimEnv(
   };
 }
 
+/**
+ * Create a `git` shim as the ONLY entry on `PATH` so removing `"$0"` triggers a genuine `ENOENT`
+ * spawn error on the next `spawnSync("git", ...)` while `$REAL_GIT` keeps the original `PATH`.
+ */
+function makeIsolatedGitShimEnv(
+  root: string,
+  name: string,
+  env: NodeJS.ProcessEnv,
+  body: string,
+): NodeJS.ProcessEnv {
+  const shimDir = join(root, `shim-${name}`);
+  mkdirSync(shimDir, { recursive: true });
+  const shimPath = join(shimDir, "git");
+  writeFileSync(
+    shimPath,
+    `#!/bin/sh\nREAL_GIT=${JSON.stringify(findRealGit())}\nexport PATH=${JSON.stringify(env["PATH"] ?? "")}\n${body}\n`,
+  );
+  chmodSync(shimPath, 0o755);
+  return {
+    ...env,
+    PATH: shimDir,
+  };
+}
+
 function parseField(stdout: string, key: string): string {
   const line = stdout.split("\n").find((l) => l.startsWith(`${key}: `));
   if (!line) throw new Error(`missing ${key}: in output:\n${stdout}`);
@@ -338,6 +362,8 @@ describe("captain-ship direct-ship script", () => {
     expect(skill).toContain("machine git credentials");
     expect(skill).toContain("stop after `status: ready`");
     expect(skill).toContain("never trust `<workdir>/bare.git` or `<workdir>/checks`");
+    expect(skill).toContain("every script exit (not signal kills)");
+    expect(skill).toContain("Crew or target branch moved after `clone`");
     expect(skill).toContain("from outside `<workdir>`");
 
     expect(buildRepoUrl("smsunarto/bb-plugins")).toBe(
@@ -1613,6 +1639,95 @@ describe("captain-ship direct-ship script", () => {
     expect(existsSync(wdTargetMismatch)).toBe(false);
     runGit(["--git-dir", originDir, "update-ref", "refs/heads/main", base], { env });
 
+    // 1d-ii. Target moves between Check 1 (ls-remote) and verify's fresh clone: exits 6 with status: stale-clone.
+    const wdTargetRace = join(root, "ship-target-race");
+    const commonTargetRace = ["--repo", REPO_SLUG, "--dir", wdTargetRace];
+    runScript(["clone", ...commonTargetRace], { env });
+    const raceStamp = join(root, "verify-target-race.stamp");
+    const targetRaceEnv = makeGitShimEnv(
+      root,
+      "verify-target-race",
+      env,
+      [
+        'for arg in "$@"; do',
+        `  if [ "$arg" = "ls-remote" ] && [ ! -e ${JSON.stringify(raceStamp)} ]; then`,
+        `    touch ${JSON.stringify(raceStamp)}`,
+        '    "$REAL_GIT" "$@"',
+        "    rc=$?",
+        `    "$REAL_GIT" --git-dir ${JSON.stringify(originDir)} update-ref refs/heads/main ${JSON.stringify(sha2)}`,
+        "    exit $rc",
+        "  fi",
+        "done",
+        'exec "$REAL_GIT" "$@"',
+      ].join("\n"),
+    );
+    const racedVerify = runScript(
+      ["verify", ...commonTargetRace, "--target", "main", "--branch", "crew", "--sha", sha],
+      { env: targetRaceEnv, allowFailure: true },
+    );
+    expect(racedVerify.status).toBe(6);
+    expect(racedVerify.stdout).toContain("status: stale-clone");
+    expect(racedVerify.stdout).toContain("ref: refs/heads/main");
+    expect(racedVerify.stdout).toContain(`remote_sha: ${sha2}`);
+    expect(racedVerify.stderr).toBe("");
+    expect(existsSync(wdTargetRace)).toBe(false);
+    expect(listEphemeralDirs(storageDir)).toEqual([]);
+    runGit(["--git-dir", originDir, "update-ref", "refs/heads/main", base], { env });
+
+    // 1d-iii. Missing bare clone stop advises "cleanup, then clone" (not "run clone first") and is followable.
+    const wdMissingBareVerify = join(root, "ship-missing-bare-verify");
+    runScript(["clone", "--repo", REPO_SLUG, "--dir", wdMissingBareVerify], { env });
+    rmSync(join(wdMissingBareVerify, "bare.git"), { recursive: true });
+    const missingBareVerify = runScript(
+      [
+        "verify",
+        "--repo",
+        REPO_SLUG,
+        "--dir",
+        wdMissingBareVerify,
+        "--target",
+        "main",
+        "--branch",
+        "crew",
+        "--sha",
+        sha,
+      ],
+      { env, allowFailure: true },
+    );
+    expect(missingBareVerify.status).toBe(1);
+    expect(missingBareVerify.stderr).toContain("cleanup, then clone");
+    expect(missingBareVerify.stderr).not.toContain("run clone first");
+    expect(runScript(["cleanup", "--dir", wdMissingBareVerify], { env }).stdout).toContain(
+      "status: cleaned",
+    );
+    expect(
+      runScript(["clone", "--repo", REPO_SLUG, "--dir", wdMissingBareVerify], { env }).stdout,
+    ).toContain("status: cloned");
+    runScript(["cleanup", "--dir", wdMissingBareVerify], { env });
+
+    const wdMissingBarePush = join(root, "ship-missing-bare-push");
+    const commonMissingBarePush = ["--repo", REPO_SLUG, "--dir", wdMissingBarePush];
+    runScript(["clone", ...commonMissingBarePush], { env });
+    runScript(
+      ["verify", ...commonMissingBarePush, "--target", "main", "--branch", "crew", "--sha", sha],
+      { env },
+    );
+    rmSync(join(wdMissingBarePush, "bare.git"), { recursive: true });
+    const missingBarePush = runScript(
+      ["push", ...commonMissingBarePush, "--target", "main", "--sha", sha],
+      { env, allowFailure: true },
+    );
+    expect(missingBarePush.status).toBe(1);
+    expect(missingBarePush.stderr).toContain("cleanup, then clone");
+    expect(missingBarePush.stderr).not.toContain("run clone first");
+    expect(runScript(["cleanup", "--dir", wdMissingBarePush], { env }).stdout).toContain(
+      "status: cleaned",
+    );
+    expect(runScript(["clone", ...commonMissingBarePush], { env }).stdout).toContain(
+      "status: cloned",
+    );
+    runScript(["cleanup", "--dir", wdMissingBarePush], { env });
+
     // 1e. Verify failing AFTER `checks/` was created removes `checks/`, `bare.git`, and `<workdir>`.
     const wdAfterChecks = join(root, "ship-fail-after-checks");
     const commonAfterChecks = ["--repo", REPO_SLUG, "--dir", wdAfterChecks];
@@ -1655,7 +1770,7 @@ describe("captain-ship direct-ship script", () => {
     runScript(["confirm", ...common, "--target", "main", "--sha", sha], { env });
     runScript(["cleanup", "--dir", workdir], { env });
 
-    // Fresh clone's verify reports already-landed without creating `checks`.
+    // Fresh clone's verify reports already-landed without creating `checks`, and refuses a second verify on that workdir.
     runScript(["clone", ...common], { env });
     const landed = runScript(
       ["verify", ...common, "--target", "main", "--branch", "crew", "--sha", sha],
@@ -1663,6 +1778,14 @@ describe("captain-ship direct-ship script", () => {
     );
     expect(landed.stdout).toContain("status: already-landed");
     expect(existsSync(join(workdir, "checks"))).toBe(false);
+    const secondAfterLanded = runScript(
+      ["verify", ...common, "--target", "main", "--branch", "crew", "--sha", sha],
+      { env, allowFailure: true },
+    );
+    expect(secondAfterLanded.status).toBe(1);
+    expect(secondAfterLanded.stdout).toBe("");
+    expect(secondAfterLanded.stderr).toContain("verify already ran");
+    expect(existsSync(join(workdir, "bare.git"))).toBe(true);
     runScript(["cleanup", "--dir", workdir], { env });
 
     // 3. A crew branch behind moved main gets status: not-fast-forward (exit 3) on stdout without creating `checks`.
@@ -1828,9 +1951,10 @@ describe("captain-ship direct-ship script", () => {
 
     rmSync(preReceive);
 
-    // Vector (d): review round-2 repro — check forges T in bare.git and deletes verified.json and
-    // checks/; push stops advising cleanup+re-clone (never "run verify"), and re-running verify
-    // still decides already-landed in a fresh ephemeral clone and MUST NOT report already-landed.
+    // Vector (d): a second verify on the same workdir is refused — whether `checks/` still exists,
+    // only `checks/` was removed (leaving `verified.json`), or both `checks/` and `verified.json`
+    // were removed — so tampering with `bare.git` after verify can never produce a disguised
+    // commit list or a fake `already-landed`.
     const wdRerunVerify = join(root, "ship-rerun-verify-forge");
     const commonRerunVerify = ["--repo", REPO_SLUG, "--dir", wdRerunVerify];
     runScript(["clone", ...commonRerunVerify], { env });
@@ -1846,9 +1970,28 @@ describe("captain-ship direct-ship script", () => {
         allowFailure: true,
       }).status,
     ).toBe(0);
-    rmSync(join(wdRerunVerify, "verified.json"));
-    rmSync(join(wdRerunVerify, "checks"), { recursive: true });
 
+    // Second verify while checks/ exists: refused.
+    const verifyWithChecks = runScript(
+      ["verify", ...commonRerunVerify, "--target", "main", "--branch", "crew", "--sha", sha],
+      { env, allowFailure: true },
+    );
+    expect(verifyWithChecks.status).toBe(1);
+    expect(verifyWithChecks.stdout).toBe("");
+    expect(verifyWithChecks.stderr).toContain("verify already ran");
+
+    // Second verify after `rm -rf checks` (verified.json still present): refused.
+    rmSync(join(wdRerunVerify, "checks"), { recursive: true });
+    const verifyWithoutChecks = runScript(
+      ["verify", ...commonRerunVerify, "--target", "main", "--branch", "crew", "--sha", sha],
+      { env, allowFailure: true },
+    );
+    expect(verifyWithoutChecks.status).toBe(1);
+    expect(verifyWithoutChecks.stdout).toBe("");
+    expect(verifyWithoutChecks.stderr).toContain("verify already ran");
+
+    // Second verify after deleting verified.json too: push advises cleanup+re-clone, and verify is still refused.
+    rmSync(join(wdRerunVerify, "verified.json"));
     const pushAfterDelete = runScript(
       ["push", ...commonRerunVerify, "--target", "main", "--sha", sha],
       { env, allowFailure: true },
@@ -1861,11 +2004,27 @@ describe("captain-ship direct-ship script", () => {
       ["verify", ...commonRerunVerify, "--target", "main", "--branch", "crew", "--sha", sha],
       { env, allowFailure: true },
     );
-    expect(verifyAfterForge.stdout).not.toContain("status: already-landed");
+    expect(verifyAfterForge.status).toBe(1);
+    expect(verifyAfterForge.stdout).toBe("");
+    expect(verifyAfterForge.stderr).toContain("verify already ran");
+    expect(existsSync(join(wdRerunVerify, "bare.git"))).toBe(true);
     expect(runGit(["--git-dir", originDir, "rev-parse", "refs/heads/main"], { env }).stdout).toBe(
       base,
     );
     runScript(["cleanup", "--dir", wdRerunVerify], { env });
+
+    // Even on a FIRST verify, forging `bare.git` between clone and verify cannot fake `already-landed`
+    // because Check 2 uses a fresh ephemeral clone.
+    const wdFirstVerifyForge = join(root, "ship-first-verify-forge");
+    const commonFirstVerifyForge = ["--repo", REPO_SLUG, "--dir", wdFirstVerifyForge];
+    runScript(["clone", ...commonFirstVerifyForge], { env });
+    forgeLooseCommitParent(join(wdFirstVerifyForge, "bare.git"), base, sha, env);
+    const firstVerifyAfterForge = runScript(
+      ["verify", ...commonFirstVerifyForge, "--target", "main", "--branch", "crew", "--sha", sha],
+      { env, allowFailure: true },
+    );
+    expect(firstVerifyAfterForge.stdout).not.toContain("status: already-landed");
+    runScript(["cleanup", "--dir", wdFirstVerifyForge], { env });
 
     // Invalid verified.json also advises cleanup + re-clone, never "run verify".
     const wdInvalidVerified = join(root, "ship-invalid-verified");
@@ -1997,5 +2156,112 @@ describe("captain-ship direct-ship script", () => {
     expect(listEphemeralDirs(storageDir)).toEqual([]);
     runScript(["cleanup", "--dir", wdLost], { env });
     expect(existsSync(wdLost)).toBe(false);
+
+    // 4. Git spawn errors (ENOENT) inside push:
+    // 4a. Before push starts (during fresh clone): exits 1 on stderr and rolls back workdir.
+    runGit(["--git-dir", originDir, "update-ref", "refs/heads/main", base], { env });
+    const wdSpawnPrePush = join(root, "ship-spawn-pre-push");
+    const commonSpawnPrePush = ["--repo", REPO_SLUG, "--dir", wdSpawnPrePush];
+    runScript(["clone", ...commonSpawnPrePush], { env });
+    runScript(
+      ["verify", ...commonSpawnPrePush, "--target", "main", "--branch", "crew", "--sha", sha],
+      { env },
+    );
+    const prePushSpawnErrEnv = makeIsolatedGitShimEnv(
+      root,
+      "spawn-err-pre-push",
+      env,
+      [
+        'for arg in "$@"; do',
+        '  if [ "$arg" = "check-ref-format" ]; then "$REAL_GIT" "$@"; rc=$?; rm -f "$0"; exit $rc; fi',
+        "done",
+        'exec "$REAL_GIT" "$@"',
+      ].join("\n"),
+    );
+    const spawnPrePush = runScript(
+      ["push", ...commonSpawnPrePush, "--target", "main", "--sha", sha],
+      { env: prePushSpawnErrEnv, allowFailure: true },
+    );
+    expect(spawnPrePush.status).toBe(1);
+    expect(spawnPrePush.stdout).toBe("");
+    expect(spawnPrePush.stderr).toContain("failed to execute git");
+    expect(existsSync(wdSpawnPrePush)).toBe(false);
+    expect(listEphemeralDirs(storageDir)).toEqual([]);
+
+    // 4b. On the `git push` spawn itself: exits 4 (`status: landing-uncertain`) without rolling back.
+    const wdSpawnAtPush = join(root, "ship-spawn-at-push");
+    const commonSpawnAtPush = ["--repo", REPO_SLUG, "--dir", wdSpawnAtPush];
+    runScript(["clone", ...commonSpawnAtPush], { env });
+    runScript(
+      ["verify", ...commonSpawnAtPush, "--target", "main", "--branch", "crew", "--sha", sha],
+      { env },
+    );
+    const atPushSpawnErrEnv = makeIsolatedGitShimEnv(
+      root,
+      "spawn-err-at-push",
+      env,
+      [
+        'for arg in "$@"; do',
+        '  if [ "$arg" = "merge-base" ]; then "$REAL_GIT" "$@"; rc=$?; rm -f "$0"; exit $rc; fi',
+        "done",
+        'exec "$REAL_GIT" "$@"',
+      ].join("\n"),
+    );
+    const spawnAtPush = runScript(
+      ["push", ...commonSpawnAtPush, "--target", "main", "--sha", sha],
+      { env: atPushSpawnErrEnv, allowFailure: true },
+    );
+    expect(spawnAtPush.status).toBe(4);
+    expect(spawnAtPush.stdout).toContain("status: landing-uncertain");
+    expect(spawnAtPush.stdout).toContain("failed to execute git");
+    expect(spawnAtPush.stderr).toBe("");
+    const atPushEphemeral = parseField(spawnAtPush.stdout, "ephemeral_dir");
+    expect(existsSync(atPushEphemeral)).toBe(true);
+    expect(existsSync(join(wdSpawnAtPush, "bare.git"))).toBe(true);
+    runScript(["cleanup", "--dir", atPushEphemeral], { env });
+    runScript(["cleanup", "--dir", wdSpawnAtPush], { env });
+
+    // 4c. After `git push` ran (and landed!) then failed, follow-up `fetch` hits ENOENT:
+    // exits 4 (`status: landing-uncertain`) and keeps both workdir and ephemeral_dir.
+    const wdSpawnPostPush = join(root, "ship-spawn-post-push");
+    const commonSpawnPostPush = ["--repo", REPO_SLUG, "--dir", wdSpawnPostPush];
+    runScript(["clone", ...commonSpawnPostPush], { env });
+    runScript(
+      ["verify", ...commonSpawnPostPush, "--target", "main", "--branch", "crew", "--sha", sha],
+      { env },
+    );
+    const postPushSpawnErrEnv = makeIsolatedGitShimEnv(
+      root,
+      "spawn-err-post-push",
+      env,
+      [
+        'for arg in "$@"; do',
+        '  if [ "$arg" = "push" ]; then "$REAL_GIT" "$@"; rm -f "$0"; echo "connection reset" >&2; exit 128; fi',
+        "done",
+        'exec "$REAL_GIT" "$@"',
+      ].join("\n"),
+    );
+    const spawnPostPush = runScript(
+      ["push", ...commonSpawnPostPush, "--target", "main", "--sha", sha],
+      { env: postPushSpawnErrEnv, allowFailure: true },
+    );
+    expect(spawnPostPush.status).toBe(4);
+    expect(spawnPostPush.stdout).toContain("status: landing-uncertain");
+    expect(spawnPostPush.stdout).toContain("failed to execute git");
+    expect(spawnPostPush.stderr).toBe("");
+    const postPushEphemeral = parseField(spawnPostPush.stdout, "ephemeral_dir");
+    expect(existsSync(postPushEphemeral)).toBe(true);
+    expect(existsSync(join(wdSpawnPostPush, "bare.git"))).toBe(true);
+    expect(existsSync(join(wdSpawnPostPush, "verified.json"))).toBe(true);
+    expect(runGit(["--git-dir", originDir, "rev-parse", "refs/heads/main"], { env }).stdout).toBe(
+      sha,
+    );
+    expect(
+      runScript(["confirm", ...commonSpawnPostPush, "--target", "main", "--sha", sha], { env })
+        .stdout,
+    ).toContain("status: confirmed");
+    runScript(["cleanup", "--dir", postPushEphemeral], { env });
+    runScript(["cleanup", "--dir", wdSpawnPostPush], { env });
+    expect(listEphemeralDirs(storageDir)).toEqual([]);
   });
 });
