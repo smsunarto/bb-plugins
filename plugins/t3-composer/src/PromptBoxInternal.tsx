@@ -78,6 +78,10 @@ import { isImeComposing, isNonImeKey } from "@/lib/ime-keyboard";
 import { observeSharedResize } from "@/lib/shared-resize-observer";
 import { cn } from "@/lib/utils";
 import { AttachmentPreview } from "./AttachmentPreview";
+import {
+  promptSuggestionToAccept,
+  usePromptSuggestion,
+} from "./prompt-suggestion/usePromptSuggestion";
 import { areDraftsEqual, isDraftEmpty } from "./composer-draft";
 import {
   commandMentionTarget,
@@ -1268,9 +1272,25 @@ export function PromptBoxInternal({
     compact?.when === "always" &&
     (!showVoiceActionGroup ||
       (value.trim().length === 0 && attachments.length === 0 && !pendingUploads?.length));
-  const effectivePlaceholder = showCompactLayout ? compact.placeholder : placeholder;
   const composerKey = composer.key;
   const composerInputLocked = renderer.inputLocked;
+  const suggestionThreadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
+  const { suggestion: offeredPromptSuggestion, dismiss: dismissPromptSuggestion } =
+    usePromptSuggestion({
+      threadId: suggestionThreadId,
+      isRunning,
+      isSubmitting,
+      inputLocked: composerInputLocked,
+      isDraftEmpty: value.length === 0 && mentionRanges.length === 0,
+      hasAttachments: attachments.length > 0,
+      hasPendingUploads: Boolean(pendingUploads?.length),
+      isCompactLayout: showCompactLayout,
+      isVoiceActive: showVoiceActionGroup,
+      isDisabled: submitDisabled,
+    });
+  const basePlaceholder = showCompactLayout ? compact.placeholder : placeholder;
+  // Suppress TipTap's CSS placeholder while our ghost-text overlay renders in the same grid cell.
+  const effectivePlaceholder = offeredPromptSuggestion !== null ? "" : basePlaceholder;
   const composerLayout = showCompactLayout ? "compact" : "expanded";
   const composerScopeKey = JSON.stringify(composer.scope);
   const decorationSources = renderer.decorationSources;
@@ -1612,7 +1632,7 @@ export function PromptBoxInternal({
       immediatelyRender: false,
       editorProps: {
         attributes: {
-          "aria-label": effectivePlaceholder,
+          "aria-label": basePlaceholder,
           "data-placeholder": effectivePlaceholder,
           ...(modifierSubmitAction
             ? {
@@ -1952,11 +1972,11 @@ export function PromptBoxInternal({
     placeholderRef.current = effectivePlaceholder;
     if (!editor) return;
 
-    editor.view.dom.setAttribute("aria-label", effectivePlaceholder);
+    editor.view.dom.setAttribute("aria-label", basePlaceholder);
     editor.view.dom.setAttribute("data-placeholder", effectivePlaceholder);
     editor.view.dom.setAttribute("enterkeyhint", editorEnterKeyHint);
     editor.view.dispatch(editor.state.tr);
-  }, [editor, editorEnterKeyHint, effectivePlaceholder]);
+  }, [basePlaceholder, editor, editorEnterKeyHint, effectivePlaceholder]);
 
   useEffect(() => {
     if (!editor) return;
@@ -2881,6 +2901,35 @@ export function PromptBoxInternal({
     [history, scheduleRevealEditorSelection, syncTriggerState],
   );
 
+  const acceptPromptSuggestion = useCallback(
+    (suggestion: string | null): boolean => {
+      const currentEditor = editorRef.current;
+      const liveText =
+        currentEditor && !currentEditor.isDestroyed
+          ? promptEditorValueFromDoc(currentEditor.state.doc).text
+          : valueRef.current;
+      const accepted = promptSuggestionToAccept(
+        suggestion,
+        liveText.length > 0 ? liveText : valueRef.current,
+      );
+      if (accepted === null) return false;
+      if (!currentEditor || currentEditor.isDestroyed) {
+        onChangeRef.current(accepted, []);
+        return true;
+      }
+      const insertion = currentEditor.chain();
+      if (!isPointerCoarse) insertion.focus("end");
+      insertion.insertContent(accepted).run();
+      if (!isPointerCoarse) scheduleRevealEditorSelection();
+      return true;
+    },
+    [isPointerCoarse, scheduleRevealEditorSelection],
+  );
+
+  const handleAcceptOfferedPromptSuggestion = useCallback(() => {
+    acceptPromptSuggestion(offeredPromptSuggestion);
+  }, [acceptPromptSuggestion, offeredPromptSuggestion]);
+
   const collapsePromptBox = useCallback(() => {
     if (!onCollapse) return;
     blurPromptEditor(editorRef.current);
@@ -2985,12 +3034,32 @@ export function PromptBoxInternal({
       }
 
       if (isNonImeKey(event, "Escape")) {
+        if (offeredPromptSuggestion !== null && valueRef.current.length === 0) {
+          event.preventDefault();
+          dismissPromptSuggestion();
+          return true;
+        }
         if (onEscape) {
           onEscape();
           return true;
         }
         blurPromptEditor(currentEditor);
         return true;
+      }
+
+      if (
+        isNonImeKey(event, "Tab") &&
+        !showTypeaheadMenu &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        offeredPromptSuggestion !== null
+      ) {
+        if (acceptPromptSuggestion(offeredPromptSuggestion)) {
+          event.preventDefault();
+          return true;
+        }
       }
 
       if (history) {
@@ -3067,15 +3136,18 @@ export function PromptBoxInternal({
       return true;
     },
     [
+      acceptPromptSuggestion,
       activeSuggestions,
       applyHistoryDraft,
       applyTrigger,
       chooseSuggestion,
+      dismissPromptSuggestion,
       dispatchAppCommandKey,
       handleComposerMenuKeyDown,
       history,
       historySession,
       isPointerCoarse,
+      offeredPromptSuggestion,
       onEscape,
       onModifierSubmit,
       postCompositionKeyDownEvents,
@@ -3255,6 +3327,9 @@ export function PromptBoxInternal({
               minHeight={minHeight}
               layout={surface === "new-thread" ? "root-compose" : "thread"}
               resolveMentionLink={mentionResolveLink}
+              promptSuggestion={offeredPromptSuggestion}
+              isPointerCoarse={isPointerCoarse}
+              onAcceptPromptSuggestion={handleAcceptOfferedPromptSuggestion}
             />
           </div>
 
