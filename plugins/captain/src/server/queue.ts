@@ -24,6 +24,7 @@ import {
   type ListedThread,
 } from "./crew.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
+import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import { NOTICE, type Ask } from "./store.ts";
 import { TasksError, type CrewRow } from "./tasks-client.ts";
@@ -131,6 +132,7 @@ export function askItems(
 }
 
 function askItem(ask: Ask): AskItem {
+  const ship = ask.kind === "ship" ? parseStoredShipSummary(ask.shipData, ask.head) : null;
   return {
     kind: "ask",
     key: `ask:${ask.id}`,
@@ -142,6 +144,9 @@ function askItem(ask: Ask): AskItem {
     task: ask.taskKey,
     since: ask.askedAt,
     answer: ask.answer,
+    ...(ask.head === null ? {} : { head: ask.head }),
+    ...(ask.verdict === null ? {} : { verdict: ask.verdict }),
+    ...(ship === null ? {} : { ship }),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,
   };

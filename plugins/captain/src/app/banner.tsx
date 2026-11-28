@@ -44,6 +44,7 @@ import { Icon } from "./components/ui/icon.tsx";
 import { Input } from "./components/ui/input.tsx";
 import { cn } from "./lib/utils.ts";
 import { useOverviewOnOpen } from "./overview-default.ts";
+import { ShipAskBody } from "./ship-ask.tsx";
 
 const NO_INPUT = {};
 type ItemUi = { key: string | null; other: string | null; error: string | null; planOpen: boolean };
@@ -91,7 +92,14 @@ function OverviewOnOpen({ threadId, isCaptain }: { threadId: string; isCaptain: 
   return isCaptain === false ? null : <span ref={anchor} hidden data-captain-overview-anchor="" />;
 }
 
-export type Action = { label: string; run: () => void; primary?: boolean; recommended?: boolean };
+export type Action = {
+  label: string;
+  run: () => void;
+  primary?: boolean;
+  recommended?: boolean;
+  /** Hover tooltip describing what the action does and its shortcut when applicable. */
+  tooltip?: string;
+};
 
 function Banner({ captainId }: { captainId: string }) {
   const input = useMemo(() => ({ captainId }), [captainId]);
@@ -320,7 +328,15 @@ function Queue({
           className="mt-px size-3.5 shrink-0 text-warning-text"
         />
         <Heading item={item} asksError={asksError} crewError={crewError} />
-        {detail ? (
+        {kind === "ship" && item.kind === "ask" ? (
+          <ShipAskBody
+            key={item.key}
+            captainId={captainId}
+            item={item}
+            disabled={sending || pending}
+            onAnswer={(choice) => void answer(item.id, choice)}
+          />
+        ) : detail ? (
           <div className="col-start-2 min-w-0">
             {plan ? (
               <div
@@ -483,15 +499,21 @@ function AnswerRow({
       ) : null}
       <CompactButton
         type="button"
-        size="icon-sm"
+        size="sm"
         variant="outline"
-        className={cn(TAP, surface.bannerHover, "text-muted-foreground hover:text-foreground")}
-        aria-label="Later"
+        className={cn(
+          TAP,
+          MOBILE_ANSWER,
+          surface.bannerHover,
+          "text-muted-foreground hover:text-foreground",
+        )}
         aria-keyshortcuts="L"
-        aria-description="Hide for an hour"
+        aria-description="Hide for an hour without answering"
+        title="Remind me later — hide for an hour without answering (L)"
         onClick={later}
       >
-        <Icon name="Clock" aria-hidden className="size-3.5!" />
+        <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
+        <span>Remind me later</span>
       </CompactButton>
       {showOther ? (
         <CompactButton
@@ -850,6 +872,7 @@ export function ActionButton({
         className,
       )}
       aria-keyshortcuts={shortcuts && index < 9 ? String(index + 1) : undefined}
+      {...(bannerKind && action.tooltip !== undefined ? { title: action.tooltip } : {})}
       onClick={action.run}
     >
       {bannerKind && action.recommended ? (
@@ -1049,13 +1072,35 @@ export function itemActions(
 ): Action[] {
   switch (item.kind) {
     case "ask":
-      return item.options.map((option, index) => ({
-        label: option,
-        run: () => ctx.answer(item.id, option),
-        primary: index === 0,
-        // A Captain lists its recommendation first.
-        recommended: index === 0,
-      }));
+      return item.options.map((option, index) => {
+        const keyHint = index < 9 ? ` (${index + 1})` : "";
+        if (item.askKind === "ship" && option === "Merge") {
+          return {
+            label: "Merge",
+            run: () => ctx.answer(item.id, option),
+            primary: index === 0,
+            recommended: index === 0,
+            tooltip: `Merge — ship this reviewed head${keyHint}`,
+          };
+        }
+        if (item.askKind === "ship" && option === "Hold") {
+          return {
+            label: "Don’t merge",
+            run: () => ctx.answer(item.id, option),
+            primary: index === 0,
+            recommended: index === 0,
+            tooltip: `Don’t merge — keep open without shipping${keyHint}`,
+          };
+        }
+        return {
+          label: option,
+          run: () => ctx.answer(item.id, option),
+          primary: index === 0,
+          // A Captain lists its recommendation first.
+          recommended: index === 0,
+          tooltip: `${option}${keyHint}`,
+        };
+      });
     case "blocked":
       return [
         { label: "Open thread", primary: true, run: () => ctx.navigate.toThread(item.threadId) },

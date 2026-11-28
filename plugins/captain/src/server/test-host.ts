@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll } from "vitest";
 import type { z } from "zod";
+import { EMPTY_CHECKS, type ShipDataProvider } from "./ship-data.ts";
 import { start, type StartOptions } from "./server.ts";
 
 export const SERVER_HOST = "host_server";
@@ -128,7 +129,24 @@ export type FakeOptions = {
   tasksPollMs?: number;
   /** Override the bb server's time zone for default routines. */
   defaultTimezone?: string;
+  /** Override GitHub/git ship-data reads; defaults to an offline stub that never calls `gh`. */
+  shipData?: ShipDataProvider;
 };
+
+/** Offline test default so unit tests never shell out to live GitHub. */
+function noopShipDataProvider(): ShipDataProvider {
+  return {
+    readPullRequest: async () => null,
+    findPullRequestForHead: async () => null,
+    readDefaultBranch: async () => "main",
+    readCompare: async () => {
+      throw new Error("ship data unavailable in test host");
+    },
+    readFilePatch: async () => null,
+    readChecks: async () => EMPTY_CHECKS,
+    readBranchHead: async () => null,
+  };
+}
 
 /** One provider as bb's `providers.list` reports it, in the fields Captain reads. */
 export type FakeProvider = {
@@ -376,6 +394,16 @@ export async function captainHost(options: FakeOptions = {}) {
     calls: [] as { method: string; input: unknown }[],
     tasks: [] as FakeTask[],
     taskThreads: [] as FakeTaskThread[],
+    pullRequests: new Map<
+      string,
+      {
+        url: string;
+        number: number;
+        title: string;
+        state: "open" | "draft" | "merged" | "closed";
+        threadIds: string[];
+      }[]
+    >(),
     comments: [] as FakeComment[],
     fieldDefinitions: new Map<string, string[]>(),
     delegateMode: "ok" as DelegateMode,
@@ -669,7 +697,12 @@ export async function captainHost(options: FakeOptions = {}) {
         return {
           taskThreads: tasks.taskThreads
             .filter((row) => row.taskId === input["taskId"])
-            .map(({ threadId, liveStatus }) => ({ threadId, liveStatus })),
+            .map(({ threadId, liveStatus, presetName }) => ({ threadId, liveStatus, presetName })),
+        };
+      case "listTaskPullRequests":
+        return {
+          pullRequests: tasks.pullRequests.get(String(input["taskId"])) ?? [],
+          unavailableThreadIds: [],
         };
       case "createTask": {
         const project = tasks.projects.find((entry) => entry.id === input["projectId"]);
@@ -790,7 +823,19 @@ export async function captainHost(options: FakeOptions = {}) {
       }
       case "listComments":
         return {
-          comments: tasks.comments.filter((comment) => comment.taskId === input["taskId"]),
+          comments: tasks.comments
+            .filter((comment) => comment.taskId === input["taskId"])
+            .map((comment) =>
+              Object.assign({}, comment, {
+                source:
+                  typeof comment.source === "object" && comment.source !== null
+                    ? comment.source
+                    : {
+                        ...(comment.source === undefined ? {} : { kind: comment.source }),
+                        ...(comment.threadId === undefined ? {} : { threadId: comment.threadId }),
+                      },
+              }),
+            ),
         };
       default:
         throw new Error(`unexpected Tasks method ${method}`);
@@ -1143,6 +1188,7 @@ export async function captainHost(options: FakeOptions = {}) {
     ...(options.fallbackCheck === undefined ? {} : { fallbackCheck: options.fallbackCheck }),
     driveScanMs: options.driveScanMs ?? 40,
     tasksPollMs: options.tasksPollMs ?? 40,
+    shipData: options.shipData ?? noopShipDataProvider(),
   };
   let server = await start(host.bb, startOptions);
   await server.ready;

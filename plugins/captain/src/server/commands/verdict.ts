@@ -143,19 +143,27 @@ export function verdictCommand(deps: CommandDeps) {
           notes.push(...(await supersedeShipAsks(deps, captain, task, { value, head })));
         }
         if (input.options.ship && head !== null && isShipVerdict(value)) {
+          const detail = [
+            `Review ${value} at ${head}.`,
+            reason,
+            "Merge lets the Captain ship it at that head: merge its PR, or fast-forward the target branch for a direct-ship repo. Hold keeps it open.",
+          ]
+            .filter((part) => part !== null)
+            .join(" ");
+          // Skip snapshot capture if an identical open ship ask already exists.
+          const existing = deps.store.findOpenShipAsk(captain.threadId, task.key, head, value);
+          const captured =
+            existing !== null
+              ? null
+              : await deps.ship.capture(deps, captain, { task, head, verdict: value, detail });
           const opened = await openAsk(deps, captain, {
             kind: "ship",
             task,
             head,
             verdict: value,
+            shipData: captured === null ? null : JSON.stringify(captured),
             text: shipText(task.key, task.title),
-            detail: [
-              `Review ${value} at ${head}.`,
-              reason,
-              "Merge lets the Captain ship it at that head: merge its PR, or fast-forward the target branch for a direct-ship repo. Hold keeps it open.",
-            ]
-              .filter((part) => part !== null)
-              .join(" "),
+            detail,
             options: [],
           });
           items.push(opened.item);

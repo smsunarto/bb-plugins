@@ -11,6 +11,7 @@ import { z } from "zod";
 import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
 import { ASK_KINDS } from "./queue.ts";
+import { shipDiffResultSchema, shipReviewResultSchema, shipSummarySchema } from "./ship.ts";
 import {
   ROUTINE_ACTIONS,
   ROUTINE_INSTRUCTION_MAX,
@@ -37,6 +38,9 @@ const askItem = z
     task: z.string().nullable(),
     since: z.number(),
     answer: z.string().nullable(),
+    head: z.string().nullable().optional(),
+    verdict: z.enum(["passed", "skipped"]).nullable().optional(),
+    ship: shipSummarySchema.nullable().optional(),
     ...defer,
   })
   .strict();
@@ -612,6 +616,23 @@ export const captainContract = defineRpcContract({
       "Set a live Captain's sidebar icon to a bb icon name or an image data URL; null restores the default Captain glyph.",
     input: z.object({ captainId: threadId, icon: iconChoiceSchema }).strict(),
     output: captainIconSchema,
+  },
+  /** Live review data for one ship ask at its exact recorded head: PR/target, commits, files, review rounds, CI checks, and head-moved status. */
+  shipReview: {
+    input: z.object({ captainId: threadId, askId }).strict(),
+    output: shipReviewResultSchema,
+    tags: ({ captainId }) => [asksTag(captainId)],
+  },
+  /** Unified file patch(es) for one ship ask at its exact recorded head: one file when `path` is named, or all files when null. */
+  shipDiff: {
+    input: z
+      .object({
+        captainId: threadId,
+        askId,
+        path: z.string().min(1).max(1024).nullable(),
+      })
+      .strict(),
+    output: shipDiffResultSchema,
   },
 });
 

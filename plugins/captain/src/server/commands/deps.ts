@@ -4,6 +4,7 @@ import type { Drive } from "../drive.ts";
 import type { Fields } from "../fields.ts";
 import type { Registry } from "../registry.ts";
 import type { Routines } from "../routines.ts";
+import type { ShipService } from "../ship-data.ts";
 import type { TaskGuard } from "../spawn.ts";
 import type { Store } from "../store.ts";
 import type { TasksClient } from "../tasks-client.ts";
@@ -26,6 +27,8 @@ export type CommandDeps = {
   taskGuard: TaskGuard;
   /** Scheduled messages to a Captain, scheduled by bb Automations. */
   routines: Routines;
+  /** Captures and reads reviewable PR/git data for ship asks, pinned to each ask's head. */
+  ship: ShipService;
 };
 
 export const JSON_OPTION = {

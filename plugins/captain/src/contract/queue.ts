@@ -4,6 +4,8 @@
  * without the server.
  */
 
+import type { ShipSummary } from "./ship.ts";
+
 export const ASK_KINDS = ["decision", "ship", "access", "improve"] as const;
 export type AskKind = (typeof ASK_KINDS)[number];
 
@@ -22,6 +24,12 @@ export type AskItem = {
   since: number;
   /** Set once answered; the item stays, `Sending…`, until the Captain has it. */
   answer: string | null;
+  /** Full 40-hex commit id a ship ask covers; null or absent for other kinds. */
+  head?: string | null;
+  /** Review verdict a ship ask covers; null or absent for other kinds. */
+  verdict?: "passed" | "skipped" | null;
+  /** Cached ship summary captured when `verdict --ship` opened the ask, if any. */
+  ship?: ShipSummary | null;
   snoozedUntil: number | null;
   skipOrder: number | null;
 };

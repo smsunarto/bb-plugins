@@ -5,6 +5,7 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { QueueItem } from "../contract/queue.ts";
 import { asksTag, captainContract } from "../contract/rpc.ts";
+import type { ShipDiffResult, ShipReviewResult, ShipSummary } from "../contract/ship.ts";
 import { useNow } from "./banner.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
@@ -52,6 +53,15 @@ function render(
       answer: string;
     }) => Promise<{ state: "answered"; warnings: string[] }>;
     panelTabs?: unknown;
+    shipReview?: (input: {
+      captainId: string;
+      askId: string;
+    }) => ShipReviewResult | Promise<ShipReviewResult>;
+    shipDiff?: (input: {
+      captainId: string;
+      askId: string;
+      path: string | null;
+    }) => ShipDiffResult | Promise<ShipDiffResult>;
   } = {},
 ) {
   const calls: Calls = [];
@@ -77,6 +87,21 @@ function render(
         (input) => options.resolve?.(input) ?? { state: "answered", warnings: [] },
       ),
       defer: log("defer", () => ({ snoozedUntil: null, skipOrder: null })),
+      shipReview: log(
+        "shipReview",
+        (input) =>
+          options.shipReview?.(input) ?? { summary: null, unavailableReason: "no test fixture" },
+      ),
+      shipDiff: log(
+        "shipDiff",
+        (input) =>
+          options.shipDiff?.(input) ?? {
+            head: null,
+            files: [],
+            truncated: false,
+            unavailableReason: "no diff fixture",
+          },
+      ),
     } as never,
     ...(options.sdk === undefined ? {} : { sdk: options.sdk as never }),
     ...(options.panelTabs === undefined
@@ -165,17 +190,19 @@ test("keys: a number answers, S skips, L hides it, Enter on the banner picks the
   );
 });
 
-test("answer shortcuts use accessible attributes, with an icon-only Later and no visible Skip", async () => {
+test("answer shortcuts use accessible attributes, with a labeled Remind me later and no visible Skip", async () => {
   const { slot } = render(CAPTAIN, [decision]);
   await slot.findByTestId("captain-needs-you");
   ["Redis", "SQLite", "No cache"].forEach((name, index) => {
     const button = slot.getByRole("button", { name: new RegExp(name, "u") });
     expect(button.getAttribute("aria-keyshortcuts")).toBe(String(index + 1));
+    expect(button.getAttribute("title")).toContain(`(${index + 1})`);
     expect(button.textContent).not.toMatch(/\d/u);
   });
-  const later = slot.getByRole("button", { name: "Later" });
+  const later = slot.getByRole("button", { name: "Remind me later" });
   expect(later.getAttribute("aria-keyshortcuts")).toBe("L");
-  expect(later.textContent).toBe("");
+  expect(later.getAttribute("title")).toContain("(L)");
+  expect(later.textContent).toBe("Remind me later");
   expect(slot.queryByRole("button", { name: "Skip" })).toBeNull();
 });
 
@@ -183,7 +210,7 @@ test("unfocused and pointer-focused controls do not arm letter or number shortcu
   const { slot, of } = render(CAPTAIN, [decision]);
   const card = await slot.findByTestId("captain-needs-you");
   fireEvent.keyDown(card, { key: "1" });
-  const later = slot.getByRole("button", { name: "Later" });
+  const later = slot.getByRole("button", { name: "Remind me later" });
   fireEvent.pointerDown(later);
   const matches = later.matches.bind(later);
   const pointerFocus = vi
@@ -200,7 +227,7 @@ test("unfocused and pointer-focused controls do not arm letter or number shortcu
 test("Enter picks the recommended option only when the banner itself has focus", async () => {
   const { slot, of } = render(CAPTAIN, [decision]);
   const card = await slot.findByTestId("captain-needs-you");
-  fireEvent.keyDown(slot.getByRole("button", { name: /Later/u }), { key: "Enter" });
+  fireEvent.keyDown(slot.getByRole("button", { name: /Remind me later/u }), { key: "Enter" });
   act(() => card.focus());
   fireEvent.keyDown(card, { key: "Enter" });
   await waitFor(() =>
@@ -228,27 +255,117 @@ test("an answer the Captain does not have yet shows Sending… and no answer but
   const card = await slot.findByTestId("captain-needs-you");
   expect(card.textContent).toContain('Answered "SQLite" · Sending…');
   expect(slot.queryByRole("button", { name: /Redis/u })).toBeNull();
-  expect(slot.queryByRole("button", { name: "Later" })).toBeNull();
+  expect(slot.queryByRole("button", { name: "Remind me later" })).toBeNull();
 });
 
-test("a ship ask offers no Other…, and More expands the full detail", async () => {
-  const ship = { ...decision, askKind: "ship", options: ["Merge", "Hold"] } as QueueItem;
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [ship]);
-    const card = await slot.findByTestId("captain-needs-you");
-    expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
-    expect(card.textContent).toContain("Redis is shared.");
-    const more = slot.getByRole("button", { name: "More" });
-    expect(more.getAttribute("aria-expanded")).toBe("false");
-    act(() => more.click());
-    const less = slot.getByRole("button", { name: "Less" });
-    expect(less.getAttribute("aria-expanded")).toBe("true");
-    act(() => less.click());
-    expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
-  } finally {
-    layout.restore();
-  }
+test("a ship ask offers no Other…, shows its reviewable work, and opens diffs in bb", async () => {
+  const head = "99067ca2ac4a992b01eaef221a8728122aad0213";
+  const summary: ShipSummary = {
+    head,
+    targetBranch: "main",
+    repo: "smsunarto/bb-plugins",
+    pr: {
+      number: 285,
+      title: "fix(captain): direct-ship script follow-ups (BBP-155)",
+      url: "https://github.com/smsunarto/bb-plugins/pull/285",
+      state: "draft",
+      baseBranch: "main",
+      headSha: head,
+    },
+    verdict: "passed",
+    reviewRounds: 1,
+    note: null,
+    commits: [{ sha: head, subject: "fix(captain): address direct-ship follow-ups" }],
+    commitsTruncated: false,
+    files: [
+      {
+        path: "plugins/captain/skills/captain-ship/SKILL.md",
+        previousPath: null,
+        status: "modified",
+        additions: 3,
+        deletions: 3,
+        binary: false,
+      },
+      {
+        path: "plugins/captain/skills/captain-ship/scripts/direct-ship.mjs",
+        previousPath: null,
+        status: "modified",
+        additions: 132,
+        deletions: 39,
+        binary: false,
+      },
+    ],
+    filesTruncated: false,
+    totalAdditions: 135,
+    totalDeletions: 42,
+    checks: {
+      status: "passed",
+      passed: 4,
+      pending: 0,
+      failed: 0,
+      total: 4,
+      items: [{ name: "Test", state: "passed", url: null }],
+    },
+    headMoved: null,
+    unavailableReason: null,
+    diffAvailable: true,
+  };
+  const shipItem: QueueItem = {
+    ...decision,
+    askKind: "ship",
+    text: "Merge BBP-155: Direct-ship script follow-ups",
+    detail: `Review passed at ${head}. Merges PR #285 into main. Merge lets the Captain ship it at that head. Hold keeps it open.`,
+    options: ["Merge", "Hold"],
+    head,
+    verdict: "passed",
+    ship: summary,
+  };
+  const { slot, of } = render(CAPTAIN, [shipItem], {
+    shipReview: () => ({ summary, unavailableReason: null }),
+    shipDiff: ({ path }) => ({
+      head,
+      files: summary.files
+        .filter((file) => path === null || file.path === path)
+        .map((file) =>
+          Object.assign({}, file, {
+            patch: `@@ -1,1 +1,2 @@\n-old\n+new in ${file.path}`,
+            truncated: false,
+            unavailableReason: null,
+          }),
+        ),
+      truncated: false,
+      unavailableReason: null,
+    }),
+  });
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
+  // Prose boilerplate no longer leads; PR link, commits, files, verdict & checks show.
+  expect(card.textContent).not.toContain("Merge lets the Captain ship it");
+  const prLink = slot.getByRole("link", { name: /#285/u });
+  expect(prLink.getAttribute("href")).toBe("https://github.com/smsunarto/bb-plugins/pull/285");
+  expect(card.textContent).toContain("Review passed · 1 round");
+  expect(card.textContent).toContain("4 checks passed");
+  expect(card.textContent).toContain("fix(captain): address direct-ship follow-ups");
+  expect(card.textContent).toContain("+132");
+  expect(card.textContent).toContain("−39");
+
+  // Clicking a file opens the in-bb diff dialog for that exact file.
+  fireEvent.click(
+    slot.getByRole("button", {
+      name: "Open diff for plugins/captain/skills/captain-ship/SKILL.md",
+    }),
+  );
+  const diffEl = await slot.findByTestId("bb-diff");
+  expect(diffEl.getAttribute("data-path")).toBe("plugins/captain/skills/captain-ship/SKILL.md");
+  expect(of("shipDiff").at(-1)?.input).toEqual({
+    captainId: CAPTAIN,
+    askId: "a1",
+    path: "plugins/captain/skills/captain-ship/SKILL.md",
+  });
+
+  // Switching to All files loads the whole diff.
+  fireEvent.click(slot.getByRole("tab", { name: "All files (2)" }));
+  await waitFor(() => expect(slot.getAllByTestId("bb-diff")).toHaveLength(2));
 });
 
 /**
@@ -596,10 +713,10 @@ test("a click on a chip in the collapsed detail acts and leaves the detail as it
   }
 });
 
-test("the Later icon defers the item on show", async () => {
+test("the Remind me later button defers the item on show", async () => {
   const { slot, of } = render(CAPTAIN, [decision]);
   await slot.findByTestId("captain-needs-you");
-  act(() => slot.getByRole("button", { name: "Later" }).click());
+  act(() => slot.getByRole("button", { name: "Remind me later" }).click());
   await waitFor(() =>
     expect(of("defer").map((call) => call.input)).toEqual([
       { captainId: CAPTAIN, key: "ask:a1", action: "later" },
@@ -737,18 +854,138 @@ test("a Captain's closed panel is never opened by the banner", async () => {
   expect(slot.inspection.experimental_panelCalls).toEqual([]);
 });
 
-test("a ship panel does not answer on implicit Enter, and its Merge and Hold actions still work", async () => {
+test("a ship panel does not answer on implicit Enter, uses plain action labels with tooltips, and Merge/Don't merge + shortcuts work", async () => {
   const ship = { ...decision, askKind: "ship", options: ["Merge", "Hold"] } as const;
   const { slot, of } = render(CAPTAIN, [{ ...ship, options: [...ship.options] }]);
   const card = await slot.findByTestId("captain-needs-you");
   act(() => card.focus());
   fireEvent.keyDown(card, { key: "Enter" });
   expect(of("resolveAsk")).toEqual([]);
-  expect(slot.getByRole("button", { name: "Merge Recommended" })).toBeDefined();
-  fireEvent.click(slot.getByRole("button", { name: "Hold" }));
+  const mergeBtn = slot.getByRole("button", { name: "Merge Recommended" });
+  const dontMergeBtn = slot.getByRole("button", { name: "Don’t merge" });
+  const remindBtn = slot.getByRole("button", { name: "Remind me later" });
+  expect(mergeBtn.getAttribute("title")).toContain("(1)");
+  expect(dontMergeBtn.getAttribute("title")).toContain("(2)");
+  expect(remindBtn.getAttribute("title")).toContain("(L)");
+  fireEvent.click(dontMergeBtn);
   await waitFor(() =>
     expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a1", answer: "Hold" }]),
   );
+});
+
+test.each([
+  { status: "passed" as const, expectedText: "3 checks passed", variantStatus: "passed" },
+  { status: "pending" as const, expectedText: "1/3 checks pending", variantStatus: "pending" },
+  { status: "failed" as const, expectedText: "1 check failed (Test)", variantStatus: "failed" },
+])(
+  "ship ask shows distinct CI check status badge for $status",
+  async ({ status, expectedText, variantStatus }) => {
+    const head = "a".repeat(40);
+    const summary: ShipSummary = {
+      head,
+      targetBranch: "main",
+      repo: "smsunarto/bb-plugins",
+      pr: null,
+      verdict: "passed",
+      reviewRounds: 2,
+      note: null,
+      commits: [{ sha: head, subject: "feat: direct ship change" }],
+      commitsTruncated: false,
+      files: [
+        {
+          path: "src/index.ts",
+          previousPath: null,
+          status: "modified",
+          additions: 5,
+          deletions: 1,
+          binary: false,
+        },
+      ],
+      filesTruncated: false,
+      totalAdditions: 5,
+      totalDeletions: 1,
+      checks: {
+        status,
+        passed: status === "passed" ? 3 : 2,
+        pending: status === "pending" ? 1 : 0,
+        failed: status === "failed" ? 1 : 0,
+        total: 3,
+        items: [
+          { name: "Lint", state: "passed", url: null },
+          { name: "Build", state: "passed", url: null },
+          { name: "Test", state: status, url: null },
+        ],
+      },
+      headMoved: null,
+      unavailableReason: null,
+      diffAvailable: true,
+    };
+    const shipItem: QueueItem = {
+      ...decision,
+      askKind: "ship",
+      options: ["Merge", "Hold"],
+      head,
+      verdict: "passed",
+      ship: summary,
+    };
+    const { slot } = render(CAPTAIN, [shipItem], {
+      shipReview: () => ({ summary, unavailableReason: null }),
+    });
+    const badge = await slot.findByTestId("ship-checks-badge");
+    expect(badge.getAttribute("data-check-status")).toBe(variantStatus);
+    expect(badge.textContent).toContain(expectedText);
+    // Direct ship shows target branch without PR link.
+    expect(slot.getByTestId("captain-ship-ask").textContent).toContain("Direct ship");
+    expect(slot.getByTestId("captain-ship-ask").textContent).toContain("Review passed · 2 rounds");
+  },
+);
+
+test("ship ask warns when head moved past recorded head while keeping recorded head files", async () => {
+  const head = "1".repeat(40);
+  const moved = "9".repeat(40);
+  const summary: ShipSummary = {
+    head,
+    targetBranch: "main",
+    repo: "smsunarto/bb-plugins",
+    pr: null,
+    verdict: "passed",
+    reviewRounds: 1,
+    note: null,
+    commits: [{ sha: head, subject: "reviewed commit" }],
+    commitsTruncated: false,
+    files: [
+      {
+        path: "src/reviewed.ts",
+        previousPath: null,
+        status: "added",
+        additions: 12,
+        deletions: 0,
+        binary: false,
+      },
+    ],
+    filesTruncated: false,
+    totalAdditions: 12,
+    totalDeletions: 0,
+    checks: { status: "none", passed: 0, pending: 0, failed: 0, total: 0, items: [] },
+    headMoved: { currentHead: moved, source: "branch" },
+    unavailableReason: null,
+    diffAvailable: true,
+  };
+  const shipItem: QueueItem = {
+    ...decision,
+    askKind: "ship",
+    options: ["Merge", "Hold"],
+    head,
+    verdict: "passed",
+    ship: summary,
+  };
+  const { slot } = render(CAPTAIN, [shipItem], {
+    shipReview: () => ({ summary, unavailableReason: null }),
+  });
+  const card = await slot.findByTestId("captain-ship-ask");
+  expect(card.textContent).toContain("Branch moved to 9999999");
+  expect(card.textContent).toContain("showing reviewed 1111111 only");
+  expect(card.textContent).toContain("reviewed.ts");
 });
 
 test("a Plan decision opens its full detail from the action row", async () => {
@@ -851,16 +1088,16 @@ test("a single line clipped horizontally offers More", async () => {
   }
 });
 
-test("Later comes before the accessible pen button and Other replaces the action row", async () => {
+test("Remind me later comes before the accessible pen button and Other replaces the action row", async () => {
   const { slot } = render(CAPTAIN, [decision]);
   const trigger = await slot.findByRole("button", { name: "Other…" });
-  const later = slot.getByRole("button", { name: "Later" });
+  const later = slot.getByRole("button", { name: "Remind me later" });
   expect(later.nextElementSibling).toBe(trigger);
   expect(trigger.querySelector("svg[aria-hidden=true]")).not.toBeNull();
   fireEvent.click(trigger);
   const input = slot.getByRole("textbox", { name: "Your answer" });
   expect(document.activeElement).toBe(input);
-  expect(slot.queryByRole("button", { name: "Later" })).toBeNull();
+  expect(slot.queryByRole("button", { name: "Remind me later" })).toBeNull();
   expect(slot.queryByRole("button", { name: "SQLite" })).toBeNull();
   fireEvent.keyDown(input, { key: "Escape" });
   const returned = slot.getByRole("button", { name: "Other…" });
@@ -1058,7 +1295,7 @@ test("clearing the final ask while crew is still loading leaves only an empty fr
   await slot.findByTestId("captain-needs-you");
   // Deferring the final ask clears items while crew has not resolved yet.
   currentAsks = [];
-  fireEvent.click(slot.getByRole("button", { name: "Later" }));
+  fireEvent.click(slot.getByRole("button", { name: "Remind me later" }));
   await waitFor(() => expect(slot.queryByTestId("captain-needs-you")).toBeNull());
 
   // Wrap rendered children in BB's host <section aria-label="captain"> to verify

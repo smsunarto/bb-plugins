@@ -40,6 +40,7 @@ export type AskDraft = {
   task: TasksTask | Blocker | null;
   head?: string | null;
   verdict?: ShipVerdict | null;
+  shipData?: string | null;
   text: string;
   detail: string | Refusal;
   options: string[];
@@ -264,6 +265,7 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
       kind: draft.kind,
       head,
       verdict,
+      shipData: draft.shipData ?? null,
       text,
       detail: draft.detail.trim(),
       options,
