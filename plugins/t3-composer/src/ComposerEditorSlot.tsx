@@ -66,7 +66,12 @@ export function ComposerEditorSlot({
       }}
     >
       <PromptMentionLinkContext.Provider value={resolveMentionLink ?? null}>
-        <div className={cn("grid h-full min-h-full", isCompactLayout && "items-center")}>
+        <div
+          className={cn(
+            "grid h-full min-h-full grid-cols-[minmax(0,1fr)]",
+            isCompactLayout && "items-center",
+          )}
+        >
           <EditorContent
             editor={editor}
             onKeyDown={(event) => {
@@ -78,7 +83,7 @@ export function ComposerEditorSlot({
             data-promptbox-editor-content=""
             data-promptbox-compact-content={isCompactLayout ? "" : undefined}
             className={cn(
-              "col-start-1 row-start-1 h-full min-h-full",
+              "col-start-1 row-start-1 h-full min-h-full min-w-0",
               isCompactLayout && "flex items-center",
               "[&_.ProseMirror]:min-h-full [&_.ProseMirror]:leading-[1.7] [&_.ProseMirror]:outline-none",
               "[&_.ProseMirror_p]:m-0",

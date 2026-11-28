@@ -1,52 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   extractPromptSuggestionTranscript,
+  fetchPromptSuggestionTurn,
+  PROMPT_SUGGESTION_EVENT_TYPES,
   truncateHead,
   truncateHeadTail,
   type PromptSuggestionThreadEventRow,
 } from "./transcript";
-
-function userItem(seq: number, text: string, parentToolCallId?: string) {
-  return {
-    id: `evt-${seq}`,
-    seq,
-    threadId: "thr-1",
-    createdAt: seq * 1000,
-    type: "item/completed",
-    data: {
-      type: "item/completed",
-      threadId: "thr-1",
-      providerThreadId: "prov-1",
-      item: {
-        type: "userMessage",
-        id: `u-${seq}`,
-        content: [{ type: "text", text }],
-        ...(parentToolCallId ? { parentToolCallId } : {}),
-      },
-    },
-  } as unknown as PromptSuggestionThreadEventRow;
-}
-
-function agentItem(seq: number, text: string, parentToolCallId?: string) {
-  return {
-    id: `evt-${seq}`,
-    seq,
-    threadId: "thr-1",
-    createdAt: seq * 1000,
-    type: "item/completed",
-    data: {
-      type: "item/completed",
-      threadId: "thr-1",
-      providerThreadId: "prov-1",
-      item: {
-        type: "agentMessage",
-        id: `a-${seq}`,
-        text,
-        ...(parentToolCallId ? { parentToolCallId } : {}),
-      },
-    },
-  } as unknown as PromptSuggestionThreadEventRow;
-}
 
 function turnCompleted(seq: number, status: "completed" | "failed" | "interrupted" = "completed") {
   return {
@@ -74,7 +34,8 @@ function turnRequested(seq: number, text: string) {
     data: {
       type: "client/turn/requested",
       threadId: "thr-1",
-      input: [{ type: "text", text }],
+      input:
+        text.length > 0 ? [{ type: "text", text }] : [{ type: "image", url: "https://x/a.png" }],
       initiator: "user",
     },
   } as unknown as PromptSuggestionThreadEventRow;
@@ -113,145 +74,142 @@ function contextCleared(seq: number) {
   } as unknown as PromptSuggestionThreadEventRow;
 }
 
+function operationEvent(seq: number, operation = "compaction", status = "completed") {
+  return {
+    id: `evt-${seq}`,
+    seq,
+    threadId: "thr-1",
+    createdAt: seq * 1000,
+    type: "system/operation",
+    data: { operation, status },
+  } as unknown as PromptSuggestionThreadEventRow;
+}
+
 function desc(...eventsAsc: PromptSuggestionThreadEventRow[]): PromptSuggestionThreadEventRow[] {
   return [...eventsAsc].sort((a, b) => b.seq - a.seq);
 }
 
+describe("PROMPT_SUGGESTION_EVENT_TYPES", () => {
+  it("excludes item/completed so tool-heavy turns do not crowd out turn history", () => {
+    expect(PROMPT_SUGGESTION_EVENT_TYPES).not.toContain("item/completed");
+    expect(PROMPT_SUGGESTION_EVENT_TYPES).toContain("client/turn/requested");
+    expect(PROMPT_SUGGESTION_EVENT_TYPES).toContain("turn/completed");
+  });
+});
+
 describe("extractPromptSuggestionTranscript", () => {
   it("skips the first completed turn", () => {
-    const events = desc(userItem(1, "hello"), agentItem(2, "hi there"), turnCompleted(3));
-    expect(extractPromptSuggestionTranscript(events)).toBeNull();
+    const events = desc(turnRequested(1, "hello"), turnCompleted(2));
+    expect(
+      extractPromptSuggestionTranscript(events, { fallbackAssistantText: "hi there" }),
+    ).toBeNull();
   });
 
   it("extracts the last user message and assistant reply on the second+ completed turn", () => {
     const events = desc(
-      userItem(1, "first question"),
-      agentItem(2, "first answer"),
-      turnCompleted(3),
-      userItem(4, "fix the failing auth test"),
-      agentItem(5, "I fixed the null check in auth.ts and the test passes."),
-      turnCompleted(6),
+      turnRequested(1, "first question"),
+      turnCompleted(2),
+      turnRequested(3, "fix the failing auth test"),
+      turnCompleted(4),
     );
-    expect(extractPromptSuggestionTranscript(events)).toEqual({
-      turnKey: "6",
+    expect(
+      extractPromptSuggestionTranscript(events, {
+        fallbackAssistantText: "I fixed the null check in auth.ts and the test passes.",
+      }),
+    ).toEqual({
+      turnKey: "4",
       lastUserMessage: "fix the failing auth test",
       lastAssistantReply: "I fixed the null check in auth.ts and the test passes.",
     });
   });
 
-  it("falls back to client/turn/requested and fallbackAssistantText when items omit them", () => {
+  it("does not borrow the previous turn's user message when the latest turn has no text", () => {
     const events = desc(
-      turnRequested(1, "turn 1"),
+      turnRequested(1, "previous turn text"),
       turnCompleted(2),
-      turnRequested(3, "run lint on the plugin"),
+      turnRequested(3, ""),
       turnCompleted(4),
     );
     expect(
       extractPromptSuggestionTranscript(events, {
-        fallbackAssistantText: "Lint passed with zero warnings.",
+        fallbackAssistantText: "Looked at the screenshot.",
       }),
-    ).toEqual({
-      turnKey: "4",
-      lastUserMessage: "run lint on the plugin",
-      lastAssistantReply: "Lint passed with zero warnings.",
-    });
-  });
-
-  it("ignores subagent items with parentToolCallId", () => {
-    const events = desc(
-      userItem(1, "turn 1"),
-      agentItem(2, "reply 1"),
-      turnCompleted(3),
-      userItem(4, "check tests"),
-      agentItem(5, "root reply"),
-      agentItem(6, "subagent internal output", "tool-1"),
-      turnCompleted(7),
-    );
-    expect(extractPromptSuggestionTranscript(events)?.lastAssistantReply).toBe("root reply");
+    ).toBeNull();
   });
 
   it("returns null after a failed or stopped/interrupted turn", () => {
     const failed = desc(
-      userItem(1, "t1"),
-      agentItem(2, "a1"),
-      turnCompleted(3),
-      userItem(4, "t2"),
-      agentItem(5, "partial"),
-      turnCompleted(6, "failed"),
+      turnRequested(1, "t1"),
+      turnCompleted(2),
+      turnRequested(3, "t2"),
+      turnCompleted(4, "failed"),
     );
-    expect(extractPromptSuggestionTranscript(failed)).toBeNull();
+    expect(extractPromptSuggestionTranscript(failed, { fallbackAssistantText: "x" })).toBeNull();
 
     const stopped = desc(
-      userItem(1, "t1"),
-      agentItem(2, "a1"),
-      turnCompleted(3),
-      userItem(4, "t2"),
-      agentItem(5, "partial"),
-      turnCompleted(6, "interrupted"),
+      turnRequested(1, "t1"),
+      turnCompleted(2),
+      turnRequested(3, "t2"),
+      turnCompleted(4, "interrupted"),
     );
-    expect(extractPromptSuggestionTranscript(stopped)).toBeNull();
+    expect(extractPromptSuggestionTranscript(stopped, { fallbackAssistantText: "x" })).toBeNull();
 
     const trailingInterrupt = desc(
-      userItem(1, "t1"),
-      agentItem(2, "a1"),
-      turnCompleted(3),
-      userItem(4, "t2"),
-      agentItem(5, "done"),
-      turnCompleted(6),
-      interruptedEvent(7),
+      turnRequested(1, "t1"),
+      turnCompleted(2),
+      turnRequested(3, "t2"),
+      turnCompleted(4),
+      interruptedEvent(5),
     );
-    expect(extractPromptSuggestionTranscript(trailingInterrupt)).toBeNull();
+    expect(
+      extractPromptSuggestionTranscript(trailingInterrupt, { fallbackAssistantText: "x" }),
+    ).toBeNull();
 
     const trailingError = desc(
-      userItem(1, "t1"),
-      agentItem(2, "a1"),
-      turnCompleted(3),
-      userItem(4, "t2"),
-      agentItem(5, "done"),
-      turnCompleted(6),
-      errorEvent(7),
+      turnRequested(1, "t1"),
+      turnCompleted(2),
+      turnRequested(3, "t2"),
+      turnCompleted(4),
+      errorEvent(5),
     );
-    expect(extractPromptSuggestionTranscript(trailingError)).toBeNull();
+    expect(
+      extractPromptSuggestionTranscript(trailingError, { fallbackAssistantText: "x" }),
+    ).toBeNull();
   });
 
   it("returns null when a newer turn has already been requested", () => {
     const events = desc(
-      userItem(1, "t1"),
-      agentItem(2, "a1"),
-      turnCompleted(3),
-      userItem(4, "t2"),
-      agentItem(5, "a2"),
-      turnCompleted(6),
-      turnRequested(7, "t3 in flight"),
+      turnRequested(1, "t1"),
+      turnCompleted(2),
+      turnRequested(3, "t2"),
+      turnCompleted(4),
+      turnRequested(5, "t3 in flight"),
     );
-    expect(extractPromptSuggestionTranscript(events)).toBeNull();
+    expect(extractPromptSuggestionTranscript(events, { fallbackAssistantText: "a2" })).toBeNull();
   });
 
   it("resets the turn count after a context clear", () => {
     const events = desc(
-      userItem(1, "old 1"),
-      agentItem(2, "old reply 1"),
-      turnCompleted(3),
-      contextCleared(4),
-      userItem(5, "fresh turn 1"),
-      agentItem(6, "fresh reply 1"),
-      turnCompleted(7),
+      turnRequested(1, "old 1"),
+      turnCompleted(2),
+      contextCleared(3),
+      turnRequested(4, "fresh turn 1"),
+      turnCompleted(5),
     );
-    expect(extractPromptSuggestionTranscript(events)).toBeNull();
+    expect(extractPromptSuggestionTranscript(events, { fallbackAssistantText: "a" })).toBeNull();
   });
 
   it("truncates oversized user and assistant text to stay bounded", () => {
     const longUser = "u".repeat(3000);
     const longAssistant = `${"A".repeat(1000)}${"B".repeat(2500)}NEXT_STEP`;
     const events = desc(
-      userItem(1, "t1"),
-      agentItem(2, "a1"),
-      turnCompleted(3),
-      userItem(4, longUser),
-      agentItem(5, longAssistant),
-      turnCompleted(6),
+      turnRequested(1, "t1"),
+      turnCompleted(2),
+      turnRequested(3, longUser),
+      turnCompleted(4),
     );
     const result = extractPromptSuggestionTranscript(events, {
+      fallbackAssistantText: longAssistant,
       maxUserChars: 200,
       maxAssistantChars: 300,
     });
@@ -259,6 +217,78 @@ describe("extractPromptSuggestionTranscript", () => {
     expect(result!.lastUserMessage.length).toBeLessThanOrEqual(200);
     expect(result!.lastAssistantReply.length).toBeLessThanOrEqual(300);
     expect(result!.lastAssistantReply.endsWith("NEXT_STEP")).toBe(true);
+  });
+});
+
+describe("fetchPromptSuggestionTurn", () => {
+  it("succeeds on turns with >100 tool calls because item/completed is never fetched", async () => {
+    // Sequence gap of 150 represents 150 filtered-out tool item/completed rows between request and completion.
+    const allFilteredEvents = desc(
+      turnRequested(1, "turn 1"),
+      turnCompleted(20),
+      turnRequested(21, "refactor the parser and run tests"),
+      turnCompleted(175),
+    );
+
+    const listEvents = vi.fn(
+      async ({
+        beforeSeq,
+        limit,
+      }: {
+        beforeSeq?: string;
+        limit: string;
+        types: readonly string[];
+      }) => {
+        const filtered = beforeSeq
+          ? allFilteredEvents.filter((row) => row.seq < Number(beforeSeq))
+          : allFilteredEvents;
+        return filtered.slice(0, Number(limit));
+      },
+    );
+
+    const turn = await fetchPromptSuggestionTurn(listEvents, "thr-1");
+    expect(turn).toEqual({
+      turnKey: "175",
+      lastUserMessage: "refactor the parser and run tests",
+    });
+    expect(listEvents).toHaveBeenCalledTimes(1);
+    expect(listEvents.mock.calls[0]?.[0].types).not.toContain("item/completed");
+  });
+
+  it("pages backward via beforeSeq when intermediate system/operation rows fill the first page", async () => {
+    const rows: PromptSuggestionThreadEventRow[] = [
+      turnRequested(1, "turn 1"),
+      turnCompleted(2),
+      turnRequested(3, "ship the fix"),
+    ];
+    for (let seq = 4; seq <= 28; seq += 1) {
+      rows.push(operationEvent(seq));
+    }
+    rows.push(turnCompleted(29));
+    const descending = desc(...rows);
+
+    const listEvents = vi.fn(
+      async ({ beforeSeq, limit }: { beforeSeq?: string; limit: string }) => {
+        const filtered = beforeSeq
+          ? descending.filter((row) => row.seq < Number(beforeSeq))
+          : descending;
+        return filtered.slice(0, Number(limit));
+      },
+    );
+
+    const turn = await fetchPromptSuggestionTurn(listEvents, "thr-1", { pageSize: 10 });
+    expect(turn).toEqual({
+      turnKey: "29",
+      lastUserMessage: "ship the fix",
+    });
+    expect(listEvents.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(listEvents.mock.calls[1]?.[0].beforeSeq).toBeDefined();
+  });
+
+  it("stops paging immediately when the latest turn failed", async () => {
+    const listEvents = vi.fn(async () => desc(turnRequested(50, "t"), turnCompleted(51, "failed")));
+    expect(await fetchPromptSuggestionTurn(listEvents, "thr-1", { pageSize: 2 })).toBeNull();
+    expect(listEvents).toHaveBeenCalledTimes(1);
   });
 });
 

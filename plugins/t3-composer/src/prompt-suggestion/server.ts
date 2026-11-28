@@ -1,26 +1,26 @@
 import type { BbPluginApi, PluginThreadEventPayloads } from "@get-bb/plugin-sdk";
 import {
-  PROMPT_SUGGESTION_CHANNEL,
   PROMPT_SUGGESTIONS_SETTING_KEY,
+  PROMPT_SUGGESTIONS_TAG,
   promptSuggestionContract,
+  promptSuggestionTag,
   type PromptSuggestion,
-  type PromptSuggestionRealtimePayload,
 } from "./contract";
 import { createClaudeCliGenerator, type PromptSuggestionGenerator } from "./generator";
 import {
-  extractPromptSuggestionTranscript,
-  PROMPT_SUGGESTION_EVENT_TYPES,
-  type PromptSuggestionTranscript,
+  buildPromptSuggestionTranscript,
+  fetchPromptSuggestionTurn,
+  type PromptSuggestionTurn,
 } from "./transcript";
 
 type ThreadSummary = PluginThreadEventPayloads["thread.idle"]["thread"];
 
 export const MAX_CACHED_SUGGESTIONS = 200;
-const EVENTS_FETCH_LIMIT = "100";
-const EVENTS_FETCH_TIMEOUT_MS = 5_000;
+const MAX_PENDING_QUEUE = 8;
+const SDK_FETCH_TIMEOUT_MS = 5_000;
 
-interface InFlightGeneration {
-  readonly turnKey: string;
+interface ActiveRun {
+  readonly threadId: string;
   readonly controller: AbortController;
 }
 
@@ -39,8 +39,360 @@ function setLru<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
   }
 }
 
+function addLruSet<K>(set: Set<K>, key: K, maxSize: number): void {
+  set.delete(key);
+  set.add(key);
+  while (set.size > maxSize) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function boundedSignal(signal: AbortSignal): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(SDK_FETCH_TIMEOUT_MS)]);
+}
+
+export function isEligiblePromptSuggestionThread(thread: ThreadSummary): boolean {
+  return (
+    thread.status === "idle" &&
+    thread.parentThreadId === null &&
+    thread.originPluginId === null &&
+    thread.queuedMessageCount === 0 &&
+    thread.archivedAt === null &&
+    thread.deletedAt === null &&
+    thread.visibility === "visible"
+  );
+}
+
+class PromptSuggestionController {
+  private enabled: boolean;
+  private generation = 0;
+  private readonly cache = new Map<string, PromptSuggestion>();
+  private readonly attemptedTurnKey = new Map<string, string>();
+  private readonly recentIdleAssistantText = new Map<string, string>();
+  private readonly activeThreads = new Set<string>();
+  private readonly staleThreads = new Set<string>();
+  private readonly evaluatedThreads = new Set<string>();
+  // Global concurrency cap of 1 CLI process across the entire server.
+  private activeRun: ActiveRun | null = null;
+  private readonly pendingQueue: string[] = [];
+
+  constructor(
+    private readonly bb: BbPluginApi,
+    private readonly generator: PromptSuggestionGenerator,
+    private readonly maxCacheSize: number,
+    initialEnabled: boolean,
+  ) {
+    this.enabled = initialEnabled;
+  }
+
+  private invalidateThread(threadId: string) {
+    this.bb.rpc.experimental_invalidate([promptSuggestionTag(threadId)]);
+  }
+
+  private invalidateAll() {
+    this.bb.rpc.experimental_invalidate([PROMPT_SUGGESTIONS_TAG]);
+  }
+
+  private abortThreadRun(threadId: string) {
+    const index = this.pendingQueue.indexOf(threadId);
+    if (index !== -1) this.pendingQueue.splice(index, 1);
+    if (this.activeRun?.threadId === threadId) {
+      this.activeRun.controller.abort();
+    }
+  }
+
+  private markEvaluated(threadId: string) {
+    this.staleThreads.delete(threadId);
+    addLruSet(this.evaluatedThreads, threadId, this.maxCacheSize * 2);
+  }
+
+  private isRunCurrent(
+    threadId: string,
+    controller: AbortController,
+    runGeneration: number,
+  ): boolean {
+    return (
+      this.enabled &&
+      this.generation === runGeneration &&
+      !controller.signal.aborted &&
+      !this.activeThreads.has(threadId)
+    );
+  }
+
+  private dropCachedSuggestion(threadId: string) {
+    if (this.cache.delete(threadId)) {
+      this.invalidateThread(threadId);
+    }
+  }
+
+  setEnabled(nextEnabled: boolean) {
+    const wasEnabled = this.enabled;
+    this.enabled = nextEnabled;
+    if (wasEnabled && !nextEnabled) {
+      this.clearAll(true);
+    } else if (!wasEnabled && nextEnabled) {
+      this.invalidateAll();
+    }
+  }
+
+  clearThread(threadId: string, forgetHistory = false) {
+    this.abortThreadRun(threadId);
+    this.staleThreads.delete(threadId);
+    this.evaluatedThreads.delete(threadId);
+    this.dropCachedSuggestion(threadId);
+    if (forgetHistory) {
+      this.activeThreads.delete(threadId);
+      this.attemptedTurnKey.delete(threadId);
+      this.recentIdleAssistantText.delete(threadId);
+    }
+  }
+
+  clearAll(shouldInvalidate: boolean) {
+    this.generation += 1;
+    this.pendingQueue.length = 0;
+    this.activeRun?.controller.abort();
+    this.activeRun = null;
+    this.cache.clear();
+    this.attemptedTurnKey.clear();
+    this.staleThreads.clear();
+    this.evaluatedThreads.clear();
+    if (shouldInvalidate) {
+      this.invalidateAll();
+    }
+  }
+
+  onThreadIdle(thread: ThreadSummary, lastAssistantText: string | null) {
+    this.activeThreads.delete(thread.id);
+    const trimmed = lastAssistantText?.trim() ?? "";
+    if (trimmed.length > 0) {
+      setLru(this.recentIdleAssistantText, thread.id, trimmed, this.maxCacheSize);
+    } else {
+      this.recentIdleAssistantText.delete(thread.id);
+    }
+    if (!this.enabled) return;
+    if (!isEligiblePromptSuggestionThread(thread)) {
+      this.clearThread(thread.id);
+      return;
+    }
+    // Never spawn eagerly on idle: mark stale and invalidate only this thread's RPC tag so only a
+    // currently mounted composer triggers on-demand evaluation.
+    addLruSet(this.staleThreads, thread.id, this.maxCacheSize * 2);
+    this.invalidateThread(thread.id);
+  }
+
+  onThreadActive(threadId: string) {
+    this.activeThreads.add(threadId);
+    this.abortThreadRun(threadId);
+    this.staleThreads.delete(threadId);
+    // Keep `cache` and `attemptedTurnKey` intact so a non-turn active→idle cycle (such as
+    // compaction) can restore the cached suggestion without re-spawning the CLI.
+    if (this.enabled) {
+      this.invalidateThread(threadId);
+    }
+  }
+
+  onThreadFailed(threadId: string) {
+    this.activeThreads.delete(threadId);
+    this.clearThread(threadId);
+  }
+
+  readSuggestion(threadId: string): { readonly suggestion: PromptSuggestion | null } {
+    if (!this.enabled || this.activeThreads.has(threadId)) {
+      return { suggestion: null };
+    }
+    if (this.staleThreads.has(threadId)) {
+      this.requestEvaluation(threadId);
+      return { suggestion: null };
+    }
+    const cached = this.cache.get(threadId) ?? null;
+    if (cached === null && !this.evaluatedThreads.has(threadId)) {
+      this.requestEvaluation(threadId);
+    }
+    return { suggestion: cached };
+  }
+
+  private requestEvaluation(threadId: string) {
+    if (!this.enabled || this.activeThreads.has(threadId)) return;
+    if (this.activeRun?.threadId === threadId || this.pendingQueue.includes(threadId)) return;
+    if (this.pendingQueue.length >= MAX_PENDING_QUEUE) {
+      this.pendingQueue.shift();
+    }
+    this.pendingQueue.push(threadId);
+    this.drainQueue();
+  }
+
+  private drainQueue() {
+    if (!this.enabled || this.activeRun !== null) return;
+    const nextThreadId = this.pendingQueue.shift();
+    if (nextThreadId === undefined) return;
+    if (this.activeThreads.has(nextThreadId)) {
+      this.drainQueue();
+      return;
+    }
+
+    const controller = new AbortController();
+    const run: ActiveRun = { threadId: nextThreadId, controller };
+    const runGeneration = this.generation;
+    this.activeRun = run;
+
+    void this.evaluateThread(nextThreadId, controller, runGeneration).finally(() => {
+      if (this.activeRun === run) {
+        this.activeRun = null;
+      }
+      this.drainQueue();
+    });
+  }
+
+  private async fetchEligibleTurn(
+    threadId: string,
+    controller: AbortController,
+    runGeneration: number,
+  ): Promise<
+    | { readonly outcome: "ready"; readonly turn: PromptSuggestionTurn }
+    | { readonly outcome: "ineligible" }
+    | { readonly outcome: "abort" }
+  > {
+    let thread: ThreadSummary;
+    try {
+      thread = await this.bb.sdk.threads.get({
+        threadId,
+        signal: boundedSignal(controller.signal),
+      });
+    } catch (error) {
+      if (this.isRunCurrent(threadId, controller, runGeneration)) {
+        this.bb.log.warn(
+          `prompt-suggestion: failed to load thread (thread=${threadId}): ${formatError(error)}`,
+        );
+      }
+      return { outcome: "abort" };
+    }
+
+    if (!this.isRunCurrent(threadId, controller, runGeneration)) return { outcome: "abort" };
+    if (!isEligiblePromptSuggestionThread(thread)) return { outcome: "ineligible" };
+
+    try {
+      const turn = await fetchPromptSuggestionTurn(
+        (args) => this.bb.sdk.threads.events.list(args),
+        threadId,
+        { signal: boundedSignal(controller.signal) },
+      );
+      if (!this.isRunCurrent(threadId, controller, runGeneration)) return { outcome: "abort" };
+      return turn === null ? { outcome: "ineligible" } : { outcome: "ready", turn };
+    } catch (error) {
+      if (this.isRunCurrent(threadId, controller, runGeneration)) {
+        this.bb.log.warn(
+          `prompt-suggestion: failed to read thread events (thread=${threadId}): ${formatError(error)}`,
+        );
+      }
+      return { outcome: "abort" };
+    }
+  }
+
+  private async resolveAssistantText(
+    threadId: string,
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    const cachedText = this.recentIdleAssistantText.get(threadId);
+    if (cachedText && cachedText.length > 0) return cachedText;
+    try {
+      const output = await this.bb.sdk.threads.output({
+        threadId,
+        signal: boundedSignal(signal),
+      });
+      const trimmed = output.output?.trim() ?? "";
+      if (trimmed.length > 0) {
+        setLru(this.recentIdleAssistantText, threadId, trimmed, this.maxCacheSize);
+        return trimmed;
+      }
+      return null;
+    } catch (error) {
+      if (!signal.aborted) {
+        this.bb.log.warn(
+          `prompt-suggestion: failed to read thread output (thread=${threadId}): ${formatError(error)}`,
+        );
+      }
+      return null;
+    }
+  }
+
+  private restoreIfAlreadyAttempted(threadId: string, turnKey: string): boolean {
+    if (this.attemptedTurnKey.get(threadId) !== turnKey) return false;
+    const wasStale = this.staleThreads.has(threadId);
+    this.markEvaluated(threadId);
+    const cached = this.cache.get(threadId);
+    if (cached && cached.turnKey !== turnKey) {
+      this.dropCachedSuggestion(threadId);
+    } else if (wasStale && cached !== undefined) {
+      this.invalidateThread(threadId);
+    }
+    return true;
+  }
+
+  private async evaluateThread(
+    threadId: string,
+    controller: AbortController,
+    runGeneration: number,
+  ) {
+    const fetched = await this.fetchEligibleTurn(threadId, controller, runGeneration);
+    if (fetched.outcome === "abort") return;
+    if (fetched.outcome === "ineligible") {
+      this.markEvaluated(threadId);
+      this.dropCachedSuggestion(threadId);
+      return;
+    }
+
+    if (this.restoreIfAlreadyAttempted(threadId, fetched.turn.turnKey)) return;
+
+    const assistantText = await this.resolveAssistantText(threadId, controller.signal);
+    if (!this.isRunCurrent(threadId, controller, runGeneration)) return;
+
+    const transcript = buildPromptSuggestionTranscript(fetched.turn, assistantText);
+    if (transcript === null) {
+      this.markEvaluated(threadId);
+      this.dropCachedSuggestion(threadId);
+      return;
+    }
+
+    if (this.cache.get(threadId)?.turnKey !== transcript.turnKey) {
+      this.dropCachedSuggestion(threadId);
+    }
+    setLru(this.attemptedTurnKey, threadId, transcript.turnKey, this.maxCacheSize);
+
+    try {
+      const result = await this.generator.generate(
+        {
+          threadId,
+          turnKey: transcript.turnKey,
+          lastUserMessage: transcript.lastUserMessage,
+          lastAssistantReply: transcript.lastAssistantReply,
+        },
+        { signal: controller.signal },
+      );
+      if (!this.isRunCurrent(threadId, controller, runGeneration)) return;
+      this.markEvaluated(threadId);
+      if (result.text === null) return;
+      const suggestion: PromptSuggestion = {
+        threadId,
+        turnKey: transcript.turnKey,
+        text: result.text,
+      };
+      setLru(this.cache, threadId, suggestion, this.maxCacheSize);
+      this.invalidateThread(threadId);
+    } catch (error) {
+      if (this.isRunCurrent(threadId, controller, runGeneration)) {
+        this.markEvaluated(threadId);
+        this.bb.log.warn(
+          `prompt-suggestion: generator threw (thread=${threadId}): ${formatError(error)}`,
+        );
+      }
+    }
+  }
 }
 
 export async function registerPromptSuggestions(
@@ -60,185 +412,39 @@ export async function registerPromptSuggestions(
     },
   });
 
-  let enabled = (await settings.get())[PROMPT_SUGGESTIONS_SETTING_KEY];
-  let globalEpoch = 0;
-  const cache = new Map<string, PromptSuggestion>();
-  const lastAttemptedTurnKey = new Map<string, string>();
-  const inFlight = new Map<string, InFlightGeneration>();
-  const threadEpoch = new Map<string, number>();
-
-  const currentEpoch = (threadId: string) => threadEpoch.get(threadId) ?? 0;
-
-  const isFresh = (threadId: string, batchEpoch: number, epoch: number) =>
-    enabled && globalEpoch === batchEpoch && currentEpoch(threadId) === epoch;
-
-  const bumpEpoch = (threadId: string) => {
-    setLru(threadEpoch, threadId, currentEpoch(threadId) + 1, maxCacheSize * 2);
-  };
-
-  const publish = (payload: PromptSuggestionRealtimePayload) => {
-    bb.realtime.publish(PROMPT_SUGGESTION_CHANNEL, payload);
-  };
-
-  const abortInFlight = (threadId: string) => {
-    const current = inFlight.get(threadId);
-    if (!current) return;
-    inFlight.delete(threadId);
-    current.controller.abort();
-  };
-
-  const clearThread = (threadId: string, forgetTurnKey = false) => {
-    bumpEpoch(threadId);
-    const hadInFlight = inFlight.has(threadId);
-    abortInFlight(threadId);
-    const hadCached = cache.delete(threadId);
-    if (forgetTurnKey) {
-      lastAttemptedTurnKey.delete(threadId);
-      threadEpoch.delete(threadId);
-    }
-    if (hadCached || hadInFlight) {
-      publish({ kind: "cleared", threadId });
-    }
-  };
-
-  const clearAll = () => {
-    globalEpoch += 1;
-    for (const current of inFlight.values()) {
-      current.controller.abort();
-    }
-    inFlight.clear();
-    const hadAny = cache.size > 0;
-    cache.clear();
-    lastAttemptedTurnKey.clear();
-    threadEpoch.clear();
-    if (hadAny) {
-      publish({ kind: "cleared", threadId: null });
-    }
-  };
+  const initialEnabled = (await settings.get())[PROMPT_SUGGESTIONS_SETTING_KEY];
+  const controller = new PromptSuggestionController(bb, generator, maxCacheSize, initialEnabled);
 
   settings.onChange((next) => {
-    const wasEnabled = enabled;
-    enabled = next[PROMPT_SUGGESTIONS_SETTING_KEY];
-    if (wasEnabled && !enabled) {
-      clearAll();
-    }
+    controller.setEnabled(next[PROMPT_SUGGESTIONS_SETTING_KEY]);
   });
-
-  const runGeneration = async (
-    threadId: string,
-    transcript: PromptSuggestionTranscript,
-    batchEpoch: number,
-    epoch: number,
-  ) => {
-    abortInFlight(threadId);
-    setLru(lastAttemptedTurnKey, threadId, transcript.turnKey, maxCacheSize);
-    const controller = new AbortController();
-    const activeEntry: InFlightGeneration = { turnKey: transcript.turnKey, controller };
-    inFlight.set(threadId, activeEntry);
-
-    if (cache.delete(threadId)) {
-      publish({ kind: "cleared", threadId });
-    }
-
-    try {
-      const result = await generator.generate(
-        {
-          threadId,
-          turnKey: transcript.turnKey,
-          lastUserMessage: transcript.lastUserMessage,
-          lastAssistantReply: transcript.lastAssistantReply,
-        },
-        { signal: controller.signal },
-      );
-      if (
-        controller.signal.aborted ||
-        !isFresh(threadId, batchEpoch, epoch) ||
-        result.text === null
-      ) {
-        return;
-      }
-      const suggestion: PromptSuggestion = {
-        threadId,
-        turnKey: transcript.turnKey,
-        text: result.text,
-      };
-      setLru(cache, threadId, suggestion, maxCacheSize);
-      publish({ kind: "updated", suggestion });
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        bb.log.warn(
-          `prompt-suggestion: generator threw (thread=${threadId}): ${formatError(error)}`,
-        );
-      }
-    } finally {
-      if (inFlight.get(threadId) === activeEntry) inFlight.delete(threadId);
-    }
-  };
-
-  const handleThreadIdle = async (thread: ThreadSummary, lastAssistantText: string | null) => {
-    if (!enabled || thread.parentThreadId !== null || thread.status !== "idle") return;
-
-    const epoch = currentEpoch(thread.id);
-    const batchEpoch = globalEpoch;
-
-    let events;
-    try {
-      events = await bb.sdk.threads.events.list({
-        threadId: thread.id,
-        types: PROMPT_SUGGESTION_EVENT_TYPES,
-        order: "desc",
-        limit: EVENTS_FETCH_LIMIT,
-        signal: AbortSignal.timeout(EVENTS_FETCH_TIMEOUT_MS),
-      });
-    } catch (error) {
-      if (isFresh(thread.id, batchEpoch, epoch)) {
-        bb.log.warn(
-          `prompt-suggestion: failed to read thread events (thread=${thread.id}): ${formatError(error)}`,
-        );
-      }
-      return;
-    }
-
-    if (!isFresh(thread.id, batchEpoch, epoch)) return;
-
-    const transcript = extractPromptSuggestionTranscript(events, {
-      fallbackAssistantText: lastAssistantText,
-    });
-    if (transcript === null) {
-      clearThread(thread.id);
-      return;
-    }
-
-    // At most one run per completed turn; do not disturb an already-in-flight run for the same turn.
-    if (lastAttemptedTurnKey.get(thread.id) === transcript.turnKey) return;
-
-    await runGeneration(thread.id, transcript, batchEpoch, epoch);
-  };
 
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
-    void handleThreadIdle(thread, lastAssistantText);
+    controller.onThreadIdle(thread, lastAssistantText);
   });
   bb.events.on("thread.active", ({ thread }) => {
-    clearThread(thread.id);
+    controller.onThreadActive(thread.id);
   });
   bb.events.on("thread.failed", ({ thread }) => {
-    clearThread(thread.id);
+    controller.onThreadFailed(thread.id);
   });
   bb.events.on("thread.archived", ({ thread }) => {
-    clearThread(thread.id, true);
+    controller.clearThread(thread.id, true);
   });
   bb.events.on("thread.deleted", ({ thread }) => {
-    clearThread(thread.id, true);
+    controller.clearThread(thread.id, true);
+  });
+  bb.events.on("message.queued", ({ entry }) => {
+    controller.clearThread(entry.threadId);
   });
 
   bb.rpc.register(promptSuggestionContract, {
     async promptSuggestion({ threadId }) {
-      if (!enabled) return { suggestion: null };
-      return { suggestion: cache.get(threadId) ?? null };
+      return controller.readSuggestion(threadId);
     },
   });
 
   bb.onDispose(() => {
-    clearAll();
+    controller.clearAll(false);
   });
 }

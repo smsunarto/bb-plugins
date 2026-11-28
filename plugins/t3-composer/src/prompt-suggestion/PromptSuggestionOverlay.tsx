@@ -8,9 +8,9 @@ export interface PromptSuggestionOverlayProps {
 
 /**
  * Ghost text rendered in the empty composer's grid cell, inheriting the editor's font size and
- * line-height and styled with host tokens matching the composer placeholder. Clicks outside the
- * accept button fall through to focus the editor; on coarse/touch-only pointers the accept
- * control keeps a 44×44 CSS px hit area.
+ * matching ProseMirror's line-height, white-space, and ligature settings alongside the TipTap
+ * placeholder tokens. Clicks outside the accept button fall through to focus the editor; on
+ * coarse/touch-only pointers the accept control keeps a 44×44 CSS px hit area inside the scroller.
  */
 export function PromptSuggestionOverlay({
   suggestion,
@@ -20,9 +20,9 @@ export function PromptSuggestionOverlay({
   return (
     <div
       data-prompt-suggestion=""
-      className="pointer-events-none col-start-1 row-start-1 select-none font-normal text-muted-foreground"
+      className="pointer-events-none col-start-1 row-start-1 min-w-0 select-none break-words font-light text-subtle-foreground"
     >
-      <span className="opacity-50">{suggestion}</span>
+      <span className="opacity-70">{suggestion}</span>
       {isPointerCoarse ? (
         <button
           type="button"
@@ -31,7 +31,7 @@ export function PromptSuggestionOverlay({
           data-prompt-suggestion-accept="tap"
           onPointerDown={(event) => event.preventDefault()}
           onClick={onAccept}
-          className="pointer-events-auto -my-2.5 ml-1 inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-md px-2 align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="pointer-events-auto ml-1 inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-md px-2 align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Pill variant="outline" size="sm" className="text-muted-foreground">
             Use

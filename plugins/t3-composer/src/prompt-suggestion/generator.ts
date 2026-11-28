@@ -1,7 +1,12 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
+import { accessSync, constants, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
+import { instructionFiles } from "@bb-plugins/instructions";
+import {
+  experimental_hostToolchain,
+  experimental_spawnHostProcess,
+} from "@get-bb/plugin-sdk/process";
 
 export interface PromptSuggestionContext {
   readonly threadId: string;
@@ -33,14 +38,13 @@ export interface PromptSuggestionLogger {
 
 export const DEFAULT_CLAUDE_SUGGESTION_MODEL = "haiku";
 export const DEFAULT_CLAUDE_SUGGESTION_TIMEOUT_MS = 20_000;
-const KILL_ESCALATION_MS = 2_000;
+export const DEFAULT_KILL_ESCALATION_MS = 2_000;
 const MAX_SUGGESTION_CHARS = 200;
 const MAX_STDIO_BYTES = 128 * 1024;
 const CLAUDE_EXECUTABLE_ENV = "BB_CLAUDE_CODE_EXECUTABLE";
+const PROMPT_SUGGESTION_INSTRUCTION_NAME = "prompt-suggestion";
 
-// Adapted from T3 Code's CODEX_PROMPT_SUGGESTION_PROMPT (CodexAdapterV2.ts).
-export const PROMPT_SUGGESTION_SYSTEM_PROMPT =
-  "Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing.";
+const instructions = instructionFiles(import.meta.url);
 
 const EMPTY_SUGGESTION_PATTERNS = [
   /^nothing\.?$/i,
@@ -51,8 +55,76 @@ const EMPTY_SUGGESTION_PATTERNS = [
   /^delegated task\b/i,
 ];
 
+/**
+ * Explicit environment allowlist for the child `claude -p` process. Keeps user/login, locale,
+ * temp, proxy, and Claude config location while dropping session/API/BB overrides such as
+ * `CLAUDECODE`, `CLAUDE_CODE_*`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`, and `BB_*`.
+ */
+const ALLOWED_CHILD_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "XDG_RUNTIME_DIR",
+  "TERM",
+  "COLORTERM",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "CLAUDE_CONFIG_DIR",
+] as const;
+
+const DELIMITER_TAG_PATTERN = /<\/?(?:conversation_tail|user_message|assistant_reply)\b[^>]*>/gi;
+
+export function readPromptSuggestionSystemPrompt(): string {
+  return instructions.read(PROMPT_SUGGESTION_INSTRUCTION_NAME);
+}
+
+function escapeTranscriptDelimiters(text: string): string {
+  return text.replace(DELIMITER_TAG_PATTERN, (match) =>
+    match.replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+  );
+}
+
 export function buildPromptSuggestionInput(context: PromptSuggestionContext): string {
-  return `User:\n${context.lastUserMessage}\n\nAssistant:\n${context.lastAssistantReply}`;
+  const userMessage = escapeTranscriptDelimiters(context.lastUserMessage);
+  const assistantReply = escapeTranscriptDelimiters(context.lastAssistantReply);
+  return [
+    "<conversation_tail>",
+    "<user_message>",
+    userMessage,
+    "</user_message>",
+    "<assistant_reply>",
+    assistantReply,
+    "</assistant_reply>",
+    "</conversation_tail>",
+  ].join("\n");
+}
+
+export function buildClaudeChildEnv(sourceEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const filtered: NodeJS.ProcessEnv = {};
+  for (const key of ALLOWED_CHILD_ENV_KEYS) {
+    const value = sourceEnv[key];
+    if (value !== undefined) filtered[key] = value;
+  }
+  return filtered;
 }
 
 export function normalizeSuggestedPrompt(raw: string): string | null {
@@ -112,35 +184,24 @@ export function resolveClaudeExecutable(env: NodeJS.ProcessEnv = process.env): s
     return explicit;
   }
 
-  const binaryName = process.platform === "win32" ? "claude.exe" : "claude";
-  const pathValue = env.PATH ?? "";
-  for (const dir of pathValue.split(delimiter)) {
-    const trimmed = dir.trim();
-    if (trimmed.length === 0) continue;
-    const candidate = join(trimmed, binaryName);
-    if (isExecutableFile(candidate)) return candidate;
+  const resolved = experimental_hostToolchain.resolve("claude", {
+    env: buildClaudeChildEnv(env),
+  });
+  if (resolved !== null) return resolved;
+
+  const home = env.HOME?.trim();
+  if (home) {
+    const localClaude = join(home, ".claude", "local", "claude");
+    if (isExecutableFile(localClaude)) return localClaude;
   }
 
-  const home = (process.platform === "win32" ? env.USERPROFILE : env.HOME)?.trim();
-  const fallbacks: string[] = [];
-  if (home) {
-    if (process.platform === "win32") {
-      fallbacks.push(join(home, ".local", "bin", binaryName));
-    } else {
-      fallbacks.push(
-        join(home, ".local", "bin", binaryName),
-        join(home, ".claude", "local", binaryName),
-        join(home, ".local", "share", "mise", "shims", binaryName),
-      );
-    }
-  }
-  if (process.platform !== "win32") {
-    fallbacks.push("/opt/homebrew/bin/claude", "/usr/local/bin/claude");
-  }
-  return fallbacks.find(isExecutableFile) ?? null;
+  return null;
 }
 
-export function buildClaudeCliArgs(model: string = DEFAULT_CLAUDE_SUGGESTION_MODEL): string[] {
+export function buildClaudeCliArgs(
+  model: string = DEFAULT_CLAUDE_SUGGESTION_MODEL,
+  systemPrompt: string = readPromptSuggestionSystemPrompt(),
+): string[] {
   return [
     "-p",
     "--model",
@@ -157,7 +218,7 @@ export function buildClaudeCliArgs(model: string = DEFAULT_CLAUDE_SUGGESTION_MOD
     "--effort",
     "low",
     "--system-prompt",
-    PROMPT_SUGGESTION_SYSTEM_PROMPT,
+    systemPrompt,
   ];
 }
 
@@ -168,7 +229,6 @@ export type SpawnProcess = (
     cwd: string;
     env: NodeJS.ProcessEnv;
     stdio: ["pipe", "pipe", "pipe"];
-    detached?: boolean;
   },
 ) => ChildProcess;
 
@@ -176,6 +236,7 @@ export interface ClaudeCliGeneratorOptions {
   readonly log: PromptSuggestionLogger;
   readonly model?: string;
   readonly timeoutMs?: number;
+  readonly killEscalationMs?: number;
   readonly env?: NodeJS.ProcessEnv;
   readonly resolveExecutable?: (env: NodeJS.ProcessEnv) => string | null;
   readonly spawnImpl?: SpawnProcess;
@@ -186,9 +247,16 @@ export function createClaudeCliGenerator(
 ): PromptSuggestionGenerator {
   const model = options.model ?? DEFAULT_CLAUDE_SUGGESTION_MODEL;
   const timeoutMs = options.timeoutMs ?? DEFAULT_CLAUDE_SUGGESTION_TIMEOUT_MS;
+  const killEscalationMs = options.killEscalationMs ?? DEFAULT_KILL_ESCALATION_MS;
   const resolveBinary = options.resolveExecutable ?? resolveClaudeExecutable;
   const spawnProcess: SpawnProcess =
-    options.spawnImpl ?? ((command, args, spawnOptions) => spawn(command, [...args], spawnOptions));
+    options.spawnImpl ??
+    ((command, args, spawnOptions) =>
+      experimental_spawnHostProcess(command, args, {
+        cwd: spawnOptions.cwd,
+        env: spawnOptions.env,
+        stdio: spawnOptions.stdio,
+      }));
 
   return {
     async generate(context, { signal }) {
@@ -199,55 +267,86 @@ export function createClaudeCliGenerator(
         return { text: null, latencyMs: elapsed() };
       }
 
-      const env = options.env ?? process.env;
-      const executable = resolveBinary(env);
+      const sourceEnv = options.env ?? process.env;
+      const executable = resolveBinary(sourceEnv);
       if (executable === null) {
         options.log.warn("prompt-suggestion: claude CLI not found on PATH");
         return { text: null, latencyMs: elapsed() };
       }
 
-      const args = buildClaudeCliArgs(model);
+      let systemPrompt: string;
+      try {
+        systemPrompt = readPromptSuggestionSystemPrompt();
+      } catch (error) {
+        options.log.warn(
+          `prompt-suggestion: failed to read system prompt instruction: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return { text: null, latencyMs: elapsed() };
+      }
+
+      let scratchDir: string;
+      try {
+        scratchDir = mkdtempSync(join(tmpdir(), "bb-t3-suggest-"));
+      } catch (error) {
+        options.log.warn(
+          `prompt-suggestion: failed to create temporary directory: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return { text: null, latencyMs: elapsed() };
+      }
+
+      const cleanupScratchDir = () => {
+        try {
+          rmSync(scratchDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of temp working directory.
+        }
+      };
+
+      const args = buildClaudeCliArgs(model, systemPrompt);
       const promptInput = buildPromptSuggestionInput(context);
+      const childEnv = buildClaudeChildEnv(sourceEnv);
 
       return await new Promise<PromptSuggestionResult>((resolve) => {
         let settled = false;
         let timedOut = false;
+        let childClosed = false;
         let killTimer: ReturnType<typeof setTimeout> | null = null;
         let child: ChildProcess;
 
+        const clearKillTimer = () => {
+          if (killTimer !== null) {
+            clearTimeout(killTimer);
+            killTimer = null;
+          }
+        };
+
+        // Intentionally leaves `killTimer` running until `child` actually closes so a child
+        // trapping SIGTERM still receives SIGKILL after `finish(null)` resolves the caller.
         const finish = (text: string | null) => {
           if (settled) return;
           settled = true;
           clearTimeout(timeoutTimer);
-          if (killTimer !== null) clearTimeout(killTimer);
           signal.removeEventListener("abort", onAbort);
           resolve({ text, latencyMs: elapsed() });
         };
 
-        const sendSignal = (sig: NodeJS.Signals) => {
-          if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
-            try {
-              process.kill(-child.pid, sig);
-              return;
-            } catch {
-              // Fall back to direct child kill when the child is not a process group leader.
-            }
-          }
+        const terminateChild = () => {
+          if (childClosed || child.exitCode !== null || killTimer !== null) return;
           try {
-            child.kill(sig);
+            child.kill("SIGTERM");
           } catch {
             // Already exited.
           }
-        };
-
-        const terminateChild = () => {
-          if (child.exitCode !== null || child.killed) return;
-          sendSignal("SIGTERM");
           killTimer = setTimeout(() => {
-            if (child.exitCode === null) {
-              sendSignal("SIGKILL");
+            killTimer = null;
+            if (!childClosed && child.exitCode === null) {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                // Already exited.
+              }
             }
-          }, KILL_ESCALATION_MS);
+          }, killEscalationMs);
           killTimer.unref?.();
         };
 
@@ -268,12 +367,14 @@ export function createClaudeCliGenerator(
 
         try {
           child = spawnProcess(executable, args, {
-            cwd: tmpdir(),
-            env,
+            cwd: scratchDir,
+            env: childEnv,
             stdio: ["pipe", "pipe", "pipe"],
-            detached: process.platform !== "win32",
           });
         } catch (error) {
+          childClosed = true;
+          clearKillTimer();
+          cleanupScratchDir();
           options.log.warn(
             `prompt-suggestion: failed to spawn claude CLI (thread=${context.threadId}): ${error instanceof Error ? error.message : String(error)}`,
           );
@@ -303,6 +404,9 @@ export function createClaudeCliGenerator(
         });
 
         child.on("error", (error) => {
+          childClosed = true;
+          clearKillTimer();
+          cleanupScratchDir();
           if (!signal.aborted && !timedOut) {
             options.log.warn(
               `prompt-suggestion: claude CLI process error (thread=${context.threadId}): ${error.message}`,
@@ -312,6 +416,9 @@ export function createClaudeCliGenerator(
         });
 
         child.on("close", (code) => {
+          childClosed = true;
+          clearKillTimer();
+          cleanupScratchDir();
           if (signal.aborted || timedOut) {
             finish(null);
             return;

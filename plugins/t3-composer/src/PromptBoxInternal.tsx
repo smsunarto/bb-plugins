@@ -2919,7 +2919,9 @@ export function PromptBoxInternal({
       }
       const insertion = currentEditor.chain();
       if (!isPointerCoarse) insertion.focus("end");
-      insertion.insertContent(accepted).run();
+      insertion
+        .insertContent(promptEditorInlineContentFromValue({ text: accepted, mentions: [] }))
+        .run();
       if (!isPointerCoarse) scheduleRevealEditorSelection();
       return true;
     },

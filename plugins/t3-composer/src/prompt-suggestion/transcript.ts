@@ -5,9 +5,12 @@ export type PromptSuggestionThreadEventRow = Awaited<
 >[number];
 export type PromptSuggestionThreadEventType = PromptSuggestionThreadEventRow["type"];
 
+/**
+ * Lightweight lifecycle/request event types only — deliberately excludes `item/completed` so
+ * tool-heavy turns (>100 tool calls) never push turn boundaries or user input out of the window.
+ */
 export const PROMPT_SUGGESTION_EVENT_TYPES = [
   "client/turn/requested",
-  "item/completed",
   "turn/completed",
   "system/thread/interrupted",
   "system/error",
@@ -20,19 +23,45 @@ export const PROMPT_SUGGESTION_EVENT_TYPES = [
 
 export const DEFAULT_MAX_USER_CHARS = 1_500;
 export const DEFAULT_MAX_ASSISTANT_CHARS = 2_500;
+export const DEFAULT_EVENTS_PAGE_SIZE = 20;
+export const DEFAULT_MAX_EVENT_PAGES = 5;
 const ASSISTANT_HEAD_CHARS = 500;
 
-export interface PromptSuggestionTranscript {
+export interface PromptSuggestionTurn {
   readonly turnKey: string;
   readonly lastUserMessage: string;
+}
+
+export interface PromptSuggestionTranscript extends PromptSuggestionTurn {
   readonly lastAssistantReply: string;
 }
+
+export type TurnInspectionResult =
+  | { readonly status: "ready"; readonly turn: PromptSuggestionTurn }
+  | { readonly status: "ineligible" }
+  | { readonly status: "need_more" };
 
 export interface ExtractTranscriptOptions {
   readonly fallbackAssistantText?: string | null;
   readonly maxUserChars?: number;
   readonly maxAssistantChars?: number;
 }
+
+export interface FetchPromptSuggestionTurnOptions {
+  readonly pageSize?: number;
+  readonly maxPages?: number;
+  readonly maxUserChars?: number;
+  readonly signal?: AbortSignal;
+}
+
+export type ListThreadEvents = (args: {
+  readonly threadId: string;
+  readonly types: typeof PROMPT_SUGGESTION_EVENT_TYPES;
+  readonly order: "desc";
+  readonly limit: string;
+  readonly beforeSeq?: string;
+  readonly signal?: AbortSignal;
+}) => Promise<readonly PromptSuggestionThreadEventRow[]>;
 
 function isContextClear(row: PromptSuggestionThreadEventRow): boolean {
   if (row.type === "thread/context/cleared") return true;
@@ -89,131 +118,171 @@ export function truncateHeadTail(
   return `${head}${separator}${tail}`;
 }
 
-function sliceSinceContextClear(
-  eventsDesc: readonly PromptSuggestionThreadEventRow[],
-): PromptSuggestionThreadEventRow[] {
-  const active: PromptSuggestionThreadEventRow[] = [];
+function sliceSinceContextClear(eventsDesc: readonly PromptSuggestionThreadEventRow[]): {
+  readonly rows: PromptSuggestionThreadEventRow[];
+  readonly sawContextClear: boolean;
+} {
+  const rows: PromptSuggestionThreadEventRow[] = [];
   for (const row of eventsDesc) {
-    if (isContextClear(row)) break;
-    active.push(row);
+    if (isContextClear(row)) return { rows, sawContextClear: true };
+    rows.push(row);
   }
-  return active;
+  return { rows, sawContextClear: false };
 }
 
-/** Returns the latest completed turn's seq when at least 2 turns completed and nothing newer aborted/started. */
-function findEligibleCompletedSeq(
+function findLatestCompletedTurn(
   activeEvents: readonly PromptSuggestionThreadEventRow[],
-): number | null {
-  let latestCompletedSeq: number | null = null;
-  let completedTurnCount = 0;
-
-  for (const row of activeEvents) {
+):
+  | { readonly status: "found"; readonly index: number; readonly seq: number }
+  | { readonly status: "ineligible" }
+  | { readonly status: "need_more" } {
+  for (let index = 0; index < activeEvents.length; index += 1) {
+    const row = activeEvents[index]!;
     if (row.type === "turn/completed") {
-      if (latestCompletedSeq === null) {
-        if (row.data.status !== "completed") return null;
-        latestCompletedSeq = row.seq;
+      if (row.data.status !== "completed") return { status: "ineligible" };
+      return { status: "found", index, seq: row.seq };
+    }
+    if (isDisqualifyingTailEvent(row)) {
+      return { status: "ineligible" };
+    }
+  }
+  return { status: "need_more" };
+}
+
+function findUserRequestAndPriorCompletion(
+  olderEvents: readonly PromptSuggestionThreadEventRow[],
+): {
+  readonly lastUserMessage: string;
+  readonly hasPriorCompletedTurn: boolean;
+  readonly missingLatestUserText: boolean;
+} {
+  let inLatestTurn = true;
+  let lastUserMessage = "";
+  let hasPriorCompletedTurn = false;
+
+  for (const row of olderEvents) {
+    if (row.type === "turn/completed") {
+      inLatestTurn = false;
+      if (lastUserMessage.length === 0) {
+        return { lastUserMessage: "", hasPriorCompletedTurn, missingLatestUserText: true };
       }
-      if (row.data.status === "completed") completedTurnCount += 1;
+      if (row.data.status === "completed") {
+        hasPriorCompletedTurn = true;
+        break;
+      }
       continue;
     }
-    if (latestCompletedSeq === null && isDisqualifyingTailEvent(row)) {
-      return null;
+
+    if (inLatestTurn && lastUserMessage.length === 0 && row.type === "client/turn/requested") {
+      lastUserMessage = joinTextBlocks(row.data.input);
     }
   }
 
-  return latestCompletedSeq !== null && completedTurnCount >= 2 ? latestCompletedSeq : null;
-}
-
-function extractUserTextFromRow(row: PromptSuggestionThreadEventRow): {
-  readonly kind: "item" | "request";
-  readonly text: string;
-} | null {
-  if (row.type === "item/completed") {
-    const item = row.data.item;
-    if (item.parentToolCallId !== undefined || item.type !== "userMessage") return null;
-    const text = joinTextBlocks(item.content);
-    return text.length > 0 ? { kind: "item", text } : null;
-  }
-  if (row.type === "client/turn/requested") {
-    const text = joinTextBlocks(row.data.input);
-    return text.length > 0 ? { kind: "request", text } : null;
-  }
-  return null;
-}
-
-function extractAgentTextFromRow(row: PromptSuggestionThreadEventRow): string | null {
-  if (row.type !== "item/completed") return null;
-  const item = row.data.item;
-  if (item.parentToolCallId !== undefined || item.type !== "agentMessage") return null;
-  const text = item.text.trim();
-  return text.length > 0 ? text : null;
-}
-
-function extractLatestTurnMessages(
-  activeEvents: readonly PromptSuggestionThreadEventRow[],
-  latestCompletedSeq: number,
-): { readonly userMessage: string; readonly assistantReply: string } {
-  const candidates = activeEvents.filter((row) => row.seq <= latestCompletedSeq);
-  let lastUserMessage = "";
-  let fallbackRequestedUserMessage = "";
-  let lastAssistantReply = "";
-  let sawLatestUserBoundary = false;
-
-  for (const row of candidates) {
-    if (!sawLatestUserBoundary && lastAssistantReply.length === 0) {
-      lastAssistantReply = extractAgentTextFromRow(row) ?? "";
-    }
-
-    const userText = extractUserTextFromRow(row);
-    if (userText !== null) {
-      if (userText.kind === "item" && lastUserMessage.length === 0) {
-        lastUserMessage = userText.text;
-      } else if (userText.kind === "request" && fallbackRequestedUserMessage.length === 0) {
-        fallbackRequestedUserMessage = userText.text;
-      }
-      sawLatestUserBoundary = true;
-    }
-
-    if (lastUserMessage.length > 0 && lastAssistantReply.length > 0) break;
-  }
-
-  return {
-    userMessage: lastUserMessage.length > 0 ? lastUserMessage : fallbackRequestedUserMessage,
-    assistantReply: lastAssistantReply,
-  };
+  return { lastUserMessage, hasPriorCompletedTurn, missingLatestUserText: false };
 }
 
 /**
- * Inspects a thread's recent events (ordered newest-first, `order: "desc"`) and returns the
- * bounded transcript tail for the latest completed turn, or null when the thread is ineligible:
- * - first turn (fewer than 2 completed turns since the last context clear)
- * - latest turn failed, was stopped/interrupted, or has a newer turn already requested
- * - missing user or assistant text
+ * Inspects descending lightweight thread events (`order: "desc"`). Returns:
+ * - `ready`: at least 2 completed turns since context clear, latest turn succeeded with no newer
+ *   request/error/interruption, and the latest turn has user text.
+ * - `ineligible`: definitely cannot suggest (failed/interrupted tail, context clear with <2 turns,
+ *   or latest turn has no user text).
+ * - `need_more`: still need older events via `beforeSeq` to confirm a second completed turn or the
+ *   latest turn's `client/turn/requested` row.
  */
+export function inspectPromptSuggestionTurn(
+  eventsDesc: readonly PromptSuggestionThreadEventRow[],
+  options: { readonly maxUserChars?: number } = {},
+): TurnInspectionResult {
+  const maxUserChars = options.maxUserChars ?? DEFAULT_MAX_USER_CHARS;
+  const { rows, sawContextClear } = sliceSinceContextClear(eventsDesc);
+
+  const latest = findLatestCompletedTurn(rows);
+  if (latest.status === "ineligible") return { status: "ineligible" };
+  if (latest.status === "need_more") {
+    return sawContextClear ? { status: "ineligible" } : { status: "need_more" };
+  }
+
+  const prior = findUserRequestAndPriorCompletion(rows.slice(latest.index + 1));
+  if (prior.missingLatestUserText) return { status: "ineligible" };
+
+  if (prior.hasPriorCompletedTurn && prior.lastUserMessage.length > 0) {
+    return {
+      status: "ready",
+      turn: {
+        turnKey: String(latest.seq),
+        lastUserMessage: truncateHead(prior.lastUserMessage, maxUserChars),
+      },
+    };
+  }
+
+  return sawContextClear ? { status: "ineligible" } : { status: "need_more" };
+}
+
+/** Pages backward through lightweight turn events via `beforeSeq` until eligibility is decided. */
+export async function fetchPromptSuggestionTurn(
+  listEvents: ListThreadEvents,
+  threadId: string,
+  options: FetchPromptSuggestionTurnOptions = {},
+): Promise<PromptSuggestionTurn | null> {
+  const pageSize = options.pageSize ?? DEFAULT_EVENTS_PAGE_SIZE;
+  const maxPages = options.maxPages ?? DEFAULT_MAX_EVENT_PAGES;
+  const collected: PromptSuggestionThreadEventRow[] = [];
+  let beforeSeq: string | undefined;
+
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+    const page = await listEvents({
+      threadId,
+      types: PROMPT_SUGGESTION_EVENT_TYPES,
+      order: "desc",
+      limit: String(pageSize),
+      beforeSeq,
+      signal: options.signal,
+    });
+
+    if (page.length === 0) break;
+    collected.push(...page);
+
+    const inspection = inspectPromptSuggestionTurn(collected, {
+      maxUserChars: options.maxUserChars,
+    });
+    if (inspection.status === "ready") return inspection.turn;
+    if (inspection.status === "ineligible") return null;
+
+    if (page.length < pageSize) break;
+    const oldest = page[page.length - 1];
+    if (oldest === undefined || oldest.seq <= 1) break;
+    beforeSeq = String(oldest.seq);
+  }
+
+  return null;
+}
+
+export function buildPromptSuggestionTranscript(
+  turn: PromptSuggestionTurn,
+  assistantText: string | null | undefined,
+  options: { readonly maxAssistantChars?: number } = {},
+): PromptSuggestionTranscript | null {
+  const trimmedAssistant = assistantText?.trim() ?? "";
+  if (trimmedAssistant.length === 0) return null;
+  const maxAssistantChars = options.maxAssistantChars ?? DEFAULT_MAX_ASSISTANT_CHARS;
+  return {
+    turnKey: turn.turnKey,
+    lastUserMessage: turn.lastUserMessage,
+    lastAssistantReply: truncateHeadTail(trimmedAssistant, maxAssistantChars),
+  };
+}
+
+/** Pure single-buffer helper used when all descending events and assistant text are already in memory. */
 export function extractPromptSuggestionTranscript(
   eventsDesc: readonly PromptSuggestionThreadEventRow[],
   options: ExtractTranscriptOptions = {},
 ): PromptSuggestionTranscript | null {
-  const activeEvents = sliceSinceContextClear(eventsDesc);
-  const latestCompletedSeq = findEligibleCompletedSeq(activeEvents);
-  if (latestCompletedSeq === null) return null;
-
-  const extracted = extractLatestTurnMessages(activeEvents, latestCompletedSeq);
-  const resolvedAssistant =
-    extracted.assistantReply.length > 0
-      ? extracted.assistantReply
-      : (options.fallbackAssistantText?.trim() ?? "");
-
-  if (extracted.userMessage.length === 0 || resolvedAssistant.length === 0) {
-    return null;
-  }
-
-  const maxUserChars = options.maxUserChars ?? DEFAULT_MAX_USER_CHARS;
-  const maxAssistantChars = options.maxAssistantChars ?? DEFAULT_MAX_ASSISTANT_CHARS;
-
-  return {
-    turnKey: String(latestCompletedSeq),
-    lastUserMessage: truncateHead(extracted.userMessage, maxUserChars),
-    lastAssistantReply: truncateHeadTail(resolvedAssistant, maxAssistantChars),
-  };
+  const inspection = inspectPromptSuggestionTurn(eventsDesc, {
+    maxUserChars: options.maxUserChars,
+  });
+  if (inspection.status !== "ready") return null;
+  return buildPromptSuggestionTranscript(inspection.turn, options.fallbackAssistantText, {
+    maxAssistantChars: options.maxAssistantChars,
+  });
 }

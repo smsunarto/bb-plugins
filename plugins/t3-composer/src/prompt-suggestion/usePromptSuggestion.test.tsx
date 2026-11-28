@@ -8,8 +8,9 @@ import type {
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
 import {
-  PROMPT_SUGGESTION_CHANNEL,
   PROMPT_SUGGESTIONS_SETTING_KEY,
+  PROMPT_SUGGESTIONS_TAG,
+  promptSuggestionTag,
   type PromptSuggestion,
 } from "./contract";
 import {
@@ -96,13 +97,16 @@ function setPointerCoarse(coarse: boolean) {
 async function mountThreadComposer(options: {
   enabled: boolean;
   suggestion?: PromptSuggestion | null;
+  getSuggestion?: () => PromptSuggestion | null;
   scope?: PluginComposerScope;
   inputOverrides?: Partial<ExperimentalComposerInput>;
   pointerCoarse?: boolean;
   initialText?: string;
 }) {
   setPointerCoarse(options.pointerCoarse ?? false);
-  const rpcSpy = vi.fn(() => ({ suggestion: options.suggestion ?? null }));
+  const rpcSpy = vi.fn(() => ({
+    suggestion: options.getSuggestion ? options.getSuggestion() : (options.suggestion ?? null),
+  }));
   const app = await loadPluginApp(() => import("../../app"));
   const slot = app.composers[0];
   if (!slot) throw new Error("t3-composer did not register experimental_composer");
@@ -171,7 +175,7 @@ describe("t3-composer prompt suggestion UI", () => {
     cleanup();
   });
 
-  it("makes no suggestion RPC request when the setting is off", async () => {
+  it("makes no suggestion RPC request when the setting is off and keeps minmax(0,1fr) grid wrapping", async () => {
     const { rendered, rpcSpy } = await mountThreadComposer({
       enabled: false,
       suggestion: sampleSuggestion,
@@ -181,38 +185,72 @@ describe("t3-composer prompt suggestion UI", () => {
     });
     expect(rpcSpy).not.toHaveBeenCalled();
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+
+    const gridWrapper = rendered.container.querySelector(
+      "[data-promptbox-editor-content]",
+    )?.parentElement;
+    expect(gridWrapper?.className).toContain("grid-cols-[minmax(0,1fr)]");
   });
 
-  it("shows ghost text and accepts it on Tab, ignoring IME composition and modifier keys", async () => {
+  it("shows ghost text with matching placeholder tokens, accepts on Tab, and leaves editor empty on IME or Shift+Tab", async () => {
     const { rendered } = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
     });
 
-    await waitFor(() => {
-      expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
-        "run the tests",
-      );
+    const overlay = await waitFor(() => {
+      const node = rendered.container.querySelector("[data-prompt-suggestion]");
+      expect(node?.textContent).toContain("run the tests");
+      return node as HTMLElement;
     });
+
+    expect(overlay.className).toContain("min-w-0");
+    expect(overlay.className).toContain("break-words");
+    expect(overlay.className).toContain("text-subtle-foreground");
+    expect(overlay.className).toContain("font-light");
+    expect(overlay.querySelector("span")?.className).toContain("opacity-70");
 
     const editorEl = rendered.container.querySelector(".ProseMirror") as HTMLElement;
 
-    // IME composition must never accept Tab.
+    // IME composition and modified Tab must leave both the overlay and an empty editor untouched.
     fireEvent.keyDown(editorEl, { key: "Tab", isComposing: true });
     fireEvent.keyDown(editorEl, { key: "Tab", keyCode: 229 });
-    // Modified Tab must not accept.
     fireEvent.keyDown(editorEl, { key: "Tab", shiftKey: true });
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).not.toBeNull();
+    expect(editorEl.textContent).toBe("");
 
     // Plain Tab accepts the suggestion and hides the overlay.
     fireEvent.keyDown(editorEl, { key: "Tab" });
     await waitFor(() => {
       expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
-      expect(editorEl.textContent).toContain("run the tests");
+      expect(editorEl.textContent).toBe("run the tests");
     });
   });
 
-  it("dismisses on Escape (not during IME) and keeps dismissal across remounts", async () => {
+  it("inserts an accepted suggestion as literal text rather than parsing HTML", async () => {
+    const htmlLike = "<blockquote>quote</blockquote> it";
+    const { rendered } = await mountThreadComposer({
+      enabled: true,
+      suggestion: { threadId: "thr-1", turnKey: "6", text: htmlLike },
+    });
+
+    await waitFor(() => {
+      expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
+        htmlLike,
+      );
+    });
+
+    const editorEl = rendered.container.querySelector(".ProseMirror") as HTMLElement;
+    fireEvent.keyDown(editorEl, { key: "Tab" });
+
+    await waitFor(() => {
+      expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+      expect(editorEl.textContent).toBe(htmlLike);
+    });
+    expect(editorEl.querySelector("blockquote")).toBeNull();
+  });
+
+  it("dismisses on Escape (not during IME) and keeps dismissal after remount RPC settles", async () => {
     const onEscape = vi.fn();
     const { rendered } = await mountThreadComposer({
       enabled: true,
@@ -234,32 +272,39 @@ describe("t3-composer prompt suggestion UI", () => {
     });
     expect(onEscape).not.toHaveBeenCalled();
 
-    // Remounting for the same thread & turn keeps it dismissed.
+    // Remounting for the same thread & turn must wait for the RPC to resolve before asserting null.
     rendered.unmount();
     const second = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
     });
     await waitFor(() => {
-      expect(second.rendered.container.querySelector(".ProseMirror")).not.toBeNull();
+      expect(second.rpcSpy).toHaveBeenCalledTimes(1);
     });
+    await Promise.resolve();
     expect(second.rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
   });
 
-  it("hides ghost text when the draft becomes non-empty", async () => {
+  it("hides the visible overlay as soon as the user types into the empty composer", async () => {
     const { rendered } = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
-      initialText: "already typing",
     });
 
     await waitFor(() => {
-      expect(rendered.container.querySelector(".ProseMirror")).not.toBeNull();
+      expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
+        "run the tests",
+      );
     });
-    expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+
+    await rendered.setComposerText("h");
+
+    await waitFor(() => {
+      expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+    });
   });
 
-  it("renders a 44x44 tap-to-accept control on touch-only devices", async () => {
+  it("renders a 44x44 tap-to-accept control on touch-only devices without negative clipping margins", async () => {
     const { rendered } = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
@@ -276,41 +321,37 @@ describe("t3-composer prompt suggestion UI", () => {
 
     expect(tapButton.className).toContain("min-h-11");
     expect(tapButton.className).toContain("min-w-11");
+    expect(tapButton.className).not.toContain("-my-");
 
     fireEvent.click(tapButton);
     await waitFor(() => {
       expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
-      expect(rendered.container.querySelector(".ProseMirror")?.textContent).toContain(
-        "run the tests",
-      );
+      expect(rendered.container.querySelector(".ProseMirror")?.textContent).toBe("run the tests");
     });
   });
 
-  it("updates live on realtime signals and hides when cleared", async () => {
-    const { rendered } = await mountThreadComposer({
+  it("updates live when RPC tags invalidate and hides when cleared", async () => {
+    let currentSuggestion: PromptSuggestion | null = null;
+    const { rendered, rpcSpy } = await mountThreadComposer({
       enabled: true,
-      suggestion: null,
+      getSuggestion: () => currentSuggestion,
     });
 
     await waitFor(() => {
-      expect(rendered.container.querySelector(".ProseMirror")).not.toBeNull();
+      expect(rpcSpy).toHaveBeenCalledTimes(1);
     });
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
 
-    rendered.emitRealtime(PROMPT_SUGGESTION_CHANNEL, {
-      kind: "updated",
-      suggestion: sampleSuggestion,
-    });
+    currentSuggestion = sampleSuggestion;
+    await rendered.experimental_invalidateRpc([promptSuggestionTag("thr-1")]);
     await waitFor(() => {
       expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
         "run the tests",
       );
     });
 
-    rendered.emitRealtime(PROMPT_SUGGESTION_CHANNEL, {
-      kind: "cleared",
-      threadId: "thr-1",
-    });
+    currentSuggestion = null;
+    await rendered.experimental_invalidateRpc([PROMPT_SUGGESTIONS_TAG]);
     await waitFor(() => {
       expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
     });

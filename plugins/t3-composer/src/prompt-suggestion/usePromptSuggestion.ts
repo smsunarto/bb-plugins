@@ -1,15 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { experimental_useRpcQuery as useRpcQuery, useSettings } from "@get-bb/plugin-sdk/app";
 import {
-  experimental_useRpcQuery as useRpcQuery,
-  useRealtime,
-  useRealtimeConnectionState,
-  useSettings,
-} from "@get-bb/plugin-sdk/app";
-import {
-  PROMPT_SUGGESTION_CHANNEL,
   PROMPT_SUGGESTIONS_SETTING_KEY,
   promptSuggestionContract,
-  promptSuggestionRealtimePayloadSchema,
   type PromptSuggestion,
 } from "./contract";
 
@@ -120,11 +113,6 @@ export interface UsePromptSuggestionArgs {
   readonly isDisabled: boolean;
 }
 
-interface RealtimeSuggestionOverride {
-  readonly threadId: string;
-  readonly suggestion: PromptSuggestion | null;
-}
-
 export function usePromptSuggestion(args: UsePromptSuggestionArgs): {
   readonly suggestion: string | null;
   readonly dismiss: () => void;
@@ -142,58 +130,13 @@ export function usePromptSuggestion(args: UsePromptSuggestionArgs): {
     enabled: queryEnabled,
   });
 
-  const [liveOverride, setLiveOverride] = useState<RealtimeSuggestionOverride | null>(null);
-  const realtimeGenerationRef = useRef(0);
-
-  // Reconcile server state after a realtime disconnect/reconnect without letting a stale
-  // response overwrite a newer realtime signal that arrived while refetching.
-  const connectionState = useRealtimeConnectionState();
-  const previousConnectionStateRef = useRef(connectionState);
-  const refetch = query.refetch;
-  useEffect(() => {
-    const previous = previousConnectionStateRef.current;
-    previousConnectionStateRef.current = connectionState;
-    if (previous !== "reconnecting" || connectionState !== "connected" || !queryEnabled) {
-      return;
-    }
-    const generationAtStart = realtimeGenerationRef.current;
-    const reconcile = async () => {
-      await refetch();
-      if (realtimeGenerationRef.current === generationAtStart) {
-        setLiveOverride(null);
-      }
-    };
-    void reconcile();
-  }, [connectionState, queryEnabled, refetch]);
-
-  useRealtime(PROMPT_SUGGESTION_CHANNEL, (rawPayload) => {
-    if (!enabled || threadId === null) return;
-    const parsed = promptSuggestionRealtimePayloadSchema.safeParse(rawPayload);
-    if (!parsed.success) return;
-    const event = parsed.data;
-    if (event.kind === "updated") {
-      if (event.suggestion.threadId === threadId) {
-        realtimeGenerationRef.current += 1;
-        setLiveOverride({ threadId, suggestion: event.suggestion });
-      }
-      return;
-    }
-    if (event.threadId === null || event.threadId === threadId) {
-      realtimeGenerationRef.current += 1;
-      setLiveOverride({ threadId, suggestion: null });
-    }
-  });
-
   const dismissed = useSyncExternalStore(
     subscribeDismissed,
     readDismissed,
     () => new Set<string>(),
   );
 
-  const candidate =
-    enabled && liveOverride !== null && liveOverride.threadId === threadId
-      ? liveOverride.suggestion
-      : (query.data?.suggestion ?? null);
+  const candidate = enabled ? (query.data?.suggestion ?? null) : null;
 
   const offered = offeredPromptSuggestion(candidate, {
     enabled,
