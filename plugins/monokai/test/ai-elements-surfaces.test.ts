@@ -196,58 +196,51 @@ function matchesWithHover(el: Element, selector: string, hovered: Element | null
   }
 }
 
+interface CascadeCandidate {
+  value: string;
+  layered: boolean;
+  spec: [number, number, number];
+  sheet: number;
+  order: number;
+}
+
+function stripMatchingPseudo(selector: string, pseudo?: "::before" | "::after"): string | null {
+  if (pseudo) return selector.endsWith(pseudo) ? selector.slice(0, -pseudo.length) : null;
+  if (selector.endsWith("::before") || selector.endsWith("::after")) return null;
+  return selector;
+}
+
+function outranks(candidate: CascadeCandidate, winner: CascadeCandidate): boolean {
+  // Unlayered (false=0) always beats layered (true=1); otherwise compare specificity, then sheet/source order.
+  if (winner.layered !== candidate.layered) return winner.layered;
+  const specDiff = compareSpec(candidate.spec, winner.spec);
+  if (specDiff !== 0) return specDiff > 0;
+  if (candidate.sheet !== winner.sheet) return candidate.sheet > winner.sheet;
+  return candidate.order > winner.order;
+}
+
 function resolvedProp(
   el: Element,
   prop: string,
   env: MediaEnv,
   pseudo?: "::before" | "::after",
 ): string | undefined {
-  let winner: {
-    value: string;
-    layered: boolean;
-    spec: [number, number, number];
-    sheet: number;
-    order: number;
-  } | null = null;
+  let winner: CascadeCandidate | null = null;
   for (const rule of allRules) {
-    if (!rule.declarations.has(prop)) continue;
+    const value = rule.declarations.get(prop);
+    if (value === undefined) continue;
     if (!rule.atRules.every((at) => matchesMedia(at, env))) continue;
-    const hasBefore = rule.selector.endsWith("::before");
-    const hasAfter = rule.selector.endsWith("::after");
-    if (pseudo === "::before" && !hasBefore) continue;
-    if (pseudo === "::after" && !hasAfter) continue;
-    if (!pseudo && (hasBefore || hasAfter)) continue;
-    const baseSelector = pseudo ? rule.selector.slice(0, -pseudo.length) : rule.selector;
-    if (!matchesWithHover(el, baseSelector, env.hovered ?? null)) continue;
+    const baseSelector = stripMatchingPseudo(rule.selector, pseudo);
+    if (!baseSelector || !matchesWithHover(el, baseSelector, env.hovered ?? null)) continue;
 
-    const layered = rule.atRules.some((a) => a.startsWith("@layer"));
-    const spec = specificity(rule.selector);
-    const candidate = {
-      value: rule.declarations.get(prop)!,
-      layered,
-      spec,
+    const candidate: CascadeCandidate = {
+      value,
+      layered: rule.atRules.some((a) => a.startsWith("@layer")),
+      spec: specificity(rule.selector),
       sheet: rule.sheet,
       order: rule.order,
     };
-    if (!winner) {
-      winner = candidate;
-      continue;
-    }
-    // Unlayered (false=0) always beats layered (true=1); otherwise compare specificity, then sheet/source order.
-    const layerDiff = Number(winner.layered) - Number(candidate.layered);
-    if (layerDiff > 0) {
-      winner = candidate;
-    } else if (layerDiff === 0) {
-      const specDiff = compareSpec(candidate.spec, winner.spec);
-      if (
-        specDiff > 0 ||
-        (specDiff === 0 &&
-          (candidate.sheet > winner.sheet ||
-            (candidate.sheet === winner.sheet && candidate.order > winner.order)))
-      ) {
-        winner = candidate;
-      }
-    }
+    if (!winner || outranks(candidate, winner)) winner = candidate;
   }
   return winner?.value;
 }
