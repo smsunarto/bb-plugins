@@ -461,10 +461,14 @@ describe("kitchen-sink touch UI", () => {
     let availableWidth = 180;
     const observers = new Set<{ cb: () => void; targets: Set<Element> }>();
     const syncElementMetrics = (el: Element) => {
-      const content = el.textContent ?? "";
-      const textWidth = content.length * 8;
-      Object.defineProperty(el, "clientWidth", { configurable: true, value: availableWidth });
-      Object.defineProperty(el, "scrollWidth", { configurable: true, value: textWidth });
+      Object.defineProperty(el, "clientWidth", {
+        configurable: true,
+        get: () => availableWidth,
+      });
+      Object.defineProperty(el, "scrollWidth", {
+        configurable: true,
+        get: () => (el.textContent ?? "").length * 8,
+      });
     };
     const fireResize = () => {
       act(() => {
@@ -523,7 +527,24 @@ describe("kitchen-sink touch UI", () => {
     fireEvent.click(shortButton);
     expect(shortButton.getAttribute("aria-expanded")).toBeNull();
 
-    // Content change: #2 gains a long activeForm (pending -> in_progress) and becomes expandable.
+    // Content change 1: #2 becomes in_progress with a short activeForm (mounts secondaryEl, still fits).
+    currentItems = [
+      { id: "1", text: longText, status: "in_progress", activeForm: "Working" },
+      { id: "2", text: shortText, status: "in_progress", activeForm: "Step 1" },
+    ];
+    await act(async () => {
+      await coarse.behavior.emitRealtime(RPIV_TODO_CHANNEL, { threadId: "thr_todo_coarse" });
+    });
+    await coarse.findByText("Step 1");
+    // Drain the mount-triggered measure rAF before renaming so step 2 proves contentKey re-measures.
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    });
+    expect(shortButton.getAttribute("aria-expanded")).toBeNull();
+
+    // Content change 2: rename activeForm under the same id (no DOM node swap, NO fireResize()) -> re-measures via contentKey.
     currentItems = [
       { id: "1", text: longText, status: "in_progress", activeForm: "Working" },
       { id: "2", text: shortText, status: "in_progress", activeForm: longActiveForm },
@@ -532,10 +553,9 @@ describe("kitchen-sink touch UI", () => {
       await coarse.behavior.emitRealtime(RPIV_TODO_CHANNEL, { threadId: "thr_todo_coarse" });
     });
     await coarse.findByText(longActiveForm);
-    fireResize();
     await waitFor(() => expect(shortButton.getAttribute("aria-expanded")).toBe("false"));
 
-    // Resize: container widens so #1's text fits -> observer fires on live nodes and removes aria-expanded.
+    // Resize: container widens so #1's and #2's text fit -> observer fires on live nodes and removes aria-expanded.
     availableWidth = 800;
     fireResize();
     await waitFor(() => expect(longButton.getAttribute("aria-expanded")).toBeNull());

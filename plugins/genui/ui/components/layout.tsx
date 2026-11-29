@@ -8,7 +8,7 @@ import { Tabs as TabsRoot, TabsContent, TabsList, TabsTrigger } from "@/componen
 import { cn } from "@/lib/utils";
 import { RenderNode, RenderNodes } from "../render";
 import { CardDepthContext, useUiRuntime } from "../runtime";
-import { TitledCardShare } from "../share";
+import { CardHeaderShare, CardShareContext } from "../share";
 import { finiteNumber, list, nodes, optionalText, text, type Props } from "../values";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
 import { SourceLine } from "./source";
@@ -68,16 +68,12 @@ export function Card({ props }: { props: Props }) {
       >
         <div ref={inner} className="flex min-w-0 flex-col gap-4">
           {hasTitle ? (
-            <TitledCardShare
-              title={title}
-              threadId={threadId}
-              heading={<CardTitle title={title} nested={false} />}
-            >
-              {children}
-            </TitledCardShare>
-          ) : (
-            children
-          )}
+            <div className="flex min-w-0 items-start justify-between gap-2">
+              <CardTitle title={title} nested={false} />
+              <CardHeaderShare title={title} threadId={threadId} />
+            </div>
+          ) : null}
+          <CardShareContext value={hasTitle ? threadId : null}>{children}</CardShareContext>
         </div>
       </section>
     </CardDepthContext>

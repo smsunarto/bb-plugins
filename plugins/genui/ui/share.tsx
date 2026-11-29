@@ -1,8 +1,5 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
-import {
-  experimental_useSidebarThreads as useSidebarThreads,
-  useBbContext,
-} from "@get-bb/plugin-sdk/app";
+import { createContext, useContext, useMemo } from "react";
+import { experimental_useSidebarThreads as useSidebarThreads } from "@get-bb/plugin-sdk/app";
 import { ShareIcon, useShareAction } from "@/components/ui/share-button";
 import { canShare, resolveHttpShareUrl, type SharePayload } from "@/lib/native-shell";
 import { appTitle } from "./appDocument";
@@ -10,10 +7,11 @@ import { IconButton, type IconButtonProps } from "./components/iconButton";
 import type { AnswerTarget } from "./LiveUi";
 
 /**
- * True inside a top-level titled Card that already owns Share for its surface,
- * so inner Code/Snippet/Logs blocks do not render a second Share button.
+ * Runtime `threadId` of an enclosing top-level titled Card, or `null` when
+ * outside one. Inner Code/Snippet/Logs blocks suppress their own Share button
+ * when that enclosing Card resolves a shareable thread URL.
  */
-export const CardShareContext = createContext(false);
+export const CardShareContext = createContext<string | null>(null);
 
 /** Memoized per-mount read of share capability. */
 export function useCanShare(): boolean {
@@ -21,41 +19,36 @@ export function useCanShare(): boolean {
 }
 
 /**
- * Resolve a thread-link share payload from `PluginSidebarThread.href`.
- * Prefers the block's own runtime `threadId` (for split panes and side chats
- * present in the sidebar), falling back to the active page thread when an
- * embedded fork is not listed in the sidebar.
+ * Resolve a thread's canonical http(s) URL from `PluginSidebarThread.href` for
+ * the block's own runtime `threadId`. Never falls back to another thread, so
+ * hidden side-chat threads, archived threads, and gallery previews hide Share.
  */
-function useThreadSharePayload(title: string, threadId: string | null): SharePayload | null {
-  const { threadId: pageThreadId } = useBbContext();
+function useThreadShareUrl(threadId: string | null): string | undefined {
   const { threads } = useSidebarThreads();
   return useMemo(() => {
-    if (threadId === null) return null;
-    const thread =
-      threads.find((candidate) => candidate.id === threadId) ??
-      (pageThreadId ? threads.find((candidate) => candidate.id === pageThreadId) : undefined);
-    const url = resolveHttpShareUrl(thread?.href);
-    return url === undefined ? null : { title, url };
-  }, [title, threadId, pageThreadId, threads]);
+    if (threadId === null) return undefined;
+    const thread = threads.find((candidate) => candidate.id === threadId);
+    return resolveHttpShareUrl(thread?.href);
+  }, [threadId, threads]);
 }
 
-/**
- * An icon-only Share control composing `IconButton`, the shared `ShareIcon`,
- * and `useShareAction`. Hidden when sharing is unavailable, when an enclosing
- * titled Card owns Share, or when the fitted payload has neither text nor an
- * http(s) URL.
- */
-export function ShareActionButton({
+function useThreadSharePayload(title: string, threadId: string | null): SharePayload | null {
+  const url = useThreadShareUrl(threadId);
+  return useMemo(() => (url === undefined ? null : { title, url }), [title, url]);
+}
+
+type ShareActionButtonProps = Omit<IconButtonProps, "children" | "onClick" | "tooltipLayer"> & {
+  payload: SharePayload | null | undefined;
+};
+
+function ShareActionButtonCore({
   label,
   tooltip = "Share",
   payload,
   className,
   ...props
-}: Omit<IconButtonProps, "children" | "onClick" | "tooltipLayer"> & {
-  payload: SharePayload | null | undefined;
-}) {
-  const suppressed = useContext(CardShareContext);
-  const onShare = useShareAction(suppressed ? null : payload);
+}: ShareActionButtonProps) {
+  const onShare = useShareAction(payload);
   if (onShare === null) return null;
   return (
     <IconButton label={label} tooltip={tooltip} onClick={onShare} className={className} {...props}>
@@ -64,64 +57,51 @@ export function ShareActionButton({
   );
 }
 
-function TitledCardShareInner({
-  title,
-  threadId,
-  heading,
-  children,
-}: {
-  title: string;
-  threadId: string;
-  heading: ReactNode;
-  children: ReactNode;
-}) {
+function CardScopedShareActionButton({
+  cardThreadId,
+  ...rest
+}: ShareActionButtonProps & { cardThreadId: string }) {
+  const cardOwnsShare = useThreadShareUrl(cardThreadId) !== undefined;
+  if (cardOwnsShare) return null;
+  return <ShareActionButtonCore {...rest} />;
+}
+
+/**
+ * An icon-only Share control composing `IconButton`, the shared `ShareIcon`,
+ * and `useShareAction`. Hidden when sharing is unavailable, when an enclosing
+ * titled Card owns Share, or when the fitted payload has neither text nor an
+ * http(s) URL.
+ */
+export function ShareActionButton(props: ShareActionButtonProps) {
+  const cardThreadId = useContext(CardShareContext);
+  const available = useCanShare();
+  if (!available) return null;
+  if (cardThreadId !== null) {
+    return <CardScopedShareActionButton cardThreadId={cardThreadId} {...props} />;
+  }
+  return <ShareActionButtonCore {...props} />;
+}
+
+function CardHeaderShareInner({ title, threadId }: { title: string; threadId: string }) {
   const payload = useThreadSharePayload(title, threadId);
   return (
-    <>
-      <div className="flex min-w-0 items-start justify-between gap-2">
-        {heading}
-        <ShareActionButton
-          label={`Share ${title}`}
-          tooltip="Share"
-          payload={payload}
-          className="shrink-0"
-        />
-      </div>
-      <CardShareContext value={payload !== null}>{children}</CardShareContext>
-    </>
+    <ShareActionButton
+      label={`Share ${title}`}
+      tooltip="Share"
+      payload={payload}
+      className="shrink-0"
+    />
   );
 }
 
 /**
- * Renders a top-level titled Card's heading + Share button and provides
- * `CardShareContext` synchronously (no state or effect round-trip). Subscribes
- * to sidebar threads only when sharing is available inside a thread.
+ * Renders the Share button in a top-level titled Card header. Subscribes to
+ * sidebar threads only when sharing is available inside a thread.
  */
-export function TitledCardShare({
-  title,
-  threadId,
-  heading,
-  children,
-}: {
-  title: string;
-  threadId: string | null;
-  heading: ReactNode;
-  children: ReactNode;
-}) {
+export function CardHeaderShare({ title, threadId }: { title: string; threadId: string | null }) {
   const available = useCanShare();
-  if (!available || threadId === null) {
-    return (
-      <>
-        <div className="flex min-w-0 items-start justify-between gap-2">{heading}</div>
-        {children}
-      </>
-    );
-  }
-  return (
-    <TitledCardShareInner title={title} threadId={threadId} heading={heading}>
-      {children}
-    </TitledCardShareInner>
-  );
+  if (!available || threadId === null) return null;
+  return <CardHeaderShareInner title={title} threadId={threadId} />;
 }
 
 function AppShareButtonInner({

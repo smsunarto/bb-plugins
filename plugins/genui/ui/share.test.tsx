@@ -202,17 +202,16 @@ describe("genui sharing", () => {
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
   });
 
-  it("shares an app block using PluginSidebarThread.href for the page thread, including inside a side-chat embed", () => {
+  it("shares an app block using PluginSidebarThread.href for its runtime thread", () => {
     const { requests } = installFakeBridge();
     render(
       <AppBlock
         html="<head><title>Orbit: launch / plan</title></head><body>ok</body>"
         ready
-        stateKey="app:sidechat"
+        stateKey="app:listed"
         answers={{
           kind: "thread",
-          // Side-chat message belongs to a fork thread, while the page shows thr_parent.
-          threadId: "thr_fork_sidechat",
+          threadId: "thr_parent",
           messageId: "m2",
           fence: 0,
           reply: 0,
@@ -234,6 +233,44 @@ describe("genui sharing", () => {
         },
       },
     ]);
+  });
+
+  it("hides Share on Card and app blocks in an unlisted side-chat thread on a thr_parent page", () => {
+    installFakeBridge();
+    const { rerender } = render(
+      <AppBlock
+        html="<head><title>Side chat app</title></head><body>ok</body>"
+        ready
+        stateKey="app:sidechat"
+        answers={{
+          kind: "thread",
+          threadId: "thr_side",
+          messageId: "m_side",
+          fence: 0,
+          reply: 0,
+          send: vi.fn(),
+        }}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
+    expect(screen.getByRole("button", { name: "Download as HTML", hidden: true })).toBeTruthy();
+
+    rerender(
+      <SlotFence
+        language="ui"
+        status="closed"
+        code={`Card("Side check", [Text("Only in side chat")])`}
+        index={0}
+        message={{
+          id: "thr_side:assistant:1",
+          threadId: "thr_side",
+          turnId: "t_side",
+          projectId: "proj_1",
+        }}
+        Original={() => <pre />}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
   });
 
   it("hides Share on an app block when no thread URL is available instead of falling back to HTML", () => {
@@ -261,8 +298,8 @@ describe("genui sharing", () => {
         code={`Card("Release check", [Code("const x = 1;", "typescript"), Card("Nested", [Text("Detail")])])`}
         index={0}
         message={{
-          id: "thr_fork:assistant:2",
-          threadId: "thr_fork",
+          id: "thr_parent:assistant:2",
+          threadId: "thr_parent",
           turnId: "t2",
           projectId: "proj_1",
         }}
@@ -286,6 +323,40 @@ describe("genui sharing", () => {
         },
       },
     ]);
+  });
+
+  it("keeps Card children mounted and preserves Input focus when a state-bound title changes from empty to non-empty and back", () => {
+    installFakeBridge();
+    render(
+      <SlotFence
+        language="ui"
+        status="closed"
+        code={`$t = ""\nCard($t, [Input($t, label: "Title")])`}
+        index={0}
+        message={{
+          id: "thr_parent:assistant:state-title",
+          threadId: "thr_parent",
+          turnId: "t_state",
+          projectId: "proj_1",
+        }}
+        Original={() => <pre />}
+      />,
+    );
+
+    const input = screen.getByLabelText("Title") as HTMLInputElement;
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    expect(screen.queryByRole("button", { name: /Share/ })).toBeNull();
+
+    fireEvent.change(input, { target: { value: "x" } });
+    expect(screen.getByRole("heading", { name: "x" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Share x" })).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.change(input, { target: { value: "" } });
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Share/ })).toBeNull();
+    expect(document.activeElement).toBe(input);
   });
 
   it("adds no header row or Share button to an untitled Card, while keeping Share on a Code block inside it", () => {

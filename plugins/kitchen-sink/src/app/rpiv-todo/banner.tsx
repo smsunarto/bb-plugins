@@ -186,7 +186,7 @@ function TodoList({ items, expanded }: { items: readonly TodoItem[]; expanded: b
   const { canScrollDown, sync: syncScrollHint } = useScrollHint(listEl, isCoarse && expanded);
 
   return (
-    <div className="relative overflow-hidden bg-popover">
+    <div className="overflow-hidden bg-popover">
       <ul
         ref={isCoarse ? setListEl : undefined}
         onScroll={isCoarse ? syncScrollHint : undefined}
@@ -418,7 +418,7 @@ function ThreadTodoBanner({ threadId, running }: { threadId: string; running: bo
         aria-labelledby={toggleId}
         aria-hidden={!expanded}
         inert={!expanded}
-        className={`rpiv-todo-body ${expanded ? `rpiv-todo-body-open ${surface.divider}` : "rpiv-todo-body-closed"}`}
+        className={`rpiv-todo-body pointer-coarse:relative ${expanded ? `rpiv-todo-body-open ${surface.divider}` : "rpiv-todo-body-closed"}`}
       >
         <TodoList items={sorted} expanded={expanded} />
       </section>
