@@ -7,6 +7,7 @@ import {
   type RoutineView,
 } from "../contract/routines.ts";
 import {
+  activeTasksTag,
   captainContract,
   crewOfTag,
   crewTag,
@@ -28,6 +29,8 @@ import { StaleRoutine } from "./routines.ts";
 import { startCaptain } from "./commands/new.ts";
 import { captainIcons, setCaptainIcon } from "./icon.ts";
 import {
+  activeTasksSignature,
+  captainActiveTasks,
   captainTasks,
   createPrimaryHost,
   openTasksSignature,
@@ -111,6 +114,13 @@ export function registerRpc(
     tasks: async ({ captainId }) => {
       live(captainId);
       const listing = await captainTasks(deps, readCrew, captainId, owners);
+      if (listing.crewError === null) crewRecovered(captainId);
+      else crewUnavailable.add(captainId);
+      return listing;
+    },
+    activeTasks: async ({ captainId }) => {
+      live(captainId);
+      const listing = await captainActiveTasks(deps, readCrew, captainId, owners);
       if (listing.crewError === null) crewRecovered(captainId);
       else crewUnavailable.add(captainId);
       return listing;
@@ -228,6 +238,17 @@ export function registerRpc(
         crewUnavailable,
         crewRecovered,
         owners,
+        signature: openTasksSignature,
+        tag: crewTag,
+      }),
+    (captainId, signal) =>
+      watchTasks(deps, captainId, signal, tasksPollMs, {
+        crewReads,
+        crewUnavailable,
+        crewRecovered,
+        owners,
+        signature: activeTasksSignature,
+        tag: activeTasksTag,
       }),
   );
   registerDriveScan(deps, captainOf, within, driveScanMs);
@@ -248,8 +269,9 @@ function registerCrewWatch(
   within: (signal: AbortSignal) => AbortSignal,
   crewWatch: (captainId: string, signal: AbortSignal) => Promise<void>,
   tasksWatch: (captainId: string, signal: AbortSignal) => Promise<void>,
+  activeTasksWatch: (captainId: string, signal: AbortSignal) => Promise<void>,
 ): void {
-  for (const method of ["crew", "crewRoster", "tasks"] as const) {
+  for (const method of ["crew", "crewRoster", "tasks", "activeTasks"] as const) {
     deps.bb.rpc.experimental_whileWatched(method, async (read, watched) => {
       const captainId = captainOf(read);
       if (captainId === null) return;
@@ -258,16 +280,20 @@ function registerCrewWatch(
         await Promise.all([crewWatch(captainId, signal), tasksWatch(captainId, signal)]);
         return;
       }
+      if (method === "activeTasks") {
+        await Promise.all([crewWatch(captainId, signal), activeTasksWatch(captainId, signal)]);
+        return;
+      }
       return crewWatch(captainId, signal);
     });
   }
 }
 
 /**
- * While a Captain's tasks read is watched, compare its open tasks every
- * `pollMs` and refresh the crew tag when they changed. A check that starts
- * or stops failing refreshes it too: the read then labels its rows as not
- * refreshed, and later replaces them, even when nothing else changed. If a
+ * While a Captain's tasks or activeTasks read is watched, compare its tasks
+ * signature every `pollMs` and refresh its tag when they changed. A check that
+ * starts or stops failing refreshes it too: the read then labels its rows as
+ * not refreshed, and later replaces them, even when nothing else changed. If a
  * read had missing crew, also check whether that lookup has recovered.
  */
 async function watchTasks(
@@ -280,11 +306,18 @@ async function watchTasks(
     crewUnavailable,
     crewRecovered,
     owners,
+    signature,
+    tag,
   }: {
     crewReads: CrewReads;
     crewUnavailable: ReadonlySet<string>;
     crewRecovered: (id: string) => void;
     owners: Pick<OwnerBackfill, "ensure">;
+    signature: (
+      deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
+      captainId: string,
+    ) => Promise<string>;
+    tag: (captainId: string) => string;
   },
 ): Promise<void> {
   // The first check's outcome is the baseline: the read just ran against the same Tasks.
@@ -306,15 +339,15 @@ async function watchTasks(
         },
       );
     }
-    const now = await openTasksSignature(deps, captainId).then(
-      (signature) => ({ ok: true as const, signature }),
+    const now = await signature(deps, captainId).then(
+      (value) => ({ ok: true as const, signature: value }),
       () => ({ ok: false as const }),
     );
     if (signal.aborted) return;
     if (last !== null && tasksMoved(last, now)) {
       // An ordinary read can predate changed task attachments. Keep only the recovery probe.
       crewReads.changed(captainId, recovery);
-      deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
+      deps.bb.rpc.experimental_invalidate([tag(captainId)]);
     }
     last = now;
     await sleep(pollMs, signal);

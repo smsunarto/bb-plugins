@@ -38,7 +38,7 @@ import { Item } from "./components/ui/item.tsx";
 import { cn } from "./lib/utils.ts";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
-import { CREW_LABEL, TaskStatusGlyph, taskUrl } from "./task-status.tsx";
+import { TaskRow } from "./task-status.tsx";
 
 const NO_INPUT = {};
 
@@ -660,71 +660,6 @@ function Notice({ text }: { text: string }) {
     </output>
   );
 }
-
-const STATUS_LABEL: Record<string, string> = {
-  in_review: "In review",
-  in_progress: "In progress",
-  todo: "Todo",
-  backlog: "Backlog",
-};
-
-/**
- * One task on one line; it opens in Tasks, and its title (the tooltip) gives
- * the status and the crew's state. Its crew thread, when it has one, opens
- * from the trailing button, whose glyph shows a crew that errored or needs input.
- */
-function TaskRow({ task }: { task: CaptainTaskItem }) {
-  const navigate = useBbNavigate();
-  const status = task.ready ? "Ready to ship" : (STATUS_LABEL[task.status] ?? task.status);
-  const crew = task.crew;
-  const role = crew?.role ?? "Crew";
-  const crewText = crew === null ? null : `${role} ${CREW_LABEL[crew.state]}`;
-  const sub = crewText === null ? status : `${status} · ${crewText}`;
-  const tooltip = `${task.key} ${task.title}\n${sub}`;
-  return (
-    <li className="flex min-w-0 items-center">
-      <Item
-        asChild
-        size="xs"
-        className={cn(TAP, "min-w-0 flex-1 flex-nowrap items-center text-start no-underline")}
-      >
-        <a href={taskUrl(task.key)} title={tooltip}>
-          <TaskStatusGlyph status={task.status} ready={task.ready} />
-          <span className="min-w-0 flex-1 truncate leading-5 text-foreground">
-            <span className="text-muted-foreground tabular-nums">{task.key}</span>{" "}
-            <span className="[unicode-bidi:plaintext]">{task.title}</span>
-          </span>
-        </a>
-      </Item>
-      {crew === null ? null : (
-        // Button takes no title, so this wrapper gives the button the row's tooltip.
-        <span title={tooltip} className="me-1 flex shrink-0">
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            aria-label={`Open ${task.key}'s ${role} thread, ${CREW_LABEL[crew.state]}`}
-            className={cn(TAP, "size-8", CREW_GLYPH[crew.state].tone)}
-            onClick={() => navigate.toThread(crew.threadId)}
-          >
-            <Icon name={CREW_GLYPH[crew.state].icon} aria-hidden className="size-4" />
-          </Button>
-        </span>
-      )}
-    </li>
-  );
-}
-
-/** The crew button's glyph: a warning for a crew that errored or needs input, else a thread. */
-const CREW_GLYPH: Record<
-  NonNullable<CaptainTaskItem["crew"]>["state"],
-  { icon: string; tone: string }
-> = {
-  errored: { icon: "AlertTriangle", tone: "text-destructive" },
-  "needs-input": { icon: "MessageQuestion", tone: "text-warning-text" },
-  working: { icon: "MessageSquare", tone: "text-muted-foreground" },
-  idle: { icon: "MessageSquare", tone: "text-muted-foreground" },
-};
 
 /** One Drive file as a clipped text preview; it opens the file. */
 function DriveCard({ threadId, file }: { threadId: string; file: DriveFileItem }) {

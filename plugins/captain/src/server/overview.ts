@@ -9,6 +9,7 @@ import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { OwnerBackfill, OwnersState } from "./owners.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
+import { ACTIVE_STATUSES } from "./tasks-client.ts";
 import { isStaleTrackerCursor, type TrackerTask } from "./tracker.ts";
 
 /**
@@ -26,6 +27,17 @@ export const TASKS_SHOWN = 100;
 /** Rank in the Tasks section: what waits on the user first, then work under way. */
 const RANK: Record<string, number> = { in_review: 1, in_progress: 2, todo: 3, backlog: 4 };
 const rankOf = (task: CaptainTaskItem) => (task.ready ? 0 : (RANK[task.status] ?? 5));
+
+/** Rank in the banner's active tasks list: errored and needs-input first, then ready and working. */
+function activeRankOf(task: CaptainTaskItem): number {
+  if (task.crew?.state === "errored") return 0;
+  if (task.crew?.state === "needs-input") return 1;
+  if (task.ready) return 2;
+  if (task.crew?.state === "working") return 3;
+  return task.status === "in_review" ? 4 : 5;
+}
+
+type TaskScope = "open" | "active";
 
 export type CaptainTasks = {
   tasks: CaptainTaskItem[];
@@ -56,11 +68,36 @@ const NO_BACKFILL: Owners = { ensure: () => Promise.resolve(), state: () => "rea
  * the others listed; Tasks failing for every repo fails the read. A crew
  * failure keeps the tasks without their crew.
  */
-export async function captainTasks(
+export function captainTasks(
   deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
   owners: Owners = NO_BACKFILL,
+): Promise<CaptainTasks> {
+  return readCaptainTasks(deps, readCrew, captainId, owners, "open");
+}
+
+/**
+ * The banner's narrow tasks read: only `in_progress` and `in_review` tasks
+ * owned by this Captain, ranked with errored and needs-input rows first. Never
+ * waits on owner backfill so the banner renders immediately and refreshes once
+ * backfill finishes.
+ */
+export function captainActiveTasks(
+  deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
+  readCrew: (captainId: string) => CrewSnapshot,
+  captainId: string,
+  owners: Owners = NO_BACKFILL,
+): Promise<CaptainTasks> {
+  return readCaptainTasks(deps, readCrew, captainId, owners, "active");
+}
+
+async function readCaptainTasks(
+  deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
+  readCrew: (captainId: string) => CrewSnapshot,
+  captainId: string,
+  owners: Owners,
+  scope: TaskScope,
 ): Promise<CaptainTasks> {
   const crewRead = readCrew(captainId);
   // The crew is read while Tasks answers; its failure is labelled, not fatal.
@@ -69,8 +106,10 @@ export async function captainTasks(
     (error: unknown) => ({ crew: [] as CrewThread[], error: (error as Error).message }),
   );
   const [read] = await Promise.all([
-    readOpenTasks(deps, captainId),
-    settledWithin(owners.ensure(), OWNERS_WAIT_MS),
+    readScopedTasks(deps, captainId, scope),
+    scope === "open"
+      ? settledWithin(owners.ensure(), OWNERS_WAIT_MS)
+      : (void owners.ensure().catch(() => undefined), Promise.resolve()),
   ]);
   const owned = ownedOf(deps, captainId, read.tasks);
   const [fields, joined] = await Promise.all([
@@ -78,6 +117,7 @@ export async function captainTasks(
     crew,
   ]);
   const crewOf = crewByTask(joined.crew);
+  const rank = scope === "active" ? activeRankOf : rankOf;
   const ranked = owned
     .map((task): CaptainTaskItem => ({
       key: task.key,
@@ -89,7 +129,7 @@ export async function captainTasks(
       crew: crewOf.get(task.key) ?? null,
       updatedAt: Date.parse(task.updatedAt) || 0,
     }))
-    .sort((a, b) => rankOf(a) - rankOf(b) || b.updatedAt - a.updatedAt);
+    .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
   return {
     tasks: ranked.slice(0, TASKS_SHOWN),
     total: ranked.length,
@@ -130,9 +170,10 @@ type OpenTasksRead = { tasks: TrackerTask[]; truncated: boolean; unavailable: st
  * one that fails is named in `unavailable`. When every repo with a project
  * fails, or Tasks cannot list its projects, the read rejects.
  */
-async function readOpenTasks(
+async function readScopedTasks(
   deps: Pick<CommandDeps, "registry" | "tracker">,
   captainId: string,
+  scope: TaskScope,
 ): Promise<OpenTasksRead> {
   const captain = deps.registry.get(captainId);
   const byPrefix = new Map(
@@ -143,7 +184,7 @@ async function readOpenTasks(
     return project === undefined ? [] : [project];
   });
   const settled = await Promise.allSettled(
-    projects.map((project) => readProjectTasks(deps, project.id)),
+    projects.map((project) => readProjectTasks(deps, project.id, scope)),
   );
   const read: OpenTasksRead = { tasks: [], truncated: false, unavailable: [] };
   let failure: unknown = null;
@@ -160,23 +201,25 @@ async function readOpenTasks(
   return read;
 }
 
-/** One project's open tasks, following the tracker cursor up to `TASKS_READ_MAX`. */
+/** One project's open or active tasks, following the tracker cursor up to `TASKS_READ_MAX`. */
 export async function readProjectTasks(
   deps: Pick<CommandDeps, "tracker">,
   projectId: string,
+  scope: TaskScope = "open",
 ): Promise<{ tasks: TrackerTask[]; truncated: boolean }> {
   try {
-    return await readProjectPages(deps, projectId);
+    return await readProjectPages(deps, projectId, scope);
   } catch (error) {
     if (!isStaleTrackerCursor(error)) throw error;
     // The earlier pages belong to an old Tasks revision. Start a fresh read once.
-    return readProjectPages(deps, projectId);
+    return readProjectPages(deps, projectId, scope);
   }
 }
 
 async function readProjectPages(
   deps: Pick<CommandDeps, "tracker">,
   projectId: string,
+  scope: TaskScope,
 ): Promise<{ tasks: TrackerTask[]; truncated: boolean }> {
   const tasks: TrackerTask[] = [];
   let cursor: string | undefined;
@@ -186,6 +229,7 @@ async function readProjectPages(
       projectId,
       limit,
       ...(cursor === undefined ? {} : { cursor }),
+      ...(scope === "active" ? { statuses: ACTIVE_STATUSES } : {}),
     });
     tasks.push(...page.tasks);
     if (page.nextCursor === null || page.tasks.length === 0) return { tasks, truncated: false };
@@ -201,11 +245,27 @@ async function readProjectPages(
  * becoming unreadable or readable again. Only the Captain's own tasks count,
  * so a newly owned task changes it and another Captain's edits do not.
  */
-export async function openTasksSignature(
+export function openTasksSignature(
   deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
   captainId: string,
 ): Promise<string> {
-  const read = await readOpenTasks(deps, captainId);
+  return scopedTasksSignature(deps, captainId, "open");
+}
+
+/** Signature of only `in_progress` and `in_review` tasks owned by this Captain, for the banner watch. */
+export function activeTasksSignature(
+  deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
+  captainId: string,
+): Promise<string> {
+  return scopedTasksSignature(deps, captainId, "active");
+}
+
+async function scopedTasksSignature(
+  deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
+  captainId: string,
+  scope: TaskScope,
+): Promise<string> {
+  const read = await readScopedTasks(deps, captainId, scope);
   return [
     read.truncated ? "+" : "",
     ...read.unavailable.map((name) => `!${name}`),

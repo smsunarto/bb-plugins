@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { QueueItem } from "../contract/queue.ts";
-import { asksTag, captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
+import { activeTasksTag, asksTag, captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import {
   toShipPreview,
   type ShipDiffResult,
@@ -16,7 +16,10 @@ import { useNow } from "./banner.tsx";
 const app = await loadPluginApp(() => import("./app.tsx"));
 const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+});
 
 const CAPTAIN = "thr_captain";
 const NOW = Date.now();
@@ -46,14 +49,25 @@ const access: QueueItem = {
 
 type Calls = { method: string; input: unknown }[];
 
+type ActiveTasksListing = {
+  tasks: CaptainTaskItem[];
+  total: number;
+  truncated: boolean;
+  crewError: string | null;
+  unavailable: string[];
+  owners: "ready" | "pending" | "failed";
+};
+
 function render(
   threadId: string,
   asks: QueueItem[] | (() => QueueItem[]),
   options: {
+    captains?: string[];
     crew?: QueueItem[];
     crewFails?: boolean;
-    tasks?: CaptainTaskItem[];
-    tasksFails?: boolean;
+    tasks?: CaptainTaskItem[] | (() => CaptainTaskItem[]);
+    tasksFails?: boolean | (() => boolean);
+    tasksListing?: () => ActiveTasksListing | Promise<ActiveTasksListing>;
     sdk?: unknown;
     resolve?: (input: {
       askId: string;
@@ -83,15 +97,18 @@ function render(
     composer: { scope: { kind: "thread", threadId } },
     experimental_panel: { openTab: () => true },
     rpc: {
-      captains: log("captains", () => ({ ids: [CAPTAIN] })),
+      captains: log("captains", () => ({ ids: options.captains ?? [CAPTAIN] })),
       asks: log("asks", () => ({ items: typeof asks === "function" ? asks() : asks })),
       crew: log("crew", () => {
         if (options.crewFails) throw new Error("bb did not answer");
         return { items: options.crew ?? [] };
       }),
-      tasks: log("tasks", () => {
-        if (options.tasksFails) throw new Error("Tasks did not answer");
-        const list = options.tasks ?? [];
+      activeTasks: log("activeTasks", () => {
+        if (options.tasksListing) return options.tasksListing();
+        const fails =
+          typeof options.tasksFails === "function" ? options.tasksFails() : options.tasksFails;
+        if (fails) throw new Error("Tasks did not answer");
+        const list = typeof options.tasks === "function" ? options.tasks() : (options.tasks ?? []);
         return {
           tasks: list,
           total: list.length,
@@ -809,7 +826,12 @@ test("an empty queue is one clear line with an action that opens Captain Overvie
       },
     },
   ]);
-  expect(calls.map(({ method }) => method).sort()).toEqual(["asks", "captains", "crew", "tasks"]);
+  expect(calls.map(({ method }) => method).sort()).toEqual([
+    "activeTasks",
+    "asks",
+    "captains",
+    "crew",
+  ]);
 });
 
 test("unavailable crew does not report All clear", async () => {
@@ -1752,21 +1774,249 @@ test("when an ask is open, it takes priority and the in-progress task list stays
   ]);
 });
 
-test("mobile action row lays out answers and secondary controls as one aligned group across ask kinds", async () => {
-  const { slot } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
-  const answerRow = card.querySelector("[data-captain-answer-row]")!;
-  const secondary = card.querySelector("[data-captain-secondary-actions]")!;
-  expect(answerRow.className).toContain("max-sm:flex-col");
-  expect(answerRow.className).not.toContain("max-sm:justify-end");
-  expect(secondary.className).toContain("max-sm:grid-cols-2");
-  expect(slot.getByRole("button", { name: "Remind me later" }).className).toContain(
-    "max-sm:w-full",
-  );
-  expect(slot.getByRole("button", { name: "Other…" }).className).toContain("max-sm:w-full");
+test("loading, failed, and incomplete activeTasks states never falsely report All clear", async () => {
+  // Loading state reserves the row with aria-busy and never shows All clear.
+  let resolveTasks: (listing: ActiveTasksListing) => void = () => undefined;
+  const loadingView = render(CAPTAIN, [], {
+    tasksListing: () =>
+      new Promise<ActiveTasksListing>((resolve) => {
+        resolveTasks = resolve;
+      }),
+  });
+  const loadingRow = await loadingView.slot.findByTestId("captain-tasks-loading");
+  expect(loadingRow.getAttribute("aria-busy")).toBe("true");
+  expect(loadingView.slot.queryByText("All clear")).toBeNull();
+  resolveTasks({
+    tasks: [],
+    total: 0,
+    truncated: false,
+    crewError: null,
+    unavailable: [],
+    owners: "ready",
+  });
+  await loadingView.slot.findByText("All clear");
   cleanup();
 
-  // Single-action blocked ask pairs its action with Remind me later in one 2-column mobile row.
+  // Failed initial read shows error with Retry and recovers when Retry succeeds.
+  let shouldFail = true;
+  const failedView = render(CAPTAIN, [], { tasksFails: () => shouldFail });
+  await failedView.slot.findByText("Couldn’t load tasks");
+  expect(failedView.slot.queryByText("All clear")).toBeNull();
+  shouldFail = false;
+  fireEvent.click(failedView.slot.getByRole("button", { name: "Retry" }));
+  await failedView.slot.findByText("All clear");
+  cleanup();
+
+  // Incomplete states with no active tasks never claim All clear.
+  const incompleteCases: [ActiveTasksListing, string][] = [
+    [
+      {
+        tasks: [],
+        total: 0,
+        truncated: false,
+        crewError: null,
+        unavailable: [],
+        owners: "pending",
+      },
+      "Matching older tasks…",
+    ],
+    [
+      {
+        tasks: [],
+        total: 0,
+        truncated: false,
+        crewError: null,
+        unavailable: [],
+        owners: "failed",
+      },
+      "Couldn’t match older tasks yet",
+    ],
+    [
+      {
+        tasks: [],
+        total: 0,
+        truncated: false,
+        crewError: null,
+        unavailable: ["WebApp"],
+        owners: "ready",
+      },
+      "Couldn’t load WebApp",
+    ],
+    [
+      {
+        tasks: [],
+        total: 0,
+        truncated: false,
+        crewError: "crew snapshot timed out",
+        unavailable: [],
+        owners: "ready",
+      },
+      "Crew unavailable",
+    ],
+  ];
+  for (const [listing, expected] of incompleteCases) {
+    const view = render(CAPTAIN, [], { tasksListing: () => listing });
+    await view.slot.findByText(expected);
+    expect(view.slot.queryByText("All clear")).toBeNull();
+    cleanup();
+  }
+
+  // Active tasks with crewError still list the tasks and label Crew unavailable.
+  const partialView = render(CAPTAIN, [], {
+    tasksListing: () => ({
+      tasks: [{ ...activeTasksFixture[2]!, crew: null }],
+      total: 1,
+      truncated: false,
+      crewError: "bb threads offline",
+      unavailable: [],
+      owners: "ready",
+    }),
+  });
+  const list = await partialView.slot.findByTestId("captain-in-progress-list");
+  expect(list.textContent).toContain("Crew unavailable");
+  expect(list.textContent).toContain("BBP-162");
+});
+
+test("active tasks sort errored and needs-input first with distinct tones and success-text", async () => {
+  const unsorted: CaptainTaskItem[] = [
+    {
+      key: "BBP-201",
+      title: "Plain in progress",
+      status: "in_progress",
+      ready: false,
+      crew: null,
+      updatedAt: NOW - 1_000,
+    },
+    {
+      key: "BBP-202",
+      title: "Implement running",
+      status: "in_progress",
+      ready: false,
+      crew: { threadId: "thr_w", role: "Implement", state: "working" },
+      updatedAt: NOW - 2_000,
+    },
+    {
+      key: "BBP-203",
+      title: "Ready to ship",
+      status: "in_review",
+      ready: true,
+      crew: null,
+      updatedAt: NOW - 3_000,
+    },
+    {
+      key: "BBP-204",
+      title: "Needs user input",
+      status: "in_progress",
+      ready: false,
+      crew: { threadId: "thr_ni", role: "Implement", state: "needs-input" },
+      updatedAt: NOW - 4_000,
+    },
+    {
+      key: "BBP-205",
+      title: "Errored crew run",
+      status: "in_progress",
+      ready: false,
+      crew: { threadId: "thr_err", role: "Implement", state: "errored" },
+      updatedAt: NOW - 5_000,
+    },
+  ];
+  const { slot } = render(CAPTAIN, [], { tasks: unsorted });
+  const list = await slot.findByTestId("captain-in-progress-list");
+  const links = Array.from(list.querySelectorAll("a"));
+  expect(links.map((link) => link.getAttribute("href"))).toEqual([
+    "/plugins/scott-tasks/tasks/task/BBP-205",
+    "/plugins/scott-tasks/tasks/task/BBP-204",
+    "/plugins/scott-tasks/tasks/task/BBP-203",
+    "/plugins/scott-tasks/tasks/task/BBP-202",
+    "/plugins/scott-tasks/tasks/task/BBP-201",
+  ]);
+  const workingBtn = slot.getByRole("button", { name: /Open BBP-202's Implement thread/u });
+  const needsInputBtn = slot.getByRole("button", { name: /Open BBP-204's Implement thread/u });
+  const shipLabel = slot.getByText("Waiting on ship");
+  expect(workingBtn.className).toContain("text-timeline-accent");
+  expect(needsInputBtn.className).toContain("text-warning-text");
+  expect(shipLabel.className).toContain("text-success-foreground");
+});
+
+test("in-progress collapse state persists per Captain thread in localStorage", async () => {
+  const first = render(CAPTAIN, [], {
+    captains: [CAPTAIN, "thr_other_cap"],
+    tasks: activeTasksFixture,
+  });
+  const toggle = await first.slot.findByRole("button", { name: /In progress 3/u });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  cleanup();
+
+  // Remounting the same Captain keeps the list collapsed.
+  const remount = render(CAPTAIN, [], {
+    captains: [CAPTAIN, "thr_other_cap"],
+    tasks: activeTasksFixture,
+  });
+  const remountToggle = await remount.slot.findByRole("button", { name: /In progress 3/u });
+  expect(remountToggle.getAttribute("aria-expanded")).toBe("false");
+  expect(remount.slot.queryByTestId("captain-in-progress-list")).toBeNull();
+  cleanup();
+
+  // A different Captain thread starts expanded independently.
+  const other = render("thr_other_cap", [], {
+    captains: [CAPTAIN, "thr_other_cap"],
+    tasks: activeTasksFixture,
+  });
+  const otherToggle = await other.slot.findByRole("button", { name: /In progress 3/u });
+  expect(otherToggle.getAttribute("aria-expanded")).toBe("true");
+});
+
+test("header keeps age outside aria-live, matches toggle DOM order to visual order, and returns focus when toggle or row unmounts", async () => {
+  // 1. Lone ask: age is outside aria-live="polite".
+  const lone = render(CAPTAIN, [decision], { tasks: activeTasksFixture });
+  const card = await lone.slot.findByTestId("captain-needs-you");
+  const live = card.querySelector('[aria-live="polite"]')!;
+  expect(live.textContent).toContain("1");
+  expect(live.textContent).toContain("waiting");
+  expect(live.textContent).not.toContain("40m");
+  cleanup();
+
+  // 2. Multi-tab header: InProgressToggle precedes tablist in DOM order (matching visual order).
+  const multi = render(CAPTAIN, [decision, access], { tasks: activeTasksFixture });
+  await multi.slot.findByTestId("captain-needs-you");
+  const toggleBtn = multi.slot.getByRole("button", { name: "3 in progress" });
+  const tablist = multi.slot.getByRole("tablist");
+  expect(
+    Boolean(toggleBtn.compareDocumentPosition(tablist) & Node.DOCUMENT_POSITION_FOLLOWING),
+  ).toBe(true);
+  cleanup();
+
+  // 3. Focused InProgressToggle unmounting returns focus to the banner root.
+  let currentTasks: CaptainTaskItem[] = activeTasksFixture;
+  const toggleFocus = render(CAPTAIN, [decision], { tasks: () => currentTasks });
+  const toolbar = await toggleFocus.slot.findByTestId("captain-needs-you");
+  const headerToggle = toggleFocus.slot.getByRole("button", { name: "3 in progress" });
+  headerToggle.focus();
+  expect(document.activeElement).toBe(headerToggle);
+  currentTasks = [];
+  await toggleFocus.slot.behavior.experimental_invalidateRpc([activeTasksTag(CAPTAIN)]);
+  await waitFor(() =>
+    expect(toggleFocus.slot.queryByRole("button", { name: /in progress/u })).toBeNull(),
+  );
+  expect(document.activeElement).toBe(toolbar);
+  cleanup();
+
+  // 4. Focused task row unmounting returns focus to the banner frame.
+  let idleTasks: CaptainTaskItem[] = activeTasksFixture;
+  const rowFocus = render(CAPTAIN, [], { tasks: () => idleTasks });
+  const rowLink = await rowFocus.slot.findByRole("link", { name: /BBP-162/u });
+  const bannerFrame = rowFocus.slot.container.querySelector('[data-bb-plugin="captain"]')!;
+  rowLink.focus();
+  expect(document.activeElement).toBe(rowLink);
+  idleTasks = [];
+  await rowFocus.slot.behavior.experimental_invalidateRpc([activeTasksTag(CAPTAIN)]);
+  await rowFocus.slot.findByText("All clear");
+  expect(document.activeElement).toBe(bannerFrame);
+});
+
+test("blocked crew item exposes Open thread and Remind me later without Other", async () => {
   const blocked: QueueItem = {
     kind: "blocked",
     key: "blocked:int_mobile",
@@ -1779,9 +2029,18 @@ test("mobile action row lays out answers and secondary controls as one aligned g
     snoozedUntil: null,
     skipOrder: null,
   };
-  const blockedView = render(CAPTAIN, [], { crew: [blocked] });
-  const blockedCard = await blockedView.slot.findByTestId("captain-needs-you");
-  expect(blockedCard.querySelector("[data-captain-answer-row]")?.className).toContain(
-    "max-sm:grid-cols-2",
+  const { slot, calls } = render(CAPTAIN, [], { crew: [blocked] });
+  await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
+  fireEvent.click(slot.getByRole("button", { name: "Open thread" }));
+  expect(slot.inspection.navigateCalls).toEqual([
+    expect.objectContaining({ method: "toThread", threadId: "thr_crew_m" }),
+  ]);
+  fireEvent.click(slot.getByRole("button", { name: "Remind me later" }));
+  await waitFor(() =>
+    expect(calls).toContainEqual({
+      method: "defer",
+      input: { captainId: CAPTAIN, key: "blocked:int_mobile", action: "later" },
+    }),
   );
 });

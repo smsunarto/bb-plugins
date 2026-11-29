@@ -1,54 +1,179 @@
-import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { useState } from "react";
 import { surface } from "@bb-plugins/ui/surface";
+import {
+  experimental_useAppPanel as useAppPanel,
+  experimental_usePluginId as usePluginId,
+} from "@get-bb/plugin-sdk/app";
+import { useCallback, useState, type RefCallback } from "react";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
-import type { CaptainTaskItem, CrewState } from "../contract/rpc.ts";
+import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { TAP } from "./banner-tokens.ts";
+import { Badge } from "./components/ui/badge.tsx";
 import { Button, CompactButton } from "./components/ui/button.tsx";
 import { Icon } from "./components/ui/icon.tsx";
 import { cn } from "./lib/utils.ts";
-import {
-  formatActiveTaskState,
-  TaskStatusGlyph,
-  taskUrl,
-  type ActiveTaskTone,
-} from "./task-status.tsx";
+import { TaskRow } from "./task-status.tsx";
 
-const TONE_CLASS: Readonly<Record<ActiveTaskTone, string>> = {
-  active: "text-attention",
-  warning: "text-warning-text",
-  destructive: "text-destructive",
-  success: "text-success",
-  muted: "text-muted-foreground",
+export const CAPTAIN_OVERVIEW_TAB = {
+  id: "overview",
+  context: { kind: "thread" },
+  availability: "fixed",
+} as const;
+
+export type ActiveTasksNotices = {
+  refreshError: string | null;
+  crewError: string | null;
+  unavailable: readonly string[];
+  owners: "ready" | "pending" | "failed";
+  isFetching: boolean;
+  onRetry: () => void;
 };
 
-function crewButtonIcon(state: CrewState, ready: boolean): string {
-  if (state === "errored") return "AlertTriangle";
-  if (state === "needs-input") return "MessageQuestion";
-  if (state === "idle" && ready) return "GitMerge";
-  return "MessageSquare";
+type NoticeItem = { text: string; title: string; retryable: boolean; destructive: boolean };
+
+/** Build concise status notices for incomplete or degraded active-task reads. */
+export function activeTaskNoticeItems(notices: ActiveTasksNotices | undefined): NoticeItem[] {
+  if (notices === undefined) return [];
+  const items: NoticeItem[] = [];
+  if (notices.refreshError !== null) {
+    items.push({
+      text: "Couldn’t refresh tasks",
+      title: notices.refreshError,
+      retryable: true,
+      destructive: true,
+    });
+  }
+  if (notices.crewError !== null) {
+    items.push({
+      text: "Crew unavailable",
+      title: `Crew unavailable · ${notices.crewError}`,
+      retryable: true,
+      destructive: false,
+    });
+  }
+  if (notices.unavailable.length > 0) {
+    const label = `Couldn’t load ${notices.unavailable.join(", ")}`;
+    items.push({ text: label, title: label, retryable: true, destructive: false });
+  }
+  if (notices.owners === "pending") {
+    items.push({
+      text: "Matching older tasks…",
+      title: "Matching older tasks to this Captain · some may be missing",
+      retryable: false,
+      destructive: false,
+    });
+  } else if (notices.owners === "failed") {
+    items.push({
+      text: "Couldn’t match older tasks yet",
+      title: "Couldn’t match older tasks to this Captain yet · retrying",
+      retryable: true,
+      destructive: false,
+    });
+  }
+  return items;
+}
+
+/** Shared button opening the Captain Overview tab from banner status rows. */
+export function OverviewButton({ className }: { className?: string }) {
+  const panel = useAppPanel();
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="ghost"
+      tone="muted"
+      className={cn(
+        TAP,
+        surface.bannerHover,
+        "h-5 shrink-0 px-1.5 font-normal focus-visible:ring-inset",
+        className,
+      )}
+      onClick={() => panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB })}
+    >
+      Overview
+    </Button>
+  );
+}
+
+/** Reserved-height loading row shown while active tasks first load so the banner does not jump. */
+export function InProgressLoadingRow({ id }: { id: string }) {
+  return (
+    <div
+      aria-busy="true"
+      data-testid="captain-tasks-loading"
+      className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5"
+    >
+      <Icon name={DEFAULT_ICON_GLYPH} aria-hidden className="size-3.5 shrink-0 text-foreground" />
+      <span id={id} className="sr-only">
+        Loading active tasks
+      </span>
+      <span aria-hidden className="flex min-w-0 flex-1 items-center">
+        <span className="h-3 w-24 animate-pulse rounded bg-muted" />
+      </span>
+      <OverviewButton className="-mr-1.5" />
+    </div>
+  );
+}
+
+/** Persist whether the banner's In progress list is expanded, per Captain thread. */
+function useInProgressOpen(captainId: string): [boolean, () => void] {
+  const pluginId = usePluginId();
+  const key = `${pluginId}:banner-in-progress:${captainId}`;
+  const [state, setState] = useState<{ key: string; open: boolean }>(() => ({
+    key,
+    open: readInProgressOpen(key),
+  }));
+  const open = state.key === key ? state.open : readInProgressOpen(key);
+  const toggle = useCallback(() => {
+    const next = !open;
+    setState({ key, open: next });
+    try {
+      window.localStorage.setItem(key, JSON.stringify({ open: next }));
+    } catch {
+      // Storage refused: the state still holds for this session.
+    }
+  }, [key, open]);
+  return [open, toggle];
+}
+
+function readInProgressOpen(key: string): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return true;
+    const stored = JSON.parse(raw) as { open?: unknown } | null;
+    if (stored !== null && typeof stored === "object" && typeof stored.open === "boolean") {
+      return stored.open;
+    }
+    return true;
+  } catch {
+    return true;
+  }
 }
 
 /**
  * Replaces the "All clear" row when the Captain has in-progress or in-review
  * tasks and no open asks. Starts expanded so active work is visible at a glance,
- * and folds cleanly when the user wants more transcript room.
+ * and remembers its folded state per Captain thread.
  */
 export function InProgressBanner({
   id,
+  captainId,
   tasks,
-  onOpenOverview,
+  notices,
+  focusReturnRef,
 }: {
   id: string;
+  captainId: string;
   tasks: readonly CaptainTaskItem[];
-  onOpenOverview: () => void;
+  notices?: ActiveTasksNotices;
+  focusReturnRef?: RefCallback<HTMLElement>;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, toggle] = useInProgressOpen(captainId);
   const listId = `${id}-tasks`;
   return (
     <div data-testid="captain-in-progress" className="flex min-w-0 flex-col">
       <div className="flex min-h-8 w-full min-w-0 items-center text-xs text-foreground">
         <button
+          ref={focusReturnRef}
           type="button"
           aria-expanded={open}
           aria-controls={listId}
@@ -57,7 +182,7 @@ export function InProgressBanner({
             surface.bannerHover,
             "flex min-h-8 min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-start outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:px-2.5",
           )}
-          onClick={() => setOpen((current) => !current)}
+          onClick={toggle}
         >
           <Icon
             name={DEFAULT_ICON_GLYPH}
@@ -67,31 +192,20 @@ export function InProgressBanner({
           <span id={id} className="truncate font-medium text-foreground">
             In progress
           </span>
-          <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-2xs leading-none font-medium text-muted-foreground tabular-nums">
+          <Badge variant="count" size="sm" className="shrink-0 tabular-nums">
             {tasks.length}
-          </span>
+          </Badge>
           <Icon
             name={open ? "ChevronDown" : "ChevronRight"}
             aria-hidden
             className="size-3.5 shrink-0 text-muted-foreground"
           />
         </button>
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          tone="muted"
-          className={cn(
-            TAP,
-            surface.bannerHover,
-            "me-1.5 h-5 shrink-0 px-1.5 font-normal focus-visible:ring-inset",
-          )}
-          onClick={onOpenOverview}
-        >
-          Overview
-        </Button>
+        <OverviewButton className="me-1.5" />
       </div>
-      {open ? <InProgressTaskList id={listId} tasks={tasks} /> : null}
+      {open ? (
+        <InProgressTaskList id={listId} tasks={tasks} notices={notices} rowRef={focusReturnRef} />
+      ) : null}
     </div>
   );
 }
@@ -99,36 +213,48 @@ export function InProgressBanner({
 /**
  * Compact header button shown while an ask is open so the in-progress task list
  * stays one tap away without adding vertical height above the ask's actions.
+ * Keeps a 44px touch target around a compact visual pill on phones so tapping
+ * never leaves a full-height slab flush with the card corner.
  */
 export function InProgressToggle({
   count,
   open,
   controlsId,
   onToggle,
+  buttonRef,
+  className,
 }: {
   count: number;
   open: boolean;
   controlsId: string;
   onToggle: () => void;
+  buttonRef?: RefCallback<HTMLButtonElement>;
+  className?: string;
 }) {
   return (
-    <CompactButton
+    <button
+      ref={buttonRef}
       type="button"
-      size="xs"
-      variant="ghost"
-      tone="muted"
       aria-expanded={open}
       aria-controls={controlsId}
       className={cn(
         TAP,
-        surface.bannerHover,
-        "-mr-1.5 h-5 shrink-0 gap-1 px-1.5 font-normal whitespace-nowrap tabular-nums focus-visible:ring-inset",
+        "group inline-flex h-5 shrink-0 cursor-pointer items-center justify-end bg-transparent p-0 text-xs font-normal whitespace-nowrap text-muted-foreground tabular-nums outline-none",
+        className,
       )}
       onClick={onToggle}
     >
-      <span>{count} in progress</span>
-      <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden className="size-3 shrink-0" />
-    </CompactButton>
+      <span
+        className={cn(
+          !open && surface.bannerHover,
+          "inline-flex h-5 items-center gap-1 rounded px-1.5 transition-colors group-hover:text-foreground group-focus-visible:ring-1 group-focus-visible:ring-ring pointer-coarse:h-6 pointer-coarse:rounded-md pointer-coarse:px-2",
+          open && "bg-(--surface-selected) text-foreground",
+        )}
+      >
+        <span>{count} in progress</span>
+        <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden className="size-3 shrink-0" />
+      </span>
+    </button>
   );
 }
 
@@ -136,85 +262,67 @@ export function InProgressToggle({
 export function InProgressTaskList({
   id,
   tasks,
+  notices,
+  rowRef,
 }: {
   id: string;
   tasks: readonly CaptainTaskItem[];
+  notices?: ActiveTasksNotices;
+  rowRef?: RefCallback<HTMLElement>;
 }) {
-  const navigate = useBbNavigate();
+  const items = activeTaskNoticeItems(notices);
+  const canRetry = items.some((entry) => entry.retryable);
+  const hasDestructive = items.some((entry) => entry.destructive);
   return (
-    <ul
+    <div
       id={id}
       data-testid="captain-in-progress-list"
-      className={cn(
-        surface.divider,
-        "m-0 flex max-h-44 list-none flex-col overflow-y-auto overscroll-contain bg-popover p-0 max-sm:max-h-48",
-      )}
+      className={cn(surface.divider, "bg-popover")}
     >
-      {tasks.map((task, index) => {
-        const state = formatActiveTaskState(task);
-        const toneClass = TONE_CLASS[state.tone];
-        const crew = task.crew;
-        const role = crew?.role ?? "Crew";
-        const tooltip = `${task.key} ${task.title}\n${state.label}`;
-        return (
-          <li
-            key={task.key}
-            className={cn("flex min-w-0 items-center", index > 0 && surface.divider)}
+      {items.length === 0 ? null : (
+        <output
+          className={cn(
+            "flex min-w-0 items-center gap-2 px-3 py-1 text-2xs leading-4 max-sm:px-2.5",
+            hasDestructive ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          <span
+            className="min-w-0 flex-1 truncate"
+            title={items.map((entry) => entry.title).join(" · ")}
           >
-            <a
-              href={taskUrl(task.key)}
-              title={tooltip}
-              className={cn(
-                TAP,
-                surface.bannerHover,
-                "flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:px-2.5",
-              )}
+            {items.map((entry) => entry.text).join(" · ")}
+          </span>
+          {canRetry && notices !== undefined ? (
+            <CompactButton
+              type="button"
+              size="xs"
+              variant="ghost"
+              tone="muted"
+              className={cn(TAP, surface.bannerHover, "h-5 shrink-0 px-1.5 text-2xs font-normal")}
+              disabled={notices.isFetching}
+              onClick={notices.onRetry}
             >
-              <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
-              <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-                {task.key}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-foreground [unicode-bidi:plaintext]">
-                {task.title}
-              </span>
-              {crew === null ? (
-                <span className={cn("shrink-0 text-2xs whitespace-nowrap", toneClass)}>
-                  {state.label}
-                </span>
-              ) : null}
-            </a>
-            {crew === null ? null : (
-              <CompactButton
-                type="button"
-                size="xs"
-                variant="ghost"
-                aria-label={`Open ${task.key}'s ${role} thread, ${state.label}`}
-                title={`Open ${task.key}'s ${role} thread · ${state.label}`}
-                className={cn(
-                  TAP,
-                  surface.bannerHover,
-                  "me-1.5 shrink-0 gap-1 px-1.5 text-2xs font-normal whitespace-nowrap focus-visible:ring-inset",
-                  toneClass,
-                )}
-                onClick={() => navigate.toThread(crew.threadId)}
-              >
-                <Icon
-                  name={crewButtonIcon(crew.state, task.ready)}
-                  aria-hidden
-                  className={cn(
-                    "size-3 shrink-0",
-                    crew.state !== "errored" &&
-                      crew.state !== "needs-input" &&
-                      !(crew.state === "idle" && task.ready) &&
-                      "max-sm:hidden",
-                  )}
-                />
-                <span>{state.label}</span>
-              </CompactButton>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+              {notices.isFetching ? "Retrying…" : "Retry"}
+            </CompactButton>
+          ) : null}
+        </output>
+      )}
+      <ul
+        className={cn(
+          items.length > 0 && surface.divider,
+          "m-0 flex max-h-44 list-none flex-col overflow-y-auto overscroll-contain p-0 max-sm:max-h-48",
+        )}
+      >
+        {tasks.map((task, index) => (
+          <TaskRow
+            key={task.key}
+            task={task}
+            variant="banner"
+            divider={index > 0}
+            rowRef={rowRef}
+          />
+        ))}
+      </ul>
+    </div>
   );
 }

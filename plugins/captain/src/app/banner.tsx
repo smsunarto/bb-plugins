@@ -6,7 +6,6 @@
  */
 import {
   Markdown,
-  experimental_useAppPanel as useAppPanel,
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate,
@@ -45,13 +44,24 @@ import { Badge } from "./components/ui/badge.tsx";
 import { Button, CompactButton } from "./components/ui/button.tsx";
 import { Icon } from "./components/ui/icon.tsx";
 import { Input } from "./components/ui/input.tsx";
-import { InProgressBanner, InProgressTaskList, InProgressToggle } from "./in-progress-tasks.tsx";
+import {
+  activeTaskNoticeItems,
+  CAPTAIN_OVERVIEW_TAB,
+  InProgressBanner,
+  InProgressLoadingRow,
+  InProgressTaskList,
+  InProgressToggle,
+  OverviewButton,
+  type ActiveTasksNotices,
+} from "./in-progress-tasks.tsx";
+export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "./lib/utils.ts";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { ShipAskBody } from "./ship-ask.tsx";
 import { activeWorkTasks } from "./task-status.tsx";
 
 const NO_INPUT = {};
+const NO_UNAVAILABLE: readonly string[] = [];
 type ItemUi = { key: string | null; other: string | null; error: string | null; planOpen: boolean };
 const CLOSED_UI = { other: null, error: null, planOpen: false };
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
@@ -60,14 +70,9 @@ const NO_ITEMS: QueueItem[] = [];
 const TICK_MS = 30_000;
 const FAR = Number.MAX_SAFE_INTEGER;
 const MOBILE_ANSWER =
-  "max-sm:h-auto max-sm:px-2 max-sm:py-2 max-sm:leading-4 max-sm:whitespace-normal";
+  "max-sm:h-auto max-sm:px-2 max-sm:py-1 max-sm:leading-4 max-sm:whitespace-normal";
 const ANSWER_ROW =
   "col-start-2 flex min-w-0 items-start gap-1.5 max-sm:col-span-2 max-sm:col-start-1";
-export const CAPTAIN_OVERVIEW_TAB = {
-  id: "overview",
-  context: { kind: "thread" },
-  availability: "fixed",
-} as const;
 
 export function NeedsYouBanner() {
   const { scope } = useComposer();
@@ -103,11 +108,19 @@ export type Action = {
   tooltip?: string;
 };
 
+type ActiveTasksRead = {
+  tasks: readonly CaptainTaskItem[];
+  loading: boolean;
+  initialError: string | null;
+  ready: boolean;
+  notices: ActiveTasksNotices | undefined;
+};
+
 function Banner({ captainId }: { captainId: string }) {
   const input = useMemo(() => ({ captainId }), [captainId]);
   const asks = useRpcQuery({ contract: captainContract, method: "asks", input });
   const crew = useRpcQuery({ contract: captainContract, method: "crew", input });
-  const tasks = useRpcQuery({ contract: captainContract, method: "tasks", input });
+  const tasks = useRpcQuery({ contract: captainContract, method: "activeTasks", input });
   const now = useNow([asks.data?.items, crew.data?.items]);
   const allItems = useMemo(
     () => [...(asks.data?.items ?? NO_ITEMS), ...(crew.data?.items ?? NO_ITEMS)],
@@ -116,52 +129,84 @@ function Banner({ captainId }: { captainId: string }) {
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
   if (asks.data === undefined && asks.error === null) return null;
-  const emptyLabel = asks.error
-    ? ASKS_UNAVAILABLE
-    : crew.error
-      ? "Crew status unavailable"
-      : crew.data && "All clear";
+  const tasksUnsupported = tasks.error?.code === "unknown_method";
+  const tasksError = tasksUnsupported ? null : tasks.error;
+  const tasksRead: ActiveTasksRead = {
+    tasks: activeTasks,
+    loading: !tasksUnsupported && tasks.data === undefined && tasksError === null,
+    initialError: tasks.data === undefined && tasksError !== null ? tasksError.message : null,
+    ready: tasks.data !== undefined || tasksUnsupported,
+    notices:
+      tasks.data === undefined && tasksError === null
+        ? undefined
+        : {
+            refreshError:
+              tasks.data !== undefined && tasksError !== null ? tasksError.message : null,
+            crewError: tasks.data?.crewError ?? null,
+            unavailable: tasks.data?.unavailable ?? NO_UNAVAILABLE,
+            owners: tasks.data?.owners ?? "ready",
+            isFetching: tasks.isFetching,
+            onRetry: () => void tasks.refetch(),
+          },
+  };
   const laterCount = allItems.length - items.length;
   return (
     <Queue
       captainId={captainId}
       items={items}
-      activeTasks={activeTasks}
+      tasksRead={tasksRead}
       laterCount={laterCount}
       now={now}
-      emptyLabel={emptyLabel}
+      crewReady={crew.data !== undefined}
       asksError={asks.error?.message}
       crewError={crew.error?.message}
     />
   );
 }
 
-function QueueStatus({ id, label, degraded }: { id: string; label: string; degraded: boolean }) {
-  const panel = useAppPanel();
+function QueueStatus({
+  id,
+  label,
+  title,
+  degraded,
+  onRetry,
+  retrying = false,
+}: {
+  id: string;
+  label: string;
+  title?: string;
+  degraded: boolean;
+  onRetry?: () => void;
+  retrying?: boolean;
+}) {
   return (
-    <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0">
+    <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5">
       <Icon
         name={degraded ? "AlertTriangle" : DEFAULT_ICON_GLYPH}
         aria-hidden
         className={cn("size-3.5 shrink-0", degraded ? "text-warning-text" : "text-foreground")}
       />
-      <span id={id} className="min-w-0 flex-1 truncate font-medium text-foreground">
+      <span id={id} title={title} className="min-w-0 flex-1 truncate font-medium text-foreground">
         {label}
       </span>
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        tone="muted"
-        className={cn(
-          TAP,
-          surface.bannerHover,
-          "-mr-1.5 h-5 px-1.5 font-normal focus-visible:ring-inset",
-        )}
-        onClick={() => panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB })}
-      >
-        Overview
-      </Button>
+      {onRetry === undefined ? null : (
+        <CompactButton
+          type="button"
+          size="xs"
+          variant="ghost"
+          tone="muted"
+          className={cn(
+            TAP,
+            surface.bannerHover,
+            "h-5 shrink-0 px-1.5 font-normal focus-visible:ring-inset",
+          )}
+          disabled={retrying}
+          onClick={onRetry}
+        >
+          {retrying ? "Retrying…" : "Retry"}
+        </CompactButton>
+      )}
+      <OverviewButton className="-mr-1.5" />
     </div>
   );
 }
@@ -185,65 +230,51 @@ function QueueBody({
   captainId,
   id,
   item,
-  kind,
-  detail,
-  plan,
-  planOpen,
-  shipReview,
-  shipCaution,
-  disabled,
-  onOpenPlan,
+  model,
   onToggleGone,
-  onAnswer,
 }: {
   captainId: string;
   id: string;
   item: QueueItem;
-  kind: BannerKind;
-  detail: string | null | undefined;
-  plan: string | false | null | undefined;
-  planOpen: boolean;
-  shipReview: ReturnType<typeof useShipAskReview>["review"];
-  shipCaution: boolean;
-  disabled: boolean;
-  onOpenPlan: () => void;
+  model: AskCardModel;
   onToggleGone: () => void;
-  onAnswer: (askId: string, choice: string) => void;
 }) {
-  if (kind === "ship" && item.kind === "ask") {
+  if (model.kind === "ship" && item.kind === "ask") {
     return (
       <ShipAskBody
         key={item.key}
         captainId={captainId}
         item={item}
-        review={shipReview}
-        caution={shipCaution}
-        disabled={disabled}
-        onAnswer={(choice) => onAnswer(item.id, choice)}
+        review={model.shipReview}
+        caution={model.shipCaution}
+        disabled={model.disabled}
+        onAnswer={(choice) => {
+          void model.answer(item.id, choice);
+        }}
       />
     );
   }
-  if (!detail) return null;
+  if (!model.detail) return null;
   return (
     <div className="col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">
-      {plan ? (
+      {model.plan ? (
         <div
           key={item.key}
           id={`${id}-plan`}
           className={cn(
             DETAIL_BOX,
-            planOpen
+            model.planOpen
               ? "max-h-[12lh] overflow-y-auto"
-              : "max-h-[6.5lh] overflow-hidden max-sm:max-h-[3.5lh]",
+              : "relative max-h-[6.5lh] overflow-hidden after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-5 after:bg-linear-to-b after:from-transparent after:to-popover max-sm:max-h-[4lh]",
           )}
           onScroll={(event) => {
-            if (!planOpen) revealFocusedDetail(event.currentTarget, onOpenPlan);
+            if (!model.planOpen) revealFocusedDetail(event.currentTarget, model.onOpenPlan);
           }}
         >
-          <Markdown content={detail} className={DETAIL_TEXT} />
+          <Markdown content={model.detail} className={DETAIL_TEXT} />
         </div>
       ) : (
-        <Detail key={item.key} content={detail} onToggleGone={onToggleGone} />
+        <Detail key={item.key} content={model.detail} onToggleGone={onToggleGone} />
       )}
     </div>
   );
@@ -261,27 +292,66 @@ const FRAME_CLASS_NAME =
 
 function QueueEmptyContent({
   id,
-  activeTasks,
-  emptyLabel,
-  degraded,
+  captainId,
+  tasksRead,
+  crewReady,
+  asksError,
+  crewError,
+  focusReturnRef,
 }: {
   id: string;
-  activeTasks: readonly CaptainTaskItem[];
-  emptyLabel: string | undefined;
-  degraded: boolean;
+  captainId: string;
+  tasksRead: ActiveTasksRead;
+  crewReady: boolean;
+  asksError: string | undefined;
+  crewError: string | undefined;
+  focusReturnRef: RefCallback<HTMLElement>;
 }) {
-  const panel = useAppPanel();
-  if (!emptyLabel) return null;
-  if (!degraded && activeTasks.length > 0) {
+  if (asksError !== undefined) return <QueueStatus id={id} label={ASKS_UNAVAILABLE} degraded />;
+  if (crewError !== undefined) {
+    return <QueueStatus id={id} label="Crew status unavailable" degraded />;
+  }
+  if (!crewReady) return null;
+  if (tasksRead.loading) return <InProgressLoadingRow id={id} />;
+  if (tasksRead.initialError !== null) {
     return (
-      <InProgressBanner
+      <QueueStatus
         id={id}
-        tasks={activeTasks}
-        onOpenOverview={() => panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB })}
+        label="Couldn’t load tasks"
+        title={tasksRead.initialError}
+        degraded
+        onRetry={tasksRead.notices?.onRetry}
+        retrying={tasksRead.notices?.isFetching}
       />
     );
   }
-  return <QueueStatus id={id} label={emptyLabel} degraded={degraded} />;
+  if (tasksRead.tasks.length > 0) {
+    return (
+      <InProgressBanner
+        id={id}
+        captainId={captainId}
+        tasks={tasksRead.tasks}
+        notices={tasksRead.notices}
+        focusReturnRef={focusReturnRef}
+      />
+    );
+  }
+  const incomplete = activeTaskNoticeItems(tasksRead.notices);
+  if (incomplete.length > 0) {
+    const first = incomplete[0]!;
+    return (
+      <QueueStatus
+        id={id}
+        label={first.text}
+        title={incomplete.map((entry) => entry.title).join(" · ")}
+        degraded={first.retryable}
+        onRetry={first.retryable ? tasksRead.notices?.onRetry : undefined}
+        retrying={tasksRead.notices?.isFetching}
+      />
+    );
+  }
+  if (!tasksRead.ready) return null;
+  return <QueueStatus id={id} label="All clear" degraded={false} />;
 }
 
 function useAskCardModel({
@@ -384,6 +454,8 @@ function useAskCardModel({
   };
 }
 
+type AskCardModel = Omit<ReturnType<typeof useAskCardModel>, "kind"> & { kind: BannerKind };
+
 function useBannerFocusHandlers(root: HTMLElement | null) {
   const toggleGone = useRef(false);
   const keyboardFocus = useRef(false);
@@ -422,19 +494,19 @@ function useBannerFocusHandlers(root: HTMLElement | null) {
 function Queue({
   captainId,
   items,
-  activeTasks,
+  tasksRead,
   laterCount,
   now,
-  emptyLabel,
+  crewReady,
   asksError,
   crewError,
 }: {
   captainId: string;
   items: readonly QueueItem[];
-  activeTasks: readonly CaptainTaskItem[];
+  tasksRead: ActiveTasksRead;
   laterCount: number;
   now: number;
-  emptyLabel: string | undefined;
+  crewReady: boolean;
   asksError: string | undefined;
   crewError: string | undefined;
 }) {
@@ -451,7 +523,7 @@ function Queue({
     id,
     tabs,
     item,
-    activeTasks,
+    activeTasks: tasksRead.tasks,
     laterCount,
     root,
     consumeShortcutEvent,
@@ -459,9 +531,12 @@ function Queue({
   });
   const focusReturnRef = useQueueFocusReturn(root, !model.sending);
   if (item === undefined || model.kind === undefined) {
-    if (!emptyLabel && !root) return null;
-    const describedBy = emptyLabel ? id : undefined;
-    const degraded = asksError !== undefined || crewError !== undefined;
+    const showEmpty =
+      asksError !== undefined ||
+      crewError !== undefined ||
+      (crewReady && (tasksRead.loading || tasksRead.initialError !== null || tasksRead.ready));
+    if (!showEmpty && !root) return null;
+    const describedBy = showEmpty ? id : undefined;
     return (
       <div
         ref={setRoot}
@@ -472,15 +547,19 @@ function Queue({
       >
         <QueueEmptyContent
           id={id}
-          activeTasks={activeTasks}
-          emptyLabel={emptyLabel}
-          degraded={degraded}
+          captainId={captainId}
+          tasksRead={tasksRead}
+          crewReady={crewReady}
+          asksError={asksError}
+          crewError={crewError}
+          focusReturnRef={focusReturnRef}
         />
       </div>
     );
   }
+  const activeModel: AskCardModel = { ...model, kind: model.kind };
   const itemLabel = items.length === 1 ? "1 item" : `${items.length} items`;
-  const shortcuts = model.kind === "ship" ? "1 2 L" : "1 2 3 4 5 6 7 8 9 Enter L";
+  const shortcuts = activeModel.kind === "ship" ? "1 2 L" : "1 2 3 4 5 6 7 8 9 Enter L";
   return (
     <div
       ref={setRoot}
@@ -491,7 +570,7 @@ function Queue({
       aria-label={`Needs you, ${itemLabel}`}
       aria-keyshortcuts={shortcuts}
       data-testid="captain-needs-you"
-      onKeyDown={model.onKeyDown}
+      onKeyDown={activeModel.onKeyDown}
     >
       <QueueAskSections
         captainId={captainId}
@@ -499,13 +578,12 @@ function Queue({
         tabs={tabs}
         waitingCount={waiting.length}
         item={item}
-        kind={model.kind}
-        activeTasks={activeTasks}
+        tasksRead={tasksRead}
         laterCount={laterCount}
         now={now}
         asksError={asksError}
         crewError={crewError}
-        model={model}
+        model={activeModel}
         focusReturnRef={focusReturnRef}
         onToggleGone={onToggleGone}
         onSelect={(entry) => {
@@ -523,8 +601,7 @@ function QueueAskSections({
   tabs,
   waitingCount,
   item,
-  kind,
-  activeTasks,
+  tasksRead,
   laterCount,
   now,
   asksError,
@@ -540,13 +617,12 @@ function QueueAskSections({
   tabs: readonly QueueItem[];
   waitingCount: number;
   item: QueueItem;
-  kind: BannerKind;
-  activeTasks: readonly CaptainTaskItem[];
+  tasksRead: ActiveTasksRead;
   laterCount: number;
   now: number;
   asksError: string | undefined;
   crewError: string | undefined;
-  model: ReturnType<typeof useAskCardModel>;
+  model: AskCardModel;
   focusReturnRef: RefCallback<HTMLElement>;
   onToggleGone: () => void;
   onSelect: (entry: QueueItem) => void;
@@ -555,7 +631,7 @@ function QueueAskSections({
   const inProgressControlsId = `${id}-in-progress`;
   const panelRole = model.showTabStrip ? "tabpanel" : undefined;
   const panelLabelledBy = model.showTabStrip ? `${id}-${item.key}` : undefined;
-  const showInProgressList = activeTasks.length > 0 && model.tasksOpen;
+  const showInProgressList = tasksRead.tasks.length > 0 && model.tasksOpen;
   return (
     <>
       {model.showHeader ? (
@@ -567,7 +643,7 @@ function QueueAskSections({
           selected={item}
           laterCount={laterCount}
           now={now}
-          activeTaskCount={activeTasks.length}
+          activeTaskCount={tasksRead.tasks.length}
           tasksOpen={model.tasksOpen}
           inProgressControlsId={inProgressControlsId}
           onToggleTasks={model.onToggleTasks}
@@ -581,11 +657,11 @@ function QueueAskSections({
         aria-labelledby={panelLabelledBy}
         className={cn(
           model.showHeader && surface.divider,
-          "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5 max-sm:gap-y-1.5 max-sm:px-2.5 max-sm:py-2",
+          "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5 max-sm:gap-y-1 max-sm:px-2.5 max-sm:py-1.5",
         )}
       >
         <Icon
-          name={BANNER_ICONS[kind]}
+          name={BANNER_ICONS[model.kind]}
           aria-hidden
           className="mt-px size-3.5 shrink-0 text-warning-text"
         />
@@ -594,42 +670,24 @@ function QueueAskSections({
           captainId={captainId}
           id={id}
           item={item}
-          kind={kind}
-          detail={model.detail}
-          plan={model.plan}
-          planOpen={model.planOpen}
-          shipReview={model.shipReview}
-          shipCaution={model.shipCaution}
-          disabled={model.disabled}
-          onOpenPlan={model.onOpenPlan}
+          model={model}
           onToggleGone={onToggleGone}
-          onAnswer={(askId, choice) => {
-            void model.answer(askId, choice);
-          }}
         />
         <QueueAskFooter
           id={id}
           item={item}
-          kind={kind}
-          actions={model.actions}
-          other={model.other}
-          error={model.error}
-          plan={model.plan}
-          planOpen={model.planOpen}
-          sending={model.sending}
-          pending={model.pending}
-          later={model.later}
-          setOther={model.setOther}
-          onTogglePlan={model.onTogglePlan}
-          onAnswer={model.answer}
+          model={model}
           recordAnswer={recordAnswer}
           focusReturnRef={focusReturnRef}
-          focusOther={model.focusOther}
-          markRestoreOtherFocus={model.markRestoreOtherFocus}
         />
       </div>
       {showInProgressList ? (
-        <InProgressTaskList id={inProgressControlsId} tasks={activeTasks} />
+        <InProgressTaskList
+          id={inProgressControlsId}
+          tasks={tasksRead.tasks}
+          notices={tasksRead.notices}
+          rowRef={focusReturnRef}
+        />
       ) : null}
     </>
   );
@@ -638,62 +696,38 @@ function QueueAskSections({
 function QueueAskFooter({
   id,
   item,
-  kind,
-  actions,
-  other,
-  error,
-  plan,
-  planOpen,
-  sending,
-  pending,
-  later,
-  setOther,
-  onTogglePlan,
-  onAnswer,
+  model,
   recordAnswer,
   focusReturnRef,
-  focusOther,
-  markRestoreOtherFocus,
 }: {
   id: string;
   item: QueueItem;
-  kind: BannerKind;
-  actions: Action[];
-  other: string | null;
-  error: string | null;
-  plan: string | false | null | undefined;
-  planOpen: boolean;
-  sending: boolean;
-  pending: boolean;
-  later: () => void;
-  setOther: (value: string | null) => void;
-  onTogglePlan: () => void;
-  onAnswer: (askId: string, text: string) => Promise<boolean>;
+  model: AskCardModel;
   recordAnswer: (askId: string, answer: string) => void;
   focusReturnRef: RefCallback<HTMLElement>;
-  focusOther: (node: HTMLButtonElement | null) => void;
-  markRestoreOtherFocus: () => void;
 }) {
-  const editing = other !== null && item.kind === "ask" && !sending;
-  const planControl = plan ? { id: `${id}-plan`, open: planOpen, toggle: onTogglePlan } : null;
+  const editing = model.other !== null && item.kind === "ask" && !model.sending;
+  const planControl = model.plan
+    ? { id: `${id}-plan`, open: model.planOpen, toggle: model.onTogglePlan }
+    : null;
   return (
     <>
       {editing ? (
         <div key={item.key} ref={focusReturnRef} data-captain-answer-row="" className={ANSWER_ROW}>
           <OtherAnswer
-            value={other}
-            pending={pending}
+            value={model.other ?? ""}
+            pending={model.pending}
             showCancel
-            onChange={setOther}
+            onChange={model.setOther}
             onCancel={() => {
-              markRestoreOtherFocus();
-              setOther(null);
+              model.markRestoreOtherFocus();
+              model.setOther(null);
             }}
             onSubmit={(text) => {
-              void onAnswer(item.id, text).then((accepted) => {
+              void model.answer(item.id, text).then((accepted) => {
                 if (accepted) {
                   recordAnswer(item.id, text);
-                  setOther(null);
+                  model.setOther(null);
                 }
                 return accepted;
               });
@@ -703,18 +737,18 @@ function QueueAskFooter({
       ) : (
         <AnswerRow
           item={item}
-          kind={kind}
-          actions={actions}
-          pending={pending}
-          later={later}
-          openOther={() => setOther("")}
-          focusOther={focusOther}
+          kind={model.kind}
+          actions={model.actions}
+          pending={model.pending}
+          later={model.later}
+          openOther={() => model.setOther("")}
+          focusOther={model.focusOther}
           plan={planControl}
         />
       )}
-      {error ? (
+      {model.error ? (
         <Alert variant="destructive" role="none" className="col-start-2 min-w-0">
-          <AlertDescription className="break-words">{error}</AlertDescription>
+          <AlertDescription className="break-words">{model.error}</AlertDescription>
         </Alert>
       ) : null}
     </>
@@ -785,7 +819,7 @@ function useRecordedAnswers(items: readonly QueueItem[]) {
 
 const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
 const ANSWERS_MOBILE_GRID =
-  "max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1.5 max-sm:overflow-visible max-sm:p-0";
+  "max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1 max-sm:overflow-visible max-sm:p-0";
 
 function AnswerChoices({
   kind,
@@ -801,10 +835,12 @@ function AnswerChoices({
   compactShipRow: boolean;
 }) {
   if (actions.length === 0 && !plan) return null;
-  const oddLastAction = !singleInlineRow && actions.length % 2 === 1 && !plan;
-  const layoutClass = singleInlineRow
-    ? `${ANSWERS_BASE} min-w-0 max-sm:contents`
-    : `${ANSWERS_BASE} ${compactShipRow ? "shrink-0" : "min-w-0"} ${ANSWERS_MOBILE_GRID}`;
+  const oddLastAction = !singleInlineRow && !compactShipRow && actions.length % 2 === 1 && !plan;
+  const layoutClass = compactShipRow
+    ? `${ANSWERS_BASE} shrink-0`
+    : singleInlineRow
+      ? `${ANSWERS_BASE} min-w-0 max-sm:contents`
+      : `${ANSWERS_BASE} min-w-0 ${ANSWERS_MOBILE_GRID}`;
   return (
     <div data-captain-answers="" className={cn(HORIZONTAL_SCROLL, layoutClass)}>
       {actions.map((action, index) => (
@@ -845,43 +881,50 @@ function AnswerChoices({
 function SecondaryActions({
   showOther,
   singleInlineRow,
+  compactShipRow,
   later,
   openOther,
   focusOther,
 }: {
   showOther: boolean;
   singleInlineRow: boolean;
+  compactShipRow: boolean;
   later: () => void;
   openOther: () => void;
   focusOther: (node: HTMLButtonElement | null) => void;
 }) {
+  const laterButton = (
+    <CompactButton
+      type="button"
+      size="sm"
+      variant="outline"
+      className={cn(
+        TAP,
+        surface.bannerHover,
+        "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
+        !compactShipRow && "max-sm:w-full max-sm:justify-center",
+      )}
+      aria-keyshortcuts="L"
+      aria-description="Hide for an hour without answering"
+      title="Remind me later — hide for an hour without answering (L)"
+      onClick={later}
+    >
+      <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
+      <span>Remind me later</span>
+    </CompactButton>
+  );
+  if (compactShipRow) return laterButton;
   const mobileLayout = singleInlineRow
     ? "max-sm:contents"
     : showOther
-      ? "max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1.5"
+      ? "max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
       : "max-sm:grid max-sm:w-full max-sm:grid-cols-1";
   return (
     <div
       data-captain-secondary-actions=""
       className={cn("flex shrink-0 items-center gap-1.5", mobileLayout)}
     >
-      <CompactButton
-        type="button"
-        size="sm"
-        variant="outline"
-        className={cn(
-          TAP,
-          surface.bannerHover,
-          "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center max-sm:px-2",
-        )}
-        aria-keyshortcuts="L"
-        aria-description="Hide for an hour without answering"
-        title="Remind me later — hide for an hour without answering (L)"
-        onClick={later}
-      >
-        <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
-        <span>Remind me later</span>
-      </CompactButton>
+      {laterButton}
       {showOther ? (
         <CompactButton
           ref={focusOther}
@@ -945,13 +988,12 @@ function AnswerRow({
   }
   const showOther = item.kind === "ask" && kind !== "ship";
   const compactShipRow = kind === "ship";
-  const singleInlineRow = actions.length === 1 && !plan && !showOther;
-  const rowLayout = singleInlineRow
-    ? "sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1.5"
-    : cn(
-        "sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1.5",
-        compactShipRow && "sm:flex-nowrap",
-      );
+  const singleInlineRow = !compactShipRow && actions.length === 1 && !plan && !showOther;
+  const rowLayout = compactShipRow
+    ? "flex-nowrap items-center"
+    : singleInlineRow
+      ? "sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1"
+      : "sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
   return (
     <div data-captain-answer-row="" className={cn(ANSWER_ROW, rowLayout)}>
       <AnswerChoices
@@ -964,6 +1006,7 @@ function AnswerRow({
       <SecondaryActions
         showOther={showOther}
         singleInlineRow={singleInlineRow}
+        compactShipRow={compactShipRow}
         later={later}
         openOther={openOther}
         focusOther={focusOther}
@@ -1171,120 +1214,104 @@ function QueueTabs({
   onSelect: (item: QueueItem) => void;
   tabRef: RefCallback<HTMLButtonElement>;
 }) {
-  if (!showTabStrip) {
-    return (
-      <div className="flex min-h-8 min-w-0 items-center justify-between gap-2 px-3 py-1 pointer-coarse:py-0 max-sm:px-2.5">
-        <span
-          className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
-          aria-live="polite"
-        >
-          <Badge variant="warning" size="sm" className="min-w-4.5 tabular-nums">
-            {waitingCount}
-          </Badge>
-          <span className="shrink-0">waiting</span>
-          {selected.since === null ? null : (
-            <>
-              <span aria-hidden className="shrink-0 opacity-60">
-                ·
-              </span>
-              <span className="shrink-0 tabular-nums opacity-75">{age(now, selected.since)}</span>
-            </>
-          )}
-          {laterCount > 0 ? (
-            <Badge variant="outline" size="sm" className="shrink-0">
-              {laterCount} later
-            </Badge>
-          ) : null}
-        </span>
-        {activeTaskCount > 0 ? (
-          <InProgressToggle
-            count={activeTaskCount}
-            open={tasksOpen}
-            controlsId={inProgressControlsId}
-            onToggle={onToggleTasks}
-          />
-        ) : null}
-      </div>
-    );
-  }
   return (
-    <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-1.5 px-3 py-1 max-sm:px-2.5">
+    <div
+      className={cn(
+        "flex min-h-8 min-w-0 items-center gap-x-1.5 px-3 py-1 max-sm:px-2.5",
+        showTabStrip ? "flex-wrap" : "pointer-coarse:py-0 max-sm:min-h-7 max-sm:py-0.5",
+      )}
+    >
       <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground" aria-live="polite">
         <Badge variant="warning" size="sm" className="min-w-4.5 tabular-nums">
           {waitingCount}
         </Badge>
-        waiting
+        <span className="shrink-0">waiting</span>
       </span>
+      {!showTabStrip && selected.since !== null ? (
+        <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+          <span aria-hidden className="shrink-0 opacity-60">
+            ·
+          </span>
+          <span className="shrink-0 tabular-nums opacity-75">{age(now, selected.since)}</span>
+        </span>
+      ) : null}
+      {!showTabStrip && laterCount > 0 ? (
+        <Badge variant="outline" size="sm" className="shrink-0">
+          {laterCount} later
+        </Badge>
+      ) : null}
       {activeTaskCount > 0 ? (
-        <div className="ml-auto flex shrink-0 items-center sm:order-3">
-          <InProgressToggle
-            count={activeTaskCount}
-            open={tasksOpen}
-            controlsId={inProgressControlsId}
-            onToggle={onToggleTasks}
-          />
+        <InProgressToggle
+          count={activeTaskCount}
+          open={tasksOpen}
+          controlsId={inProgressControlsId}
+          onToggle={onToggleTasks}
+          buttonRef={tabRef}
+          className={showTabStrip ? "max-sm:ml-auto" : "ml-auto"}
+        />
+      ) : null}
+      {showTabStrip ? (
+        <div
+          role="tablist"
+          tabIndex={-1}
+          aria-label="Captain queue"
+          className={cn(
+            HORIZONTAL_SCROLL,
+            "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 max-sm:mt-1 max-sm:w-full max-sm:flex-none max-sm:items-stretch max-sm:gap-1",
+          )}
+          onKeyDown={(event) => {
+            const index = tabs.indexOf(selected);
+            const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+            if (step === 0 || index === -1) return;
+            event.preventDefault();
+            const next = tabs[(index + step + tabs.length) % tabs.length]!;
+            onSelect(next);
+            document.getElementById(`${id}-${next.key}`)?.focus();
+          }}
+        >
+          {tabs.map((entry) => {
+            const active = entry.key === selected.key;
+            return (
+              <Button
+                key={entry.key}
+                ref={tabRef}
+                id={`${id}-${entry.key}`}
+                role="tab"
+                type="button"
+                size="xs"
+                variant="ghost"
+                tone={active ? "default" : "muted"}
+                aria-controls={`${id}-panel`}
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                className={cn(
+                  TAP,
+                  !active && surface.bannerHover,
+                  "max-w-42 gap-1.5 max-sm:h-auto max-sm:max-w-52 max-sm:py-1.5 max-sm:leading-4",
+                  active && "bg-(--surface-selected) text-foreground",
+                )}
+                onClick={() => onSelect(entry)}
+              >
+                <Icon name={BANNER_ICONS[bannerKind(entry)]} aria-hidden data-icon="inline-start" />
+                <span
+                  title={tabTitle(entry)}
+                  className="min-w-0 truncate [unicode-bidi:plaintext] max-sm:line-clamp-2 max-sm:wrap-anywhere max-sm:text-start max-sm:whitespace-normal"
+                >
+                  {tabTitle(entry)}
+                </span>
+                {entry.since === null ? null : (
+                  <span className="shrink-0 font-normal opacity-75">{age(now, entry.since)}</span>
+                )}
+              </Button>
+            );
+          })}
+          {laterCount > 0 ? (
+            <Badge variant="outline" size="sm">
+              {laterCount} later
+            </Badge>
+          ) : null}
         </div>
       ) : null}
-      <div
-        role="tablist"
-        tabIndex={-1}
-        aria-label="Captain queue"
-        className={cn(
-          HORIZONTAL_SCROLL,
-          "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 sm:order-2 max-sm:mt-1 max-sm:w-full max-sm:flex-none max-sm:items-stretch max-sm:gap-1",
-        )}
-        onKeyDown={(event) => {
-          const index = tabs.indexOf(selected);
-          const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-          if (step === 0 || index === -1) return;
-          event.preventDefault();
-          const next = tabs[(index + step + tabs.length) % tabs.length]!;
-          onSelect(next);
-          document.getElementById(`${id}-${next.key}`)?.focus();
-        }}
-      >
-        {tabs.map((entry) => {
-          const active = entry.key === selected.key;
-          return (
-            <Button
-              key={entry.key}
-              ref={tabRef}
-              id={`${id}-${entry.key}`}
-              role="tab"
-              type="button"
-              size="xs"
-              variant="ghost"
-              tone={active ? "default" : "muted"}
-              aria-controls={`${id}-panel`}
-              aria-selected={active}
-              tabIndex={active ? 0 : -1}
-              className={cn(
-                TAP,
-                !active && surface.bannerHover,
-                "max-w-42 gap-1.5 max-sm:h-auto max-sm:max-w-52 max-sm:py-1.5 max-sm:leading-4",
-                active && "bg-(--surface-selected) text-foreground",
-              )}
-              onClick={() => onSelect(entry)}
-            >
-              <Icon name={BANNER_ICONS[bannerKind(entry)]} aria-hidden data-icon="inline-start" />
-              <span
-                title={tabTitle(entry)}
-                className="min-w-0 truncate [unicode-bidi:plaintext] max-sm:line-clamp-2 max-sm:wrap-anywhere max-sm:text-start max-sm:whitespace-normal"
-              >
-                {tabTitle(entry)}
-              </span>
-              {entry.since === null ? null : (
-                <span className="shrink-0 font-normal opacity-75">{age(now, entry.since)}</span>
-              )}
-            </Button>
-          );
-        })}
-        {laterCount > 0 ? (
-          <Badge variant="outline" size="sm">
-            {laterCount} later
-          </Badge>
-        ) : null}
-      </div>
     </div>
   );
 }
@@ -1300,7 +1327,7 @@ function Heading({
 }) {
   const text = title(item);
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
+    <div className="flex min-w-0 flex-col gap-0.5 max-sm:gap-0">
       <p dir="auto" className="m-0 text-xs leading-snug font-medium wrap-anywhere text-foreground">
         {text}
       </p>
@@ -1353,7 +1380,7 @@ export function ActionButton({
           ? cn(
               MOBILE_ANSWER,
               surface.bannerHover,
-              "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
+              bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
             )
           : "h-auto min-h-8 max-w-full py-1.5 text-start whitespace-normal",
         bannerKind && action.primary && "bg-(--foreground) text-background",
@@ -1416,7 +1443,7 @@ const DETAIL_TEXT = "min-w-0 text-xs leading-snug text-muted-foreground";
  * SUMMARISED).
  */
 const PREVIEW =
-  "block max-h-[84px] overflow-hidden max-sm:max-h-[2.75lh] [&_p]:my-0 [&_ul]:my-0 [&_ol]:my-0 [&_li]:my-0 [&_li+li]:mt-1.5 [&_p+ul]:mt-1.5 [&_ul+p]:mt-1.5 [&_blockquote]:my-0 [&_h1]:my-0 [&_h2]:my-0 [&_h3]:my-0 [&_h4]:my-0 [&_h5]:my-0 [&_h6]:my-0 [&_hr]:my-0 [&_button]:hidden [&_div:has(>div>div>button)]:contents [&_div:has(>div>button)]:contents [&_div:has(>pre)>div]:hidden [&_div:has(>div>div>button)>div~div]:hidden [&_pre]:m-0 [&_pre]:overflow-visible [&_pre]:bg-transparent! [&_pre]:p-0 [&_pre>code]:leading-snug! [&_pre_span]:leading-snug! [&_pre_span]:text-inherit! [&_div:has(>div>table)]:contents [&_div:has(>table)]:contents [&_table]:block [&_table]:border-0 [&_thead]:contents [&_tbody]:contents [&_tr]:block [&_th]:inline [&_th]:border-0 [&_th]:p-0 [&_th]:font-medium [&_td]:inline [&_td]:border-0 [&_td]:p-0 [&_th+th]:before:content-['_·_'] [&_td+td]:before:content-['_·_'] [&_img]:my-0! [&_img]:inline [&_img]:h-[1lh] [&_img]:w-auto [&_img]:align-top!";
+  "block max-h-[84px] overflow-hidden [&_p]:my-0 [&_ul]:my-0 [&_ol]:my-0 [&_li]:my-0 [&_li+li]:mt-1.5 [&_p+ul]:mt-1.5 [&_ul+p]:mt-1.5 [&_blockquote]:my-0 [&_h1]:my-0 [&_h2]:my-0 [&_h3]:my-0 [&_h4]:my-0 [&_h5]:my-0 [&_h6]:my-0 [&_hr]:my-0 [&_button]:hidden [&_div:has(>div>div>button)]:contents [&_div:has(>div>button)]:contents [&_div:has(>pre)>div]:hidden [&_div:has(>div>div>button)>div~div]:hidden [&_pre]:m-0 [&_pre]:overflow-visible [&_pre]:bg-transparent! [&_pre]:p-0 [&_pre>code]:leading-snug! [&_pre_span]:leading-snug! [&_pre_span]:text-inherit! [&_div:has(>div>table)]:contents [&_div:has(>table)]:contents [&_table]:block [&_table]:border-0 [&_thead]:contents [&_tbody]:contents [&_tr]:block [&_th]:inline [&_th]:border-0 [&_th]:p-0 [&_th]:font-medium [&_td]:inline [&_td]:border-0 [&_td]:p-0 [&_th+th]:before:content-['_·_'] [&_td+td]:before:content-['_·_'] [&_img]:my-0! [&_img]:inline [&_img]:h-[1lh] [&_img]:w-auto [&_img]:align-top!";
 /**
  * Blocks the preview shows only in summary: a code block or diagram, found by
  * its frame's buttons (a diagram draws only once visible), a table, an image.

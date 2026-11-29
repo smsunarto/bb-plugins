@@ -80,6 +80,7 @@ export type ListOpenTasksInput = {
   limit: number;
   cursor?: string;
   search?: string;
+  statuses?: readonly string[];
 };
 
 export type CreateTrackerTaskInput = {
@@ -165,7 +166,13 @@ export class TasksTrackerBackend implements TrackerBackend {
   }
 
   listOpenTasks(input: ListOpenTasksInput): Promise<TrackerTaskPage> {
-    return this.#client.openTasksPage(input.projectId, input.limit, input.cursor, input.search);
+    return this.#client.openTasksPage(
+      input.projectId,
+      input.limit,
+      input.cursor,
+      input.search,
+      input.statuses,
+    );
   }
 
   createTask(input: CreateTrackerTaskInput): Promise<TrackerTask> {
