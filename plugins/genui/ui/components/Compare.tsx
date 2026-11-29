@@ -36,7 +36,7 @@ import {
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { imageSource, useImageUrl } from "./media";
-import { Frame, Heading, Quiet, Segmented, useOpenUrl } from "./perfKit";
+import { Frame, Heading, Quiet, Segmented, useOpenUrl } from "./kit";
 import { NO_BB_SWIPE, useViewer } from "./viewer";
 import { clampView, FIT_VIEW, panBy, pinchView, placeImage, wheelZoomFactor, zoomAround, type Point, type View } from "./zoomMath";
 import { IconButton } from "./iconButton";

@@ -18,7 +18,7 @@ import {
   type ColumnType,
   type TableColumn,
   type TableRow,
-} from "./choose-logic";
+} from "../../core/choose-logic";
 import { ErrorLine } from "./display";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
 import { CAPTION } from "./inputs";

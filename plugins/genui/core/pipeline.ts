@@ -4,6 +4,7 @@
 // name,state,bucket,link,startedAt,completedAt,workflow`, and a hand-written
 // list of stages `{name, status, duration?, url?, jobs?: [{name, status,
 // duration?, url?, steps?}]}`. Pure: no React, no DOM.
+import { fieldsOf, trimmedStr as str, webUrl, type Fields } from "./fields";
 import type { Value } from "./types";
 
 export type PipelineStatus = "failure" | "in_progress" | "queued" | "cancelled" | "success" | "neutral" | "skipped";
@@ -87,25 +88,6 @@ const SHAPE_HINT =
 const MAX_INFERRED_STAGES = 8;
 
 /** A plain data object's fields; absent keys read as undefined. */
-type Fields = Readonly<Record<string, Value | undefined>>;
-
-function fieldsOf(value: Value | undefined): Fields | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  if ("kind" in value && (value.kind === "node" || value.kind === "action" || value.kind === "binding")) return null;
-  return value as Fields;
-}
-
-function str(value: Value | undefined): string | null {
-  if (typeof value === "string") return value.trim() === "" ? null : value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return null;
-}
-
-function webUrl(value: Value | undefined): string | null {
-  const text = str(value);
-  return text !== null && /^https?:\/\/\S+$/i.test(text) ? text : null;
-}
-
 /** An ISO time as epoch ms; GitHub's `0001-01-01T00:00:00Z` (not yet) and anything unparsable are null. */
 export function timestamp(value: Value | undefined): number | null {
   const text = str(value);

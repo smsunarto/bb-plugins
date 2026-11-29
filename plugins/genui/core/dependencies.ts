@@ -5,6 +5,7 @@
 // (`npm audit --json` v2, `pnpm audit --json`'s advisories) by severity.
 // `{outdated, audit}` holds one of each. Also the version arithmetic the
 // renderer and the markdown share. Pure: no React, no DOM.
+import { fieldsOf, trimmedStr as str, type Fields } from "./fields";
 import type { Value } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -181,20 +182,6 @@ export type DependencyResult = { readonly ok: true; readonly report: DependencyR
 
 const SHAPE_HINT =
   "Dependencies needs npm outdated --json, pnpm outdated --format json, npm audit --json, pip list --outdated --format=json, or [{name, current, latest}]";
-
-type Fields = Readonly<Record<string, Value | undefined>>;
-
-function fieldsOf(value: Value | undefined): Fields | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  if ("kind" in value && (value.kind === "node" || value.kind === "action" || value.kind === "binding")) return null;
-  return value as Fields;
-}
-
-function str(value: Value | undefined): string | null {
-  if (typeof value === "string") return value.trim() === "" ? null : value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return null;
-}
 
 const TYPE_WORDS: Readonly<Record<string, DependencyType>> = {
   dependencies: "prod",

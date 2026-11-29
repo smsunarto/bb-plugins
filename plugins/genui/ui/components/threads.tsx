@@ -44,7 +44,7 @@ import {
   useNow,
   useProjectQuery,
   useVisible,
-} from "./projectKit";
+} from "./kit";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "./iconButton";

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { compile, dataKey, evaluate, formatDiagnostics, initialState, parseDataFile, toMarkdown } from "./index";
+import { compile, dataKey, evaluate, formatDiagnostics, initialState, parseDataFile } from "./index";
+import { toMarkdown } from "./markdown";
 
 function markdown(source: string, files: Record<string, string> = {}): string {
   const result = compile(source);

@@ -74,6 +74,14 @@ export interface CatalogComponentSpec extends ComponentSpec {
    * name suggestions, so no prompt teaches it.
    */
   readonly retired?: true;
+  /** Strings inside this call are reader prose, so an unterminated string can show while streaming. */
+  readonly proseStreaming?: true;
+  /** Collects an answer inside a Form; `"typed"` waits for a typing pause before staging. */
+  readonly formField?: true | "typed";
+  /** Needs its node key via `NodeKeyContext` (e.g. a lone Button or interactive prompt). */
+  readonly keyed?: true;
+  /** Shows a `source:` caption and carries `loadedFrom` when its data came from `Load`. */
+  readonly sourced?: true;
 }
 
 const TONES = ["neutral", "good", "warn", "bad", "info"] as const;
@@ -89,6 +97,7 @@ const checks = { name: "checks", kind: "list", optional: true, unlisted: true } 
 export const COMPONENTS = {
   Card: {
     group: "Layout",
+    proseStreaming: true,
     params: [{ name: "title", kind: "string", nullable: true }, children],
   },
   Row: {
@@ -107,10 +116,12 @@ export const COMPONENTS = {
   },
   Tabs: {
     group: "Layout",
+    proseStreaming: true,
     params: [{ name: "labels", kind: "list" }, children],
   },
   Details: {
     group: "Layout",
+    proseStreaming: true,
     params: [{ name: "title", kind: "string" }, children, { name: "open", kind: "boolean", optional: true }],
     summary: "collapsible",
   },
@@ -120,15 +131,19 @@ export const COMPONENTS = {
   },
   Text: {
     group: "Content",
+    proseStreaming: true,
     params: [{ name: "text", kind: "text" }, tone],
     summary: "markdown",
   },
   Callout: {
     group: "Content",
+    proseStreaming: true,
     params: [{ name: "text", kind: "text" }, tone, { name: "title", kind: "string", optional: true }],
   },
   Metric: {
     group: "Content",
+    proseStreaming: true,
+    sourced: true,
     params: [
       { name: "label", kind: "string" },
       { name: "value", kind: "string" },
@@ -140,6 +155,7 @@ export const COMPONENTS = {
   },
   Badge: {
     group: "Content",
+    proseStreaming: true,
     params: [{ name: "text", kind: "string" }, tone],
     summary: "1-3 word status; explain in the next cell",
   },
@@ -150,6 +166,7 @@ export const COMPONENTS = {
   },
   KeyValue: {
     group: "Content",
+    proseStreaming: true,
     params: [{ name: "pairs", kind: "any" }],
     summary: "object or [[k, v]]",
   },
@@ -167,6 +184,8 @@ export const COMPONENTS = {
   },
   Table: {
     group: "Data",
+    proseStreaming: true,
+    sourced: true,
     params: [
       { name: "columns", kind: "list" },
       { name: "rows", kind: "list" },
@@ -176,6 +195,7 @@ export const COMPONENTS = {
   },
   Chart: {
     group: "Data",
+    sourced: true,
     params: [
       { name: "type", kind: "enum", values: ["bar", "line", "area", "pie", "scatter", "radar", "funnel", "heatmap", "histogram", "box"] },
       { name: "labels", kind: "list" },
@@ -202,11 +222,13 @@ export const COMPONENTS = {
   },
   Steps: {
     group: "Data",
+    proseStreaming: true,
     params: [{ name: "items", kind: "list" }],
     summary: "{title,detail?,status?:done|current|blocked}",
   },
   Timeline: {
     group: "Data",
+    proseStreaming: true,
     params: [{ name: "items", kind: "list" }],
     summary: "{time,title,detail?,tone?}",
   },
@@ -217,6 +239,7 @@ export const COMPONENTS = {
   },
   Code: {
     group: "Data",
+    proseStreaming: true,
     params: [
       { name: "code", kind: "string" },
       { name: "language", kind: "string", optional: true },
@@ -246,6 +269,7 @@ export const COMPONENTS = {
   },
   Slider: {
     group: "Inputs",
+    formField: true,
     params: [
       { name: "value", kind: "binding", holds: "number" },
       { name: "min", kind: "number" },
@@ -257,6 +281,7 @@ export const COMPONENTS = {
   },
   Stepper: {
     group: "Inputs",
+    formField: true,
     params: [
       { name: "value", kind: "binding", holds: "number" },
       { name: "min", kind: "number", optional: true },
@@ -269,6 +294,7 @@ export const COMPONENTS = {
   },
   Toggle: {
     group: "Inputs",
+    formField: true,
     params: [
       { name: "value", kind: "binding", holds: "boolean" },
       { name: "label", kind: "string" },
@@ -277,26 +303,31 @@ export const COMPONENTS = {
   },
   Choice: {
     group: "Inputs",
+    formField: true,
     params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, checks],
     summary: "short options",
   },
   Radio: {
     group: "Inputs",
+    formField: true,
     params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, checks],
     summary: "{value,detail} options",
   },
   Select: {
     group: "Inputs",
+    formField: true,
     params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, checks],
     summary: "many options",
   },
   Checklist: {
     group: "Inputs",
+    formField: true,
     params: [{ name: "value", kind: "binding", holds: "list" }, { name: "options", kind: "list" }, label, checks],
     summary: "multi-select, state []",
   },
   ListEditor: {
     group: "Inputs",
+    formField: "typed",
     params: [
       { name: "value", kind: "binding", holds: "list" },
       label,
@@ -307,6 +338,7 @@ export const COMPONENTS = {
   },
   Input: {
     group: "Inputs",
+    formField: "typed",
     params: [
       { name: "value", kind: "binding", holds: "text" },
       label,
@@ -316,6 +348,7 @@ export const COMPONENTS = {
   },
   TextArea: {
     group: "Inputs",
+    formField: "typed",
     params: [
       { name: "value", kind: "binding", holds: "text" },
       label,
@@ -325,11 +358,13 @@ export const COMPONENTS = {
   },
   DateInput: {
     group: "Inputs",
+    formField: "typed",
     params: [{ name: "value", kind: "binding", holds: "text" }, label, checks],
     summary: "yyyy-mm-dd",
   },
   Rating: {
     group: "Inputs",
+    formField: true,
     params: [
       { name: "value", kind: "binding", holds: "number" },
       { name: "max", kind: "number", optional: true },
@@ -339,6 +374,7 @@ export const COMPONENTS = {
   },
   Button: {
     group: "Inputs",
+    keyed: true,
     params: [
       { name: "label", kind: "string" },
       { name: "action", kind: "actions", optional: true },
@@ -355,6 +391,7 @@ export const COMPONENTS = {
   },
   Form: {
     group: "Inputs",
+    keyed: true,
     params: [children, { name: "submit", kind: "string", optional: true, legacy: true }],
     summary: "one labeled field per question; the answers go into the user's message",
   },
@@ -365,11 +402,13 @@ export const COMPONENTS = {
   },
   Quiz: {
     group: "Widgets",
+    proseStreaming: true,
     params: [{ name: "questions", kind: "list" }],
     summary: "{q,options,answer:index,why?}",
   },
   Flashcards: {
     group: "Widgets",
+    proseStreaming: true,
     params: [{ name: "cards", kind: "list" }],
     summary: "{front,back}",
   },
@@ -437,6 +476,8 @@ export const COMPONENTS = {
   },
   List: {
     group: "Content",
+    proseStreaming: true,
+    keyed: true,
     params: [{ name: "items", kind: "list" }],
     summary: "rows {title, detail?, icon?, value?, tone?, action?}",
   },
@@ -479,11 +520,13 @@ export const COMPONENTS = {
   },
   OptionCards: {
     group: "Inputs",
+    formField: true,
     params: [{ name: "value", kind: "binding" }, { name: "options", kind: "list" }, label, checks],
     summary: "picture or detail options {value, title?, detail?, image?, icon?}; a list state picks several",
   },
   Swatches: {
     group: "Inputs",
+    formField: true,
     params: [
       { name: "colors", kind: "list" },
       { name: "value", kind: "binding", holds: "text", optional: true },
@@ -499,11 +542,13 @@ export const COMPONENTS = {
   },
   FollowUps: {
     group: "Inputs",
+    keyed: true,
     params: [{ name: "prompts", kind: "list" }],
     summary: "suggested next questions; a tap picks one",
   },
   Walkthrough: {
     group: "Widgets",
+    proseStreaming: true,
     params: [{ name: "steps", kind: "list" }],
     summary: "{title, body, code?, language?} one step at a time",
   },
@@ -563,6 +608,8 @@ export const COMPONENTS = {
   },
   Findings: {
     group: "Dev",
+    proseStreaming: true,
+    keyed: true,
     params: [{ name: "items", kind: "any" }, { name: "title", kind: "string", optional: true }],
     summary: "review/lint/type errors [{severity, title, file?, line?, detail?, fix?, status?: open|fixed|confirmed|rejected}] or a Load()ed lint/tsc report",
   },
@@ -573,11 +620,13 @@ export const COMPONENTS = {
   },
   Dependencies: {
     group: "Dev",
+    keyed: true,
     params: [{ name: "report", kind: "any" }],
     summary: "[{name, current, latest}] or a Load()ed npm/pip report",
   },
   Pipeline: {
     group: "Dev",
+    keyed: true,
     params: [{ name: "run", kind: "any" }],
     summary: "a CI run: [{name, status, jobs?}] or a Load()ed gh run",
   },
@@ -614,11 +663,13 @@ export const COMPONENTS = {
   },
   Plan: {
     group: "Manage",
+    keyed: true,
     params: [{ name: "steps", kind: "list" }, { name: "submit", kind: "string", optional: true, legacy: true }],
     summary: "steps the user approves first [{title, detail?, files?, risk?, estimate?}]",
   },
   Decision: {
     group: "Manage",
+    keyed: true,
     params: [
       { name: "options", kind: "list" },
       { name: "criteria", kind: "list" },
@@ -701,6 +752,11 @@ export const COMPONENTS = {
 } as const satisfies Record<string, CatalogComponentSpec>;
 
 export type ComponentName = keyof typeof COMPONENTS;
+
+/** Look up a component's catalog metadata by name, ignoring inherited properties. */
+export function componentSpec(name: string): CatalogComponentSpec | undefined {
+  return Object.hasOwn(COMPONENTS, name) ? COMPONENTS[name as ComponentName] : undefined;
+}
 
 /** Local (bb-plugins): the components prompts, examples and the gallery teach: all but the retired ones. */
 export const TAUGHT_COMPONENTS: readonly ComponentName[] = (Object.keys(COMPONENTS) as ComponentName[]).filter(

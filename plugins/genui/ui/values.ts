@@ -3,83 +3,40 @@
 // to the components typed by it; these readers are for content inside `any`
 // and `list` params, whose shapes the catalog does not describe, and for the
 // components still reading the untyped `Props` bag.
-import type { Action, Binding, Scalar, UiNode, Value } from "../core/types";
+import type { UiNode, Value } from "../core/types";
+import {
+  finite,
+  isAction,
+  isBinding,
+  isNode,
+  isObject,
+  isScalar,
+  listOf,
+  optionalScalarText,
+  parseTone,
+  scalarText,
+  type Tone,
+} from "../core/fields";
 
 export type Props = Readonly<Record<string, Value>>;
 
-/** The one object guard of the renderer; callers still check each field. */
-export function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function isNode(value: unknown): value is UiNode {
-  return (
-    isObject(value) &&
-    value.kind === "node" &&
-    typeof value.type === "string" &&
-    typeof value.key === "string" &&
-    isObject(value.props)
-  );
-}
-
-export function isBinding(value: unknown): value is Binding {
-  return (
-    isObject(value) &&
-    value.kind === "binding" &&
-    typeof value.name === "string" &&
-    "value" in value
-  );
-}
-
-export function isAction(value: unknown): value is Action {
-  if (!isObject(value) || value.kind !== "action") return false;
-  switch (value.type) {
-    case "send":
-    case "copy":
-      return typeof value.text === "string";
-    case "openUrl":
-      return typeof value.url === "string";
-    case "set":
-      return typeof value.name === "string" && "value" in value;
-    default:
-      return false;
-  }
-}
-
-export function isScalar(value: unknown): value is Scalar {
-  return (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  );
-}
-
-/** A `string` param: scalars become strings, anything else is empty. */
-export function text(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return "";
-}
-
-/** An optional `string` param: absent or null stays null. */
-export function optionalText(value: unknown): string | null {
-  return value === undefined || value === null ? null : text(value);
-}
-
-export function finiteNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-export function list(value: Value | undefined): readonly Value[] {
-  return Array.isArray(value) ? value : [];
-}
+export {
+  isObject,
+  isNode,
+  isBinding,
+  isAction,
+  isScalar,
+  scalarText as text,
+  optionalScalarText as optionalText,
+  finite as finiteNumber,
+  listOf as list,
+  parseTone as tone,
+  type Tone,
+};
 
 export function nodes(value: Value | undefined): UiNode[] {
-  return list(value).filter(isNode);
+  return listOf(value).filter(isNode);
 }
-
-export type Tone = "neutral" | "good" | "warn" | "bad" | "info";
 
 /** BB's timeline accent (a muted blue in the stock themes), else the primary ink. */
 export const ACCENT = "var(--color-timeline-accent,var(--primary))";
@@ -123,12 +80,6 @@ export const TONE_BADGE = {
   bad: "danger",
   info: "info",
 } as const satisfies Record<Tone, "secondary" | "success" | "warning" | "danger" | "info">;
-
-export function tone(value: Value | undefined): Tone {
-  return typeof value === "string" && Object.hasOwn(TONE_TEXT, value)
-    ? (value as Tone)
-    : "neutral";
-}
 
 const NUMBER_FORMAT = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 2,

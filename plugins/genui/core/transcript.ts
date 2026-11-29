@@ -6,6 +6,7 @@
 // scored: substitutions, deletions, insertions, WER, speaker mismatches, and
 // the error regions a reader steps through. Pure; shared by the renderer and
 // the markdown fallback.
+import { num } from "./fields";
 import { objectFields, type Fields } from "./perf-units";
 import type { Value } from "./types";
 
@@ -55,12 +56,6 @@ const CONFIDENCE_KEYS = ["confidence", "probability", "score", "p"] as const;
 
 function str(value: Value | undefined): string | null {
   return typeof value === "string" ? value : typeof value === "number" && Number.isFinite(value) ? String(value) : null;
-}
-
-function num(value: Value | undefined): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value === "string" && /^\s*-?\d+(\.\d+)?\s*$/.test(value)) return Number(value);
-  return null;
 }
 
 function first(fields: Fields, keys: readonly string[], read: (value: Value | undefined) => string | number | null): string | number | null {

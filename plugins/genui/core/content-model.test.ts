@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { UiNode } from "../../core/types";
-import { buildTree, defaultExpanded, keyValuePairs, timelineEntries, visibleRows, type TreeItem } from "./content-model";
+import type { UiNode } from "./types";
+import {
+  buildTree,
+  defaultExpanded,
+  keyValuePairs,
+  timelineEntries,
+  visibleRows,
+  type TreeItem,
+} from "./content-model";
 
 /** label (folder marker) → children, for readable assertions. */
 function shape(items: readonly TreeItem[]): unknown[] {
@@ -23,7 +30,15 @@ const BADGE: UiNode = { kind: "node", type: "Badge", key: "b", props: { text: "n
 
 describe("buildTree", () => {
   it("merges shared folders and puts folders before files in first-seen order", () => {
-    const tree = buildTree(["README.md", "src/ui/b.tsx", "src/a.ts", "src/core/x.ts", "docs/", "src/ui/a.tsx", "package.json"]);
+    const tree = buildTree([
+      "README.md",
+      "src/ui/b.tsx",
+      "src/a.ts",
+      "src/core/x.ts",
+      "docs/",
+      "src/ui/a.tsx",
+      "package.json",
+    ]);
     expect(shape(tree)).toEqual([
       { "src/": [{ "ui/": ["b.tsx", "a.tsx"] }, { "core/": ["x.ts"] }, "a.ts"] },
       { "docs/": [] },
@@ -45,13 +60,19 @@ describe("buildTree", () => {
   });
 
   it("drops empty and unreadable entries", () => {
-    expect(buildTree(["", "/", " ./ ", 42, null, true, [], BADGE, { children: ["x"] }, { label: "  " }])).toEqual([]);
+    expect(
+      buildTree(["", "/", " ./ ", 42, null, true, [], BADGE, { children: ["x"] }, { label: "  " }]),
+    ).toEqual([]);
   });
 
   it("builds nested label items in their given order, with notes and string leaves", () => {
     const tree = buildTree([
       { label: "Launch", note: "done" },
-      { label: "Backend", note: BADGE, children: ["api/routes.ts", { label: "Database" }, "api/db.ts"] },
+      {
+        label: "Backend",
+        note: BADGE,
+        children: ["api/routes.ts", { label: "Database" }, "api/db.ts"],
+      },
     ]);
     expect(shape(tree)).toEqual([
       "Launch",
@@ -115,7 +136,10 @@ describe("visibleRows", () => {
 
 describe("keyValuePairs", () => {
   it("reads objects, [label, value] lists and {label, value} rows", () => {
-    expect(keyValuePairs({ Owner: "Ana", Seats: 3 })).toEqual([["Owner", "Ana"], ["Seats", 3]]);
+    expect(keyValuePairs({ Owner: "Ana", Seats: 3 })).toEqual([
+      ["Owner", "Ana"],
+      ["Seats", 3],
+    ]);
     expect(keyValuePairs([["Status", BADGE], ["Region"], { key: "Plan", value: "Pro" }])).toEqual([
       ["Status", BADGE],
       ["Region", null],

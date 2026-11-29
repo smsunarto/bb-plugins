@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { compile, dataKey, evaluate, formatDiagnostics, initialState, parseDataFile, toMarkdown, type LoadedData, type Program } from "./index";
+import { compile, dataKey, evaluate, formatDiagnostics, initialState, parseDataFile, type LoadedData, type Program } from "./index";
+import { toMarkdown } from "./markdown";
 import type { UiNode } from "./types";
 
 const FILES: Record<string, string> = {

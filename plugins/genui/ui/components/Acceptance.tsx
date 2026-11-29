@@ -38,7 +38,7 @@ import {
 import { CardDepthContext, useUiRuntime } from "../runtime";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_TEXT, type Props } from "../values";
-import { CodeExcerpt, Disclosure, ReportPathsContext, Segmented, useFileOpener, useFileText, useShownPath, useWorkspaceRoot, type MarkTone } from "./codeHealthKit";
+import { CodeExcerpt, Disclosure, ReportPathsContext, Segmented, useFileOpener, useFileText, useShownPath, useWorkspaceRoot, type MarkTone } from "./kit";
 import { ErrorLine } from "./display";
 import { CAPTION, FOCUS_RING } from "./inputs";
 import { useImageUrl } from "./media";

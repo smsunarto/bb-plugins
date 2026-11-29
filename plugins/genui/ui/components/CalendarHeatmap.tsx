@@ -7,7 +7,7 @@ import { useId, useLayoutEffect, useRef, useState, type PointerEvent } from "rea
 import { cn } from "@/lib/utils";
 import { CAPTION, FOCUS_RING } from "./inputs";
 import { formatNumber, optionalText, tone, type Props } from "../values";
-import { calendarLayout, calendarStats, dayLabel, readDays, weekday } from "./calendarMath";
+import { calendarLayout, calendarStats, dayLabel, readDays, weekday } from "../../core/calendarMath";
 import { AXIS_TEXT, ChartTooltip, mouseLeave, NO_DATA, SweepMask, TONE_STROKE, TooltipRow, useWidth } from "./chartKit";
 import { heatLevel } from "./chartMath";
 import { ErrorLine } from "./display";

@@ -40,7 +40,7 @@ import {
   ShowAll,
   useNow,
   useProjectQuery,
-} from "./projectKit";
+} from "./kit";
 import { Badge } from "@/components/ui/badge";
 import { IconButton } from "./iconButton";
 

@@ -2,7 +2,8 @@
 // expression checks evaluated identically by the core evaluator, Form answer
 // staging, interaction prober, and React input components.
 import { toNumber } from "./evaluate";
-import type { Binding, UiNode, Value } from "./types";
+import { fieldsOf, isBinding, parseUrl, type PlainObject } from "./fields";
+import type { UiNode, Value } from "./types";
 
 export const SHORTHAND_CHECKS = ["required", "email", "url", "numeric"] as const;
 
@@ -48,27 +49,6 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 /** Catches obvious ReDoS nested quantifiers like `(a+)+`, `(a*)*`, `(\w+){2,}`. */
 const NESTED_QUANTIFIER_RE = /\([^()]*[+*][^()]*\)[+*{]/;
 
-type PlainObject = { readonly [key: string]: Value };
-
-function isPlainObject(value: Value | undefined): value is PlainObject {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    !(
-      "kind" in value &&
-      (value.kind === "node" ||
-        value.kind === "action" ||
-        value.kind === "binding" ||
-        value.kind === "function")
-    )
-  );
-}
-
-function isBinding(value: Value | undefined): value is Binding {
-  return typeof value === "object" && value !== null && "kind" in value && value.kind === "binding";
-}
-
 function isTruthy(value: Value | undefined): boolean {
   return value !== undefined && value !== null && value !== false && value !== 0 && value !== "";
 }
@@ -108,11 +88,10 @@ function checkArg(rule: PlainObject, keys: readonly string[]): Value | undefined
   for (const key of keys) {
     if (Object.hasOwn(rule, key) && rule[key] !== undefined) return rule[key];
   }
-  const args = rule.args;
-  if (isPlainObject(args)) {
-    const record: PlainObject = args;
+  const args = fieldsOf(rule.args);
+  if (args !== null) {
     for (const key of keys) {
-      if (Object.hasOwn(record, key) && record[key] !== undefined) return record[key];
+      if (Object.hasOwn(args, key) && args[key] !== undefined) return args[key];
     }
   }
   return undefined;
@@ -124,13 +103,10 @@ function customMessage(rule: PlainObject): string | null {
     : null;
 }
 
-function isValidUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw.trim());
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
+function guardSkipped(rule: PlainObject): boolean {
+  const hasGuard = Object.hasOwn(rule, "when") || Object.hasOwn(rule, "enabled");
+  if (!hasGuard) return false;
+  return !isTruthy(Object.hasOwn(rule, "when") ? rule.when : rule.enabled);
 }
 
 function compareValues(left: Value, right: Value): number | null {
@@ -155,8 +131,7 @@ function sameValue(a: Value, b: Value): boolean {
 }
 
 function lengthOf(value: Value): number | null {
-  if (typeof value === "string") return value.length;
-  if (Array.isArray(value)) return value.length;
+  if (typeof value === "string" || Array.isArray(value)) return value.length;
   return null;
 }
 
@@ -164,204 +139,251 @@ function formatBound(value: Value): string {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
 }
 
-/** Validates an evaluated `checks` list at runtime; returns the first structural error or null. */
-export function validateCheckListRuntime(checks: readonly Value[]): string | null {
-  for (const item of checks) {
-    if (item === null || item === false) continue;
-    if (typeof item === "string") {
-      if (!SHORTHAND_SET.has(item)) {
-        return `unknown check "${item}"; use ${SHORTHAND_CHECKS.join(", ")} or an object check`;
-      }
-      continue;
+// ---------------------------------------------------------------------------
+// Shared structural validation (used by core/validate.ts and runtime checks)
+
+export interface CheckRuleView {
+  readonly shorthand?: string;
+  readonly type?: Value;
+  readonly typeDynamic?: boolean;
+  readonly hasExpr?: boolean;
+  readonly dynamicArgs?: boolean;
+  readonly hasArg: (keys: readonly string[]) => boolean;
+  readonly getArg: (keys: readonly string[]) => Value | undefined;
+  readonly checkValues?: boolean;
+}
+
+export interface CheckValidationHints {
+  readonly shorthandHint?: (name: string) => string;
+  readonly typeHint?: (name: string) => string;
+}
+
+export interface CheckValidationIssue {
+  readonly target: "item" | "type" | "pattern";
+  readonly message: string;
+}
+
+const VALUE_VALIDATORS: Partial<
+  Record<CheckType, (rule: CheckRuleView) => CheckValidationIssue | null>
+> = {
+  pattern(rule) {
+    const raw = rule.getArg(["pattern", "regex", "value"]);
+    if (rule.checkValues && typeof raw !== "string") {
+      return { target: "pattern", message: "`pattern` check needs a string `pattern`" };
     }
-    if (!isPlainObject(item)) {
-      return 'each check must be a string (such as "required") or an object ({type: ...} or {valid: ...})';
-    }
-    const rule: PlainObject = item;
-    const hasExpr = Object.hasOwn(rule, "valid") || Object.hasOwn(rule, "ok");
-    const type = rule.type;
-    if (type === undefined) {
-      if (!hasExpr) return "check object needs `type` or `valid`";
-      continue;
-    }
-    if (typeof type !== "string" || !CHECK_TYPE_SET.has(type)) {
-      return `unknown check type ${JSON.stringify(type)}; allowed: ${CHECK_TYPES.join(", ")}`;
-    }
-    const checkType = type as CheckType;
-    if (checkType === "pattern") {
-      const raw = checkArg(rule, ["pattern", "regex", "value"]);
-      if (typeof raw !== "string") return "`pattern` check needs a string `pattern`";
+    if (typeof raw === "string") {
       const problem = regexProblem(raw);
-      if (problem !== null) return problem;
-    } else if (checkType === "minLength" || checkType === "maxLength") {
-      const key = checkType === "minLength" ? "min" : "max";
-      const bound = checkArg(rule, [key, "value"]);
-      if (typeof bound !== "number" || !Number.isFinite(bound) || bound < 0) {
-        return `\`${checkType}\` check needs a non-negative number \`${key}\``;
-      }
-    } else if (checkType === "min" || checkType === "max") {
-      const key = checkType;
-      const bound = checkArg(rule, [key, "value"]);
-      if (
-        bound === undefined ||
-        bound === null ||
-        (typeof bound !== "number" && typeof bound !== "string")
-      ) {
-        return `\`${checkType}\` check needs a number or string \`${key}\``;
-      }
-    } else if (
-      checkType === "matches" ||
-      checkType === "equalTo" ||
-      checkType === "lessThan" ||
-      checkType === "greaterThan"
-    ) {
-      const hasOther = checkArg(rule, ["other", "value"]) !== undefined;
-      if (!hasOther) return `\`${checkType}\` check needs \`other\``;
+      if (problem !== null) return { target: "pattern", message: problem };
+    }
+    return null;
+  },
+  minLength: (rule) => validateLengthArg("minLength", "min", rule),
+  maxLength: (rule) => validateLengthArg("maxLength", "max", rule),
+  min: (rule) => validateBoundArg("min", rule),
+  max: (rule) => validateBoundArg("max", rule),
+};
+
+function validateLengthArg(
+  type: "minLength" | "maxLength",
+  key: "min" | "max",
+  rule: CheckRuleView,
+): CheckValidationIssue | null {
+  if (!rule.checkValues) return null;
+  const bound = rule.getArg([key, "value"]);
+  if (typeof bound !== "number" || !Number.isFinite(bound) || bound < 0) {
+    return { target: "item", message: `\`${type}\` check needs a non-negative number \`${key}\`` };
+  }
+  return null;
+}
+
+function validateBoundArg(type: "min" | "max", rule: CheckRuleView): CheckValidationIssue | null {
+  if (!rule.checkValues) return null;
+  const bound = rule.getArg([type, "value"]);
+  if (
+    bound === undefined ||
+    bound === null ||
+    (typeof bound !== "number" && typeof bound !== "string")
+  ) {
+    return { target: "item", message: `\`${type}\` check needs a number or string \`${type}\`` };
+  }
+  return null;
+}
+
+/** Validates one check rule (shorthand string or object check) for both compile-time and runtime callers. */
+export function validateCheckRule(
+  rule: CheckRuleView,
+  hints: CheckValidationHints = {},
+): CheckValidationIssue | null {
+  if (rule.shorthand !== undefined) {
+    if (SHORTHAND_SET.has(rule.shorthand)) return null;
+    const hint = hints.shorthandHint?.(rule.shorthand) ?? "";
+    return {
+      target: "item",
+      message: `unknown shorthand check ${JSON.stringify(rule.shorthand)}.${hint} Use ${SHORTHAND_CHECKS.join(", ")} or an object check`,
+    };
+  }
+  if (rule.typeDynamic) return null;
+  if (rule.type === undefined) {
+    return rule.hasExpr
+      ? null
+      : { target: "item", message: 'check object needs `type: "..."` or `valid: <condition>`' };
+  }
+  if (typeof rule.type !== "string" || !CHECK_TYPE_SET.has(rule.type)) {
+    const hint = typeof rule.type === "string" ? (hints.typeHint?.(rule.type) ?? "") : "";
+    return {
+      target: "type",
+      message: `unknown check type ${JSON.stringify(rule.type)}.${hint} Allowed: ${CHECK_TYPES.join(", ")}`,
+    };
+  }
+  const checkType = rule.type as CheckType;
+  const valueIssue = VALUE_VALIDATORS[checkType]?.(rule) ?? null;
+  if (valueIssue !== null) return valueIssue;
+  const requiredKeys = CHECK_REQUIRED_KEYS[checkType];
+  if (requiredKeys !== undefined && !rule.dynamicArgs && !rule.hasArg(requiredKeys)) {
+    // At runtime, `requiredIf` without a condition evaluates as false; statically report missing keys.
+    if (!rule.checkValues || checkType !== "requiredIf") {
+      return {
+        target: "item",
+        message: `\`${checkType}\` check is missing \`${requiredKeys[0]}\``,
+      };
     }
   }
   return null;
 }
 
+/** Validates an evaluated `checks` list at runtime; returns the first structural error or null. */
+export function validateCheckListRuntime(checks: readonly Value[]): string | null {
+  for (const item of checks) {
+    if (item === null || item === false) continue;
+    if (typeof item === "string") {
+      const issue = validateCheckRule({
+        shorthand: item,
+        hasArg: () => false,
+        getArg: () => undefined,
+      });
+      if (issue !== null) return issue.message;
+      continue;
+    }
+    const rule = fieldsOf(item);
+    if (rule === null) {
+      return 'each check must be a string (such as "required") or an object ({type: ...} or {valid: ...})';
+    }
+    const issue = validateCheckRule({
+      type: rule.type,
+      hasExpr: Object.hasOwn(rule, "valid") || Object.hasOwn(rule, "ok"),
+      hasArg: (keys) => checkArg(rule, keys) !== undefined,
+      getArg: (keys) => checkArg(rule, keys),
+      checkValues: true,
+    });
+    if (issue !== null) return issue.message;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Check evaluators (dispatch table)
+
+interface CheckContext {
+  readonly value: Value;
+  readonly empty: boolean;
+  readonly rule: PlainObject;
+  readonly msg: string | null;
+}
+
+type CheckFn = (ctx: CheckContext) => string | null;
+
+function checkLength(ctx: CheckContext, key: "min" | "max"): string | null {
+  if (ctx.empty) return null;
+  const bound = checkArg(ctx.rule, [key, "value"]);
+  const len = lengthOf(ctx.value);
+  if (typeof bound !== "number" || len === null) return null;
+  const ok = key === "min" ? len >= bound : len <= bound;
+  if (ok) return null;
+  const noun = Array.isArray(ctx.value) ? "item" : "character";
+  const unit = bound === 1 ? noun : `${noun}s`;
+  return ctx.msg ?? `${key === "min" ? "At least" : "At most"} ${bound} ${unit}`;
+}
+
+function checkBound(ctx: CheckContext, key: "min" | "max"): string | null {
+  if (ctx.empty) return null;
+  const bound = checkArg(ctx.rule, [key, "value"]);
+  if (bound === undefined || bound === null) return null;
+  const cmp = compareValues(ctx.value, bound);
+  const ok = cmp !== null && (key === "min" ? cmp >= 0 : cmp <= 0);
+  return ok
+    ? null
+    : (ctx.msg ?? `Must be ${key === "min" ? "at least" : "at most"} ${formatBound(bound)}`);
+}
+
+function checkOrder(ctx: CheckContext, dir: -1 | 1): string | null {
+  const other = checkArg(ctx.rule, ["other", "value"]);
+  if (ctx.empty || other === undefined || isEmptyValue(other)) return null;
+  const cmp = compareValues(ctx.value, other);
+  const ok = cmp !== null && (dir < 0 ? cmp < 0 : cmp > 0);
+  return ok
+    ? null
+    : (ctx.msg ?? `Must be ${dir < 0 ? "less" : "greater"} than ${formatBound(other)}`);
+}
+
+function checkMatches(ctx: CheckContext): string | null {
+  const other = checkArg(ctx.rule, ["other", "value"]);
+  if (other === undefined || (ctx.empty && isEmptyValue(other))) return null;
+  return sameValue(ctx.value, other) ? null : (ctx.msg ?? "Values must match");
+}
+
+const CHECK_EVALUATORS: Readonly<Record<CheckType, CheckFn>> = {
+  required: ({ empty, msg }) => (empty ? (msg ?? "Required") : null),
+  requiredIf: ({ empty, rule, msg }) =>
+    isTruthy(checkArg(rule, ["when", "field", "enabled"])) && empty ? (msg ?? "Required") : null,
+  email: ({ value, empty, msg }) =>
+    empty || (typeof value === "string" && EMAIL_RE.test(value.trim()))
+      ? null
+      : (msg ?? "Enter a valid email"),
+  url: ({ value, empty, msg }) =>
+    empty || (typeof value === "string" && parseUrl(value, ["http:", "https:"]) !== null)
+      ? null
+      : (msg ?? "Enter a valid URL"),
+  numeric: ({ value, empty, msg }) =>
+    empty || toNumber(value) !== null ? null : (msg ?? "Enter a valid number"),
+  minLength: (ctx) => checkLength(ctx, "min"),
+  maxLength: (ctx) => checkLength(ctx, "max"),
+  min: (ctx) => checkBound(ctx, "min"),
+  max: (ctx) => checkBound(ctx, "max"),
+  pattern: ({ value, empty, rule, msg }) => {
+    if (empty) return null;
+    const source = checkArg(rule, ["pattern", "regex", "value"]);
+    if (typeof source !== "string" || regexProblem(source) !== null) return null;
+    const text = typeof value === "string" ? value : String(value);
+    return new RegExp(source).test(text) ? null : (msg ?? "Invalid format");
+  },
+  matches: checkMatches,
+  equalTo: checkMatches,
+  lessThan: (ctx) => checkOrder(ctx, -1),
+  greaterThan: (ctx) => checkOrder(ctx, 1),
+};
+
+function expressionCheck(rule: PlainObject, msg: string | null): string | null {
+  const key = Object.hasOwn(rule, "valid") ? "valid" : Object.hasOwn(rule, "ok") ? "ok" : null;
+  if (key === null) return null;
+  return isTruthy(rule[key]) ? null : (msg ?? "Invalid value");
+}
+
 /** Evaluates one check item; returns an error message or null when valid/skipped. */
 function evaluateOne(value: Value, item: Value, componentType?: string): string | null {
   if (item === null || item === false) return null;
-  const empty = isEmptyValue(value, componentType);
-  if (typeof item === "string") {
-    switch (item) {
-      case "required":
-        return empty ? "Required" : null;
-      case "email":
-        return empty
-          ? null
-          : typeof value === "string" && EMAIL_RE.test(value.trim())
-            ? null
-            : "Enter a valid email";
-      case "url":
-        return empty
-          ? null
-          : typeof value === "string" && isValidUrl(value)
-            ? null
-            : "Enter a valid URL";
-      case "numeric":
-        return empty ? null : toNumber(value) !== null ? null : "Enter a valid number";
-      default:
-        return null;
-    }
-  }
-  if (!isPlainObject(item)) return null;
-  const rule: PlainObject = item;
-
+  const rule = typeof item === "string" ? ({ type: item } as PlainObject) : fieldsOf(item);
+  if (rule === null) return null;
   const msg = customMessage(rule);
-  const type = typeof rule.type === "string" ? (rule.type as CheckType) : undefined;
-
-  // Conditional guard (`when:` or json-render's `enabled:`) skips the check when falsy.
-  if (type !== "requiredIf") {
-    const hasGuard = Object.hasOwn(rule, "when") || Object.hasOwn(rule, "enabled");
-    if (hasGuard) {
-      const guard = Object.hasOwn(rule, "when") ? rule.when : rule.enabled;
-      if (!isTruthy(guard)) return null;
-    }
-  }
-
-  // Expression check: `{valid: expr, message?: "..."}` (alias `ok:`).
-  if (type === undefined) {
-    if (Object.hasOwn(rule, "valid")) return isTruthy(rule.valid) ? null : (msg ?? "Invalid value");
-    if (Object.hasOwn(rule, "ok")) return isTruthy(rule.ok) ? null : (msg ?? "Invalid value");
-    return null;
-  }
-
-  switch (type) {
-    case "required":
-      return empty ? (msg ?? "Required") : null;
-    case "requiredIf": {
-      const cond = checkArg(rule, ["when", "field", "enabled"]);
-      return isTruthy(cond) && empty ? (msg ?? "Required") : null;
-    }
-    case "email":
-      return empty
-        ? null
-        : typeof value === "string" && EMAIL_RE.test(value.trim())
-          ? null
-          : (msg ?? "Enter a valid email");
-    case "url":
-      return empty
-        ? null
-        : typeof value === "string" && isValidUrl(value)
-          ? null
-          : (msg ?? "Enter a valid URL");
-    case "numeric":
-      return empty ? null : toNumber(value) !== null ? null : (msg ?? "Enter a valid number");
-    case "minLength": {
-      if (empty) return null;
-      const min = checkArg(rule, ["min", "value"]);
-      const len = lengthOf(value);
-      if (typeof min !== "number" || len === null) return null;
-      const unit = Array.isArray(value)
-        ? min === 1
-          ? "item"
-          : "items"
-        : min === 1
-          ? "character"
-          : "characters";
-      return len >= min ? null : (msg ?? `At least ${min} ${unit}`);
-    }
-    case "maxLength": {
-      if (empty) return null;
-      const max = checkArg(rule, ["max", "value"]);
-      const len = lengthOf(value);
-      if (typeof max !== "number" || len === null) return null;
-      const unit = Array.isArray(value)
-        ? max === 1
-          ? "item"
-          : "items"
-        : max === 1
-          ? "character"
-          : "characters";
-      return len <= max ? null : (msg ?? `At most ${max} ${unit}`);
-    }
-    case "min": {
-      if (empty) return null;
-      const min = checkArg(rule, ["min", "value"]);
-      if (min === undefined || min === null) return null;
-      const cmp = compareValues(value, min);
-      if (cmp === null) return msg ?? `Must be at least ${formatBound(min)}`;
-      return cmp >= 0 ? null : (msg ?? `Must be at least ${formatBound(min)}`);
-    }
-    case "max": {
-      if (empty) return null;
-      const max = checkArg(rule, ["max", "value"]);
-      if (max === undefined || max === null) return null;
-      const cmp = compareValues(value, max);
-      if (cmp === null) return msg ?? `Must be at most ${formatBound(max)}`;
-      return cmp <= 0 ? null : (msg ?? `Must be at most ${formatBound(max)}`);
-    }
-    case "pattern": {
-      if (empty) return null;
-      const source = checkArg(rule, ["pattern", "regex", "value"]);
-      if (typeof source !== "string" || regexProblem(source) !== null) return null;
-      const str = typeof value === "string" ? value : String(value);
-      return new RegExp(source).test(str) ? null : (msg ?? "Invalid format");
-    }
-    case "matches":
-    case "equalTo": {
-      const other = checkArg(rule, ["other", "value"]);
-      if (other === undefined) return null;
-      if (empty && isEmptyValue(other)) return null;
-      return sameValue(value, other) ? null : (msg ?? "Values must match");
-    }
-    case "lessThan": {
-      const other = checkArg(rule, ["other", "value"]);
-      if (empty || other === undefined || isEmptyValue(other)) return null;
-      const cmp = compareValues(value, other);
-      return cmp !== null && cmp < 0 ? null : (msg ?? `Must be less than ${formatBound(other)}`);
-    }
-    case "greaterThan": {
-      const other = checkArg(rule, ["other", "value"]);
-      if (empty || other === undefined || isEmptyValue(other)) return null;
-      const cmp = compareValues(value, other);
-      return cmp !== null && cmp > 0 ? null : (msg ?? `Must be greater than ${formatBound(other)}`);
-    }
-  }
+  const type = typeof rule.type === "string" ? rule.type : undefined;
+  if (type !== "requiredIf" && guardSkipped(rule)) return null;
+  if (type === undefined) return expressionCheck(rule, msg);
+  if (!CHECK_TYPE_SET.has(type)) return null;
+  return CHECK_EVALUATORS[type as CheckType]({
+    value,
+    empty: isEmptyValue(value, componentType),
+    rule,
+    msg,
+  });
 }
 
 /** Evaluates every check on a field value and returns unique failing error messages in order. */
@@ -393,15 +415,10 @@ export function isFieldRequired(checks: readonly Value[] | undefined): boolean {
   if (!Array.isArray(checks)) return false;
   return checks.some((item) => {
     if (item === "required") return true;
-    if (!isPlainObject(item)) return false;
-    const rule: PlainObject = item;
-    if (rule.type === "required") {
-      const hasGuard = Object.hasOwn(rule, "when") || Object.hasOwn(rule, "enabled");
-      return !hasGuard || isTruthy(Object.hasOwn(rule, "when") ? rule.when : rule.enabled);
-    }
-    if (rule.type === "requiredIf") {
-      return isTruthy(checkArg(rule, ["when", "field", "enabled"]));
-    }
+    const rule = fieldsOf(item);
+    if (rule === null) return false;
+    if (rule.type === "required") return !guardSkipped(rule);
+    if (rule.type === "requiredIf") return isTruthy(checkArg(rule, ["when", "field", "enabled"]));
     return false;
   });
 }

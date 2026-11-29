@@ -29,7 +29,7 @@ import { formatNumber, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../val
 import { ErrorLine } from "./display";
 import { Button, ButtonGroup, FOCUS_RING } from "./inputs";
 import { CHART_DRAW_MS, FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
-import { EXACT_TIME } from "./projectKit";
+import { EXACT_TIME } from "./kit";
 import { Button as BaseButton, buttonVariants } from "@/components/ui/button";
 import { IconButton, WithTooltip } from "./iconButton";
 import { Badge } from "@/components/ui/badge";

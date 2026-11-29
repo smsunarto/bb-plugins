@@ -19,7 +19,7 @@ import { RenderNode } from "../render";
 import { CardDepthContext, NodeKeyContext, sentFor, useAnswers, useUiRuntime } from "../runtime";
 import { list, nodes, type Props } from "../values";
 import { actionIntent, sendEffect, type SendEffect } from "./action-logic";
-import { cardOptions, followUpPrompts, sameColor, swatchColors, togglePick, type CardOption } from "./choose-logic";
+import { cardOptions, followUpPrompts, sameColor, swatchColors, togglePick, type CardOption } from "../../core/choose-logic";
 import { CheckMark, ErrorLine } from "./display";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
 import { ActionHint, CAPTION, InMessageLine, SentLine, useClosedChoices } from "./inputs";

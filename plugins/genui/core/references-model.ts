@@ -3,25 +3,14 @@
 // what the components draw, and report what they cannot read instead of
 // throwing. A list that is still streaming ends in a half-written item; the
 // readers skip that last item quietly rather than flash an error for it.
-import type { Value } from "../../core/types";
-import { isNode, isObject, text } from "../values";
+import type { Value } from "./types";
+import { isNode, isObject, parseUrl, scalarText as text } from "./fields";
 import type { KeyValuePair } from "./content-model";
 
 // ---------------------------------------------------------------------------
 // URLs and images
 
-/** An absolute URL with one of `schemes` (lowercase, without `:`), or null. */
-export function parseUrl(raw: string, schemes: readonly string[]): URL | null {
-  const trimmed = raw.trim();
-  if (trimmed === "") return null;
-  let url: URL;
-  try {
-    url = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  return schemes.includes(url.protocol.slice(0, -1)) && url.hostname !== "" ? url : null;
-}
+export { parseUrl };
 
 /** The host a reader recognizes: `www.` dropped, port kept. */
 export function domainOf(url: URL): string {
@@ -53,10 +42,15 @@ export function imageRef(src: string): ImageRef {
   // `C:\…` is a Windows path, not a URL scheme.
   if (scheme === undefined || /^[a-z]:[\\/]/i.test(trimmed)) return { kind: "load", src: trimmed };
   if (scheme !== "https") {
-    return { kind: "invalid", error: `Images must be https URLs or file paths; ${scheme}: links can't be shown` };
+    return {
+      kind: "invalid",
+      error: `Images must be https URLs or file paths; ${scheme}: links can't be shown`,
+    };
   }
   const url = parseUrl(trimmed, ["https"]);
-  return url === null ? { kind: "invalid", error: `Invalid image URL: ${trimmed}` } : { kind: "load", src: url.href };
+  return url === null
+    ? { kind: "invalid", error: `Invalid image URL: ${trimmed}` }
+    : { kind: "load", src: url.href };
 }
 
 // ---------------------------------------------------------------------------
@@ -79,7 +73,12 @@ export function inlineFacts(
   const out: { label: string; value: string }[] = [];
   for (const [label, value] of pairs) {
     if (out.length >= max) break;
-    const shown = typeof value === "string" ? value.trim() : typeof value === "number" || typeof value === "boolean" ? String(value) : "";
+    const shown =
+      typeof value === "string"
+        ? value.trim()
+        : typeof value === "number" || typeof value === "boolean"
+          ? String(value)
+          : "";
     if (shown !== "") out.push({ label: label.trim(), value: shown });
   }
   return out;
@@ -112,7 +111,11 @@ export function sourceLinks(items: readonly Value[]): SourceLink[] {
     const fields: Readonly<Record<string, unknown>> | null =
       typeof item === "string" ? { url: item } : isObject(item) && !isNode(item) ? item : null;
     if (fields === null) {
-      out.push({ ok: false, number, error: "Each source must be an https URL or {url, title?, note?}" });
+      out.push({
+        ok: false,
+        number,
+        error: "Each source must be an https URL or {url, title?, note?}",
+      });
       return;
     }
     // A streaming `{title: "…"` has not reached its url yet.
@@ -190,12 +193,20 @@ export function hotspotPoints(items: readonly Value[]): {
     const title = text(item.title).trim();
     if (last && (x === null || y === null || title === "")) return;
     if (x === null || y === null) {
-      problems.push(`Point ${index + 1}${title === "" ? "" : ` (${title})`} needs x and y in % (0–100)`);
+      problems.push(
+        `Point ${index + 1}${title === "" ? "" : ` (${title})`} needs x and y in % (0–100)`,
+      );
       return;
     }
     const body = text(item.text).trim();
     const number = points.length + 1;
-    points.push({ number, x, y, title: title === "" ? `Point ${number}` : title, text: body === "" ? null : body });
+    points.push({
+      number,
+      x,
+      y,
+      title: title === "" ? `Point ${number}` : title,
+      text: body === "" ? null : body,
+    });
   });
   return { points, problems };
 }

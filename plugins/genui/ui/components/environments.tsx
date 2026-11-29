@@ -55,7 +55,7 @@ import {
   useNow,
   useProjectQuery,
   useVisible,
-} from "./projectKit";
+} from "./kit";
 import { LiveDot, statusTone } from "./threads";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";

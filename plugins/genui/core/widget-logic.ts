@@ -1,7 +1,13 @@
 // Pure logic behind the self-contained widgets (Timer, Quiz, Flashcards):
 // no React, no DOM, so it is unit-testable without the host modules.
-import type { Value } from "../../core/types";
-import { isObject, isScalar, list, optionalText, text } from "../values";
+import type { Value } from "./types";
+import {
+  isObject,
+  isScalar,
+  listOf as list,
+  optionalScalarText as optionalText,
+  scalarText as text,
+} from "./fields";
 
 // ── Timer ────────────────────────────────────────────────────────────────
 
@@ -108,7 +114,10 @@ export function quizScore(
   questions: readonly QuizQuestion[],
   picks: readonly (number | null | undefined)[],
 ): number {
-  return questions.reduce((sum, question, index) => sum + (picks[index] === question.answer ? 1 : 0), 0);
+  return questions.reduce(
+    (sum, question, index) => sum + (picks[index] === question.answer ? 1 : 0),
+    0,
+  );
 }
 
 // ── Flashcards ───────────────────────────────────────────────────────────
@@ -150,7 +159,10 @@ export function reconcileOrder(order: readonly number[], count: number): number[
  * A Fisher–Yates permutation of `order`. A shuffle that lands on the same
  * order would look like a dead button, so that case swaps the first two.
  */
-export function shuffleOrder(order: readonly number[], random: () => number = Math.random): number[] {
+export function shuffleOrder(
+  order: readonly number[],
+  random: () => number = Math.random,
+): number[] {
   const result = [...order];
   for (let i = result.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1));

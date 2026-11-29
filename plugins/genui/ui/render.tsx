@@ -2,7 +2,7 @@
 // are what the evaluator built from its catalog entry (PropsOf); content
 // inside `any` and `list` params is read as it comes (see values.ts).
 import { Component, createElement, useContext, type ComponentType, type ReactNode } from "react";
-import type { ComponentName } from "../core/catalog";
+import { COMPONENTS, type CatalogComponentSpec, type ComponentName } from "../core/catalog";
 import { isSourced, sourceCaption } from "../core/source";
 import type { ComponentNode, PropsOf, UiNode } from "../core/types";
 import { Acceptance } from "./components/Acceptance";
@@ -52,19 +52,6 @@ import { Waterfall } from "./components/Waterfall";
 import { Gallery, ImageSearch } from "./components/webMedia";
 import { Flashcards, Quiz, Timer } from "./components/widgets";
 import { InTableContext, NodeKeyContext } from "./runtime";
-
-/** Components that need their node key (NodeKeyContext): a lone Button, and those that ask the user something. */
-const KEYED: Partial<Record<ComponentName, true>> = {
-  Button: true,
-  Form: true,
-  Plan: true,
-  Decision: true,
-  FollowUps: true,
-  List: true,
-  Findings: true,
-  Dependencies: true,
-  Pipeline: true,
-};
 
 /** One renderer per catalog component; a catalog entry without one fails to typecheck. */
 const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf<N> }> } = {
@@ -181,7 +168,7 @@ export function RenderNode({ node, captioned = true }: { node: UiNode; captioned
  */
 function renderComponent<N extends ComponentName>(node: ComponentNode<N>, captioned: boolean): ReactNode {
   const element = createElement(RENDERERS[node.type], { props: node.props });
-  if (KEYED[node.type]) return <NodeKeyContext value={node.key}>{element}</NodeKeyContext>;
+  if ((COMPONENTS[node.type] as CatalogComponentSpec).keyed === true) return <NodeKeyContext value={node.key}>{element}</NodeKeyContext>;
   if (isSourced(node.type)) {
     // Wrapped with or without a caption, so a `source:` arriving as the reply streams never remounts the component.
     const caption = captioned ? sourceCaption(node.props) : null;

@@ -7,6 +7,7 @@
 // last stage with a receipt, and says in one line what is true. Unknown is
 // its own state: a stage without a reported outcome is "no receipt", never
 // a pass. Pure: no React, no DOM.
+import { fieldsOf, trimmedStr as str, type Fields } from "./fields";
 import { formatElapsed, parseDuration, timestamp } from "./pipeline";
 import type { Value } from "./types";
 
@@ -116,20 +117,6 @@ export const MAX_STAGES = 40;
 const MAX_FACTS = 24;
 /** Evidence items read per stage at most. */
 const MAX_EVIDENCE = 12;
-
-type Fields = Readonly<Record<string, Value | undefined>>;
-
-function fieldsOf(value: Value | undefined): Fields | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  if ("kind" in value && (value.kind === "node" || value.kind === "action" || value.kind === "binding")) return null;
-  return value as Fields;
-}
-
-function str(value: Value | undefined): string | null {
-  if (typeof value === "string") return value.trim() === "" ? null : value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return null;
-}
 
 // ---------------------------------------------------------------------------
 // Status

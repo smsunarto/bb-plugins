@@ -13,7 +13,7 @@ import { CommitChanges } from "./changes";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
-import { EXACT_TIME, FailureLine, Freshness, LoadingRows, NeedsThread, Panel, QuietLine, ShowAll, useNow, useProjectQuery } from "./projectKit";
+import { EXACT_TIME, FailureLine, Freshness, LoadingRows, NeedsThread, Panel, QuietLine, ShowAll, useNow, useProjectQuery } from "./kit";
 
 /** Commits listed before "Show all" when no limit is given. */
 const COLLAPSED_COMMITS = 10;

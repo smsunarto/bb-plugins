@@ -1,39 +1,11 @@
 // What a Form answers: a `Label: answer` line per field, which the answer
 // sheet (ui/answerSheet.ts) puts in the user's message as they fill it in.
+import { componentSpec } from "./catalog";
 import { fieldErrors } from "./checks";
-import type { Binding, ComponentNode, UiNode, Value } from "./types";
-
-/** The inputs a Form collects, in any layout inside it. */
-const FIELDS: Partial<Record<UiNode["type"], true>> = {
-  Slider: true,
-  Stepper: true,
-  Toggle: true,
-  Choice: true,
-  Radio: true,
-  Select: true,
-  Checklist: true,
-  ListEditor: true,
-  Input: true,
-  TextArea: true,
-  DateInput: true,
-  Rating: true,
-  OptionCards: true,
-  // Only a bound Swatches is a field; a palette has no value to send.
-  Swatches: true,
-};
-
-/** Fields the user types into: their answer waits for a pause in the typing. */
-const TYPED: Partial<Record<UiNode["type"], true>> = { Input: true, TextArea: true, ListEditor: true, DateInput: true };
+import { isBinding } from "./fields";
+import { walkNodes, type ComponentNode, type UiNode, type Value } from "./types";
 
 const NUMBER = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
-
-function isNode(value: Value): value is UiNode {
-  return typeof value === "object" && value !== null && "kind" in value && value.kind === "node";
-}
-
-function isBinding(value: Value | undefined): value is Binding {
-  return typeof value === "object" && value !== null && "kind" in value && value.kind === "binding";
-}
 
 /** A field value as message text; "" when empty. */
 function answer(value: Value): string {
@@ -84,35 +56,26 @@ export interface FormField {
   readonly errors: readonly string[];
 }
 
-/** Every field at any depth, in document order. */
-function collect(value: Value, fields: FormField[]): void {
-  if (Array.isArray(value)) {
-    for (const item of value) collect(item, fields);
-    return;
-  }
-  if (!isNode(value)) return;
-  const props: Readonly<Record<string, Value>> = value.props;
-  const binding = props.value;
-  if (FIELDS[value.type] && isBinding(binding)) {
+/** A Form's fields in document order, each with its answer line; `children` are the Form's. */
+export function formFields(children: readonly UiNode[]): FormField[] {
+  const fields: FormField[] = [];
+  walkNodes(children, (node) => {
+    const fieldKind = componentSpec(node.type)?.formField;
+    const props: Readonly<Record<string, Value>> = node.props;
+    const binding = props.value;
+    if (fieldKind === undefined || !isBinding(binding)) return;
     const label = typeof props.label === "string" ? props.label.trim() : "";
     // An unrated Rating holds 0: no answer, not a zero.
-    const given = value.type === "Rating" && binding.value === 0 ? null : binding.value;
+    const given = node.type === "Rating" && binding.value === 0 ? null : binding.value;
     // A list state with options to pick from is a multi-select (Checklist, OptionCards).
-    const multi = Array.isArray(given) && (value.type === "Checklist" || value.type === "OptionCards");
+    const multi = Array.isArray(given) && (node.type === "Checklist" || node.type === "OptionCards");
     const text = multi ? picks(given, optionValues(props.options)) : answer(given);
     const name = label || binding.name;
     // A label that is a question or ends in a colon already reads as a prompt.
     const line = `${name}${/[?:]$/.test(name) ? "" : ":"} ${text || "—"}`;
-    fields.push({ name: binding.name, typed: TYPED[value.type] === true, line, errors: fieldErrors(value) });
-    return;
-  }
-  for (const prop of Object.values(props)) collect(prop, fields);
-}
-
-/** A Form's fields in document order, each with its answer line; `children` are the Form's. */
-export function formFields(children: readonly UiNode[]): FormField[] {
-  const fields: FormField[] = [];
-  collect(children, fields);
+    fields.push({ name: binding.name, typed: fieldKind === "typed", line, errors: fieldErrors(node) });
+    return false;
+  });
   return fields;
 }
 

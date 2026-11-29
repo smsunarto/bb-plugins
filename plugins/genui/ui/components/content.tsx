@@ -16,7 +16,7 @@ import {
   visibleRows,
   type TimelineEntry,
   type TreeRow,
-} from "./content-model";
+} from "../../core/content-model";
 import { ErrorLine } from "./display";
 import { FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 

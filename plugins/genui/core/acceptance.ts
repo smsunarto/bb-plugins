@@ -6,7 +6,7 @@
 //
 // Honesty rules: an unknown or missing result is "not tested", never passed;
 // what an owner reported is "claimed", never passed; "done" is a claim.
-import { isPlainObject } from "./evaluate";
+import { fieldsOf as record, trimmedStr as str, type PlainObject as Fields } from "./fields";
 import type { Value } from "./types";
 
 export type AcceptanceRead = { readonly ok: true; readonly report: AcceptanceReport } | { readonly ok: false; readonly error: string };
@@ -82,20 +82,6 @@ export interface AcceptanceReport {
 // Reading values
 
 type Field = Value | undefined;
-type Fields = { readonly [key: string]: Value };
-
-function record(value: Field): Fields | null {
-  // Narrowing keeps structurally compatible Action shapes; widen to read by key.
-  return value !== undefined && isPlainObject(value) ? value : null;
-}
-
-function str(value: Field): string | null {
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed === "" ? null : trimmed;
-}
-
 /** The first of `keys` that holds a usable string. */
 function pick(item: Fields, keys: readonly string[]): string | null {
   for (const key of keys) {

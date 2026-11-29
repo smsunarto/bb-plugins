@@ -45,7 +45,7 @@ import { CHAR_WIDTH, useWidth } from "./chartKit";
 import { ErrorLine } from "./display";
 import { ActionHint, FOCUS_RING } from "./inputs";
 import { CHART_DRAW_MS, EASE_OUT_EXPO, FADE, RISE, useEntrance, type Entrance } from "./motion";
-import { QuietLine, ShowAll } from "./projectKit";
+import { QuietLine, ShowAll } from "./kit";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Item, ItemGroup } from "@/components/ui/item";

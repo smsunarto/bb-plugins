@@ -143,7 +143,12 @@ describe("quizScore", () => {
 describe("parseCards", () => {
   it("keeps cards with a front and drops the rest", () => {
     expect(
-      parseCards([{ front: "Hola", back: "Hello" }, { front: " ", back: "x" }, 7, { front: "Solo" }]),
+      parseCards([
+        { front: "Hola", back: "Hello" },
+        { front: " ", back: "x" },
+        7,
+        { front: "Solo" },
+      ]),
     ).toEqual([
       { front: "Hola", back: "Hello" },
       { front: "Solo", back: "" },

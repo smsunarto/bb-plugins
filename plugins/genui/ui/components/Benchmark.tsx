@@ -42,7 +42,7 @@ import { useWidth } from "./chartKit";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { CHART_DRAW_MS, RISE, useEntrance, type Entrance } from "./motion";
-import { Frame, gridLines, Heading, Quiet } from "./perfKit";
+import { Frame, gridLines, Heading, Quiet } from "./kit";
 
 /** Rows shown before "Show N more". */
 const ROW_PAGE = 30;

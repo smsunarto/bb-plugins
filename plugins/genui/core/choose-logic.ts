@@ -1,8 +1,8 @@
 // Pure rules behind the choose-and-edit components (choose.tsx,
 // EditableTable.tsx): option, colour, column and prompt shapes, picking from
 // a list, editing rows, reading typed numbers. No React, no DOM.
-import type { Scalar, Value } from "../../core/types";
-import { isObject, isScalar, list, text } from "../values";
+import type { Scalar, Value } from "./types";
+import { isObject, isScalar, listOf as list, scalarText as text } from "./fields";
 
 // ── OptionCards ──────────────────────────────────────────────────────────────
 
@@ -35,7 +35,10 @@ export function cardOptions(options: readonly Value[]): CardOption[] {
     // Read by key: narrowing kept the Action shapes, which name no options fields.
     const entry: Readonly<Record<string, unknown>> = item;
     const title = field(entry.title);
-    const value = Object.hasOwn(entry, "value") && isScalar(entry.value) && entry.value !== null ? entry.value : title;
+    const value =
+      Object.hasOwn(entry, "value") && isScalar(entry.value) && entry.value !== null
+        ? entry.value
+        : title;
     if (value === null) return [];
     return [
       {
@@ -54,10 +57,18 @@ export function cardOptions(options: readonly Value[]): CardOption[] {
  * it in option order. Values the spec preset that are not options stay, after
  * the options.
  */
-export function togglePick(picked: readonly Value[], option: Scalar, options: readonly Scalar[]): Value[] {
+export function togglePick(
+  picked: readonly Value[],
+  option: Scalar,
+  options: readonly Scalar[],
+): Value[] {
   if (picked.includes(option)) return picked.filter((value) => value !== option);
   return [
-    ...options.filter((candidate, index) => (candidate === option || picked.includes(candidate)) && options.indexOf(candidate) === index),
+    ...options.filter(
+      (candidate, index) =>
+        (candidate === option || picked.includes(candidate)) &&
+        options.indexOf(candidate) === index,
+    ),
     ...picked.filter((value) => !options.includes(value as Scalar)),
   ];
 }
@@ -133,10 +144,16 @@ export function tableColumns(columns: Value | undefined, rows: readonly TableRow
   const seen = new Set<string>();
   return list(columns).flatMap((item): TableColumn[] => {
     const entry: Readonly<Record<string, unknown>> = isObject(item) ? item : { key: item };
-    const key = typeof entry.key === "string" || typeof entry.key === "number" ? String(entry.key).trim() : "";
+    const key =
+      typeof entry.key === "string" || typeof entry.key === "number"
+        ? String(entry.key).trim()
+        : "";
     if (key === "" || seen.has(key)) return [];
     seen.add(key);
-    const type = entry.type === "text" || entry.type === "number" || entry.type === "boolean" ? entry.type : inferType(key, rows);
+    const type =
+      entry.type === "text" || entry.type === "number" || entry.type === "boolean"
+        ? entry.type
+        : inferType(key, rows);
     return [{ key, label: field(entry.label) ?? columnLabel(key), type }];
   });
 }
@@ -151,11 +168,21 @@ export function tableRows(value: Value): TableRow[] | null {
 
 /** A new row: every column present, so the spec's `row.key` reads never miss. Numbers start empty (null). */
 export function blankRow(columns: readonly TableColumn[]): TableRow {
-  return Object.fromEntries(columns.map((column) => [column.key, column.type === "boolean" ? false : column.type === "number" ? null : ""]));
+  return Object.fromEntries(
+    columns.map((column) => [
+      column.key,
+      column.type === "boolean" ? false : column.type === "number" ? null : "",
+    ]),
+  );
 }
 
 /** `rows` with one cell replaced; the row's other keys (shown or not) are kept. */
-export function setCell(rows: readonly TableRow[], index: number, key: string, value: Value): TableRow[] {
+export function setCell(
+  rows: readonly TableRow[],
+  index: number,
+  key: string,
+  value: Value,
+): TableRow[] {
   return rows.map((row, position) => (position === index ? { ...row, [key]: value } : row));
 }
 

@@ -30,7 +30,7 @@ function useLoaders(scope: FileScope): Loaders {
   return useMemo(() => {
     const file: Loaders["image"] =
       threadId === null
-        ? (path) => rpc.call("gallery_image", { path })
+        ? (path) => rpc.call("gallery_media", { kind: "image", path })
         : (path) => rpc.call("load_image", { threadId, path });
     return {
       data:
@@ -40,11 +40,11 @@ function useLoaders(scope: FileScope): Loaders {
       image: (src) => (/^https:\/\//i.test(src) ? rpc.call("web_image", { url: src }) : file(src)),
       audio:
         threadId === null
-          ? (path) => rpc.call("gallery_audio", { path })
+          ? (path) => rpc.call("gallery_media", { kind: "audio", path })
           : (path) => rpc.call("load_audio", { threadId, path }),
       asset:
         threadId === null
-          ? (path) => rpc.call("gallery_asset", { path })
+          ? (path) => rpc.call("gallery_media", { kind: "asset", path })
           : (path) => rpc.call("load_asset", { threadId, path }),
     };
   }, [rpc, threadId]);
@@ -321,7 +321,7 @@ export function useVideoLoader(scope: FileScope): (src: string, renew?: boolean)
   return useCallback(async (src: string, renew = false): Promise<VideoUrl> => {
     try {
       if (threadId !== null) return await rpc.call("load_video", { threadId, path: src, renew });
-      const loaded = await rpc.call("gallery_video", { path: src });
+      const loaded = await rpc.call("gallery_media", { kind: "video", path: src });
       if (!loaded.ok) return loaded;
       const { bytes, type } = decodeDataUrl(loaded.dataUrl);
       return { ok: true, url: URL.createObjectURL(new Blob([bytes], { type })), expiresAtMs: null, owned: true };

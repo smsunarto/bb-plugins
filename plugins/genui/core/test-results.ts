@@ -4,6 +4,7 @@
 // the suites a very large JUnit report becomes. Also the pieces of a failure
 // message the renderer and the markdown fallback share: ANSI colour codes and
 // stack frames. Pure: no React, no DOM.
+import { fieldsOf, num, positiveInteger, str, type Fields } from "./fields";
 import type { Value } from "./types";
 
 export type TestStatus = "passed" | "failed" | "skipped";
@@ -33,39 +34,6 @@ export interface TestRun {
 }
 
 export type TestRunResult = { readonly ok: true; readonly run: TestRun } | { readonly ok: false; readonly error: string };
-
-/** A plain data object's fields; absent keys read as undefined. */
-type Fields = Readonly<Record<string, Value | undefined>>;
-
-function isList(value: Value | undefined): value is readonly Value[] {
-  return Array.isArray(value);
-}
-
-/** `value` as a plain data object, or null for scalars, lists and the interpreter's node/action/binding shapes. */
-function fieldsOf(value: Value | undefined): Fields | null {
-  if (typeof value !== "object" || value === null || isList(value)) return null;
-  if ("kind" in value && (value.kind === "node" || value.kind === "action" || value.kind === "binding")) return null;
-  // Only plain data objects are left; TypeScript cannot drop the interpreter's interfaces by a `kind` an index signature also has.
-  const fields = value as Fields;
-  return fields;
-}
-
-function str(value: Value | undefined): string | null {
-  if (typeof value === "string") return value.trim() === "" ? null : value;
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return null;
-}
-
-function num(value: Value | undefined): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && /^\s*-?\d+(\.\d+)?\s*$/.test(value)) return Number(value);
-  return null;
-}
-
-function positiveInteger(value: Value | undefined): number | null {
-  const n = num(value);
-  return n !== null && Number.isSafeInteger(n) && n > 0 ? n : null;
-}
 
 const STATUS_WORDS: Readonly<Record<string, readonly [TestStatus, string | null]>> = {
   pass: ["passed", null],

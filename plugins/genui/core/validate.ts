@@ -14,11 +14,9 @@ import {
   type StateKind,
 } from "./catalog";
 import {
-  CHECK_REQUIRED_KEYS,
   CHECK_TYPES,
-  regexProblem,
   SHORTHAND_CHECKS,
-  type CheckType,
+  validateCheckRule,
 } from "./checks";
 import type { DiagnosticList, Pos } from "./diagnostics";
 import { loadPath } from "./data";
@@ -1273,71 +1271,54 @@ class Validator {
   /** Static compile-time check of literal `checks: [...]` entries. */
   private checkValidationRules(label: string, slot: Expr): void {
     if (slot.type !== "list") return;
+    const hints = {
+      shorthandHint: (name: string) => didYouMean(name, SHORTHAND_CHECKS),
+      typeHint: (name: string) => closestNames(name, CHECK_TYPES),
+    };
     for (const item of slot.items) {
       if (item.type === "literal") {
         if (item.value === null || item.value === false) continue;
-        if (typeof item.value === "string") {
-          if (!(SHORTHAND_CHECKS as readonly string[]).includes(item.value)) {
-            const hint = didYouMean(item.value, SHORTHAND_CHECKS);
-            this.diagnostics.report(
-              item.pos,
-              `${label}: unknown shorthand check ${JSON.stringify(item.value)}.${hint} Use ${SHORTHAND_CHECKS.join(", ")} or an object check`,
-            );
-          }
-        } else {
+        if (typeof item.value !== "string") {
           this.diagnostics.report(item.pos, `${label}: each check must be a string (e.g. "required") or an object`);
+          continue;
         }
+        const issue = validateCheckRule(
+          { shorthand: item.value, hasArg: () => false, getArg: () => undefined },
+          hints,
+        );
+        if (issue !== null) this.diagnostics.report(item.pos, `${label}: ${issue.message}`);
         continue;
       }
       if (item.type !== "object") continue;
       const typeEntry = item.entries.find((entry) => entry.key === "type");
-      const hasValid = item.entries.some((entry) => entry.key === "valid" || entry.key === "ok");
-      if (typeEntry === undefined) {
-        if (!hasValid) {
-          this.diagnostics.report(
-            item.pos,
-            `${label}: check object needs \`type: "..."\` or \`valid: <condition>\``,
-          );
-        }
-        continue;
-      }
-      if (typeEntry.value.type !== "literal" || typeof typeEntry.value.value !== "string") continue;
-      const typeName = typeEntry.value.value;
-      if (!(CHECK_TYPES as readonly string[]).includes(typeName)) {
-        const hint = closestNames(typeName, CHECK_TYPES);
-        this.diagnostics.report(
-          typeEntry.value.pos,
-          `${label}: unknown check type ${JSON.stringify(typeName)}.${hint} Allowed: ${CHECK_TYPES.join(", ")}`,
-        );
-        continue;
-      }
-      const requiredKeys = CHECK_REQUIRED_KEYS[typeName as CheckType];
-      if (requiredKeys !== undefined) {
-        const argsEntry = item.entries.find((entry) => entry.key === "args");
-        const argsKeys =
-          argsEntry?.value.type === "object" ? argsEntry.value.entries.map((entry) => entry.key) : [];
-        const present = requiredKeys.some(
-          (key) => item.entries.some((entry) => entry.key === key) || argsKeys.includes(key),
-        );
-        if (!present && (argsEntry === undefined || argsEntry.value.type === "object")) {
-          this.diagnostics.report(
-            item.pos,
-            `${label}: \`${typeName}\` check is missing \`${requiredKeys[0]}\``,
-          );
-        }
-      }
-      if (typeName === "pattern") {
-        const argsEntry = item.entries.find((entry) => entry.key === "args");
-        const patEntry =
-          item.entries.find((entry) => entry.key === "pattern" || entry.key === "regex" || entry.key === "value") ??
-          (argsEntry?.value.type === "object"
-            ? argsEntry.value.entries.find((entry) => entry.key === "pattern" || entry.key === "regex" || entry.key === "value")
-            : undefined);
-        if (patEntry?.value.type === "literal" && typeof patEntry.value.value === "string") {
-          const problem = regexProblem(patEntry.value.value);
-          if (problem !== null) this.diagnostics.report(patEntry.value.pos, `${label}: ${problem}`);
-        }
-      }
+      const argsEntry = item.entries.find((entry) => entry.key === "args");
+      const argEntries = argsEntry?.value.type === "object" ? argsEntry.value.entries : [];
+      const findArg = (keys: readonly string[]) =>
+        item.entries.find((entry) => keys.includes(entry.key)) ??
+        argEntries.find((entry) => keys.includes(entry.key));
+      const typeIsStatic = typeEntry?.value.type === "literal";
+      const issue = validateCheckRule(
+        {
+          type: typeIsStatic ? typeEntry.value.value : undefined,
+          typeDynamic: typeEntry !== undefined && !typeIsStatic,
+          hasExpr: item.entries.some((entry) => entry.key === "valid" || entry.key === "ok"),
+          dynamicArgs: argsEntry !== undefined && argsEntry.value.type !== "object",
+          hasArg: (keys) => findArg(keys) !== undefined,
+          getArg: (keys) => {
+            const found = findArg(keys);
+            return found?.value.type === "literal" ? found.value.value : undefined;
+          },
+        },
+        hints,
+      );
+      if (issue === null) continue;
+      const pos =
+        issue.target === "type" && typeEntry !== undefined
+          ? typeEntry.value.pos
+          : issue.target === "pattern"
+            ? (findArg(["pattern", "regex", "value"])?.value.pos ?? item.pos)
+            : item.pos;
+      this.diagnostics.report(pos, `${label}: ${issue.message}`);
     }
   }
 

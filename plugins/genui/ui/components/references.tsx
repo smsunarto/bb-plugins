@@ -32,7 +32,7 @@ import { CardDepthContext, useUiRuntime } from "../runtime";
 import { list, optionalText, text, type Props } from "../values";
 import { actionIntent } from "./action-logic";
 import { KeyValue } from "./content";
-import { keyValuePairs } from "./content-model";
+import { keyValuePairs } from "../../core/content-model";
 import { ErrorLine } from "./display";
 import { ActionHint, CAPTION, FOCUS_RING } from "./inputs";
 import { decodedSize, useHeightHold, useReadImage } from "./media";
@@ -48,7 +48,7 @@ import {
   type EntityKind,
   type HotspotPoint,
   type SourceLink,
-} from "./references-model";
+} from "../../core/references-model";
 import { ExpandButton, useViewer } from "./viewer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useReviewLinks } from "../reviewLinks";

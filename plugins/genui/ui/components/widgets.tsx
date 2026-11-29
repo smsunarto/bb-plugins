@@ -25,7 +25,7 @@ import {
   type Clock,
   type Flashcard,
   type QuizQuestion,
-} from "./widget-logic";
+} from "../../core/widget-logic";
 
 /** Outline buttons sit on the page color, as inputs.tsx's quiet buttons do. */
 const QUIET = "bg-background";

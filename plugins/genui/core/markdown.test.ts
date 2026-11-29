@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { compile, dataKey, evaluate, formatDiagnostics, initialState, parseDataFile, specToMarkdown, toMarkdown } from "./index";
+import { compile, dataKey, evaluate, formatDiagnostics, initialState, parseDataFile } from "./index";
+import { specToMarkdown, toMarkdown } from "./markdown";
 import type { PropsOf, UiState } from "./types";
 
 const EXAMPLE = `$seats = 10

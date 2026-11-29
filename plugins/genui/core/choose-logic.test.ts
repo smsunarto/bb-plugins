@@ -13,7 +13,13 @@ import {
 
 describe("cardOptions", () => {
   it("reads scalars and objects, falling back to the title as value", () => {
-    expect(cardOptions(["Oak", { value: 2, title: "Walnut", detail: "darker", image: "a.jpg", icon: "Home" }, { title: "Ash" }])).toEqual([
+    expect(
+      cardOptions([
+        "Oak",
+        { value: 2, title: "Walnut", detail: "darker", image: "a.jpg", icon: "Home" },
+        { title: "Ash" },
+      ]),
+    ).toEqual([
       { value: "Oak", title: "Oak", detail: null, image: null, icon: null },
       { value: 2, title: "Walnut", detail: "darker", image: "a.jpg", icon: "Home" },
       { value: "Ash", title: "Ash", detail: null, image: null, icon: null },
@@ -41,7 +47,9 @@ describe("swatchColors", () => {
   const isColor = (value: string) => /^#[0-9a-f]{3,8}$/i.test(value) || value === "rebeccapurple";
 
   it("keeps colours the predicate accepts, with their names, and lists the rest", () => {
-    expect(swatchColors([" #FFF ", { value: "rebeccapurple", name: "Purple" }, "blurple", 12], isColor)).toEqual({
+    expect(
+      swatchColors([" #FFF ", { value: "rebeccapurple", name: "Purple" }, "blurple", 12], isColor),
+    ).toEqual({
       colors: [
         { value: "#FFF", name: null },
         { value: "rebeccapurple", name: "Purple" },
@@ -62,7 +70,9 @@ describe("tableColumns", () => {
   ];
 
   it("infers missing types from the first filled cell and labels keys", () => {
-    expect(tableColumns(["item", { key: "price", label: "Price ($)" }, "shared", "note"], rows)).toEqual([
+    expect(
+      tableColumns(["item", { key: "price", label: "Price ($)" }, "shared", "note"], rows),
+    ).toEqual([
       { key: "item", label: "Item", type: "text" },
       { key: "price", label: "Price ($)", type: "number" },
       { key: "shared", label: "Shared", type: "boolean" },
@@ -78,7 +88,10 @@ describe("tableColumns", () => {
 });
 
 describe("rows", () => {
-  const columns = tableColumns(["item", { key: "price", type: "number" }, { key: "paid", type: "boolean" }], []);
+  const columns = tableColumns(
+    ["item", { key: "price", type: "number" }, { key: "paid", type: "boolean" }],
+    [],
+  );
 
   it("reads an empty state as no rows and refuses non-object rows", () => {
     expect(tableRows(null)).toEqual([]);
@@ -90,7 +103,10 @@ describe("rows", () => {
   });
 
   it("setting a cell keeps the row's other keys, shown or not", () => {
-    expect(setCell([{ item: "Tea", id: 7 }, { item: "Cake" }], 0, "item", "Coffee")).toEqual([{ item: "Coffee", id: 7 }, { item: "Cake" }]);
+    expect(setCell([{ item: "Tea", id: 7 }, { item: "Cake" }], 0, "item", "Coffee")).toEqual([
+      { item: "Coffee", id: 7 },
+      { item: "Cake" },
+    ]);
   });
 });
 

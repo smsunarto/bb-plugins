@@ -3,20 +3,9 @@
 // (0.0277 ms → 27.7 µs, 349438 B → 341 KB), signed deltas, and axis ticks;
 // and the one field reader their parsers share. Pure, shared by the renderers
 // and the markdown fallback.
-import { isPlainObject } from "./evaluate";
-import type { Value } from "./types";
+import { fieldsOf, type Fields } from "./fields";
 
-/** An object's fields by key. */
-export type Fields = { readonly [key: string]: Value };
-
-/**
- * `value` as fields to read by key when it is a plain object, else null.
- * Takes the `undefined` an absent field reads as, and widens past the Action
- * shapes isPlainObject's narrowing keeps, like markdown.ts's `fields`.
- */
-export function objectFields(value: Value | undefined): Fields | null {
-  return value !== undefined && isPlainObject(value) ? value : null;
-}
+export { fieldsOf as objectFields, type Fields };
 
 export type UnitKind = "time" | "bytes" | "rate" | "percent" | "count";
 

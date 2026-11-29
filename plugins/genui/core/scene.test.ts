@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LIMITS } from "./catalog";
-import { compile, evaluate, formatDiagnostics, initialState, toMarkdown, type Program } from "./index";
+import { compile, evaluate, formatDiagnostics, initialState, type Program } from "./index";
+import { toMarkdown } from "./markdown";
 import { readCamera, readScene, sceneAssets, SCENE_LIMITS } from "./scene";
 import { isFunctionValue, type FunctionValue, type UiNode, type Value } from "./types";
 

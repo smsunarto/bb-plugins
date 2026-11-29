@@ -13,14 +13,6 @@ export { collectLoads, dataKey, MAX_SNIPPET_LINES, parseDataFile, type DataReque
 export { CHECK_TYPES, evaluateChecks, fieldErrors, isFieldRequired, SHORTHAND_CHECKS, type CheckType } from "./checks";
 export { applyWatchers, evaluate, initialState, MAX_WATCH_PASSES } from "./evaluate";
 export { formFields, formMessage } from "./form";
-export {
-  imageSearches,
-  specToMarkdown,
-  toMarkdown,
-  toMarkdownWithImages,
-  wikiPhotos,
-  type SearchedImage,
-} from "./markdown";
 export { MAX_PROBES, probeInteractions, type ProbeReport } from "./probe";
 export { compileStreaming } from "./streaming";
 

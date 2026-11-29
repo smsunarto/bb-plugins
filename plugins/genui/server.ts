@@ -206,20 +206,8 @@ export const rpcContract = defineRpcContract({
     input: z.object({ path: filePath, raw: z.boolean().optional() }),
     output: loadedData,
   },
-  gallery_image: {
-    input: z.object({ path: filePath }),
-    output: loadedImage,
-  },
-  gallery_video: {
-    input: z.object({ path: filePath }),
-    output: loadedImage,
-  },
-  gallery_audio: {
-    input: z.object({ path: filePath }),
-    output: loadedImage,
-  },
-  gallery_asset: {
-    input: z.object({ path: filePath }),
+  gallery_media: {
+    input: z.object({ kind: z.enum(["image", "video", "audio", "asset"]), path: filePath }),
     output: loadedImage,
   },
   // Excalifont for Excalidraw-style diagrams (Diagram), as a data URL.
@@ -526,10 +514,13 @@ export default async function plugin(bb: BbPluginApi) {
     gallery_list: async () => ({ names: await listGallery() }),
     gallery_get: async ({ name }) => ({ source: await readGallerySpec(name) }),
     gallery_data: ({ path, raw }) => loadGalleryFile(path, { raw }),
-    gallery_image: ({ path }) => loadGalleryImage(path),
-    gallery_video: ({ path }) => loadGalleryVideo(path),
-    gallery_audio: ({ path }) => loadGalleryAudio(path),
-    gallery_asset: ({ path }) => loadGalleryAsset(path),
+    gallery_media: ({ kind, path }) =>
+      ({
+        image: loadGalleryImage,
+        video: loadGalleryVideo,
+        audio: loadGalleryAudio,
+        asset: loadGalleryAsset,
+      })[kind](path),
     sketch_font: async () => ({ dataUrl: await sketchFontDataUrl() }),
     web_image: ({ url }) => web.image(url),
     web_search: ({ query }) => web.search(query),

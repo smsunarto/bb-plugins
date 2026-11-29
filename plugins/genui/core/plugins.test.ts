@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { compile, evaluate, formatDiagnostics, initialState, toMarkdown } from "./index";
-import { projectProblems, projectRequests, toMarkdownWithProject } from "./markdown";
+import { compile, evaluate, formatDiagnostics, initialState } from "./index";
+import { projectProblems, projectRequests, toMarkdown, toMarkdownWithProject } from "./markdown";
 import {
   parsePluginClaims,
   pluginRow,

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { calendarLayout, calendarStats, dayLabel, dayString, parseDay, readDays, weekday } from "./calendarMath";
+import {
+  calendarLayout,
+  calendarStats,
+  dayLabel,
+  dayString,
+  parseDay,
+  readDays,
+  weekday,
+} from "./calendarMath";
 
 describe("parseDay and dayString", () => {
   it("round-trips dates, whatever the process time zone", () => {
@@ -10,7 +18,15 @@ describe("parseDay and dayString", () => {
   });
 
   it("rejects dates that do not exist or are not plain yyyy-mm-dd", () => {
-    for (const date of ["2026-02-30", "2025-02-29", "2026-13-01", "0050-01-01", "2026-3-8", "2026-03-08T00:00", 20260308]) {
+    for (const date of [
+      "2026-02-30",
+      "2025-02-29",
+      "2026-13-01",
+      "0050-01-01",
+      "2026-3-8",
+      "2026-03-08T00:00",
+      20260308,
+    ]) {
       expect(parseDay(date)).toBeNull();
     }
   });
@@ -26,7 +42,12 @@ describe("weekday and dayLabel", () => {
 
 describe("readDays", () => {
   it("reads an object of dates", () => {
-    const { values, dropped } = readDays({ "2026-01-02": 3, "2026-01-03": 0, nope: 1, "2026-01-04": "x" });
+    const { values, dropped } = readDays({
+      "2026-01-02": 3,
+      "2026-01-03": 0,
+      nope: 1,
+      "2026-01-04": "x",
+    });
     expect([...values]).toEqual([
       [parseDay("2026-01-02"), 3],
       [parseDay("2026-01-03"), 0],
@@ -79,7 +100,10 @@ describe("calendarLayout", () => {
 
   it("is one column for a single day", () => {
     const day = parseDay("2026-10-09")!;
-    expect(calendarLayout(day, day)).toMatchObject({ weeks: 1, months: [{ week: 0, label: "Oct" }] });
+    expect(calendarLayout(day, day)).toMatchObject({
+      weeks: 1,
+      months: [{ week: 0, label: "Oct" }],
+    });
   });
 });
 
@@ -91,7 +115,11 @@ describe("calendarStats", () => {
       [parseDay("2026-01-02")!, 0],
       [parseDay("2026-01-04")!, 0.2],
     ]);
-    expect(calendarStats(values)).toEqual({ total: 0.5, active: 3, peak: { day: parseDay("2026-01-03"), value: 0.2 } });
+    expect(calendarStats(values)).toEqual({
+      total: 0.5,
+      active: 3,
+      peak: { day: parseDay("2026-01-03"), value: 0.2 },
+    });
     expect(calendarStats(new Map()).peak).toBeNull();
   });
 });

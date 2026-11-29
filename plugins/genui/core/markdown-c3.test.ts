@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { compile, dataKey, evaluate, formatDiagnostics, initialState, parseDataFile, toMarkdown } from "./index";
+import { compile, dataKey, evaluate, formatDiagnostics, initialState, parseDataFile } from "./index";
+import { toMarkdown } from "./markdown";
 
 function gallery(name: string): string {
   return readFileSync(new URL(`../gallery/data/${name}`, import.meta.url), "utf8");

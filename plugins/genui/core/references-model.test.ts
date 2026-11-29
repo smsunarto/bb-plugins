@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { UiNode } from "../../core/types";
-import { hotspotPoints, imageRef, inlineFacts, parseUrl, percent, sourceLinks } from "./references-model";
+import type { UiNode } from "./types";
+import {
+  hotspotPoints,
+  imageRef,
+  inlineFacts,
+  parseUrl,
+  percent,
+  sourceLinks,
+} from "./references-model";
 
 const node: UiNode = { kind: "node", type: "Badge", key: "b", props: { text: "new" } };
 
@@ -19,9 +26,15 @@ describe("imageRef", () => {
   it("loads https URLs and thread files, refuses other schemes", () => {
     expect(imageRef("")).toEqual({ kind: "none" });
     expect(imageRef("images/bike.svg")).toEqual({ kind: "load", src: "images/bike.svg" });
-    expect(imageRef("$BB_THREAD_STORAGE/shot.png")).toEqual({ kind: "load", src: "$BB_THREAD_STORAGE/shot.png" });
+    expect(imageRef("$BB_THREAD_STORAGE/shot.png")).toEqual({
+      kind: "load",
+      src: "$BB_THREAD_STORAGE/shot.png",
+    });
     expect(imageRef("C:\\shots\\a.png")).toEqual({ kind: "load", src: "C:\\shots\\a.png" });
-    expect(imageRef("https://cdn.example.com/a b.png")).toEqual({ kind: "load", src: "https://cdn.example.com/a%20b.png" });
+    expect(imageRef("https://cdn.example.com/a b.png")).toEqual({
+      kind: "load",
+      src: "https://cdn.example.com/a%20b.png",
+    });
     expect(imageRef("http://example.com/a.png").kind).toBe("invalid");
     expect(imageRef("data:image/png;base64,AAAA").kind).toBe("invalid");
   });
@@ -79,7 +92,12 @@ describe("sourceLinks", () => {
   });
 
   it("keeps each link's number when an earlier one is refused", () => {
-    const links = sourceLinks(["http://plain.example.com", 42, { title: "no url" }, "https://ok.example.com"]);
+    const links = sourceLinks([
+      "http://plain.example.com",
+      42,
+      { title: "no url" },
+      "https://ok.example.com",
+    ]);
     expect(links.map((link) => [link.number, link.ok])).toEqual([
       [1, false],
       [2, false],
@@ -121,7 +139,10 @@ describe("hotspotPoints", () => {
       { number: 2, x: 80, y: 100, title: "Point 2", text: null },
       { number: 3, x: 50, y: 50, title: "Pedals", text: null },
     ]);
-    expect(problems).toEqual(["Point 2 (Bell) needs x and y in % (0–100)", "Point 3 must be {x, y, title, text?}"]);
+    expect(problems).toEqual([
+      "Point 2 (Bell) needs x and y in % (0–100)",
+      "Point 3 must be {x, y, title, text?}",
+    ]);
   });
 
   it("skips a last point that is still streaming", () => {
@@ -129,6 +150,11 @@ describe("hotspotPoints", () => {
       points: [{ number: 1, x: 1, y: 2, title: "A", text: null }],
       problems: [],
     });
-    expect(hotspotPoints([{ x: 1, y: 2, title: "A" }, { x: 30, y: 40 }]).points).toHaveLength(1);
+    expect(
+      hotspotPoints([
+        { x: 1, y: 2, title: "A" },
+        { x: 30, y: 40 },
+      ]).points,
+    ).toHaveLength(1);
   });
 });

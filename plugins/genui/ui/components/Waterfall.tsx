@@ -18,7 +18,7 @@ import { ErrorLine } from "./display";
 import { WithTooltip } from "./iconButton";
 import { ActionHint, FOCUS_RING } from "./inputs";
 import { CHART_DRAW_MS, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
-import { Frame, gridLines, Heading, Quiet, useOpenUrl } from "./perfKit";
+import { Frame, gridLines, Heading, Quiet, useOpenUrl } from "./kit";
 import { useReviewLinks } from "../reviewLinks";
 
 /** Rows shown before "Show N more", and how many each press adds. */

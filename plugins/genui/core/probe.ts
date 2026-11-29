@@ -5,9 +5,11 @@
 // (`100 / $n` at `$n = 0`, a price table missing the option just picked);
 // check_ui reports those so the agent fixes them before replying.
 import type { Program } from "./ast";
+import { componentSpec } from "./catalog";
 import type { LoadedData } from "./data";
 import { applyWatchers, evaluate } from "./evaluate";
-import type { Binding, Diagnostic, UiNode, UiState, Value } from "./types";
+import { finite, isBinding, isObject, listOf as list } from "./fields";
+import { walkNodes, type Diagnostic, type UiNode, type UiState, type Value } from "./types";
 
 /** Interactions tried per block, as in Zeron's visual preflight. */
 export const MAX_PROBES = 24;
@@ -73,77 +75,76 @@ export function interactions(roots: readonly UiNode[], state: UiState): Probe[] 
     seen.add(key);
     probes.push({ name, value, describe });
   };
-  visit(roots, (node) => {
+  walkNodes(roots, (node) => {
     for (const [name, value, describe] of nodeProbes(node)) add(name, value, describe);
   });
   return probes;
 }
 
-function nodeProbes(node: UiNode): [string, Value, string][] {
+type ProbeEntry = [string, Value, string];
+type MakeProbe = (value: Value, describe?: string) => ProbeEntry;
+type ProbeHandler = (
+  props: Readonly<Record<string, Value>>,
+  current: Value,
+  $: string,
+  to: MakeProbe,
+) => ProbeEntry[];
+
+const pickOptions: ProbeHandler = (props, _current, $, to) =>
+  list(props.options).map((option) => to(optionValue(option), `picking ${show(optionValue(option))} for ${$}`));
+
+const emptyList: ProbeHandler = (_props, _current, $, to) => [to([], `removing every row of ${$}`)];
+
+const PROBE_HANDLERS: Readonly<Partial<Record<UiNode["type"], ProbeHandler>>> = {
+  Slider: (props, _current, _$, to) => {
+    const min = finite(props.min) ?? 0;
+    return [to(min), to(Math.max(min, finite(props.max) ?? 100))];
+  },
+  Stepper: (props, _current, _$, to) =>
+    [finite(props.min), finite(props.max)].filter((end): end is number => end !== null).map((end) => to(end)),
+  Rating: (props, _current, _$, to) => [to(0), to(Math.max(1, Math.round(finite(props.max) ?? RATING_MAX_DEFAULT)))],
+  Toggle: (_props, current, _$, to) => [to(current !== true)],
+  Choice: pickOptions,
+  Radio: pickOptions,
+  Select: pickOptions,
+  OptionCards: (props, current, $, to) => {
+    const values = list(props.options).map(optionValue);
+    if (Array.isArray(current)) return [to([], `clearing ${$}`), to(values, `picking every option for ${$}`)];
+    return values.map((value) => to(value, `picking ${show(value)} for ${$}`));
+  },
+  Swatches: (props, _current, $, to) =>
+    list(props.colors).map((color) => to(optionValue(color), `picking ${show(optionValue(color))} for ${$}`)),
+  Checklist: (props, _current, $, to) => [
+    to([], `clearing ${$}`),
+    to(list(props.options).map(optionValue), `checking every option for ${$}`),
+  ],
+  ListEditor: emptyList,
+  EditableTable: emptyList,
+};
+
+function nodeProbes(node: UiNode): ProbeEntry[] {
   const props: Readonly<Record<string, Value>> = node.props;
   if (node.type === "Button") return setActions(props.action);
   const binding = isBinding(props.value) ? props.value : null;
   if (binding === null) return [];
   const $ = `$${binding.name}`;
-  const to = (value: Value, describe = `setting ${$} to ${show(value)}`): [string, Value, string] => [binding.name, value, describe];
-  switch (node.type) {
-    case "Slider": {
-      const min = finite(props.min) ?? 0;
-      return [to(min), to(Math.max(min, finite(props.max) ?? 100))];
-    }
-    case "Stepper":
-      return [finite(props.min), finite(props.max)].filter((end): end is number => end !== null).map((end) => to(end));
-    case "Rating":
-      return [to(0), to(Math.max(1, Math.round(finite(props.max) ?? RATING_MAX_DEFAULT)))];
-    case "Toggle":
-      return [to(binding.value !== true)];
-    case "Choice":
-    case "Radio":
-    case "Select":
-      return list(props.options).map((option) => to(optionValue(option), `picking ${show(optionValue(option))} for ${$}`));
-    case "OptionCards": {
-      const values = list(props.options).map(optionValue);
-      if (Array.isArray(binding.value)) return [to([], `clearing ${$}`), to(values, `picking every option for ${$}`)];
-      return values.map((value) => to(value, `picking ${show(value)} for ${$}`));
-    }
-    case "Swatches":
-      return list(props.colors).map((color) => to(optionValue(color), `picking ${show(optionValue(color))} for ${$}`));
-    case "Checklist":
-      return [to([], `clearing ${$}`), to(list(props.options).map(optionValue), `checking every option for ${$}`)];
-    case "ListEditor":
-    case "EditableTable":
-      return [to([], `removing every row of ${$}`)];
-    case "Input":
-    case "TextArea":
-    case "DateInput":
-      return [to("", `clearing ${$}`)];
-    default:
-      return [];
-  }
+  const to: MakeProbe = (value, describe = `setting ${$} to ${show(value)}`) => [binding.name, value, describe];
+  const handler = PROBE_HANDLERS[node.type];
+  if (handler !== undefined) return handler(props, binding.value, $, to);
+  return componentSpec(node.type)?.formField === "typed" ? [to("", `clearing ${$}`)] : [];
 }
 
 function setActions(action: Value | undefined): [string, Value, string][] {
   return list(action).flatMap((item): [string, Value, string][] =>
     isObject(item) && item.kind === "action" && item.type === "set" && typeof item.name === "string"
-      ? [[item.name, item.value ?? null, `pressing a button that sets $${item.name} to ${show(item.value ?? null)}`]]
+      ? [[item.name, (item.value as Value | undefined) ?? null, `pressing a button that sets $${item.name} to ${show((item.value as Value | undefined) ?? null)}`]]
       : [],
   );
 }
 
-function visit(value: Value | readonly UiNode[], onNode: (node: UiNode) => void): void {
-  if (Array.isArray(value)) {
-    for (const item of value) visit(item, onNode);
-    return;
-  }
-  if (!isObject(value) || value.kind !== "node") return;
-  const node = value as unknown as UiNode;
-  onNode(node);
-  for (const prop of Object.values(node.props)) visit(prop, onNode);
-}
-
 /** An option is its own value, or an object's `value`. */
 function optionValue(option: Value): Value {
-  return isObject(option) && "value" in option ? (option.value ?? null) : option;
+  return isObject(option) && "value" in option ? ((option.value as Value | undefined) ?? null) : option;
 }
 
 function show(value: Value): string {
@@ -153,20 +154,4 @@ function show(value: Value): string {
 
 function diagnosticKey(d: Diagnostic): string {
   return `${d.line}:${d.column}:${d.message}`;
-}
-
-function finite(value: Value | undefined): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function list(value: Value | undefined): readonly Value[] {
-  return Array.isArray(value) ? value : [];
-}
-
-function isObject(value: Value | undefined): value is { readonly [key: string]: Value } {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isBinding(value: Value | undefined): value is Binding {
-  return isObject(value) && value.kind === "binding" && typeof value.name === "string";
 }

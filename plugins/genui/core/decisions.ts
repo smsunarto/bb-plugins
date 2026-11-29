@@ -3,18 +3,13 @@
 // ranking and an Estimate's three-point (PERT) totals. Shared by the renderers
 // in ui/components/decisions.tsx and the markdown fallback in core/markdown.ts.
 
-import { isPlainObject } from "./evaluate";
+import { isPlainObject, scalarText, type Fields } from "./fields";
 import type { Value } from "./types";
-
-/** An item's fields by key; a non-object item stands for its main field (a bare string is a title). */
-type Fields = { readonly [key: string]: Value | undefined };
 
 /** A scalar as trimmed text; anything else is empty. */
 function str(value: unknown): string {
-  if (typeof value === "string") return value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  if (typeof value === "boolean") return String(value);
-  return "";
+  if (typeof value === "number" && !Number.isFinite(value)) return "";
+  return scalarText(value).trim();
 }
 
 /** A finite number, also from numeric text ("2.5"); null otherwise. */

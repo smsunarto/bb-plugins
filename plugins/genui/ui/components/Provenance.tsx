@@ -25,12 +25,11 @@ import {
 import { formatElapsed } from "../../core/pipeline";
 import { CardDepthContext, useUiRuntime } from "../runtime";
 import { formatNumber, TONE_DOT, TONE_TEXT, type Props } from "../values";
-import { CodeExcerpt, OpenFileButton, ReportFrame, useFileOpener, useFileText } from "./codeHealthKit";
+import { CodeExcerpt, OpenFileButton, ReportFrame, useFileOpener, useFileText, EXACT_TIME } from "./kit";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { useImageUrl } from "./media";
 import { FADE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
-import { EXACT_TIME } from "./projectKit";
 import { useGroupPicture, ViewerGroup } from "./viewer";
 import { Button } from "@/components/ui/button";
 import { IconButton, WithTooltip } from "./iconButton";

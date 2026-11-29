@@ -1,0 +1,926 @@
+// Unified UI micro-kit shared by performance (Benchmark, Waterfall, Treemap),
+// code-health (Findings, Coverage, Logs, StackTrace, Acceptance, Provenance),
+// and project (Changes, Commits, Threads, Environments, Plugins) components.
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { useSdk } from "@get-bb/plugin-sdk/app";
+import { notifyManager, QueryClient, useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { cn } from "@/lib/utils";
+import { relativeTime, type ProjectFailure } from "../../core/project";
+import { displayPath, workspacePath } from "../../core/test-results";
+import { CardDepthContext, useUiRuntime, type TextFile } from "../runtime";
+import { formatNumber } from "../values";
+import { IconButton } from "./iconButton";
+import { FOCUS_RING } from "./inputs";
+import {
+  FADE,
+  RISE,
+  SMOOTH_HEIGHT_CLASS,
+  useEntrance,
+  useSmoothHeight,
+  type Entrance,
+} from "./motion";
+import { answerSignature, pollDelay } from "./project-logic";
+
+// ---------------------------------------------------------------------------
+// Shared frames, headings, segmented controls, and links
+
+/** The frame enters at once; only its rows are staggered (as layout.tsx's Card). */
+const FRAME_RISE: Entrance = { ...RISE, stagger: false };
+
+/** The outermost component draws the frame; inside a Card it sits flat. */
+export function Frame({ label, children }: { label: string; children: ReactNode }) {
+  const depth = useContext(CardDepthContext);
+  const fade = useEntrance<HTMLDivElement>(FADE);
+  const body = (
+    <div ref={fade} className="@container flex min-w-0 flex-col gap-3">
+      {children}
+    </div>
+  );
+  if (depth > 0)
+    return (
+      <div aria-label={label} className="min-w-0 text-sm text-foreground">
+        {body}
+      </div>
+    );
+  return (
+    <CardDepthContext value={1}>
+      <section aria-label={label} className="min-w-0 text-sm text-foreground">
+        {body}
+      </section>
+    </CardDepthContext>
+  );
+}
+
+/** Outer frame for code-health report panels. */
+export function ReportFrame({
+  label,
+  children,
+}: {
+  depth?: number;
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <section aria-label={label} className="min-w-0 text-sm text-foreground">
+      {children}
+    </section>
+  );
+}
+
+/** The bordered frame every Project component shares: a quiet header strip over its rows. */
+export function Panel({
+  label,
+  header,
+  children,
+}: {
+  label: string;
+  header: ReactNode;
+  children: ReactNode;
+}) {
+  const rise = useEntrance<HTMLElement>(FRAME_RISE);
+  return (
+    <section
+      ref={rise}
+      aria-label={label}
+      className="min-w-0 overflow-hidden rounded-lg border border-border bg-background text-sm text-foreground"
+    >
+      <header className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-surface-recessed py-1 pl-3 pr-1 text-xs leading-5 text-muted-foreground">
+        {header}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+/** A title with a quiet line under it; `aside` (a switch, a toggle) sits at the right, or under the title when the frame is narrow. */
+export function Heading({
+  title,
+  meta,
+  aside,
+}: {
+  title: ReactNode;
+  meta?: ReactNode;
+  aside?: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2">
+      <div className="flex min-w-[min(100%,15rem)] flex-1 flex-col">
+        <h3 className="m-0 text-balance text-[15px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
+          {title}
+        </h3>
+        {meta === undefined || meta === null ? null : (
+          <p className="m-0 text-xs leading-5 text-muted-foreground">{meta}</p>
+        )}
+      </div>
+      {aside}
+    </div>
+  );
+}
+
+/** One quiet line saying what is true: empty, nothing usable. */
+export function Quiet({ children }: { children: ReactNode }) {
+  return <p className="m-0 text-xs leading-5 text-muted-foreground">{children}</p>;
+}
+
+/** One quiet line with an optional leading icon. */
+export function QuietLine({
+  icon,
+  children,
+  className,
+}: {
+  icon?: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <p
+      className={cn(
+        "m-0 flex min-w-0 items-start gap-2 text-xs leading-5 text-muted-foreground",
+        className,
+      )}
+    >
+      {icon === undefined ? null : (
+        <Icon name={icon} aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+      )}
+      <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+    </p>
+  );
+}
+
+/** A small two-or-more-way exclusive view switch (Map | List, By file | By severity). */
+export function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly { readonly value: T; readonly label: string }[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <ToggleGroup
+      type="single"
+      size="sm"
+      aria-label={label}
+      value={value}
+      // A press on the chosen option would clear it; a switch always has one.
+      onValueChange={(next) => {
+        if (next !== "") onChange(next as T);
+      }}
+      className="w-fit max-w-full shrink-0 justify-start gap-1 rounded-lg bg-surface-recessed p-1"
+    >
+      {options.map((option) => (
+        <ToggleGroupItem
+          key={option.value}
+          value={option.value}
+          className="h-5 pointer-coarse:h-6 min-w-0 whitespace-nowrap px-2 text-xs leading-5"
+        >
+          {option.label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+}
+
+/** Opens `href` through the runtime's OpenUrl action, which owns the scheme check and the user's browser choice. */
+export function useOpenUrl(): (href: string) => void {
+  const { run } = useUiRuntime();
+  return (href) => void run([{ kind: "action", type: "openUrl", url: href }]);
+}
+
+/**
+ * Vertical grid lines every `step` of an axis `span` long, as a background:
+ * one per tick on every row without a DOM node each.
+ */
+export function gridLines(step: number, span: number): string | undefined {
+  if (!(step > 0) || !(span > 0)) return undefined;
+  const percent = (step / span) * 100;
+  return `repeating-linear-gradient(to right, color-mix(in oklch, var(--border) 70%, transparent) 0 1px, transparent 1px ${percent}%)`;
+}
+
+// ---------------------------------------------------------------------------
+// Project queries (TanStack Query), polling, freshness, and list chrome
+
+/** Shared TanStack Query cache so blocks BB remounts show their last answer immediately. */
+notifyManager.setScheduler(queueMicrotask);
+const projectQueryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: false,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+const pollState = new Map<string, { readonly sig: string; readonly unchanged: number }>();
+
+/** The current time, re-read every `intervalMs` so relative times stay true. */
+export function useNow(intervalMs = 30_000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
+/** Whether the element is on screen in a visible page: live components poll only then. */
+export function useVisible<T extends Element>(): [RefObject<T | null>, boolean] {
+  const ref = useRef<T>(null);
+  const [onScreen, setOnScreen] = useState(false);
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState === "visible");
+  useEffect(() => {
+    const element = ref.current;
+    const onVisibility = () => setPageVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onVisibility);
+    const observer =
+      element === null
+        ? null
+        : new IntersectionObserver((entries) =>
+            setOnScreen(entries.some((entry) => entry.isIntersecting)),
+          );
+    if (element !== null) observer?.observe(element);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      observer?.disconnect();
+    };
+  }, []);
+  return [ref, onScreen && pageVisible];
+}
+
+export type Query<T> =
+  | { readonly status: "loading" }
+  | { readonly status: "ready"; readonly answer: T; readonly refreshing: boolean };
+
+function failed(cause: unknown): ProjectFailure {
+  return {
+    ok: false,
+    reason: "unavailable",
+    message: cause instanceof Error ? cause.message : String(cause),
+  };
+}
+
+/**
+ * One read of BB state through the plugin's RPCs, backed by TanStack Query.
+ * `read(refresh)` asks the backend; `refresh` replaces a kept snapshot. While
+ * `live(answer)` holds and the component is `visible`, the read repeats with
+ * backoff (`pollDelay`). A refresh that fails keeps what is shown and says why.
+ */
+export function useProjectQuery<T extends { readonly ok: boolean }>(
+  key: string,
+  read: (refresh: boolean) => Promise<T>,
+  { live, visible = false }: { live?: (answer: T) => boolean; visible?: boolean } = {},
+): { query: Query<T>; refresh: () => Promise<void> } {
+  const [refreshing, setRefreshing] = useState(false);
+  const result = useQuery<T>(
+    {
+      queryKey: ["genui-project", key],
+      queryFn: async () => {
+        let next: T;
+        try {
+          next = await read(false);
+        } catch (cause) {
+          next = failed(cause) as unknown as T;
+        }
+        const sig = answerSignature(next);
+        const prev = pollState.get(key);
+        pollState.set(key, { sig, unchanged: prev?.sig === sig ? prev.unchanged + 1 : 0 });
+        return next;
+      },
+      staleTime: 0,
+      gcTime: Number.POSITIVE_INFINITY,
+      refetchInterval: (q) => {
+        const answer = q.state.data;
+        if (answer === undefined || !visible || live === undefined || !live(answer)) return false;
+        return pollDelay(pollState.get(key)?.unchanged ?? 0);
+      },
+    },
+    projectQueryClient,
+  );
+
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      let next: T;
+      try {
+        next = await read(true);
+      } catch (cause) {
+        next = failed(cause) as unknown as T;
+      }
+      const shown = projectQueryClient.getQueryData<T>(["genui-project", key]);
+      if (!next.ok && shown?.ok) {
+        toast.error((next as unknown as ProjectFailure).message);
+        return;
+      }
+      pollState.set(key, { sig: answerSignature(next), unchanged: 0 });
+      projectQueryClient.setQueryData(["genui-project", key], next);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const query: Query<T> =
+    result.data === undefined
+      ? { status: "loading" }
+      : { status: "ready", answer: result.data, refreshing };
+  return { query, refresh };
+}
+
+const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const DAY_CLOCK = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+export const EXACT_TIME = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "full",
+  timeStyle: "medium",
+});
+
+/**
+ * When what is shown was read: "as of 10:42" for a kept snapshot (it no
+ * longer follows the checkout), "updated 2 min ago" for live state, with a
+ * Refresh that reads BB again.
+ */
+export function Freshness({
+  at,
+  stored,
+  refreshing,
+  onRefresh,
+  now,
+}: {
+  at: number;
+  stored: boolean;
+  refreshing: boolean;
+  onRefresh: () => void;
+  now: number;
+}) {
+  const sameDay = new Date(at).toDateString() === new Date(now).toDateString();
+  const label = stored
+    ? `as of ${(sameDay ? CLOCK : DAY_CLOCK).format(at)}`
+    : `updated ${relativeTime(at, now)}`;
+  return (
+    <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] leading-4 text-muted-foreground">
+      <time
+        dateTime={new Date(at).toISOString()}
+        title={`${stored ? "Saved with this reply" : "Read from BB"} ${EXACT_TIME.format(at)}`}
+        className="tabular-nums"
+      >
+        {label}
+      </time>
+      <IconButton
+        label={stored ? "Refresh: replace this snapshot with the current state" : "Refresh"}
+        tooltip={stored ? "Replace this snapshot with the current state" : "Refresh"}
+        disabled={refreshing}
+        onClick={onRefresh}
+      >
+        {refreshing ? <Spinner /> : <Icon name="RotateCcw" aria-hidden />}
+      </IconButton>
+    </span>
+  );
+}
+
+/** A Project component outside any thread (the gallery without `?thread=`): what it would show. */
+export function NeedsThread({ icon, children }: { icon: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0 rounded-lg border border-dashed border-border px-3 py-3">
+      <QuietLine icon={icon}>{children}</QuietLine>
+    </div>
+  );
+}
+
+/** Placeholder rows while BB answers. */
+export function LoadingRows({ label, rows = 3 }: { label: string; rows?: number }) {
+  return (
+    <div role="status" aria-label={label} className="flex flex-col gap-3 px-3 py-3">
+      {Array.from({ length: rows }, (_, index) => (
+        <div key={index} className="flex items-center gap-2">
+          <Skeleton className="size-4 shrink-0 rounded-sm motion-reduce:animate-none" />
+          <Skeleton
+            className="h-3 rounded-sm motion-reduce:animate-none"
+            style={{ width: `${[58, 42, 66, 50][index % 4]}%` }}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** "Show all 40 files" under a collapsed list. */
+export function ShowAll({
+  count,
+  noun,
+  onClick,
+}: {
+  count: number;
+  noun: string;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={onClick}
+      className="h-auto w-full gap-1 rounded-none border-t border-border py-2 font-normal text-muted-foreground"
+    >
+      Show all {count} {noun}
+      <Icon name="ChevronDown" aria-hidden />
+    </Button>
+  );
+}
+
+/** A failure BB reported, in the panel body. */
+export function FailureLine({ failure }: { failure: ProjectFailure }) {
+  return (
+    <QuietLine
+      icon={
+        failure.reason === "not-git" || failure.reason === "no-environment"
+          ? "FolderUnknown"
+          : "AlertCircle"
+      }
+      className="min-h-10 px-3 py-2"
+    >
+      {failure.message}
+    </QuietLine>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Workspace paths, file excerpts, and disclosure controls
+
+/** The thread's checkout path, read once per thread and only when a path needs it; null until known or where there is none. */
+export function useWorkspaceRoot(needed: boolean): string | null {
+  const { threadId } = useUiRuntime();
+  const sdk = useSdk();
+  const { data } = useQuery<string | null>(
+    {
+      queryKey: ["genui-workspace-root", threadId],
+      enabled: needed && threadId !== null,
+      staleTime: Number.POSITIVE_INFINITY,
+      gcTime: Number.POSITIVE_INFINITY,
+      queryFn: async () => {
+        if (threadId === null) return null;
+        try {
+          const thread = await sdk.threads.get({ threadId, include: "environment" });
+          const environment = "environment" in thread ? thread.environment : null;
+          return typeof environment?.path === "string" ? environment.path : null;
+        } catch {
+          return null;
+        }
+      },
+    },
+    projectQueryClient,
+  );
+  return data ?? null;
+}
+
+/** How a report's paths read and open: the checkout root and the reported paths' common directory. */
+export interface ReportPaths {
+  readonly root: string | null;
+  readonly common: string;
+}
+
+export const ReportPathsContext = createContext<ReportPaths>({ root: null, common: "" });
+
+/** A path as shown: relative to the checkout, else without the report's common directory. */
+export function useShownPath(): (path: string) => string {
+  const { root, common } = useContext(ReportPathsContext);
+  return (path) => displayPath(path, root, common);
+}
+
+/** How `path` opens in BB: the path BB opens, and `open` at a line (a toast when it fails); null where BB can't open it. */
+export function useFileOpener(
+  path: string,
+): { readonly target: string; open(line: number | null): Promise<void> } | null {
+  const { openFile } = useUiRuntime();
+  const { root } = useContext(ReportPathsContext);
+  const target = workspacePath(path, root);
+  if (openFile === null || target === null) return null;
+  return {
+    target,
+    async open(line) {
+      let opened = false;
+      try {
+        opened = await openFile(target, line ?? undefined);
+      } catch {
+        opened = false;
+      }
+      if (!opened) toast.error(`Couldn't open ${target}`);
+    },
+  };
+}
+
+/** An icon that opens `path` in BB at `line`, where BB can open it; nothing elsewhere. */
+export function OpenFileButton({
+  path,
+  line,
+  label,
+}: {
+  path: string;
+  line: number | null;
+  label?: string;
+}) {
+  const file = useFileOpener(path);
+  if (file === null) return null;
+  const where = line === null ? file.target : `${file.target}:${line}`;
+  return (
+    <IconButton
+      label={
+        label ?? (line === null ? `Open ${file.target}` : `Open ${file.target} at line ${line}`)
+      }
+      tooltip={`Open ${where}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        void file.open(line);
+      }}
+    >
+      <Icon name="FileText" />
+    </IconButton>
+  );
+}
+
+/**
+ * Paths to try for a reported path, in order: as given, inside the checkout,
+ * and for module paths (Go's `github.com/org/repo/pkg/a.go`) the same path
+ * without its first one to three segments.
+ */
+function readCandidates(path: string, root: string | null): string[] {
+  const candidates = [path];
+  const relative = workspacePath(path, root);
+  if (relative !== null) candidates.push(relative);
+  const parts = path.split("/");
+  if (!path.startsWith("/") && parts.length > 2 && parts[0]!.includes(".")) {
+    for (let drop = 1; drop <= 3 && parts.length - drop >= 1; drop++)
+      candidates.push(parts.slice(drop).join("/"));
+  }
+  return [...new Set(candidates)];
+}
+
+/** Files already read, per surface (its readText), so a remounted row shows its code at once. */
+const READ = new WeakMap<object, Map<string, TextFile>>();
+const READER_IDS = new WeakMap<object, number>();
+let nextReaderId = 1;
+
+function readerId(reader: object): number {
+  let id = READER_IDS.get(reader);
+  if (id === undefined) {
+    id = nextReaderId++;
+    READER_IDS.set(reader, id);
+  }
+  return id;
+}
+
+/** The text of a file a report names: null while it loads. */
+export function useFileText(path: string | null): TextFile | null {
+  const { readText } = useUiRuntime();
+  const { root } = useContext(ReportPathsContext);
+  const key = path === null ? null : `${root ?? ""}\n${path}`;
+  const cached = key === null || readText === null ? undefined : READ.get(readText)?.get(key);
+  const { data } = useQuery<TextFile>(
+    {
+      queryKey: ["genui-file-text", readText === null ? 0 : readerId(readText), key],
+      enabled: path !== null && key !== null,
+      initialData: cached,
+      staleTime: Number.POSITIVE_INFINITY,
+      queryFn: async () => {
+        if (readText === null) return { ok: false, error: "files can't be read here" };
+        let file: TextFile = { ok: false, error: "file not found" };
+        for (const candidate of readCandidates(path!, root)) {
+          file = await readText(candidate);
+          if (file.ok) break;
+        }
+        let cache = READ.get(readText);
+        if (cache === undefined) READ.set(readText, (cache = new Map()));
+        if (file.ok) cache.set(key!, file);
+        return file;
+      },
+    },
+    projectQueryClient,
+  );
+  return path === null ? null : (data ?? cached ?? null);
+}
+
+/** Lines shown above and below what an excerpt marks. */
+const CONTEXT_LINES = 3;
+/** Lines an excerpt shows at most; a longer range shows its start and says how much more there is. */
+const MAX_EXCERPT_LINES = 40;
+
+export type MarkTone = "bad" | "warn" | "info";
+
+/** The wash over a marked line; the sticky gutter lays it over the background so code scrolling under it stays hidden. */
+const MARK_TINT: Record<MarkTone, string> = {
+  bad: "color-mix(in oklch, var(--destructive) 9%, transparent)",
+  warn: "color-mix(in oklch, var(--warning) 14%, transparent)",
+  info: "color-mix(in oklch, var(--color-timeline-accent, var(--primary)) 10%, transparent)",
+};
+
+const MARK_GUTTER: Record<MarkTone, string> = {
+  bad: "border-destructive text-destructive",
+  warn: "border-warning text-warning-text",
+  info: "border-[var(--color-timeline-accent,var(--primary))] text-foreground",
+};
+
+const MARK_UNDERLINE: Record<MarkTone, string> = {
+  bad: "decoration-destructive",
+  warn: "decoration-warning",
+  info: "decoration-[var(--color-timeline-accent,var(--primary))]",
+};
+
+/** The span a column marks on its line: to `endColumn`, else the word (or one character) at `column`. */
+function columnSpan(
+  text: string,
+  column: number,
+  endColumn: number | null,
+): [number, number] | null {
+  const start = Math.min(column - 1, text.length);
+  if (start < 0) return null;
+  if (endColumn !== null && endColumn > column)
+    return [start, Math.min(endColumn - 1, text.length)];
+  const word = /^[\w$]+/.exec(text.slice(start));
+  const end = word !== null ? start + word[0].length : Math.min(start + 1, text.length);
+  return end > start ? [start, end] : null;
+}
+
+export interface ExcerptMark {
+  /** First and last line marked (1-based, inclusive). */
+  readonly start: number;
+  readonly end: number;
+  /** Lines in the range that are marked (all when absent): coverage leaves non-executable lines unmarked. */
+  readonly lines?: ReadonlySet<number>;
+  /** A column on `start` to underline (a finding's), with its end on the same line when known. */
+  readonly column?: { readonly start: number; readonly end: number | null } | null;
+}
+
+function Placeholder({ rows, label }: { rows: number; label: string }) {
+  return (
+    <div role="status" aria-label={label} className="flex flex-col gap-2 px-3 py-3">
+      {Array.from({ length: rows }, (_, index) => (
+        <Skeleton
+          key={index}
+          className="h-3 rounded-sm motion-reduce:animate-none"
+          style={{ width: `${[62, 80, 45, 70, 54][index % 5]}%` }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The lines of `path` around `mark`, numbered as in the file, the marked
+ * lines tinted with a bar in the gutter and the marked column underlined.
+ * The file is read through `runtime.readText`; while it loads the excerpt
+ * holds its height. Where it can't be read, one quiet line says why (and the
+ * tool's own `snippet` shows instead when there is one).
+ */
+export function CodeExcerpt({
+  path,
+  file,
+  mark,
+  tone,
+  snippet = null,
+}: {
+  path: string;
+  file: TextFile | null;
+  mark: ExcerptMark;
+  tone: MarkTone;
+  snippet?: string | null;
+}) {
+  const shownPath = useShownPath()(path);
+  const marked = mark.end - mark.start + 1;
+  const range = mark.start === mark.end ? `L${mark.start}` : `L${mark.start}–${mark.end}`;
+  const frame = (body: ReactNode, caption: ReactNode = range) => (
+    <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-background">
+      <div className="flex h-7 items-center justify-between gap-3 border-b border-border bg-surface-recessed pl-3 pr-1 text-[11px] text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-2 font-mono">
+          <span className="truncate text-foreground" title={path}>
+            {shownPath}
+          </span>
+          <span className="shrink-0 tabular-nums">{caption}</span>
+        </span>
+        <OpenFileButton path={path} line={mark.start} />
+      </div>
+      {body}
+    </div>
+  );
+
+  if (file === null) {
+    const rows = Math.min(marked, MAX_EXCERPT_LINES) + CONTEXT_LINES * 2;
+    return frame(<Placeholder rows={rows} label={`Reading ${shownPath}`} />);
+  }
+  if (!file.ok) {
+    return (
+      <div className="flex min-w-0 flex-col gap-2">
+        <p className="m-0 flex min-w-0 items-start gap-1 text-xs leading-5 text-muted-foreground">
+          <Icon name="FileQuestion" aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            Couldn't show {shownPath}:{mark.start}: {file.error}
+          </span>
+        </p>
+        {snippet === null
+          ? null
+          : frame(
+              <ExcerptLines
+                lines={snippet.replace(/\n$/, "").split("\n")}
+                first={mark.start}
+                mark={mark}
+                tone={tone}
+              />,
+            )}
+      </div>
+    );
+  }
+  const all = file.text.split(/\r?\n/);
+  if (mark.start > all.length) {
+    return (
+      <p className="m-0 text-xs leading-5 text-muted-foreground">
+        {shownPath} has {formatNumber(all.length)} lines; line {formatNumber(mark.start)} is past
+        its end (the file changed since the report).
+      </p>
+    );
+  }
+  const from = Math.max(1, mark.start - CONTEXT_LINES);
+  const cut = marked > MAX_EXCERPT_LINES;
+  const to = Math.min(
+    all.length,
+    cut ? mark.start + MAX_EXCERPT_LINES - 1 : mark.end + CONTEXT_LINES,
+  );
+  const hidden = cut ? mark.end - to : 0;
+  return frame(
+    <>
+      <ExcerptLines lines={all.slice(from - 1, to)} first={from} mark={mark} tone={tone} />
+      {hidden > 0 ? (
+        <p className="m-0 border-t border-border/60 px-3 py-1 text-[11px] leading-5 text-muted-foreground">
+          {formatNumber(hidden)} more marked {hidden === 1 ? "line" : "lines"} to line{" "}
+          {formatNumber(mark.end)}
+        </p>
+      ) : null}
+    </>,
+  );
+}
+
+function ExcerptLines({
+  lines,
+  first,
+  mark,
+  tone,
+}: {
+  lines: readonly string[];
+  first: number;
+  mark: ExcerptMark;
+  tone: MarkTone;
+}) {
+  const width = String(first + lines.length - 1).length;
+  return (
+    <div className="max-h-[26rem] overflow-auto py-2 font-mono text-[11.5px] leading-5 [tab-size:2]">
+      <div className="min-w-max">
+        {lines.map((text, index) => {
+          const number = first + index;
+          const inRange = number >= mark.start && number <= mark.end;
+          const marked = inRange && (mark.lines === undefined || mark.lines.has(number));
+          const span =
+            marked && number === mark.start && mark.column != null
+              ? columnSpan(text, mark.column.start, mark.column.end)
+              : null;
+          return (
+            <div
+              key={number}
+              className="flex"
+              style={marked ? { backgroundColor: MARK_TINT[tone] } : undefined}
+            >
+              <span
+                className={cn(
+                  "sticky left-0 shrink-0 select-none border-l-2 bg-background pl-2 pr-3 text-right tabular-nums",
+                  marked ? MARK_GUTTER[tone] : "border-transparent text-muted-foreground/70",
+                )}
+                style={{
+                  minWidth: `${width + 2.5}ch`,
+                  backgroundImage: marked
+                    ? `linear-gradient(${MARK_TINT[tone]}, ${MARK_TINT[tone]})`
+                    : undefined,
+                }}
+              >
+                {number}
+                {marked ? <span className="sr-only"> (marked)</span> : null}
+              </span>
+              <span
+                className={cn(
+                  "whitespace-pre pr-4",
+                  marked ? "text-foreground" : "text-foreground/80",
+                )}
+              >
+                {span === null ? (
+                  text === "" ? (
+                    " "
+                  ) : (
+                    text
+                  )
+                ) : (
+                  <>
+                    {text.slice(0, span[0])}
+                    <span
+                      className={cn(
+                        "underline decoration-wavy decoration-[1.5px] underline-offset-[3px]",
+                        MARK_UNDERLINE[tone],
+                      )}
+                    >
+                      {text.slice(span[0], span[1])}
+                    </span>
+                    {text.slice(span[1])}
+                  </>
+                )}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function Chevron({ open }: { open: boolean }) {
+  return (
+    <Icon
+      name="ChevronRight"
+      aria-hidden
+      className={cn(
+        "size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:text-foreground motion-reduce:transition-none",
+        open && "rotate-90",
+      )}
+    />
+  );
+}
+
+/** A row that opens to a body: the body mounts on first open, and the height glides on the user's click. */
+export function Disclosure({
+  open,
+  onToggle,
+  header,
+  label,
+  children,
+  className,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  header: ReactNode;
+  label?: string;
+  children: () => ReactNode;
+  className?: string;
+}) {
+  const id = useId();
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  const { outer, inner } = useSmoothHeight<HTMLDivElement, HTMLDivElement>();
+  return (
+    <div ref={outer} className={cn("min-w-0", SMOOTH_HEIGHT_CLASS, className)}>
+      <div ref={inner} className="flex min-w-0 flex-col">
+        <button
+          type="button"
+          id={`${id}-header`}
+          aria-expanded={open}
+          aria-controls={`${id}-body`}
+          aria-label={label}
+          onClick={onToggle}
+          className={cn(
+            "group flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md text-left",
+            FOCUS_RING,
+          )}
+        >
+          {header}
+        </button>
+        <div
+          id={`${id}-body`}
+          role="region"
+          aria-labelledby={`${id}-header`}
+          hidden={!open}
+          className={cn("min-w-0 flex-col", open ? "flex" : "hidden")}
+        >
+          {mounted ? children() : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A string list kept by usePersistedState: anything else stored is refused. */
+export function acceptStrings(stored: unknown): string[] | null {
+  return Array.isArray(stored) && stored.every((item) => typeof item === "string") ? stored : null;
+}

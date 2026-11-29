@@ -6,8 +6,8 @@ import {
   formatDiagnostics,
   formMessage,
   initialState,
-  toMarkdown,
 } from "./index";
+import { toMarkdown } from "./markdown";
 import { toNumber } from "./evaluate";
 import type { UiNode } from "./types";
 

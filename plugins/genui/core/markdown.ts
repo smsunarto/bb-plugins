@@ -45,8 +45,23 @@ import {
   type VulnerablePackage,
 } from "./dependencies";
 import { formatElapsed, jobCountsText, matrixPrefix, readPipeline, STATUS_LABEL, type PipelineJob, type PipelineStatus } from "./pipeline";
-import { evaluate, initialState, isPlainObject } from "./evaluate";
+import { componentSpec } from "./catalog";
+import { dayString, readDays } from "./calendarMath";
+import { cardOptions, followUpPrompts, sameColor, tableColumns } from "./choose-logic";
+import { keyValuePairs } from "./content-model";
+import {
+  isAction,
+  isBinding,
+  isFiniteNumber as finite,
+  isNode,
+  isPlainObject,
+  listOf as list,
+  parseUrl as webUrl,
+} from "./fields";
+import { domainOf } from "./references-model";
+import { evaluate, initialState } from "./evaluate";
 import { compile } from "./index";
+import { resolveAnswer } from "./widget-logic";
 import {
   estimateTask,
   estimateTotals,
@@ -129,14 +144,27 @@ import {
 } from "./provenance";
 import { readScene, type Shape } from "./scene";
 import { sameCaption, sourceCaption, sourceFileLabel, type SourceCaption } from "./source";
-import type { ComponentNode, UiNode, Value } from "./types";
+import { walkNodes, type ComponentNode, type UiNode, type Value } from "./types";
 
 const TONE_DOTS: Record<string, string> = { good: "🟢", warn: "🟠", bad: "🔴", info: "🔵", neutral: "⚪" };
 const STEP_MARKERS: Record<string, string> = { done: "✅ ", current: "▶️ ", blocked: "⛔ " };
 
+/** Per-render lookup tables passed down instead of module-level mutable globals. */
+interface MarkdownContext {
+  readonly images: ReadonlyMap<string, SearchedImage | null>;
+  readonly photos: ReadonlyMap<string, SearchedImage | null>;
+  readonly projectAnswers: ReadonlyMap<string, ProjectResult>;
+}
+
+const EMPTY_CTX: MarkdownContext = {
+  images: new Map(),
+  photos: new Map(),
+  projectAnswers: new Map(),
+};
+
 /** A readable, non-interactive markdown rendering of an evaluated UI, for clients that can't run it (mobile app, notifications, CLI). Uses the current state values. */
 export function toMarkdown(roots: readonly UiNode[]): string {
-  return paragraphs(blocks(roots, false));
+  return paragraphs(blocks(roots, false, EMPTY_CTX));
 }
 
 /** compileStreaming/compile + initialState + evaluate + toMarkdown in one call; on compile failure returns the source in a ```ui fence so nothing is lost. */
@@ -146,19 +174,8 @@ export function specToMarkdown(source: string, data?: ReadonlyMap<string, Loaded
   return toMarkdown(evaluate(program, initialState(program, data), data).roots);
 }
 
-function hasKind<K extends "node" | "action" | "binding">(
-  value: Value | undefined,
-  kind: K,
-): value is Extract<Value, { readonly kind: K }> {
-  return typeof value === "object" && value !== null && "kind" in value && value.kind === kind;
-}
-
-function list(value: Value | undefined): readonly Value[] {
-  return Array.isArray(value) ? value : [];
-}
-
 function children(value: Value | undefined): UiNode[] {
-  return list(value).filter((child) => hasKind(child, "node"));
+  return list(value).filter(isNode);
 }
 
 /** A list item's fields by key; a non-object item stands for its `key` field (e.g. a bare string is a title). */
@@ -186,7 +203,7 @@ function labelledLines(label: string, lines: readonly string[]): string {
  * One block per node. Consecutive Buttons share one `Options:` line; in a Row, so do consecutive Metrics.
  * A toned Icon is a dot prefixed to the next one-line block, or a block of its own when nothing follows.
  */
-function blocks(nodes: readonly UiNode[], row: boolean): string[] {
+function blocks(nodes: readonly UiNode[], row: boolean, ctx: MarkdownContext): string[] {
   const out: string[] = [];
   let previous: UiNode["type"] | undefined;
   let icon = "";
@@ -195,14 +212,14 @@ function blocks(nodes: readonly UiNode[], row: boolean): string[] {
   for (const node of nodes) {
     if (node.type === "Icon") {
       if (icon !== "") out.push(icon);
-      icon = block(node);
+      icon = block(node, ctx);
     } else if (row && node.type === "Metric" && previous === "Metric" && metrics !== null) {
       metrics.nodes.push(node);
-      out[metrics.at] = metrics.prefix + metricRun(metrics.nodes);
+      out[metrics.at] = metrics.prefix + metricRun(metrics.nodes, ctx);
     } else if (node.type === previous && node.type === "Button") {
-      out[out.length - 1] += ` · ${buttonLabel(node)}`;
+      out[out.length - 1] += ` · ${buttonLabel(node, ctx)}`;
     } else {
-      const text = block(node);
+      const text = block(node, ctx);
       const prefixed = icon !== "" && text !== "" && !text.includes("\n") && !/^[|>#-]/.test(text);
       if (prefixed) {
         out.push(`${icon} ${text}`);
@@ -227,40 +244,40 @@ function sourceText(caption: SourceCaption): string {
 }
 
 /** Metrics side by side, `Label **value** — Source: …`; the source once at the end when they all share it. */
-function metricRun(nodes: readonly UiNode[]): string {
+function metricRun(nodes: readonly UiNode[], ctx: MarkdownContext): string {
   const captions = nodes.map((node) => sourceCaption(node.props));
   const after = (text: string, caption: SourceCaption | null) => (caption === null ? text : `${text} — ${sourceText(caption)}`);
-  if (captions.every((caption) => sameCaption(caption, captions[0]))) return after(nodes.map(blockBody).join(" · "), captions[0]);
-  return nodes.map((node, index) => after(blockBody(node), captions[index])).join(" · ");
+  if (captions.every((caption) => sameCaption(caption, captions[0]))) return after(nodes.map((node) => blockBody(node, ctx)).join(" · "), captions[0]);
+  return nodes.map((node, index) => after(blockBody(node, ctx), captions[index])).join(" · ");
 }
 
 /** A value as text on one logical line: components in block form, lists comma-separated. */
-function inline(value: Value | undefined): string {
+function inline(value: Value | undefined, ctx: MarkdownContext = EMPTY_CTX): string {
   if (value === undefined || value === null) return "";
   if (typeof value !== "object") return String(value);
-  if (Array.isArray(value)) return value.map(inline).join(", ");
+  if (Array.isArray(value)) return value.map((item) => inline(item, ctx)).join(", ");
   // A component inside a table cell or a value has no source line of its own; the table's says it.
-  if (hasKind(value, "node")) return value.type === "Button" ? buttonLabel(value) : blockBody(value);
-  if (hasKind(value, "binding")) return inline(value.value);
-  if (hasKind(value, "action")) return "";
+  if (isNode(value)) return value.type === "Button" ? buttonLabel(value, ctx) : blockBody(value, ctx);
+  if (isBinding(value)) return inline(value.value, ctx);
+  if (isAction(value)) return "";
   return Object.entries(value)
-    .map(([key, item]) => `${key}: ${inline(item)}`)
+    .map(([key, item]) => `${key}: ${inline(item, ctx)}`)
     .join(", ");
 }
 
 /** A Button as an option: its label, `⚠ `-marked when destructive; icons have no text form. */
-function buttonLabel(node: ComponentNode<"Button">): string {
-  return `${node.props.variant === "destructive" ? "⚠ " : ""}${inline(node.props.label)}`;
+function buttonLabel(node: ComponentNode<"Button">, ctx: MarkdownContext): string {
+  return `${node.props.variant === "destructive" ? "⚠ " : ""}${inline(node.props.label, ctx)}`;
 }
 
 /** A GFM table cell: one line, `|` escaped. */
-function cell(value: Value): string {
-  return inline(value).replace(/\s*\r?\n\s*/g, " ").replace(/\|/g, "\\|");
+function cell(value: Value, ctx: MarkdownContext = EMPTY_CTX): string {
+  return inline(value, ctx).replace(/\s*\r?\n\s*/g, " ").replace(/\|/g, "\\|");
 }
 
-function table(columns: readonly Value[], rows: readonly Value[]): string {
-  const header = columns.map(cell);
-  const body = rows.map((row) => (Array.isArray(row) ? row : [row]).map(cell));
+function table(columns: readonly Value[], rows: readonly Value[], ctx: MarkdownContext = EMPTY_CTX): string {
+  const header = columns.map((col) => cell(col, ctx));
+  const body = rows.map((row) => (Array.isArray(row) ? row : [row]).map((item) => cell(item, ctx)));
   const width = body.reduce((widest, cells) => Math.max(widest, cells.length), header.length);
   if (width === 0) return "";
   const line = (cells: readonly string[]) => `| ${Array.from({ length: width }, (_, i) => cells[i] ?? "").join(" | ")} |`;
@@ -275,20 +292,16 @@ function fence(code: string, language: string): string {
 }
 
 /** An input's label (its bound state's name when unlabeled) and current value. */
-function field(node: UiNode): { readonly label: string; readonly value: Value } {
+function field(node: UiNode, ctx: MarkdownContext): { readonly label: string; readonly value: Value } {
   const props: Readonly<Record<string, Value>> = node.props;
   const binding = props.value;
-  const name = hasKind(binding, "binding") ? binding.name : "";
-  const label = inline(props.label) || name.charAt(0).toUpperCase() + name.slice(1);
-  return { label, value: hasKind(binding, "binding") ? binding.value : null };
+  const name = isBinding(binding) ? binding.name : "";
+  const label = inline(props.label, ctx) || name.charAt(0).toUpperCase() + name.slice(1);
+  return { label, value: isBinding(binding) ? binding.value : null };
 }
 
 function labelled(label: string, text: string): string {
   return label === "" ? text : `${label}: ${text}`;
-}
-
-function finite(value: Value | undefined): value is number {
-  return typeof value === "number" && Number.isFinite(value);
 }
 
 /** A sum without float noise (0.1 + 0.2 → 0.3); null when nothing is a number. */
@@ -298,21 +311,23 @@ function total(values: readonly Value[]): number | null {
 }
 
 /** A Snippet's location: `path`, `path:12` or `path:12-20`. */
-function location(path: Value | undefined, from: Value | undefined, to: Value | undefined): string {
+function location(path: Value | undefined, from: Value | undefined, to: Value | undefined, ctx: MarkdownContext): string {
   const start = finite(from) ? from : finite(to) ? 1 : null;
   const range = start === null ? "" : finite(to) && to !== start ? `:${start}-${to}` : `:${start}`;
-  return `\`${inline(path)}${range}\``;
+  return `\`${inline(path, ctx)}${range}\``;
 }
 
 /** KeyValue pairs from an object, or from `[label, value]` / `{label, value}` list items. */
 function pairs(value: Value | undefined): [Value, Value][] {
   if (value !== undefined && isPlainObject(value)) return Object.entries(value);
-  return list(value).flatMap((item): [Value, Value][] => {
-    if (Array.isArray(item)) return item.length >= 2 ? [[item[0], item[1]]] : [];
-    const pair = fields(item, "");
-    if (isPlainObject(item) && Object.hasOwn(pair, "label")) return [[pair.label, pair.value ?? null]];
-    return [];
-  });
+  return (keyValuePairs(value) ?? []).filter((_, index) => {
+    // Drop half-written streaming `[label]` 1-element arrays in static markdown.
+    if (Array.isArray(value)) {
+      const raw = value[index];
+      if (Array.isArray(raw) && raw.length < 2) return false;
+    }
+    return true;
+  }) as [Value, Value][];
 }
 
 interface TreeEntry {
@@ -399,21 +414,11 @@ const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Se
  * strings throughout, so no time zone can move one.
  */
 function calendarMarkdown(label: string, days: Value | undefined): string {
-  const entries: [Value | undefined, Value | undefined][] =
-    days !== undefined && isPlainObject(days)
-      ? Object.entries(days)
-      : list(days).map((item) => {
-          if (Array.isArray(item)) return [item[0], item[1] ?? 1];
-          const day = fields(item, "date");
-          return [day.date, day.value === undefined ? 1 : day.value];
-        });
-  const sums = new Map<string, number>();
-  for (const [date, value] of entries) {
-    if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !finite(value)) continue;
-    sums.set(date, (sums.get(date) ?? 0) + value);
-  }
-  const dates = [...sums.keys()].sort();
-  if (dates.length === 0) return labelled(label, "—");
+  const { values } = readDays(days);
+  const sortedDays = [...values.keys()].sort((a, b) => a - b);
+  if (sortedDays.length === 0) return labelled(label, "—");
+  const dates = sortedDays.map(dayString);
+  const sums = new Map(sortedDays.map((day, index) => [dates[index]!, values.get(day)!]));
   const busiest = (within: readonly string[]) =>
     within.reduce((best, date) => (sums.get(date)! > sums.get(best)! ? date : best));
   const peak = busiest(dates);
@@ -444,9 +449,9 @@ function calendarMarkdown(label: string, days: Value | undefined): string {
 }
 
 /** Local (bb-plugins): a retired `PullRequest(refs)` as links; Source Control's card shows their status. */
-function pullRequestLinks(refs: Value | undefined): string {
+function pullRequestLinks(refs: Value | undefined, ctx: MarkdownContext): string {
   const links = list(refs).map((ref) => {
-    const text = inline(ref);
+    const text = inline(ref, ctx);
     const pr = parsePullRequestRef(text);
     return pr === null ? text.replace(/[\\`*_[\]<>]/g, "\\$&") : link(`${pr.owner}/${pr.repo}#${pr.number}`, new URL(pr.url));
   });
@@ -456,527 +461,471 @@ function pullRequestLinks(refs: Value | undefined): string {
 }
 
 /** A node's markdown; a Table, Chart or Metric says where its numbers come from. */
-function block(node: UiNode): string {
-  if (node.type === "Metric") return metricRun([node]);
-  if (node.type !== "Table" && node.type !== "Chart") return blockBody(node);
+function block(node: UiNode, ctx: MarkdownContext): string {
+  if (node.type === "Metric") return metricRun([node], ctx);
+  if (node.type !== "Table" && node.type !== "Chart") return blockBody(node, ctx);
   const caption = sourceCaption(node.props);
-  return paragraphs([blockBody(node), caption === null ? "" : sourceText(caption)]);
+  return paragraphs([blockBody(node, ctx), caption === null ? "" : sourceText(caption)]);
 }
 
-function blockBody(node: UiNode): string {
-  const props: Readonly<Record<string, Value>> = node.props;
-  switch (node.type) {
-    case "Card": {
-      const title = inline(props.title);
-      return paragraphs([title === "" ? "" : `**${title}**`, ...blocks(children(props.children), false)]);
-    }
-    case "Details":
-      return paragraphs([`**${inline(props.title)}**`, ...blocks(children(props.children), false)]);
-    case "Row":
-      return paragraphs(blocks(children(props.children), true));
-    case "Stack":
-    case "Grid":
-      return paragraphs(blocks(children(props.children), false));
-    case "Divider":
-      return "---";
-    case "Text":
-      return inline(props.text);
-    case "Callout": {
-      const title = inline(props.title);
-      const text = inline(props.text);
-      const dot = lookup(TONE_DOTS, inline(props.tone) || "info");
-      const content = title === "" ? `${dot} ${text}` : paragraphs([`${dot} **${title}**`, text]);
-      // Every line quoted; blank lines stay inside the quote.
-      return content
-        .split("\n")
-        .map((line) => (line === "" ? ">" : `> ${line}`))
-        .join("\n");
-    }
-    case "Icon":
-      return lookup(TONE_DOTS, inline(props.tone));
-    case "Metric": {
-      const note = inline(props.note);
-      return `${inline(props.label)} **${inline(props.value)}**${note === "" ? "" : ` (${note})`}`;
-    }
-    case "Badge":
-      return `${TONE_DOTS[inline(props.tone) || "neutral"]} ${inline(props.text)}`;
-    case "KeyValue": {
-      const entries = pairs(props.pairs);
-      if (entries.length > 3) return table(["", ""], entries);
-      // Two trailing spaces: a hard line break, so the pairs stay on separate lines.
-      return entries.map(([key, value]) => `**${inline(key)}:** ${inline(value)}`).join("  \n");
-    }
-    case "Video":
-      return `Video: ${inline(props.caption).trim() || inline(props.src)} (${inline(props.src)}). Open in BB to play.`;
-    case "Image": {
-      const src = inline(props.src).trim();
-      const alt = inline(props.alt).trim();
-      if (/^https:\/\//i.test(src)) {
-        const escapes: Record<string, string> = { " ": "%20", "(": "%28", ")": "%29" };
-        return `![${alt.replace(/[[\]\\]/g, "\\$&")}](${src.replace(/[ ()]/g, (c) => escapes[c])})`;
-      }
-      // Text clients can't load workspace files: name the image and where it is.
-      return `🖼 ${alt === "" ? src : `${alt} (${src})`}`;
-    }
-    case "Table":
-      return table(list(props.columns), list(props.rows));
-    case "Chart": {
-      const unit = inline(props.unit).trim();
-      const withUnit = (name: string) => (unit === "" ? name : `${name} (${unit})`);
-      const series = props.series;
-      const named: [string, readonly Value[]][] = Array.isArray(series)
-        ? [["Value", series]]
-        : isPlainObject(series)
-          ? Object.entries(series).map(([name, values]) => [name, list(fields(values, "values").values)])
-          : [];
-      const labels = list(props.labels);
-      if (props.type === "histogram" || props.type === "box") {
-        const samples = named.map(([name, values]) => readSample(name, values));
-        const dropped = samples.reduce((all, sample) => all + sample.dropped, 0);
-        let shown: string;
-        let note: string | null;
-        if (props.type === "box") {
-          // One row per group: its five-number summary and what lies beyond the whiskers.
-          const rows = samples.map((sample) => {
-            const name = Array.isArray(series) ? inline(labels[0]) || sample.name : sample.name;
-            const box = boxSummary(sample.values);
-            if (box === null) return [name, 0];
-            const outliers = box.outliers.slice(0, MAX_OUTLIERS).join(", ");
-            const more = box.outliers.length - MAX_OUTLIERS;
-            return [name, box.n, box.min, box.q1, box.median, box.q3, box.max, more > 0 ? `${outliers} and ${more} more` : outliers];
-          });
-          // The group column's header carries the unit every value column is in.
-          shown = table([unit === "" ? "" : `(${unit})`, "n", "min", "Q1", "median", "Q3", "max", "outliers"], rows);
-          note = leftOutNote(dropped, 0);
-        } else {
-          const bins = histogram(labels, samples.map((sample) => sample.values));
-          if (bins === null) return `_${EDGES_ERROR}_`;
-          shown = table(
-            [withUnit("Range"), ...(Array.isArray(series) ? ["Count"] : samples.map((sample) => sample.name))],
-            bins.edges.slice(1).map((to, index) => [`${bins.edges[index]}–${to}`, ...bins.counts.map((counts) => counts[index]!)]),
-          );
-          note = leftOutNote(dropped, bins.outside);
-        }
-        return paragraphs([shown, note === null ? "" : `_${note}_`]);
-      }
-      if (props.type === "pie") {
-        // A pie has one series; its slices are shares of the positive total.
-        const [name, values] = named[0] ?? ["Value", []];
-        const slices = labels.map((_, index) => {
-          const value = values[index];
-          return finite(value) && value > 0 ? value : 0;
-        });
-        const sum = slices.reduce((all, slice) => all + slice, 0);
-        return table(
-          ["", withUnit(name), "%"],
-          labels.map((label, index) => [label, values[index] ?? null, wholeShare(slices[index], sum)]),
-        );
-      }
-      if (props.type === "funnel") {
-        // A funnel has one series too: each stage against the first and the one before.
-        const [name, values] = named[0] ?? ["Value", []];
-        const first = values[0];
-        return table(
-          ["", withUnit(name), "% of first", "% of previous"],
-          labels.map((label, index) => {
-            const value = values[index];
-            const previous = values[index - 1];
-            return [
-              label,
-              value ?? null,
-              index > 0 && finite(value) && finite(first) && first > 0 ? conversion(value / first) : "",
-              finite(value) && finite(previous) && previous > 0 ? conversion(value / previous) : "",
-            ];
-          }),
-        );
-      }
-      if (props.type === "heatmap") {
-        // Laid out as on screen: labels across, one row per series.
-        return table([unit, ...labels], named.map(([name, values]) => [name, ...labels.map((_, index) => values[index] ?? null)]));
-      }
-      const stacked = props.stacked === true && named.length > 1 && (props.type === "bar" || props.type === "area");
-      return table(
-        [props.type === "scatter" ? "x" : "", ...named.map(([name]) => withUnit(name)), ...(stacked ? [withUnit("Total")] : [])],
-        labels.map((label, index) => {
-          const values = named.map(([, values]) => values[index] ?? null);
-          return [label, ...values, ...(stacked ? [total(values)] : [])];
-        }),
-      );
-    }
-    case "Sparkline": {
-      const values = list(props.values).filter(finite);
-      if (values.length < 2) return values.map(String).join("");
-      return `${values[0]} → ${values[values.length - 1]} (min ${Math.min(...values)}, max ${Math.max(...values)})`;
-    }
-    case "Progress": {
-      const value = Number(props.value);
-      const max = props.max;
-      const amount =
-        typeof max !== "number" ? `${value}%` : `${value}/${max}${max === 0 ? "" : ` (${Math.round((value / max) * 100)}%)`}`;
-      return labelled(inline(props.label), amount);
-    }
-    case "Steps":
-      return list(props.items)
-        .map((item, index) => {
-          const step = fields(item, "title");
-          const detail = inline(step.detail);
-          const marker = lookup(STEP_MARKERS, inline(step.status));
-          return `${index + 1}. ${marker}${inline(step.title)}${detail === "" ? "" : ` — ${detail}`}`;
-        })
-        .join("\n");
-    case "Timeline":
-      return list(props.items)
-        .map((item) => {
-          const event = fields(item, "title");
-          const dot = lookup(TONE_DOTS, inline(event.tone));
-          const head = [inline(event.time), inline(event.title)].filter((part) => part !== "").join(" · ");
-          const detail = inline(event.detail);
-          return `- ${dot === "" ? "" : `${dot} `}${head}${detail === "" ? "" : ` — ${detail}`}`;
-        })
-        .join("\n");
-    case "Tree":
-      return treeLines(treeEntries(list(props.items), []), 0).join("\n");
-    case "Tabs": {
-      const labels = list(props.labels);
-      return paragraphs(
-        children(props.children).map((child, index) => {
-          const label = inline(labels[index]);
-          return paragraphs([label === "" ? "" : `**${label}**`, block(child)]);
-        }),
-      );
-    }
-    case "Code":
-      return fence(inline(props.code), inline(props.language));
-    case "Snippet": {
-      const where = location(props.path, props.from, props.to);
-      const shown = node.props.shown;
-      switch (shown.status) {
-        case "ready":
-          return `${where}\n${fence(shown.code, inline(props.language))}`;
-        case "loading":
-          return where;
-        case "error":
-          return `${where} _(error: ${shown.error})_`;
-      }
-    }
-    case "Diff":
-      return fence(inline(props.patch), "diff");
-    case "Diagram":
-      return diagramMarkdown(inline(props.mermaid), props.details);
-    case "File": {
-      const line = inline(props.line);
-      return `\`${inline(props.path)}${line === "" ? "" : `:${line}`}\``;
-    }
-    case "Slider": {
-      const { label, value } = field(node);
-      return labelled(label, `${inline(value) || "—"} (${inline(props.min)}–${inline(props.max)})`);
-    }
-    case "Toggle": {
-      const { label, value } = field(node);
-      return labelled(label, value === true ? "on" : "off");
-    }
-    case "Choice":
-    case "Select": {
-      const { label, value } = field(node);
-      return labelled(label, `${inline(value) || "—"} (${list(props.options).map(inline).join(", ")})`);
-    }
-    case "Radio": {
-      const { label, value } = field(node);
-      const options = list(props.options).map((item) => {
-        const option = fields(item, "value");
-        const picked = value !== null && option.value === value;
-        const detail = inline(option.detail);
-        return `- ${picked ? "◉" : "○"} ${inline(option.label ?? option.value)}${detail === "" ? "" : ` — ${detail}`}`;
-      });
-      return labelledLines(label, options);
-    }
-    case "Checklist": {
-      const { label, value } = field(node);
-      const picked = list(value);
-      const items = list(props.options).map((option) => `- [${picked.includes(option) ? "x" : " "}] ${inline(option)}`);
-      return [label === "" ? "" : `${label}:`, ...items].filter((line) => line !== "").join("\n");
-    }
-    case "ListEditor": {
-      const { label, value } = field(node);
-      return labelledLines(
-        label,
-        list(value).map((item) => `- ${inline(item)}`),
-      );
-    }
-    case "Stepper":
-    case "Input":
-    case "TextArea":
-    case "DateInput": {
-      const { label, value } = field(node);
-      return labelled(label, inline(value) || "—");
-    }
-    case "Rating": {
-      const { label, value } = field(node);
-      const max = finite(props.max) ? Math.min(10, Math.max(1, Math.round(props.max))) : 5;
-      const stars = finite(value) ? Math.min(max, Math.max(0, Math.round(value))) : 0;
-      return labelled(label, `${"★".repeat(stars)}${"☆".repeat(max - stars)} (${stars}/${max})`);
-    }
-    case "Button":
-      return `Options: ${buttonLabel(node)}`;
-    case "Form":
-      return paragraphs(blocks(children(props.children), false));
-    case "Timer": {
-      const seconds = props.seconds;
-      return `⏱ ${labelled(inline(props.label), finite(seconds) && seconds > 0 ? `${clock(seconds)} countdown` : "stopwatch")}`;
-    }
-    case "Quiz":
-      return paragraphs(
-        list(props.questions).map((item, index) => {
-          const question = fields(item, "q");
-          const marker = `${index + 1}. `;
-          const indent = " ".repeat(marker.length);
-          const options = list(question.options);
-          const answer = question.answer;
-          const correct =
-            typeof answer === "number" && Number.isInteger(answer) && answer >= 0 && answer < options.length
-              ? `${String.fromCharCode(65 + answer)}. ${inline(options[answer])}`
-              : "";
-          const why = inline(question.why);
-          const verdict = [correct, why].filter((part) => part !== "").join(" — ");
-          return [
-            `${marker}${inline(question.q ?? question.question)}`,
-            ...options.map((option, at) => `${indent}- ${String.fromCharCode(65 + at)}. ${inline(option)}`),
-            // A paragraph of its own after the options, so it reads as the reveal rather than another option.
-            ...(verdict === "" ? [] : ["", `${indent}**Answer:** ${verdict}`]),
-          ].join("\n");
-        }),
-      );
-    case "Flashcards":
-      return list(props.cards)
-        .map((item) => {
-          const card = fields(item, "front");
-          const back = inline(card.back);
-          return `- ${inline(card.front)}${back === "" ? "" : ` → ${back}`}`;
-        })
-        .join("\n");
-    case "Carousel":
-      return paragraphs(blocks(children(props.children), false));
-    case "OptionCards": {
-      const { label, value } = field(node);
-      const multiple = Array.isArray(value);
-      const options = list(props.options).flatMap((item) => {
-        const option = fields(item, "value");
-        const chosen = option.value ?? option.title;
-        if (chosen === undefined || chosen === null) return [];
-        const picked = multiple ? list(value).includes(chosen) : chosen === value;
-        const marker = multiple ? `[${picked ? "x" : " "}]` : picked ? "◉" : "○";
-        const detail = inline(option.detail);
-        return [`- ${marker} ${inline(option.title ?? chosen)}${detail === "" ? "" : ` — ${detail}`}`];
-      });
-      return labelledLines(label, options);
-    }
-    case "Swatches": {
-      // Unbound it is a palette: no value, no picked marker.
-      const bound = hasKind(props.value, "binding");
-      const { label, value } = field(node);
-      const colors = list(props.colors).flatMap((item) => {
-        const color = fields(item, "value");
-        const css = inline(color.value).trim();
-        if (css === "") return [];
-        const name = inline(color.name).trim();
-        // Colours compare without case or surrounding space.
-        const picked = typeof value === "string" && value.trim().toLowerCase() === css.toLowerCase();
-        const marker = !bound ? "" : picked ? "◉ " : "○ ";
-        return [`- ${marker}${name === "" ? "" : `${name} `}\`${css}\``];
-      });
-      return labelledLines(label, colors);
-    }
-    case "EditableTable": {
-      const { label, value } = field(node);
-      const columns = editableColumns(props.columns);
-      const rows = list(value).map((item) => {
-        const row = fields(item, "");
-        return columns.map(({ key }) => {
-          const cell = Object.hasOwn(row, key) ? row[key] : null;
-          return typeof cell === "boolean" ? (cell ? "✓" : "✗") : cell;
-        });
-      });
-      return paragraphs([
-        label === "" ? "" : `${label}:`,
-        rows.length === 0 ? "—" : table(columns.map((column) => column.label), rows),
-      ]);
-    }
-    case "FollowUps": {
-      const prompts = list(props.prompts)
-        .map((prompt) => inline(prompt).trim())
-        .filter((prompt) => prompt !== "");
-      return prompts.length === 0 ? "" : ["Follow-ups:", ...prompts.map((prompt) => `- ${prompt}`)].join("\n");
-    }
-    case "Entity": {
-      const name = inline(props.name).trim();
-      const kind = inline(props.kind);
-      const url = webUrl(inline(props.url), ["http:", "https:"]);
-      // A file image is decoration text clients can't load; an https one shows.
-      const image = remoteImage(inline(props.image), name);
-      return paragraphs([
-        image ?? "",
-        `**${name}**${Object.hasOwn(ENTITY_KINDS, kind) ? ` · ${ENTITY_KINDS[kind]}` : ""}`,
-        inline(props.note).trim(),
-        pairs(props.facts)
-          .map(([key, value]) => `**${inline(key)}:** ${inline(value)}`)
-          .join("  \n"),
-        url === null ? "" : `🔗 ${link(url.host.replace(/^www\./i, ""), url)}`,
-      ]);
-    }
-    case "Sources": {
-      const lines = list(props.links).flatMap((item, index) => {
-        const source = fields(item, "url");
-        const raw = inline(source.url).trim();
-        // A streaming `{title: …` has not reached its url yet.
-        if (raw === "" && index === list(props.links).length - 1) return [];
-        const marker = `${index + 1}. `;
-        const url = webUrl(raw, ["https:"]);
-        if (url === null) return [`${marker}${raw || "—"} _(not an https link)_`];
-        const domain = url.host.replace(/^www\./i, "");
-        const title = inline(source.title).trim();
-        const note = inline(source.note).trim();
-        const about = [title === "" ? "" : domain, note].filter((part) => part !== "").join(" · ");
-        return [`${marker}${link(title || domain, url)}${about === "" ? "" : ` — ${about}`}`];
-      });
-      return lines.length === 0 ? "" : ["Sources:", ...lines].join("\n");
-    }
-    case "Hotspots": {
-      const src = inline(props.image).trim();
-      const points = list(props.points).flatMap((item, index) => {
-        const point = fields(item, "title");
-        const title = inline(point.title).trim() || `Point ${index + 1}`;
-        const body = inline(point.text).trim();
-        const marker = `${index + 1}. `;
-        // Continuation lines indented under the item, so a multi-paragraph text stays in it.
-        const text = body.replace(/\n(?=[^\n])/g, `\n${" ".repeat(marker.length)}`);
-        return [`${marker}**${title}**${body === "" ? "" : ` — ${text}`}`];
-      });
-      return paragraphs([remoteImage(src, "") ?? (src === "" ? "" : `🖼 ${src}`), points.join("\n")]);
-    }
-    case "ImageSearch": {
-      const query = inline(props.query).trim();
-      return searchedImage(query, inline(props.alt).trim() || query);
-    }
-    case "Gallery":
-      return paragraphs(list(props.images).map(galleryImage));
-    case "Map":
-      return placeList(list(props.places), props.route === true);
-    case "Gauge": {
-      const min = finite(props.min) ? props.min : 0;
-      const max = finite(props.max) ? props.max : 100;
-      return labelled(inline(props.label), `**${inline(props.value)}** (${min}–${max})`);
-    }
-    case "CalendarHeatmap":
-      return calendarMarkdown(inline(props.label), props.days);
-    case "SegmentedBar": {
-      const unit = inline(props.unit).trim();
-      const parts = list(props.parts)
-        .map((part) => fields(part, "label"))
-        .filter((part) => finite(part.value) && part.value >= 0);
-      const sum = parts.reduce((all, part) => all + (part.value as number), 0);
-      return table(
-        ["", unit === "" ? "Value" : `Value (${unit})`, "%"],
-        parts.map((part) => {
-          const dot = lookup(TONE_DOTS, inline(part.tone));
-          return [`${dot === "" ? "" : `${dot} `}${inline(part.label)}`, part.value, wholeShare(part.value as number, sum)];
-        }),
-      );
-    }
-    case "Walkthrough":
-      return paragraphs(
-        list(props.steps).map((item, index) => {
-          const step = fields(item, "body");
-          const title = inline(step.title).trim();
-          const code = inline(step.code);
-          return paragraphs([
-            `**${index + 1}.${title === "" ? "" : ` ${title}`}**`,
-            inline(step.body).trim(),
-            code.trim() === "" ? "" : fence(code, inline(step.language).trim()),
-          ]);
-        }),
-      );
-    case "List":
-      return list(props.items)
-        .flatMap((item) => {
-          const row = fields(item, "title");
-          const title = inline(row.title).trim();
-          if (title === "") return [];
-          const dot = lookup(TONE_DOTS, inline(row.tone));
-          // A row that opens a link reads as that link; other actions have no text form.
-          const actions: readonly (Value | undefined)[] = Array.isArray(row.action) ? row.action : [row.action];
-          const url =
-            actions.flatMap((action) =>
-              hasKind(action, "action") && action.type === "openUrl" ? [webUrl(action.url, ["http:", "https:"])] : [],
-            )[0] ?? null;
-          const tail = [inline(row.detail).trim(), inline(row.value).trim()].filter((part) => part !== "").join(" · ");
-          return [`- ${dot === "" ? "" : `${dot} `}${url === null ? `**${title}**` : link(title, url)}${tail === "" ? "" : ` — ${tail}`}`];
-        })
-        .join("\n");
-    case "Calendar":
-      return eventCalendarMarkdown(list(props.events), inline(props.month));
-    case "Changes":
-    case "Commits":
-    case "Threads":
-      return projectMarkdown(node);
-    case "PullRequest":
-      return pullRequestLinks(props.refs);
-    case "Tests":
-      return testsMarkdown(props.results, inline(props.title));
-    case "Json":
-      return jsonMarkdown(props.value ?? null, inline(props.label));
-    case "Plan":
-      return planMarkdown(props.steps);
-    case "Decision":
-      return decisionMarkdown(props.options, props.criteria);
-    case "Estimate":
-      return estimateMarkdown(props.tasks, props.unit);
-    case "Environments":
-      return environmentsMarkdown();
-    case "Plugins":
-      return pluginsMarkdown(node);
-    case "Findings":
-      return findingsMarkdown(props.items, inline(props.title));
-    case "Coverage":
-      return coverageMarkdown(props.report);
-    case "Board":
-      return boardMarkdown(props.items, props.columns, localDay(new Date()));
-    case "Roadmap":
-      return roadmapMarkdown(props.items, localDay(new Date()));
-    case "Status":
-      return statusMarkdown(props.items, localDay(new Date()));
-    case "Benchmark":
-      return benchmarkMarkdown(props.results, inline(props.unit).trim() || null);
-    case "Waterfall":
-      return waterfallMarkdown(props.spans, inline(props.unit).trim() || null);
-    case "Treemap":
-      return treemapMarkdown(props.items, inline(props.unit).trim() || null);
-    case "Logs":
-      return logsMarkdown(props.output, inline(props.command).trim(), props.exit);
-    case "StackTrace":
-      return stackTraceMarkdown(props.trace, inline(props.title).trim());
-    case "Pipeline":
-      return pipelineMarkdown(props.run);
-    case "Dependencies":
-      return dependenciesMarkdown(props.report);
-    case "Compare":
-      return compareMarkdown(props.images);
-    case "Provenance":
-      return provenanceMarkdown(props.stages, props.expected);
-    case "Acceptance":
-      return acceptanceMarkdown(props.criteria, props.columns);
-    case "Transcript":
-      return transcriptMarkdown(props.tracks, inline(props.audio).trim());
-    case "Scene":
-      return sceneMarkdown(props.objects);
-    case "Shader": {
-      const passes = 1 + list(props.buffers).length;
-      return `_GPU shader (${passes} pass${passes === 1 ? "" : "es"}). Open this reply in BB to see it._`;
-    }
-    case "Error":
-      return `_(error: ${node.props.message})_`;
-    case "Loading":
-      return `_(loading ${node.props.path})_`;
+type BlockFormatter = (node: UiNode, props: Readonly<Record<string, Value>>, ctx: MarkdownContext) => string;
+
+function chartMarkdown(props: Readonly<Record<string, Value>>, ctx: MarkdownContext): string {
+  const unit = inline(props.unit, ctx).trim();
+  const withUnit = (name: string) => (unit === "" ? name : `${name} (${unit})`);
+  const series = props.series;
+  const named: [string, readonly Value[]][] = Array.isArray(series)
+    ? [["Value", series]]
+    : isPlainObject(series)
+      ? Object.entries(series).map(([name, values]) => [name, list(fields(values, "values").values)])
+      : [];
+  const labels = list(props.labels);
+  const type = props.type;
+  if (type === "histogram" || type === "box") {
+    return distributionChartMarkdown(type, series, named, labels, unit, withUnit, ctx);
   }
+  if (type === "pie") {
+    const [name, values] = named[0] ?? ["Value", []];
+    const slices = labels.map((_, index) => (finite(values[index]) && values[index] > 0 ? values[index] : 0));
+    const sum = slices.reduce((all, slice) => all + slice, 0);
+    return table(["", withUnit(name), "%"], labels.map((label, index) => [label, values[index] ?? null, wholeShare(slices[index]!, sum)]), ctx);
+  }
+  if (type === "funnel") {
+    const [name, values] = named[0] ?? ["Value", []];
+    const first = values[0];
+    return table(
+      ["", withUnit(name), "% of first", "% of previous"],
+      labels.map((label, index) => {
+        const value = values[index];
+        const previous = values[index - 1];
+        return [
+          label,
+          value ?? null,
+          index > 0 && finite(value) && finite(first) && first > 0 ? conversion(value / first) : "",
+          finite(value) && finite(previous) && previous > 0 ? conversion(value / previous) : "",
+        ];
+      }),
+      ctx,
+    );
+  }
+  if (type === "heatmap") {
+    return table([unit, ...labels], named.map(([name, values]) => [name, ...labels.map((_, index) => values[index] ?? null)]), ctx);
+  }
+  const stacked = props.stacked === true && named.length > 1 && (type === "bar" || type === "area");
+  return table(
+    [type === "scatter" ? "x" : "", ...named.map(([name]) => withUnit(name)), ...(stacked ? [withUnit("Total")] : [])],
+    labels.map((label, index) => {
+      const values = named.map(([, values]) => values[index] ?? null);
+      return [label, ...values, ...(stacked ? [total(values)] : [])];
+    }),
+    ctx,
+  );
+}
+
+function distributionChartMarkdown(
+  type: "histogram" | "box",
+  series: Value | undefined,
+  named: readonly [string, readonly Value[]][],
+  labels: readonly Value[],
+  unit: string,
+  withUnit: (name: string) => string,
+  ctx: MarkdownContext,
+): string {
+  const samples = named.map(([name, values]) => readSample(name, values));
+  const dropped = samples.reduce((all, sample) => all + sample.dropped, 0);
+  if (type === "box") {
+    const rows = samples.map((sample) => {
+      const name = Array.isArray(series) ? inline(labels[0], ctx) || sample.name : sample.name;
+      const box = boxSummary(sample.values);
+      if (box === null) return [name, 0];
+      const outliers = box.outliers.slice(0, MAX_OUTLIERS).join(", ");
+      const more = box.outliers.length - MAX_OUTLIERS;
+      return [name, box.n, box.min, box.q1, box.median, box.q3, box.max, more > 0 ? `${outliers} and ${more} more` : outliers];
+    });
+    const shown = table([unit === "" ? "" : `(${unit})`, "n", "min", "Q1", "median", "Q3", "max", "outliers"], rows, ctx);
+    const note = leftOutNote(dropped, 0);
+    return paragraphs([shown, note === null ? "" : `_${note}_`]);
+  }
+  const bins = histogram(labels, samples.map((sample) => sample.values));
+  if (bins === null) return `_${EDGES_ERROR}_`;
+  const shown = table(
+    [withUnit("Range"), ...(Array.isArray(series) ? ["Count"] : samples.map((sample) => sample.name))],
+    bins.edges.slice(1).map((to, index) => [`${bins.edges[index]}–${to}`, ...bins.counts.map((counts) => counts[index]!)]),
+    ctx,
+  );
+  const note = leftOutNote(dropped, bins.outside);
+  return paragraphs([shown, note === null ? "" : `_${note}_`]);
+}
+
+function quizMarkdown(questions: Value | undefined, ctx: MarkdownContext): string {
+  return paragraphs(
+    list(questions).map((item, index) => {
+      const question = fields(item, "q");
+      const marker = `${index + 1}. `;
+      const indent = " ".repeat(marker.length);
+      const options = list(question.options);
+      const optionTexts = options.map((option) => inline(option, ctx));
+      const answerIndex = typeof question.answer === "number" ? resolveAnswer(question.answer, optionTexts) : null;
+      const correct = answerIndex === null ? "" : `${String.fromCharCode(65 + answerIndex)}. ${optionTexts[answerIndex]}`;
+      const why = inline(question.why, ctx);
+      const verdict = [correct, why].filter((part) => part !== "").join(" — ");
+      return [
+        `${marker}${inline(question.q ?? question.question, ctx)}`,
+        ...optionTexts.map((option, at) => `${indent}- ${String.fromCharCode(65 + at)}. ${option}`),
+        ...(verdict === "" ? [] : ["", `${indent}**Answer:** ${verdict}`]),
+      ].join("\n");
+    }),
+  );
+}
+
+function listComponentMarkdown(items: Value | undefined, ctx: MarkdownContext): string {
+  return list(items)
+    .flatMap((item) => {
+      const row = fields(item, "title");
+      const title = inline(row.title, ctx).trim();
+      if (title === "") return [];
+      const dot = lookup(TONE_DOTS, inline(row.tone, ctx));
+      const actions: readonly (Value | undefined)[] = Array.isArray(row.action) ? row.action : [row.action];
+      const url =
+        actions.flatMap((action) =>
+          isAction(action) && action.type === "openUrl" ? [webUrl(action.url, ["http:", "https:"])] : [],
+        )[0] ?? null;
+      const tail = [inline(row.detail, ctx).trim(), inline(row.value, ctx).trim()].filter((part) => part !== "").join(" · ");
+      return [`- ${dot === "" ? "" : `${dot} `}${url === null ? `**${title}**` : link(title, url)}${tail === "" ? "" : ` — ${tail}`}`];
+    })
+    .join("\n");
+}
+
+/**
+ * Rich per-component markdown serializers. Standard containers (`Stack`, `Grid`,
+ * `Form`, `Carousel`), bound scalar inputs (`Stepper`, `Input`, `TextArea`,
+ * `DateInput`), `Divider`, and `Text` fall through to `genericBlock`.
+ */
+const FORMATTERS: Partial<Record<UiNode["type"], BlockFormatter>> = {
+  Card: (_, props, ctx) => {
+    const title = inline(props.title, ctx);
+    return paragraphs([title === "" ? "" : `**${title}**`, ...blocks(children(props.children), false, ctx)]);
+  },
+  Details: (_, props, ctx) => paragraphs([`**${inline(props.title, ctx)}**`, ...blocks(children(props.children), false, ctx)]),
+  Row: (_, props, ctx) => paragraphs(blocks(children(props.children), true, ctx)),
+  Callout: (_, props, ctx) => {
+    const title = inline(props.title, ctx);
+    const text = inline(props.text, ctx);
+    const dot = lookup(TONE_DOTS, inline(props.tone, ctx) || "info");
+    const content = title === "" ? `${dot} ${text}` : paragraphs([`${dot} **${title}**`, text]);
+    return content.split("\n").map((line) => (line === "" ? ">" : `> ${line}`)).join("\n");
+  },
+  Icon: (_, props, ctx) => lookup(TONE_DOTS, inline(props.tone, ctx)),
+  Metric: (_, props, ctx) => {
+    const note = inline(props.note, ctx);
+    return `${inline(props.label, ctx)} **${inline(props.value, ctx)}**${note === "" ? "" : ` (${note})`}`;
+  },
+  Badge: (_, props, ctx) => `${TONE_DOTS[inline(props.tone, ctx) || "neutral"]} ${inline(props.text, ctx)}`,
+  KeyValue: (_, props, ctx) => {
+    const entries = pairs(props.pairs);
+    if (entries.length > 3) return table(["", ""], entries, ctx);
+    return entries.map(([key, value]) => `**${inline(key, ctx)}:** ${inline(value, ctx)}`).join("  \n");
+  },
+  Video: (_, props, ctx) => `Video: ${inline(props.caption, ctx).trim() || inline(props.src, ctx)} (${inline(props.src, ctx)}). Open in BB to play.`,
+  Image: (_, props, ctx) => {
+    const src = inline(props.src, ctx).trim();
+    const alt = inline(props.alt, ctx).trim();
+    if (/^https:\/\//i.test(src)) {
+      const escapes: Record<string, string> = { " ": "%20", "(": "%28", ")": "%29" };
+      return `![${alt.replace(/[[\]\\]/g, "\\$&")}](${src.replace(/[ ()]/g, (c) => escapes[c]!)})`;
+    }
+    return `🖼 ${alt === "" ? src : `${alt} (${src})`}`;
+  },
+  Table: (_, props, ctx) => table(list(props.columns), list(props.rows), ctx),
+  Chart: (_, props, ctx) => chartMarkdown(props, ctx),
+  Sparkline: (_, props) => {
+    const values = list(props.values).filter(finite);
+    if (values.length < 2) return values.map(String).join("");
+    return `${values[0]} → ${values[values.length - 1]} (min ${Math.min(...values)}, max ${Math.max(...values)})`;
+  },
+  Progress: (_, props, ctx) => {
+    const value = Number(props.value);
+    const max = props.max;
+    const amount = typeof max !== "number" ? `${value}%` : `${value}/${max}${max === 0 ? "" : ` (${Math.round((value / max) * 100)}%)`}`;
+    return labelled(inline(props.label, ctx), amount);
+  },
+  Steps: (_, props, ctx) =>
+    list(props.items)
+      .map((item, index) => {
+        const step = fields(item, "title");
+        const detail = inline(step.detail, ctx);
+        const marker = lookup(STEP_MARKERS, inline(step.status, ctx));
+        return `${index + 1}. ${marker}${inline(step.title, ctx)}${detail === "" ? "" : ` — ${detail}`}`;
+      })
+      .join("\n"),
+  Timeline: (_, props, ctx) =>
+    list(props.items)
+      .map((item) => {
+        const event = fields(item, "title");
+        const dot = lookup(TONE_DOTS, inline(event.tone, ctx));
+        const head = [inline(event.time, ctx), inline(event.title, ctx)].filter((part) => part !== "").join(" · ");
+        const detail = inline(event.detail, ctx);
+        return `- ${dot === "" ? "" : `${dot} `}${head}${detail === "" ? "" : ` — ${detail}`}`;
+      })
+      .join("\n"),
+  Tree: (_, props) => treeLines(treeEntries(list(props.items), []), 0).join("\n"),
+  Tabs: (_, props, ctx) => {
+    const labels = list(props.labels);
+    return paragraphs(
+      children(props.children).map((child, index) => {
+        const label = inline(labels[index], ctx);
+        return paragraphs([label === "" ? "" : `**${label}**`, block(child, ctx)]);
+      }),
+    );
+  },
+  Code: (_, props, ctx) => fence(inline(props.code, ctx), inline(props.language, ctx)),
+  Snippet: (node, props, ctx) => {
+    const where = location(props.path, props.from, props.to, ctx);
+    const shown = (node as ComponentNode<"Snippet">).props.shown;
+    if (shown.status === "ready") return `${where}\n${fence(shown.code, inline(props.language, ctx))}`;
+    return shown.status === "loading" ? where : `${where} _(error: ${shown.error})_`;
+  },
+  Diff: (_, props, ctx) => fence(inline(props.patch, ctx), "diff"),
+  Diagram: (_, props, ctx) => diagramMarkdown(inline(props.mermaid, ctx), props.details, ctx),
+  File: (_, props, ctx) => {
+    const line = inline(props.line, ctx);
+    return `\`${inline(props.path, ctx)}${line === "" ? "" : `:${line}`}\``;
+  },
+  Slider: (node, props, ctx) => {
+    const { label, value } = field(node, ctx);
+    return labelled(label, `${inline(value, ctx) || "—"} (${inline(props.min, ctx)}–${inline(props.max, ctx)})`);
+  },
+  Toggle: (node, _, ctx) => {
+    const { label, value } = field(node, ctx);
+    return labelled(label, value === true ? "on" : "off");
+  },
+  Choice: (node, props, ctx) => {
+    const { label, value } = field(node, ctx);
+    return labelled(label, `${inline(value, ctx) || "—"} (${list(props.options).map((o) => inline(o, ctx)).join(", ")})`);
+  },
+  Select: (node, props, ctx) => {
+    const { label, value } = field(node, ctx);
+    return labelled(label, `${inline(value, ctx) || "—"} (${list(props.options).map((o) => inline(o, ctx)).join(", ")})`);
+  },
+  Radio: (node, props, ctx) => {
+    const { label, value } = field(node, ctx);
+    const options = list(props.options).map((item) => {
+      const option = fields(item, "value");
+      const picked = value !== null && option.value === value;
+      const detail = inline(option.detail, ctx);
+      return `- ${picked ? "◉" : "○"} ${inline(option.label ?? option.value, ctx)}${detail === "" ? "" : ` — ${detail}`}`;
+    });
+    return labelledLines(label, options);
+  },
+  Checklist: (node, props, ctx) => {
+    const { label, value } = field(node, ctx);
+    const picked = list(value);
+    const items = list(props.options).map((option) => `- [${picked.includes(option) ? "x" : " "}] ${inline(option, ctx)}`);
+    return [label === "" ? "" : `${label}:`, ...items].filter((line) => line !== "").join("\n");
+  },
+  ListEditor: (node, _, ctx) => {
+    const { label, value } = field(node, ctx);
+    return labelledLines(label, list(value).map((item) => `- ${inline(item, ctx)}`));
+  },
+  Rating: (node, props, ctx) => {
+    const { label, value } = field(node, ctx);
+    const max = finite(props.max) ? Math.min(10, Math.max(1, Math.round(props.max))) : 5;
+    const stars = finite(value) ? Math.min(max, Math.max(0, Math.round(value))) : 0;
+    return labelled(label, `${"★".repeat(stars)}${"☆".repeat(max - stars)} (${stars}/${max})`);
+  },
+  Button: (node, _, ctx) => `Options: ${buttonLabel(node as ComponentNode<"Button">, ctx)}`,
+  Timer: (_, props, ctx) => {
+    const seconds = props.seconds;
+    return `⏱ ${labelled(inline(props.label, ctx), finite(seconds) && seconds > 0 ? `${clock(seconds)} countdown` : "stopwatch")}`;
+  },
+  Quiz: (_, props, ctx) => quizMarkdown(props.questions, ctx),
+  Flashcards: (_, props, ctx) =>
+    list(props.cards)
+      .map((item) => {
+        const card = fields(item, "front");
+        const back = inline(card.back, ctx);
+        return `- ${inline(card.front, ctx)}${back === "" ? "" : ` → ${back}`}`;
+      })
+      .join("\n"),
+  OptionCards: (node, props, ctx) => {
+    const { label, value } = field(node, ctx);
+    const multiple = Array.isArray(value);
+    const options = cardOptions(list(props.options)).map((option) => {
+      const picked = multiple ? list(value).includes(option.value) : option.value === value;
+      const marker = multiple ? `[${picked ? "x" : " "}]` : picked ? "◉" : "○";
+      return `- ${marker} ${option.title}${option.detail === null ? "" : ` — ${option.detail}`}`;
+    });
+    return labelledLines(label, options);
+  },
+  Swatches: (node, props, ctx) => {
+    const bound = isBinding(props.value);
+    const { label, value } = field(node, ctx);
+    const colors = list(props.colors).flatMap((item) => {
+      const color = fields(item, "value");
+      const css = inline(color.value, ctx).trim();
+      if (css === "") return [];
+      const name = inline(color.name, ctx).trim();
+      const marker = !bound ? "" : sameColor(value, css) ? "◉ " : "○ ";
+      return [`- ${marker}${name === "" ? "" : `${name} `}\`${css}\``];
+    });
+    return labelledLines(label, colors);
+  },
+  EditableTable: (node, props, ctx) => {
+    const { label, value } = field(node, ctx);
+    const columns = tableColumns(props.columns, []);
+    const rows = list(value).map((item) => {
+      const row = fields(item, "");
+      return columns.map(({ key }) => {
+        const cellVal = Object.hasOwn(row, key) ? row[key] : null;
+        return typeof cellVal === "boolean" ? (cellVal ? "✓" : "✗") : cellVal;
+      });
+    });
+    return paragraphs([label === "" ? "" : `${label}:`, rows.length === 0 ? "—" : table(columns.map((c) => c.label), rows, ctx)]);
+  },
+  FollowUps: (_, props) => {
+    const prompts = followUpPrompts(props.prompts);
+    return prompts.length === 0 ? "" : ["Follow-ups:", ...prompts.map((prompt) => `- ${prompt}`)].join("\n");
+  },
+  Entity: (_, props, ctx) => {
+    const name = inline(props.name, ctx).trim();
+    const kind = inline(props.kind, ctx);
+    const url = webUrl(inline(props.url, ctx), ["http:", "https:"]);
+    const image = remoteImage(inline(props.image, ctx), name);
+    return paragraphs([
+      image ?? "",
+      `**${name}**${Object.hasOwn(ENTITY_KINDS, kind) ? ` · ${ENTITY_KINDS[kind]}` : ""}`,
+      inline(props.note, ctx).trim(),
+      pairs(props.facts).map(([key, value]) => `**${inline(key, ctx)}:** ${inline(value, ctx)}`).join("  \n"),
+      url === null ? "" : `🔗 ${link(domainOf(url), url)}`,
+    ]);
+  },
+  Sources: (_, props, ctx) => {
+    const items = list(props.links);
+    const lines = items.flatMap((item, index) => {
+      const source = fields(item, "url");
+      const raw = inline(source.url, ctx).trim();
+      if (raw === "" && index === items.length - 1) return [];
+      const marker = `${index + 1}. `;
+      const url = webUrl(raw, ["https:"]);
+      if (url === null) return [`${marker}${raw || "—"} _(not an https link)_`];
+      const domain = domainOf(url);
+      const title = inline(source.title, ctx).trim();
+      const note = inline(source.note, ctx).trim();
+      const about = [title === "" ? "" : domain, note].filter((part) => part !== "").join(" · ");
+      return [`${marker}${link(title || domain, url)}${about === "" ? "" : ` — ${about}`}`];
+    });
+    return lines.length === 0 ? "" : ["Sources:", ...lines].join("\n");
+  },
+  Hotspots: (_, props, ctx) => {
+    const src = inline(props.image, ctx).trim();
+    const points = list(props.points).flatMap((item, index) => {
+      const point = fields(item, "title");
+      const title = inline(point.title, ctx).trim() || `Point ${index + 1}`;
+      const body = inline(point.text, ctx).trim();
+      const marker = `${index + 1}. `;
+      const text = body.replace(/\n(?=[^\n])/g, `\n${" ".repeat(marker.length)}`);
+      return [`${marker}**${title}**${body === "" ? "" : ` — ${text}`}`];
+    });
+    return paragraphs([remoteImage(src, "") ?? (src === "" ? "" : `🖼 ${src}`), points.join("\n")]);
+  },
+  ImageSearch: (_, props, ctx) => {
+    const query = inline(props.query, ctx).trim();
+    return searchedImage(query, inline(props.alt, ctx).trim() || query, "", ctx);
+  },
+  Gallery: (_, props, ctx) => paragraphs(list(props.images).map((item) => galleryImage(item, ctx))),
+  Map: (_, props, ctx) => placeList(list(props.places), props.route === true, ctx),
+  Gauge: (_, props, ctx) => {
+    const min = finite(props.min) ? props.min : 0;
+    const max = finite(props.max) ? props.max : 100;
+    return labelled(inline(props.label, ctx), `**${inline(props.value, ctx)}** (${min}–${max})`);
+  },
+  CalendarHeatmap: (_, props, ctx) => calendarMarkdown(inline(props.label, ctx), props.days),
+  SegmentedBar: (_, props, ctx) => {
+    const unit = inline(props.unit, ctx).trim();
+    const parts = list(props.parts)
+      .map((part) => fields(part, "label"))
+      .filter((part) => finite(part.value) && part.value >= 0);
+    const sum = parts.reduce((all, part) => all + (part.value as number), 0);
+    return table(
+      ["", unit === "" ? "Value" : `Value (${unit})`, "%"],
+      parts.map((part) => {
+        const dot = lookup(TONE_DOTS, inline(part.tone, ctx));
+        return [`${dot === "" ? "" : `${dot} `}${inline(part.label, ctx)}`, part.value, wholeShare(part.value as number, sum)];
+      }),
+      ctx,
+    );
+  },
+  Walkthrough: (_, props, ctx) =>
+    paragraphs(
+      list(props.steps).map((item, index) => {
+        const step = fields(item, "body");
+        const title = inline(step.title, ctx).trim();
+        const code = inline(step.code, ctx);
+        return paragraphs([
+          `**${index + 1}.${title === "" ? "" : ` ${title}`}**`,
+          inline(step.body, ctx).trim(),
+          code.trim() === "" ? "" : fence(code, inline(step.language, ctx).trim()),
+        ]);
+      }),
+    ),
+  List: (_, props, ctx) => listComponentMarkdown(props.items, ctx),
+  Calendar: (_, props, ctx) => eventCalendarMarkdown(list(props.events), inline(props.month, ctx)),
+  Changes: (node, _, ctx) => projectMarkdown(node, ctx),
+  Commits: (node, _, ctx) => projectMarkdown(node, ctx),
+  Threads: (node, _, ctx) => projectMarkdown(node, ctx),
+  PullRequest: (_, props, ctx) => pullRequestLinks(props.refs, ctx),
+  Tests: (_, props, ctx) => testsMarkdown(props.results, inline(props.title, ctx)),
+  Json: (_, props, ctx) => jsonMarkdown(props.value ?? null, inline(props.label, ctx)),
+  Plan: (_, props) => planMarkdown(props.steps),
+  Decision: (_, props) => decisionMarkdown(props.options, props.criteria),
+  Estimate: (_, props) => estimateMarkdown(props.tasks, props.unit),
+  Environments: (_node, _props, ctx) => environmentsMarkdown(ctx),
+  Plugins: (node, _, ctx) => pluginsMarkdown(node, ctx),
+  Findings: (_, props, ctx) => findingsMarkdown(props.items, inline(props.title, ctx)),
+  Coverage: (_, props) => coverageMarkdown(props.report),
+  Board: (_, props) => boardMarkdown(props.items, props.columns, localDay(new Date())),
+  Roadmap: (_, props) => roadmapMarkdown(props.items, localDay(new Date())),
+  Status: (_, props) => statusMarkdown(props.items, localDay(new Date())),
+  Benchmark: (_, props, ctx) => benchmarkMarkdown(props.results, inline(props.unit, ctx).trim() || null),
+  Waterfall: (_, props, ctx) => waterfallMarkdown(props.spans, inline(props.unit, ctx).trim() || null),
+  Treemap: (_, props, ctx) => treemapMarkdown(props.items, inline(props.unit, ctx).trim() || null),
+  Logs: (_, props, ctx) => logsMarkdown(props.output, inline(props.command, ctx).trim(), props.exit),
+  StackTrace: (_, props, ctx) => stackTraceMarkdown(props.trace, inline(props.title, ctx).trim()),
+  Pipeline: (_, props) => pipelineMarkdown(props.run),
+  Dependencies: (_, props) => dependenciesMarkdown(props.report),
+  Compare: (_, props) => compareMarkdown(props.images),
+  Provenance: (_, props) => provenanceMarkdown(props.stages, props.expected),
+  Acceptance: (_, props) => acceptanceMarkdown(props.criteria, props.columns),
+  Transcript: (_, props, ctx) => transcriptMarkdown(props.tracks, inline(props.audio, ctx).trim()),
+  Scene: (_, props) => sceneMarkdown(props.objects),
+  Shader: (_, props) => {
+    const passes = 1 + list(props.buffers).length;
+    return `_GPU shader (${passes} pass${passes === 1 ? "" : "es"}). Open this reply in BB to see it._`;
+  },
+  Error: (node) => `_(error: ${(node as Extract<UiNode, { type: "Error" }>).props.message})_`,
+  Loading: (node) => `_(loading ${(node as Extract<UiNode, { type: "Loading" }>).props.path})_`,
+};
+
+/** Generic catalog-driven fallback covering standard containers, bound scalar inputs, Divider, and Text. */
+function genericBlock(node: UiNode, props: Readonly<Record<string, Value>>, ctx: MarkdownContext): string {
+  const spec = componentSpec(node.type);
+  if (spec === undefined) return "";
+  if (spec.params.length === 0) return "---";
+  if (spec.params.some((param) => param.kind === "nodes")) {
+    return paragraphs(blocks(children(props.children), false, ctx));
+  }
+  if (spec.params.some((param) => param.kind === "binding")) {
+    const { label, value } = field(node, ctx);
+    return labelled(label, inline(value, ctx) || "—");
+  }
+  if (spec.params.some((param) => param.name === "text")) return inline(props.text, ctx);
+  return "";
+}
+
+function blockBody(node: UiNode, ctx: MarkdownContext): string {
+  const props: Readonly<Record<string, Value>> = node.props;
+  const formatter = FORMATTERS[node.type];
+  return formatter !== undefined ? formatter(node, props, ctx) : genericBlock(node, props, ctx);
 }
 
 const SHAPE_PLURALS: Record<Shape, string> = {
@@ -996,16 +945,6 @@ function sceneMarkdown(objects: Value | undefined): string {
   return `_3D scene${parts.length === 0 ? "" : `: ${parts.join(", ")}`}. Open this reply in BB to turn it._`;
 }
 
-/** EditableTable columns: keys or `{key, label?}`; a bare key is its own label, capitalized. */
-function editableColumns(value: Value | undefined): { readonly key: string; readonly label: string }[] {
-  return list(value).flatMap((item) => {
-    const column = fields(item, "key");
-    const key = inline(column.key).trim();
-    if (key === "") return [];
-    return [{ key, label: inline(column.label).trim() || key.charAt(0).toUpperCase() + key.slice(1) }];
-  });
-}
-
 const ENTITY_KINDS: Record<string, string> = {
   product: "Product",
   place: "Place",
@@ -1013,16 +952,6 @@ const ENTITY_KINDS: Record<string, string> = {
   org: "Organisation",
   link: "Link",
 };
-
-/** An absolute URL with one of `protocols` (`"https:"`) and a host, or null. */
-function webUrl(raw: string, protocols: readonly string[]): URL | null {
-  try {
-    const url = new URL(raw.trim());
-    return protocols.includes(url.protocol) && url.hostname !== "" ? url : null;
-  } catch {
-    return null;
-  }
-}
 
 /** `[label](url)` with the label's brackets escaped and the URL safe inside the parentheses. */
 function link(label: string, url: URL): string {
@@ -1044,14 +973,6 @@ export interface SearchedImage {
 }
 
 /**
- * The image searches and Wikipedia photos of the rendering in progress, by
- * query and by article title. block() is synchronous, so toMarkdownWithImages
- * can hold them here for one call.
- */
-let searched: ReadonlyMap<string, SearchedImage | null> = new Map();
-let wikiFound: ReadonlyMap<string, SearchedImage | null> = new Map();
-
-/**
  * toMarkdown with ImageSearch and Gallery `{query}` items shown as the photos
  * `images` found for them (see imageSearches), and Map places as the photos
  * `photos` found for their Wikipedia articles (see wikiPhotos).
@@ -1061,30 +982,7 @@ export function toMarkdownWithImages(
   images: ReadonlyMap<string, SearchedImage | null>,
   photos: ReadonlyMap<string, SearchedImage | null> = new Map(),
 ): string {
-  searched = images;
-  wikiFound = photos;
-  try {
-    return toMarkdown(roots);
-  } finally {
-    searched = new Map();
-    wikiFound = new Map();
-  }
-}
-
-/** Calls `found` for every node in evaluated `roots`, children and nodes inside props included. */
-function eachNode(roots: readonly UiNode[], found: (node: UiNode) => void): void {
-  const visit = (value: Value | undefined): void => {
-    if (value === undefined || value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      value.forEach(visit);
-    } else if (hasKind(value, "node")) {
-      found(value);
-      Object.values(value.props).forEach(visit);
-    } else if (isPlainObject(value)) {
-      Object.values(value).forEach(visit);
-    }
-  };
-  roots.forEach(visit);
+  return paragraphs(blocks(roots, false, { images, photos, projectAnswers: new Map() }));
 }
 
 /** Explicit local images shown by components, deduplicated for preflight. Web lookups stay separate. */
@@ -1095,7 +993,7 @@ export function localImages(roots: readonly UiNode[]): string[] {
     const src = value.trim();
     if (src !== "" && (!/^[a-z][a-z0-9+.-]*:/i.test(src) || /^[a-z]:[\\/]/i.test(src))) paths.add(src);
   };
-  eachNode(roots, (node) => {
+  walkNodes(roots, (node) => {
     switch (node.type) {
       case "Video": add(node.props.poster); break;
       case "Image": add(node.props.src); break;
@@ -1136,7 +1034,7 @@ export function localImages(roots: readonly UiNode[]): string[] {
 /** The image searches in evaluated nodes (ImageSearch queries, Gallery `{query}` items), in order, without repeats. */
 export function imageSearches(roots: readonly UiNode[]): string[] {
   const queries = new Set<string>();
-  eachNode(roots, (node) => {
+  walkNodes(roots, (node) => {
     if (node.type === "ImageSearch") queries.add(inline(node.props.query).trim());
     if (node.type === "Gallery") {
       for (const item of list(node.props.images)) {
@@ -1152,7 +1050,7 @@ export function imageSearches(roots: readonly UiNode[]): string[] {
 /** The Wikipedia articles Map places name for their photos, in order, without repeats. */
 export function wikiPhotos(roots: readonly UiNode[]): string[] {
   const titles = new Set<string>();
-  eachNode(roots, (node) => {
+  walkNodes(roots, (node) => {
     if (node.type !== "Map") return;
     for (const place of readPlaces(list(node.props.places))) if (place?.wiki) titles.add(place.wiki);
   });
@@ -1173,20 +1071,20 @@ function creditedPhoto(found: SearchedImage | null | undefined, alt: string): { 
  * trailing spaces break the line). Without a result (none found, lookups off,
  * plain toMarkdown) it is named instead.
  */
-function searchedImage(query: string, alt: string, caption = ""): string {
-  const photo = creditedPhoto(searched.get(query), alt);
+function searchedImage(query: string, alt: string, caption: string, ctx: MarkdownContext): string {
+  const photo = creditedPhoto(ctx.images.get(query), alt);
   if (photo === null) return `🖼 ${caption || alt}`;
   return [photo.image, caption, photo.credit].filter((line) => line !== "").join("  \n");
 }
 
 /** One Gallery item: a path, an https URL, or `{src|query, caption?}`. */
-function galleryImage(item: Value): string {
+function galleryImage(item: Value, ctx: MarkdownContext): string {
   const image = fields(item, "src");
-  const caption = inline(image.caption).trim();
-  const src = inline(image.src).trim();
-  const query = inline(image.query).trim();
-  const alt = inline(image.alt).trim() || caption || query;
-  if (src === "") return query === "" ? "" : searchedImage(query, alt, caption);
+  const caption = inline(image.caption, ctx).trim();
+  const src = inline(image.src, ctx).trim();
+  const query = inline(image.query, ctx).trim();
+  const alt = inline(image.alt, ctx).trim() || caption || query;
+  if (src === "") return query === "" ? "" : searchedImage(query, alt, caption, ctx);
   const remote = remoteImage(src, alt);
   if (remote === null) return `🖼 ${caption === "" ? src : `${caption} (${src})`}`;
   return caption === "" ? remote : `${remote}  \n${caption}`;
@@ -1198,7 +1096,7 @@ function galleryImage(item: Value): string {
  * the place's Wikipedia photo and its credit when one was found. Numbered and
  * joined in the order the map numbers them (groupByDay).
  */
-function placeList(items: readonly Value[], route: boolean): string {
+function placeList(items: readonly Value[], route: boolean, ctx: MarkdownContext): string {
   const places = readPlaces(items);
   let number = 0;
   return paragraphs(
@@ -1212,7 +1110,7 @@ function placeList(items: readonly Value[], route: boolean): string {
             : new URL(`https://www.openstreetmap.org/?mlat=${given.lat}&mlon=${given.lng}#map=15/${given.lat}/${given.lng}`);
         const marker = `${number}. `;
         const head = `${marker}**${name}**${note === null ? "" : ` — ${note}`} · ${link("OpenStreetMap", url)}`;
-        const photo = wiki === null ? null : creditedPhoto(wikiFound.get(wiki), name);
+        const photo = wiki === null ? null : creditedPhoto(ctx.photos.get(wiki), name);
         // Hard breaks keep the photo and its credit inside the list item, under its text.
         const indent = " ".repeat(marker.length);
         return photo === null ? head : `${head}  \n${indent}${photo.image}  \n${indent}${photo.credit}`;
@@ -1235,19 +1133,19 @@ function mermaidLabel(source: string, id: string): string {
 }
 
 /** The mermaid fence, then each node's detail under the node's label. */
-function diagramMarkdown(source: string, details: Value | undefined): string {
+function diagramMarkdown(source: string, details: Value | undefined, ctx: MarkdownContext): string {
   const entries = details !== undefined && isPlainObject(details) ? Object.entries(details) : [];
   return paragraphs([
     fence(source, "mermaid"),
     ...entries.map(([id, detail]) => {
       const parts = (Array.isArray(detail) ? detail : [detail]).map((part) =>
-        hasKind(part, "node") ? block(part) : inline(part).trim(),
+        isNode(part) ? block(part, ctx) : inline(part, ctx).trim(),
       );
       const [first = "", ...rest] = parts.filter((part) => part !== "");
       if (first === "") return "";
       const label = `**${mermaidLabel(source, id)}**`;
       // Text joins the label on one line; a component goes under it.
-      const firstIsText = !hasKind(Array.isArray(detail) ? detail[0] : detail, "node");
+      const firstIsText = !isNode(Array.isArray(detail) ? detail[0] : detail);
       return paragraphs(firstIsText ? [`${label} — ${first}`, ...rest] : [label, first, ...rest]);
     }),
   ]);
@@ -1295,12 +1193,6 @@ function eventCalendarMarkdown(items: readonly Value[], month: string): string {
 
 // ── Project components that read BB (Changes, Commits, Threads) ──
 
-/**
- * What BB answered for the rendering in progress, by request key. block() is
- * synchronous, so toMarkdownWithProject holds them here for one call.
- */
-let projectAnswers: ReadonlyMap<string, ProjectResult> = new Map();
-
 /** The BB read a Project node needs, or why its props can't be read; null for other nodes. */
 function projectRequest(node: UiNode): Parsed<ProjectRequest> | null {
   const props: Readonly<Record<string, Value>> = node.props;
@@ -1332,38 +1224,20 @@ function projectRequest(node: UiNode): Parsed<ProjectRequest> | null {
 /** Why a Project node's props can't be read, one line per node, for check_ui. */
 export function projectProblems(roots: readonly UiNode[]): string[] {
   const problems: string[] = [];
-  const visit = (value: Value | undefined): void => {
-    if (value === undefined || value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      value.forEach(visit);
-    } else if (hasKind(value, "node")) {
-      const request = projectRequest(value);
-      if (request !== null && !request.ok && !problems.includes(request.error)) problems.push(request.error);
-      Object.values(value.props).forEach(visit);
-    } else if (isPlainObject(value)) {
-      Object.values(value).forEach(visit);
-    }
-  };
-  roots.forEach(visit);
+  walkNodes(roots, (node) => {
+    const request = projectRequest(node);
+    if (request !== null && !request.ok && !problems.includes(request.error)) problems.push(request.error);
+  });
   return problems;
 }
 
 /** The BB reads the evaluated nodes need (Changes, Commits, Threads, Environments, Plugins), in order, without repeats. */
 export function projectRequests(roots: readonly UiNode[]): ProjectRequest[] {
   const requests = new Map<string, ProjectRequest>();
-  const visit = (value: Value | undefined): void => {
-    if (value === undefined || value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      value.forEach(visit);
-    } else if (hasKind(value, "node")) {
-      const request = projectRequest(value);
-      if (request?.ok) requests.set(projectRequestKey(request.value), request.value);
-      Object.values(value.props).forEach(visit);
-    } else if (isPlainObject(value)) {
-      Object.values(value).forEach(visit);
-    }
-  };
-  roots.forEach(visit);
+  walkNodes(roots, (node) => {
+    const request = projectRequest(node);
+    if (request?.ok) requests.set(projectRequestKey(request.value), request.value);
+  });
   return [...requests.values()];
 }
 
@@ -1374,12 +1248,7 @@ export function toMarkdownWithProject(
   answers: ReadonlyMap<string, ProjectResult>,
   photos: ReadonlyMap<string, SearchedImage | null> = new Map(),
 ): string {
-  projectAnswers = answers;
-  try {
-    return toMarkdownWithImages(roots, images, photos);
-  } finally {
-    projectAnswers = new Map();
-  }
+  return paragraphs(blocks(roots, false, { images, photos, projectAnswers: answers }));
 }
 
 /** Each Project component's name, and what it says without an answer from BB (plain toMarkdown, no thread). */
@@ -1398,14 +1267,14 @@ function moreLine(shown: number, total: number, noun: string): string {
   return more > 0 ? `_… and ${more} more ${noun}${more === 1 ? "" : "s"}_` : "";
 }
 
-function projectMarkdown(node: UiNode): string {
+function projectMarkdown(node: UiNode, ctx: MarkdownContext): string {
   const props: Readonly<Record<string, Value>> = node.props;
   const request = projectRequest(node);
   if (request === null) return "";
   if (!request.ok) return `_(error: ${request.error})_`;
   const text = PROJECT_TEXT[node.type];
   if (text === undefined) return "";
-  const answer = projectAnswers.get(projectRequestKey(request.value));
+  const answer = ctx.projectAnswers.get(projectRequestKey(request.value));
   if (answer === undefined) return text.unanswered;
   if (!answer.ok) return `**${text.title}** · _${answer.message}_`;
   if ("scope" in answer) return changesMarkdown(answer);
@@ -1637,11 +1506,11 @@ function claimLine(claim: PluginClaim): string {
 }
 
 /** The plugins a reply says it installed, reloaded or removed, each with what BB runs now. */
-function pluginsMarkdown(node: UiNode): string {
+function pluginsMarkdown(node: UiNode, ctx: MarkdownContext): string {
   const props: Readonly<Record<string, Value>> = node.props;
   const claims = parsePluginClaims(props.items);
   if (!claims.ok) return `_(error: ${claims.error})_`;
-  const answer = projectAnswers.get(projectRequestKey({ kind: "plugins", ids: claims.value.map((claim) => claim.id) }));
+  const answer = ctx.projectAnswers.get(projectRequestKey({ kind: "plugins", ids: claims.value.map((claim) => claim.id) }));
   if (answer === undefined || !answer.ok || !("plugins" in answer)) {
     const why = answer === undefined ? "as the reply reports; open it in BB for each plugin's status" : answer.ok ? "" : answer.message;
     return paragraphs([`**Plugins**${why === "" ? "" : ` · _${why}_`}`, claims.value.map(claimLine).join("\n")]);
@@ -1666,8 +1535,8 @@ function pluginsMarkdown(node: UiNode): string {
 const ENVIRONMENT_THREAD_LINES = 3;
 
 /** The project's environments as BB answered (the default view: those with live threads), each with its git line and threads. */
-function environmentsMarkdown(): string {
-  const answer = projectAnswers.get(projectRequestKey({ kind: "environments" }));
+function environmentsMarkdown(ctx: MarkdownContext): string {
+  const answer = ctx.projectAnswers.get(projectRequestKey({ kind: "environments" }));
   if (answer === undefined) return "_This project's environments, their threads and changes: open the reply in BB to see them._";
   if (!answer.ok) return `**Environments** · _${answer.message}_`;
   if (!("environments" in answer)) return "";
@@ -2616,6 +2485,6 @@ function transcriptMarkdown(value: Value | undefined, audio: string): string {
 /** Sources across every nested card/tab, for check_ui's media validation. */
 export function localVideos(roots: readonly UiNode[]): string[] {
   const paths = new Set<string>();
-  eachNode(roots, (node) => { if (node.type === "Video") paths.add(String(node.props.src).trim()); });
+  walkNodes(roots, (node) => { if (node.type === "Video") paths.add(String(node.props.src).trim()); });
   return [...paths];
 }

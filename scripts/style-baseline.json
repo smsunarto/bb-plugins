@@ -915,41 +915,6 @@
     "source": ": `linear-gradient(to right, transparent, #000 ${edges.start ? \"0px\" : EDGE_FADE}, #000 calc(100% - ${edges.end ? \"0px\" : EDGE_FADE}), transparent)`;"
   },
   {
-    "file": "plugins/genui/ui/components/codeHealthKit.tsx",
-    "rule": "arbitrary-edge",
-    "source": "info: \"border-[var(--color-timeline-accent,var(--primary))] text-foreground\","
-  },
-  {
-    "file": "plugins/genui/ui/components/codeHealthKit.tsx",
-    "rule": "edge-opacity",
-    "source": "<p className=\"m-0 border-t border-border/60 px-3 py-1 text-[11px] leading-5 text-muted-foreground\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/codeHealthKit.tsx",
-    "rule": "hairline-literal",
-    "source": "<div className=\"max-h-[26rem] overflow-auto py-2 font-mono text-[11.5px] leading-5 [tab-size:2]\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/codeHealthKit.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className={cn(\"underline decoration-wavy decoration-[1.5px] underline-offset-[3px]\", MARK_UNDERLINE[tone])}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/codeHealthKit.tsx",
-    "rule": "raw-color",
-    "source": "bad: \"color-mix(in oklch, var(--destructive) 9%, transparent)\","
-  },
-  {
-    "file": "plugins/genui/ui/components/codeHealthKit.tsx",
-    "rule": "raw-color",
-    "source": "info: \"color-mix(in oklch, var(--color-timeline-accent, var(--primary)) 10%, transparent)\","
-  },
-  {
-    "file": "plugins/genui/ui/components/codeHealthKit.tsx",
-    "rule": "raw-color",
-    "source": "warn: \"color-mix(in oklch, var(--warning) 14%, transparent)\","
-  },
-  {
     "file": "plugins/genui/ui/components/commits.tsx",
     "rule": "edge-opacity",
     "source": "<QuietLine className=\"border-t border-border/60 px-3 py-2\">"
@@ -1130,6 +1095,46 @@
     "source": "pressed && \"ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background\","
   },
   {
+    "file": "plugins/genui/ui/components/kit.tsx",
+    "rule": "arbitrary-edge",
+    "source": "info: \"border-[var(--color-timeline-accent,var(--primary))] text-foreground\","
+  },
+  {
+    "file": "plugins/genui/ui/components/kit.tsx",
+    "rule": "edge-opacity",
+    "source": "<p className=\"m-0 border-t border-border/60 px-3 py-1 text-[11px] leading-5 text-muted-foreground\">"
+  },
+  {
+    "file": "plugins/genui/ui/components/kit.tsx",
+    "rule": "hairline-literal",
+    "source": "<div className=\"max-h-[26rem] overflow-auto py-2 font-mono text-[11.5px] leading-5 [tab-size:2]\">"
+  },
+  {
+    "file": "plugins/genui/ui/components/kit.tsx",
+    "rule": "hairline-literal",
+    "source": "\"underline decoration-wavy decoration-[1.5px] underline-offset-[3px]\","
+  },
+  {
+    "file": "plugins/genui/ui/components/kit.tsx",
+    "rule": "raw-color",
+    "source": "bad: \"color-mix(in oklch, var(--destructive) 9%, transparent)\","
+  },
+  {
+    "file": "plugins/genui/ui/components/kit.tsx",
+    "rule": "raw-color",
+    "source": "info: \"color-mix(in oklch, var(--color-timeline-accent, var(--primary)) 10%, transparent)\","
+  },
+  {
+    "file": "plugins/genui/ui/components/kit.tsx",
+    "rule": "raw-color",
+    "source": "return `repeating-linear-gradient(to right, color-mix(in oklch, var(--border) 70%, transparent) 0 1px, transparent 1px ${percent}%)`;"
+  },
+  {
+    "file": "plugins/genui/ui/components/kit.tsx",
+    "rule": "raw-color",
+    "source": "warn: \"color-mix(in oklch, var(--warning) 14%, transparent)\","
+  },
+  {
     "file": "plugins/genui/ui/components/meters.tsx",
     "rule": "arbitrary-edge",
     "source": "<span aria-hidden className=\"size-2 shrink-0 rounded-[2px]\" style={{ background: part.color }} />"
@@ -1143,11 +1148,6 @@
     "file": "plugins/genui/ui/components/meters.tsx",
     "rule": "raw-color",
     "source": "const NEUTRAL_PART = \"color-mix(in oklch, var(--muted-foreground) 45%, var(--background))\";"
-  },
-  {
-    "file": "plugins/genui/ui/components/perfKit.tsx",
-    "rule": "raw-color",
-    "source": "return `repeating-linear-gradient(to right, color-mix(in oklch, var(--border) 70%, transparent) 0 1px, transparent 1px ${percent}%)`;"
   },
   {
     "file": "plugins/genui/ui/components/plugins.tsx",

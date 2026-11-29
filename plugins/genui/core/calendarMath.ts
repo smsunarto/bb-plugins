@@ -1,10 +1,23 @@
 // Calendar-heatmap arithmetic on whole days. A day is its number since
 // 1970-01-01 in UTC, so `yyyy-mm-dd` strings map to days and back without any
 // time zone ever moving one across midnight. No DOM: testable in node.
-import { finiteNumber, isObject } from "../values";
+import { finite as finiteNumber, isObject } from "./fields";
 
 const DAY_MS = 86_400_000;
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
 const DAY_FORMAT = new Intl.DateTimeFormat("en-US", {
   weekday: "short",
   month: "short",
@@ -21,7 +34,12 @@ export function parseDay(value: unknown): number | null {
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
   const date = new Date(Date.UTC(year, month - 1, day));
   // Date.UTC rolls 2026-02-30 over to March and maps years below 100 into the 1900s.
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  )
+    return null;
   return date.getTime() / DAY_MS;
 }
 

@@ -1,6 +1,7 @@
 // Compiles a spec while its source is still streaming in: renders the longest
 // prefix that compiles, cut at an element boundary with its brackets closed.
 import type { Program } from "./ast";
+import { componentSpec } from "./catalog";
 import { compile } from "./index";
 import type { Diagnostic } from "./types";
 
@@ -8,19 +9,6 @@ import type { Diagnostic } from "./types";
 const MAX_ATTEMPTS = 12;
 
 const CLOSER: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
-
-/**
- * Components whose strings are text the reader reads, so a half-written one
- * can show as it streams. Everything else waits for its closing quote: a half
- * path would be read (Load, Snippet, Image), a half place name looked up
- * (Map), a half query searched (ImageSearch), a half icon or Mermaid source
- * fail to draw, and a half label sent if tapped (Button, FollowUps, Plan).
- */
-const PROSE_CALLS: Record<string, true> = {
-  Card: true, Details: true, Tabs: true, Text: true, Callout: true, Metric: true, Badge: true, KeyValue: true,
-  List: true, Table: true, Steps: true, Timeline: true, Code: true, Walkthrough: true, Quiz: true,
-  Flashcards: true, Findings: true,
-};
 
 /** Object keys and named args whose strings are references or enums, never prose. */
 const REFERENCE_KEYS: Record<string, true> = {
@@ -124,10 +112,10 @@ function lastCuts(source: string): Cut[] {
   return cuts;
 }
 
-/** Whether a string opened right after `before` is prose inside a PROSE_CALLS component. */
+/** Whether a string opened right after `before` is prose inside a `proseStreaming` component. */
 function isProse(before: string, callees: readonly (string | null)[]): boolean {
   const callee = callees.filter((name) => name !== null).pop();
-  if (callee === undefined || !Object.hasOwn(PROSE_CALLS, callee)) return false;
+  if (callee === undefined || componentSpec(callee)?.proseStreaming !== true) return false;
   const key = /([A-Za-z_]\w*)\s*:\s*$/.exec(before)?.[1];
   return key === undefined || !Object.hasOwn(REFERENCE_KEYS, key);
 }

@@ -37,7 +37,7 @@ import { ACCENT, optionalText, type Props } from "../values";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { reducedMotion } from "./motion";
-import { Frame, Heading, Quiet, Segmented } from "./perfKit";
+import { Frame, Heading, Quiet, Segmented } from "./kit";
 import { IconButton, WithTooltip } from "./iconButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

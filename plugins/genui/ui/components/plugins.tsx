@@ -32,7 +32,7 @@ import {
   useNow,
   useProjectQuery,
   useVisible,
-} from "./projectKit";
+} from "./kit";
 import { LiveDot } from "./threads";
 import { Badge } from "@/components/ui/badge";
 

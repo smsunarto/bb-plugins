@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { compile, evaluate, formatDiagnostics, imageSearches, initialState, toMarkdown, toMarkdownWithImages, wikiPhotos, type SearchedImage } from "./index";
+import { compile, evaluate, formatDiagnostics, initialState } from "./index";
+import { imageSearches, toMarkdown, toMarkdownWithImages, wikiPhotos, type SearchedImage } from "./markdown";
 import type { UiNode } from "./types";
 
 function roots(source: string): UiNode[] {

@@ -3,6 +3,7 @@
 // (running subthreads) an idle parent waits for. The backend (project/source.ts)
 // maps BB's answers through these; the renderer and the markdown fallback read
 // the results. Pure: nothing here talks to BB.
+import { objectRecord as record } from "./fields";
 import { threadStatusLabel, type ThreadInfo } from "./project";
 
 /** Most characters of a latest message the backend keeps (the row expands to them; the thread has the rest). */
@@ -78,10 +79,6 @@ export function previewText(markdown: string): string {
 
 function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function text(value: unknown): string | null {

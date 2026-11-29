@@ -50,7 +50,7 @@ import { niceScale } from "./chartMath";
 import { ErrorLine } from "./display";
 import { ActionGlyph, ActionHint, Button, ButtonGroup, CAPTION, FOCUS_RING, InMessageLine, SentLine } from "./inputs";
 import { RISE, useEntrance } from "./motion";
-import { Panel, QuietLine, ShowAll } from "./projectKit";
+import { Panel, QuietLine, ShowAll } from "./kit";
 import { keepTyping } from "../keepTyping";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";

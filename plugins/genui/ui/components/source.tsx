@@ -5,7 +5,7 @@ import { sourceFileLabel, type SourceCaption } from "../../core/source";
 import { useUiRuntime } from "../runtime";
 import { FOCUS_RING } from "./inputs";
 import { FADE, useEntrance } from "./motion";
-import { useOpenUrl } from "./perfKit";
+import { useOpenUrl } from "./kit";
 import { WithTooltip } from "./iconButton";
 
 const LINK = cn("cursor-pointer rounded-sm text-muted-foreground underline-offset-2 hover:text-foreground hover:underline", FOCUS_RING);

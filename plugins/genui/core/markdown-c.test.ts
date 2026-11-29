@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { compile, evaluate, formatDiagnostics, initialState, toMarkdown } from "./index";
+import { compile, evaluate, formatDiagnostics, initialState } from "./index";
+import { toMarkdown } from "./markdown";
 import type { UiState } from "./types";
 
 function markdown(source: string, state?: UiState): string {

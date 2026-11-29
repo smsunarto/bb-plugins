@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { compile, evaluate, formatDiagnostics, initialState, toMarkdown } from "./index";
-import { projectRequests, toMarkdownWithProject } from "./markdown";
+import { compile, evaluate, formatDiagnostics, initialState } from "./index";
+import { projectRequests, toMarkdown, toMarkdownWithProject } from "./markdown";
 import { projectRequestKey, type ProjectRequest, type ProjectResult } from "./project";
 import type { UiNode } from "./types";
 

@@ -1,16 +1,17 @@
 // Where a Table's, Chart's or Metric's numbers come from: the `source:` the
 // model wrote, else the files its data was Loaded from (`loadedFrom`, set by
 // the evaluator). Shared by the caption under the component and its markdown.
-import type { ComponentName } from "./catalog";
+import { COMPONENTS, type CatalogComponentSpec, type ComponentName } from "./catalog";
+import { parseUrl } from "./fields";
 import type { Value } from "./types";
 
 /** The components with a `source:` caption, which also carry `loadedFrom` when their data came from Load. */
-const SOURCED = { Table: true, Chart: true, Metric: true } as const satisfies Partial<Record<ComponentName, true>>;
-
-export type SourcedName = keyof typeof SOURCED;
+export type SourcedName = {
+  [K in ComponentName]: (typeof COMPONENTS)[K] extends { readonly sourced: true } ? K : never;
+}[ComponentName];
 
 export function isSourced(type: ComponentName): type is SourcedName {
-  return Object.hasOwn(SOURCED, type);
+  return (COMPONENTS[type] as CatalogComponentSpec).sourced === true;
 }
 
 export type SourceCaption =
@@ -47,14 +48,6 @@ export function sameCaption(a: SourceCaption | null, b: SourceCaption | null): b
 export function sourceFileLabel(path: string): string {
   if (!/^(\$BB_THREAD_STORAGE\/|\/|~\/|[A-Za-z]:[\\/])/.test(path)) return path;
   return path.split(/[\\/]/).filter((part) => part !== "").pop() ?? path;
-}
-
-function parseUrl(text: string): URL | null {
-  try {
-    return new URL(text);
-  } catch {
-    return null;
-  }
 }
 
 /** `npmjs.com/advisories/1234`: the host without `www.` and the path, no scheme. */

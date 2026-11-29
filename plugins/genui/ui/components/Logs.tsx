@@ -31,7 +31,7 @@ import { CardDepthContext, useUiRuntime } from "../runtime";
 import { ShareActionButton } from "../share";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { finiteNumber, formatNumber, optionalText, type Props } from "../values";
-import { ReportFrame, acceptStrings, useWorkspaceRoot } from "./codeHealthKit";
+import { ReportFrame, acceptStrings, useWorkspaceRoot } from "./kit";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { FADE, useEntrance } from "./motion";

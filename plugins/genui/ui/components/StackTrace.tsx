@@ -11,7 +11,7 @@ import { commonDirectory } from "../../core/test-results";
 import { CardDepthContext, useUiRuntime } from "../runtime";
 import { ShareActionButton } from "../share";
 import { formatNumber, optionalText, type Props } from "../values";
-import { CodeExcerpt, OpenFileButton, ReportFrame, ReportPathsContext, useFileText, useShownPath, useWorkspaceRoot } from "./codeHealthKit";
+import { CodeExcerpt, OpenFileButton, ReportFrame, ReportPathsContext, useFileText, useShownPath, useWorkspaceRoot } from "./kit";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { FADE, RISE, useEntrance } from "./motion";

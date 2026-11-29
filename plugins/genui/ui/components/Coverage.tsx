@@ -40,7 +40,7 @@ import {
   Segmented,
   useFileText,
   useWorkspaceRoot,
-} from "./codeHealthKit";
+} from "./kit";
 import { ErrorLine } from "./display";
 import { CHART_DRAW_MS, FADE, RISE, useEntrance, type Entrance } from "./motion";
 import { Button } from "@/components/ui/button";

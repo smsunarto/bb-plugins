@@ -58,7 +58,7 @@ import {
   useShownPath,
   useWorkspaceRoot,
   type MarkTone,
-} from "./codeHealthKit";
+} from "./kit";
 import { Code, Diff } from "./code";
 import { ErrorLine } from "./display";
 import { ActionGlyph, ActionHint, FOCUS_RING } from "./inputs";

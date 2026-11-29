@@ -3,7 +3,7 @@
 // print into one card/item shape, and the calendar maths they share. Dates are
 // whole days (days since 1970-01-01, UTC), so no timezone ever moves a due
 // date; "today" is always passed in, never read from the clock here.
-import { isPlainObject } from "./evaluate";
+import { fieldsOf as record, trimmedStr as str, webUrl } from "./fields";
 import type { Value } from "./types";
 
 export type Read<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
@@ -12,20 +12,6 @@ const DAY_MS = 86_400_000;
 
 /** A field of a loaded or written object: absent fields are undefined. */
 type Field = Value | undefined;
-
-/** A plain object's fields by key, or null for anything else (nodes, actions, lists, scalars). */
-function record(value: Field): { readonly [key: string]: Value } | null {
-  // Narrowing keeps structurally compatible Action shapes; widen to read by key.
-  return value !== undefined && isPlainObject(value) ? value : null;
-}
-
-/** A trimmed string from a string or number; null for anything else or blank. */
-function str(value: Field): string | null {
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed === "" ? null : trimmed;
-}
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
@@ -300,11 +286,6 @@ function labels(value: Field): BoardLabel[] {
     out.push({ name, color: fields === null ? null : hexColor(fields.color) });
   }
   return out;
-}
-
-function webUrl(value: Field): string | null {
-  const raw = str(value);
-  return raw !== null && /^https?:\/\/\S+$/i.test(raw) ? raw : null;
 }
 
 function updatedAt(value: Field): number | null {

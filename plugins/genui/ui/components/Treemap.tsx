@@ -15,7 +15,7 @@ import { ACCENT, optionalText, type Props } from "../values";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { RISE, useEntrance } from "./motion";
-import { Frame, Heading, Quiet, Segmented } from "./perfKit";
+import { Frame, Heading, Quiet, Segmented } from "./kit";
 
 /** List rows shown before "Show N more". */
 const LIST_PAGE = 50;

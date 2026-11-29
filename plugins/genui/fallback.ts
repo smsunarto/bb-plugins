@@ -11,21 +11,27 @@ import {
   dataKey,
   evaluate,
   formatDiagnostics,
-  imageSearches,
   initialState,
   probeInteractions,
-  specToMarkdown,
   type DataRequest,
   type LoadedData,
-  type SearchedImage,
-  wikiPhotos,
 } from "./core";
 import { checkShader } from "./core/glsl-check";
-import { localVideos, localImages, projectProblems, projectRequests, toMarkdownWithProject } from "./core/markdown";
+import {
+  imageSearches,
+  localImages,
+  localVideos,
+  projectProblems,
+  projectRequests,
+  specToMarkdown,
+  toMarkdownWithProject,
+  wikiPhotos,
+  type SearchedImage,
+} from "./core/markdown";
 import { projectRequestKey, type ProjectRequest, type ProjectResult } from "./core/project";
 import { readScene, sceneAssets } from "./core/scene";
 import { shaderInputNames, shaderPasses } from "./core/shader-args";
-import type { ComponentNode, UiNode, Value } from "./core/types";
+import { walkNodes, type ComponentNode, type UiNode } from "./core/types";
 
 /** Fetches one file a spec reads: parsed for Load, raw text for Snippet. */
 type Loader = (request: DataRequest) => Promise<LoadedData>;
@@ -155,14 +161,11 @@ const MAX_ASSET_BYTES = 10 * 1024 * 1024;
 type GpuNode = ComponentNode<"Scene" | "Shader">;
 
 /** Every Scene and Shader node in `roots`, children included. */
-function gpuNodes(value: Value | readonly UiNode[], out: GpuNode[] = []): GpuNode[] {
-  if (Array.isArray(value)) {
-    for (const item of value) gpuNodes(item, out);
-  } else if (typeof value === "object" && value !== null && "kind" in value && value.kind === "node") {
-    const node = value as UiNode;
+function gpuNodes(roots: readonly UiNode[]): GpuNode[] {
+  const out: GpuNode[] = [];
+  walkNodes(roots, (node) => {
     if (node.type === "Scene" || node.type === "Shader") out.push(node);
-    for (const prop of Object.values(node.props)) gpuNodes(prop, out);
-  }
+  });
   return out;
 }
 

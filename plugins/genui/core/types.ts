@@ -147,3 +147,30 @@ export type PropsOf<N extends ComponentName> = {
 
 /** Mutable state of one rendered UI: `$name` → value (keys exclude the `$`). */
 export type UiState = Readonly<Record<string, Value>>;
+
+/**
+ * Visits every UiNode reachable from `roots` (arrays, node props, and plain
+ * objects), in document order. Return `false` from `visitor` to skip descending
+ * into that node's props.
+ */
+export function walkNodes(
+  roots: Value | readonly UiNode[],
+  visitor: (node: UiNode) => boolean | void,
+): void {
+  const visit = (value: Value | undefined): void => {
+    if (value === undefined || value === null || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if ("kind" in value) {
+      if (value.kind !== "node") return;
+      const node = value as UiNode;
+      if (visitor(node) === false) return;
+      for (const prop of Object.values(node.props)) visit(prop);
+      return;
+    }
+    for (const prop of Object.values(value)) visit(prop);
+  };
+  visit(roots);
+}

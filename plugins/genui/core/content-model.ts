@@ -1,8 +1,15 @@
 // Pure readers behind the content renderers (content.tsx): they turn the
 // loose shapes models write into the exact structures the components draw,
 // and drop what they cannot read instead of throwing.
-import type { Value } from "../../core/types";
-import { isNode, isObject, optionalText, text, tone, type Tone } from "../values";
+import type { Value } from "./types";
+import {
+  isNode,
+  isObject,
+  optionalScalarText as optionalText,
+  parseTone as tone,
+  scalarText as text,
+  type Tone,
+} from "./fields";
 
 // ---------------------------------------------------------------------------
 // KeyValue
@@ -56,7 +63,12 @@ export function timelineEntries(items: readonly unknown[]): TimelineEntry[] {
     const title = text(item.title ?? item.label ?? null);
     const detail = optionalText(item.detail ?? null);
     if (title === "" && !time && !detail) continue;
-    entries.push({ time: time || null, title, detail: detail || null, tone: tone(item.tone as Value) });
+    entries.push({
+      time: time || null,
+      title,
+      detail: detail || null,
+      tone: tone(item.tone as Value),
+    });
   }
   return entries;
 }
@@ -143,7 +155,12 @@ function addItems(parent: Draft, items: readonly unknown[], withPaths: boolean):
     if (label === "") continue;
     const seen = parent.labelCounts.get(label) ?? 0;
     parent.labelCounts.set(label, seen + 1);
-    const child = draft(`${parent.id}${ID_SEPARATOR}o${label}${seen === 0 ? "" : `#${seen}`}`, label, null, false);
+    const child = draft(
+      `${parent.id}${ID_SEPARATOR}o${label}${seen === 0 ? "" : `#${seen}`}`,
+      label,
+      null,
+      false,
+    );
     child.note = (item.note ?? null) as Value | null;
     if (Array.isArray(item.children)) {
       child.folder = true;
@@ -156,7 +173,10 @@ function addItems(parent: Draft, items: readonly unknown[], withPaths: boolean):
 /** Path-built siblings go folders first, each keeping first-seen order; `{label}` items keep their place. */
 function finish(children: readonly Draft[]): TreeItem[] {
   const fromPaths = children.filter((child) => child.fromPath);
-  const ordered = [...fromPaths.filter((child) => child.folder), ...fromPaths.filter((child) => !child.folder)];
+  const ordered = [
+    ...fromPaths.filter((child) => child.folder),
+    ...fromPaths.filter((child) => !child.folder),
+  ];
   let next = 0;
   return children.map((child) => {
     const item = child.fromPath ? ordered[next++] : child;
@@ -186,14 +206,19 @@ export function buildTree(items: readonly unknown[]): TreeItem[] {
  * Folders open by default, breadth first: each level opens while the
  * visible rows stay within `maxRows`, down to `maxDepth` levels of folders.
  */
-export function defaultExpanded(roots: readonly TreeItem[], maxDepth = 3, maxRows = 50): Set<string> {
+export function defaultExpanded(
+  roots: readonly TreeItem[],
+  maxDepth = 3,
+  maxRows = 50,
+): Set<string> {
   const open = new Set<string>();
   let rows = roots.length;
   let level = roots;
   for (let depth = 0; depth < maxDepth && level.length > 0; depth++) {
     const next: TreeItem[] = [];
     for (const item of level) {
-      if (!item.folder || item.children.length === 0 || rows + item.children.length > maxRows) continue;
+      if (!item.folder || item.children.length === 0 || rows + item.children.length > maxRows)
+        continue;
       open.add(item.id);
       rows += item.children.length;
       next.push(...item.children);
@@ -214,7 +239,10 @@ export interface TreeRow {
 }
 
 /** The rows on screen, in order, given which folders are open. */
-export function visibleRows(roots: readonly TreeItem[], isOpen: (id: string) => boolean): TreeRow[] {
+export function visibleRows(
+  roots: readonly TreeItem[],
+  isOpen: (id: string) => boolean,
+): TreeRow[] {
   const rows: TreeRow[] = [];
   const walk = (items: readonly TreeItem[], depth: number, parent: string | null) => {
     items.forEach((item, index) => {
