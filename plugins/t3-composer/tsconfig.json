@@ -13,5 +13,5 @@
       "@/*": ["./*"]
     }
   },
-  "include": ["server.ts", "app.tsx", "src", "test-setup.ts", "vitest.config.ts"]
+  "include": ["server.ts", "app.tsx", "src", "test", "test-setup.ts", "vitest.config.ts"]
 }

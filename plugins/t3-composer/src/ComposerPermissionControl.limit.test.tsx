@@ -9,7 +9,7 @@ import {
   resetFakeComposer,
   setControl,
   trigger,
-} from "./permission-test-composer";
+} from "../test/permission-test-composer";
 import { CEILING_REASON, type PermissionMode } from "./permission-modes";
 // workaround:t3-composer/thread-permission-reset begin
 import { forgetAllPermissionModes } from "./thread-permission-picks";
@@ -128,7 +128,7 @@ const sdk = {
 
 vi.mock(
   "./composer-handle",
-  async () => (await import("./permission-test-composer")).composerHandleMock,
+  async () => (await import("../test/permission-test-composer")).composerHandleMock,
 );
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@get-bb/plugin-sdk/app")>()),

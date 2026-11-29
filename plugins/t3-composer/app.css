@@ -320,20 +320,6 @@
   color: var(--background);
 }
 
-[data-t3-composer][data-promptbox][data-promptbox-compact] {
-  padding: 0;
-  border-radius: 9999px;
-}
-
-[data-t3-composer][data-promptbox][data-promptbox-compact] [data-promptbox-editor-scroll] {
-  padding: 0 8px 0 16px;
-}
-
-[data-t3-composer][data-promptbox][data-promptbox-compact] [data-promptbox-action-row] {
-  gap: 0;
-  padding: 0 8px 0 0;
-}
-
 @container t3-composer (max-width: 520px) {
   [data-t3-composer][data-promptbox] [data-promptbox-action-row] {
     flex-wrap: wrap;
@@ -863,7 +849,10 @@
   margin-right: -100%;
 }
 
-/* Touch screens keep 36px targets, and 16px text so iOS does not zoom on focus. */
+/* Touch screens keep 16px text so iOS does not zoom on focus, and thumb-sized
+   48px-tall action targets (with transparent 4px top/bottom borders keeping
+   painted pills/circles 40px tall). The row stays on one line: the model name
+   truncates before anything wraps. */
 @media (pointer: coarse) {
   [data-t3-composer][data-promptbox] {
     --t3-composer-editor-line-height: calc(24px * var(--bb-ios-font-scale, 1));
@@ -901,19 +890,11 @@
     );
   }
 
-  [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu],
-  [data-t3-composer][data-promptbox] [data-t3-composer-voice]:not([data-promptbox-submit-action]),
-  [data-t3-composer][data-promptbox] [data-t3-composer-save-draft],
-  [data-t3-composer][data-promptbox] [data-promptbox-submit-action],
   [data-t3-composer][data-promptbox] [data-promptbox-voice-controls] button {
     width: 36px;
     min-width: 36px;
     height: 36px;
     min-height: 36px;
-  }
-
-  [data-t3-composer][data-promptbox] [data-t3-composer-submit-kind="MessageSquarePlus"] {
-    width: auto;
   }
 
   /* BB truncates a failed recording's error to one line and shows the rest in a
@@ -932,19 +913,6 @@
     height: 14px;
   }
 
-  [data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
-  [data-t3-composer][data-promptbox] [data-t3-permission] button,
-  [data-t3-composer][data-promptbox] [data-plugin-composer-action] {
-    height: 36px;
-    min-height: 36px;
-    max-height: 36px;
-  }
-
-  [data-t3-composer][data-promptbox] [data-plugin-composer-action] button {
-    min-width: 36px;
-    min-height: 36px;
-  }
-
   [data-t3-composer-menu] [role="menuitem"] {
     min-height: 36px;
   }
@@ -956,36 +924,7 @@
     button[aria-label="New thread in this environment"] {
     min-width: 36px;
   }
-}
 
-/* Phones open the editor two lines tall, as T3 Code's composer does
-   (min-h-[calc(2lh+8px)]), and the thread editor grows to 40% of the visible height
-   (above the keyboard) before it scrolls. The doubled [data-t3-composer] outranks
-   bb Monokai's one-line rule for unfocused narrow composers, which would otherwise pin
-   the editor to 48px whenever the theme sheet loads after this one. */
-@media (pointer: coarse) and (max-width: 767px) {
-  [data-t3-composer][data-promptbox] {
-    --t3-composer-editor-min-lines: 2;
-  }
-
-  [data-follow-up-composer]
-    [data-t3-composer][data-t3-composer][data-promptbox]:not([data-promptbox-compact])
-    [data-promptbox-input-region]
-    [data-promptbox-editor-scroll] {
-    min-height: calc(
-      var(--t3-composer-editor-min-lines) * var(--t3-composer-editor-line-height) + 8px
-    ) !important;
-    max-height: min(
-      calc(var(--bb-shell-height, 100dvh) * 0.4),
-      var(--composer-editor-available-height, 100dvh)
-    ) !important;
-  }
-}
-
-/* Thumb-sized action row on touch screens. Each control is 48px tall to touch, while
-   transparent top and bottom borders keep its painted pill or circle 40px tall. The row stays on one
-   line: the model name truncates before anything wraps. */
-@media (pointer: coarse) {
   [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu],
   [data-t3-composer][data-promptbox] [data-promptbox-standard-actions] [data-t3-composer-voice],
   [data-t3-composer][data-promptbox] [data-t3-composer-save-draft],
@@ -1173,6 +1112,30 @@
       button[data-t3-model-picker-trigger] {
       min-width: 48px;
     }
+  }
+}
+
+/* Phones open the editor two lines tall, as T3 Code's composer does
+   (min-h-[calc(2lh+8px)]), and the thread editor grows to 40% of the visible height
+   (above the keyboard) before it scrolls. The doubled [data-t3-composer] outranks
+   bb Monokai's one-line rule for unfocused narrow composers, which would otherwise pin
+   the editor to 48px whenever the theme sheet loads after this one. */
+@media (pointer: coarse) and (max-width: 767px) {
+  [data-t3-composer][data-promptbox] {
+    --t3-composer-editor-min-lines: 2;
+  }
+
+  [data-follow-up-composer]
+    [data-t3-composer][data-t3-composer][data-promptbox]:not([data-promptbox-compact])
+    [data-promptbox-input-region]
+    [data-promptbox-editor-scroll] {
+    min-height: calc(
+      var(--t3-composer-editor-min-lines) * var(--t3-composer-editor-line-height) + 8px
+    ) !important;
+    max-height: min(
+      calc(var(--bb-shell-height, 100dvh) * 0.4),
+      var(--composer-editor-available-height, 100dvh)
+    ) !important;
   }
 }
 

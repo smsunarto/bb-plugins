@@ -9,7 +9,7 @@ import {
   promptEditorValueFromDoc,
 } from "./prompt-editor-serialization";
 import { findActiveTrigger, type TypeaheadTrigger } from "../mentions/find-active-trigger";
-import { generateMinifiedJsFixture } from "./minified-js-paste-fixture";
+import { generateMinifiedJsFixture } from "../../test/minified-js-paste-fixture";
 
 const PERF_ENABLED = process.env.PROMPTBOX_PERF === "1";
 

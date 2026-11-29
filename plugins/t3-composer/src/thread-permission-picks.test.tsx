@@ -11,19 +11,19 @@ import {
   setCeiling,
   trigger,
   setControl,
-} from "./permission-test-composer";
+} from "../test/permission-test-composer";
 import { forgetAllPermissionModes, keptPermissionMode } from "./thread-permission-picks";
 
 vi.mock(
   "./composer-handle",
-  async () => (await import("./permission-test-composer")).composerHandleMock,
+  async () => (await import("../test/permission-test-composer")).composerHandleMock,
 );
 vi.mock(
   "./model-picker/catalog",
-  async () => (await import("./permission-test-composer")).catalogMock,
+  async () => (await import("../test/permission-test-composer")).catalogMock,
 );
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
-  const { fakeSdk } = await import("./permission-test-composer");
+  const { fakeSdk } = await import("../test/permission-test-composer");
   const sdk = fakeSdk();
   return {
     ...(await importOriginal<typeof import("@get-bb/plugin-sdk/app")>()),

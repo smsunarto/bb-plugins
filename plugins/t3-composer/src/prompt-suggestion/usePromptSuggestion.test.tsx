@@ -4,14 +4,11 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import {
-  experimental_useComposerRenderer as useComposerRenderer,
-  type ExperimentalComposerInput,
-  type ExperimentalComposerRendererApi,
-  type PluginComposerScope,
+import type {
+  ExperimentalComposerInput,
+  ExperimentalComposerRendererApi,
+  PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
-import { ComposerHandleProvider } from "../composer-handle";
-import { PromptBoxInternal } from "../PromptBoxInternal";
 import {
   PROMPT_SUGGESTIONS_SETTING_KEY,
   PROMPT_SUGGESTIONS_TAG,
@@ -284,35 +281,6 @@ describe("t3-composer prompt suggestion UI", () => {
     await waitMacrotask();
     expect(voiceActive.rpcSpy).not.toHaveBeenCalled();
     voiceActive.rendered.unmount();
-
-    // Directly exercise PromptBoxInternal's isCompactLayout gate (app.tsx strips compact).
-    const compactRpcSpy = vi.fn(async () => ({ suggestion: sampleSuggestion }));
-    const scope: PluginComposerScope = { kind: "thread", threadId: "thr-1" };
-    function DirectPromptBox() {
-      const { input } = useComposerRenderer();
-      return createElement(ComposerHandleProvider, null, createElement(PromptBoxInternal, input));
-    }
-    const compactRendered = renderSlot(
-      { id: "direct-compact", component: DirectPromptBox } as never,
-      {},
-      {
-        settings: { [PROMPT_SUGGESTIONS_SETTING_KEY]: true },
-        composer: { scope, text: "" },
-        composerRenderer: makeComposerRenderer(scope, {
-          compact: { when: "always", placeholder: "Follow up" } as never,
-        }),
-        rpc: {
-          starredModels: () => ({ models: [] }),
-          inlinePrompts: () => ({ names: [] }),
-          promptSuggestion: compactRpcSpy,
-        },
-      },
-    );
-    await waitFor(() => {
-      expect(compactRendered.container.querySelector(".ProseMirror")).not.toBeNull();
-    });
-    await waitMacrotask();
-    expect(compactRpcSpy).not.toHaveBeenCalled();
   });
 
   it("shows ghost text matching app.css placeholder tokens, accepts on Tab, dismisses on accept, and ignores IME/Shift+Tab", async () => {

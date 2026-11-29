@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { CompactViewportOverrideProvider } from "@/components/ui/hooks/use-compact-viewport";
-import type { PermissionMode } from "./permission-modes";
+import type { PermissionMode } from "../src/permission-modes";
 import type { ComponentType } from "react";
 
 const ALL = ["accept-edits", "auto", "full"] as const;

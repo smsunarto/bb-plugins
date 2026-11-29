@@ -1,18 +1,11 @@
-import { SaveDraftAction } from "./SaveDraftAction";
-import { ComposerPermissionControl } from "./ComposerPermissionControl";
-import { ComposerModelControls } from "./model-picker/ComposerModelControls";
 import {
   experimental_ComposerRoot as ComposerRoot,
   experimental_FailedVoiceRecordings as FailedVoiceRecordings,
-  experimental_Icon as SdkIcon,
   experimental_ShortcutHint as AppCommandShortcutHint,
   experimental_useComposerCommandSearch as useComposerCommandSearch,
   experimental_useComposerContributions as useComposerContributions,
   experimental_useComposerMentionSearch as useComposerMentionSearch,
   experimental_useComposerRenderer as useComposerRenderer,
-  experimental_readPromptMentionClipboard as readPromptMentionClipboard,
-  experimental_VoiceInputButton as VoiceInputButton,
-  experimental_VoiceRecordingBar as VoiceRecordingBar,
   type ComposerAttachment,
   type ComposerDraft,
   type ComposerDraftSnapshot,
@@ -24,8 +17,7 @@ import {
   type ExperimentalDroppedThreadMention,
   type ExperimentalComposerPromptAction as PromptBoxAction,
 } from "@get-bb/plugin-sdk/app";
-import type { Node as ProseMirrorNode, Slice } from "@tiptap/pm/model";
-import { CommandManager } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { closeHistory } from "@tiptap/pm/history";
 import { TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
@@ -46,33 +38,19 @@ import {
 import {
   commandPillDismissedRangeEnd,
   findActiveTrigger,
-  type ActiveTrigger,
   type TypeaheadTrigger,
 } from "./mentions/find-active-trigger";
 import {
   attachmentMentionGroup,
   typeaheadSuggestionKey,
-  type CommandMenuState,
   type MenuMentionSuggestion,
-  type MentionMenuState,
-  type TypeaheadMenuState,
   type TypeaheadSuggestion,
 } from "./mentions/typeahead-suggestions";
-import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ComposerPopupHost } from "./ComposerPopupHost";
 import { markComposerHost } from "./composer-host";
 import { useComposerHandle } from "./composer-handle";
-import { NewThreadMachineSheet } from "./machine-picker/MachineSheet";
-import {
-  COARSE_POINTER_PROMPT_ACTION_BUTTON_CLASS,
-  COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS,
-} from "@/components/ui/coarse-pointer-sizing";
-import { CHROME_SUBTLE_ICON_BUTTON_FOREGROUND_CLASS } from "@/components/ui/chrome-style-tokens";
 import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@/components/ui/hooks/use-pointer-coarse";
-import { getMediaQuerySnapshot, REDUCED_MOTION_QUERY } from "@/components/ui/hooks/use-media-query";
 import { blurActiveKeyboardInputWithin } from "@/components/ui/overlay-trigger";
 import { isImeComposing, isNonImeKey } from "@/lib/ime-keyboard";
 import { observedBorderBoxBlockSize, observeSharedResize } from "@/lib/shared-resize-observer";
@@ -82,11 +60,9 @@ import {
   promptSuggestionToAccept,
   usePromptSuggestion,
 } from "./prompt-suggestion/usePromptSuggestion";
-import { PromptSuggestionAcceptButton } from "./prompt-suggestion/PromptSuggestionOverlay";
-import { areDraftsEqual, isDraftEmpty } from "./composer-draft";
+import { areDraftsEqual } from "./composer-draft";
 import {
   commandMentionTarget,
-  compareMentions,
   isBuiltinHandoff,
   isImmediateBuiltinCommand,
   mentionInRange,
@@ -94,14 +70,12 @@ import {
   shiftMention,
   type MentionTarget,
 } from "./editor/composer-mentions";
-import { ComposerPlusMenuSlot } from "./PromptBoxActionsMenu";
 import { refreshPromptDecorations } from "./editor/prompt-decoration-extension";
 import { promptEditorExtensions } from "./editor/prompt-editor-extensions";
 import { AttachmentHistory, attachmentHistoryTransaction } from "./editor/attachment-history";
 import {
   cancelPromptThreadLinkPaste,
   createPromptThreadLinkPasteExtension,
-  promptThreadLinkPasteKey,
 } from "./editor/prompt-thread-link-paste";
 import {
   promptEditorClipboardTextFromSlice,
@@ -109,79 +83,37 @@ import {
   promptEditorCopiedSlice,
   promptEditorInlineContentFromValue,
   promptEditorValueFromDoc,
-  promptEditorValueFromSlice,
   type PromptEditorMentionAttrs,
   type PromptEditorValue,
 } from "./editor/prompt-editor-serialization";
-import {
-  exitTrailingBlockquoteBreak,
-  insertParagraphBeforeBlockquote,
-  removeEmptyBlockquotes,
-} from "./editor/prompt-editor-blockquote";
-import { applyPromptParagraphNewline } from "./editor/prompt-editor-paragraph";
+import { removeEmptyBlockquotes } from "./editor/prompt-editor-blockquote";
 import { MentionMenu } from "./mentions/MentionMenu";
 import { inlinePromptMentionTarget, useInlinePromptNames } from "./inline-prompts/useInlinePrompts";
 import { useTypeaheadMenuMaxHeight } from "./useTypeaheadMenuMaxHeight";
-import {
-  findPastedThreadLinkCandidates,
-  type ThreadLinkParser,
-} from "./mentions/pasted-thread-link-candidates";
 import {
   blurPromptEditor,
   COMPOSER_EDITOR_AVAILABLE_HEIGHT_PROPERTY,
   ComposerEditorSlot,
 } from "./ComposerEditorSlot";
-import { isModifierSubmitKeyEvent } from "./modifier-submit-key";
 import { describeSubmitBlocker, submitBlocker } from "./composer-submit-gate";
+import {
+  handlePromptEditorPaste,
+  promptActionCommandFromAction,
+  type PromptActionCommand,
+} from "./prompt-clipboard";
+import { handlePromptEditorKeyDown, type PromptHistorySession } from "./prompt-keydown";
+import {
+  computeNextTriggerState,
+  deriveTypeaheadDisplay,
+  type ComposerMenuState,
+  type DismissedTriggerRange,
+} from "./prompt-trigger-sync";
+import { PromptBoxActionRow } from "./PromptBoxToolbar";
+import { useVoiceActionTransition } from "./useVoiceActionTransition";
 
 const PROMPTBOX_MIN_HEIGHT = 68;
 const DEFAULT_MENTION_TRIGGER = "@";
 const PROMPTBOX_SELECTION_REVEAL_MARGIN = 12;
-const COMPACT_PROMPT_ACTION_BUTTON_CLASS =
-  "size-8 p-0 transition-all [&_[data-icon-root]]:size-4 max-md:pointer-coarse:size-10";
-const RICH_PASTE_BLOCK_TAGS = new Set([
-  "ADDRESS",
-  "ARTICLE",
-  "ASIDE",
-  "BLOCKQUOTE",
-  "DIV",
-  "DD",
-  "DL",
-  "DT",
-  "FIGCAPTION",
-  "FIGURE",
-  "FOOTER",
-  "FORM",
-  "H1",
-  "H2",
-  "H3",
-  "H4",
-  "H5",
-  "H6",
-  "HEADER",
-  "HR",
-  "MAIN",
-  "NAV",
-  "P",
-  "SECTION",
-  "TABLE",
-  "TBODY",
-  "TD",
-  "TFOOT",
-  "TH",
-  "THEAD",
-  "TR",
-]);
-const RICH_PASTE_LIST_MARKER = "- ";
-const RICH_PASTE_IGNORED_TAGS = new Set([
-  "HEAD",
-  "LINK",
-  "META",
-  "NOSCRIPT",
-  "SCRIPT",
-  "STYLE",
-  "TITLE",
-]);
 
 function hasWhitespaceAfterPosition(doc: ProseMirrorNode, position: number): boolean {
   const nextNode = doc.resolve(position).nodeAfter;
@@ -200,8 +132,6 @@ function mentionPillTrailingText(doc: ProseMirrorNode, position: number): string
 
 const COLLAPSING_GRID_CLASS =
   "grid transition-[grid-template-rows] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none";
-const VOICE_ACTION_TRANSITION_MS = 180;
-const PASTED_TEXT_ATTACHMENT_MIN_LENGTH = 5_000;
 
 function uniqueAttachmentName(name: string, takenNames: ReadonlySet<string>): string {
   const extensionStart = name.lastIndexOf(".");
@@ -230,165 +160,6 @@ function withUniqueAttachmentNames(
         });
   });
 }
-type VoiceActionTransition = "entering" | "active" | "exiting";
-
-function shouldFinishVoiceCompletionTransitionImmediately(): boolean {
-  return (
-    getMediaQuerySnapshot(REDUCED_MOTION_QUERY) ||
-    (typeof document !== "undefined" && document.visibilityState === "hidden")
-  );
-}
-
-function suppressTouchCompatibilityClick(ownerDocument: Document) {
-  const clear = () => {
-    window.clearTimeout(timeout);
-    ownerDocument.removeEventListener("click", handleClick, true);
-    ownerDocument.removeEventListener("pointerdown", clear, true);
-    ownerDocument.removeEventListener("keydown", clear, true);
-  };
-  const handleClick = (event: MouseEvent) => {
-    if (event.detail === 0) return;
-    clear();
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  };
-  const timeout = window.setTimeout(clear, 1000);
-  ownerDocument.addEventListener("click", handleClick, true);
-  ownerDocument.addEventListener("pointerdown", clear, true);
-  ownerDocument.addEventListener("keydown", clear, true);
-}
-
-interface PromptSubmitButtonProps {
-  canSubmit: boolean;
-  className: string;
-  disabledReason: string | undefined;
-  icon: string | undefined;
-  isBusy: boolean;
-  isCompact: boolean;
-  label: string | undefined;
-  onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onTouchSubmit: () => void;
-  title: string;
-}
-
-function PromptSubmitButton({
-  canSubmit,
-  className,
-  disabledReason,
-  icon,
-  isBusy,
-  isCompact,
-  label,
-  onClick,
-  onPointerDown,
-  onTouchSubmit,
-  title,
-}: PromptSubmitButtonProps) {
-  const touchRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
-  const suppressTouchClickRef = useRef(false);
-  const button = (
-    <Button
-      data-promptbox-submit-action=""
-      data-t3-composer-submit-kind={icon ?? "ArrowUp"}
-      type="submit"
-      size={isCompact ? "icon" : "sm"}
-      variant="default"
-      aria-label={title}
-      aria-busy={isBusy}
-      disabled={!canSubmit}
-      onPointerDown={(event) => {
-        suppressTouchClickRef.current = false;
-        touchRef.current =
-          event.pointerType === "touch" && event.isPrimary && event.button === 0
-            ? { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
-            : null;
-        onPointerDown(event);
-      }}
-      onPointerMove={(event) => {
-        const touch = touchRef.current;
-        if (
-          touch &&
-          touch.pointerId === event.pointerId &&
-          Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > 10
-        ) {
-          touchRef.current = null;
-          suppressTouchClickRef.current = true;
-        }
-      }}
-      onPointerCancel={() => {
-        if (touchRef.current) suppressTouchClickRef.current = true;
-        touchRef.current = null;
-      }}
-      onPointerUp={(event) => {
-        const touch = touchRef.current;
-        touchRef.current = null;
-        if (!touch || touch.pointerId !== event.pointerId) return;
-        suppressTouchClickRef.current = true;
-        if (!canSubmit) return;
-        const bounds = event.currentTarget.getBoundingClientRect();
-        if (
-          Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > 10 ||
-          event.clientX < bounds.left ||
-          event.clientX >= bounds.right ||
-          event.clientY < bounds.top ||
-          event.clientY >= bounds.bottom
-        ) {
-          return;
-        }
-        suppressTouchCompatibilityClick(event.currentTarget.ownerDocument);
-        onTouchSubmit();
-      }}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={(event) => {
-        if (suppressTouchClickRef.current && event.detail > 0) {
-          event.preventDefault();
-          return;
-        }
-        onClick(event);
-      }}
-      className={cn(className, label !== undefined && !isCompact && "size-auto h-8 gap-1 px-2")}
-    >
-      {isBusy ? (
-        <Icon name="Loading" className="size-4 animate-spin motion-reduce:animate-none" />
-      ) : (
-        <>
-          {icon === undefined || icon === "CornerDownLeft" || icon === "ArrowUp" ? (
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-              <path
-                d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          ) : (
-            <SdkIcon name={icon} className="size-4" />
-          )}
-          {label !== undefined && !isCompact ? (
-            <span data-promptbox-submit-label="">{label}</span>
-          ) : null}
-        </>
-      )}
-    </Button>
-  );
-
-  if (!disabledReason) return button;
-
-  return (
-    <TooltipProvider delayDuration={300}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span data-promptbox-submit-disabled-reason="" className="inline-flex shrink-0">
-            {button}
-          </span>
-        </TooltipTrigger>
-        <TooltipContent side="top">{disabledReason}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  );
-}
 
 interface AttachmentHistoryEntry {
   attachments: readonly ComposerAttachment[] | null;
@@ -402,39 +173,6 @@ function recordAttachmentHistory(view: EditorView, id: string, present: boolean)
   view.dispatch(closeHistory(view.state.tr));
 }
 
-function recordPastedTextHistory(editor: Editor, id: string, value: PromptEditorValue): void {
-  const { view } = editor;
-  const insert = closeHistory(view.state.tr);
-  const from = view.state.selection.from;
-  new CommandManager({ editor })
-    .createChain(insert, true)
-    .insertContent(promptEditorInlineContentFromValue(value))
-    .run();
-  const inserted = view.state.applyTransaction(insert).state;
-  const replaced = inserted.applyTransaction(
-    attachmentHistoryTransaction(
-      inserted.tr.delete(insert.mapping.map(from, -1), inserted.selection.from),
-      id,
-      true,
-    ),
-  ).state;
-  view.updateState(replaced.applyTransaction(closeHistory(replaced.tr)).state);
-}
-
-const PROMPT_STACK_EDGE_CARET_BUTTON_WIDTH_CLASS = "w-6 px-0";
-
-type ComposerMenuState =
-  | { kind: "suggestions"; trigger: ActiveTrigger; revealOnMatch: boolean }
-  | { kind: "plugin"; key: string; open: boolean }
-  | null;
-
-interface DismissedTriggerRange {
-  start: number;
-  end: number;
-  hasLeftRange: boolean;
-  reopenBeforeOffset: number | null;
-}
-
 interface PromptEditorValueKey {
   text: string;
   mentions: readonly ComposerMention[];
@@ -445,23 +183,11 @@ interface PromptEditorSelectionRevealArgs {
   scrollContainer: HTMLElement;
 }
 
-interface ParsedRichClipboardValue {
-  threadLinks: { text: string; literal: boolean }[];
-  hasMentions: boolean;
-  value: PromptEditorValue;
-}
-
 type PromptBoxMouseDownEvent = ReactMouseEvent<HTMLFormElement>;
 
 interface PromptActionInsertionRange {
   from: number;
   to: number;
-}
-
-interface PromptActionCommand {
-  serializedText: string;
-  trailingText: string;
-  target: MentionTarget;
 }
 
 const PROMPTBOX_INTERACTIVE_TARGET_SELECTOR = [
@@ -492,306 +218,6 @@ export function arePromptEditorValuesEqual(
     }
   }
   return true;
-}
-
-function normalizePastedPlainText(text: string): string {
-  return text.replace(/\r\n?/gu, "\n");
-}
-
-function promptActionCommandMentionsFromText(
-  text: string,
-  actions: readonly PromptBoxAction[] | undefined,
-): ComposerMention[] {
-  const mentions: ComposerMention[] = [];
-
-  for (const action of actions ?? []) {
-    const commandAction = promptActionCommandFromAction(action);
-    if (commandAction === null) {
-      continue;
-    }
-
-    let searchStart = 0;
-    while (searchStart < text.length) {
-      const start = text.indexOf(commandAction.serializedText, searchStart);
-      if (start === -1) {
-        break;
-      }
-
-      const end = start + commandAction.serializedText.length;
-      const before = start === 0 ? "" : text[start - 1]!;
-      const after = end >= text.length ? "" : text[end]!;
-      const hasTokenBoundaryBefore = before === "" || /\s/u.test(before);
-      const hasTokenBoundaryAfter = after === "" || /\s/u.test(after);
-
-      if (hasTokenBoundaryBefore && hasTokenBoundaryAfter) {
-        mentions.push(mentionInRange(commandAction.target, start, end));
-      }
-
-      searchStart = end;
-    }
-  }
-
-  return mentions.sort(compareMentions);
-}
-
-function mergeMentions(
-  baseMentions: readonly ComposerMention[],
-  additionalMentions: readonly ComposerMention[],
-): ComposerMention[] {
-  const merged = [...baseMentions].sort(compareMentions);
-
-  for (const additionalMention of additionalMentions) {
-    const overlapsExisting = merged.some(
-      (mention) => additionalMention.from < mention.to && additionalMention.to > mention.from,
-    );
-    if (!overlapsExisting) {
-      merged.push(additionalMention);
-    }
-  }
-
-  return merged.sort(compareMentions);
-}
-
-function withPromptActionCommandMentions(
-  value: PromptEditorValue,
-  promptActions: readonly PromptBoxAction[] | undefined,
-): PromptEditorValue {
-  const promptActionMentions = promptActionCommandMentionsFromText(value.text, promptActions);
-  if (promptActionMentions.length === 0) {
-    return value;
-  }
-
-  return {
-    ...value,
-    mentions: mergeMentions(value.mentions, promptActionMentions),
-  };
-}
-
-function promptEditorValueFromPlainText(
-  text: string,
-  promptActions?: readonly PromptBoxAction[],
-): PromptEditorValue {
-  const normalizedText = normalizePastedPlainText(text);
-  return withPromptActionCommandMentions(
-    {
-      text: normalizedText,
-      mentions: [],
-    },
-    promptActions,
-  );
-}
-
-function promptEditorSliceHasBlockquote(slice: Slice): boolean {
-  let hasBlockquote = false;
-  slice.content.descendants((node) => {
-    if (node.type.name === "blockquote") {
-      hasBlockquote = true;
-      return false;
-    }
-    return true;
-  });
-  return hasBlockquote;
-}
-
-function plainTextHasQuoteLine(text: string): boolean {
-  return normalizePastedPlainText(text)
-    .split("\n")
-    .some((line) => line === ">" || line.startsWith("> "));
-}
-
-function trimTrailingPromptNewlines(value: PromptEditorValue): PromptEditorValue {
-  const text = value.text.replace(/\n+$/u, "");
-  if (text.length === value.text.length) {
-    return value;
-  }
-
-  return {
-    text,
-    mentions: value.mentions.filter((mention) => mention.to <= text.length),
-  };
-}
-
-function promptEditorValueFromRichHtml(
-  html: string,
-  parseLink: ThreadLinkParser,
-): ParsedRichClipboardValue {
-  const document = new DOMParser().parseFromString(html, "text/html");
-  let text = "";
-  let hasMentions = false;
-  let listMarkerPending = false;
-  const mentions: ComposerMention[] = [];
-  const literalRanges: { from: number; to: number }[] = [];
-
-  const flushListMarker = () => {
-    if (!listMarkerPending) {
-      return;
-    }
-    listMarkerPending = false;
-    text += RICH_PASTE_LIST_MARKER;
-  };
-
-  const appendText = (appendedText: string, literal = false) => {
-    if (appendedText.length === 0) {
-      return;
-    }
-    flushListMarker();
-    if (literal)
-      literalRanges.push({
-        from: text.length,
-        to: text.length + appendedText.length,
-      });
-    text += appendedText;
-  };
-
-  const appendNewline = () => {
-    text = text.replace(/[ \t]+$/u, "");
-    if (text.length > 0 && !text.endsWith("\n")) {
-      text += "\n";
-    }
-  };
-
-  const appendCollapsedText = (rawText: string, literal: boolean) => {
-    const collapsedText = rawText.replace(/\s+/gu, " ");
-    if (collapsedText.trim().length === 0) {
-      if (listMarkerPending) {
-        return;
-      }
-      if (text.length > 0 && !/[\s]$/u.test(text)) {
-        appendText(" ");
-      }
-      return;
-    }
-    appendText(collapsedText, literal);
-  };
-
-  const appendClipboardMention = (element: Element): boolean => {
-    const pill = readPromptMentionClipboard(element);
-    if (!pill) {
-      return false;
-    }
-
-    flushListMarker();
-    const start = text.length;
-    appendText(pill.text);
-    mentions.push(mentionInRange(pill.mention, start, text.length));
-    hasMentions = true;
-    return true;
-  };
-
-  const visitChildren = (node: Node, preserveWhitespace: boolean, literal = false) => {
-    for (const childNode of node.childNodes) {
-      visitNode(childNode, preserveWhitespace, literal);
-    }
-  };
-
-  const visitNode = (node: Node, preserveWhitespace: boolean, literal: boolean) => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const rawText = node.textContent ?? "";
-      if (preserveWhitespace) {
-        appendText(normalizePastedPlainText(rawText), literal);
-        return;
-      }
-      appendCollapsedText(rawText, literal);
-      return;
-    }
-
-    if (!(node instanceof Element)) {
-      visitChildren(node, preserveWhitespace, literal);
-      return;
-    }
-
-    const tagName = node.tagName.toUpperCase();
-    literal ||=
-      tagName === "CODE" ||
-      tagName === "BLOCKQUOTE" ||
-      (tagName === "A" && node.getAttribute("href") !== node.textContent?.trim());
-    if (RICH_PASTE_IGNORED_TAGS.has(tagName)) {
-      return;
-    }
-    if (appendClipboardMention(node)) {
-      return;
-    }
-    if (tagName === "BR") {
-      appendNewline();
-      return;
-    }
-    if (tagName === "PRE") {
-      appendNewline();
-      appendText(normalizePastedPlainText(node.textContent ?? ""), true);
-      appendNewline();
-      return;
-    }
-    if (tagName === "LI") {
-      appendNewline();
-      listMarkerPending = true;
-      visitChildren(node, preserveWhitespace, literal);
-      listMarkerPending = false;
-      appendNewline();
-      return;
-    }
-    if (RICH_PASTE_BLOCK_TAGS.has(tagName)) {
-      appendNewline();
-      visitChildren(node, preserveWhitespace, literal);
-      appendNewline();
-      return;
-    }
-
-    visitChildren(node, preserveWhitespace, literal);
-  };
-
-  visitChildren(document.body, false);
-  const threadLinks = findPastedThreadLinkCandidates({
-    text,
-    parseLink,
-  }).map((link) => ({
-    text: link.text,
-    literal: literalRanges.some((range) => range.from < link.to && range.to > link.from),
-  }));
-
-  if (hasMentions) {
-    const trimmedText = text.replace(/\n+$/u, "");
-    return {
-      hasMentions,
-      threadLinks,
-      value: {
-        text: trimmedText,
-        mentions: mentions.filter(
-          (mention) =>
-            mention.from >= 0 && mention.to > mention.from && mention.to <= trimmedText.length,
-        ),
-      },
-    };
-  }
-
-  return {
-    hasMentions,
-    threadLinks,
-    value: {
-      text: text
-        .replace(/[ \t]+\n/gu, "\n")
-        .replace(/\n{3,}/gu, "\n\n")
-        .replace(/^\n+/u, "")
-        .replace(/\n+$/u, ""),
-      mentions: [],
-    },
-  };
-}
-
-function promptEditorValueFromClipboardPaste(
-  clipboardData: DataTransfer | null,
-  promptActions?: readonly PromptBoxAction[],
-  richValue?: ParsedRichClipboardValue | null,
-): PromptEditorValue | null {
-  if (richValue?.hasMentions) {
-    return withPromptActionCommandMentions(richValue.value, promptActions);
-  }
-
-  const plainText = clipboardData?.getData("text/plain") ?? "";
-  if (plainText.length > 0) {
-    return promptEditorValueFromPlainText(plainText, promptActions);
-  }
-
-  return richValue?.value ?? null;
 }
 
 function runAfterClipboardCut(callback: () => void): void {
@@ -900,22 +326,6 @@ function skillsTriggerInsertionRange(
   return { from: selection.from, to: selection.to };
 }
 
-function promptActionCommandFromAction(action: PromptBoxAction): PromptActionCommand | null {
-  if (action.kind === "skills" || !action.command) {
-    return null;
-  }
-
-  const { trigger, name, trailingText } = action.command;
-  return {
-    serializedText: `${trigger}${name}`,
-    trailingText,
-    target: commandMentionTarget(
-      { name, source: "command", origin: "user", argumentHint: null },
-      trigger,
-    ),
-  };
-}
-
 export function suppressPromptEditorAnchorActivation(event: Event): boolean {
   if (!(event.target instanceof Element)) return false;
   if (event.target.closest("a[href]") === null) return false;
@@ -955,13 +365,6 @@ function isIPadHardwareEnterCandidate(event: KeyboardEvent): boolean {
   return isNonImeKey(event, "Enter") && (event.code === "Enter" || event.code === "NumpadEnter");
 }
 
-/** An ArrowUp walk through prompt history; `original` is restored past the newest entry. */
-interface HistorySession {
-  index: number;
-  original: ComposerDraftSnapshot;
-  recalled: ComposerDraftSnapshot;
-}
-
 const NO_ATTACHMENT_CONFIG: NonNullable<ExperimentalComposerInput["attachments"]> = {};
 
 export function PromptBoxInternal({
@@ -982,13 +385,9 @@ export function PromptBoxInternal({
   attachments: attachmentConfig = NO_ATTACHMENT_CONFIG,
   promptActions,
   surface,
-  onCollapse,
-  compact,
   history,
   voice,
 }: ExperimentalComposerInput) {
-  const compactWhen = compact?.when ?? null;
-  const compactPlaceholder = compact?.placeholder;
   const renderer = useComposerRenderer();
   const rendererRef = useRef(renderer);
   rendererRef.current = renderer;
@@ -1034,17 +433,6 @@ export function PromptBoxInternal({
   useLayoutEffect(() => markComposerHost(formRef.current, "data-t3-composer-host"), []);
   const typeaheadMenuRef = useRef<HTMLDivElement>(null);
   const blurAfterPointerSubmitRef = useRef(false);
-  const lastObservedHeightRef = useRef<number | null>(null);
-  useEffect(() => {
-    const formElement = formRef.current;
-    if (!formElement || typeof ResizeObserver === "undefined") return;
-    return observeSharedResize(formElement, {
-      read: () => formElement.getBoundingClientRect().height,
-      write: (height) => {
-        lastObservedHeightRef.current = height;
-      },
-    });
-  }, []);
   useLayoutEffect(() => {
     const formElement = formRef.current;
     const scrollElement = editorScrollContainerRef.current;
@@ -1067,18 +455,6 @@ export function PromptBoxInternal({
       write: capEditor,
     });
   }, [maxHeight]);
-  useLayoutEffect(() => {
-    const formElement = formRef.current;
-    if (!formElement) return;
-    if (compactPlaceholder === undefined) {
-      formElement.style.removeProperty("--promptbox-container-compact-placeholder");
-      return;
-    }
-    formElement.style.setProperty(
-      "--promptbox-container-compact-placeholder",
-      JSON.stringify(compactPlaceholder),
-    );
-  }, [compactPlaceholder]);
   const editorRef = useRef<Editor | null>(null);
   const pasteWithoutFormattingRef = useRef(false);
   const editorScrollContainerRef = useRef<HTMLDivElement>(null);
@@ -1139,140 +515,20 @@ export function PromptBoxInternal({
   }, []);
   const activeTrigger = composerMenu?.kind === "suggestions" ? composerMenu.trigger : null;
   const mentionGroups = mentionSearch.groups;
-  const mentionLoading = mentionSearch.status === "loading";
-  const mentionRefreshing = mentionSearch.refreshing;
-  const mentionError = mentionSearch.status === "error";
   const commandGroups = commandSearch.groups;
-  const commandLoading = commandSearch.status === "loading";
-  const commandRefreshing = commandSearch.refreshing;
-  const commandError = commandSearch.status === "error";
   const [selectedSuggestionKey, setSelectedSuggestionKey] = useState<string | null>(null);
   const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(null);
-  const [historySession, setHistorySession] = useState<HistorySession | null>(null);
+  const [historySession, setHistorySession] = useState<PromptHistorySession | null>(null);
   const failedVoiceRecordings = voice?.failedRecordings ?? [];
-  const isVoiceRecording = voice?.state === "recording";
-  const isVoiceProcessing = voice?.state === "transcribing";
-  const showVoiceActionGroup = isVoiceRecording || isVoiceProcessing;
-  const voiceActionState = isVoiceRecording
-    ? "recording"
-    : isVoiceProcessing
-      ? "transcribing"
-      : null;
-  const lastVoiceActionStateRef = useRef<"recording" | "transcribing">(
-    voiceActionState ?? "recording",
-  );
-  const renderedVoiceActionState = voiceActionState ?? lastVoiceActionStateRef.current;
-  useLayoutEffect(() => {
-    if (voiceActionState !== null) {
-      lastVoiceActionStateRef.current = voiceActionState;
-    }
-  }, [voiceActionState]);
-  const [isVoiceActionPresent, setIsVoiceActionPresent] = useState(showVoiceActionGroup);
-  const [voiceActionTransition, setVoiceActionTransition] = useState<VoiceActionTransition>(
-    showVoiceActionGroup ? "active" : "exiting",
-  );
-  const isVoiceActionVisible = voiceActionTransition === "active";
-  const wasVoiceActionShownRef = useRef(showVoiceActionGroup);
-  const voiceActionRevealFrameRef = useRef<number | null>(null);
-  const voiceActionRemovalTimeoutRef = useRef<number | null>(null);
-  const voiceCompletionTimeoutRef = useRef<number | null>(null);
-  const voiceCompletionPromiseRef = useRef<Promise<void> | null>(null);
-  const voiceCompletionResolveRef = useRef<(() => void) | null>(null);
-
-  useLayoutEffect(() => {
-    const wasVoiceActionShown = wasVoiceActionShownRef.current;
-    wasVoiceActionShownRef.current = showVoiceActionGroup;
-    if (voiceActionRevealFrameRef.current !== null) {
-      window.cancelAnimationFrame(voiceActionRevealFrameRef.current);
-      voiceActionRevealFrameRef.current = null;
-    }
-    if (voiceActionRemovalTimeoutRef.current !== null) {
-      window.clearTimeout(voiceActionRemovalTimeoutRef.current);
-      voiceActionRemovalTimeoutRef.current = null;
-    }
-
-    if (showVoiceActionGroup) {
-      setIsVoiceActionPresent(true);
-      if (wasVoiceActionShown || getMediaQuerySnapshot(REDUCED_MOTION_QUERY)) {
-        setVoiceActionTransition("active");
-        return;
-      }
-      setVoiceActionTransition("entering");
-      voiceActionRevealFrameRef.current = window.requestAnimationFrame(() => {
-        voiceActionRevealFrameRef.current = null;
-        setVoiceActionTransition("active");
-      });
-      return;
-    }
-
-    setVoiceActionTransition("exiting");
-    if (!wasVoiceActionShown) {
-      setIsVoiceActionPresent(false);
-      return;
-    }
-    if (getMediaQuerySnapshot(REDUCED_MOTION_QUERY)) {
-      setIsVoiceActionPresent(false);
-      return;
-    }
-    voiceActionRemovalTimeoutRef.current = window.setTimeout(() => {
-      voiceActionRemovalTimeoutRef.current = null;
-      setIsVoiceActionPresent(false);
-    }, VOICE_ACTION_TRANSITION_MS);
-  }, [showVoiceActionGroup]);
-
-  useEffect(
-    () => () => {
-      if (voiceActionRevealFrameRef.current !== null) {
-        window.cancelAnimationFrame(voiceActionRevealFrameRef.current);
-      }
-      if (voiceActionRemovalTimeoutRef.current !== null) {
-        window.clearTimeout(voiceActionRemovalTimeoutRef.current);
-      }
-      if (voiceCompletionTimeoutRef.current !== null) {
-        window.clearTimeout(voiceCompletionTimeoutRef.current);
-      }
-      voiceCompletionResolveRef.current?.();
-    },
-    [],
-  );
-
-  const playVoiceCompletionTransition = useCallback((): Promise<void> => {
-    if (voiceActionRevealFrameRef.current !== null) {
-      window.cancelAnimationFrame(voiceActionRevealFrameRef.current);
-      voiceActionRevealFrameRef.current = null;
-    }
-    setVoiceActionTransition("exiting");
-    if (shouldFinishVoiceCompletionTransitionImmediately()) {
-      if (voiceCompletionTimeoutRef.current !== null) {
-        window.clearTimeout(voiceCompletionTimeoutRef.current);
-        voiceCompletionTimeoutRef.current = null;
-      }
-      const resolvePendingTransition = voiceCompletionResolveRef.current;
-      voiceCompletionPromiseRef.current = null;
-      voiceCompletionResolveRef.current = null;
-      resolvePendingTransition?.();
-      return Promise.resolve();
-    }
-    if (voiceCompletionPromiseRef.current) {
-      return voiceCompletionPromiseRef.current;
-    }
-
-    const transition = new Promise<void>((resolve) => {
-      voiceCompletionResolveRef.current = resolve;
-      voiceCompletionTimeoutRef.current = window.setTimeout(() => {
-        voiceCompletionTimeoutRef.current = null;
-        voiceCompletionPromiseRef.current = null;
-        voiceCompletionResolveRef.current = null;
-        resolve();
-      }, VOICE_ACTION_TRANSITION_MS);
-    });
-    voiceCompletionPromiseRef.current = transition;
-    return transition;
-  }, []);
-  const showCompactLayout =
-    compact?.when === "always" &&
-    (!showVoiceActionGroup ||
-      (value.trim().length === 0 && attachments.length === 0 && !pendingUploads?.length));
+  const {
+    showVoiceActionGroup,
+    renderedVoiceActionState,
+    isVoiceActionPresent,
+    voiceActionTransition,
+    isVoiceActionVisible,
+    cancelVoiceInput,
+    playVoiceCompletionTransition,
+  } = useVoiceActionTransition(voice);
   const composerKey = composer.key;
   const composerInputLocked = renderer.inputLocked;
   const suggestionThreadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
@@ -1285,14 +541,14 @@ export function PromptBoxInternal({
       isDraftEmpty: value.length === 0 && mentionRanges.length === 0,
       hasAttachments: attachments.length > 0,
       hasPendingUploads: Boolean(pendingUploads?.length),
-      isCompactLayout: showCompactLayout,
+      isCompactLayout: false,
       isVoiceActive: showVoiceActionGroup,
       isDisabled: submitDisabled,
     });
-  const basePlaceholder = showCompactLayout ? compact.placeholder : placeholder;
+  const basePlaceholder = placeholder;
   // Suppress TipTap's CSS placeholder while our ghost-text overlay renders in the same grid cell.
   const effectivePlaceholder = offeredPromptSuggestion !== null ? "" : basePlaceholder;
-  const composerLayout = showCompactLayout ? "compact" : "expanded";
+  const composerLayout = "expanded" as const;
   const composerScopeKey = JSON.stringify(composer.scope);
   const decorationSources = renderer.decorationSources;
   const decorationSourcesRef = useRef(decorationSources);
@@ -1393,6 +649,7 @@ export function PromptBoxInternal({
       void attach(withUniqueAttachmentNames(files, attachmentNamesRef.current)).then((added) => {
         entry.attachments = added;
         if (!entry.present) removeHistoryAttachments(entry, added);
+        return undefined;
       });
     },
     [removeHistoryAttachments],
@@ -1518,75 +775,20 @@ export function PromptBoxInternal({
   const syncTriggerState = useCallback(
     (editor: Editor) => {
       if (composerMenuRef.current?.kind === "plugin" && composerMenuRef.current.open) return;
-      const caretPosition = editor.state.selection.from;
-      let dismissedTrigger = dismissedTriggerRef.current;
-      const isRestoringAppliedMention =
-        isRestoringAppliedMentionRef.current && dismissedTrigger !== null;
-      const detectedTrigger = findActiveTrigger(editor, triggers);
-      const reopensUnmatchedTrigger =
-        dismissedTrigger !== null &&
-        !isRestoringAppliedMention &&
-        !dismissedTrigger.hasLeftRange &&
-        dismissedTrigger.reopenBeforeOffset !== null &&
-        detectedTrigger?.from === dismissedTrigger.start &&
-        caretPosition - dismissedTrigger.start < dismissedTrigger.reopenBeforeOffset;
-      if (reopensUnmatchedTrigger) {
-        dismissedTrigger = null;
-        dismissedTriggerRef.current = null;
-      }
-      if (dismissedTrigger && !isRestoringAppliedMention) {
-        if (!dismissedTrigger.hasLeftRange && detectedTrigger?.from === dismissedTrigger.start) {
-          dismissedTrigger = {
-            ...dismissedTrigger,
-            end: Math.max(dismissedTrigger.end, caretPosition),
-          };
-          dismissedTriggerRef.current = dismissedTrigger;
-        }
-        const isWithinDismissedRange =
-          caretPosition >= dismissedTrigger.start && caretPosition <= dismissedTrigger.end;
-
-        if (!isWithinDismissedRange) {
-          dismissedTriggerRef.current = {
-            ...dismissedTrigger,
-            hasLeftRange: true,
-          };
-        } else if (dismissedTrigger.hasLeftRange) {
-          dismissedTriggerRef.current = null;
-        }
-      }
-
-      const shouldSuppressTrigger = Boolean(
-        dismissedTriggerRef.current &&
-        !dismissedTriggerRef.current.hasLeftRange &&
-        (isRestoringAppliedMention ||
-          (caretPosition >= dismissedTriggerRef.current.start &&
-            caretPosition <= dismissedTriggerRef.current.end)),
+      const result = computeNextTriggerState(
+        editor,
+        triggers,
+        dismissedTriggerRef.current,
+        isRestoringAppliedMentionRef.current,
+        triggerKeyRef.current,
+        composerMenuRef.current,
       );
-
-      const nextTrigger = shouldSuppressTrigger ? null : detectedTrigger;
-      const nextKey = nextTrigger
-        ? `${nextTrigger.kind}:${nextTrigger.from}:${nextTrigger.to}:${nextTrigger.query}`
-        : "";
-      if (nextKey !== triggerKeyRef.current) {
-        triggerKeyRef.current = nextKey;
+      dismissedTriggerRef.current = result.nextDismissed;
+      if (result.triggerKeyChanged) {
+        triggerKeyRef.current = result.nextTriggerKey;
         setSelectedSuggestionKey(null);
       }
-      const previousMenu = composerMenuRef.current;
-      setComposerMenu(
-        nextTrigger
-          ? {
-              kind: "suggestions",
-              trigger: nextTrigger,
-              revealOnMatch:
-                reopensUnmatchedTrigger ||
-                (previousMenu?.kind === "suggestions" &&
-                  previousMenu.revealOnMatch &&
-                  previousMenu.trigger.from === nextTrigger.from),
-            }
-          : previousMenu?.kind === "plugin"
-            ? previousMenu
-            : null,
-      );
+      setComposerMenu(result.nextMenu);
     },
     [setComposerMenu, triggers],
   );
@@ -1725,164 +927,26 @@ export function PromptBoxInternal({
         handleKeyDown: (_view, event) => {
           return handleEditorKeyDownRef.current(event);
         },
-        handlePaste: (view, event, slice) => {
-          const skipThreadLinks = pasteWithoutFormattingRef.current;
-          pasteWithoutFormattingRef.current = false;
-          const html = event.clipboardData?.getData("text/html") ?? "";
-          const parseLink: ThreadLinkParser = (url) => rendererRef.current.threadLinks.parse(url);
-          const richClipboard = html.trim() ? promptEditorValueFromRichHtml(html, parseLink) : null;
-          const threadLinkMetadata = (pastedValue: PromptEditorValue) => {
-            const links = richClipboard?.threadLinks ?? [];
-            if (!links.some((link) => link.literal)) return { skip: skipThreadLinks };
-            const pastedLinks = findPastedThreadLinkCandidates({
-              text: pastedValue.text,
-              parseLink,
-            });
-            if (
-              pastedLinks.length !== links.length ||
-              pastedLinks.some((link, index) => link.text !== links[index]?.text)
-            )
-              return { skip: true };
-            return {
-              skip: skipThreadLinks,
-              literalLinkIndexes: links.flatMap((link, index) => (link.literal ? [index] : [])),
-            };
-          };
-          const attachFiles = onAttachFilesRef.current;
-          const clipboardItems = Array.from(event.clipboardData?.items ?? []);
-          const pastedFiles = clipboardItems
-            .filter((item) => item.kind === "file")
-            .map((item) => item.getAsFile())
-            .filter((file): file is File => file !== null);
-
-          const copiedMessage = skipThreadLinks
-            ? null
-            : rendererRef.current.clipboard.readMessage(html);
-          if (copiedMessage) {
-            event.preventDefault();
-            editorRef.current
-              ?.chain()
-              .focus()
-              .insertContent(
-                promptEditorInlineContentFromValue({
-                  text: copiedMessage.text,
-                  mentions: [],
-                }),
-              )
-              .setMeta("uiEvent", "paste")
-              .setMeta(promptThreadLinkPasteKey, { skip: skipThreadLinks })
-              .run();
-            if (attachFiles) {
-              if (pastedFiles.length > 0) {
-                attachFilesWithHistoryRef.current(pastedFiles);
-              } else {
-                const editor = editorRef.current;
-                const href = window.location.href;
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), 30000);
-                void rendererRef.current.clipboard
-                  .readMessageImage(copiedMessage.imageUrl, controller.signal)
-                  .then((file) => {
-                    if (
-                      editor &&
-                      !editor.isDestroyed &&
-                      editorRef.current === editor &&
-                      window.location.href === href
-                    )
-                      attachFilesWithHistoryRef.current([file]);
-                  })
-                  .catch(() => {
-                    if (
-                      editor &&
-                      !editor.isDestroyed &&
-                      editorRef.current === editor &&
-                      window.location.href === href
-                    )
-                      rendererRef.current.showError("The copied image could not be attached");
-                  })
-                  .finally(() => clearTimeout(timer));
-              }
-            }
-            return true;
-          }
-
-          const plainText = event.clipboardData?.getData("text/plain") ?? "";
-          if (attachFiles && pastedFiles.length > 0) {
-            event.preventDefault();
-            attachFilesWithHistoryRef.current(pastedFiles);
-          } else if (attachFiles && plainText.length >= PASTED_TEXT_ATTACHMENT_MIN_LENGTH) {
-            event.preventDefault();
-            const file = new File([plainText], "Pasted text.txt", {
-              type: "text/plain",
-            });
-            attachFilesWithHistoryRef.current([file], (id, currentEditor) => {
-              const previousDoc = currentEditor.state.doc;
-              recordPastedTextHistory(
-                currentEditor,
-                id,
-                promptEditorValueFromPlainText(plainText, promptActions),
-              );
-              if (currentEditor.state.doc.eq(previousDoc)) return;
-              const nextValue = trimTrailingPromptNewlines(
-                promptEditorValueFromDoc(currentEditor.state.doc),
-              );
-              lastSyncedEditorValueRef.current = nextValue;
-              onChangeRef.current(nextValue.text, nextValue.mentions);
-            });
-            view.focus();
-            return true;
-          }
-
-          const sliceHasBlockquote = promptEditorSliceHasBlockquote(slice);
-          if (sliceHasBlockquote || plainTextHasQuoteLine(plainText)) {
-            event.preventDefault();
-            const pastedValue = trimTrailingPromptNewlines(
-              sliceHasBlockquote
-                ? promptEditorValueFromSlice(slice, view.state.schema)
-                : promptEditorValueFromPlainText(plainText, promptActions),
-            );
-            if (pastedValue.text.length === 0) return true;
-
-            const currentEditor = editorRef.current;
-            const pastedContent = promptEditorContentFromValue(pastedValue).content ?? [];
-            currentEditor
-              ?.chain()
-              .focus()
-              .insertContent(pastedContent)
-              .setMeta("uiEvent", "paste")
-              .setMeta(promptThreadLinkPasteKey, threadLinkMetadata(pastedValue))
-              .run();
-            if (currentEditor && !currentEditor.isDestroyed) {
-              const nextValue = trimTrailingPromptNewlines(
-                promptEditorValueFromDoc(currentEditor.state.doc),
-              );
-              lastSyncedEditorValueRef.current = nextValue;
-              onChangeRef.current(nextValue.text, nextValue.mentions);
-            }
-            return true;
-          }
-
-          const pastedValue = promptEditorValueFromClipboardPaste(
-            event.clipboardData ?? null,
-            promptActions,
-            richClipboard,
-          );
-          if (pastedValue === null) {
-            return attachFiles !== undefined && pastedFiles.length > 0;
-          }
-
-          event.preventDefault();
-          if (pastedValue.text.length === 0) return true;
-
-          editorRef.current
-            ?.chain()
-            .focus()
-            .insertContent(promptEditorInlineContentFromValue(pastedValue))
-            .setMeta("uiEvent", "paste")
-            .setMeta(promptThreadLinkPasteKey, threadLinkMetadata(pastedValue))
-            .run();
-          return true;
-        },
+        handlePaste: (view, event, slice) =>
+          handlePromptEditorPaste(
+            {
+              editorRef,
+              pasteWithoutFormattingRef,
+              onAttachFilesRef,
+              attachFilesWithHistoryRef,
+              lastSyncedEditorValueRef,
+              onChangeRef,
+              promptActions,
+              parseLink: (url) => rendererRef.current.threadLinks.parse(url),
+              readCopiedMessage: (html) => rendererRef.current.clipboard.readMessage(html),
+              readCopiedMessageImage: (imageUrl, signal) =>
+                rendererRef.current.clipboard.readMessageImage(imageUrl, signal),
+              showError: (message) => rendererRef.current.showError(message),
+            },
+            view,
+            event,
+            slice,
+          ),
       },
       onCreate({ editor: createdEditor }) {
         editorRef.current = createdEditor;
@@ -2076,51 +1140,6 @@ export function PromptBoxInternal({
     if (!intact) setHistorySession(null);
   }, [history, historySession]);
 
-  useLayoutEffect(() => {
-    const fromHeight = lastObservedHeightRef.current;
-    const formElement = formRef.current;
-    if (fromHeight === null || !formElement) return;
-    if (getMediaQuerySnapshot(REDUCED_MOTION_QUERY)) return;
-
-    const previousTransition = formElement.style.transition;
-    const previousWillChange = formElement.style.willChange;
-    const previousOverflow = formElement.style.overflow;
-
-    formElement.style.transition = "none";
-    formElement.style.height = "";
-    const toHeight = formElement.getBoundingClientRect().height;
-    if (Math.abs(toHeight - fromHeight) < 0.5) {
-      formElement.style.transition = previousTransition;
-      return;
-    }
-    formElement.style.height = `${fromHeight}px`;
-    formElement.getBoundingClientRect();
-    formElement.style.overflow = "hidden";
-    formElement.style.willChange = "height";
-    formElement.style.transition = "height 240ms cubic-bezier(0.22, 1, 0.36, 1)";
-    formElement.style.height = `${toHeight}px`;
-
-    let isCleanedUp = false;
-    const cleanup = () => {
-      if (isCleanedUp) return;
-      isCleanedUp = true;
-      formElement.style.transition = previousTransition;
-      formElement.style.willChange = previousWillChange;
-      formElement.style.overflow = previousOverflow;
-      formElement.style.height = "";
-      formElement.removeEventListener("transitionend", handleTransitionEnd);
-      window.clearTimeout(fallbackTimeout);
-    };
-    const handleTransitionEnd = (event: TransitionEvent) => {
-      if (event.propertyName !== "height") return;
-      cleanup();
-    };
-    const fallbackTimeout = window.setTimeout(cleanup, 320);
-    formElement.addEventListener("transitionend", handleTransitionEnd);
-
-    return cleanup;
-  }, [compactWhen, showCompactLayout]);
-
   const trimmedValue = value.trim();
   const hasAttachments = attachments.length > 0;
   const hasSubmittableInput = trimmedValue.length > 0 || hasAttachments;
@@ -2158,67 +1177,27 @@ export function PromptBoxInternal({
     );
   }, [activeSuggestions, selectedSuggestionKey]);
   const selectedIndex = Math.max(0, selectedSuggestionIndex);
-
-  const mentionMenuState: MentionMenuState =
-    attachmentGroup !== null
-      ? {
-          kind: "results",
-          groups: composerMentionGroups,
-          refreshing: mentionRefreshing,
-        }
-      : activeMentionQuery.length === 0
-        ? { kind: "hint" }
-        : mentionLoading
-          ? { kind: "loading" }
-          : mentionError
-            ? { kind: "error" }
-            : {
-                kind: "results",
-                groups: mentionGroups,
-                refreshing: mentionRefreshing,
-              };
-
-  const commandMenuState: CommandMenuState = commandLoading
-    ? { kind: "loading" }
-    : commandError
-      ? { kind: "error" }
-      : {
-          kind: "results",
-          groups: commandGroups,
-          refreshing: commandRefreshing,
-        };
-
-  const isCommandTriggerLiteral =
-    activeTriggerKind === "command" &&
-    !commandLoading &&
-    !commandError &&
-    orderedCommandSuggestions.length === 0;
-  const isBareNonDefaultMentionTrigger =
-    activeTrigger?.kind === "mention" &&
-    activeTrigger.char !== DEFAULT_MENTION_TRIGGER &&
-    activeMentionQuery.length === 0;
-  const isUnmatchedMultiwordMention =
-    activeTriggerKind === "mention" &&
-    activeMentionQuery.includes(" ") &&
-    mentionSearch.status === "ready" &&
-    !mentionRefreshing &&
-    activeSuggestions.length === 0;
+  const { isUnmatchedMultiwordMention, showTypeaheadMenu, typeaheadMenuState } =
+    deriveTypeaheadDisplay({
+      composerMenu,
+      activeTrigger,
+      activeMentionQuery,
+      activeSuggestions,
+      orderedCommandSuggestions,
+      attachmentGroup,
+      composerMentionGroups,
+      mentionGroups,
+      mentionStatus: mentionSearch.status,
+      mentionRefreshing: mentionSearch.refreshing,
+      commandGroups,
+      commandStatus: commandSearch.status,
+      commandRefreshing: commandSearch.refreshing,
+      showVoiceActionGroup,
+    });
 
   useEffect(() => {
     if (isUnmatchedMultiwordMention) dismissUnmatchedMention();
   }, [dismissUnmatchedMention, isUnmatchedMultiwordMention]);
-  const isHiddenUntilMatch =
-    composerMenu?.kind === "suggestions" &&
-    composerMenu.revealOnMatch &&
-    activeSuggestions.length === 0;
-
-  const showTypeaheadMenu =
-    !showVoiceActionGroup &&
-    activeTrigger !== null &&
-    !isCommandTriggerLiteral &&
-    !isUnmatchedMultiwordMention &&
-    !isHiddenUntilMatch &&
-    !isBareNonDefaultMentionTrigger;
 
   useTypeaheadMenuMaxHeight(typeaheadMenuRef, showTypeaheadMenu && mentionMenuPlacement === "top");
 
@@ -2231,14 +1210,6 @@ export function PromptBoxInternal({
   const popupOpen =
     composerMenu?.kind === "plugin" && composerMenu.open && popupContribution !== null;
   const composerMenuOpen = popupOpen || showTypeaheadMenu;
-  const typeaheadMenuState: TypeaheadMenuState =
-    activeTrigger?.kind === "command"
-      ? {
-          trigger: "command",
-          char: activeTrigger.char,
-          state: commandMenuState,
-        }
-      : { trigger: "mention", state: mentionMenuState };
 
   useEffect(() => {
     if (selectedSuggestionKey !== null && selectedSuggestionIndex === -1) {
@@ -2717,8 +1688,6 @@ export function PromptBoxInternal({
   const canStartVoiceInput = voice !== undefined && voice.isSupported && !isSubmitting;
   const showVoiceAsPrimaryAction =
     isPointerCoarse && !isAttaching && !hasSubmittableInput && canStartVoiceInput;
-  const showCompactVoiceAction =
-    showCompactLayout && canStartVoiceInput && (!showVoiceAsPrimaryAction || showStop);
   const handleVoicePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLButtonElement>) => {
       if (!isPointerCoarse || event.button !== 0) return;
@@ -2736,14 +1705,6 @@ export function PromptBoxInternal({
     }
     void voice?.start();
   }, [isPointerCoarse, voice]);
-  const cancelVoiceInput = useCallback(() => {
-    if (voiceActionRevealFrameRef.current !== null) {
-      window.cancelAnimationFrame(voiceActionRevealFrameRef.current);
-      voiceActionRevealFrameRef.current = null;
-    }
-    setVoiceActionTransition("exiting");
-    voice?.cancel();
-  }, [voice]);
   const attachmentUploadTitle = "Uploading attachments...";
   const effectiveSubmitTitle = isAttaching
     ? attachmentUploadTitle
@@ -2952,12 +1913,6 @@ export function PromptBoxInternal({
     acceptPromptSuggestion(offeredPromptSuggestion);
   }, [acceptPromptSuggestion, offeredPromptSuggestion]);
 
-  const collapsePromptBox = useCallback(() => {
-    if (!onCollapse) return;
-    blurPromptEditor(editorRef.current);
-    onCollapse();
-  }, [onCollapse]);
-
   const handleAttachmentInputChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
       const fileList = event.target.files;
@@ -2990,173 +1945,36 @@ export function PromptBoxInternal({
   );
 
   const handleEditorKeyDown = useCallback(
-    (event: KeyboardEvent, isOriginalIPadHardwareEnter = false): boolean => {
-      if (isImeComposing(event) || postCompositionKeyDownEvents.has(event)) {
-        return false;
-      }
-      if (dispatchAppCommandKey(event) || handleComposerMenuKeyDown(event)) {
-        return true;
-      }
-      const canSubmitWithEnterKey = !isPointerCoarse || isOriginalIPadHardwareEnter;
-      const currentEditor = editorRef.current;
-      const selection = currentEditor?.state.selection;
-      const hasCollapsedSelection = Boolean(selection?.empty);
-      const hasArrowNavigationModifier =
-        event.shiftKey || event.altKey || event.metaKey || event.ctrlKey;
-      const hasCursorAtEnd =
-        hasCollapsedSelection &&
-        currentEditor !== null &&
-        currentEditor !== undefined &&
-        selection !== undefined &&
-        selection.from >= currentEditor.state.doc.content.size - 1;
-      const hasSelectedHistoryEntry =
-        history !== undefined &&
-        historySession !== null &&
-        areDraftsEqual(history.currentDraft, historySession.recalled);
-      const canNavigateHistory =
-        history !== undefined &&
-        !hasArrowNavigationModifier &&
-        hasCursorAtEnd &&
-        (isDraftEmpty(history.currentDraft) || hasSelectedHistoryEntry);
-      const canNavigateTypeahead =
-        showTypeaheadMenu && !hasArrowNavigationModifier && !canNavigateHistory;
-
-      if (showTypeaheadMenu) {
-        if (event.key === "ArrowDown" && canNavigateTypeahead && activeSuggestions.length > 0) {
-          event.preventDefault();
-          const nextIndex = (selectedIndex + 1) % activeSuggestions.length;
-          const nextSuggestion = activeSuggestions[nextIndex];
-          if (nextSuggestion) {
-            setSelectedSuggestionKey(typeaheadSuggestionKey(nextSuggestion));
-          }
-          return true;
-        }
-        if (event.key === "ArrowUp" && canNavigateTypeahead && activeSuggestions.length > 0) {
-          event.preventDefault();
-          const nextIndex =
-            (selectedIndex + activeSuggestions.length - 1) % activeSuggestions.length;
-          const nextSuggestion = activeSuggestions[nextIndex];
-          if (nextSuggestion) {
-            setSelectedSuggestionKey(typeaheadSuggestionKey(nextSuggestion));
-          }
-          return true;
-        }
-        if ((isNonImeKey(event, "Enter") || event.key === "Tab") && activeSuggestions.length > 0) {
-          event.preventDefault();
-          const selected = activeSuggestions[selectedIndex] ?? activeSuggestions[0];
-          if (selected) {
-            if (isNonImeKey(event, "Enter")) {
-              chooseSuggestion(selected);
-            } else {
-              applyTrigger(selected);
-            }
-          }
-          return true;
-        }
-      }
-
-      if (isNonImeKey(event, "Escape")) {
-        if (offeredPromptSuggestion !== null && valueRef.current.length === 0) {
-          event.preventDefault();
-          dismissPromptSuggestion();
-          return true;
-        }
-        if (onEscape) {
-          onEscape();
-          return true;
-        }
-        blurPromptEditor(currentEditor);
-        return true;
-      }
-
-      if (
-        isNonImeKey(event, "Tab") &&
-        !showTypeaheadMenu &&
-        !event.shiftKey &&
-        !event.altKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        offeredPromptSuggestion !== null
-      ) {
-        if (acceptPromptSuggestion(offeredPromptSuggestion)) {
-          event.preventDefault();
-          return true;
-        }
-      }
-
-      if (history) {
-        if (event.key === "ArrowUp" && canNavigateHistory && history.entries.length > 0) {
-          event.preventDefault();
-          const index =
-            historySession === null
-              ? 0
-              : Math.min(historySession.index + 1, history.entries.length - 1);
-          const recalled = history.entries[index];
-          setHistorySession({
-            index,
-            original: historySession?.original ?? history.currentDraft,
-            recalled,
-          });
-          applyHistoryDraft(recalled);
-          return true;
-        }
-
-        if (event.key === "ArrowDown" && canNavigateHistory && historySession !== null) {
-          event.preventDefault();
-          if (historySession.index === 0) {
-            applyHistoryDraft(historySession.original);
-            setHistorySession(null);
-            return true;
-          }
-          const index = historySession.index - 1;
-          const recalled = history.entries[index];
-          setHistorySession({ ...historySession, index, recalled });
-          applyHistoryDraft(recalled);
-          return true;
-        }
-      }
-
-      if (isModifierSubmitKeyEvent(event) && onModifierSubmit) {
-        event.preventDefault();
-        submitModifierPrompt();
-        return true;
-      }
-
-      const isBlockquoteExitKey =
-        isNonImeKey(event, "Enter") &&
-        event.shiftKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !event.ctrlKey;
-      if (
-        isBlockquoteExitKey &&
-        currentEditor &&
-        (insertParagraphBeforeBlockquote(currentEditor) ||
-          exitTrailingBlockquoteBreak(currentEditor))
-      ) {
-        event.preventDefault();
-        return true;
-      }
-
-      const isPromptNewlineKey =
-        isNonImeKey(event, "Enter") &&
-        !event.metaKey &&
-        !event.altKey &&
-        !event.ctrlKey &&
-        (event.shiftKey || !canSubmitWithEnterKey);
-      if (isPromptNewlineKey && currentEditor && applyPromptParagraphNewline(currentEditor)) {
-        event.preventDefault();
-        return true;
-      }
-
-      if (!canSubmitWithEnterKey) return false;
-      const isSubmitKey = isNonImeKey(event, "Enter") && !event.shiftKey;
-
-      if (!isSubmitKey) return false;
-      event.preventDefault();
-      submitPrompt();
-      return true;
-    },
+    (event: KeyboardEvent, isOriginalIPadHardwareEnter = false): boolean =>
+      handlePromptEditorKeyDown(
+        {
+          editor: editorRef.current,
+          valueLength: valueRef.current.length,
+          isPointerCoarse,
+          postCompositionKeyDownEvents,
+          dispatchAppCommandKey,
+          handleComposerMenuKeyDown,
+          showTypeaheadMenu,
+          activeSuggestions,
+          selectedIndex,
+          setSelectedSuggestionKey,
+          chooseSuggestion,
+          applyTrigger,
+          offeredPromptSuggestion,
+          dismissPromptSuggestion,
+          acceptPromptSuggestion,
+          onEscape,
+          history,
+          historySession,
+          setHistorySession,
+          applyHistoryDraft,
+          hasModifierSubmit: Boolean(onModifierSubmit),
+          submitModifierPrompt,
+          submitPrompt,
+        },
+        event,
+        isOriginalIPadHardwareEnter,
+      ),
     [
       acceptPromptSuggestion,
       activeSuggestions,
@@ -3184,17 +2002,14 @@ export function PromptBoxInternal({
     handleEditorKeyDownRef.current = handleEditorKeyDown;
   }, [handleEditorKeyDown]);
 
-  useEffect(() => {
-    if (!showVoiceActionGroup || !voice) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isNonImeKey(event, "Escape")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      cancelVoiceInput();
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [cancelVoiceInput, showVoiceActionGroup, voice]);
+  const draftSaveAvailable = contributions.sendMenuItems.some(
+    ({ pluginId, item }) => pluginId === "drafts" && item.id === "drafts",
+  );
+  const submitDisabledTooltip = !canSubmit
+    ? isAttaching
+      ? attachmentUploadTitle
+      : submitDisabledReason
+    : undefined;
 
   return (
     // The form delegates keys and presses from the editor and controls inside it.
@@ -3203,8 +2018,6 @@ export function PromptBoxInternal({
       ref={formRef}
       data-promptbox=""
       data-t3-composer=""
-      data-promptbox-compact={showCompactLayout ? "" : undefined}
-      data-promptbox-collapsed={compact === undefined ? undefined : ""}
       data-promptbox-voice-active={showVoiceActionGroup ? "" : undefined}
       onSubmit={handleSubmit}
       onKeyDown={(event) => handleComposerMenuKeyDown(event.nativeEvent)}
@@ -3219,7 +2032,7 @@ export function PromptBoxInternal({
         if (!event.dataTransfer?.files || event.dataTransfer.files.length === 0) return;
         attachFilesWithHistory(Array.from(event.dataTransfer.files));
       }}
-      className={cn("group/promptbox relative w-full", showCompactLayout && "overflow-hidden")}
+      className="group/promptbox relative w-full"
     >
       <input
         ref={attachmentInputRef}
@@ -3253,20 +2066,18 @@ export function PromptBoxInternal({
       ) : null}
       <div
         data-promptbox-layout=""
-        className={cn(COLLAPSING_GRID_CLASS, showCompactLayout && "relative")}
+        className={COLLAPSING_GRID_CLASS}
         style={{ gridTemplateRows: "1fr" }}
       >
         <div
           data-promptbox-main=""
           className={cn(
             "min-h-0 overflow-hidden transition-opacity duration-[180ms] motion-reduce:transition-none",
-            showCompactLayout && "relative flex h-12 items-center",
             showVoiceActionGroup && "pointer-events-none",
           )}
         >
-          {showCompactLayout ? (
+          <div data-promptbox-expanded-only="" inert={showVoiceActionGroup ? true : undefined}>
             <AttachmentPreview
-              compact
               attachments={attachments}
               pendingUploads={pendingUploads}
               attachmentProjectId={attachmentProjectId}
@@ -3274,305 +2085,95 @@ export function PromptBoxInternal({
               onExpandedImageIndexChange={setExpandedImageIndex}
               onRemoveAttachment={onUpdateAttachments ? removeAttachment : undefined}
             />
-          ) : null}
-          {!showCompactLayout ? (
-            <>
-              <div data-promptbox-expanded-only="" inert={showVoiceActionGroup ? true : undefined}>
-                <AttachmentPreview
-                  attachments={attachments}
-                  pendingUploads={pendingUploads}
-                  attachmentProjectId={attachmentProjectId}
-                  expandedImageIndex={expandedImageIndex}
-                  onExpandedImageIndexChange={setExpandedImageIndex}
-                  onRemoveAttachment={onUpdateAttachments ? removeAttachment : undefined}
-                />
-
-                {attachmentError ? (
-                  <div className="mx-3 mb-1 mt-1 text-xs text-destructive">{attachmentError}</div>
-                ) : null}
-              </div>
-            </>
-          ) : null}
-          <div
-            data-promptbox-input-region=""
-            aria-hidden={showCompactLayout && showVoiceActionGroup ? true : undefined}
-            className={cn(
-              "relative",
-              showCompactLayout && "min-w-0 flex-1",
-              showCompactLayout && showVoiceActionGroup && "invisible",
-            )}
-          >
-            {!showCompactLayout ? (
-              <>
-                <div data-promptbox-expanded-only="">
-                  <AppCommandShortcutHint
-                    shortcut={focusComposerShortcut}
-                    className={cn(
-                      "absolute top-2 z-20 group-focus-within/promptbox:hidden",
-                      onCollapse ? "right-10" : "right-2",
-                    )}
-                  />
-                </div>
-                {onCollapse ? (
-                  <div
-                    data-promptbox-expanded-only=""
-                    data-promptbox-standard-actions=""
-                    inert={showVoiceActionGroup ? true : undefined}
-                    className="absolute right-3 top-2 z-20 flex items-center"
-                  >
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                      }}
-                      onClick={collapsePromptBox}
-                      aria-label="Collapse prompt box"
-                      className={cn(
-                        CHROME_SUBTLE_ICON_BUTTON_FOREGROUND_CLASS,
-                        COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS,
-                        PROMPT_STACK_EDGE_CARET_BUTTON_WIDTH_CLASS,
-                      )}
-                    >
-                      <Icon name="ChevronDown" className="size-3.5" />
-                    </Button>
-                  </div>
-                ) : null}
-              </>
+            {attachmentError ? (
+              <div className="mx-3 mb-1 mt-1 text-xs text-destructive">{attachmentError}</div>
             ) : null}
+          </div>
+          <div data-promptbox-input-region="" className="relative">
+            <div data-promptbox-expanded-only="">
+              <AppCommandShortcutHint
+                shortcut={focusComposerShortcut}
+                className="absolute right-2 top-2 z-20 group-focus-within/promptbox:hidden"
+              />
+            </div>
             <ComposerEditorSlot
               editor={editor}
               scrollContainerRef={editorScrollContainerRef}
               inputLocked={composerInputLocked}
-              isCompactLayout={showCompactLayout}
+              isCompactLayout={false}
               minHeight={minHeight}
               layout={surface === "new-thread" ? "root-compose" : "thread"}
               resolveMentionLink={mentionResolveLink}
               promptSuggestion={offeredPromptSuggestion}
             />
           </div>
-
-          <>
-            <ComposerRoot
-              rootRef={formRef}
-              editor={composerEditor}
-              menuRef={typeaheadMenuRef}
-              menuOpen={composerMenuOpen}
-            />
-            <ComposerPopupHost
-              open={composerMenuOpen}
-              placement={mentionMenuPlacement}
-              label={popupContribution?.popup.label ?? "Suggestions"}
-              interactive={popupContribution !== null}
-              popupKey={popupContribution?.key ?? null}
-              popupRef={typeaheadMenuRef}
-              composerRef={formRef}
-              onClose={dismissComposerMenu}
-            >
-              {popupContribution !== null ? (
-                <contributions.Popup
-                  key={popupContribution.key}
-                  contribution={popupContribution}
-                  onClose={() => dismissComposerMenu(true)}
-                />
-              ) : (
-                <MentionMenu
-                  state={typeaheadMenuState}
-                  selectedIndex={selectedIndex}
-                  onApply={chooseSuggestion}
-                  onDismiss={isPointerCoarse ? dismissComposerMenu : undefined}
-                />
-              )}
-            </ComposerPopupHost>
-          </>
-
-          <>
-            <div
-              data-promptbox-action-row=""
-              className={cn(
-                "relative flex shrink-0 select-none flex-row flex-wrap items-center gap-3 px-3 pb-2 pt-1",
-                showCompactLayout && "flex-nowrap gap-0 p-0 pr-2",
-                showCompactLayout && showVoiceActionGroup && "absolute inset-0",
-              )}
-            >
-              {voice && isVoiceActionPresent ? (
-                <div
-                  data-promptbox-voice-controls=""
-                  data-voice-transition={voiceActionTransition}
-                  inert={isVoiceActionVisible ? undefined : true}
-                  aria-hidden={isVoiceActionVisible ? undefined : true}
-                  className={cn(
-                    "absolute inset-0 z-10 min-w-0 origin-center transition-[opacity,transform] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] will-change-[opacity,transform] motion-reduce:transition-none",
-                    isVoiceActionVisible
-                      ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
-                      : "pointer-events-none translate-y-1 scale-[0.985] opacity-0",
-                  )}
-                >
-                  <VoiceRecordingBar
-                    isCompact={showCompactLayout}
-                    state={renderedVoiceActionState}
-                    delivery={voice.delivery}
-                    stream={voice.stream}
-                    microphoneWarning={voice.microphoneWarning}
-                    submitIcon={submitIcon ?? "ArrowUp"}
-                    onConfirm={voice.stop}
-                    onSend={voice.send}
-                    onCancel={cancelVoiceInput}
-                  />
-                </div>
-              ) : null}
-              {!showCompactLayout ? (
-                <div
-                  data-promptbox-expanded-only=""
-                  data-promptbox-standard-actions=""
-                  className={cn(
-                    "flex min-w-9 flex-1 flex-row items-center gap-1 transition-[opacity,transform] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
-                    showVoiceActionGroup
-                      ? "pointer-events-none translate-y-1 opacity-0"
-                      : "translate-y-0 opacity-100",
-                  )}
-                  inert={showVoiceActionGroup ? true : undefined}
-                >
-                  <ComposerPlusMenuSlot
-                    actions={promptActions}
-                    onAttach={onAttachFiles ? () => attachmentInputRef.current?.click() : undefined}
-                    onAction={applyPromptAction}
-                  />
-                  <div data-t3-composer-controls="" aria-live="polite">
-                    <ComposerModelControls fallback={executionControls} />
-                  </div>
-                  <ComposerPermissionControl />
-                  {surface === "new-thread" ? <NewThreadMachineSheet anchor={formRef} /> : null}
-                  <contributions.Actions />
-                </div>
-              ) : null}
-              <div
-                data-promptbox-standard-actions=""
-                className={cn(
-                  "flex min-w-0 max-w-full shrink-0 flex-row flex-wrap items-center justify-end gap-1 transition-[opacity,transform] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
-                  showVoiceActionGroup
-                    ? "pointer-events-none translate-y-1 opacity-0"
-                    : "translate-y-0 opacity-100",
-                )}
-                inert={showVoiceActionGroup ? true : undefined}
-              >
-                <>
-                  <span data-t3-composer-save-action="" className="contents">
-                    <SaveDraftAction
-                      available={contributions.sendMenuItems.some(
-                        ({ pluginId, item }) => pluginId === "drafts" && item.id === "drafts",
-                      )}
-                    />
-                  </span>
-                  {compactBeforeSend}
-                  {!showCompactLayout || showCompactVoiceAction ? (
-                    <>
-                      {voice && !showVoiceActionGroup && (!showVoiceAsPrimaryAction || showStop) ? (
-                        <VoiceInputButton
-                          data-t3-composer-voice=""
-                          warning={voice?.microphoneWarning ?? null}
-                          data-promptbox-expanded-only={showCompactLayout ? undefined : ""}
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          aria-label={
-                            !voice.isSupported ? voice.unsupportedMessage : "Start voice input"
-                          }
-                          disabled={!canStartVoiceInput}
-                          onPointerDown={handleVoicePointerDown}
-                          onClick={startVoiceInput}
-                          className={
-                            showCompactLayout
-                              ? COMPACT_PROMPT_ACTION_BUTTON_CLASS
-                              : COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS
-                          }
-                        >
-                          <Icon name="Mic" className="size-4" />
-                        </VoiceInputButton>
-                      ) : null}
-                    </>
-                  ) : null}
-                  {offeredPromptSuggestion !== null ? (
-                    <PromptSuggestionAcceptButton
-                      isPointerCoarse={isPointerCoarse}
-                      onAccept={handleAcceptOfferedPromptSuggestion}
-                    />
-                  ) : null}
-                  <div
-                    data-promptbox-submit-group=""
-                    className="flex shrink-0 flex-row items-center"
-                  >
-                    {showStop ? (
-                      <Button
-                        data-promptbox-submit-action=""
-                        type="button"
-                        size="icon"
-                        variant="secondary"
-                        aria-label="Stop run"
-                        data-t3-composer-stop=""
-                        onPointerDown={(event) => event.preventDefault()}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={onStop}
-                        className={
-                          showCompactLayout
-                            ? COMPACT_PROMPT_ACTION_BUTTON_CLASS
-                            : COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS
-                        }
-                      >
-                        <Icon name="Square" className="size-3.5 fill-current [&_path]:stroke-0" />
-                      </Button>
-                    ) : showVoiceAsPrimaryAction ? (
-                      <VoiceInputButton
-                        data-t3-composer-voice=""
-                        warning={voice?.microphoneWarning ?? null}
-                        data-promptbox-submit-action=""
-                        type="button"
-                        size={showCompactLayout ? "icon" : "sm"}
-                        variant="default"
-                        aria-label="Start voice input"
-                        onPointerDown={handleVoicePointerDown}
-                        onClick={startVoiceInput}
-                        className={cn(
-                          showCompactLayout
-                            ? COMPACT_PROMPT_ACTION_BUTTON_CLASS
-                            : ["ml-1", COARSE_POINTER_PROMPT_ACTION_BUTTON_CLASS],
-                          "transition-colors",
-                        )}
-                      >
-                        <Icon name="Mic" className="size-4" />
-                      </VoiceInputButton>
-                    ) : (
-                      <PromptSubmitButton
-                        canSubmit={canSubmit}
-                        icon={submitIcon}
-                        label={submitLabel}
-                        className={cn(
-                          showCompactLayout
-                            ? COMPACT_PROMPT_ACTION_BUTTON_CLASS
-                            : ["ml-1", COARSE_POINTER_PROMPT_ACTION_BUTTON_CLASS],
-                          "transition-colors",
-                        )}
-                        disabledReason={
-                          !canSubmit
-                            ? isAttaching
-                              ? attachmentUploadTitle
-                              : submitDisabledReason
-                            : undefined
-                        }
-                        isBusy={isSubmitting || isAttaching}
-                        isCompact={showCompactLayout}
-                        onPointerDown={handleSubmitPointerDown}
-                        onClick={handleSubmitClick}
-                        onTouchSubmit={handleTouchSubmit}
-                        title={effectiveSubmitTitle}
-                      />
-                    )}
-                  </div>
-                </>
-              </div>
-            </div>
-          </>
+          <ComposerRoot
+            rootRef={formRef}
+            editor={composerEditor}
+            menuRef={typeaheadMenuRef}
+            menuOpen={composerMenuOpen}
+          />
+          <ComposerPopupHost
+            open={composerMenuOpen}
+            placement={mentionMenuPlacement}
+            label={popupContribution?.popup.label ?? "Suggestions"}
+            interactive={popupContribution !== null}
+            popupKey={popupContribution?.key ?? null}
+            popupRef={typeaheadMenuRef}
+            composerRef={formRef}
+            onClose={dismissComposerMenu}
+          >
+            {popupContribution !== null ? (
+              <contributions.Popup
+                key={popupContribution.key}
+                contribution={popupContribution}
+                onClose={() => dismissComposerMenu(true)}
+              />
+            ) : (
+              <MentionMenu
+                state={typeaheadMenuState}
+                selectedIndex={selectedIndex}
+                onApply={chooseSuggestion}
+                onDismiss={isPointerCoarse ? dismissComposerMenu : undefined}
+              />
+            )}
+          </ComposerPopupHost>
+          <PromptBoxActionRow
+            formRef={formRef}
+            surface={surface}
+            executionControls={executionControls}
+            compactBeforeSend={compactBeforeSend}
+            promptActions={promptActions}
+            onAttachClick={onAttachFiles ? () => attachmentInputRef.current?.click() : undefined}
+            onApplyPromptAction={applyPromptAction}
+            ActionsSlot={contributions.Actions}
+            draftSaveAvailable={draftSaveAvailable}
+            voice={voice}
+            isVoiceActionPresent={isVoiceActionPresent}
+            isVoiceActionVisible={isVoiceActionVisible}
+            voiceActionTransition={voiceActionTransition}
+            renderedVoiceActionState={renderedVoiceActionState}
+            showVoiceActionGroup={showVoiceActionGroup}
+            canStartVoiceInput={canStartVoiceInput}
+            showVoiceAsPrimaryAction={showVoiceAsPrimaryAction}
+            onVoicePointerDown={handleVoicePointerDown}
+            onStartVoiceInput={startVoiceInput}
+            onCancelVoiceInput={cancelVoiceInput}
+            offeredPromptSuggestion={offeredPromptSuggestion}
+            isPointerCoarse={isPointerCoarse}
+            onAcceptPromptSuggestion={handleAcceptOfferedPromptSuggestion}
+            showStop={showStop}
+            onStop={onStop}
+            canSubmit={canSubmit}
+            submitIcon={submitIcon}
+            submitLabel={submitLabel}
+            submitDisabledReason={submitDisabledTooltip}
+            isBusy={isSubmitting || isAttaching}
+            submitTitle={effectiveSubmitTitle}
+            onSubmitPointerDown={handleSubmitPointerDown}
+            onSubmitClick={handleSubmitClick}
+            onTouchSubmit={handleTouchSubmit}
+          />
         </div>
       </div>
     </form>
