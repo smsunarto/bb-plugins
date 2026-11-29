@@ -3575,7 +3575,8 @@ diffs-container {
 
 /* MessageScrollerButton: circular floating control, 36px desktop / 44px phone.
  * At 3x DPR, keep the inset hairline ring alongside --shadow-sm so the edge
- * never vanishes when @layer utilities sets border-width: 0. */
+ * never vanishes when @layer utilities sets border-width: 0. Clear bb's
+ * alpha-mask shine sweep while active so the arrow stays at full --foreground. */
 .dark button[aria-label="Scroll to latest event"] {
   width: 36px;
   height: 36px;
@@ -3583,6 +3584,12 @@ diffs-container {
   background-color: var(--background);
   color: var(--foreground);
   box-shadow: var(--shadow-sm);
+}
+
+.dark button[aria-label="Scroll to latest event"] .animate-shine-icon {
+  -webkit-mask-image: none;
+  mask-image: none;
+  will-change: auto;
 }
 
 @media (min-resolution: 2.5dppx) {

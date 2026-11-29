@@ -40,6 +40,7 @@ const hostTailwind = `
   .pb-1 { padding-bottom: 4px; }
   .pt-0\\.5 { padding-top: 2px; }
   .space-y-1 > :not(:last-child) { margin-block-end: 4px; }
+  .animate-shine-icon { -webkit-mask-image: url("./shine-sweep.png"); mask-image: url("./shine-sweep.png"); will-change: transform; }
 }
 `;
 
@@ -196,58 +197,51 @@ function matchesWithHover(el: Element, selector: string, hovered: Element | null
   }
 }
 
+interface CascadeCandidate {
+  value: string;
+  layered: boolean;
+  spec: [number, number, number];
+  sheet: number;
+  order: number;
+}
+
+function stripMatchingPseudo(selector: string, pseudo?: "::before" | "::after"): string | null {
+  if (pseudo) return selector.endsWith(pseudo) ? selector.slice(0, -pseudo.length) : null;
+  if (selector.endsWith("::before") || selector.endsWith("::after")) return null;
+  return selector;
+}
+
+function outranks(candidate: CascadeCandidate, winner: CascadeCandidate): boolean {
+  // Unlayered (false=0) always beats layered (true=1); otherwise compare specificity, then sheet/source order.
+  if (winner.layered !== candidate.layered) return winner.layered;
+  const specDiff = compareSpec(candidate.spec, winner.spec);
+  if (specDiff !== 0) return specDiff > 0;
+  if (candidate.sheet !== winner.sheet) return candidate.sheet > winner.sheet;
+  return candidate.order > winner.order;
+}
+
 function resolvedProp(
   el: Element,
   prop: string,
   env: MediaEnv,
   pseudo?: "::before" | "::after",
 ): string | undefined {
-  let winner: {
-    value: string;
-    layered: boolean;
-    spec: [number, number, number];
-    sheet: number;
-    order: number;
-  } | null = null;
+  let winner: CascadeCandidate | null = null;
   for (const rule of allRules) {
-    if (!rule.declarations.has(prop)) continue;
+    const value = rule.declarations.get(prop);
+    if (value === undefined) continue;
     if (!rule.atRules.every((at) => matchesMedia(at, env))) continue;
-    const hasBefore = rule.selector.endsWith("::before");
-    const hasAfter = rule.selector.endsWith("::after");
-    if (pseudo === "::before" && !hasBefore) continue;
-    if (pseudo === "::after" && !hasAfter) continue;
-    if (!pseudo && (hasBefore || hasAfter)) continue;
-    const baseSelector = pseudo ? rule.selector.slice(0, -pseudo.length) : rule.selector;
-    if (!matchesWithHover(el, baseSelector, env.hovered ?? null)) continue;
+    const baseSelector = stripMatchingPseudo(rule.selector, pseudo);
+    if (!baseSelector || !matchesWithHover(el, baseSelector, env.hovered ?? null)) continue;
 
-    const layered = rule.atRules.some((a) => a.startsWith("@layer"));
-    const spec = specificity(rule.selector);
-    const candidate = {
-      value: rule.declarations.get(prop)!,
-      layered,
-      spec,
+    const candidate: CascadeCandidate = {
+      value,
+      layered: rule.atRules.some((a) => a.startsWith("@layer")),
+      spec: specificity(rule.selector),
       sheet: rule.sheet,
       order: rule.order,
     };
-    if (!winner) {
-      winner = candidate;
-      continue;
-    }
-    // Unlayered (false=0) always beats layered (true=1); otherwise compare specificity, then sheet/source order.
-    const layerDiff = Number(winner.layered) - Number(candidate.layered);
-    if (layerDiff > 0) {
-      winner = candidate;
-    } else if (layerDiff === 0) {
-      const specDiff = compareSpec(candidate.spec, winner.spec);
-      if (
-        specDiff > 0 ||
-        (specDiff === 0 &&
-          (candidate.sheet > winner.sheet ||
-            (candidate.sheet === winner.sheet && candidate.order > winner.order)))
-      ) {
-        winner = candidate;
-      }
-    }
+    if (!winner || outranks(candidate, winner)) winner = candidate;
   }
   return winner?.value;
 }
@@ -754,7 +748,9 @@ describe("bb Monokai shadcn Base UI AI Elements surfaces", () => {
             </div></div></div>
           </div>
         </div>
-        <button type="button" aria-label="Scroll to latest event" id="scroll-btn" class="size-8 rounded-full border border-border bg-background"></button>
+        <button type="button" aria-label="Scroll to latest event" id="scroll-btn" class="size-8 rounded-full border border-border bg-background">
+          <svg data-icon="ArrowDown" data-icon-root="" id="scroll-arrow-active" class="size-4 animate-shine-icon"></svg>
+        </button>
       `;
 
       // 1. User Bubble: shared 6% user surface (--agent-surface-background) per CONTRACT.md, borderless 24px pill.
@@ -801,15 +797,26 @@ describe("bb Monokai shadcn Base UI AI Elements surfaces", () => {
       expect(resolvedProp(copyMsgBtn, "inset", DESKTOP, "::before")).toBe("-3px");
       expect(resolvedProp(copyMsgBtn.querySelector("svg")!, "width", DESKTOP)).toBe("14px");
 
-      // 4. ScrollToBottomButton: 36px desktop, 44px phone, and keeps inset hairline ring at 3x DPR.
+      // 4. ScrollToBottomButton: 36px desktop, 44px phone, inset hairline ring at 3x DPR,
+      // and clears the active shine mask so the arrow stays full var(--foreground).
       const scrollBtn = document.getElementById("scroll-btn")!;
+      const scrollArrowActive = document.getElementById("scroll-arrow-active")!;
       expect(resolvedProp(scrollBtn, "width", DESKTOP)).toBe("36px");
       expect(resolvedProp(scrollBtn, "width", PHONE_3X)).toBe("44px");
       expect(resolvedProp(scrollBtn, "height", PHONE_3X)).toBe("44px");
+      expect(resolvedProp(scrollBtn, "color", DESKTOP)).toBe("var(--foreground)");
+      expect(resolvedProp(scrollBtn, "color", PHONE_3X)).toBe("var(--foreground)");
+      expect(resolvedProp(scrollBtn, "background-color", DESKTOP)).toBe("var(--background)");
+      expect(resolvedProp(scrollBtn, "background-color", { ...DESKTOP, hovered: scrollBtn })).toBe(
+        "var(--surface-raised-solid)",
+      );
       expect(resolvedProp(scrollBtn, "box-shadow", PHONE_3X)).toContain(
         "inset 0 0 0 var(--hairline-ring-width) var(--border)",
       );
       expect(resolvedProp(scrollBtn, "box-shadow", PHONE_3X)).toContain("var(--shadow-sm)");
+      expect(resolvedProp(scrollArrowActive, "mask-image", PHONE_3X)).toBe("none");
+      expect(resolvedProp(scrollArrowActive, "-webkit-mask-image", PHONE_3X)).toBe("none");
+      expect(resolvedProp(scrollArrowActive, "will-change", PHONE_3X)).toBe("auto");
 
       // 5. Trace triggers: unboxed, hover brightens verb & arg, preserves file link accent, 44px phone hit target, no transition override.
       const okBtn = document.getElementById("ok-cmd-btn")!;
@@ -1008,6 +1015,9 @@ describe("bb Monokai shadcn Base UI AI Elements surfaces", () => {
       expect(resolvedProp(bubble, "border-radius", DESKTOP)).toBe("12px");
       expect(resolvedProp(asstCode, "border-radius", DESKTOP)).toBe("6px");
       expect(resolvedProp(okBtn, "width", DESKTOP)).toBeUndefined();
+      expect(resolvedProp(scrollArrowActive, "mask-image", PHONE_3X)).toBe(
+        'url("./shine-sweep.png")',
+      );
     } finally {
       document.body.innerHTML = "";
       document.documentElement.className = "";
