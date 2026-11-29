@@ -238,6 +238,8 @@ export const MIGRATIONS: readonly string[] = [
   // and classified ship path (`pr` or `direct`).
   "ALTER TABLE asks ADD COLUMN ship_data TEXT",
   "ALTER TABLE asks ADD COLUMN ship_path TEXT CHECK (ship_path IN ('pr', 'direct'))",
+  // Captain thread message seq resolved once on thread.idle for Jump to review.
+  "ALTER TABLE asks ADD COLUMN message_seq INTEGER",
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);
@@ -371,6 +373,18 @@ export type CrewRule = { id: number; text: string };
 
 export { ASK_KINDS, type AskKind };
 
+/**
+ * Stored in `asks.message_seq` once the first completed Captain turn after
+ * `asked_at` did not name the task/ask (or the ask predates the timeline window),
+ * permanently selecting the task-page fallback without rescanning on later idles.
+ */
+export const MESSAGE_SEQ_NONE = -1;
+
+/** Converts stored `asks.message_seq` (`null` unresolved, `-1` none, `>= 0` seq) to a public seq or null. */
+export function visibleMessageSeq(messageSeq: number | null): number | null {
+  return messageSeq !== null && messageSeq >= 0 ? messageSeq : null;
+}
+
 /** An open decision waiting on the user: the one piece of work-facing state Captain owns. */
 export type Ask = {
   id: string;
@@ -385,6 +399,8 @@ export type Ask = {
   shipPath: ShipPath | null;
   /** Captured JSON snapshot of ship review work at `head`; null for other kinds or older rows. */
   shipData: string | null;
+  /** Captain thread message seq resolved once on thread.idle; null until found. */
+  messageSeq: number | null;
   text: string;
   detail: string;
   /** Rendered as buttons; the first is recommended. */
@@ -412,6 +428,7 @@ type AskRecord = {
   verdict: ShipVerdict | null;
   ship_path: ShipPath | null;
   ship_data: string | null;
+  message_seq: number | null;
   text: string;
   detail: string;
   options: string | null;
@@ -646,6 +663,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     verdict: row.verdict,
     shipPath: row.ship_path,
     shipData: row.ship_data,
+    messageSeq: row.message_seq,
     text: row.text,
     detail: row.detail,
     options: row.options === null ? [] : (JSON.parse(row.options) as string[]),
@@ -992,6 +1010,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         | "verdict"
         | "shipPath"
         | "shipData"
+        | "messageSeq"
         | "answer"
         | "answeredAt"
         | "answeredBy"
@@ -1035,6 +1054,16 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         shipData,
         id,
       );
+    },
+    /**
+     * Persist the Captain thread message seq for an ask once; returns true only
+     * when this call wrote the seq (no-op if already linked).
+     */
+    setAskMessageSeqOnce(id: string, messageSeq: number): boolean {
+      const result = db
+        .prepare("UPDATE asks SET message_seq = ? WHERE id = ? AND message_seq IS NULL")
+        .run(messageSeq, id);
+      return result.changes > 0;
     },
     /**
      * Record an answer and who gave it once; returns true only when this call

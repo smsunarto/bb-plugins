@@ -27,7 +27,7 @@ import {
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
-import { NOTICE, type Ask } from "./store.ts";
+import { NOTICE, visibleMessageSeq, type Ask } from "./store.ts";
 import { TasksError, type CrewRow } from "./tasks-client.ts";
 
 /**
@@ -122,18 +122,20 @@ export function askItems(
   deps: Pick<QueueDeps, "store">,
   captainId: string,
 ): (AskItem | HealthItem)[] {
+  const captainProjectId = deps.store.captain(captainId)?.homeProjectId ?? null;
   return deps.store
     .pendingAsksOf(captainId)
     .map((ask) =>
       ask.answer !== null && ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS
         ? answerHealth(deps, ask, ask.answer)
-        : askItem(ask),
+        : askItem(ask, captainProjectId),
     );
 }
 
-function askItem(ask: Ask): AskItem {
+function askItem(ask: Ask, captainProjectId: string | null): AskItem {
   const shipSummary = ask.kind === "ship" ? parseStoredShipSummary(ask.shipData, ask.head) : null;
   const ship = shipSummary === null ? null : toShipPreview(shipSummary);
+  const messageSeq = visibleMessageSeq(ask.messageSeq);
   return {
     kind: "ask",
     key: `ask:${ask.id}`,
@@ -149,6 +151,8 @@ function askItem(ask: Ask): AskItem {
     ...(ask.verdict === null ? {} : { verdict: ask.verdict }),
     ...(ask.shipPath === null ? {} : { shipPath: ask.shipPath }),
     ...(ship === null ? {} : { ship }),
+    ...(messageSeq === null ? {} : { messageSeq }),
+    ...(captainProjectId === null || captainProjectId === "" ? {} : { captainProjectId }),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,
   };

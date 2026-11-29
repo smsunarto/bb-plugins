@@ -47,6 +47,8 @@ const askItem = z
     verdict: z.enum(["passed", "skipped"]).nullable().optional(),
     shipPath: shipPathSchema.nullable().optional(),
     ship: shipPreviewSchema.nullable().optional(),
+    messageSeq: z.number().int().nonnegative().nullable().optional(),
+    captainProjectId: z.string().min(1).nullable().optional(),
     ...defer,
   })
   .strict();

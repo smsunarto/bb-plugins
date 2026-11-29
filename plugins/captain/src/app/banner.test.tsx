@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render as rtlRender, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as rtlRender,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
@@ -386,8 +393,9 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
   // Slim preview renders immediately before shipReview resolves.
   expect(card.textContent).not.toContain("Ship lets the Captain ship it");
-  expect(slot.getByTestId("ship-path-line").textContent).toContain("Ships PR #285 into main");
-  const prLink = slot.getByRole("link", { name: /PR #285/u });
+  const pathLine = slot.getByTestId("ship-path-line");
+  expect(pathLine.textContent).toContain("Ships PR #285 into main");
+  const prLink = within(pathLine).getByRole("link", { name: /PR #285/u });
   expect(prLink.getAttribute("href")).toBe("https://github.com/smsunarto/bb-plugins/pull/285");
   expect(card.textContent).toContain("Review passed · 1 round");
   expect(card.textContent).toContain("4 checks passed");
@@ -1033,10 +1041,9 @@ test.each([
     expect(badge.getAttribute("data-check-status")).toBe(variantStatus);
     expect(badge.textContent).toContain(expectedText);
     // Direct ship states the direct path plainly and never implies a PR.
-    expect(slot.getByTestId("ship-path-line").textContent).toContain(
-      "Ships directly to main, no PR",
-    );
-    expect(slot.queryByRole("link")).toBeNull();
+    const pathLine = slot.getByTestId("ship-path-line");
+    expect(pathLine.textContent).toContain("Ships directly to main, no PR");
+    expect(within(pathLine).queryByRole("link")).toBeNull();
     // Review rounds render when known, and omit when null.
     const shipText = slot.getByTestId("captain-ship-ask").textContent ?? "";
     if (status === "passed") {

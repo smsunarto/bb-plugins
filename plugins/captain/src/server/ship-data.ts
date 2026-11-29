@@ -13,7 +13,10 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
+  buildShipLinks,
+  derivePrChangeKey,
   FULL_SHA_RE,
+  isSafeRepo,
   shipSummarySchema,
   type ShipCheckItem,
   type ShipChecks,
@@ -32,7 +35,7 @@ import { crewOnTask, readCrew, taskPrefix, type CrewThread } from "./crew.ts";
 import type { Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import type { ShipVerdict } from "./roles.ts";
-import type { Ask } from "./store.ts";
+import { visibleMessageSeq, type Ask } from "./store.ts";
 import type { TrackerTask, TrackerTaskPullRequests } from "./tracker.ts";
 
 const execFileAsync = promisify(execFile);
@@ -52,7 +55,6 @@ export const PATCH_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 const GH_MAX_BUFFER = 16 * 1024 * 1024;
 
 /** Reject leading `-`, `..` path traversal, and empty segments. */
-const SAFE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const SAFE_REF_RE = /^(?!-)(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*\/\/)[A-Za-z0-9._/-]{1,200}$/u;
 
 /** Direct-ship repo rules verified against `skills/captain-ship/SKILL.md` in `ship-data.test.ts`. */
@@ -146,11 +148,7 @@ export type ShipDataProvider = {
 
 // ── Pure validators & parsers (exported for direct unit testing) ───────
 
-export function isSafeRepo(repo: string): boolean {
-  if (!SAFE_REPO_RE.test(repo)) return false;
-  const [owner, name] = repo.split("/");
-  return owner !== undefined && name !== undefined && !owner.includes("..") && !name.includes("..");
-}
+export { isSafeRepo };
 
 export function isSafeRef(ref: string): boolean {
   return SAFE_REF_RE.test(ref) && !ref.endsWith("/");
@@ -482,6 +480,14 @@ const ghPrSchema = z.object({
   isDraft: z.boolean().optional(),
   baseRefName: z.string(),
   headRefOid: z.string().nullable().optional(),
+  headRefName: z.string().nullable().optional(),
+  headRepositoryOwner: z
+    .object({
+      id: z.string().nullable().optional(),
+      login: z.string().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 const ghCompareSchema = z.object({
@@ -569,17 +575,26 @@ function normalizeFileStatus(raw: string): ShipFileStatus {
   }
 }
 
+function normalizeNonEmpty(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  return trimmed === "" ? null : trimmed;
+}
+
 function toPullRequest(pr: z.infer<typeof ghPrSchema>): ShipPullRequest {
   if (!pr.url.startsWith("https://")) {
     throw new Error(`pull request #${pr.number} has non-HTTPS URL`);
   }
+  const headBranch = normalizeNonEmpty(pr.headRefName);
+  const headOwner = normalizeNonEmpty(pr.headRepositoryOwner?.login);
   return {
     number: pr.number,
     title: pr.title,
     url: pr.url,
     state: toPrState(pr.state, pr.isDraft),
     baseBranch: pr.baseRefName,
-    headSha: pr.headRefOid?.toLowerCase() ?? null,
+    headSha: normalizeNonEmpty(pr.headRefOid)?.toLowerCase() ?? null,
+    ...(headBranch === null ? {} : { headBranch }),
+    ...(headOwner === null ? {} : { headOwner }),
   };
 }
 
@@ -668,7 +683,7 @@ export function createShipDataProvider(): ShipDataProvider {
           "-R",
           repo,
           "--json",
-          "number,title,url,state,isDraft,baseRefName,headRefOid",
+          "number,title,url,state,isDraft,baseRefName,headRefOid,headRefName,headRepositoryOwner",
           "--",
           String(prNumber),
         ],
@@ -692,7 +707,7 @@ export function createShipDataProvider(): ShipDataProvider {
           "--limit",
           "10",
           "--json",
-          "number,title,url,state,isDraft,baseRefName,headRefOid",
+          "number,title,url,state,isDraft,baseRefName,headRefOid,headRefName,headRepositoryOwner",
         ],
         signal,
       );
@@ -1014,6 +1029,11 @@ export function createShipService(provider: ShipDataProvider) {
   const reviewCache = new Map<string, { at: number; result: ShipReviewResult }>();
   const lastLiveChecks = new Map<string, { checks: ShipChecks; capturedAt: number | null }>();
   const inFlightReview = new Map<string, Promise<ShipReviewResult>>();
+  const reviewGeneration = new Map<string, number>();
+
+  function generationOf(askId: string): number {
+    return reviewGeneration.get(askId) ?? 0;
+  }
 
   function pruneReviewCache(now: number): void {
     for (const [key, entry] of reviewCache) {
@@ -1032,12 +1052,16 @@ export function createShipService(provider: ShipDataProvider) {
   }
 
   function evictAsk(askId: string): void {
+    reviewGeneration.set(askId, generationOf(askId) + 1);
     const prefix = `${askId}:`;
     for (const key of reviewCache.keys()) {
       if (key.startsWith(prefix)) reviewCache.delete(key);
     }
     for (const key of lastLiveChecks.keys()) {
       if (key.startsWith(prefix)) lastLiveChecks.delete(key);
+    }
+    for (const key of inFlightReview.keys()) {
+      if (key.startsWith(prefix)) inFlightReview.delete(key);
     }
   }
 
@@ -1218,6 +1242,13 @@ export function createShipService(provider: ShipDataProvider) {
       ),
       deps.tracker.listComments(input.task.id).catch(() => []),
     ]);
+    const sourceControlKey =
+      classified.path === "pr"
+        ? derivePrChangeKey({
+            repo: classified.repo,
+            pr: classified.pr,
+          })
+        : null;
 
     return {
       ok: true,
@@ -1244,6 +1275,7 @@ export function createShipService(provider: ShipDataProvider) {
         headMoved,
         unavailableReason: null,
         diffAvailable: true,
+        ...(sourceControlKey === null ? {} : { sourceControlKey }),
       },
     };
   }
@@ -1293,6 +1325,8 @@ export function createShipService(provider: ShipDataProvider) {
       .catch(() => null);
     if (compare === null) return null;
     const checks = await provider.readChecks(repo, head, signal).catch(() => UNAVAILABLE_CHECKS);
+    const sourceControlKey =
+      resolved.pr !== null ? derivePrChangeKey({ repo, pr: resolved.pr }) : null;
     const summary: ShipSummary = {
       path: ask.shipPath ?? (resolved.pr !== null ? "pr" : null),
       head,
@@ -1316,6 +1350,7 @@ export function createShipService(provider: ShipDataProvider) {
       headMoved: null,
       unavailableReason: null,
       diffAvailable: true,
+      ...(sourceControlKey === null ? {} : { sourceControlKey }),
     };
     deps.store.setAskShipData(ask.id, JSON.stringify(summary));
     return summary;
@@ -1426,7 +1461,7 @@ export function createShipService(provider: ShipDataProvider) {
     /** Live review read for one ship ask: reads snapshot only, refreshes head-moved & checks. */
     async review(
       deps: ShipDeps,
-      captain: Pick<Captain, "threadId">,
+      captain: Pick<Captain, "threadId"> & { homeProjectId?: string | null },
       ask: Ask,
     ): Promise<ShipReviewResult> {
       if (ask.kind !== "ship") {
@@ -1445,6 +1480,20 @@ export function createShipService(provider: ShipDataProvider) {
       const running = inFlightReview.get(cacheKey);
       if (running !== undefined) return running;
 
+      const captainProjectId =
+        captain.homeProjectId ?? deps.store.captain(captain.threadId)?.homeProjectId ?? null;
+      const linksFor = (summary: ShipSummary | null) => {
+        const current = deps.store.ask(ask.id) ?? ask;
+        return buildShipLinks({
+          captainId: current.captainId,
+          captainProjectId,
+          messageSeq: visibleMessageSeq(current.messageSeq),
+          taskKey: current.taskKey,
+          summary,
+        });
+      };
+
+      const gen = generationOf(ask.id);
       const promise = (async (): Promise<ShipReviewResult> => {
         const signal = AbortSignal.timeout(LIVE_DEADLINE_MS);
         const stored =
@@ -1454,16 +1503,22 @@ export function createShipService(provider: ShipDataProvider) {
           const unavailable: ShipReviewResult = {
             summary: null,
             unavailableReason: "ship snapshot unavailable for this ask",
+            links: linksFor(null),
           };
-          reviewCache.set(cacheKey, { at: deps.now(), result: unavailable });
+          if (generationOf(ask.id) === gen) {
+            reviewCache.set(cacheKey, { at: deps.now(), result: unavailable });
+          }
           return unavailable;
         }
         const summary = await refreshFromSnapshot(cacheKey, stored, deps.now(), signal);
         const result: ShipReviewResult = {
           summary,
           unavailableReason: summary.unavailableReason,
+          links: linksFor(summary),
         };
-        reviewCache.set(cacheKey, { at: deps.now(), result });
+        if (generationOf(ask.id) === gen) {
+          reviewCache.set(cacheKey, { at: deps.now(), result });
+        }
         return result;
       })()
         .catch((error: unknown): ShipReviewResult => {
@@ -1482,10 +1537,13 @@ export function createShipService(provider: ShipDataProvider) {
           return {
             summary: staleSummary,
             unavailableReason: (error as Error).message,
+            links: linksFor(staleSummary),
           };
         })
         .finally(() => {
-          inFlightReview.delete(cacheKey);
+          if (inFlightReview.get(cacheKey) === promise) {
+            inFlightReview.delete(cacheKey);
+          }
         });
       inFlightReview.set(cacheKey, promise);
       return promise;

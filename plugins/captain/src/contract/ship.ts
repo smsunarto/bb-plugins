@@ -8,6 +8,17 @@
 import { z } from "zod";
 
 export const FULL_SHA_RE = /^[0-9a-f]{40}$/u;
+export const SAFE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+
+export function isSafeRepo(repo: string): boolean {
+  if (!SAFE_REPO_RE.test(repo)) return false;
+  const [owner, name] = repo.split("/");
+  return owner !== undefined && name !== undefined && !owner.includes("..") && !name.includes("..");
+}
+
+export function shortSha(sha: string): string {
+  return sha.slice(0, 7);
+}
 
 export const SHIP_ANSWER = "Ship" as const;
 export const HOLD_ANSWER = "Hold" as const;
@@ -58,6 +69,8 @@ export const shipPullRequestSchema = z
     state: z.enum(["open", "draft", "merged", "closed"]),
     baseBranch: z.string(),
     headSha: z.string().nullable(),
+    headBranch: z.string().min(1).nullable().optional(),
+    headOwner: z.string().min(1).nullable().optional(),
   })
   .strict();
 export type ShipPullRequest = z.infer<typeof shipPullRequestSchema>;
@@ -91,13 +104,218 @@ export const shipHeadMovedSchema = z
   .strict();
 export type ShipHeadMoved = z.infer<typeof shipHeadMovedSchema>;
 
+const safeRepoSchema = z.string().refine(isSafeRepo, "invalid repository");
+
+/** Destination for the Source Control / GitHub link on a ship ask. */
+export const shipSourceControlLinkSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("change"),
+      key: z.string().min(1).max(2048),
+      href: z.string().startsWith("/plugins/source-control/"),
+      label: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("external"),
+      href: httpsUrlSchema,
+      label: z.string().min(1),
+    })
+    .strict(),
+]);
+export type ShipSourceControlLink = z.infer<typeof shipSourceControlLinkSchema>;
+
+/** Destination for the Jump to review link: Captain's presenting message or the task page fallback. */
+export const shipReviewLinkSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("message"),
+      projectId: z.string().min(1).nullable(),
+      threadId: z.string().min(1),
+      seq: z.number().int().nonnegative(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("task"),
+      taskKey: z.string().min(1),
+      href: z.string().startsWith("/plugins/scott-tasks/"),
+    })
+    .strict(),
+]);
+export type ShipReviewLink = z.infer<typeof shipReviewLinkSchema>;
+
+export const shipLinksSchema = z
+  .object({
+    sourceControl: shipSourceControlLinkSchema.nullable(),
+    review: shipReviewLinkSchema.nullable(),
+  })
+  .strict();
+export type ShipLinks = z.infer<typeof shipLinksSchema>;
+
+/**
+ * Internal BB route to Source Control's version control page for a `ChangeKey`,
+ * matching `plugins/source-control/src/core/review.ts`'s `reviewPath` + bb's
+ * `toPluginPanel` segment encoding.
+ */
+export function sourceControlReviewUrl(changeKey: string): string {
+  const encodedKey = encodeURIComponent(encodeURIComponent(changeKey));
+  return `/plugins/source-control/source-control/c/${encodedKey}/overview`;
+}
+
+/**
+ * Derives Source Control's deterministic `gh:<owner>/<name>:<headOwner>:<branch>`
+ * `ChangeKey` for a GitHub PR without cross-plugin RPCs or checkout lookups.
+ * Requires explicit `pr.headOwner` and `pr.headBranch` — returns null when either
+ * is absent/empty so the caller falls back to `pr.url` instead of guessing from
+ * the base owner or local checkout branch.
+ */
+export function derivePrChangeKey(input: {
+  repo: string | null | undefined;
+  pr: Pick<ShipPullRequest, "headBranch" | "headOwner"> | null;
+}): string | null {
+  const repo = input.repo ?? null;
+  if (repo === null || !isSafeRepo(repo) || input.pr === null) return null;
+  const branch = (input.pr.headBranch ?? "").trim();
+  const headOwner = (input.pr.headOwner ?? "").trim();
+  if (branch === "" || branch.includes(":") || headOwner === "" || headOwner.includes(":")) {
+    return null;
+  }
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) return null;
+  const key = `gh:${owner.toLowerCase()}/${name.toLowerCase()}:${headOwner.toLowerCase()}:${branch}`;
+  return key.length <= 2048 ? key : null;
+}
+
+/**
+ * GitHub compare URL pinned to `targetBranch...head` for direct-ship asks.
+ * Validates `repo` against `SAFE_REPO_RE` and percent-encodes every path segment.
+ */
+export function githubCompareUrl(repo: string, targetBranch: string, head: string): string | null {
+  if (!isSafeRepo(repo) || targetBranch.trim() === "" || head.trim() === "") return null;
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) return null;
+  return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/compare/${encodeURIComponent(targetBranch)}...${encodeURIComponent(head)}`;
+}
+
+/** Internal BB route to a specific message in a thread (`#msg=<seq>`). */
+export function threadMessageUrl(projectId: string | null, threadId: string, seq: number): string {
+  const base =
+    projectId !== null && projectId !== "" && projectId !== "proj_personal"
+      ? `/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}`
+      : `/threads/${encodeURIComponent(threadId)}`;
+  return `${base}#msg=${seq}`;
+}
+
+/** Internal BB route to a task detail page in Tasks. */
+export function taskDetailUrl(taskKey: string): string {
+  return `/plugins/scott-tasks/tasks/task/${encodeURIComponent(taskKey)}`;
+}
+
+/**
+ * Deterministic Source Control / GitHub link for a ship ask (used by both server
+ * and client so link derivation has a single source of truth):
+ * - PR path: Source Control change page via deterministic `gh:` key, else GitHub PR URL.
+ * - Direct path: pinned GitHub compare URL at `<targetBranch>...<head>`.
+ */
+export function buildSourceControlLink(
+  source:
+    | Pick<
+        ShipSummary | ShipPreview,
+        "path" | "head" | "targetBranch" | "pr" | "repo" | "sourceControlKey"
+      >
+    | null
+    | undefined,
+): ShipSourceControlLink | null {
+  if (source == null) return null;
+  if (source.path !== "direct" && source.pr !== null) {
+    const label = `PR #${source.pr.number}`;
+    const stored =
+      typeof source.sourceControlKey === "string" &&
+      source.sourceControlKey.length > 0 &&
+      source.sourceControlKey.length <= 2048
+        ? source.sourceControlKey
+        : null;
+    const key =
+      stored ??
+      derivePrChangeKey({
+        repo: source.repo,
+        pr: source.pr,
+      });
+    if (key !== null) {
+      return { kind: "change", key, href: sourceControlReviewUrl(key), label };
+    }
+    return { kind: "external", href: source.pr.url, label };
+  }
+  const repo = source.repo ?? null;
+  if (repo === null) return null;
+  const href = githubCompareUrl(repo, source.targetBranch, source.head);
+  if (href === null) return null;
+  return {
+    kind: "external",
+    href,
+    label: `${source.targetBranch}...${shortSha(source.head)}`,
+  };
+}
+
+/**
+ * Deterministic Jump-to-review link:
+ * - Persisted Captain message seq -> `#msg=<seq>` in the Captain's own project.
+ * - Otherwise when a task key exists -> task detail page in Tasks.
+ * - Otherwise -> null.
+ */
+export function buildReviewLink(input: {
+  captainId: string;
+  captainProjectId: string | null | undefined;
+  messageSeq: number | null | undefined;
+  taskKey: string | null | undefined;
+}): ShipReviewLink | null {
+  if (
+    typeof input.messageSeq === "number" &&
+    Number.isInteger(input.messageSeq) &&
+    input.messageSeq >= 0
+  ) {
+    const projectId =
+      typeof input.captainProjectId === "string" && input.captainProjectId.length > 0
+        ? input.captainProjectId
+        : null;
+    return { kind: "message", projectId, threadId: input.captainId, seq: input.messageSeq };
+  }
+  const taskKey = input.taskKey?.trim() ?? "";
+  if (taskKey !== "") {
+    return { kind: "task", taskKey, href: taskDetailUrl(taskKey) };
+  }
+  return null;
+}
+
+/** Combined Source Control + Jump-to-review links for a ship ask. */
+export function buildShipLinks(input: {
+  captainId: string;
+  captainProjectId: string | null | undefined;
+  messageSeq: number | null | undefined;
+  taskKey: string | null | undefined;
+  summary:
+    | Pick<
+        ShipSummary | ShipPreview,
+        "path" | "head" | "targetBranch" | "pr" | "repo" | "sourceControlKey"
+      >
+    | null
+    | undefined;
+}): ShipLinks {
+  return {
+    sourceControl: buildSourceControlLink(input.summary),
+    review: buildReviewLink(input),
+  };
+}
+
 export const shipSummarySchema = z
   .object({
     path: shipPathSchema.nullable(),
     head: z.string().regex(FULL_SHA_RE),
     mergeBase: z.string().regex(FULL_SHA_RE).nullable(),
-    targetBranch: z.string(),
-    repo: z.string().nullable(),
+    targetBranch: z.string().min(1),
+    repo: safeRepoSchema.nullable(),
     crewBranch: z.string().nullable(),
     pr: shipPullRequestSchema.nullable(),
     verdict: z.enum(["passed", "skipped"]).nullable(),
@@ -115,6 +333,8 @@ export const shipSummarySchema = z
     headMoved: shipHeadMovedSchema.nullable(),
     unavailableReason: z.string().nullable(),
     diffAvailable: z.boolean(),
+    /** Deterministic Source Control `ChangeKey` for a PR ship ask, when derivable. */
+    sourceControlKey: z.string().min(1).max(2048).nullable().optional(),
   })
   .strict();
 export type ShipSummary = z.infer<typeof shipSummarySchema>;
@@ -124,7 +344,7 @@ export const shipPreviewSchema = z
   .object({
     path: shipPathSchema.nullable(),
     head: z.string().regex(FULL_SHA_RE),
-    targetBranch: z.string(),
+    targetBranch: z.string().min(1),
     pr: shipPullRequestSchema.nullable(),
     verdict: z.enum(["passed", "skipped"]).nullable(),
     reviewRounds: z.number().int().nonnegative().nullable(),
@@ -140,6 +360,9 @@ export const shipPreviewSchema = z
     headMoved: shipHeadMovedSchema.nullable(),
     unavailableReason: z.string().nullable(),
     diffAvailable: z.boolean(),
+    repo: safeRepoSchema.nullable().optional(),
+    crewBranch: z.string().nullable().optional(),
+    sourceControlKey: z.string().min(1).max(2048).nullable().optional(),
   })
   .strict();
 export type ShipPreview = z.infer<typeof shipPreviewSchema>;
@@ -164,6 +387,9 @@ export function toShipPreview(summary: ShipSummary): ShipPreview {
     headMoved: summary.headMoved,
     unavailableReason: summary.unavailableReason,
     diffAvailable: summary.diffAvailable,
+    ...(summary.repo === null ? {} : { repo: summary.repo }),
+    ...(summary.crewBranch === null ? {} : { crewBranch: summary.crewBranch }),
+    ...(summary.sourceControlKey == null ? {} : { sourceControlKey: summary.sourceControlKey }),
   };
 }
 
@@ -204,6 +430,7 @@ export const shipReviewResultSchema = z
   .object({
     summary: shipSummarySchema.nullable(),
     unavailableReason: z.string().nullable(),
+    links: shipLinksSchema.optional(),
   })
   .strict();
 export type ShipReviewResult = z.infer<typeof shipReviewResultSchema>;

@@ -71,6 +71,7 @@ describe("Captain storage migration histories", () => {
   const askShipData = "ALTER TABLE asks ADD COLUMN ship_data TEXT";
   const askShipPath =
     "ALTER TABLE asks ADD COLUMN ship_path TEXT CHECK (ship_path IN ('pr', 'direct'))";
+  const askMessageSeq = "ALTER TABLE asks ADD COLUMN message_seq INTEGER";
   const mainOrder = [
     answerer,
     routineRunId,
@@ -81,6 +82,7 @@ describe("Captain storage migration histories", () => {
     askBackfill,
     askShipData,
     askShipPath,
+    askMessageSeq,
   ];
   // Live: the routines branch ran at 21-22 before answered_by merged, which took 23.
   const liveOrder = [
@@ -93,17 +95,19 @@ describe("Captain storage migration histories", () => {
     askBackfill,
     askShipData,
     askShipPath,
+    askMessageSeq,
   ];
 
-  test("ask head, verdict, backfill, ship_data and ship_path are the last migrations, after task_owners", () => {
+  test("ask head, verdict, backfill, ship_data, ship_path and message_seq are the last migrations, after task_owners", () => {
     expect(taskOwners).toMatch(/^CREATE TABLE task_owners \(/u);
     expect(askBackfill).toMatch(/^UPDATE asks\b/u);
-    expect(MIGRATIONS.slice(-5)).toEqual([
+    expect(MIGRATIONS.slice(-6)).toEqual([
       askHead,
       askVerdict,
       askBackfill,
       askShipData,
       askShipPath,
+      askMessageSeq,
     ]);
     expect(MIGRATIONS.length).toBe(firstDivergentSlot + mainOrder.length);
   });

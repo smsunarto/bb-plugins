@@ -32,6 +32,10 @@ export type AskItem = {
   shipPath?: ShipPath | null;
   /** Slim ship preview from the snapshot captured when `verdict --ship` opened the ask, if any. */
   ship?: ShipPreview | null;
+  /** Captain message seq resolved once on thread.idle, if any. */
+  messageSeq?: number | null;
+  /** The Captain thread's own project id, for deep-linking `#msg=<seq>` across split panes. */
+  captainProjectId?: string | null;
   snoozedUntil: number | null;
   skipOrder: number | null;
 };
