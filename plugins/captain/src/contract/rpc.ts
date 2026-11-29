@@ -11,7 +11,12 @@ import { z } from "zod";
 import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
 import { ASK_KINDS } from "./queue.ts";
-import { shipDiffResultSchema, shipReviewResultSchema, shipSummarySchema } from "./ship.ts";
+import {
+  shipDiffResultSchema,
+  shipPathSchema,
+  shipReviewResultSchema,
+  shipSummarySchema,
+} from "./ship.ts";
 import {
   ROUTINE_ACTIONS,
   ROUTINE_INSTRUCTION_MAX,
@@ -40,6 +45,7 @@ const askItem = z
     answer: z.string().nullable(),
     head: z.string().nullable().optional(),
     verdict: z.enum(["passed", "skipped"]).nullable().optional(),
+    shipPath: shipPathSchema.nullable().optional(),
     ship: shipSummarySchema.nullable().optional(),
     ...defer,
   })

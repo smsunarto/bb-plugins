@@ -8,6 +8,19 @@ import { z } from "zod";
 
 export const FULL_SHA_RE = /^[0-9a-f]{40}$/u;
 
+export const SHIP_ANSWER = "Ship" as const;
+export const HOLD_ANSWER = "Hold" as const;
+/** Pre-rename approval answer kept so already-answered asks still ship. */
+const LEGACY_SHIP_ANSWER = "Merge" as const;
+
+/** Whether an ask answer grants shipping: `"Ship"`, or legacy pre-rename approval. */
+export function isShipApproval(answer: string | null | undefined): boolean {
+  return answer === SHIP_ANSWER || answer === LEGACY_SHIP_ANSWER;
+}
+
+export const shipPathSchema = z.enum(["pr", "direct"]);
+export type ShipPath = z.infer<typeof shipPathSchema>;
+
 export const shipCommitSchema = z
   .object({
     sha: z.string().min(7).max(64),
@@ -74,6 +87,7 @@ export type ShipHeadMoved = z.infer<typeof shipHeadMovedSchema>;
 
 export const shipSummarySchema = z
   .object({
+    path: shipPathSchema.nullable(),
     head: z.string().regex(FULL_SHA_RE),
     targetBranch: z.string(),
     repo: z.string().nullable(),

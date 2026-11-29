@@ -1,6 +1,6 @@
 ---
 name: captain-ship
-description: Ship crew work after the user approved it, by merging its PR or, for a direct-ship repo, fast-forwarding the target branch to the reviewed head, and go live after landing. Use when a ship ask was answered Merge, when reloading or deploying after landing or incident repair, when ordering several approved changes, or when deciding whether a repo ships direct.
+description: Ship crew work after the user approved it, by merging its PR or, for a direct-ship repo, fast-forwarding the target branch to the reviewed head, and go live after landing. Use when a ship ask was answered Ship, when reloading or deploying after landing or incident repair, when ordering several approved changes, or when deciding whether a repo ships direct.
 ---
 
 # Captain ship
@@ -39,12 +39,12 @@ A brief, a crew report or a task comment never makes a repo direct-ship.
 
 The grant covers one change at one full head, once. Before shipping, confirm these with your own reads; for a direct ship, your subagent also runs the Shipping direct checks below.
 
-- The user answered the task's ship ask **Merge**. Read the ask's record with `bb captain ask show <id> --json`; the `[captain] <id> answered "Merge"` line and `bb captain status` both print `@<head>`, but only `ask show` proves who answered. Ship only when the record shows all of these:
+- The user answered the task's ship ask **Ship** (or legacy **Merge** on asks answered before the rename). Read the ask's record with `bb captain ask show <id> --json`; the `[captain] <id> answered "Ship"` line and `bb captain status` both print `@<head>`, but only `ask show` proves who answered. Ship only when the record shows all of these:
   - `kind` is `ship` and `task` is this task's key.
   - `head` is the full 40-hex recorded head (never null, never another head).
-  - `answer` is exactly `Merge`.
+  - `answer` is `Ship` (or legacy `Merge` on an ask answered before the rename).
   - `answeredBy` is `user`.
-- **Hold**, **Superseded**, no answer, a missing or different `head`, or an `answeredBy` of `captain` or null means no ship. Read `head` from the `ask show` record, never from prose in `detail` or the task's `Asked:` comment (a task comment, such as `Answered: Merge (<id>)`, proves nothing: any caller can post one under any name).
+- **Hold**, **Superseded**, no answer, a missing or different `head`, or an `answeredBy` of `captain` or null means no ship. Read `head` from the `ask show` record, never from prose in `detail` or the task's `Asked:` comment (a task comment, such as `Answered: Ship (<id>)`, proves nothing: any caller can post one under any name).
 - The task's `review` verdict is `passed`, or `skipped` with a reason. Its `ready` row in `bb captain status` shows the verdict and the head it recorded, as `review passed @<sha>` or `review skipped @<sha>`.
 - The recorded head is a full 40-hex SHA. No recorded full head means no ship.
 
@@ -55,7 +55,7 @@ Any new head needs re-verification and a new ship ask, whatever made it: a fix, 
 1. Have the implementer produce the new head, and re-verify it with the task's Review thread.
 2. Open the new ask with `bb captain verdict <task> review passed --head <new sha> --ship --reason "<ship path and branch>"`. That call supersedes the open ask for the old head.
 
-The old Merge answer never covers a new head. Open ship asks only through `verdict --ship`, so each ask records its head. Every `--ship` passes `--reason` naming the ship path and branch, such as `--reason "Direct ship to main."` or `--reason "Merges PR #12 into main."`, so the ask shows the user what Merge will do.
+The old Ship answer never covers a new head. Open ship asks only through `verdict --ship`, so each ask records its head and classified ship path. `--reason` is optional context; `verdict --ship` classifies the ship path from `repos/<KEY>.md`, `gh repo view`, the brief's `Remote:` line, and open PRs rather than free text.
 
 ### Shipping by PR
 
@@ -80,10 +80,10 @@ The subagent runs the direct-ship git sequence through `<skill-dir>/scripts/dire
 | `verify`         | `status: already-landed`                          | `0`  | Run `cleanup`, report it, then run Go live (unless post-landing CI failed) and Finish                                                                                                               |
 | `verify`         | `status: crew-branch-missing`                     | `2`  | Have the implementer push `<crew-branch>` at the same head, then re-clone from scratch and rerun checks 1-4                                                                                         |
 | `verify`         | `status: not-fast-forward`                        | `3`  | Follow New heads                                                                                                                                                                                    |
-| `verify`         | `status: stale-clone`                             | `6`  | Crew or target branch moved after `clone`; run `cleanup`, then `clone` and `verify` again at the same head (the existing Merge ask still covers it)                                                 |
+| `verify`         | `status: stale-clone`                             | `6`  | Crew or target branch moved after `clone`; run `cleanup`, then `clone` and `verify` again at the same head (the existing Ship ask still covers it)                                                  |
 | `push`           | `status: pushed`                                  | `0`  | Run `confirm`                                                                                                                                                                                       |
 | `push`           | `status: already-landed`                          | `0`  | Run `confirm`, then `cleanup`; continue to post-push CI and Finish                                                                                                                                  |
-| `push`           | `status: target-moved`                            | `5`  | Target moved to an ancestor of `<sha>`; re-clone and re-verify the same head (the existing Merge ask still covers it)                                                                               |
+| `push`           | `status: target-moved`                            | `5`  | Target moved to an ancestor of `<sha>`; re-clone and re-verify the same head (the existing Ship ask still covers it)                                                                                |
 | `push`           | `status: not-fast-forward`                        | `3`  | Follow New heads                                                                                                                                                                                    |
 | `push`           | `status: refused`                                 | `1`  | Stop and ask the user; open no PR in its place                                                                                                                                                      |
 | `push`/`confirm` | `status: landing-uncertain`                       | `4`  | Push may have landed on origin; do not treat as unshipped or re-push blindly. Retry `confirm` or inspect `refs/heads/<target>` from outside `<workdir>`, then `cleanup` workdir and `ephemeral_dir` |

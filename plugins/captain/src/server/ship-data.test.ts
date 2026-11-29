@@ -5,9 +5,12 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import type { ShipChecks, ShipPullRequest } from "../contract/ship.ts";
 import {
+  briefRemoteSaysDirectShip,
   countReviewRounds,
   EMPTY_CHECKS,
   extractShipNote,
+  isDirectShipRepo,
+  parseBriefTargetBranch,
   parsePrNumberFromText,
   parseRepoFromDrive,
   parseRepoFromPrUrl,
@@ -17,6 +20,7 @@ import {
   summarizeChecks,
   type CompareData,
   type ShipDataProvider,
+  type ShipRepoInfo,
 } from "./ship-data.ts";
 import { captainHost, newCaptain } from "./test-host.ts";
 
@@ -53,17 +57,45 @@ describe("ship-data pure parsers", () => {
     expect(parseTargetBranchFromText("Direct ship to main.")).toBe("main");
   });
 
+  test("classifies direct-ship repos and brief Remote:/Target branch: lines", () => {
+    expect(isDirectShipRepo({ nameWithOwner: "smsunarto/bb-plugins", isFork: false })).toBe(true);
+    expect(isDirectShipRepo({ nameWithOwner: "SMSUNARTO/tools", isFork: false })).toBe(true);
+    expect(isDirectShipRepo({ nameWithOwner: "smsunarto/bb", isFork: true })).toBe(false);
+    expect(isDirectShipRepo({ nameWithOwner: "Argus-Labs/game-studio", isFork: false })).toBe(true);
+    expect(isDirectShipRepo({ nameWithOwner: "argus-labs/game-studio", isFork: false })).toBe(true);
+    expect(isDirectShipRepo({ nameWithOwner: "argus-labs/game-studio", isFork: true })).toBe(false);
+    expect(isDirectShipRepo({ nameWithOwner: "get-bb/bb-plugins", isFork: false })).toBe(false);
+
+    expect(briefRemoteSaysDirectShip("Target branch: main\nRemote: direct ship\n")).toBe(true);
+    expect(briefRemoteSaysDirectShip("Target branch: main\nRemote: yes: open a PR\n")).toBe(false);
+    // Prose mentioning direct ship does not count.
+    expect(briefRemoteSaysDirectShip("This repo uses direct ship.\nRemote: push branch\n")).toBe(
+      false,
+    );
+    // Remote: inside a fenced code block does not count.
+    expect(briefRemoteSaysDirectShip("```md\nRemote: direct ship\n```\n")).toBe(false);
+
+    expect(parseBriefTargetBranch("Target branch: main. Review diffs against it.")).toBe("main");
+    expect(parseBriefTargetBranch("Target branch: `release/v2`\n")).toBe("release/v2");
+  });
+
   test("strips boilerplate ship prose while keeping skip reasons and custom notes", () => {
     const sha = "a".repeat(40);
     expect(
       extractShipNote(
-        `Review passed at ${sha}. Merges PR #285 into main (PR is a draft; marked ready at ship). Merge lets the Captain ship it at that head: merge its PR, or fast-forward the target branch for a direct-ship repo. Hold keeps it open.`,
+        `Review passed at ${sha}. Ships PR #285 into main. Ship lets the Captain ship it at that head. Hold keeps it open.`,
         "passed",
       ),
     ).toBeNull();
     expect(
       extractShipNote(
-        `Review skipped at ${sha}. Docs text only. Merge lets the Captain ship it at that head: merge its PR, or fast-forward the target branch for a direct-ship repo. Hold keeps it open.`,
+        `Review passed at ${sha}. Ships directly to main, no PR. Ship lets the Captain ship it at that head. Hold keeps it open.`,
+        "passed",
+      ),
+    ).toBeNull();
+    expect(
+      extractShipNote(
+        `Review skipped at ${sha}. Docs text only. Ship lets the Captain ship it at that head. Hold keeps it open.`,
         "skipped",
       ),
     ).toBe("Docs text only.");
@@ -212,6 +244,12 @@ describe("shipReview and shipDiff RPCs", () => {
     ]);
 
     const provider: ShipDataProvider = {
+      readRepoInfo: async (repo): Promise<ShipRepoInfo> => ({
+        nameWithOwner: repo,
+        isFork: false,
+        parent: null,
+        defaultBranch: "main",
+      }),
       async readPullRequest(_repo, number): Promise<ShipPullRequest> {
         return {
           number,
@@ -239,6 +277,9 @@ describe("shipReview and shipDiff RPCs", () => {
 
     const host = await captainHost({ shipData: provider });
     const captainId = await newCaptain(host);
+    const reposDir = join(host.storageRoot, captainId, "repos");
+    mkdirSync(reposDir, { recursive: true });
+    writeFileSync(join(reposDir, "BBPLUGINS.md"), "Repo: smsunarto/bb-plugins\n");
     const task = host.addTask("BBPLUGINS-1", { title: "Ship ask review" });
     host.addThread({ id: "thr_impl", parentThreadId: captainId });
     host.addThread({ id: "thr_rev", parentThreadId: captainId });
@@ -369,6 +410,12 @@ describe("shipReview and shipDiff RPCs", () => {
     expect(movedHead).not.toBe(recordedHead);
 
     const localProvider: ShipDataProvider = {
+      readRepoInfo: async (repo) => ({
+        nameWithOwner: repo,
+        isFork: false,
+        parent: null,
+        defaultBranch: "main",
+      }),
       readPullRequest: async () => null,
       findPullRequestForHead: async () => null,
       readDefaultBranch: async () => "main",
@@ -389,7 +436,13 @@ describe("shipReview and shipDiff RPCs", () => {
 
     const host = await captainHost({ shipData: localProvider });
     const captainId = await newCaptain(host);
-    const task = host.addTask("BBPLUGINS-2", { title: "Direct ship test" });
+    const reposDir = join(host.storageRoot, captainId, "repos");
+    mkdirSync(reposDir, { recursive: true });
+    writeFileSync(join(reposDir, "BBPLUGINS.md"), "Repo: smsunarto/bb-plugins\n");
+    const task = host.addTask("BBPLUGINS-2", {
+      title: "Direct ship test",
+      description: "Target branch: main\nRemote: direct ship\n",
+    });
     const implThread = host.addThread({
       id: "thr_impl_local",
       parentThreadId: captainId,
@@ -460,6 +513,12 @@ describe("shipReview and shipDiff RPCs", () => {
     let prHead = head1;
 
     const provider: ShipDataProvider = {
+      readRepoInfo: async (repo) => ({
+        nameWithOwner: repo,
+        isFork: false,
+        parent: null,
+        defaultBranch: "main",
+      }),
       readPullRequest: async (_repo, number) => ({
         number,
         title: "fix: rewrite test",
@@ -498,25 +557,24 @@ describe("shipReview and shipDiff RPCs", () => {
 
     const host = await captainHost({ shipData: provider });
     const captainId = await newCaptain(host);
-    // Write repos/BBPLUGINS.md in the Captain's Drive so repo resolves even without task PR attachment.
+    // Write repos/BBPLUGINS.md in the Captain's Drive and attach PR #99.
     const driveReposDir = join(host.storageRoot, captainId, "repos");
     mkdirSync(driveReposDir, { recursive: true });
     writeFileSync(join(driveReposDir, "BBPLUGINS.md"), "Repo: smsunarto/bb-plugins\n");
-    host.addTask("BBPLUGINS-3", { title: "Rewrite resilience" });
+    const task3 = host.addTask("BBPLUGINS-3", { title: "Rewrite resilience" });
+    host.tasks.pullRequests.set(task3.id, [
+      {
+        url: "https://github.com/smsunarto/bb-plugins/pull/99",
+        number: 99,
+        title: "fix: rewrite test",
+        state: "open",
+        threadIds: [],
+      },
+    ]);
 
     const opened = await runCli(
       host,
-      [
-        "verdict",
-        "BBPLUGINS-3",
-        "review",
-        "passed",
-        "--head",
-        head1,
-        "--ship",
-        "--reason",
-        "Merges PR #99 into main.",
-      ],
+      ["verdict", "BBPLUGINS-3", "review", "passed", "--head", head1, "--ship"],
       captainId,
     );
     expect(opened.exitCode).toBe(0);
@@ -536,5 +594,342 @@ describe("shipReview and shipDiff RPCs", () => {
     expect(review.summary.head).toBe(head1);
     expect(review.summary.headMoved).toEqual({ currentHead: head2, source: "pr" });
     expect(review.summary.files.map((f) => f.path)).toEqual(["src/kept.ts"]);
+  });
+});
+
+describe("verdict --ship path classification", () => {
+  function writeRepoFile(
+    host: Awaited<ReturnType<typeof captainHost>>,
+    captainId: string,
+    prefix: string,
+    content: string,
+  ) {
+    const dir = join(host.storageRoot, captainId, "repos");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${prefix}.md`), content);
+  }
+
+  function makeClassificationProvider(
+    repoInfo: ShipRepoInfo | Error,
+    prs: ReadonlyMap<number, ShipPullRequest> = new Map(),
+  ): ShipDataProvider {
+    return {
+      async readRepoInfo() {
+        if (repoInfo instanceof Error) throw repoInfo;
+        return repoInfo;
+      },
+      async readPullRequest(_repo, number) {
+        return prs.get(number) ?? null;
+      },
+      findPullRequestForHead: async () => null,
+      readDefaultBranch: async () => (repoInfo instanceof Error ? null : repoInfo.defaultBranch),
+      readCompare: async () => {
+        throw new Error("compare unused in classification test");
+      },
+      readFilePatch: async () => null,
+      readChecks: async () => EMPTY_CHECKS,
+      readBranchHead: async () => null,
+    };
+  }
+
+  test("classifies PR path on non-direct-ship repo and ignores misleading --reason", async () => {
+    const head = "a".repeat(40);
+    const pr: ShipPullRequest = {
+      number: 285,
+      title: "Show work to review",
+      url: "https://github.com/get-bb/bb-plugins/pull/285",
+      state: "open",
+      baseBranch: "main",
+      headSha: head,
+    };
+    const host = await captainHost({
+      shipData: makeClassificationProvider(
+        { nameWithOwner: "get-bb/bb-plugins", isFork: false, parent: null, defaultBranch: "main" },
+        new Map([[285, pr]]),
+      ),
+    });
+    const captainId = await newCaptain(host);
+    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: get-bb/bb-plugins\n");
+    const task = host.addTask("BBPLUGINS-10", {
+      title: "PR path task",
+      description: "Target branch: main\nRemote: direct ship\n",
+    });
+    host.tasks.pullRequests.set(task.id, [
+      { url: pr.url, number: 285, title: pr.title, state: "open", threadIds: [] },
+    ]);
+
+    const res = await runCli(
+      host,
+      [
+        "verdict",
+        "BBPLUGINS-10",
+        "review",
+        "passed",
+        "--head",
+        head,
+        "--ship",
+        "--reason",
+        "Direct ship to main.",
+        "--json",
+      ],
+      captainId,
+    );
+    expect(res.exitCode).toBe(0);
+    const ask = host.server.store.ask("a1");
+    expect(ask).toMatchObject({
+      shipPath: "pr",
+      options: ["Ship", "Hold"],
+    });
+    expect(ask?.detail).toContain("Ships PR #285 into main.");
+    expect(ask?.detail).not.toContain("Ships directly");
+  });
+
+  test("classifies direct path on smsunarto/* and Argus-Labs/game-studio and ignores misleading --reason", async () => {
+    const head = "b".repeat(40);
+    for (const repo of ["smsunarto/bb-plugins", "Argus-Labs/game-studio"]) {
+      const host = await captainHost({
+        shipData: makeClassificationProvider({
+          nameWithOwner: repo,
+          isFork: false,
+          parent: null,
+          defaultBranch: "main",
+        }),
+      });
+      const captainId = await newCaptain(host);
+      writeRepoFile(host, captainId, "BBPLUGINS", `Repo: ${repo}\n`);
+      host.addTask("BBPLUGINS-11", {
+        title: "Direct path task",
+        description: "Target branch: main. Review diffs against it.\nRemote: direct ship\n",
+      });
+
+      const res = await runCli(
+        host,
+        [
+          "verdict",
+          "BBPLUGINS-11",
+          "review",
+          "passed",
+          "--head",
+          head,
+          "--ship",
+          "--reason",
+          "Ships PR #999 into main.",
+          "--json",
+        ],
+        captainId,
+      );
+      expect(res.exitCode, repo).toBe(0);
+      const ask = host.server.store.ask("a1");
+      expect(ask, repo).toMatchObject({
+        shipPath: "direct",
+        options: ["Ship", "Hold"],
+      });
+      expect(ask?.detail, repo).toContain("Ships directly to main, no PR.");
+    }
+  });
+
+  test("fork owned by smsunarto ships by PR, never direct, and refuses without an open PR", async () => {
+    const head = "c".repeat(40);
+    const pr: ShipPullRequest = {
+      number: 77,
+      title: "Upstream fix",
+      url: "https://github.com/get-bb/bb/pull/77",
+      state: "open",
+      baseBranch: "main",
+      headSha: head,
+    };
+    const host = await captainHost({
+      shipData: makeClassificationProvider(
+        {
+          nameWithOwner: "smsunarto/bb",
+          isFork: true,
+          parent: "get-bb/bb",
+          defaultBranch: "main",
+        },
+        new Map([[77, pr]]),
+      ),
+    });
+    const captainId = await newCaptain(host);
+    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb\n");
+    const task = host.addTask("BBPLUGINS-12", {
+      title: "Fork task",
+      description: "Target branch: main\nRemote: direct ship\n",
+    });
+
+    const refused = await runCli(
+      host,
+      ["verdict", "BBPLUGINS-12", "review", "passed", "--head", head, "--ship"],
+      captainId,
+    );
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain("is a fork (ships by PR to get-bb/bb)");
+    expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+    expect(host.tasks.calls.filter((call) => call.method === "setField")).toHaveLength(0);
+
+    // Once an open PR is attached, it classifies as PR path.
+    host.tasks.pullRequests.set(task.id, [
+      { url: pr.url, number: 77, title: pr.title, state: "open", threadIds: [] },
+    ]);
+    const opened = await runCli(
+      host,
+      ["verdict", "BBPLUGINS-12", "review", "passed", "--head", head, "--ship"],
+      captainId,
+    );
+    expect(opened.exitCode).toBe(0);
+    expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
+    expect(host.server.store.ask("a1")?.detail).toContain("Ships PR #77 into main.");
+  });
+
+  test("direct-ship repo with an open PR classifies as PR path", async () => {
+    const head = "d".repeat(40);
+    const pr: ShipPullRequest = {
+      number: 12,
+      title: "Explicit PR on personal repo",
+      url: "https://github.com/smsunarto/bb-plugins/pull/12",
+      state: "open",
+      baseBranch: "main",
+      headSha: head,
+    };
+    const host = await captainHost({
+      shipData: makeClassificationProvider(
+        {
+          nameWithOwner: "smsunarto/bb-plugins",
+          isFork: false,
+          parent: null,
+          defaultBranch: "main",
+        },
+        new Map([[12, pr]]),
+      ),
+    });
+    const captainId = await newCaptain(host);
+    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
+    const task = host.addTask("BBPLUGINS-13", {
+      title: "Has PR",
+      description: "Target branch: main\nRemote: direct ship\n",
+    });
+    host.tasks.pullRequests.set(task.id, [
+      { url: pr.url, number: 12, title: pr.title, state: "open", threadIds: [] },
+    ]);
+
+    const res = await runCli(
+      host,
+      ["verdict", "BBPLUGINS-13", "review", "passed", "--head", head, "--ship"],
+      captainId,
+    );
+    expect(res.exitCode).toBe(0);
+    expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
+    expect(host.server.store.ask("a1")?.detail).toContain("Ships PR #12 into main.");
+  });
+
+  test("refuses to open ship ask when path cannot be classified", async () => {
+    const head = "e".repeat(40);
+
+    // 1. Missing repos/<KEY>.md
+    {
+      const host = await captainHost({
+        shipData: makeClassificationProvider({
+          nameWithOwner: "smsunarto/bb-plugins",
+          isFork: false,
+          parent: null,
+          defaultBranch: "main",
+        }),
+      });
+      const captainId = await newCaptain(host);
+      host.addTask("BBPLUGINS-20", {
+        title: "Missing repo file",
+        description: "Remote: direct ship\n",
+      });
+      const res = await runCli(
+        host,
+        ["verdict", "BBPLUGINS-20", "review", "passed", "--head", head, "--ship"],
+        captainId,
+      );
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain("repos/BBPLUGINS.md has no Repo: <owner>/<repo> line");
+      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+    }
+
+    // 2. Multiple Repo: lines
+    {
+      const host = await captainHost({
+        shipData: makeClassificationProvider({
+          nameWithOwner: "smsunarto/bb-plugins",
+          isFork: false,
+          parent: null,
+          defaultBranch: "main",
+        }),
+      });
+      const captainId = await newCaptain(host);
+      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/a\nRepo: smsunarto/b\n");
+      host.addTask("BBPLUGINS-21", {
+        title: "Two repos",
+        description: "Remote: direct ship\n",
+      });
+      const res = await runCli(
+        host,
+        ["verdict", "BBPLUGINS-21", "review", "passed", "--head", head, "--ship"],
+        captainId,
+      );
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain("has 2 Repo: lines");
+      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+    }
+
+    // 3. gh repo view fails
+    {
+      const host = await captainHost({
+        shipData: makeClassificationProvider(new Error("gh auth failed")),
+      });
+      const captainId = await newCaptain(host);
+      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
+      host.addTask("BBPLUGINS-22", {
+        title: "gh down",
+        description: "Remote: direct ship\n",
+      });
+      const res = await runCli(
+        host,
+        ["verdict", "BBPLUGINS-22", "review", "passed", "--head", head, "--ship"],
+        captainId,
+      );
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain("gh repo view smsunarto/bb-plugins failed");
+      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+    }
+
+    // 4. Direct-ship repo whose brief Remote: does NOT say direct ship (even if prose does) and has no PR
+    {
+      const host = await captainHost({
+        shipData: makeClassificationProvider({
+          nameWithOwner: "smsunarto/bb-plugins",
+          isFork: false,
+          parent: null,
+          defaultBranch: "main",
+        }),
+      });
+      const captainId = await newCaptain(host);
+      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
+      host.addTask("BBPLUGINS-23", {
+        title: "Missing Remote direct ship",
+        description: "Direct ship prose only.\nRemote: push branch and open draft PR\n",
+      });
+      const res = await runCli(
+        host,
+        [
+          "verdict",
+          "BBPLUGINS-23",
+          "review",
+          "passed",
+          "--head",
+          head,
+          "--ship",
+          "--reason",
+          "Direct ship to main.",
+        ],
+        captainId,
+      );
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain('brief Remote: line does not say "direct ship"');
+      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+    }
   });
 });

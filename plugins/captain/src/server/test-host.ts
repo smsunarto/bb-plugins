@@ -136,6 +136,12 @@ export type FakeOptions = {
 /** Offline test default so unit tests never shell out to live GitHub. */
 function noopShipDataProvider(): ShipDataProvider {
   return {
+    readRepoInfo: async (repo) => ({
+      nameWithOwner: repo,
+      isFork: false,
+      parent: null,
+      defaultBranch: "main",
+    }),
     readPullRequest: async () => null,
     findPullRequestForHead: async () => null,
     readDefaultBranch: async () => "main",

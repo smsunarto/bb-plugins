@@ -3,11 +3,11 @@
  * threads get. Every role fact lives here, so adding a role is one entry.
  */
 
-export const ROLES = ["implement", "review", "merge", "dream"] as const;
+export const ROLES = ["implement", "review", "ship", "dream"] as const;
 export type Role = (typeof ROLES)[number];
 
 /** Roles Captain spawns itself and marks with `pluginMetadata { role }`. */
-export const METADATA_ROLES: ReadonlySet<Role> = new Set(["merge", "dream"]);
+export const METADATA_ROLES: ReadonlySet<Role> = new Set(["ship", "dream"]);
 
 /** The Tasks preset a role dispatches with. Presets are global and shared by every Captain. */
 export type PresetSpec = {
@@ -60,7 +60,7 @@ export const ROLE_SPECS: Readonly<Record<Role, RoleSpec>> = {
       environmentKind: "new-worktree",
     },
   },
-  merge: { label: "Merge", contract: null, skills: [], preset: null },
+  ship: { label: "Ship", contract: null, skills: [], preset: null },
   dream: { label: "Dream", contract: null, skills: [], preset: null },
 };
 
@@ -118,6 +118,7 @@ export function isShipVerdict(value: string): value is ShipVerdict {
 export function parseRole(value: unknown): Role | null {
   if (typeof value !== "string") return null;
   const lower = value.trim().toLowerCase();
+  if (lower === "merge") return "ship";
   return (ROLES as readonly string[]).includes(lower) ? (lower as Role) : null;
 }
 

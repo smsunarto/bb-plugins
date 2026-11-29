@@ -45,7 +45,7 @@ export function verdictCommand(deps: CommandDeps) {
       ship: {
         type: "boolean",
         description:
-          "Also open the task's ship ask (Merge or Hold); needs review passed or skipped and the full --head",
+          "Also open the task's ship ask (Ship or Hold); needs review passed or skipped, the full --head, and a classifiable ship path",
       },
       captain: CAPTAIN_OPTION,
       json: JSON_OPTION,
@@ -104,6 +104,20 @@ export function verdictCommand(deps: CommandDeps) {
         }
         const { task } = resolved;
 
+        // Classify the ship path BEFORE recording the verdict so an unclassifiable
+        // ship ask refuses cleanly without partially mutating Tasks.
+        const existingShipAsk =
+          input.options.ship && head !== null && isShipVerdict(value)
+            ? deps.store.findOpenShipAsk(captain.threadId, task.key, head, value)
+            : null;
+        const classified =
+          input.options.ship && head !== null && isShipVerdict(value) && existingShipAsk === null
+            ? await deps.ship.classify(deps, captain, { task, head })
+            : null;
+        if (classified !== null && !classified.ok) {
+          throw new Refusal(classified.blockers);
+        }
+
         await tasksOrRefuse(() => deps.fields.ensure());
         await tasksOrRefuse(() =>
           deps.tasks.setField({ taskId: task.id, key: field, value, head }),
@@ -143,24 +157,39 @@ export function verdictCommand(deps: CommandDeps) {
           notes.push(...(await supersedeShipAsks(deps, captain, task, { value, head })));
         }
         if (input.options.ship && head !== null && isShipVerdict(value)) {
+          const pathLine =
+            classified !== null && classified.ok
+              ? classified.path === "pr"
+                ? `Ships PR #${classified.pr.number} into ${classified.targetBranch}.`
+                : `Ships directly to ${classified.targetBranch}, no PR.`
+              : null;
           const detail = [
             `Review ${value} at ${head}.`,
+            pathLine,
             reason,
-            "Merge lets the Captain ship it at that head: merge its PR, or fast-forward the target branch for a direct-ship repo. Hold keeps it open.",
+            "Ship lets the Captain ship it at that head. Hold keeps it open.",
           ]
             .filter((part) => part !== null)
             .join(" ");
-          // Skip snapshot capture if an identical open ship ask already exists.
-          const existing = deps.store.findOpenShipAsk(captain.threadId, task.key, head, value);
           const captured =
-            existing !== null
+            existingShipAsk !== null || classified === null || !classified.ok
               ? null
-              : await deps.ship.capture(deps, captain, { task, head, verdict: value, detail });
+              : await deps.ship.capture(deps, captain, {
+                  task,
+                  head,
+                  verdict: value,
+                  classified,
+                  detail,
+                });
           const opened = await openAsk(deps, captain, {
             kind: "ship",
             task,
             head,
             verdict: value,
+            shipPath:
+              classified !== null && classified.ok
+                ? classified.path
+                : (existingShipAsk?.shipPath ?? null),
             shipData: captured === null ? null : JSON.stringify(captured),
             text: shipText(task.key, task.title),
             detail,
@@ -175,8 +204,8 @@ export function verdictCommand(deps: CommandDeps) {
   });
 }
 
-/** `Merge PLUG-14: <title>`, cut to fit an ask's 80 characters. */
+/** `Ship PLUG-14: <title>`, cut to fit an ask's 80 characters. */
 function shipText(key: string, title: string): string {
-  const text = `Merge ${key}: ${title.replace(/\s+/gu, " ").trim()}`;
+  const text = `Ship ${key}: ${title.replace(/\s+/gu, " ").trim()}`;
   return text.length <= ASK_TEXT_MAX ? text : `${text.slice(0, ASK_TEXT_MAX - 1).trimEnd()}…`;
 }

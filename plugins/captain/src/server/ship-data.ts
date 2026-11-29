@@ -23,12 +23,14 @@ import {
   type ShipFilePatch,
   type ShipFileStatus,
   type ShipHeadMoved,
+  type ShipPath,
   type ShipPullRequest,
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { taskPrefix } from "./crew.ts";
+import type { Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { roleOfPreset, type ShipVerdict } from "./roles.ts";
 import type { Ask } from "./store.ts";
@@ -62,7 +64,36 @@ export type CompareData = {
   patches: ReadonlyMap<string, string>;
 };
 
+export type ShipRepoInfo = {
+  nameWithOwner: string;
+  isFork: boolean;
+  /** Parent `<owner>/<name>` when `isFork` is true, else null. */
+  parent: string | null;
+  defaultBranch: string | null;
+};
+
+export type ShipClassification =
+  | {
+      ok: true;
+      path: "pr";
+      repo: string;
+      targetBranch: string;
+      pr: ShipPullRequest;
+    }
+  | {
+      ok: true;
+      path: "direct";
+      repo: string;
+      targetBranch: string;
+      pr: null;
+    }
+  | {
+      ok: false;
+      blockers: Blocker[];
+    };
+
 export type ShipDataProvider = {
+  readRepoInfo(repo: string, signal: AbortSignal): Promise<ShipRepoInfo>;
   readPullRequest(
     repo: string,
     prNumber: number,
@@ -115,18 +146,77 @@ export function parseRepoFromPrUrl(url: string): { repo: string; number: number 
   return { repo: match[1], number };
 }
 
-/** Matches the canonical `Repo: <owner>/<repo>` line in `repos/<KEY>.md`. */
-export function parseRepoFromDrive(markdown: string | null): string | null {
-  if (markdown === null) return null;
+/** Direct-ship repo rules mirroring `skills/captain-ship/SKILL.md`. */
+const DIRECT_SHIP_OWNERS = new Set(["smsunarto"]);
+const DIRECT_SHIP_REPOS = new Set(["argus-labs/game-studio"]);
+
+/** Whether a GitHub repo is eligible for direct ship under `captain-ship`'s list (never forks). */
+export function isDirectShipRepo(info: Pick<ShipRepoInfo, "nameWithOwner" | "isFork">): boolean {
+  if (info.isFork) return false;
+  const lower = info.nameWithOwner.toLowerCase();
+  const owner = lower.split("/")[0] ?? "";
+  return DIRECT_SHIP_OWNERS.has(owner) || DIRECT_SHIP_REPOS.has(lower);
+}
+
+/** Returns all `Repo: <owner>/<repo>` lines found in `repos/<KEY>.md`. */
+export function parseRepoLinesFromDrive(markdown: string | null): string[] {
+  if (markdown === null) return [];
   const matches: string[] = [];
   for (const line of markdown.split(/\r?\n/u)) {
     const match = /^Repo:\s*([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\s*$/iu.exec(line.trim());
     if (match?.[1]) matches.push(match[1]);
   }
+  return matches;
+}
+
+/** Matches the canonical single `Repo: <owner>/<repo>` line in `repos/<KEY>.md`. */
+export function parseRepoFromDrive(markdown: string | null): string | null {
+  const matches = parseRepoLinesFromDrive(markdown);
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
-/** Extracts `PR #123` from a reason or detail string when Tasks has no PR attached yet. */
+/** Extracts a standalone `<label>: <value>` line from a task brief, ignoring fenced code blocks. */
+function parseBriefFieldLine(description: string | null | undefined, label: string): string | null {
+  if (!description) return null;
+  let inFence = false;
+  const prefixRe = new RegExp(`^${label}:\\s*(.+?)\\s*$`, "iu");
+  for (const rawLine of description.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (/^(?:```|~~~)/u.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = prefixRe.exec(trimmed);
+    if (match?.[1]) return match[1].trim();
+  }
+  return null;
+}
+
+/** Extracts the `Remote:` line from a task brief. */
+export function parseBriefRemoteLine(description: string | null | undefined): string | null {
+  return parseBriefFieldLine(description, "Remote");
+}
+
+/** Whether the brief's `Remote:` line (never prose elsewhere) says `direct ship`. */
+export function briefRemoteSaysDirectShip(description: string | null | undefined): boolean {
+  const remoteLine = parseBriefRemoteLine(description);
+  return remoteLine !== null && /\bdirect[- ]ship\b/iu.test(remoteLine);
+}
+
+/** Extracts the branch token from a `Target branch: <name>` line in a task brief. */
+export function parseBriefTargetBranch(description: string | null | undefined): string | null {
+  const line = parseBriefFieldLine(description, "Target branch");
+  if (line === null) return null;
+  const firstToken = line
+    .split(/\s+/u, 1)[0]
+    ?.replace(/^`+|`+$/gu, "")
+    .replace(/[.,;:!?)]+$/u, "");
+  if (!firstToken || firstToken.includes("..") || !SAFE_REF_RE.test(firstToken)) return null;
+  return firstToken;
+}
+
+/** Extracts `PR #123` from a detail string for legacy ship asks without stored `ship_path`. */
 export function parsePrNumberFromText(text: string): number | null {
   const match = /\bPR\s+#(\d+)\b/iu.exec(text);
   if (!match?.[1]) return null;
@@ -134,10 +224,10 @@ export function parsePrNumberFromText(text: string): number | null {
   return Number.isSafeInteger(number) && number > 0 ? number : null;
 }
 
-/** Extracts a target branch from phrases like `Direct ship to main.` or `Merges PR #285 into main`. */
+/** Extracts a target branch from phrases like `Ships directly to main` or `Ships PR #285 into main`. */
 export function parseTargetBranchFromText(text: string): string | null {
   const match =
-    /\b(?:direct[- ]ship(?:s|ping)?\s+to|merges?\s+(?:PR\s+#\d+\s+)?into|fast[- ]forwards?\s+)\s*`?([A-Za-z0-9._/-]+)`?/iu.exec(
+    /\b(?:ships?\s+directly\s+to|direct[- ]ship(?:s|ping)?\s+to|(?:ships?|merges?)\s+(?:PR\s+#\d+\s+)?into|fast[- ]forwards?\s+)\s*`?([A-Za-z0-9._/-]+)`?/iu.exec(
       text,
     );
   const raw = match?.[1]?.replace(/[.,;:!?)]+$/u, "") ?? "";
@@ -146,24 +236,28 @@ export function parseTargetBranchFromText(text: string): string | null {
 }
 
 export function isExplicitDirectShip(text: string): boolean {
-  return /\bdirect[- ]ship\b/iu.test(text) && !/\bPR\s+#\d+\b/iu.test(text);
+  return (
+    (/\bships?\s+directly\s+to\b/iu.test(text) || /\bdirect[- ]ship\b/iu.test(text)) &&
+    !/\bPR\s+#\d+\b/iu.test(text)
+  );
 }
 
 /**
  * Strips Captain's generic ship-ask boilerplate (`Review passed at <sha>.`,
- * `Merge lets the Captain ship...`, `Hold keeps it open.`) so only meaningful
- * notes (such as a `review skipped` reason) remain.
+ * `Ships PR #...`, `Ships directly to ...`, `Ship lets the Captain ship...`,
+ * `Hold keeps it open.`) so only meaningful notes (such as a `review skipped`
+ * reason) remain.
  */
 export function extractShipNote(detail: string, verdict: ShipVerdict | null): string | null {
   let text = detail.trim();
   if (text === "") return null;
   text = text.replace(/^Review\s+(?:passed|skipped)\s+at\s+[0-9a-f]{40}\.\s*/iu, "");
-  text = text.replace(/\s*Merge lets the Captain ship it at that head:[^]*$/iu, "");
+  text = text.replace(/\s*(?:Ship|Merge) lets the Captain ship it at that head[^]*$/iu, "");
   text = text.replace(/\s*Hold keeps it open\.?\s*$/iu, "");
-  // Drop redundant boilerplate describing PR / target branch when the structured header shows it.
+  // Drop redundant path sentence when the structured header already states it.
   if (verdict !== "skipped") {
     text = text.replace(
-      /^(?:Merges\s+PR\s+#\d+\s+into\s+[^\s.]+(?:\s*\([^)]*\))?\.?\s*|Direct[- ]ship\s+to\s+[^\s.]+\.?\s*)/iu,
+      /^(?:(?:Ships?|Merges?)\s+PR\s+#\d+\s+into\s+[^\s.]+(?:\s*\([^)]*\))?\.?\s*|Ships?\s+directly\s+to\s+[^\s.,]+(?:,\s*no\s+PR)?\.?\s*|Direct[- ]ship\s+to\s+[^\s.]+\.?\s*)/iu,
       "",
     );
   }
@@ -329,6 +423,24 @@ export function parseStoredShipSummary(
 }
 
 // ── GitHub + local git provider ────────────────────────────────────────
+
+const ghRepoSchema = z.object({
+  nameWithOwner: z.string(),
+  isFork: z.boolean(),
+  parent: z
+    .object({
+      owner: z.object({ login: z.string() }),
+      name: z.string(),
+    })
+    .nullable()
+    .optional(),
+  defaultBranchRef: z
+    .object({
+      name: z.string(),
+    })
+    .nullable()
+    .optional(),
+});
 
 const ghPrSchema = z.object({
   number: z.number().int().positive(),
@@ -535,6 +647,23 @@ function normalizeNumstatPath(raw: string): string {
 
 export function createShipDataProvider(): ShipDataProvider {
   return {
+    async readRepoInfo(repo, signal) {
+      assertSafeRepo(repo);
+      const raw = await runGh(
+        ["repo", "view", repo, "--json", "nameWithOwner,isFork,parent,defaultBranchRef"],
+        signal,
+      );
+      const info = ghRepoSchema.parse(JSON.parse(raw));
+      const parent = info.parent != null ? `${info.parent.owner.login}/${info.parent.name}` : null;
+      const defaultBranch = info.defaultBranchRef?.name ?? null;
+      return {
+        nameWithOwner: info.nameWithOwner,
+        isFork: info.isFork,
+        parent,
+        defaultBranch:
+          defaultBranch !== null && SAFE_REF_RE.test(defaultBranch) ? defaultBranch : null,
+      };
+    },
     async readPullRequest(repo, prNumber, signal) {
       assertSafeRepo(repo);
       const raw = await runGh(
@@ -803,6 +932,220 @@ export function createShipService(provider: ShipDataProvider) {
     };
   }
 
+  async function readImplementThread(
+    deps: Pick<CommandDeps, "bb" | "store">,
+    taskThreads: readonly { threadId: string; presetName?: string }[],
+  ): Promise<{
+    implementBranch: string | null;
+    implementBaseBranch: string | null;
+    localCwd: string | null;
+  }> {
+    const implementThread = taskThreads.find((t) => {
+      const stored = deps.store.crewRole(t.threadId);
+      const role = stored?.role ?? (t.presetName ? roleOfPreset(t.presetName) : null);
+      return role === "implement";
+    });
+    if (implementThread === undefined) {
+      return { implementBranch: null, implementBaseBranch: null, localCwd: null };
+    }
+    const stored = deps.store.crewRole(implementThread.threadId);
+    const threadInfo = await deps.bb.sdk.threads
+      .get({ threadId: implementThread.threadId })
+      .catch(() => null);
+    const raw = threadInfo as {
+      environmentBranchName?: string | null;
+      environment?: { cwd?: string | null; branchName?: string | null } | null;
+    } | null;
+    return {
+      implementBranch: raw?.environmentBranchName ?? raw?.environment?.branchName ?? null,
+      implementBaseBranch: stored?.baseBranch ?? null,
+      localCwd: raw?.environment?.cwd ?? null,
+    };
+  }
+
+  /**
+   * Classifies a task's ship path (`pr` vs `direct`) using `captain-ship`'s exact
+   * rules: `repos/<KEY>.md`, `gh repo view`, fork check, the direct-ship list,
+   * the brief's `Remote:` line, and open PRs. Never trusts `--reason`.
+   */
+  async function classifyShipPath(
+    deps: Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks">,
+    captain: Pick<Captain, "threadId">,
+    input: { task: TasksTask; head: string },
+  ): Promise<ShipClassification> {
+    const head = input.head.toLowerCase();
+    const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
+    const prefix = taskPrefix(input.task.key);
+    const storageRoot = await ensureStorageRoot(deps as CommandDeps).catch(() => null);
+    const repoPath = prefix === null ? "repos/<KEY>.md" : `repos/${prefix}.md`;
+    const repoDoc =
+      storageRoot !== null && prefix !== null
+        ? deps.drive.read(join(storageRoot, captain.threadId, "repos", `${prefix}.md`))
+        : null;
+    const repoLines = parseRepoLinesFromDrive(repoDoc);
+    if (repoLines.length === 0) {
+      return {
+        ok: false,
+        blockers: [
+          {
+            reason: `cannot classify ship path: ${repoPath} has no Repo: <owner>/<repo> line`,
+            fix: `write one "Repo: <owner>/<repo>" line to ${repoPath} in the Captain's Drive`,
+          },
+        ],
+      };
+    }
+    if (repoLines.length > 1) {
+      return {
+        ok: false,
+        blockers: [
+          {
+            reason: `cannot classify ship path: ${repoPath} has ${repoLines.length} Repo: lines`,
+            fix: `keep a single "Repo: <owner>/<repo>" line in ${repoPath}`,
+          },
+        ],
+      };
+    }
+    const configuredRepo = repoLines[0]!;
+
+    let repoInfo: ShipRepoInfo;
+    try {
+      repoInfo = await provider.readRepoInfo(configuredRepo, signal);
+    } catch (error) {
+      return {
+        ok: false,
+        blockers: [
+          {
+            reason: `cannot classify ship path: gh repo view ${configuredRepo} failed (${(error as Error).message})`,
+            fix: `check gh auth and "Repo: ${configuredRepo}" in ${repoPath}`,
+          },
+        ],
+      };
+    }
+
+    const prRepo =
+      repoInfo.isFork && repoInfo.parent !== null ? repoInfo.parent : repoInfo.nameWithOwner;
+    const repoAllowsDirect = isDirectShipRepo(repoInfo);
+    const briefDirect = briefRemoteSaysDirectShip(input.task.description);
+    const briefTarget = parseBriefTargetBranch(input.task.description);
+
+    const [taskThreads, taskPrsResult] = await Promise.all([
+      deps.tasks.taskThreads(input.task.id).catch(() => []),
+      deps.tasks.listTaskPullRequests(input.task.id).then(
+        (prs) => ({ ok: true as const, prs }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+    ]);
+    if (!taskPrsResult.ok) {
+      return {
+        ok: false,
+        blockers: [
+          {
+            reason: `cannot classify ship path: could not read pull requests for ${input.task.key} (${(taskPrsResult.error as Error).message})`,
+            fix: "retry once Tasks is reachable",
+          },
+        ],
+      };
+    }
+    const { implementBaseBranch } = await readImplementThread(deps, taskThreads);
+    const fallbackTarget = briefTarget ?? implementBaseBranch ?? repoInfo.defaultBranch;
+
+    const openPrs: { pr: ShipPullRequest; repo: string }[] = [];
+    for (const attached of taskPrsResult.prs) {
+      const normalizedState = attached.state.trim().toLowerCase();
+      if (normalizedState === "merged" || normalizedState === "closed") continue;
+      const parsed = parseRepoFromPrUrl(attached.url);
+      const attachedRepo = parsed?.repo ?? prRepo;
+      const livePr = await provider
+        .readPullRequest(attachedRepo, attached.number, signal)
+        .catch(() => null);
+      if (livePr !== null) {
+        if (livePr.state === "open" || livePr.state === "draft") {
+          openPrs.push({ pr: livePr, repo: attachedRepo });
+        }
+      } else if (normalizedState === "open" || normalizedState === "draft") {
+        openPrs.push({
+          pr: {
+            number: attached.number,
+            title: attached.title,
+            url: attached.url,
+            state: normalizedState === "draft" ? "draft" : "open",
+            baseBranch: fallbackTarget ?? "main",
+            headSha: null,
+          },
+          repo: attachedRepo,
+        });
+      }
+    }
+
+    if (openPrs.length === 0) {
+      const found = await provider.findPullRequestForHead(prRepo, head, signal).catch(() => null);
+      if (found !== null && (found.state === "open" || found.state === "draft")) {
+        openPrs.push({ pr: found, repo: prRepo });
+      }
+    }
+
+    if (repoAllowsDirect && briefDirect && openPrs.length === 0) {
+      if (fallbackTarget === null) {
+        return {
+          ok: false,
+          blockers: [
+            {
+              reason: `cannot classify ship path: direct ship for ${input.task.key} has no target branch`,
+              fix: `add "Target branch: <branch>" to ${input.task.key}'s brief`,
+            },
+          ],
+        };
+      }
+      return {
+        ok: true,
+        path: "direct",
+        repo: repoInfo.nameWithOwner,
+        targetBranch: fallbackTarget,
+        pr: null,
+      };
+    }
+
+    if (openPrs.length === 0) {
+      const why = repoInfo.isFork
+        ? `${repoInfo.nameWithOwner} is a fork (ships by PR to ${prRepo}), and ${input.task.key} has no open PR`
+        : !repoAllowsDirect
+          ? `${repoInfo.nameWithOwner} is not a direct-ship repo (ships by PR), and ${input.task.key} has no open PR`
+          : `${input.task.key}'s brief Remote: line does not say "direct ship" (so it ships by PR), and ${input.task.key} has no open PR`;
+      const fix = repoAllowsDirect
+        ? `open a PR on ${prRepo} and attach it to ${input.task.key}, or set "Remote: direct ship" in the brief`
+        : `open a PR on ${prRepo} and attach it to ${input.task.key} before running verdict --ship`;
+      return {
+        ok: false,
+        blockers: [{ reason: `cannot classify ship path: ${why}`, fix }],
+      };
+    }
+
+    let chosen = openPrs[0]!;
+    if (openPrs.length > 1) {
+      const exactMatches = openPrs.filter((entry) => entry.pr.headSha?.toLowerCase() === head);
+      if (exactMatches.length !== 1) {
+        return {
+          ok: false,
+          blockers: [
+            {
+              reason: `cannot classify ship path: ${input.task.key} has ${openPrs.length} open PRs (${openPrs.map((entry) => `#${entry.pr.number}`).join(", ")})`,
+              fix: "close or detach the extra PR so one open PR matches the reviewed head",
+            },
+          ],
+        };
+      }
+      chosen = exactMatches[0]!;
+    }
+
+    return {
+      ok: true,
+      path: "pr",
+      repo: chosen.repo,
+      targetBranch: chosen.pr.baseBranch || fallbackTarget || "main",
+      pr: chosen.pr,
+    };
+  }
+
   async function buildSummary(
     deps: Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks">,
     captain: Pick<Captain, "threadId">,
@@ -811,6 +1154,8 @@ export function createShipService(provider: ShipDataProvider) {
       task?: TasksTask | null;
       head: string;
       verdict: ShipVerdict | null;
+      shipPath: ShipPath | null;
+      classified?: Extract<ShipClassification, { ok: true }> | null;
       detail: string;
       snapshot: ShipSummary | null;
     },
@@ -826,8 +1171,14 @@ export function createShipService(provider: ShipDataProvider) {
       head,
       input.detail,
     );
-    const repo = ctx.repo ?? input.snapshot?.repo ?? null;
-    const prNumber = ctx.prNumber ?? input.snapshot?.pr?.number ?? null;
+    const classified = input.classified ?? null;
+    const shipPath: ShipPath | null =
+      classified?.path ?? input.shipPath ?? input.snapshot?.path ?? null;
+    const isDirect = shipPath === "direct";
+    const repo = classified?.repo ?? ctx.repo ?? input.snapshot?.repo ?? null;
+    const prNumber = isDirect
+      ? null
+      : (classified?.pr?.number ?? ctx.prNumber ?? input.snapshot?.pr?.number ?? null);
     const reviewRounds =
       countReviewRounds(input.verdict, ctx.taskThreads, ctx.comments, (id) =>
         deps.store.crewRole(id),
@@ -836,22 +1187,26 @@ export function createShipService(provider: ShipDataProvider) {
       null;
     const note = extractShipNote(input.detail, input.verdict);
 
-    let pr: ShipPullRequest | null = input.snapshot?.pr ?? null;
+    let pr: ShipPullRequest | null = isDirect
+      ? null
+      : (classified?.pr ?? input.snapshot?.pr ?? null);
     let headMoved: ShipHeadMoved | null = null;
     let targetBranch =
+      classified?.targetBranch ??
       parseTargetBranchFromText(input.detail) ??
+      parseBriefTargetBranch(ctx.task?.description) ??
       ctx.implementBaseBranch ??
       input.snapshot?.targetBranch ??
       "main";
 
     if (repo !== null) {
-      if (prNumber !== null) {
+      if (!isDirect && prNumber !== null) {
         const livePr = await provider.readPullRequest(repo, prNumber, signal).catch(() => null);
         if (livePr !== null) {
           pr = livePr;
           targetBranch = livePr.baseBranch;
         }
-      } else if (!isExplicitDirectShip(input.detail) && pr === null) {
+      } else if (!isDirect && !isExplicitDirectShip(input.detail) && pr === null) {
         const foundPr = await provider.findPullRequestForHead(repo, head, signal).catch(() => null);
         if (foundPr !== null) {
           pr = foundPr;
@@ -859,23 +1214,32 @@ export function createShipService(provider: ShipDataProvider) {
         }
       } else if (
         pr === null &&
+        classified === null &&
         parseTargetBranchFromText(input.detail) === null &&
+        parseBriefTargetBranch(ctx.task?.description) === null &&
         !ctx.implementBaseBranch
       ) {
         const defaultBranch = await provider.readDefaultBranch(repo, signal).catch(() => null);
         if (defaultBranch !== null) targetBranch = defaultBranch;
       }
 
-      if (pr !== null && pr.headSha !== null && pr.headSha.toLowerCase() !== head) {
+      if (!isDirect && pr !== null && pr.headSha !== null && pr.headSha.toLowerCase() !== head) {
         headMoved = { currentHead: pr.headSha.toLowerCase(), source: "pr" };
       } else if (
-        pr === null &&
+        (isDirect || pr === null) &&
         ctx.implementBranch !== null &&
         ctx.implementBranch !== targetBranch
       ) {
-        const branchHead = await provider
+        const remoteHead = await provider
           .readBranchHead(repo, ctx.implementBranch, signal)
           .catch(() => null);
+        const branchHead =
+          remoteHead ??
+          (ctx.localCwd !== null && provider.readLocalBranchHead !== undefined
+            ? await provider
+                .readLocalBranchHead(ctx.localCwd, ctx.implementBranch, signal)
+                .catch(() => null)
+            : null);
         if (branchHead !== null && branchHead.toLowerCase() !== head) {
           headMoved = { currentHead: branchHead.toLowerCase(), source: "branch" };
         }
@@ -892,6 +1256,8 @@ export function createShipService(provider: ShipDataProvider) {
         headMoved = { currentHead: localHead.toLowerCase(), source: "branch" };
       }
     }
+
+    const resolvedPath: ShipPath | null = shipPath ?? (pr !== null ? "pr" : null);
 
     // Fetch commits, files, and checks pinned to the exact recorded `head`.
     let compare: CompareData | null = null;
@@ -917,25 +1283,28 @@ export function createShipService(provider: ShipDataProvider) {
       } else if (input.snapshot === null) {
         checks = UNAVAILABLE_CHECKS;
       }
-    } else if (ctx.localCwd !== null && provider.readLocalCompare !== undefined) {
+    }
+    if (compare === null && ctx.localCwd !== null && provider.readLocalCompare !== undefined) {
       try {
         compare = await provider.readLocalCompare(ctx.localCwd, targetBranch, head, signal);
         cachePatches(`local:${ctx.localCwd}\0${targetBranch}\0${head}`, {
           files: compare.files,
           patches: compare.patches,
         });
-        checks = EMPTY_CHECKS;
+        compareError = null;
+        if (repo === null) checks = EMPTY_CHECKS;
       } catch (error) {
-        compareError = (error as Error).message;
-        checks = EMPTY_CHECKS;
+        if (compareError === null) compareError = (error as Error).message;
+        if (repo === null) checks = EMPTY_CHECKS;
       }
-    } else {
+    } else if (repo === null && compare === null) {
       compareError = "repository not configured in Drive repos/<KEY>.md";
       checks = input.snapshot?.checks ?? EMPTY_CHECKS;
     }
 
     if (compare !== null) {
       return {
+        path: resolvedPath,
         head,
         targetBranch,
         repo,
@@ -961,7 +1330,8 @@ export function createShipService(provider: ShipDataProvider) {
     if (input.snapshot !== null && input.snapshot.head === head) {
       return {
         ...input.snapshot,
-        pr: pr ?? input.snapshot.pr,
+        path: resolvedPath ?? input.snapshot.path,
+        pr: isDirect ? null : (pr ?? input.snapshot.pr),
         targetBranch,
         reviewRounds: reviewRounds ?? input.snapshot.reviewRounds,
         checks,
@@ -970,6 +1340,7 @@ export function createShipService(provider: ShipDataProvider) {
     }
 
     return {
+      path: resolvedPath,
       head,
       targetBranch,
       repo,
@@ -991,6 +1362,9 @@ export function createShipService(provider: ShipDataProvider) {
   }
 
   return {
+    /** Classify the task's ship path (`pr` vs `direct`) using `captain-ship`'s rules. */
+    classify: classifyShipPath,
+
     /** Best-effort snapshot captured when `verdict --ship` opens a ship ask. Never throws. */
     async capture(
       deps: Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks">,
@@ -999,6 +1373,7 @@ export function createShipService(provider: ShipDataProvider) {
         task: TasksTask;
         head: string;
         verdict: ShipVerdict;
+        classified: Extract<ShipClassification, { ok: true }>;
         detail: string;
       },
     ): Promise<ShipSummary | null> {
@@ -1011,6 +1386,8 @@ export function createShipService(provider: ShipDataProvider) {
             task: input.task,
             head: input.head,
             verdict: input.verdict,
+            shipPath: input.classified.path,
+            classified: input.classified,
             detail: input.detail,
             snapshot: null,
           },
@@ -1052,6 +1429,7 @@ export function createShipService(provider: ShipDataProvider) {
           taskKey: ask.taskKey,
           head: ask.head,
           verdict: ask.verdict,
+          shipPath: ask.shipPath,
           detail: ask.detail,
           snapshot,
         },
@@ -1112,6 +1490,7 @@ export function createShipService(provider: ShipDataProvider) {
       }
 
       let cached: CachedPatches | undefined;
+      let compareError: string | null = null;
       if (repo !== null) {
         const key = `${repo}\0${targetBranch}\0${head}`;
         cached = patchCache.get(key);
@@ -1121,15 +1500,15 @@ export function createShipService(provider: ShipDataProvider) {
             cached = { files: compare.files, patches: compare.patches };
             cachePatches(key, cached);
           } catch (error) {
-            return {
-              head,
-              files: [],
-              truncated: false,
-              unavailableReason: (error as Error).message,
-            };
+            compareError = (error as Error).message;
           }
         }
-      } else if (ctx.localCwd !== null && provider.readLocalCompare !== undefined) {
+      }
+      if (
+        cached === undefined &&
+        ctx.localCwd !== null &&
+        provider.readLocalCompare !== undefined
+      ) {
         const key = `local:${ctx.localCwd}\0${targetBranch}\0${head}`;
         cached = patchCache.get(key);
         if (cached === undefined) {
@@ -1143,20 +1522,16 @@ export function createShipService(provider: ShipDataProvider) {
             cached = { files: compare.files, patches: compare.patches };
             cachePatches(key, cached);
           } catch (error) {
-            return {
-              head,
-              files: [],
-              truncated: false,
-              unavailableReason: (error as Error).message,
-            };
+            if (compareError === null) compareError = (error as Error).message;
           }
         }
-      } else {
+      }
+      if (cached === undefined) {
         return {
           head,
           files: [],
           truncated: false,
-          unavailableReason: "diff source unavailable for this ask",
+          unavailableReason: compareError ?? "diff source unavailable for this ask",
         };
       }
 

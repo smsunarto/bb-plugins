@@ -1,4 +1,5 @@
 import { asksTag } from "../contract/rpc.ts";
+import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER, type ShipPath } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { steer } from "./crew.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
@@ -31,7 +32,7 @@ const ASK_OPTION_UNITS = ASK_TEXT_MAX;
 /** A refused option is echoed from its first 64 units, cut to 24 columns. */
 const ECHO_UNITS = 64;
 const ECHO_COLUMNS = 24;
-export const SHIP_OPTIONS = ["Merge", "Hold"] as const;
+export const SHIP_OPTIONS = [SHIP_ANSWER, HOLD_ANSWER] as const;
 /** The banner picks options with keys 1 to 9. */
 const OPTIONS_MAX = 9;
 
@@ -40,6 +41,7 @@ export type AskDraft = {
   task: TasksTask | Blocker | null;
   head?: string | null;
   verdict?: ShipVerdict | null;
+  shipPath?: ShipPath | null;
   shipData?: string | null;
   text: string;
   detail: string | Refusal;
@@ -84,7 +86,7 @@ function optionListBlockers(
   if (kind === "ship") {
     return options.length === 0
       ? []
-      : [{ reason: "a ship ask's options are always Merge and Hold", fix: "drop --option" }];
+      : [{ reason: "a ship ask's options are always Ship and Hold", fix: "drop --option" }];
   }
   const blockers: Blocker[] = [];
   if (kind === "decision" && options.length < 2) {
@@ -183,13 +185,13 @@ export const SUPERSEDED = "Superseded";
 /**
  * Close the task's open ship asks that no longer match its review verdict:
  * every one when the verdict is not ship-ready, else each that names another
- * head or another review verdict (`passed` vs `skipped`). A Merge on such an
+ * head or another review verdict (`passed` vs `skipped`). A Ship on such an
  * ask would cover commits or a review state no longer current. The review field
  * is the task's, so this covers every Captain's asks on it, not only the
  * recording Captain's. Each is atomically answered `Superseded` only while
  * still unanswered, and the task gets a comment only if the row changed.
  * Another Captain's ask is sent its answer as a resolved ask is, so that
- * Captain stops waiting on a Merge; the background check retries a failed send.
+ * Captain stops waiting on a Ship; the background check retries a failed send.
  * The recording Captain gets no send.
  */
 export async function supersedeShipAsks(
@@ -210,7 +212,7 @@ export async function supersedeShipAsks(
   for (const ask of stale) {
     const at = deps.now();
     const own = ask.captainId === captain.threadId;
-    // The recording Captain knows; another Captain hears it, so it stops waiting on a Merge.
+    // The recording Captain knows; another Captain hears it, so it stops waiting on a Ship.
     if (!deps.store.answerAsk(ask.id, SUPERSEDED, "captain", at, { delivered: own })) continue;
     owners.add(ask.captainId);
     const owner = own
@@ -221,7 +223,7 @@ export async function supersedeShipAsks(
       deps,
       captain,
       task.id,
-      `${SUPERSEDED}: ${ask.id}${whose} does not match the recorded ${recorded}; a Merge on it grants nothing.`,
+      `${SUPERSEDED}: ${ask.id}${whose} does not match the recorded ${recorded}; a Ship on it grants nothing.`,
     );
     notes.push(`${ask.id} superseded: it does not match the recorded ${recorded}`);
     if (warning !== null) notes.push(`warning: ${warning}`);
@@ -265,6 +267,7 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
       kind: draft.kind,
       head,
       verdict,
+      shipPath: draft.shipPath ?? null,
       shipData: draft.shipData ?? null,
       text,
       detail: draft.detail.trim(),
@@ -350,6 +353,7 @@ export function askItem(ask: Ask, state: string): Item {
       task: ask.taskKey,
       head: ask.head,
       verdict: ask.verdict,
+      shipPath: ask.shipPath,
       text: ask.text,
       options: ask.options,
       answer: ask.answer,
@@ -453,7 +457,7 @@ function answerer(ask: Ask, fromThread: string | null): Answerer {
   if (ask.kind === "ship" && ask.answer === null) {
     throw new Refusal([
       {
-        reason: `${ask.id} is a ship ask; only the user answers Merge or Hold`,
+        reason: `${ask.id} is a ship ask; only the user answers Ship or Hold`,
         fix: "leave it in the user's banner",
       },
     ]);
@@ -480,7 +484,7 @@ function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
  * this; a rerun with the same answer only retries an undelivered send.
  * `fromThread` is the calling thread, or null for the user (the banner or a
  * terminal). Only the ask's own Captain thread may answer from a thread, and
- * never a ship ask's first answer: Merge is the user's alone. Throws a `Refusal`.
+ * never a ship ask's first answer: Ship is the user's alone. Throws a `Refusal`.
  */
 export async function resolveAsk(
   deps: CommandDeps,
@@ -499,9 +503,11 @@ export async function resolveAsk(
     blockers.push({ reason: `${id}'s Captain is archived`, fix: "nothing to answer" });
   }
   if (answer === "" || /[\r\n]/u.test(answer)) {
-    blockers.push({ reason: "an answer is one line of words", fix: '--answer "Merge"' });
+    blockers.push({ reason: "an answer is one line of words", fix: '--answer "Ship"' });
   }
-  if (ask.answer !== null && ask.answer !== answer) {
+  const sameShipApproval =
+    ask.kind === "ship" && isShipApproval(ask.answer) && isShipApproval(answer);
+  if (ask.answer !== null && ask.answer !== answer && !sameShipApproval) {
     blockers.push(alreadyAnsweredBlocker({ ...ask, answer: ask.answer }));
   }
   if (blockers.length > 0 || captain === null) throw new Refusal(blockers);

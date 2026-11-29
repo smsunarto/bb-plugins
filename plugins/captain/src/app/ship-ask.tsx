@@ -2,10 +2,10 @@
  * Ship-ask review surface inside the Needs you banner, plus an in-bb diff
  * dialog backed by BB's host `experimental_Diff` renderer.
  *
- * Shows the PR (or direct-ship target), verification verdict/rounds, CI check
+ * Shows the ship path (PR or direct), verification verdict/rounds, CI check
  * state, commits, and changed files with +/- counts for the ask's exact
  * recorded head. Any cached snapshot renders immediately; live CI and
- * head-moved status refresh in the background without blocking Merge/Hold.
+ * head-moved status refresh in the background without blocking Ship/Hold.
  */
 import {
   experimental_Diff as HostDiff,
@@ -16,12 +16,14 @@ import { useMemo, useState } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
-import type {
-  ShipChecks,
-  ShipFile,
-  ShipFilePatch,
-  ShipFileStatus,
-  ShipSummary,
+import {
+  HOLD_ANSWER,
+  SHIP_ANSWER,
+  type ShipChecks,
+  type ShipFile,
+  type ShipFilePatch,
+  type ShipFileStatus,
+  type ShipSummary,
 } from "../contract/ship.ts";
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Badge, type BadgeProps } from "./components/ui/badge.tsx";
@@ -62,8 +64,8 @@ export function ShipAskBody({
 }: {
   captainId: string;
   item: AskItem;
-  /** Optional Merge / Don't merge callbacks exposed inside the diff dialog footer. */
-  onAnswer?: (answer: "Merge" | "Hold") => void;
+  /** Optional Ship / Don't ship callbacks exposed inside the diff dialog footer. */
+  onAnswer?: (answer: typeof SHIP_ANSWER | typeof HOLD_ANSWER) => void;
   disabled?: boolean;
 }) {
   const input = useMemo(() => ({ captainId, askId: item.id }), [captainId, item.id]);
@@ -179,42 +181,78 @@ export function ShipAskBody({
 }
 
 function ShipHeaderLine({ summary }: { summary: ShipSummary }) {
-  const { pr, targetBranch, head } = summary;
+  const { path, pr, targetBranch, head } = summary;
+  const isDirect = path === "direct";
+  const showPr = !isDirect && pr !== null;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-snug">
-      {pr !== null ? (
+    <div
+      className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug"
+      data-testid="ship-path-line"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {showPr ? (
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+            <Icon
+              name="GitPullRequest"
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span>
+              Ships{" "}
+              <UrlLink
+                href={pr.url}
+                className="font-mono tabular-nums underline-offset-2 hover:underline"
+                title={`Open PR #${pr.number}: ${pr.title}`}
+              >
+                PR #{pr.number}
+              </UrlLink>{" "}
+              into <code className="font-mono">{targetBranch}</code>
+            </span>
+          </span>
+        ) : isDirect ? (
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+            <Icon
+              name="GitBranch"
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span>
+              Ships directly to <code className="font-mono">{targetBranch}</code>, no PR
+            </span>
+          </span>
+        ) : (
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+            <Icon
+              name="GitBranch"
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span>
+              Target <code className="font-mono">{targetBranch}</code>
+            </span>
+          </span>
+        )}
+        {showPr && pr.state === "draft" ? (
+          <Badge variant="outline" size="sm">
+            Draft
+          </Badge>
+        ) : null}
+        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-muted-foreground">
+          <span aria-hidden>·</span>
+          <span title={head} data-testid="ship-head-sha">
+            {shortSha(head)}
+          </span>
+        </span>
+      </div>
+      {showPr ? (
         <UrlLink
           href={pr.url}
-          className="inline-flex min-w-0 max-w-full items-center gap-1.5 font-medium text-foreground underline-offset-2 hover:underline"
+          className="min-w-0 truncate pl-5 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
           title={`Open PR #${pr.number}: ${pr.title}`}
         >
-          <Icon
-            name="GitPullRequest"
-            aria-hidden
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
-          <span className="shrink-0 font-mono tabular-nums">#{pr.number}</span>
-          <span className="min-w-0 truncate">{pr.title}</span>
+          {pr.title}
         </UrlLink>
-      ) : (
-        <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-          <Icon name="GitBranch" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <span>Direct ship</span>
-        </span>
-      )}
-      {pr?.state === "draft" ? (
-        <Badge variant="outline" size="sm">
-          Draft
-        </Badge>
       ) : null}
-      <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-muted-foreground">
-        <span aria-hidden>→</span>
-        <span>{targetBranch}</span>
-        <span aria-hidden>·</span>
-        <span title={head} data-testid="ship-head-sha">
-          {shortSha(head)}
-        </span>
-      </span>
     </div>
   );
 }
@@ -629,7 +667,7 @@ function ShipDiffDialog({
   target: DiffTarget;
   onSelectTarget: (next: DiffTarget) => void;
   onClose: () => void;
-  onAnswer?: (answer: "Merge" | "Hold") => void;
+  onAnswer?: (answer: typeof SHIP_ANSWER | typeof HOLD_ANSWER) => void;
   disabled?: boolean;
 }) {
   const path = target.kind === "file" ? target.path : null;
@@ -640,10 +678,12 @@ function ShipDiffDialog({
     input,
   });
 
-  const heading =
-    summary.pr !== null
-      ? `PR #${summary.pr.number} · ${summary.pr.title}`
-      : `Direct ship → ${summary.targetBranch}`;
+  const showPr = summary.path !== "direct" && summary.pr !== null;
+  const heading = showPr
+    ? `Ships PR #${summary.pr!.number} into ${summary.targetBranch} · ${summary.pr!.title}`
+    : summary.path === "direct"
+      ? `Ships directly to ${summary.targetBranch}, no PR`
+      : `Target ${summary.targetBranch}`;
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -769,7 +809,7 @@ function ShipDiffDialog({
 
         <DialogFooter className="shrink-0 items-center justify-between border-t border-border px-4 py-2.5 sm:justify-between">
           <div className="flex items-center gap-2">
-            {summary.pr !== null ? (
+            {showPr && summary.pr !== null ? (
               <UrlLink
                 href={summary.pr.url}
                 className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
@@ -788,18 +828,18 @@ function ShipDiffDialog({
                   variant="outline"
                   className={TAP}
                   onClick={() => {
-                    onAnswer("Hold");
+                    onAnswer(HOLD_ANSWER);
                     onClose();
                   }}
                 >
-                  Don’t merge
+                  Don’t ship
                 </Button>
                 <Button
                   type="button"
                   size="sm"
                   className={TAP}
                   onClick={() => {
-                    onAnswer("Merge");
+                    onAnswer(SHIP_ANSWER);
                     onClose();
                   }}
                 >
@@ -809,7 +849,7 @@ function ShipDiffDialog({
                     data-icon="inline-start"
                     className="size-3.5!"
                   />
-                  Merge
+                  {SHIP_ANSWER}
                 </Button>
               </>
             ) : null}

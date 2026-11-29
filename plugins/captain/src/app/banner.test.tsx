@@ -261,6 +261,7 @@ test("an answer the Captain does not have yet shows Sending… and no answer but
 test("a ship ask offers no Other…, shows its reviewable work, and opens diffs in bb", async () => {
   const head = "99067ca2ac4a992b01eaef221a8728122aad0213";
   const summary: ShipSummary = {
+    path: "pr",
     head,
     targetBranch: "main",
     repo: "smsunarto/bb-plugins",
@@ -313,11 +314,12 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   const shipItem: QueueItem = {
     ...decision,
     askKind: "ship",
-    text: "Merge BBP-155: Direct-ship script follow-ups",
-    detail: `Review passed at ${head}. Merges PR #285 into main. Merge lets the Captain ship it at that head. Hold keeps it open.`,
-    options: ["Merge", "Hold"],
+    text: "Ship BBP-155: Direct-ship script follow-ups",
+    detail: `Review passed at ${head}. Ships PR #285 into main. Ship lets the Captain ship it at that head. Hold keeps it open.`,
+    options: ["Ship", "Hold"],
     head,
     verdict: "passed",
+    shipPath: "pr",
     ship: summary,
   };
   const { slot, of } = render(CAPTAIN, [shipItem], {
@@ -339,9 +341,10 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   });
   const card = await slot.findByTestId("captain-needs-you");
   expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
-  // Prose boilerplate no longer leads; PR link, commits, files, verdict & checks show.
-  expect(card.textContent).not.toContain("Merge lets the Captain ship it");
-  const prLink = slot.getByRole("link", { name: /#285/u });
+  // Prose boilerplate no longer leads; plain ship path, PR link, commits, files, verdict & checks show.
+  expect(card.textContent).not.toContain("Ship lets the Captain ship it");
+  expect(slot.getByTestId("ship-path-line").textContent).toContain("Ships PR #285 into main");
+  const prLink = slot.getByRole("link", { name: /PR #285/u });
   expect(prLink.getAttribute("href")).toBe("https://github.com/smsunarto/bb-plugins/pull/285");
   expect(card.textContent).toContain("Review passed · 1 round");
   expect(card.textContent).toContain("4 checks passed");
@@ -854,22 +857,32 @@ test("a Captain's closed panel is never opened by the banner", async () => {
   expect(slot.inspection.experimental_panelCalls).toEqual([]);
 });
 
-test("a ship panel does not answer on implicit Enter, uses plain action labels with tooltips, and Merge/Don't merge + shortcuts work", async () => {
-  const ship = { ...decision, askKind: "ship", options: ["Merge", "Hold"] } as const;
+test("a ship panel does not answer on implicit Enter, uses plain action labels with tooltips, and Ship/Don't ship + shortcuts work", async () => {
+  const ship = { ...decision, askKind: "ship", options: ["Ship", "Hold"] } as const;
   const { slot, of } = render(CAPTAIN, [{ ...ship, options: [...ship.options] }]);
   const card = await slot.findByTestId("captain-needs-you");
   act(() => card.focus());
   fireEvent.keyDown(card, { key: "Enter" });
   expect(of("resolveAsk")).toEqual([]);
-  const mergeBtn = slot.getByRole("button", { name: "Merge Recommended" });
-  const dontMergeBtn = slot.getByRole("button", { name: "Don’t merge" });
+  const shipBtn = slot.getByRole("button", { name: "Ship Recommended" });
+  const dontShipBtn = slot.getByRole("button", { name: "Don’t ship" });
   const remindBtn = slot.getByRole("button", { name: "Remind me later" });
-  expect(mergeBtn.getAttribute("title")).toContain("(1)");
-  expect(dontMergeBtn.getAttribute("title")).toContain("(2)");
+  expect(shipBtn.getAttribute("title")).toContain("(1)");
+  expect(dontShipBtn.getAttribute("title")).toContain("(2)");
   expect(remindBtn.getAttribute("title")).toContain("(L)");
-  fireEvent.click(dontMergeBtn);
+  fireEvent.click(dontShipBtn);
   await waitFor(() =>
     expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a1", answer: "Hold" }]),
+  );
+});
+
+test("compatibility: a pre-rename ship ask with legacy option renders Ship and submits Ship", async () => {
+  const legacy = { ...decision, askKind: "ship" as const, options: ["Merge", "Hold"] };
+  const { slot, of } = render(CAPTAIN, [legacy]);
+  const shipBtn = await slot.findByRole("button", { name: "Ship Recommended" });
+  fireEvent.click(shipBtn);
+  await waitFor(() =>
+    expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a1", answer: "Ship" }]),
   );
 });
 
@@ -882,6 +895,7 @@ test.each([
   async ({ status, expectedText, variantStatus }) => {
     const head = "a".repeat(40);
     const summary: ShipSummary = {
+      path: "direct",
       head,
       targetBranch: "main",
       repo: "smsunarto/bb-plugins",
@@ -923,9 +937,10 @@ test.each([
     const shipItem: QueueItem = {
       ...decision,
       askKind: "ship",
-      options: ["Merge", "Hold"],
+      options: ["Ship", "Hold"],
       head,
       verdict: "passed",
+      shipPath: "direct",
       ship: summary,
     };
     const { slot } = render(CAPTAIN, [shipItem], {
@@ -934,8 +949,11 @@ test.each([
     const badge = await slot.findByTestId("ship-checks-badge");
     expect(badge.getAttribute("data-check-status")).toBe(variantStatus);
     expect(badge.textContent).toContain(expectedText);
-    // Direct ship shows target branch without PR link.
-    expect(slot.getByTestId("captain-ship-ask").textContent).toContain("Direct ship");
+    // Direct ship states the direct path plainly and never implies a PR.
+    expect(slot.getByTestId("ship-path-line").textContent).toContain(
+      "Ships directly to main, no PR",
+    );
+    expect(slot.queryByRole("link")).toBeNull();
     expect(slot.getByTestId("captain-ship-ask").textContent).toContain("Review passed · 2 rounds");
   },
 );
@@ -944,6 +962,7 @@ test("ship ask warns when head moved past recorded head while keeping recorded h
   const head = "1".repeat(40);
   const moved = "9".repeat(40);
   const summary: ShipSummary = {
+    path: "direct",
     head,
     targetBranch: "main",
     repo: "smsunarto/bb-plugins",
@@ -974,9 +993,10 @@ test("ship ask warns when head moved past recorded head while keeping recorded h
   const shipItem: QueueItem = {
     ...decision,
     askKind: "ship",
-    options: ["Merge", "Hold"],
+    options: ["Ship", "Hold"],
     head,
     verdict: "passed",
+    shipPath: "direct",
     ship: summary,
   };
   const { slot } = render(CAPTAIN, [shipItem], {

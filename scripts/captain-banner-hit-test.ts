@@ -315,7 +315,7 @@ async function assertBalancedPadding(banner: Locator) {
 
 async function assertInlineOther(banner: Locator, mobile: boolean, screenshot?: string) {
   const other = banner.getByRole("button", { name: "Other…" });
-  const later = banner.getByRole("button", { name: "Later" });
+  const later = banner.locator('button[aria-keyshortcuts="L"]');
   assert.equal(
     await later.evaluate((button) => button.nextElementSibling?.getAttribute("aria-label")),
     "Other…",
@@ -599,7 +599,7 @@ try {
             outputDir ? join(outputDir, `${mode.name}-answer-grid.png`) : undefined,
           );
         } else if (name === "ship") {
-          await banner.getByText("Review passed.", { exact: true }).waitFor();
+          await banner.getByTestId("captain-ship-ask").waitFor();
           await assertBalancedPadding(banner);
         } else if (name === "parallel") {
           await assertParallelAnswer(page, banner, fixture.releaseAnswer);

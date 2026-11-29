@@ -135,7 +135,7 @@ describe("the answer-field rules for new asks and reruns with changed options", 
 
   test("a ship ask's long option only says to drop it", () => {
     expect(lineBlockers("x".repeat(200), "ship")).toEqual([
-      { reason: "a ship ask's options are always Merge and Hold", fix: "drop --option" },
+      { reason: "a ship ask's options are always Ship and Hold", fix: "drop --option" },
     ]);
   });
 });

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { captainIconSchema, type CaptainIcon, type IconChoice } from "../contract/icon.ts";
 import { ASK_KINDS, type AskKind } from "../contract/queue.ts";
+import type { ShipPath } from "../contract/ship.ts";
 import {
   ROUTINE_RUNS_KEPT,
   ROUTINES_PER_CAPTAIN,
@@ -233,8 +234,10 @@ export const MIGRATIONS: readonly string[] = [
        AND substr(detail, 59, 1) = '.'
        AND ltrim(substr(detail, 19, 40), '0123456789abcdefABCDEF') = '')
    )`,
-  // Captured ship-ask review snapshot (JSON `ShipSummary` pinned to `head`).
+  // Captured ship-ask review snapshot (JSON `ShipSummary` pinned to `head`)
+  // and classified ship path (`pr` or `direct`).
   "ALTER TABLE asks ADD COLUMN ship_data TEXT",
+  "ALTER TABLE asks ADD COLUMN ship_path TEXT CHECK (ship_path IN ('pr', 'direct'))",
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);
@@ -376,6 +379,8 @@ export type Ask = {
   head: string | null;
   /** Review verdict a ship ask covers; null for other kinds and older rows. */
   verdict: ShipVerdict | null;
+  /** Recorded ship path (`pr` or `direct`); null for other kinds and older rows. */
+  shipPath: ShipPath | null;
   /** Captured JSON snapshot of ship review work at `head`; null for other kinds or older rows. */
   shipData: string | null;
   text: string;
@@ -403,6 +408,7 @@ type AskRecord = {
   kind: AskKind;
   head: string | null;
   verdict: ShipVerdict | null;
+  ship_path: ShipPath | null;
   ship_data: string | null;
   text: string;
   detail: string;
@@ -626,6 +632,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     kind: row.kind,
     head: row.head,
     verdict: row.verdict,
+    shipPath: row.ship_path,
     shipData: row.ship_data,
     text: row.text,
     detail: row.detail,
@@ -945,6 +952,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         | "id"
         | "head"
         | "verdict"
+        | "shipPath"
         | "shipData"
         | "answer"
         | "answeredAt"
@@ -954,7 +962,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         | "nextDeliveryAt"
         | keyof Defer
       > &
-        Partial<Pick<Ask, "head" | "verdict" | "shipData">>,
+        Partial<Pick<Ask, "head" | "verdict" | "shipPath" | "shipData">>,
     ): Ask {
       return db.transaction(() => {
         const { last } = db
@@ -964,8 +972,8 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
           .get() ?? { last: null };
         const id = `a${(last ?? 0) + 1}`;
         db.prepare(
-          `INSERT INTO asks (id, captain_id, task_key, kind, head, verdict, ship_data, text, detail, options, asked_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO asks (id, captain_id, task_key, kind, head, verdict, ship_path, ship_data, text, detail, options, asked_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           id,
           ask.captainId,
@@ -973,6 +981,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
           ask.kind,
           ask.head ?? null,
           ask.verdict ?? null,
+          ask.shipPath ?? null,
           ask.shipData ?? null,
           ask.text,
           ask.detail,

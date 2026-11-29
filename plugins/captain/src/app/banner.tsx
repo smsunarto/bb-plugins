@@ -36,6 +36,7 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
+import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Badge } from "./components/ui/badge.tsx";
@@ -706,9 +707,10 @@ function bannerKind(item: QueueItem): BannerKind {
 function tabTitle(item: QueueItem): string {
   const text = title(item);
   if (item.kind === "ask" && item.askKind === "ship" && item.task !== null) {
-    const prefix = `Merge ${item.task}: `;
-    if (text.startsWith(prefix)) return text.slice(prefix.length);
-    const pr = /^Merge PR #\d+\s+·\s+(.+)$/u.exec(text);
+    const escapedTask = item.task.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const taskPrefixRe = new RegExp(`^(?:Ship|Merge) ${escapedTask}: `, "u");
+    if (taskPrefixRe.test(text)) return text.replace(taskPrefixRe, "");
+    const pr = /^(?:Ship|Merge) PR #\d+\s+·\s+(.+)$/u.exec(text);
     if (pr?.[1]) return pr[1];
   }
   return text;
@@ -1074,22 +1076,28 @@ export function itemActions(
     case "ask":
       return item.options.map((option, index) => {
         const keyHint = index < 9 ? ` (${index + 1})` : "";
-        if (item.askKind === "ship" && option === "Merge") {
+        if (item.askKind === "ship" && isShipApproval(option)) {
+          const shipHint =
+            item.ship?.path === "direct" || item.shipPath === "direct"
+              ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
+              : item.ship?.pr != null
+                ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
+                : "ship this reviewed head";
           return {
-            label: "Merge",
-            run: () => ctx.answer(item.id, option),
+            label: SHIP_ANSWER,
+            run: () => ctx.answer(item.id, SHIP_ANSWER),
             primary: index === 0,
             recommended: index === 0,
-            tooltip: `Merge — ship this reviewed head${keyHint}`,
+            tooltip: `Ship — ${shipHint}${keyHint}`,
           };
         }
-        if (item.askKind === "ship" && option === "Hold") {
+        if (item.askKind === "ship" && option === HOLD_ANSWER) {
           return {
-            label: "Don’t merge",
+            label: "Don’t ship",
             run: () => ctx.answer(item.id, option),
             primary: index === 0,
             recommended: index === 0,
-            tooltip: `Don’t merge — keep open without shipping${keyHint}`,
+            tooltip: `Don’t ship — keep open without shipping${keyHint}`,
           };
         }
         return {

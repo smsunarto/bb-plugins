@@ -146,6 +146,7 @@ function askItem(ask: Ask): AskItem {
     answer: ask.answer,
     ...(ask.head === null ? {} : { head: ask.head }),
     ...(ask.verdict === null ? {} : { verdict: ask.verdict }),
+    ...(ask.shipPath === null ? {} : { shipPath: ask.shipPath }),
     ...(ship === null ? {} : { ship }),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,
