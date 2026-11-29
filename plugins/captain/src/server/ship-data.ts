@@ -13,7 +13,10 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
+  buildShipLinks,
+  derivePrChangeKey,
   FULL_SHA_RE,
+  isSafeRepo,
   shipSummarySchema,
   type ShipCheckItem,
   type ShipChecks,
@@ -32,7 +35,6 @@ import { crewOnTask, readCrew, taskPrefix, type CrewThread } from "./crew.ts";
 import type { Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import type { ShipVerdict } from "./roles.ts";
-import { captureSourceControlKey, resolveShipLinks } from "./ship-links.ts";
 import type { Ask } from "./store.ts";
 import type { TrackerTask, TrackerTaskPullRequests } from "./tracker.ts";
 
@@ -53,7 +55,6 @@ export const PATCH_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 const GH_MAX_BUFFER = 16 * 1024 * 1024;
 
 /** Reject leading `-`, `..` path traversal, and empty segments. */
-const SAFE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const SAFE_REF_RE = /^(?!-)(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*\/\/)[A-Za-z0-9._/-]{1,200}$/u;
 
 /** Direct-ship repo rules verified against `skills/captain-ship/SKILL.md` in `ship-data.test.ts`. */
@@ -88,7 +89,6 @@ export type ShipClassification =
       targetBranch: string;
       pr: ShipPullRequest;
       crewBranch: string | null;
-      implementThreadId: string | null;
       reviewThreadIds: ReadonlySet<string>;
     }
   | {
@@ -98,7 +98,6 @@ export type ShipClassification =
       targetBranch: string;
       pr: null;
       crewBranch: string;
-      implementThreadId: string | null;
       reviewThreadIds: ReadonlySet<string>;
     }
   | {
@@ -149,11 +148,7 @@ export type ShipDataProvider = {
 
 // ── Pure validators & parsers (exported for direct unit testing) ───────
 
-export function isSafeRepo(repo: string): boolean {
-  if (!SAFE_REPO_RE.test(repo)) return false;
-  const [owner, name] = repo.split("/");
-  return owner !== undefined && name !== undefined && !owner.includes("..") && !name.includes("..");
-}
+export { isSafeRepo };
 
 export function isSafeRef(ref: string): boolean {
   return SAFE_REF_RE.test(ref) && !ref.endsWith("/");
@@ -485,6 +480,11 @@ const ghPrSchema = z.object({
   isDraft: z.boolean().optional(),
   baseRefName: z.string(),
   headRefOid: z.string().nullable().optional(),
+  headRefName: z.string().min(1).nullable().optional(),
+  headRepositoryOwner: z
+    .object({ login: z.string().min(1) })
+    .nullable()
+    .optional(),
 });
 
 const ghCompareSchema = z.object({
@@ -576,6 +576,8 @@ function toPullRequest(pr: z.infer<typeof ghPrSchema>): ShipPullRequest {
   if (!pr.url.startsWith("https://")) {
     throw new Error(`pull request #${pr.number} has non-HTTPS URL`);
   }
+  const headBranch = pr.headRefName ?? null;
+  const headOwner = pr.headRepositoryOwner?.login ?? null;
   return {
     number: pr.number,
     title: pr.title,
@@ -583,6 +585,8 @@ function toPullRequest(pr: z.infer<typeof ghPrSchema>): ShipPullRequest {
     state: toPrState(pr.state, pr.isDraft),
     baseBranch: pr.baseRefName,
     headSha: pr.headRefOid?.toLowerCase() ?? null,
+    ...(headBranch === null ? {} : { headBranch }),
+    ...(headOwner === null ? {} : { headOwner }),
   };
 }
 
@@ -671,7 +675,7 @@ export function createShipDataProvider(): ShipDataProvider {
           "-R",
           repo,
           "--json",
-          "number,title,url,state,isDraft,baseRefName,headRefOid",
+          "number,title,url,state,isDraft,baseRefName,headRefOid,headRefName,headRepositoryOwner",
           "--",
           String(prNumber),
         ],
@@ -695,7 +699,7 @@ export function createShipDataProvider(): ShipDataProvider {
           "--limit",
           "10",
           "--json",
-          "number,title,url,state,isDraft,baseRefName,headRefOid",
+          "number,title,url,state,isDraft,baseRefName,headRefOid,headRefName,headRepositoryOwner",
         ],
         signal,
       );
@@ -845,7 +849,6 @@ async function readTaskCrewInfo(
   taskKey: string,
 ): Promise<{
   crewBranch: string | null;
-  implementThreadId: string | null;
   implementBaseBranch: string | null;
   reviewThreadIds: Set<string>;
 }> {
@@ -866,7 +869,6 @@ async function readTaskCrewInfo(
   }
   return {
     crewBranch,
-    implementThreadId: anyImpl?.thread.id ?? null,
     implementBaseBranch: anyImpl?.crewRole?.baseBranch ?? null,
     reviewThreadIds,
   };
@@ -950,7 +952,6 @@ function pickDirectOrPrPath(input: {
   briefDirect: boolean;
   fallbackTarget: string | null;
   crewBranch: string | null;
-  implementThreadId: string | null;
   reviewThreadIds: ReadonlySet<string>;
   openPrs: readonly ShipPullRequest[];
 }): ShipClassification {
@@ -975,7 +976,6 @@ function pickDirectOrPrPath(input: {
       targetBranch: input.fallbackTarget,
       pr: null,
       crewBranch: input.crewBranch,
-      implementThreadId: input.implementThreadId,
       reviewThreadIds: input.reviewThreadIds,
     };
   }
@@ -1008,7 +1008,6 @@ function pickDirectOrPrPath(input: {
     targetBranch: chosen.baseBranch || input.fallbackTarget || "main",
     pr: chosen,
     crewBranch: input.crewBranch,
-    implementThreadId: input.implementThreadId,
     reviewThreadIds: input.reviewThreadIds,
   };
 }
@@ -1022,6 +1021,11 @@ export function createShipService(provider: ShipDataProvider) {
   const reviewCache = new Map<string, { at: number; result: ShipReviewResult }>();
   const lastLiveChecks = new Map<string, { checks: ShipChecks; capturedAt: number | null }>();
   const inFlightReview = new Map<string, Promise<ShipReviewResult>>();
+  const reviewGeneration = new Map<string, number>();
+
+  function generationOf(askId: string): number {
+    return reviewGeneration.get(askId) ?? 0;
+  }
 
   function pruneReviewCache(now: number): void {
     for (const [key, entry] of reviewCache) {
@@ -1040,12 +1044,16 @@ export function createShipService(provider: ShipDataProvider) {
   }
 
   function evictAsk(askId: string): void {
+    reviewGeneration.set(askId, generationOf(askId) + 1);
     const prefix = `${askId}:`;
     for (const key of reviewCache.keys()) {
       if (key.startsWith(prefix)) reviewCache.delete(key);
     }
     for (const key of lastLiveChecks.keys()) {
       if (key.startsWith(prefix)) lastLiveChecks.delete(key);
+    }
+    for (const key of inFlightReview.keys()) {
+      if (key.startsWith(prefix)) inFlightReview.delete(key);
     }
   }
 
@@ -1144,7 +1152,6 @@ export function createShipService(provider: ShipDataProvider) {
       briefDirect: briefRemoteSaysDirectShip(input.task.description),
       fallbackTarget,
       crewBranch: crewInfo.crewBranch,
-      implementThreadId: crewInfo.implementThreadId,
       reviewThreadIds: crewInfo.reviewThreadIds,
       openPrs,
     });
@@ -1220,24 +1227,21 @@ export function createShipService(provider: ShipDataProvider) {
       );
     }
 
-    const [checksResult, comments, sourceControlKey] = await Promise.all([
+    const [checksResult, comments] = await Promise.all([
       provider.readChecks(classified.repo, head, signal).then(
         (checks) => ({ checks, capturedAt: deps.now() as number | null }),
         () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
       ),
       deps.tracker.listComments(input.task.id).catch(() => []),
-      captureSourceControlKey(
-        deps.bb,
-        {
-          path: classified.path,
-          repo: classified.repo,
-          prNumber: classified.pr?.number ?? null,
-          crewBranch: classified.crewBranch,
-          implementThreadId: classified.implementThreadId,
-        },
-        signal,
-      ).catch(() => null),
     ]);
+    const sourceControlKey =
+      classified.path === "pr"
+        ? derivePrChangeKey({
+            repo: classified.repo,
+            pr: classified.pr,
+            crewBranch: classified.crewBranch,
+          })
+        : null;
 
     return {
       ok: true,
@@ -1314,6 +1318,10 @@ export function createShipService(provider: ShipDataProvider) {
       .catch(() => null);
     if (compare === null) return null;
     const checks = await provider.readChecks(repo, head, signal).catch(() => UNAVAILABLE_CHECKS);
+    const sourceControlKey =
+      resolved.pr !== null
+        ? derivePrChangeKey({ repo, pr: resolved.pr, crewBranch: crewInfo.crewBranch })
+        : null;
     const summary: ShipSummary = {
       path: ask.shipPath ?? (resolved.pr !== null ? "pr" : null),
       head,
@@ -1337,6 +1345,7 @@ export function createShipService(provider: ShipDataProvider) {
       headMoved: null,
       unavailableReason: null,
       diffAvailable: true,
+      ...(sourceControlKey === null ? {} : { sourceControlKey }),
     };
     deps.store.setAskShipData(ask.id, JSON.stringify(summary));
     return summary;
@@ -1447,7 +1456,7 @@ export function createShipService(provider: ShipDataProvider) {
     /** Live review read for one ship ask: reads snapshot only, refreshes head-moved & checks. */
     async review(
       deps: ShipDeps,
-      captain: Pick<Captain, "threadId">,
+      captain: Pick<Captain, "threadId"> & { homeProjectId?: string | null },
       ask: Ask,
     ): Promise<ShipReviewResult> {
       if (ask.kind !== "ship") {
@@ -1466,40 +1475,48 @@ export function createShipService(provider: ShipDataProvider) {
       const running = inFlightReview.get(cacheKey);
       if (running !== undefined) return running;
 
+      const captainProjectId =
+        captain.homeProjectId ?? deps.store.captain(captain.threadId)?.homeProjectId ?? null;
+      const linksFor = (summary: ShipSummary | null) => {
+        const current = deps.store.ask(ask.id) ?? ask;
+        return buildShipLinks({
+          captainId: current.captainId,
+          captainProjectId,
+          messageSeq: current.messageSeq,
+          taskKey: current.taskKey,
+          summary,
+        });
+      };
+
+      const gen = generationOf(ask.id);
       const promise = (async (): Promise<ShipReviewResult> => {
         const signal = AbortSignal.timeout(LIVE_DEADLINE_MS);
         const stored =
           parseStoredShipSummary(ask.shipData, ask.head) ??
           (await backfillLegacySnapshot(deps, captain, ask, signal));
         if (stored === null) {
-          const links = await resolveShipLinks(deps, ask, null, signal).catch(() => ({
-            sourceControl: null,
-            review: null,
-          }));
           const unavailable: ShipReviewResult = {
             summary: null,
             unavailableReason: "ship snapshot unavailable for this ask",
-            links,
+            links: linksFor(null),
           };
-          reviewCache.set(cacheKey, { at: deps.now(), result: unavailable });
+          if (generationOf(ask.id) === gen) {
+            reviewCache.set(cacheKey, { at: deps.now(), result: unavailable });
+          }
           return unavailable;
         }
-        const [summary, links] = await Promise.all([
-          refreshFromSnapshot(cacheKey, stored, deps.now(), signal),
-          resolveShipLinks(deps, ask, stored, signal).catch(() => ({
-            sourceControl: null,
-            review: null,
-          })),
-        ]);
+        const summary = await refreshFromSnapshot(cacheKey, stored, deps.now(), signal);
         const result: ShipReviewResult = {
           summary,
           unavailableReason: summary.unavailableReason,
-          links,
+          links: linksFor(summary),
         };
-        reviewCache.set(cacheKey, { at: deps.now(), result });
+        if (generationOf(ask.id) === gen) {
+          reviewCache.set(cacheKey, { at: deps.now(), result });
+        }
         return result;
       })()
-        .catch(async (error: unknown): Promise<ShipReviewResult> => {
+        .catch((error: unknown): ShipReviewResult => {
           const fallback = parseStoredShipSummary(ask.shipData, ask.head);
           const previous = lastLiveChecks.get(cacheKey);
           const staleSummary =
@@ -1512,20 +1529,16 @@ export function createShipService(provider: ShipDataProvider) {
                     previous !== undefined ? previous.capturedAt : fallback.checksCapturedAt,
                   checksStale: (previous?.checks ?? fallback.checks).status !== "unavailable",
                 };
-          const links = await resolveShipLinks(
-            deps,
-            ask,
-            staleSummary,
-            AbortSignal.timeout(LIVE_DEADLINE_MS),
-          ).catch(() => ({ sourceControl: null, review: null }));
           return {
             summary: staleSummary,
             unavailableReason: (error as Error).message,
-            links,
+            links: linksFor(staleSummary),
           };
         })
         .finally(() => {
-          inFlightReview.delete(cacheKey);
+          if (inFlightReview.get(cacheKey) === promise) {
+            inFlightReview.delete(cacheKey);
+          }
         });
       inFlightReview.set(cacheKey, promise);
       return promise;

@@ -27,6 +27,7 @@ import { createOwnerBackfill, type OwnerBackfill } from "./owners.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { Refusal } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
+import { resolveAndPersistShipAskMessages } from "./ship-links.ts";
 import { startCaptain } from "./commands/new.ts";
 import { captainIcons, setCaptainIcon } from "./icon.ts";
 import {
@@ -524,18 +525,20 @@ function registerEvents(deps: CommandDeps, changed: (captainId: string) => void)
   ] as const) {
     bb.events.on(event, (payload) => {
       refresh(payload);
-      if (event === "thread.idle") {
-        const ownCaptain = deps.registry.get(payload.thread.id);
-        if (ownCaptain !== null) {
-          const shipAsks = deps.store
-            .pendingAsksOf(ownCaptain.threadId)
-            .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
-          if (shipAsks.length > 0) {
-            for (const ask of shipAsks) deps.ship.evict(ask.id);
-            bb.rpc.experimental_invalidate([asksTag(ownCaptain.threadId)]);
-          }
-        }
-      }
+      if (event !== "thread.idle") return;
+      const ownCaptain = deps.registry.get(payload.thread.id);
+      if (ownCaptain === null) return;
+      const shipAsks = deps.store
+        .pendingAsksOf(ownCaptain.threadId)
+        .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
+      if (shipAsks.length === 0) return;
+      return resolveAndPersistShipAskMessages(bb, deps.store, ownCaptain.threadId, shipAsks)
+        .then((persisted) => {
+          if (persisted.length === 0) return;
+          for (const askId of persisted) deps.ship.evict(askId);
+          bb.rpc.experimental_invalidate([asksTag(ownCaptain.threadId)]);
+        })
+        .catch(() => {});
     });
   }
 }
