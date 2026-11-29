@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppBlock } from "./AppBlock";
 import { Code, Snippet } from "./components/code";
@@ -14,7 +15,7 @@ declare const jsdom: { window: Window & typeof globalThis };
 const mockPageContext = vi.hoisted(() => ({
   threadId: "thr_parent" as string | null,
   projectId: "proj_1" as string | null,
-  sidebarReadCount: 0,
+  sidebarSubscribers: 0,
   threads: [
     {
       id: "thr_parent",
@@ -39,7 +40,12 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
     projectId: mockPageContext.projectId,
   }),
   experimental_useSidebarThreads: () => {
-    mockPageContext.sidebarReadCount += 1;
+    useEffect(() => {
+      mockPageContext.sidebarSubscribers += 1;
+      return () => {
+        mockPageContext.sidebarSubscribers -= 1;
+      };
+    }, []);
     return {
       status: "ready",
       threads: mockPageContext.threads,
@@ -119,7 +125,7 @@ beforeEach(() => {
   localStorage.clear();
   mockPageContext.threadId = "thr_parent";
   mockPageContext.projectId = "proj_1";
-  mockPageContext.sidebarReadCount = 0;
+  mockPageContext.sidebarSubscribers = 0;
   mockPageContext.threads = [
     {
       id: "thr_parent",
@@ -164,6 +170,7 @@ describe("genui sharing", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
+    expect(mockPageContext.sidebarSubscribers).toBe(0);
 
     rerender(
       <SlotFence
@@ -181,6 +188,7 @@ describe("genui sharing", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
+    expect(mockPageContext.sidebarSubscribers).toBe(0);
 
     rerender(
       <UiRuntimeContext value={runtime}>
@@ -189,6 +197,7 @@ describe("genui sharing", () => {
     );
     expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
+    expect(mockPageContext.sidebarSubscribers).toBe(0);
 
     rerender(
       <GalleryFooter
@@ -200,6 +209,7 @@ describe("genui sharing", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
+    expect(mockPageContext.sidebarSubscribers).toBe(0);
   });
 
   it("shares an app block using PluginSidebarThread.href for its runtime thread", () => {
@@ -275,7 +285,6 @@ describe("genui sharing", () => {
 
   it("hides Share on an app block when no thread URL is available instead of falling back to HTML", () => {
     installFakeBridge();
-    mockPageContext.threadId = null;
     render(
       <AppBlock
         html="<title>Standalone</title><p>body</p>"
@@ -289,13 +298,13 @@ describe("genui sharing", () => {
     expect(screen.getByRole("button", { name: "Download as HTML", hidden: true })).toBeTruthy();
   });
 
-  it("shares a titled top-level Card as the thread URL and suppresses nested Code and Card Share buttons", () => {
+  it("shares a titled top-level Card as the thread URL with one sidebar subscription across 3 inner blocks", () => {
     const { requests } = installFakeBridge();
     render(
       <SlotFence
         language="ui"
         status="closed"
-        code={`Card("Release check", [Code("const x = 1;", "typescript"), Card("Nested", [Text("Detail")])])`}
+        code={`Card("Release check", [Code("const x = 1;", "typescript"), Logs("line 1\\nline 2", "bun test"), Json({"ok": true}), Card("Nested", [Text("Detail")])])`}
         index={0}
         message={{
           id: "thr_parent:assistant:2",
@@ -307,7 +316,9 @@ describe("genui sharing", () => {
       />,
     );
 
-    // Only one Share button for the whole titled card surface (not a second one on the inner Code block).
+    // One sidebar subscription for the Card regardless of inner Share-capable blocks.
+    expect(mockPageContext.sidebarSubscribers).toBe(1);
+    // Only one Share button for the whole titled card surface (none on inner Code, Logs, Json, or nested Card).
     const buttons = screen.getAllByRole("button", { name: /Share/ });
     expect(buttons).toHaveLength(1);
     expect(buttons[0]!.getAttribute("aria-label")).toBe("Share Release check");
@@ -378,8 +389,8 @@ describe("genui sharing", () => {
     );
 
     expect(container.querySelector("h3")).toBeNull();
-    // Untitled cards do not subscribe to the sidebar thread list.
-    expect(mockPageContext.sidebarReadCount).toBe(0);
+    // One sidebar subscription per top-level Card regardless of title or inner blocks.
+    expect(mockPageContext.sidebarSubscribers).toBe(1);
     const buttons = screen.getAllByRole("button", { name: /Share/ });
     expect(buttons).toHaveLength(1);
     expect(buttons[0]!.getAttribute("aria-label")).toBe("Share code");
