@@ -12,7 +12,7 @@ import "./timeline-motion/timeline-motion.css";
 import { ThreadActivityProbe } from "./timeline-motion/thread-activity-probe.tsx";
 import { JUMP_TO_LATEST_COMMAND, jumpToLatestEvent } from "./timeline-motion/jump-to-latest.ts";
 import { HeaderStatusBar } from "./header-bar/status-bar.tsx";
-import { canShareThreadLink, shareThreadLink } from "./lib/share-thread.tsx";
+import { canShareCommandThread, shareCommandThreadLink } from "./lib/share-thread.ts";
 
 export default definePluginApp((app) => {
   app.slots.experimental_appOverlay({ id: "completion-sound", component: CompletionSound });
@@ -50,12 +50,9 @@ export default definePluginApp((app) => {
   app.commands.register({
     id: "share-thread-link",
     title: "Share thread link",
-    isAvailable: ({ threadId, projectId }) =>
-      threadId !== null && canShareThreadLink(threadId, projectId),
-    run: ({ threadId, projectId }) => {
-      if (threadId !== null) {
-        void shareThreadLink({ threadId, projectId, title: document.title || undefined });
-      }
+    isAvailable: ({ threadId }) => canShareCommandThread(threadId),
+    run: ({ threadId }) => {
+      if (threadId !== null) void shareCommandThreadLink(threadId);
     },
   });
   app.composer.customize({

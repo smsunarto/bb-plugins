@@ -96,7 +96,7 @@ export function ScriptDialog({
                 type="button"
                 variant="destructive"
                 size="sm"
-                className="max-md:pointer-coarse:min-h-11 sm:me-auto"
+                className="pointer-coarse:min-h-11 sm:me-auto"
                 disabled={pending}
                 onClick={onDelete}
               >
@@ -104,19 +104,14 @@ export function ScriptDialog({
               </Button>
             ) : null}
             <DialogClose asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="max-md:pointer-coarse:min-h-11"
-              >
+              <Button type="button" variant="ghost" size="sm" className="pointer-coarse:min-h-11">
                 Cancel
               </Button>
             </DialogClose>
             <Button
               type="submit"
               size="sm"
-              className="max-md:pointer-coarse:min-h-11"
+              className="pointer-coarse:min-h-11"
               disabled={!valid || pending}
             >
               {pending ? "Saving…" : "Save"}

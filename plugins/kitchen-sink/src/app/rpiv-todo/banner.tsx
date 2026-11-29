@@ -67,18 +67,27 @@ function TodoRow({ item }: { item: TodoItem }) {
   );
   if (!supportsHover) {
     return (
-      <Item asChild size="inline" className="min-w-0 items-start gap-2">
+      <Item asChild size="inline" className="min-w-0 gap-0">
         <li>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             aria-expanded={expanded}
             {...KEEP_COMPOSER_FOCUS}
             onClick={() => setExpanded((open) => !open)}
-            className="flex min-h-11 w-full min-w-0 cursor-pointer items-start gap-2 rounded-sm py-1 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className={`h-auto min-h-11 w-full min-w-0 justify-start gap-2 rounded-sm px-1.5 py-2 text-left font-normal ${
+              expanded ? "items-start whitespace-normal" : "items-center"
+            }`}
           >
             <StatusGlyph status={item.status} />
             {textContent}
-          </button>
+            <ChevronDownIcon
+              className={`rpiv-todo-icon rpiv-todo-chevron shrink-0 text-muted-foreground${
+                expanded ? " rpiv-todo-chevron-open" : ""
+              }`}
+            />
+          </Button>
         </li>
       </Item>
     );
@@ -259,7 +268,7 @@ function ThreadTodoBanner({ threadId, running }: { threadId: string; running: bo
             manuallyToggled.current = true;
             setExpanded((open) => !open);
           }}
-          className={`${surface.bannerHover} flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-none px-3 py-1.5 text-xs text-foreground transition-colors max-md:pointer-coarse:min-h-11`}
+          className={`${surface.bannerHover} flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-none px-3 py-1.5 text-xs text-foreground transition-colors pointer-coarse:min-h-11`}
         >
           <ListTodoIcon className="rpiv-todo-icon" />
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
