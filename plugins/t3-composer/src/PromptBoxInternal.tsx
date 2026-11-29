@@ -132,6 +132,7 @@ import {
   ComposerEditorSlot,
 } from "./ComposerEditorSlot";
 import { isModifierSubmitKeyEvent } from "./modifier-submit-key";
+import { observePhoneEditorRoom } from "./phone-editor-room";
 import { describeSubmitBlocker, submitBlocker } from "./composer-submit-gate";
 
 const PROMPTBOX_MIN_HEIGHT = 68;
@@ -1067,6 +1068,14 @@ export function PromptBoxInternal({
       write: capEditor,
     });
   }, [maxHeight]);
+  // On a phone the thread editor's cap leaves room for the header and the last message.
+  const measurePhoneEditorRoom = surface === "thread" && isCompactViewport && isPointerCoarse;
+  useLayoutEffect(() => {
+    const formElement = formRef.current;
+    const scrollElement = editorScrollContainerRef.current;
+    if (!measurePhoneEditorRoom || !formElement || !scrollElement) return;
+    return observePhoneEditorRoom(formElement, scrollElement);
+  }, [measurePhoneEditorRoom]);
   useLayoutEffect(() => {
     const formElement = formRef.current;
     if (!formElement) return;

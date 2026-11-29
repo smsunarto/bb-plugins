@@ -68,7 +68,7 @@
 }
 
 /* Two lines of text on desktop: 20px lines plus 4px padding above and below.
-   Touch screens drop to one line (below). */
+   Touch screens size it in their own lines (below): one on tablets, two on phones. */
 [data-t3-composer][data-promptbox]:not([data-promptbox-compact]) [data-promptbox-editor-scroll] {
   min-height: 48px !important;
 }
@@ -822,7 +822,9 @@
 }
 
 /* The theme also styles BB's native composer. This renderer owns its editor
-   geometry, including when the theme is injected after the plugin sheet. */
+   geometry, including when the theme is injected after the plugin sheet.
+   On phones the cap also fits the measured room (src/phone-editor-room.ts) less a
+   reserve (below), so a long draft scrolls inside before it hides the last message. */
 [data-follow-up-composer]
   [data-t3-composer][data-promptbox]:not([data-promptbox-compact])
   [data-promptbox-input-region]
@@ -830,7 +832,11 @@
   min-height: 48px !important;
   max-height: min(
     calc(var(--bb-shell-height, 100dvh) * 0.5),
-    var(--composer-editor-available-height, 100dvh)
+    var(--composer-editor-available-height, 100dvh),
+    calc(
+      var(--t3-composer-editor-room, var(--bb-shell-height, 100dvh)) -
+        var(--t3-composer-editor-room-reserve, 0px)
+    )
   ) !important;
 }
 
@@ -878,13 +884,16 @@
     line-height: var(--t3-composer-editor-line-height);
   }
 
-  /* One line plus the editor's 4px padding above and below. */
+  /* Its lines plus the editor's 4px padding above and below: one line on tablets,
+     two on phones (below). */
   [data-t3-composer][data-promptbox]:not([data-promptbox-compact]) [data-promptbox-editor-scroll],
   [data-follow-up-composer]
     [data-t3-composer][data-promptbox]:not([data-promptbox-compact])
     [data-promptbox-input-region]
     [data-promptbox-editor-scroll] {
-    min-height: calc(var(--t3-composer-editor-line-height) + 8px) !important;
+    min-height: calc(
+      var(--t3-composer-editor-min-lines, 1) * var(--t3-composer-editor-line-height) + 8px
+    ) !important;
   }
 
   [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu],
@@ -941,6 +950,17 @@
     > :is([data-follow-up-composer-footer], [data-new-thread-footer])
     button[aria-label="New thread in this environment"] {
     min-width: 36px;
+  }
+}
+
+/* Phones open the editor two lines tall, as T3 Code's composer does
+   (min-h-[calc(2lh+8px)]). The thread editor stops growing where a line of the last
+   message still shows: the reserve is BB's floating thread header (3rem), the last
+   message's action row and the gap below it (3.25rem), and one line of its text. */
+@media (pointer: coarse) and (max-width: 767px) {
+  [data-t3-composer][data-promptbox] {
+    --t3-composer-editor-min-lines: 2;
+    --t3-composer-editor-room-reserve: calc(6.25rem + var(--t3-composer-editor-line-height));
   }
 }
 
