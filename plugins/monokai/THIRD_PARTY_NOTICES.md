@@ -10,8 +10,8 @@ under its own terms, which follow.
 The theme's task checkbox, fenced-block label, and link glyphs are Lucide icon
 paths, drawn as CSS masks.
 
-| What                                                                 | Where                                                      |
-| -------------------------------------------------------------------- | ---------------------------------------------------------- |
+| What                                                                 | Where                   |
+| -------------------------------------------------------------------- | ----------------------- |
 | `check`, `code-xml`, `globe`, and `mail` from `lucide-static` 1.52.0 | `themes/bb-monokai.css` |
 
 ```text
