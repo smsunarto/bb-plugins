@@ -4086,3 +4086,365 @@ diffs-container {
 .dark .bb-markdown-prose li[role="checkbox"]::after {
   display: none;
 }
+
+/* ============================================================================
+ * Touch feel on coarse-pointer devices (iOS/Android webviews and tablets)
+ *
+ * Scoped exclusively to `@media (pointer: coarse)` so desktop with a fine
+ * pointer is completely unchanged. Every pressed fill uses Monokai's existing
+ * neutral ladder and lightens from rest (0/4/6% -> 8/14% -> 20% on already-
+ * selected or primary controls); bright filled FABs/voice buttons scale without
+ * darkening. Every selector ends in a tag, class, or attribute (no universal
+ * bucket or `:has()`).
+ * ============================================================================ */
+@media (pointer: coarse) {
+  /* Suppress iOS/Android grey tap-highlight flash across the whole document
+   * (inherited, including Shadow DOM) without a universal selector. */
+  html.dark {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Eliminate 300ms double-tap delay on interactive roles beyond bb's base
+   * tag list, inside `@layer base` so utility classes like `touch-none` on
+   * drawer and resize handles keep winning. */
+  @layer base {
+    .dark button,
+    .dark a,
+    .dark summary,
+    .dark [role="button"],
+    .dark [role="link"],
+    .dark [role="tab"],
+    .dark [role="menuitem"],
+    .dark [role="menuitemcheckbox"],
+    .dark [role="menuitemradio"],
+    .dark [role="option"],
+    .dark [role="switch"],
+    .dark [role="checkbox"],
+    .dark [role="radio"],
+    .dark [role="combobox"],
+    .dark [cmdk-item] {
+      touch-action: manipulation;
+    }
+
+    /* Fallback pressed tint for any chrome or plugin button without a more
+     * specific variant rule below. Excludes bright filled buttons, invisible
+     * overlays, toggles, and zoomable thumbnails. */
+    .dark button:active:not(
+        :disabled,
+        [role="switch"],
+        [role="checkbox"],
+        [role="radio"],
+        [data-sidebar="trigger"],
+        [data-t3-composer-voice],
+        [data-gtd-new-thread-fab],
+        [aria-label="Scroll to top"],
+        .cursor-zoom-in
+      ),
+    .dark [role="button"]:active:not([aria-disabled="true"]) {
+      background-color: var(--state-hover);
+      color: var(--foreground);
+      transition-duration: 0ms;
+    }
+  }
+
+  /* Prevent accidental long-press text selection on chrome controls, tabs,
+   * menus, headers, and sidebar while leaving message prose, code blocks,
+   * inputs, and editable areas selectable. */
+  .dark button,
+  .dark [role="button"],
+  .dark [role="tab"],
+  .dark [role="tablist"],
+  html.dark [role="menu"],
+  .dark [role="menuitem"],
+  .dark [role="menuitemcheckbox"],
+  .dark [role="menuitemradio"],
+  .dark [role="option"],
+  .dark [role="switch"],
+  .dark [role="checkbox"],
+  .dark [role="radio"],
+  .dark [cmdk-item],
+  html.dark [data-sidebar="panel"],
+  .dark [data-sidebar="sidebar"],
+  .dark [data-root-compose-mobile-recents] a,
+  .dark [data-testid="mobile-panel-tab-pager"],
+  .dark [data-sidebar-split-tab-group],
+  .dark [data-split-pane-id] > header {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .dark [data-sidebar="panel"] input,
+  .dark [data-sidebar="panel"] textarea,
+  .dark [data-sidebar="panel"] [contenteditable="true"],
+  .dark [data-split-pane-id] > header input,
+  .dark [data-split-pane-id] > header textarea,
+  .dark [data-split-pane-id] > header [contenteditable="true"] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  /* ---- 44x44 CSS px coarse-pointer hit targets --------------------------- */
+  .dark [data-new-thread-footer] button,
+  html.dark
+    [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+    > [data-new-thread-footer]
+    button[data-state] {
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+  }
+
+  .dark [data-gtd-row] > [data-gtd-menu-row] {
+    min-height: 44px;
+  }
+
+  .dark [data-sidebar="footer"] [data-sidebar="menu-button"] {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  /* Message action row buttons: expand 28px coarse buttons to genuine
+   * non-overlapping 44x44 targets without shifting icon alignment or
+   * disturbing desktop's 20px ResizeObserver fit math. */
+  .dark [data-message-column] .absolute.top-0 > .flex.max-w-full.items-center.gap-2.overflow-hidden {
+    gap: 0;
+    overflow: visible;
+    margin-block: -8px;
+  }
+
+  .dark [data-message-column] .absolute.top-0 .overflow-hidden > button.size-5 {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+  }
+
+  /* Right panel tab chip, close button, and new-tab action rows keep their
+   * compact visual geometry while expanding touch hit areas to 44x44 via
+   * centred pseudo-elements. `[data-tab-pill-close]` is already absolute, so
+   * leave its position untouched. */
+  .dark [data-testid="mobile-panel-tab-viewport"] [data-tab-pill] > button:not([data-tab-pill-close]),
+  .dark [data-testid="new-tab-actions"] button[data-panel-new-tab-item],
+  .dark button[role="switch"],
+  .dark button[role="checkbox"],
+  .dark button[role="radio"][data-state="checked"],
+  .dark button[role="radio"][data-state="unchecked"],
+  .dark [data-monokai-diff-panel] [data-monokai-diff-shell] button[aria-expanded],
+  .dark
+    [data-monokai-diff-panel]
+    [data-monokai-diff-shell]
+    button[aria-expanded]
+    + span
+    > button:not(.font-mono) {
+    position: relative;
+  }
+
+  .dark [data-testid="mobile-panel-tab-viewport"] [data-tab-pill] > button::after,
+  .dark [data-testid="mobile-panel-tab-viewport"] [data-tab-pill] > [data-tab-pill-close]::after,
+  .dark [data-testid="new-tab-actions"] button[data-panel-new-tab-item]::after,
+  .dark button[role="switch"]::after,
+  .dark button[role="checkbox"]::after,
+  .dark button[role="radio"][data-state="checked"]::after,
+  .dark button[role="radio"][data-state="unchecked"]::after,
+  .dark [data-monokai-diff-panel] [data-monokai-diff-shell] button[aria-expanded]::after,
+  .dark
+    [data-monokai-diff-panel]
+    [data-monokai-diff-shell]
+    button[aria-expanded]
+    + span
+    > button:not(.font-mono)::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+
+  .dark [data-control-placement="inline"] button:not([role="switch"], [role="checkbox"], [role="radio"]) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .dark [role="menuitem"],
+  .dark [role="menuitemcheckbox"],
+  .dark [role="menuitemradio"],
+  .dark [role="option"],
+  .dark [cmdk-item],
+  html.dark [data-bb-portaled-overlay] [cmdk-item] {
+    min-height: 44px;
+  }
+
+  /* ---- Pressed feedback (:active) — lightens via theme tokens ------------ */
+  /* Ghost, icon, header, panel-tab, composer, message, and chrome controls:
+   * rest 0% -> pressed 14% (--surface-selected) with full --foreground ink. */
+  .dark button.bbui-a8a9ac207d5f-ghost:active:not(:disabled, [data-gtd-new-thread-fab], [data-t3-composer-voice]),
+  .dark button.bbui-a8a9ac207d5f-plain:active:not(:disabled),
+  .dark button[data-t3-model-picker-trigger]:active:not(:disabled),
+  .dark [data-new-thread-footer] button:active:not(:disabled),
+  .dark [data-sidebar="footer"] [data-sidebar="menu-button"]:active:not(:disabled),
+  .dark [data-split-pane-id] > header [data-testid="app-page-header-content-row"] > div + div button:active:not(:disabled),
+  .dark :not([data-split-pane-id]) > header > [data-testid="app-page-header-content-row"] > div + div button:active:not(:disabled),
+  .dark [data-testid="mobile-panel-tab-pager"] > div > button:active:not(:disabled),
+  .dark [data-testid="mobile-panel-tab-pager"] > div:first-child > [data-tab-pill] > button:active:not(:disabled),
+  .dark [data-testid="mobile-panel-tab-viewport"] [data-tab-pill] > button:active:not(:disabled),
+  .dark [data-testid="mobile-panel-tab-viewport"] [data-tab-pill] > [data-tab-pill-close]:active:not(:disabled),
+  .dark [data-testid="new-tab-actions"] button[data-panel-new-tab-item]:active:not(:disabled),
+  .dark [data-message-column] .absolute.top-0 .overflow-hidden > button.size-5:active:not(:disabled),
+  .dark
+    [data-message-column]
+    [data-markdown-preview]
+    .bg-surface-recessed.my-2.rounded-md:not([data-bb-plugin-root] *)
+    > .flex.justify-between:first-child
+    button:active:not(:disabled),
+  .dark
+    .bb-markdown-prose
+    .bg-surface-recessed.my-2.rounded-md
+    > .flex.justify-between:first-child
+    button:active:not(:disabled),
+  .dark [data-testid="notification-center"] button:active:not(:disabled),
+  .dark [data-sonner-toast].bb-app-toast button[aria-label="Dismiss notification"]:active:not(:disabled),
+  .dark [data-monokai-diff-panel] [data-monokai-diff-shell] button[aria-expanded]:active:not(:disabled),
+  .dark
+    [data-monokai-diff-panel]
+    [data-monokai-diff-shell]
+    button[aria-expanded]
+    + span
+    > button:not(.font-mono):active:not(:disabled) {
+    background-color: var(--surface-selected);
+    color: var(--foreground);
+    transition-duration: 0ms;
+  }
+
+  /* Pinned panel-tab buttons keep the 4px concentric inset inside the pill. */
+  .dark [data-testid="mobile-panel-tab-pager"] > div:first-child > [data-tab-pill] > button:active:not(:disabled) {
+    padding: 4px;
+    background-clip: content-box;
+  }
+
+  /* Outline, field, secondary, settings, toast-action, and attachment buttons:
+   * rest 4-6% -> pressed 14% (--surface-selected) + subtle button scale. */
+  .dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"]):active:not(:disabled),
+  .dark button.border.bg-card:active:not(:disabled),
+  .dark button[data-bb-control="outline"]:active:not(:disabled),
+  .dark button.bbui-a8a9ac207d5f-outline:active:not(:disabled),
+  .dark button.bg-secondary:active:not(:disabled),
+  .dark button[data-bb-control="secondary"]:active:not(:disabled),
+  .dark button.bbui-a8a9ac207d5f-secondary:active:not(:disabled),
+  .dark [data-control-placement="inline"] button:not([role="switch"], [role="checkbox"], [role="radio"]):active:not(:disabled),
+  .dark [data-sonner-toast].bb-app-toast > div > div > div:nth-child(2) > div:nth-child(2) > .flex-wrap > button:active:not(:disabled),
+  .dark [data-message-column] button.inline-flex.max-w-full.items-center.rounded-full.border:not([data-bb-plugin-root] *):active:not(:disabled),
+  .dark [data-message-column] a.inline-flex.max-w-full.items-center.rounded-full.border:not([data-bb-plugin-root] *):active {
+    background-color: var(--surface-selected);
+    color: var(--foreground);
+    scale: 0.98;
+    transition-duration: 0ms;
+  }
+
+  /* Primary filled buttons: rest 14% (--control-primary) -> pressed 20%
+   * (--control-primary-hover) + subtle button scale. */
+  .dark button.bg-primary:active:not(:disabled),
+  .dark button.bg-foreground:active:not(:disabled),
+  .dark button[data-bb-control="primary"]:active:not(:disabled),
+  .dark button.bbui-a8a9ac207d5f-default:active:not(:disabled) {
+    background-color: var(--control-primary-hover);
+    scale: 0.97;
+    transition-duration: 0ms;
+  }
+
+  /* Destructive buttons lighten on press instead of darkening. */
+  .dark button.bbui-a8a9ac207d5f-destructive:active:not(:disabled) {
+    background-color: color-mix(in oklab, var(--destructive) 22%, transparent);
+    scale: 0.97;
+    transition-duration: 0ms;
+  }
+
+  .dark button[aria-label="Stop run"]:active:not(:disabled) {
+    background-color: color-mix(in oklab, var(--destructive) 85%, var(--foreground));
+    scale: 0.96;
+    transition-duration: 0ms;
+  }
+
+  /* Solid bright pills/FABs keep their bright fill and respond with scale. */
+  .dark button[data-t3-composer-voice]:active:not(:disabled),
+  .dark button[data-gtd-new-thread-fab]:active:not(:disabled) {
+    scale: 0.95;
+    transition-duration: 0ms;
+  }
+
+  /* Floating dark circular buttons lift to --surface-raised-solid + scale. */
+  .dark button[aria-label="Scroll to latest event"]:active:not(:disabled),
+  .dark[data-monokai-home] [data-testid="app-layout-content-shell"] button[aria-label^="Show right panel"]:active:not(:disabled) {
+    background-color: var(--surface-raised-solid);
+    scale: 0.95;
+    transition-duration: 0ms;
+  }
+
+  /* Prompt-stack banners lighten on touch press, matching banner-hover. */
+  .dark .bbui-a8a9ac207d5f-banner-hover:active:not(.bbui-a8a9ac207d5f-default) {
+    background-color: var(--surface-selected);
+    transition-duration: 0ms;
+  }
+
+  /* Sidebar rows, nav links, mobile recents, menu items, options, tabs,
+   * and notification rows: subtle 14% pressed tint. */
+  .dark [data-gtd-row] a[data-sidebar-thread-id]:active,
+  .dark button[data-sidebar-navigation-item]:active:not(:disabled),
+  .dark button[data-sidebar-navigation-more]:active:not(:disabled),
+  .dark [data-sidebar="menu-button"]:active:not(:disabled),
+  .dark [data-root-compose-mobile-recents] a:active,
+  .dark [role="menuitem"]:active:not([aria-disabled="true"]),
+  .dark [role="menuitemcheckbox"]:active:not([aria-disabled="true"]),
+  .dark [role="menuitemradio"]:active:not([aria-disabled="true"]),
+  .dark [role="option"]:active:not([aria-disabled="true"]),
+  .dark [cmdk-item]:active:not([aria-disabled="true"]),
+  .dark [role="tab"]:active:not(:disabled),
+  .dark [data-testid="notification-row"]:active {
+    background-color: var(--surface-selected);
+    color: var(--foreground);
+    transition-duration: 0ms;
+  }
+
+  /* Already-selected rows, tabs, and toggle buttons lighten further to 20%
+   * (--state-active) so pressing an active item never darkens it. */
+  .dark [role="tab"][aria-selected="true"]:active:not(:disabled),
+  .dark [data-tab-pill] > button[aria-pressed="true"]:active:not(:disabled),
+  .dark [data-gtd-row] a[data-sidebar-thread-id][aria-current="page"]:active,
+  .dark [data-sidebar="panel"] a[aria-current="page"]:active,
+  .dark button[aria-pressed="true"]:active:not(:disabled),
+  .dark button[data-state="on"]:active:not(:disabled) {
+    background-color: var(--state-active);
+  }
+
+  /* Trace collapsible rows brighten text and chevron with a subtle tint. */
+  .dark .group\/timeline-row > button[aria-expanded]:active:not(:disabled) {
+    background-color: var(--state-hover);
+    color: var(--foreground);
+  }
+
+  .dark .group\/timeline-row > button[aria-expanded]:active:not(:disabled) > svg[data-icon-root] {
+    color: var(--foreground);
+  }
+
+  .dark [data-monokai-trace-status="error"] > .rounded-md > .group\/timeline-row > button[aria-expanded]:active:not(:disabled),
+  .dark
+    [data-monokai-trace-status="error"]
+    > .rounded-md
+    > .group\/timeline-row
+    > button[aria-expanded]:active:not(:disabled)
+    > svg[data-icon-root] {
+    color: var(--destructive-text);
+  }
+
+  /* Compact toggles and image thumbnails respond with scale. */
+  .dark button[role="switch"]:active:not(:disabled),
+  .dark button[role="checkbox"]:active:not(:disabled),
+  .dark button[role="radio"]:active:not(:disabled) {
+    scale: 0.95;
+  }
+
+  .dark button.cursor-zoom-in:active:not(:disabled) {
+    scale: 0.98;
+  }
+}
