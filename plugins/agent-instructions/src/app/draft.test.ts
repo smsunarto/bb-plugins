@@ -27,6 +27,18 @@ const names = (draft: ReturnType<typeof createRulesDraft>) =>
 
 const settle = () => new Promise((done) => setTimeout(done, 5));
 
+/** Resolves once `done` holds, checked now and after each draft update; no time budget to miss under load. */
+function until(draft: ReturnType<typeof createRulesDraft>, done: () => boolean) {
+  return new Promise<void>((resolve) => {
+    if (done()) return resolve();
+    const off = draft.subscribe(() => {
+      if (!done()) return;
+      off();
+      resolve();
+    });
+  });
+}
+
 test("a newer revision fetched during a save is shown once the save lands", async () => {
   const reply = deferred<RulesState & { saved: boolean }>();
   const draft = createRulesDraft({ delayMs: 0, onStored: () => {} });
@@ -91,10 +103,10 @@ test("an edit made while a failing save is in flight still saves", async () => {
   });
   draft.receive({ revision: 1, rules: [rule("a")] });
   draft.edit([rule("bad")]);
-  await settle();
+  await until(draft, () => draft.snapshot().save === "sending");
   draft.edit([rule("fixed")]);
   failure.reject(new Error("rpc input validation failed"));
-  await settle();
+  await until(draft, () => sent.length === 2 && draft.snapshot().save === "idle");
 
   expect(sent).toEqual([["bad"], ["fixed"]]);
   expect(draft.snapshot()).toMatchObject({ error: null, base: { revision: 2 } });
