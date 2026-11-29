@@ -6,8 +6,10 @@ import { delimiter, join } from "node:path";
 import {
   type AntigravityProbe,
   createAntigravityReader,
+  parseAntigravityIdentity,
   parseAntigravityUsage,
   probeAntigravity,
+  readAntigravityIdentity,
   supportedVersion,
 } from "../src/server/lib/antigravity.ts";
 import { NO_EXTRAS } from "../src/server/lib/extras.ts";
@@ -17,6 +19,7 @@ import recorded from "./fixtures/antigravity-usage.json";
 
 const signal = new AbortController().signal;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const noIdentity = async () => null;
 
 /** The recorded payload with one group's limits partly used and exhausted. */
 function used(): unknown {
@@ -28,39 +31,43 @@ function used(): unknown {
   return body;
 }
 
-test("the recorded /usage payload maps to one window per limit, session first", () => {
+test("the recorded /usage payload maps to grouped windows, session first", () => {
   const parsed = parseAntigravityUsage(recorded);
   expect(parsed).toStrictEqual({
     kind: "ok",
     windows: [
       {
-        label: "Gemini session",
+        label: "Session",
         usedPercent: 0,
         resetAt: Date.parse("2026-11-26T02:46:09Z"),
         windowMinutes: 300,
         model: null,
+        group: "Gemini",
       },
       {
-        label: "Gemini weekly",
+        label: "Weekly",
         usedPercent: 0,
         resetAt: Date.parse("2026-12-02T21:46:09Z"),
         windowMinutes: 10080,
         model: null,
+        group: "Gemini",
       },
       // A full limit with no scheduled reset reports the Unix epoch.
       {
-        label: "Claude/GPT session",
+        label: "Session",
         usedPercent: 0,
         resetAt: null,
         windowMinutes: 300,
         model: null,
+        group: "Claude/GPT",
       },
       {
-        label: "Claude/GPT weekly",
+        label: "Weekly",
         usedPercent: 0,
         resetAt: null,
         windowMinutes: 10080,
         model: null,
+        group: "Claude/GPT",
       },
     ],
   });
@@ -78,17 +85,18 @@ test("used and exhausted limits read as used; unknown windows keep their name", 
   const parsed = parseAntigravityUsage(body);
   if (parsed.kind !== "ok") throw new Error(parsed.kind);
   expect(
-    parsed.windows.map(({ label, usedPercent, windowMinutes }) => ({
+    parsed.windows.map(({ group, label, usedPercent, windowMinutes }) => ({
+      group,
       label,
       usedPercent,
       windowMinutes,
     })),
   ).toStrictEqual([
-    { label: "Gemini session", usedPercent: 0, windowMinutes: 300 },
-    { label: "Gemini weekly", usedPercent: 62.5, windowMinutes: 10080 },
-    { label: "Gemini Monthly Limit Remaining", usedPercent: 50, windowMinutes: null },
-    { label: "Claude/GPT session", usedPercent: 0, windowMinutes: 300 },
-    { label: "Claude/GPT weekly", usedPercent: 100, windowMinutes: 10080 },
+    { group: "Gemini", label: "Session", usedPercent: 0, windowMinutes: 300 },
+    { group: "Gemini", label: "Weekly", usedPercent: 62.5, windowMinutes: 10080 },
+    { group: "Gemini", label: "Monthly Limit Remaining", usedPercent: 50, windowMinutes: null },
+    { group: "Claude/GPT", label: "Session", usedPercent: 0, windowMinutes: 300 },
+    { group: "Claude/GPT", label: "Weekly", usedPercent: 100, windowMinutes: 10080 },
   ]);
 });
 
@@ -138,9 +146,139 @@ test("window ids from the CLI never reach Object.prototype", () => {
     const parsed = parseAntigravityUsage(body(window));
     if (parsed.kind !== "ok") throw new Error(parsed.kind);
     expect(parsed.windows).toStrictEqual([
-      { label: "Gemini Odd", usedPercent: 50, resetAt: null, windowMinutes: null, model: null },
+      {
+        label: "Odd",
+        usedPercent: 50,
+        resetAt: null,
+        windowMinutes: null,
+        model: null,
+        group: "Gemini",
+      },
     ]);
   }
+});
+
+test("parseAntigravityIdentity decodes plain JSON, go-keyring-base64, hex, and synthetic JWT, rejecting non-emails", () => {
+  const keyringFixture = JSON.stringify({
+    token: { access_token: "not-a-real-token", token_type: "Bearer" },
+    auth_method: "consumer",
+    id_token_email: "  Scott@Example.com  ",
+  });
+  expect(parseAntigravityIdentity(keyringFixture)).toBe("scott@example.com");
+
+  // zalando/go-keyring base64-prefixed format.
+  const goKeyringFixture = `go-keyring-base64:${Buffer.from(keyringFixture, "utf8").toString("base64")}\n`;
+  expect(parseAntigravityIdentity(goKeyringFixture)).toBe("scott@example.com");
+
+  // Hex-encoded UTF-8 payload (including hex-encoded go-keyring-base64).
+  expect(parseAntigravityIdentity(Buffer.from(keyringFixture, "utf8").toString("hex"))).toBe(
+    "scott@example.com",
+  );
+  expect(parseAntigravityIdentity(Buffer.from(goKeyringFixture, "utf8").toString("hex"))).toBe(
+    "scott@example.com",
+  );
+
+  // Synthetic unsigned JWT fixture holding no real credentials.
+  const header = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ email: "jwt@example.com" })).toString("base64url");
+  expect(
+    parseAntigravityIdentity(JSON.stringify({ token: { id_token: `${header}.${payload}.sig` } })),
+  ).toBe("jwt@example.com");
+
+  // Rejects malformed JSON, missing emails, and @-bearing strings that are not valid emails.
+  for (const invalid of [
+    "",
+    "not json",
+    "go-keyring-base64:!!!not-base64!!!",
+    JSON.stringify({ active: "wrong-cli@example.com" }),
+    JSON.stringify({ id_token_email: "not-an-email" }),
+    JSON.stringify({ id_token_email: "has spaces@example.com" }),
+    JSON.stringify({ id_token_email: "foo@bar" }),
+    JSON.stringify({ email: "https://oauth2:secret-token@accounts.google.com" }),
+    JSON.stringify({ email: '{"access_token":"placeholder","email":"u@example.com"}' }),
+    JSON.stringify({ token: { access_token: "placeholder" } }),
+  ]) {
+    expect(parseAntigravityIdentity(invalid)).toBeNull();
+  }
+});
+
+test("readAntigravityIdentity reads Linux keyring with narrow env and skips macOS or missing D-Bus/secret-tool", async () => {
+  const calls: { binary: string; args: string[]; env: NodeJS.ProcessEnv }[] = [];
+  const baseEnv: NodeJS.ProcessEnv = {
+    PATH: "/usr/bin",
+    HOME: "/home/tester",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+    BB_TEST_SECRET: "must-not-leak",
+    SSH_CONNECTION: "1.2.3.4 1234 5.6.7.8 22",
+  };
+  const email = await readAntigravityIdentity(signal, {
+    platform: "linux",
+    env: baseEnv,
+    resolveSecretTool: () => "/usr/bin/secret-tool",
+    execKeyring: async (binary, args, env) => {
+      calls.push({ binary, args, env });
+      return JSON.stringify({ id_token_email: "keyring@example.com" });
+    },
+  });
+  expect(email).toBe("keyring@example.com");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.binary).toBe("/usr/bin/secret-tool");
+  expect(calls[0]?.args).toStrictEqual(["lookup", "service", "gemini", "username", "antigravity"]);
+  expect(calls[0]?.env.DBUS_SESSION_BUS_ADDRESS).toBe(baseEnv.DBUS_SESSION_BUS_ADDRESS);
+  expect(calls[0]?.env.BB_TEST_SECRET).toBeUndefined();
+  expect(calls[0]?.env.SSH_CONNECTION).toBeUndefined();
+
+  // Skips without spawning when macOS, DBUS_SESSION_BUS_ADDRESS is unset, secret-tool is absent, or aborted.
+  let unexpectedSpawns = 0;
+  const failExec = async () => {
+    unexpectedSpawns += 1;
+    return "";
+  };
+  expect(
+    await readAntigravityIdentity(signal, {
+      platform: "darwin",
+      env: baseEnv,
+      resolveSecretTool: () => "/usr/bin/secret-tool",
+      execKeyring: failExec,
+    }),
+  ).toBeNull();
+  expect(
+    await readAntigravityIdentity(signal, {
+      platform: "linux",
+      env: { PATH: "/usr/bin", HOME: "/home/tester" },
+      resolveSecretTool: () => "/usr/bin/secret-tool",
+      execKeyring: failExec,
+    }),
+  ).toBeNull();
+  expect(
+    await readAntigravityIdentity(signal, {
+      platform: "linux",
+      env: baseEnv,
+      resolveSecretTool: () => null,
+      execKeyring: failExec,
+    }),
+  ).toBeNull();
+  expect(
+    await readAntigravityIdentity(AbortSignal.abort(), {
+      platform: "linux",
+      env: baseEnv,
+      resolveSecretTool: () => "/usr/bin/secret-tool",
+      execKeyring: failExec,
+    }),
+  ).toBeNull();
+  expect(unexpectedSpawns).toBe(0);
+
+  // Keyring execution errors isolate cleanly to null.
+  expect(
+    await readAntigravityIdentity(signal, {
+      platform: "linux",
+      env: baseEnv,
+      resolveSecretTool: () => "/usr/bin/secret-tool",
+      execKeyring: async () => {
+        throw new Error("keyring locked");
+      },
+    }),
+  ).toBeNull();
 });
 
 test("only agy 1.1.12 and later is asked for /usage", () => {
@@ -174,25 +312,39 @@ function scripted(results: AntigravityProbe[]) {
 test("absent or signed-out Antigravity shows no provider", async () => {
   for (const status of ["absent", "signed-out"] as const) {
     const fake = scripted([{ status }]);
-    const read = createAntigravityReader(fake.probe, fake.now);
+    const read = createAntigravityReader(fake.probe, fake.now, undefined, noIdentity);
     expect(await read(signal, true)).toBeNull();
     expect(await read(signal, false)).toBeNull();
     expect(fake.calls).toBe(1);
   }
 });
 
-test("a reading lasts 5 minutes; a failure keeps it; signing out removes it", async () => {
+test("a reading lasts 5 minutes; a failure keeps identity and windows; signing out removes it", async () => {
   const fake = scripted([
     { status: "ok", body: recorded },
     { status: "failed" },
     { status: "signed-out" },
   ]);
-  const read = createAntigravityReader(fake.probe, fake.now);
+  const read = createAntigravityReader(
+    fake.probe,
+    fake.now,
+    undefined,
+    async () => "scott@example.com",
+  );
   const first = await read(signal, true);
   expect(first).toMatchObject({
     id: "antigravity",
     name: "Antigravity",
-    accounts: [{ id: "antigravity", plan: null, current: true, status: "ready", observedAt: 0 }],
+    accounts: [
+      {
+        id: "antigravity",
+        identity: "scott@example.com",
+        plan: null,
+        current: true,
+        status: "ready",
+        observedAt: 0,
+      },
+    ],
   });
   fake.advance(299_999);
   expect(await read(signal, false)).toBe(first);
@@ -210,6 +362,98 @@ test("a reading lasts 5 minutes; a failure keeps it; signing out removes it", as
   expect(await read(signal, false)).toBeNull();
 });
 
+test("missing or failing identity falls back to Antigravity CLI, caches across polls, and keeps last email on transient failure", async () => {
+  // 1. Missing identity falls back to "Antigravity CLI" and caches the miss across background polls.
+  let missIdentityCalls = 0;
+  const missProbe = scripted([
+    { status: "ok", body: recorded },
+    { status: "ok", body: recorded },
+    { status: "ok", body: recorded },
+  ]);
+  const readMiss = createAntigravityReader(missProbe.probe, missProbe.now, undefined, async () => {
+    missIdentityCalls += 1;
+    return missIdentityCalls === 1 ? null : "recovered@example.com";
+  });
+  await readMiss(signal, false);
+  await tick();
+  expect((await readMiss(signal, false))?.accounts[0]?.identity).toBe("Antigravity CLI");
+  expect(missIdentityCalls).toBe(1);
+  // Next background poll reuses the cached miss without hitting the keyring.
+  missProbe.advance(5 * 60_000);
+  await readMiss(signal, false);
+  await tick();
+  expect((await readMiss(signal, false))?.accounts[0]?.identity).toBe("Antigravity CLI");
+  expect(missIdentityCalls).toBe(1);
+  // Manual Refresh re-reads identity and picks up the newly available email.
+  expect((await readMiss(signal, true))?.accounts[0]?.identity).toBe("recovered@example.com");
+  expect(missIdentityCalls).toBe(2);
+
+  // 2. Identity is read once across polls, isolated from throws, keeps last email on failure, and resets on sign-out.
+  let idCalls = 0;
+  const idResults: (() => Promise<string | null>)[] = [
+    async () => {
+      throw new Error("keyring unavailable");
+    },
+    async () => "first@example.com",
+    async () => {
+      throw new Error("transient keyring error");
+    },
+    async () => null,
+    async () => "second@example.com",
+  ];
+  const fake = scripted([
+    { status: "ok", body: recorded },
+    { status: "ok", body: recorded },
+    { status: "ok", body: recorded },
+    { status: "ok", body: recorded },
+    { status: "ok", body: recorded },
+    { status: "ok", body: recorded },
+    { status: "signed-out" },
+    { status: "ok", body: recorded },
+  ]);
+  const read = createAntigravityReader(fake.probe, fake.now, undefined, async () => {
+    idCalls += 1;
+    return (idResults.shift() ?? (async () => null))();
+  });
+
+  // Initial read throws on identity, but usage still shows with "Antigravity CLI" fallback.
+  const initial = await read(signal, true);
+  expect(initial?.accounts[0]?.identity).toBe("Antigravity CLI");
+  expect(initial?.accounts[0]?.windows).toHaveLength(4);
+  expect(idCalls).toBe(1);
+
+  // Subsequent background poll caches the initial failure.
+  fake.advance(5 * 60_000);
+  await read(signal, false);
+  await tick();
+  expect(idCalls).toBe(1);
+
+  // Manual Refresh resolves the email.
+  expect((await read(signal, true))?.accounts[0]?.identity).toBe("first@example.com");
+  expect(idCalls).toBe(2);
+
+  // Another background poll does not re-read identity.
+  fake.advance(5 * 60_000);
+  await read(signal, false);
+  await tick();
+  expect((await read(signal, false))?.accounts[0]?.identity).toBe("first@example.com");
+  expect(idCalls).toBe(2);
+
+  // Manual Refresh with a thrown error or null keeps the last known email (no flicker).
+  expect((await read(signal, true))?.accounts[0]?.identity).toBe("first@example.com");
+  expect(idCalls).toBe(3);
+  expect((await read(signal, true))?.accounts[0]?.identity).toBe("first@example.com");
+  expect(idCalls).toBe(4);
+
+  // Sign-out clears cached identity so the next sign-in reads fresh.
+  expect(await read(signal, true)).toBeNull();
+  fake.advance(5 * 60_000);
+  await read(signal, false);
+  await tick();
+  expect((await read(signal, false))?.accounts[0]?.identity).toBe("second@example.com");
+  expect(idCalls).toBe(5);
+});
+
 test("repeated failures keep one stale reading, and the next good read clears it", async () => {
   const fake = scripted([
     { status: "ok", body: recorded },
@@ -217,7 +461,7 @@ test("repeated failures keep one stale reading, and the next good read clears it
     { status: "ok", body: { status: "SUCCESS", command: { name: "usage", data: 1 } } },
     { status: "ok", body: recorded },
   ]);
-  const read = createAntigravityReader(fake.probe, fake.now);
+  const read = createAntigravityReader(fake.probe, fake.now, undefined, noIdentity);
   await read(signal, true);
   const stale = await read(signal, true);
   expect(stale?.error).toBe("Couldn't refresh Antigravity. Showing the last reading.");
@@ -229,12 +473,17 @@ test("repeated failures keep one stale reading, and the next good read clears it
 test("a poll answers from the last reading while the CLI is still running", async () => {
   let finish: (result: AntigravityProbe) => void = () => {};
   let calls = 0;
-  const read = createAntigravityReader(() => {
-    calls += 1;
-    return new Promise((resolve) => {
-      finish = resolve;
-    });
-  });
+  const read = createAntigravityReader(
+    () => {
+      calls += 1;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+    undefined,
+    undefined,
+    noIdentity,
+  );
   expect(await read(signal, false)).toBeNull();
   expect(await read(signal, false)).toBeNull();
   expect(calls).toBe(1);
@@ -251,6 +500,9 @@ test("a background read publishes when it lands, not at the next poll", async ()
       new Promise((resolve) => {
         finish = resolve;
       }),
+    undefined,
+    undefined,
+    noIdentity,
   );
   expect(await read(signal, false, (provider) => updates.push(provider?.id ?? null))).toBeNull();
   expect(updates).toStrictEqual([]);
@@ -261,7 +513,7 @@ test("a background read publishes when it lands, not at the next poll", async ()
 
 test("absent or signed-out answers back off background checks; Refresh still checks", async () => {
   const fake = scripted(Array.from({ length: 12 }, () => ({ status: "absent" as const })));
-  const read = createAntigravityReader(fake.probe, fake.now);
+  const read = createAntigravityReader(fake.probe, fake.now, undefined, noIdentity);
   const pollAt = async (ms: number) => {
     fake.advance(ms);
     await read(signal, false);
@@ -294,7 +546,7 @@ test("a good reading resets the back-off", async () => {
     { status: "ok", body: recorded },
     { status: "ok", body: recorded },
   ]);
-  const read = createAntigravityReader(fake.probe, fake.now);
+  const read = createAntigravityReader(fake.probe, fake.now, undefined, noIdentity);
   await read(signal, true);
   await read(signal, true);
   await read(signal, true);
@@ -311,10 +563,15 @@ test("an unsafe answer turns the reader off for good", async () => {
     { status: "ok", body: { conversation_id: "c", status: "SUCCESS", num_turns: 1 } },
     { status: "ok", body: recorded },
   ]);
-  const read = createAntigravityReader(fake.probe, fake.now, {
-    warn: (message) => warnings.push(message),
-    debug: () => {},
-  });
+  const read = createAntigravityReader(
+    fake.probe,
+    fake.now,
+    {
+      warn: (message) => warnings.push(message),
+      debug: () => {},
+    },
+    noIdentity,
+  );
   expect(await read(signal, true)).not.toBeNull();
   expect(await read(signal, true)).toBeNull();
   fake.advance(3_600_000);
@@ -362,13 +619,23 @@ test("without Antigravity, the Codex and Claude snapshot is unchanged", async ()
   await state.refresh(true);
   const before = state.snapshot();
   for (const status of ["absent", "signed-out"] as const) {
-    const read = createAntigravityReader(async () => ({ status }));
+    const read = createAntigravityReader(
+      async () => ({ status }),
+      undefined,
+      undefined,
+      noIdentity,
+    );
     state.setAntigravity(await read(signal, true));
     expect(state.snapshot()).toStrictEqual(before);
   }
-  const broken = createAntigravityReader(async () => {
-    throw new Error("agy crashed");
-  });
+  const broken = createAntigravityReader(
+    async () => {
+      throw new Error("agy crashed");
+    },
+    undefined,
+    undefined,
+    noIdentity,
+  );
   state.setAntigravity(await broken(signal, true));
   expect(state.snapshot()).toStrictEqual(before);
 });
@@ -379,7 +646,12 @@ test("Antigravity follows Codex and Claude, survives their failure, and never re
   const state = createMenuState(signal, () => {
     changes += 1;
   });
-  const read = createAntigravityReader(async () => ({ status: "ok", body: recorded }));
+  const read = createAntigravityReader(
+    async () => ({ status: "ok", body: recorded }),
+    undefined,
+    undefined,
+    noIdentity,
+  );
   const antigravity = await read(signal, true);
   // Before Codex or Claude has ever been read, Antigravity still shows.
   state.setAntigravity(antigravity);
@@ -431,7 +703,12 @@ test("a source account named like Antigravity's never lends it extras", async ()
   source.providers[0]!.accounts[0]!.id = "antigravity";
   state.setSource(source);
   await state.refresh(true);
-  const read = createAntigravityReader(async () => ({ status: "ok", body: recorded }));
+  const read = createAntigravityReader(
+    async () => ({ status: "ok", body: recorded }),
+    undefined,
+    undefined,
+    noIdentity,
+  );
   state.setAntigravity(await read(signal, true));
   const [codex, antigravity] = state.snapshot().providers;
   expect(codex?.accounts[0]?.extraUsage).toStrictEqual({ kind: "balance", balance: 5 });

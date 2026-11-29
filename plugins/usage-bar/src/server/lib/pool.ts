@@ -56,6 +56,8 @@ export interface MenuWindow {
   windowMinutes: number | null;
   /** The model a per-model weekly limit applies to. Null for the shared limits. */
   model: string | null;
+  /** Optional pool heading when an account reports separate model groups (e.g. Antigravity). */
+  group?: string | null;
 }
 
 export interface MenuAccount {

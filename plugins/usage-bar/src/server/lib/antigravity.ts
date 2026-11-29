@@ -2,10 +2,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import {
+  experimental_execHostFile as execFile,
   experimental_hostToolchain as toolchain,
   experimental_spawnHostProcess as spawn,
 } from "@get-bb/plugin-sdk/process";
 import { z } from "zod";
+import { normalizeEmail } from "./claude-web.ts";
+import { jwtPayload } from "./credentials.ts";
 import {
   byWindowLength,
   type MenuAccount,
@@ -19,8 +22,11 @@ import {
  * Antigravity quota from the `agy` CLI, the binary bb's Antigravity ACP agent runs.
  * Since agy 1.1.11, `agy -p /usage --output-format json` answers from the CLI
  * without starting an agent turn, spending quota, or leaving a conversation behind
- * (agy changelog). The CLI reads its own sign-in, so this plugin never sees a token.
- * No such command reports the account's email or tier, so the card shows neither.
+ * (agy changelog). `/usage` omits the signed-in email and tier; on Linux, the email
+ * is read read-only from agy's keyring entry (`gemini`/`antigravity`) once per
+ * sign-in (and on manual Refresh) without keeping or logging any token, while
+ * macOS skips the keyring to avoid Keychain prompts. The plan stays null because
+ * agy caches `loadCodeAssist` only in memory.
  */
 
 /** 1.1.11 answers `/usage` in print mode; 1.1.12 also answers `/help`, so both are stable. */
@@ -74,9 +80,12 @@ const ENV_KEYS = new Set([
 ]);
 const ENV_PREFIXES = ["LC_", "XDG_", "AGY_", "GEMINI_", "GOOGLE_"];
 
-function childEnv(path: string | undefined): NodeJS.ProcessEnv {
+function childEnv(
+  path: string | undefined,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(sourceEnv)) {
     if (ENV_KEYS.has(key) || ENV_PREFIXES.some((prefix) => key.startsWith(prefix)))
       env[key] = value;
   }
@@ -85,10 +94,118 @@ function childEnv(path: string | undefined): NodeJS.ProcessEnv {
 
 /** agy's window ids. A Map, because `window` is the CLI's text. */
 const WINDOWS = new Map([
-  ["5h", { label: "session", minutes: 300 }],
-  ["daily", { label: "daily", minutes: 1440 }],
-  ["weekly", { label: "weekly", minutes: WEEK_MINUTES }],
+  ["5h", { label: "Session", minutes: 300 }],
+  ["daily", { label: "Daily", minutes: 1440 }],
+  ["weekly", { label: "Weekly", minutes: WEEK_MINUTES }],
 ]);
+
+const KEYRING_TIMEOUT_MS = 3_000;
+const KEYRING_SERVICE = "gemini";
+const KEYRING_ACCOUNT = "antigravity";
+const GO_KEYRING_BASE64_PREFIX = "go-keyring-base64:";
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function decodeKeyringCandidates(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  // macOS `security -w` can hex-encode items with non-ASCII bytes.
+  const texts = /^(?:[0-9a-f]{2})+$/iu.test(trimmed)
+    ? [trimmed, Buffer.from(trimmed, "hex").toString("utf8").trim()]
+    : [trimmed];
+  return texts.map((text) =>
+    text.startsWith(GO_KEYRING_BASE64_PREFIX)
+      ? Buffer.from(text.slice(GO_KEYRING_BASE64_PREFIX.length), "base64").toString("utf8")
+      : text,
+  );
+}
+
+/**
+ * Extract only the validated signed-in email from agy's keyring payload (plain JSON,
+ * `go-keyring-base64:`-prefixed base64 JSON, or hex-encoded UTF-8). Never retains
+ * or returns any OAuth tokens.
+ */
+export function parseAntigravityIdentity(raw: string): string | null {
+  for (const candidate of decodeKeyringCandidates(raw)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(candidate);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+    const record = parsed as Record<string, unknown>;
+    const tokenObj =
+      typeof record.token === "object" && record.token !== null && !Array.isArray(record.token)
+        ? (record.token as Record<string, unknown>)
+        : null;
+    const email =
+      normalizeEmail(asString(record.id_token_email)) ??
+      normalizeEmail(asString(record.email)) ??
+      normalizeEmail(asString(jwtPayload(asString(record.id_token)).email)) ??
+      normalizeEmail(asString(jwtPayload(asString(tokenObj?.id_token)).email));
+    if (email !== null) return email;
+  }
+  return null;
+}
+
+/**
+ * Read-only lookup of agy's signed-in email from the system keyring (`gemini`/`antigravity`).
+ *
+ * On macOS, `/usr/bin/security` has no non-interactive flag: even `show-keychain-info`
+ * requests user interaction (`errSecInteractionNotAllowed`) when the login keychain is
+ * locked, and `find-generic-password -w` can raise a modal Keychain prompt if the item's
+ * ACL does not trust `/usr/bin/security`. Because a GUI prompt cannot be ruled out on
+ * macOS, the keyring read is skipped there and the card falls back to "Antigravity CLI".
+ *
+ * On Linux, skips cleanly when `DBUS_SESSION_BUS_ADDRESS` is unset or `secret-tool` is
+ * absent from the resolved toolchain (avoiding ENOENT toolchain cache invalidation).
+ */
+export async function readAntigravityIdentity(
+  signal: AbortSignal,
+  options: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    resolveSecretTool?: () => string | null;
+    execKeyring?: (binary: string, args: string[], env: NodeJS.ProcessEnv) => Promise<string>;
+  } = {},
+): Promise<string | null> {
+  if (signal.aborted) return null;
+  const platform = options.platform ?? process.platform;
+  if (platform !== "linux") return null;
+
+  const sourceEnv = options.env ?? process.env;
+  if (!sourceEnv.DBUS_SESSION_BUS_ADDRESS?.trim()) return null;
+
+  const secretTool = (options.resolveSecretTool ?? (() => toolchain.resolve("secret-tool")))();
+  if (secretTool === null) return null;
+
+  const env = childEnv(sourceEnv.PATH, sourceEnv);
+  const execKeyring =
+    options.execKeyring ??
+    (async (binary, args, childProcessEnv) => {
+      const { stdout } = await execFile(binary, args, {
+        signal,
+        timeout: KEYRING_TIMEOUT_MS,
+        env: childProcessEnv,
+        cwd: tmpdir(),
+      });
+      return stdout;
+    });
+
+  try {
+    const raw = await execKeyring(
+      secretTool,
+      ["lookup", "service", KEYRING_SERVICE, "username", KEYRING_ACCOUNT],
+      env,
+    );
+    return signal.aborted ? null : parseAntigravityIdentity(raw);
+  } catch {
+    return null;
+  }
+}
 
 const bucketSchema = z.object({
   name: z.string(),
@@ -123,7 +240,7 @@ export type ParsedUsage =
   | { kind: "unsafe" }
   | { kind: "failed" };
 
-/** "Claude and GPT models" → "Claude/GPT", so the row fits the 310 pt menu beside its reset. */
+/** "Claude and GPT models" → "Claude/GPT", used as the section heading above its rows. */
 function groupLabel(name: string): string {
   return (
     name
@@ -153,27 +270,29 @@ function unsafeRun(body: Record<string, unknown>): boolean {
   return typeof command !== "object" || (command as { name?: unknown }).name !== "usage";
 }
 
-/** `agy -p /usage --output-format json` as menu windows, session before weekly in each group. */
+/** `agy -p /usage --output-format json` as grouped menu windows, session before weekly in each group. */
 export function parseAntigravityUsage(body: unknown): ParsedUsage {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return { kind: "failed" };
   if (unsafeRun(body as Record<string, unknown>)) return { kind: "unsafe" };
   const parsed = usageSchema.safeParse(body);
   if (!parsed.success) return { kind: "failed" };
-  const windows = (parsed.data.command.data.groups ?? []).flatMap((group) =>
-    (group.buckets ?? [])
+  const windows = (parsed.data.command.data.groups ?? []).flatMap((group) => {
+    const heading = groupLabel(group.name);
+    return (group.buckets ?? [])
       .map((bucket): MenuWindow => {
         const known = WINDOWS.get(bucket.window ?? "");
         return {
-          label: `${groupLabel(group.name)} ${known?.label ?? bucket.name}`,
+          label: known?.label ?? bucket.name,
           usedPercent: percent(1 - (bucket.remaining_fraction ?? 0)),
           resetAt: resetAt(bucket.reset_time),
           windowMinutes: known?.minutes ?? null,
           // Every group's limits stop that group's models, so all count toward the menu bar.
           model: null,
+          group: heading,
         };
       })
-      .sort(byWindowLength),
-  );
+      .sort(byWindowLength);
+  });
   return { kind: "ok", windows };
 }
 
@@ -338,10 +457,14 @@ export async function probeAntigravity(
 const ANTIGRAVITY_ACCOUNT_ID = "antigravity";
 const STALE = "Couldn't refresh Antigravity. Showing the last reading.";
 
-function provider(windows: MenuWindow[], observedAt: number): MenuProvider {
+function provider(
+  windows: MenuWindow[],
+  observedAt: number,
+  email: string | null = null,
+): MenuProvider {
   const account: MenuAccount = {
     id: ANTIGRAVITY_ACCOUNT_ID,
-    identity: "Antigravity CLI",
+    identity: email ?? "Antigravity CLI",
     plan: null,
     status: "ready",
     current: true,
@@ -374,11 +497,17 @@ export type AntigravityReader = (
  * a definite answer (absent or signed out) removes the item. Each definite
  * answer in a row doubles the wait before the next background check, up to an
  * hour; Refresh always checks.
+ *
+ * Identity (the signed-in email) is read once per sign-in and cached across
+ * polls—including misses and failures—until signed-out/absent or manual Refresh.
+ * A transient failure on Refresh keeps the last known email so the header never
+ * flickers.
  */
 export function createAntigravityReader(
   probe: (signal: AbortSignal) => Promise<AntigravityProbe> = probeAntigravity,
   now: () => number = Date.now,
   log: Pick<Console, "warn" | "debug"> = { warn: () => {}, debug: () => {} },
+  readIdentity: (signal: AbortSignal) => Promise<string | null> = readAntigravityIdentity,
 ): AntigravityReader {
   let current: MenuProvider | null = null;
   let at: number | null = null;
@@ -386,14 +515,22 @@ export function createAntigravityReader(
   let disabled = false;
   /** Absent or signed-out answers in a row. */
   let misses = 0;
+  /** Whether identity has been queried for the current sign-in (caches hits, misses, and failures). */
+  let identityResolved = false;
+  let identityEmail: string | null = null;
 
   /** Keep the last reading, dimmed and labelled, rather than flicker the item away. */
   const stale = () => {
     if (current !== null && current.error !== STALE) current = { ...current, error: STALE };
   };
-  const apply = (result: AntigravityProbe) => {
+  const clearIdentity = () => {
+    identityResolved = false;
+    identityEmail = null;
+  };
+  const apply = async (result: AntigravityProbe, signal: AbortSignal) => {
     if (result.status === "absent" || result.status === "signed-out") {
       current = null;
+      clearIdentity();
       misses++;
       return;
     }
@@ -403,10 +540,18 @@ export function createAntigravityReader(
       // Retrying could spend a turn every 5 minutes. Stay off until the plugin reloads.
       disabled = true;
       current = null;
+      clearIdentity();
       log.warn("usage-bar: agy did not answer /usage as a command; Antigravity quota is off.");
     } else if (parsed.kind === "ok") {
       misses = 0;
-      current = provider(parsed.windows, now());
+      if (!identityResolved) {
+        const email = await readIdentity(signal).catch(() => null);
+        if (signal.aborted) return;
+        identityResolved = true;
+        // Keep the last known email on a miss or transient failure so the header never flickers.
+        if (email !== null) identityEmail = email;
+      }
+      current = provider(parsed.windows, now(), identityEmail);
     } else {
       stale();
     }
@@ -420,7 +565,7 @@ export function createAntigravityReader(
       const started = now();
       const result = await probe(signal).catch((): AntigravityProbe => ({ status: "failed" }));
       log.debug(`usage-bar: agy answered ${result.status} in ${now() - started} ms`);
-      if (!signal.aborted) apply(result);
+      if (!signal.aborted) await apply(result, signal);
     } finally {
       at = now();
       pending = null;
@@ -436,8 +581,10 @@ export function createAntigravityReader(
 
   return async (signal, refresh, onUpdate) => {
     if (disabled) return null;
-    if (refresh) await start(signal, onUpdate);
-    else if (due()) void start(signal, onUpdate);
+    if (refresh) {
+      identityResolved = false;
+      await start(signal, onUpdate);
+    } else if (due()) void start(signal, onUpdate);
     return current;
   };
 }

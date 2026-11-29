@@ -114,13 +114,23 @@ test.skipIf(process.platform !== "darwin")(
     const state = createMenuState(new AbortController().signal, () => {});
     state.setSource(source);
     state.setAntigravity(
-      await createAntigravityReader(async () => ({ status: "ok", body: antigravityUsage }))(
-        new AbortController().signal,
-        true,
-      ),
+      await createAntigravityReader(
+        async () => ({ status: "ok", body: antigravityUsage }),
+        undefined,
+        undefined,
+        async () => "scott@example.com",
+      )(new AbortController().signal, true),
     );
     await state.refresh(true);
-    expect(state.snapshot().providers.at(-1)?.id).toBe("antigravity");
+    const antigravity = state.snapshot().providers.at(-1);
+    expect(antigravity?.id).toBe("antigravity");
+    expect(antigravity?.accounts[0]?.identity).toBe("scott@example.com");
+    expect(antigravity?.accounts[0]?.windows.map((w) => [w.group, w.label])).toEqual([
+      ["Gemini", "Session"],
+      ["Gemini", "Weekly"],
+      ["Claude/GPT", "Session"],
+      ["Claude/GPT", "Weekly"],
+    ]);
     expect(await decode(state.snapshot())).toEqual({ status: 0, stderr: "" });
   },
   120_000,
