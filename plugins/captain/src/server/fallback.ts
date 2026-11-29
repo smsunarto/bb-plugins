@@ -39,7 +39,8 @@ import {
 } from "./spawn.ts";
 import { reportedSince } from "./status.ts";
 import { NOTICE, type Fallback } from "./store.ts";
-import type { CrewRow, TasksPreset } from "./tasks-client.ts";
+import type { CrewRow } from "./issues.ts";
+import type { TasksPreset } from "./tasks-client.ts";
 import type { TrackerProject, TrackerTask } from "./tracker.ts";
 
 /**
@@ -103,7 +104,7 @@ export async function runFallbacks(
 
   const rows =
     sharedRows ??
-    (await deps.tasks.crewSnapshot(
+    (await deps.issues.read(
       threads.map((thread) => thread.id),
       undefined,
       signal,

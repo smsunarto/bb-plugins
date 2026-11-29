@@ -3,11 +3,11 @@ import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import type { CrewThread, ListedThread } from "./crew.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import type { Ask } from "./store.ts";
-import type { CrewRow } from "./tasks-client.ts";
+import type { CrewRow } from "./issues.ts";
 
 /**
  * `bb captain status` derives every row on each read from the Captain's
- * children, their Tasks rows, their pending interactions and the asks. Nothing
+ * children, their task rows, their pending interactions and the asks. Nothing
  * here is stored, so it cannot drift from what it describes.
  */
 
@@ -89,7 +89,7 @@ export type Status = { counts: Record<RowState, number>; rows: StatusRow[]; curs
 
 const ms = (iso: string | undefined | null): number => (iso ? Date.parse(iso) : 0);
 
-/** The newest of a Tasks row's source times. */
+/** The newest of a task row's source times. */
 function rowChangedAt(row: CrewRow): number {
   return Math.max(
     ms(row.task.updatedAt),

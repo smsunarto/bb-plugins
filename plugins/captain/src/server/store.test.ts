@@ -72,6 +72,8 @@ describe("Captain storage migration histories", () => {
   const askShipPath =
     "ALTER TABLE asks ADD COLUMN ship_path TEXT CHECK (ship_path IN ('pr', 'direct'))";
   const askMessageSeq = "ALTER TABLE asks ADD COLUMN message_seq INTEGER";
+  // `issue_threads`, `issue_verdicts`, `crew_reports` and their indexes, after message_seq.
+  const issueTables = MIGRATIONS.slice(-5);
   const mainOrder = [
     answerer,
     routineRunId,
@@ -83,6 +85,7 @@ describe("Captain storage migration histories", () => {
     askShipData,
     askShipPath,
     askMessageSeq,
+    ...issueTables,
   ];
   // Live: the routines branch ran at 21-22 before answered_by merged, which took 23.
   const liveOrder = [
@@ -96,12 +99,20 @@ describe("Captain storage migration histories", () => {
     askShipData,
     askShipPath,
     askMessageSeq,
+    ...issueTables,
   ];
 
-  test("ask head, verdict, backfill, ship_data, ship_path and message_seq are the last migrations, after task_owners", () => {
+  test("ask head, verdict, backfill, ship_data, ship_path and message_seq follow task_owners, then the issue tables", () => {
     expect(taskOwners).toMatch(/^CREATE TABLE task_owners \(/u);
     expect(askBackfill).toMatch(/^UPDATE asks\b/u);
-    expect(MIGRATIONS.slice(-6)).toEqual([
+    expect(issueTables.map((sql) => /^CREATE (?:TABLE|INDEX) (\w+)/u.exec(sql)?.[1])).toEqual([
+      "issue_threads",
+      "issue_threads_by_task",
+      "issue_verdicts",
+      "crew_reports",
+      "crew_reports_by_thread",
+    ]);
+    expect(MIGRATIONS.slice(-11, -5)).toEqual([
       askHead,
       askVerdict,
       askBackfill,
@@ -242,7 +253,7 @@ describe("Captain storage migration histories", () => {
     onTestFinished(() => harness.lifecycle.dispose());
     const db = bb.storage.database();
     // Migrate up to `task_owners`, right before the head/verdict/backfill/ship migrations.
-    bb.storage.migrate(db, MIGRATIONS.slice(0, -5));
+    bb.storage.migrate(db, MIGRATIONS.slice(0, -10));
 
     const lower = "a".repeat(40);
     const skippedSha = "b".repeat(40);
@@ -495,5 +506,163 @@ describe("routines", () => {
     expect(store.cleanups()).toMatchObject([
       { kind: "delete", automationId: "auto_1", lastError: "still down" },
     ]);
+  });
+});
+
+describe("issue tables", () => {
+  test("a data.db at the schema before them upgrades in place, keeps its rows, and reads the new tables", () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
+    onTestFinished(() => harness.lifecycle.dispose());
+    const db = bb.storage.database();
+    // Today's schema on main: every migration before the issue tables.
+    bb.storage.migrate(db, MIGRATIONS.slice(0, -5));
+    db.exec(`
+      INSERT INTO crew_roles (thread_id, captain_id, role, report_due_since, contract_sent)
+      VALUES ('thr_crew', 'thr_captain', 'implement', 10, 1);
+      INSERT INTO task_owners (captain_id, task_id, task_key, source, recorded_at)
+      VALUES ('thr_captain', 'task_1', 'BBP-1', 'created', 5);
+    `);
+    const tables = () =>
+      db
+        .prepare<[], { name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('issue_threads', 'issue_verdicts', 'crew_reports') ORDER BY name",
+        )
+        .all()
+        .map((row) => row.name);
+    expect(tables()).toEqual([]);
+
+    const store = openStore(bb);
+    expect(tables()).toEqual(["crew_reports", "issue_threads", "issue_verdicts"]);
+    expect(store.crewRole("thr_crew")).toMatchObject({ role: "implement", reportDueSince: 10 });
+    expect(store.allCrewThreadIds()).toEqual(["thr_crew"]);
+    expect(store.allTaskOwners()).toEqual([
+      { captainId: "thr_captain", taskId: "task_1", taskKey: "BBP-1" },
+    ]);
+    expect(store.issueThreadsOf(["thr_crew"])).toEqual([]);
+    expect(store.verdictsOf(["task_1"])).toEqual(new Map());
+    expect(store.latestReports(["thr_crew"])).toEqual([]);
+    expect(store.issueBackfilled()).toBe(false);
+
+    store.bindIssueThread({
+      threadId: "thr_crew",
+      taskId: "task_1",
+      taskKey: "BBP-1",
+      captainId: "thr_captain",
+      role: "implement",
+      rung: 2,
+      presetName: "Captain Implement · 2",
+      liveStatus: null,
+      source: "dispatch",
+      attachedAt: 20,
+      updatedAt: 20,
+    });
+    store.putVerdict(
+      {
+        taskId: "task_1",
+        taskKey: "BBP-1",
+        field: "review",
+        value: "passed",
+        head: "a".repeat(40),
+        writtenAt: "2026-11-01T00:00:00.000Z",
+      },
+      30,
+    );
+    expect(
+      store.mirrorReport(
+        {
+          commentId: "c1",
+          threadId: "thr_crew",
+          taskId: "task_1",
+          taskKey: "BBP-1",
+          createdAt: 40,
+          notify: true,
+          delivery: { state: "pending" },
+        },
+        41,
+      ),
+    ).toBe(true);
+
+    const reopened = openStore(bb);
+    expect(reopened.issueThreadsOf(["thr_crew"])).toEqual([
+      {
+        threadId: "thr_crew",
+        taskId: "task_1",
+        taskKey: "BBP-1",
+        captainId: "thr_captain",
+        role: "implement",
+        rung: 2,
+        presetName: "Captain Implement · 2",
+        liveStatus: null,
+        source: "dispatch",
+        attachedAt: 20,
+        updatedAt: 20,
+      },
+    ]);
+    expect(reopened.verdictsOf(["task_1"]).get("task_1")).toEqual([
+      {
+        taskId: "task_1",
+        taskKey: "BBP-1",
+        field: "review",
+        value: "passed",
+        head: "a".repeat(40),
+        writtenAt: "2026-11-01T00:00:00.000Z",
+      },
+    ]);
+    expect(reopened.latestReports(["thr_crew"])).toMatchObject([
+      {
+        commentId: "c1",
+        firstLine: null,
+        notify: true,
+        createdAt: 40,
+        delivery: { state: "pending" },
+      },
+    ]);
+  });
+
+  test("a verdict backfill never replaces a newer verdict, and the tracker's tuple is kept exactly", () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
+    onTestFinished(() => harness.lifecycle.dispose());
+    const store = openStore(bb);
+    const verdict = (value: string, writtenAt: string) => ({
+      taskId: "task_1",
+      taskKey: "BBP-1",
+      field: "review",
+      value,
+      head: "b".repeat(40),
+      writtenAt,
+    });
+    store.putVerdict(verdict("passed", "2026-11-02T00:00:00.000Z"), 1);
+    store.backfillVerdict(verdict("findings", "2026-11-01T00:00:00.000Z"), 2);
+    expect(store.verdictsOf(["task_1"]).get("task_1")?.[0]).toMatchObject({
+      value: "passed",
+      writtenAt: "2026-11-02T00:00:00.000Z",
+    });
+    store.backfillVerdict(verdict("findings", "2026-11-03T00:00:00.000Z"), 3);
+    expect(store.verdictsOf(["task_1"]).get("task_1")?.[0]).toMatchObject({
+      value: "findings",
+      writtenAt: "2026-11-03T00:00:00.000Z",
+    });
+  });
+
+  test("a report's delivery follows the tracker but never moves back from delivered or undeliverable", () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
+    onTestFinished(() => harness.lifecycle.dispose());
+    const store = openStore(bb);
+    const report = (state: string, reason?: string) => ({
+      commentId: "c1",
+      threadId: "thr_crew",
+      taskId: "task_1",
+      taskKey: "BBP-1",
+      createdAt: 10,
+      notify: true,
+      delivery: { state, ...(reason === undefined ? {} : { reason }) },
+    });
+    const delivery = () => store.latestReports(["thr_crew"])[0]?.delivery;
+    expect(store.mirrorReport(report("pending"), 1)).toBe(true);
+    expect(store.mirrorReport(report("undeliverable", "gave up"), 2)).toBe(false);
+    expect(delivery()).toEqual({ state: "undeliverable", reason: "gave up" });
+    store.mirrorReport(report("pending"), 3);
+    expect(delivery()).toEqual({ state: "undeliverable", reason: "gave up" });
+    expect(store.latestReports(["thr_crew"])).toHaveLength(1);
   });
 });

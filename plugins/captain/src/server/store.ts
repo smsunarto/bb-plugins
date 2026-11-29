@@ -240,6 +240,58 @@ export const MIGRATIONS: readonly string[] = [
   "ALTER TABLE asks ADD COLUMN ship_path TEXT CHECK (ship_path IN ('pr', 'direct'))",
   // Captain thread message seq resolved once on thread.idle for Jump to review.
   "ALTER TABLE asks ADD COLUMN message_seq INTEGER",
+  // Which crew thread works on which tracker task, keyed by the tracker's
+  // stable task id; `task_key` is the key when last seen, as keys change on a
+  // project move. `role` and `rung` are null when unknown, such as a thread
+  // attached in Tasks outside Captain. `preset_name` and `live_status` mirror
+  // the Tasks attachment while Tasks backs the tracker; null when no Tasks
+  // row was seen. Times are epoch ms. Values are validated in code, not by
+  // CHECK, so later trackers can add their own.
+  `CREATE TABLE issue_threads (
+    thread_id TEXT NOT NULL CHECK (thread_id GLOB 'thr_*'),
+    task_id TEXT NOT NULL,
+    task_key TEXT NOT NULL,
+    captain_id TEXT,
+    role TEXT,
+    rung INTEGER,
+    preset_name TEXT,
+    live_status TEXT,
+    source TEXT NOT NULL,
+    attached_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (thread_id, task_id)
+  )`,
+  "CREATE INDEX issue_threads_by_task ON issue_threads (task_id)",
+  // A task's `review` or `triage` verdict: the tuple `(value, head,
+  // written_at)` exactly as the tracker stored it, `written_at` an ISO time.
+  // One row per task and field; a newer verdict replaces it.
+  `CREATE TABLE issue_verdicts (
+    task_id TEXT NOT NULL,
+    task_key TEXT NOT NULL,
+    field TEXT NOT NULL,
+    value TEXT NOT NULL,
+    head TEXT,
+    written_at TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (task_id, field)
+  )`,
+  // Each crew report: a notifying `Final:` or `Blocked:` (`notify` 1, with its
+  // delivery state to the Captain) or a milestone (`notify` 0). `comment_id`
+  // is the tracker comment it was posted as; `first_line` is null until read.
+  `CREATE TABLE crew_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL CHECK (thread_id GLOB 'thr_*'),
+    task_id TEXT NOT NULL,
+    task_key TEXT NOT NULL,
+    comment_id TEXT UNIQUE,
+    first_line TEXT,
+    notify INTEGER NOT NULL CHECK (notify IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    delivery_state TEXT,
+    delivery_reason TEXT,
+    delivery_updated_at INTEGER
+  )`,
+  "CREATE INDEX crew_reports_by_thread ON crew_reports (thread_id, task_id, created_at)",
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);
@@ -299,6 +351,8 @@ export const NOTICE = {
   answerHealth: (askId: string) => `health:answer:${askId}`,
   /** The one-time backfill of `task_owners`, marked sent once it ran to the end. */
   ownerBackfill: "owner-backfill",
+  /** The one-time backfill of `issue_threads`, `issue_verdicts` and `crew_reports` from Tasks. */
+  issueBackfill: "issue-backfill",
   /** One built-in daily routine seeded once for a Captain; a removed default never comes back. */
   defaultRoutine: (threadId: string, key: string) => `default-routine:${threadId}:${key}`,
 } as const;
@@ -370,6 +424,73 @@ export type Served = {
 
 /** A rule `bb captain tell --rule` added to CREW.md; ids grow in the order rules were added. */
 export type CrewRule = { id: number; text: string };
+
+/** How an `issue_threads` row was first written. */
+export type IssueThreadSource = "dispatch" | "tasks" | "backfill";
+
+/** One crew thread's binding to one tracker task. */
+export type IssueThread = {
+  threadId: string;
+  taskId: string;
+  /** The task's key when this binding was last written. */
+  taskKey: string;
+  captainId: string | null;
+  role: Role | null;
+  rung: number | null;
+  /** The Tasks preset the attachment names; null when Tasks has no attachment row on record. */
+  presetName: string | null;
+  /** The Tasks attachment's live status; null when Tasks has no attachment row on record. */
+  liveStatus: string | null;
+  source: IssueThreadSource;
+  attachedAt: number;
+  updatedAt: number;
+};
+
+/** A binding as written; unknowns are null. */
+export type IssueThreadInput = Omit<IssueThread, "role"> & { role: Role | null };
+
+/** A task's verdict, the tuple exactly as the tracker stored it. */
+export type IssueVerdict = {
+  taskId: string;
+  taskKey: string;
+  field: string;
+  value: string;
+  head: string | null;
+  /** ISO time. */
+  writtenAt: string;
+};
+
+/** Where a notifying report's delivery to the Captain stands. */
+export type ReportDelivery = { state: string; reason?: string };
+
+/** One crew report. */
+export type CrewReport = {
+  id: number;
+  threadId: string;
+  taskId: string;
+  taskKey: string;
+  /** The tracker comment the report was posted as. */
+  commentId: string | null;
+  /** Null until read. */
+  firstLine: string | null;
+  /** A `--notify-parent` report, one that wakes the Captain. */
+  notify: boolean;
+  createdAt: number;
+  /** Null for a report that wakes no one. */
+  delivery: ReportDelivery | null;
+};
+
+/** A notifying report as the tracker records it. */
+export type CrewReportInput = Pick<
+  CrewReport,
+  "threadId" | "taskId" | "taskKey" | "createdAt" | "notify" | "delivery"
+> & { commentId: string };
+
+/** Delivery states that never change again, so a late read must not move them back. */
+const FINAL_DELIVERY = ["delivered", "undeliverable"] as const;
+
+/** How many ids one `IN (...)` query takes. */
+const IN_CHUNK = 500;
 
 export { ASK_KINDS, type AskKind };
 
@@ -523,6 +644,113 @@ type RoutineRunRecord = {
   reason: string | null;
   at: number;
 };
+type IssueThreadRecord = {
+  thread_id: string;
+  task_id: string;
+  task_key: string;
+  captain_id: string | null;
+  role: string | null;
+  rung: number | null;
+  preset_name: string | null;
+  live_status: string | null;
+  source: IssueThreadSource;
+  attached_at: number;
+  updated_at: number;
+};
+type IssueVerdictRecord = {
+  task_id: string;
+  task_key: string;
+  field: string;
+  value: string;
+  head: string | null;
+  written_at: string;
+};
+type CrewReportRecord = {
+  id: number;
+  thread_id: string;
+  task_id: string;
+  task_key: string;
+  comment_id: string | null;
+  first_line: string | null;
+  notify: number;
+  created_at: number;
+  delivery_state: string | null;
+  delivery_reason: string | null;
+};
+
+/** Run one query per chunk of ids and concatenate the rows; no query for no ids. */
+function inChunks<T>(ids: readonly string[], query: (chunk: string[]) => T[]): T[] {
+  const unique = [...new Set(ids)];
+  const rows: T[] = [];
+  for (let start = 0; start < unique.length; start += IN_CHUNK) {
+    rows.push(...query(unique.slice(start, start + IN_CHUNK)));
+  }
+  return rows;
+}
+
+function issueThreadValues(binding: IssueThreadInput) {
+  return [
+    binding.threadId,
+    binding.taskId,
+    binding.taskKey,
+    binding.captainId,
+    binding.role,
+    binding.rung,
+    binding.presetName,
+    binding.liveStatus,
+    binding.source,
+    binding.attachedAt,
+    binding.updatedAt,
+  ] as const;
+}
+
+function toIssueThread(row: IssueThreadRecord): IssueThread {
+  return {
+    threadId: row.thread_id,
+    taskId: row.task_id,
+    taskKey: row.task_key,
+    captainId: row.captain_id,
+    role: parseRole(row.role),
+    rung: row.rung,
+    presetName: row.preset_name,
+    liveStatus: row.live_status,
+    source: row.source,
+    attachedAt: row.attached_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function verdictValues(verdict: IssueVerdict, at: number) {
+  return [
+    verdict.taskId,
+    verdict.taskKey,
+    verdict.field,
+    verdict.value,
+    verdict.head,
+    verdict.writtenAt,
+    at,
+  ] as const;
+}
+
+function toCrewReport(row: CrewReportRecord): CrewReport {
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    taskId: row.task_id,
+    taskKey: row.task_key,
+    commentId: row.comment_id,
+    firstLine: row.first_line,
+    notify: row.notify === 1,
+    createdAt: row.created_at,
+    delivery:
+      row.delivery_state === null
+        ? null
+        : {
+            state: row.delivery_state,
+            ...(row.delivery_reason === null ? {} : { reason: row.delivery_reason }),
+          },
+  };
+}
 
 export type Store = ReturnType<typeof openStore>;
 
@@ -766,6 +994,212 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         )
         .all(captainId)
         .map((row) => row.thread_id);
+    },
+    /** Run `run` as one transaction: its writes commit together, or not at all. */
+    transaction<T>(run: () => T): T {
+      return db.transaction(run)();
+    },
+    /** Every crew thread id any Captain ever recorded, for the one-time issue backfill. */
+    allCrewThreadIds(): string[] {
+      return db
+        .prepare<[], { thread_id: string }>("SELECT thread_id FROM crew_roles ORDER BY rowid")
+        .all()
+        .map((row) => row.thread_id);
+    },
+    /**
+     * Bind a thread to a task as Captain attached it. An existing binding keeps
+     * its first attach time and any role, rung and preset this write leaves
+     * null. A detached binding is attached again: its live status is this
+     * write's, null until Tasks is read.
+     */
+    bindIssueThread(binding: IssueThreadInput): void {
+      db.prepare(
+        `INSERT INTO issue_threads (thread_id, task_id, task_key, captain_id, role, rung,
+           preset_name, live_status, source, attached_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (thread_id, task_id) DO UPDATE SET task_key = excluded.task_key,
+           captain_id = COALESCE(excluded.captain_id, issue_threads.captain_id),
+           role = COALESCE(excluded.role, issue_threads.role),
+           rung = COALESCE(excluded.rung, issue_threads.rung),
+           preset_name = COALESCE(excluded.preset_name, issue_threads.preset_name),
+           live_status = CASE WHEN issue_threads.live_status = 'detached'
+             THEN excluded.live_status
+             ELSE COALESCE(excluded.live_status, issue_threads.live_status) END,
+           updated_at = excluded.updated_at`,
+      ).run(...issueThreadValues(binding));
+    },
+    /**
+     * Carry a binding Tasks records: its key, preset, live status and times are
+     * Tasks', while a role, rung or Captain already on record are kept.
+     */
+    mirrorIssueThread(binding: IssueThreadInput): void {
+      db.prepare(
+        `INSERT INTO issue_threads (thread_id, task_id, task_key, captain_id, role, rung,
+           preset_name, live_status, source, attached_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (thread_id, task_id) DO UPDATE SET task_key = excluded.task_key,
+           captain_id = COALESCE(issue_threads.captain_id, excluded.captain_id),
+           role = COALESCE(issue_threads.role, excluded.role),
+           rung = COALESCE(issue_threads.rung, excluded.rung),
+           preset_name = excluded.preset_name, live_status = excluded.live_status,
+           attached_at = excluded.attached_at, updated_at = excluded.updated_at`,
+      ).run(...issueThreadValues(binding));
+    },
+    /** Every binding of these threads. */
+    issueThreadsOf(threadIds: readonly string[]): IssueThread[] {
+      return inChunks(threadIds, (ids) =>
+        db
+          .prepare<string[], IssueThreadRecord>(
+            `SELECT * FROM issue_threads WHERE thread_id IN (${ids.map(() => "?").join(", ")})
+             ORDER BY thread_id, attached_at, rowid`,
+          )
+          .all(...ids),
+      ).map(toIssueThread);
+    },
+    /** Record a verdict the tracker just stored, replacing the task's previous one for the field. */
+    putVerdict(verdict: IssueVerdict, at: number): void {
+      db.prepare(
+        `INSERT INTO issue_verdicts (task_id, task_key, field, value, head, written_at, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (task_id, field) DO UPDATE SET task_key = excluded.task_key,
+           value = excluded.value, head = excluded.head, written_at = excluded.written_at,
+           recorded_at = excluded.recorded_at`,
+      ).run(...verdictValues(verdict, at));
+    },
+    /** Record a verdict read from the tracker unless a newer one is already on record. */
+    backfillVerdict(verdict: IssueVerdict, at: number): void {
+      db.prepare(
+        `INSERT INTO issue_verdicts (task_id, task_key, field, value, head, written_at, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (task_id, field) DO UPDATE SET task_key = excluded.task_key,
+           value = excluded.value, head = excluded.head, written_at = excluded.written_at,
+           recorded_at = excluded.recorded_at
+         WHERE excluded.written_at > issue_verdicts.written_at`,
+      ).run(...verdictValues(verdict, at));
+    },
+    /** Forget a task's verdict for one field, as when the tracker cleared it. */
+    clearVerdict(taskId: string, field: string): void {
+      db.prepare("DELETE FROM issue_verdicts WHERE task_id = ? AND field = ?").run(taskId, field);
+    },
+    /** The verdicts of these tasks, by task id; a task with none is absent. */
+    verdictsOf(taskIds: readonly string[]): Map<string, IssueVerdict[]> {
+      const byTask = new Map<string, IssueVerdict[]>();
+      const rows = inChunks(taskIds, (ids) =>
+        db
+          .prepare<string[], IssueVerdictRecord>(
+            `SELECT * FROM issue_verdicts WHERE task_id IN (${ids.map(() => "?").join(", ")})
+             ORDER BY task_id, field`,
+          )
+          .all(...ids),
+      );
+      for (const row of rows) {
+        const list = byTask.get(row.task_id) ?? [];
+        list.push({
+          taskId: row.task_id,
+          taskKey: row.task_key,
+          field: row.field,
+          value: row.value,
+          head: row.head,
+          writtenAt: row.written_at,
+        });
+        byTask.set(row.task_id, list);
+      }
+      return byTask;
+    },
+    /**
+     * Carry a notifying report the tracker records, by its comment id. Its
+     * delivery state follows the tracker's, except that a delivered or
+     * undeliverable report never moves back to pending on a late read.
+     * Returns whether the report was new.
+     */
+    mirrorReport(report: CrewReportInput, at: number): boolean {
+      const state = report.delivery?.state ?? null;
+      const reason = report.delivery?.reason ?? null;
+      const existing = db
+        .prepare<[string], { delivery_state: string | null; delivery_reason: string | null }>(
+          "SELECT delivery_state, delivery_reason FROM crew_reports WHERE comment_id = ?",
+        )
+        .get(report.commentId);
+      if (existing === undefined) {
+        db.prepare(
+          `INSERT INTO crew_reports (thread_id, task_id, task_key, comment_id, first_line, notify,
+             created_at, delivery_state, delivery_reason, delivery_updated_at)
+           VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+        ).run(
+          report.threadId,
+          report.taskId,
+          report.taskKey,
+          report.commentId,
+          report.notify ? 1 : 0,
+          report.createdAt,
+          state,
+          reason,
+          state === null ? null : at,
+        );
+        return true;
+      }
+      const settled = (FINAL_DELIVERY as readonly (string | null)[]).includes(
+        existing.delivery_state,
+      );
+      if (settled && !(FINAL_DELIVERY as readonly (string | null)[]).includes(state)) return false;
+      if (existing.delivery_state === state && existing.delivery_reason === reason) return false;
+      db.prepare(
+        `UPDATE crew_reports SET delivery_state = ?, delivery_reason = ?, delivery_updated_at = ?
+         WHERE comment_id = ?`,
+      ).run(state, reason, at, report.commentId);
+      return false;
+    },
+    /** Each thread's newest notifying report on each of its tasks. */
+    latestReports(threadIds: readonly string[]): CrewReport[] {
+      const latest = new Map<string, CrewReport>();
+      const rows = inChunks(threadIds, (ids) =>
+        db
+          .prepare<string[], CrewReportRecord>(
+            `SELECT * FROM crew_reports
+             WHERE notify = 1 AND thread_id IN (${ids.map(() => "?").join(", ")})
+             ORDER BY created_at DESC, id DESC`,
+          )
+          .all(...ids),
+      );
+      for (const row of rows) {
+        const key = `${row.thread_id} ${row.task_id}`;
+        if (!latest.has(key)) latest.set(key, toCrewReport(row));
+      }
+      return [...latest.values()];
+    },
+    /** Reports whose first line is not yet read, newest first, leaving out `skipTaskIds`' reports. */
+    reportsWithoutFirstLine(limit: number, skipTaskIds: readonly string[] = []): CrewReport[] {
+      const skip = skipTaskIds.map(() => "?").join(", ");
+      return db
+        .prepare<(string | number)[], CrewReportRecord>(
+          `SELECT * FROM crew_reports WHERE first_line IS NULL AND comment_id IS NOT NULL
+           ${skip === "" ? "" : `AND task_id NOT IN (${skip})`}
+           ORDER BY id DESC LIMIT ?`,
+        )
+        .all(...skipTaskIds, limit)
+        .map(toCrewReport);
+    },
+    setReportFirstLine(id: number, firstLine: string): void {
+      db.prepare("UPDATE crew_reports SET first_line = ? WHERE id = ? AND first_line IS NULL").run(
+        firstLine,
+        id,
+      );
+    },
+    /** Whether the one-time issue backfill has run to the end: a `notices` marker. */
+    issueBackfilled(): boolean {
+      return this.noticeSentAt(NOTICE.issueBackfill) !== null;
+    },
+    setIssueBackfilled(at: number): void {
+      this.markNoticeSent(NOTICE.issueBackfill, at);
+    },
+    /** Every task id any Captain owns. */
+    allOwnedTaskIds(): string[] {
+      return db
+        .prepare<[], { task_id: string }>(
+          "SELECT DISTINCT task_id FROM task_owners ORDER BY task_id",
+        )
+        .all()
+        .map((row) => row.task_id);
     },
     /** Record that a Captain owns a task; an existing row keeps its source and time. */
     recordTaskOwner(owner: {

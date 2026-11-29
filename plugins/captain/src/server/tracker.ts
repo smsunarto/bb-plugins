@@ -11,7 +11,9 @@ import type { TasksClient } from "./tasks-client.ts";
  *
  * Crew-runtime operations (`listPresets`, `createPreset`, `crewSnapshot`,
  * `taskThreads`, and `attachThread`) remain outside `TrackerBackend` on
- * `TasksCrewRuntime` until Phase 1 task 3 moves thread state into Captain.
+ * `TasksCrewRuntime`. Crew bindings, verdicts and reports live in Captain's
+ * own tables (`issues.ts`), which read `crewSnapshot` only to carry the old
+ * `bb tasks comment --notify-parent` path across and for the one-time backfill.
  */
 
 export {

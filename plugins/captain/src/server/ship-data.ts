@@ -832,7 +832,7 @@ function createByteBoundedPatchCache(maxBytes: number) {
 
 type ShipDeps = Pick<
   CommandDeps,
-  "bb" | "drive" | "registry" | "store" | "tracker" | "tasks" | "now"
+  "bb" | "drive" | "registry" | "store" | "tracker" | "issues" | "now"
 >;
 
 async function readDriveRepoLines(
@@ -852,7 +852,7 @@ async function readDriveRepoLines(
 
 /** Reads the task's Implement branch and Review thread ids via `crew.ts` (`threads.list`). Propagates errors. */
 async function readTaskCrewInfo(
-  deps: Pick<CommandDeps, "bb" | "store" | "tasks">,
+  deps: Pick<CommandDeps, "bb" | "store" | "issues">,
   captainId: string,
   taskKey: string,
 ): Promise<{

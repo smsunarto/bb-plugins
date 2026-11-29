@@ -6,13 +6,14 @@ import { Refusal, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { parseRole, roleOfPreset, type Role } from "./roles.ts";
 import { NOTICE, type CrewRole, type CrewRule } from "./store.ts";
-import type { CrewRow } from "./tasks-client.ts";
+import type { CrewRow } from "./issues.ts";
 import { TrackerError, type TrackerTask } from "./tracker.ts";
 
 /**
  * A Captain's crew is bb's children of the Captain thread, nothing more. This
- * module reads them once and joins their Tasks rows, Captain's plugin metadata,
- * and Captain's role record, so every command derives from the same shape.
+ * module reads them once and joins their task rows (`issues.ts`), Captain's
+ * plugin metadata, and Captain's role record, so every command derives from
+ * the same shape.
  */
 
 export type ListedThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
@@ -164,7 +165,7 @@ export async function listCrewMetadata(
   return byThread;
 }
 
-/** Join threads with their Tasks rows, Captain metadata, and role. Threads on no task keep empty `rows`. */
+/** Join threads with their task rows, Captain metadata, and role. Threads on no task keep empty `rows`. */
 export function joinCrew(
   deps: Pick<CommandDeps, "store">,
   threads: readonly ListedThread[],
@@ -199,22 +200,22 @@ export function joinCrew(
   });
 }
 
-/** The Captain's live crew: one `threads.list` walk, plus `crewSnapshot` and metadata in parallel. */
+/** The Captain's live crew: one `threads.list` walk, plus the crew rows and metadata in parallel. */
 export async function readCrew(
-  deps: Pick<CommandDeps, "bb" | "store" | "tasks">,
+  deps: Pick<CommandDeps, "bb" | "store" | "issues">,
   captainId: string,
   signal?: AbortSignal,
 ): Promise<CrewThread[]> {
   const threads = await listChildren(deps.bb, captainId, false, signal);
   const ids = threads.map((thread) => thread.id);
   const [rows, metaByThread] = await Promise.all([
-    deps.tasks.crewSnapshot(ids, undefined, signal),
+    deps.issues.read(ids, undefined, signal),
     listCrewMetadata(deps.bb, captainId, ids, signal),
   ]);
   return joinCrew(deps, threads, rows, metaByThread);
 }
 
-/** Tasks' live statuses of a thread still at work on its task. */
+/** Live statuses of a thread still at work on its task, as Tasks names them. */
 export const LIVE_STATUSES: ReadonlySet<string> = new Set(["starting", "working", "idle"]);
 
 /** Live crew threads on a task, optionally with one role, latest attached first. */
@@ -282,18 +283,6 @@ export async function resolveTask(
     };
   }
   return { task };
-}
-
-/** The task's owned-field values, read from the task itself, with or without crew. */
-export async function taskFields(
-  deps: Pick<CommandDeps, "tracker">,
-  task: Pick<TrackerTask, "id">,
-): Promise<Map<string, { value: string; head: string | null }>> {
-  const fields = new Map<string, { value: string; head: string | null }>();
-  for (const field of (await deps.tracker.getTaskFields([task.id])).get(task.id) ?? []) {
-    fields.set(field.key, { value: field.value, head: field.head });
-  }
-  return fields;
 }
 
 /**

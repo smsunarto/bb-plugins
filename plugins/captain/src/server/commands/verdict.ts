@@ -138,7 +138,24 @@ async function applyVerdict(
 ): Promise<{ items: Item[]; notes: string[] }> {
   const { field, value, head, reason, shipPlan } = args;
   await tasksOrRefuse(() => deps.fields.ensure());
-  await tasksOrRefuse(() => deps.tracker.setField({ taskId: task.id, key: field, value, head }));
+  const stored = await tasksOrRefuse(() =>
+    deps.tracker.setField({ taskId: task.id, key: field, value, head }),
+  );
+  // Captain's copy holds the tuple exactly as Tasks stored it, written time included.
+  if (stored === null) deps.store.clearVerdict(task.id, field);
+  else {
+    deps.store.putVerdict(
+      {
+        taskId: task.id,
+        taskKey: task.key,
+        field,
+        value: stored.value,
+        head: stored.head,
+        writtenAt: stored.writtenAt,
+      },
+      deps.now(),
+    );
+  }
   const notes: string[] = [];
   if (field === "review" && SHIP_READY_REVIEWS.has(value)) {
     const moveNote = await moveToInReview(deps, task, `${captain.name} Captain`);

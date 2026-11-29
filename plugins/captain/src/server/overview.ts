@@ -69,7 +69,7 @@ const NO_BACKFILL: Owners = { ensure: () => Promise.resolve(), state: () => "rea
  * failure keeps the tasks without their crew.
  */
 export function captainTasks(
-  deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
+  deps: Pick<CommandDeps, "registry" | "store" | "tracker" | "issues">,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
   owners: Owners = NO_BACKFILL,
@@ -84,7 +84,7 @@ export function captainTasks(
  * backfill finishes.
  */
 export function captainActiveTasks(
-  deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
+  deps: Pick<CommandDeps, "registry" | "store" | "tracker" | "issues">,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
   owners: Owners = NO_BACKFILL,
@@ -93,7 +93,7 @@ export function captainActiveTasks(
 }
 
 async function readCaptainTasks(
-  deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
+  deps: Pick<CommandDeps, "registry" | "store" | "tracker" | "issues">,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
   owners: Owners,
@@ -113,7 +113,7 @@ async function readCaptainTasks(
   ]);
   const owned = ownedOf(deps, captainId, read.tasks);
   const [fields, joined] = await Promise.all([
-    deps.tracker.getTaskFields(owned.map((task) => task.id)),
+    deps.issues.verdicts(owned.map((task) => task.id)),
     crew,
   ]);
   const crewOf = crewByTask(joined.crew);

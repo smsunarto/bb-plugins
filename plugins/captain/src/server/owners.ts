@@ -1,6 +1,7 @@
 import { crewTag } from "../contract/rpc.ts";
 import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
+import { DETACHED, type Issues } from "./issues.ts";
 import { readProjectTasks } from "./overview.ts";
 import type { Captain } from "./registry.ts";
 import type { TaskOwnerSource } from "./store.ts";
@@ -313,13 +314,16 @@ export async function backfillOwners(
       crewOf.set(threadId, captain.threadId);
     }
   }
-  const rows = await deps.tasks.crewSnapshot([...crewOf.keys()]);
-  const dispatched = rows.flatMap((row) => {
-    const captainId = crewOf.get(row.threadId);
-    return captainId === undefined
-      ? []
-      : [{ captainId, taskId: row.task.id, taskKey: row.task.key }];
-  });
+  // Captain's own bindings: the issue backfill has carried every Tasks attachment of these threads.
+  const dispatched = deps.store
+    .issueThreadsOf([...crewOf.keys()])
+    .filter((binding) => binding.liveStatus !== DETACHED)
+    .flatMap((binding) => {
+      const captainId = crewOf.get(binding.threadId);
+      return captainId === undefined
+        ? []
+        : [{ captainId, taskId: binding.taskId, taskKey: binding.taskKey }];
+    });
   record(dispatched.map((row) => ({ ...row, rule: "dispatched" as const })));
   const deadlineMs = options.titleDeadlineMs ?? TITLE_DEADLINE_MS;
   const titles = await Promise.all(
@@ -429,12 +433,17 @@ export type OwnersState = "ready" | "pending" | "failed";
  * per failure. Each run ends by refreshing every Captain's tasks read, since
  * it may have written owners even when it failed.
  */
-export function createOwnerBackfill(deps: BackfillDeps, options: BackfillOptions = {}) {
+export function createOwnerBackfill(
+  deps: BackfillDeps & { issues?: Pick<Issues, "ready"> },
+  options: BackfillOptions = {},
+) {
   let running: Promise<void> | null = null;
   let failures = 0;
   let retryAt = 0;
   const run = async () => {
     try {
+      // Crew owners come from Captain's bindings, which the issue backfill fills first.
+      await deps.issues?.ready();
       const result = await backfillOwners(deps, options);
       if (!result.complete) {
         throw new Error(`open tasks unreadable in ${result.unreadable.join(", ")}`);

@@ -10,6 +10,7 @@ import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { configure } from "./configure.ts";
 import { createDrive } from "./drive.ts";
 import { createFields } from "./fields.ts";
+import { createIssues } from "./issues.ts";
 import { createRegistry } from "./registry.ts";
 import { createRoutines } from "./routines.ts";
 import { registerRpc } from "./rpc.ts";
@@ -90,6 +91,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const tracker = new TasksTrackerBackend(tasks);
   const fields = createFields(tracker);
   const now = options.now ?? Date.now;
+  const issues = createIssues({ bb, store, tasks, tracker, now });
   const routines = createRoutines(buildRoutineConfig(bb, store, files, now, options));
   const deps: CommandDeps = {
     bb,
@@ -98,6 +100,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     drive,
     tracker,
     tasks,
+    issues,
     fields,
     files,
     now,
@@ -142,6 +145,8 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     (error: unknown) =>
       bb.log.warn(`thread-storage root not read yet: ${(error as Error).message}`),
   );
+  // Crew bindings, verdicts and reports carried once from Tasks; a failure is retried by the next read.
+  const issuesReady = issues.ensure();
   // Tasks may load after Captain: a failure here is retried by the next `verdict`.
   const fieldsReady = fields.ensure().then(
     () => undefined,
@@ -171,6 +176,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     files,
     check,
     routines,
+    issues,
     ship: deps.ship,
     ready,
     fieldsReady,
@@ -179,6 +185,8 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     defaultsReady,
     /** The one-time task-owner backfill; it logs its own failure and never rejects. */
     ownersReady,
+    /** The one-time issue backfill from Tasks; it logs its own failure and never rejects. */
+    issuesReady,
   };
 }
 

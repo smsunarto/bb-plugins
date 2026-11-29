@@ -874,11 +874,24 @@ async function attachAndRecordAdoption(
       notes: [],
     };
   }
+  const attachedAt = deps.now();
+  deps.issues.bind({
+    threadId,
+    taskId: unit.task.id,
+    taskKey: unit.task.key,
+    captainId: captain.threadId,
+    role: unit.role,
+    rung: null,
+    presetName: ROLE_SPECS[unit.role].label,
+    liveStatus: null,
+    source: "dispatch",
+    attachedAt,
+    updatedAt: attachedAt,
+  });
   recordDispatched(deps, captain, unit.task);
   const prior = deps.store.crewRole(threadId);
   const newCaptain = prior?.captainId !== captain.threadId;
   const newRole = newCaptain || prior?.role !== unit.role;
-  const attachedAt = deps.now();
   // New to this Captain: only rules from now on top its messages. A role change keeps unseen rules.
   deps.store.finishAdoption(
     threadId,
