@@ -143,6 +143,26 @@ function fixHandlers(runtime: Runtime, fix: FixChecks) {
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
 }
 
+/** The selected Change on the review page: its header, a read now, and its files, patches and commits. */
+function changeReadHandlers(runtime: Runtime, review: Changes["review"]) {
+  return {
+    changeDetail: ({ keys, prNumber, threadId }, context) =>
+      prNumber === undefined
+        ? review.detail(keys)
+        : runtime.run(review.prLinkDetail(keys[0]!, threadId), context.experimental_signal),
+    refreshChange: ({ key }, context) =>
+      runtime
+        .run(review.retry(key), context.experimental_signal)
+        .then(() => ({ ok: true as const })),
+    changeFiles: ({ key, revision }, context) =>
+      runtime.run(review.files(key, revision), context.experimental_signal),
+    changePatches: ({ key, revision, paths }, context) =>
+      runtime.run(review.patches(key, revision, paths), context.experimental_signal),
+    changeCommits: ({ key, revision }, context) =>
+      runtime.run(review.commits(key, revision), context.experimental_signal),
+  } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
+}
+
 /** Read-only histories of the thread's checkout: GitButler's oplog and the target under the base. */
 function historyHandlers(runtime: Runtime, changes: Changes) {
   return {
@@ -212,7 +232,7 @@ function reviewHandlers(runtime: Runtime, review: Changes["review"], start: Star
       items.setTray(key, tray);
       return { ok: true as const };
     },
-    agentTargets: async ({ key }) => ({ targets: await batches.targets(key) }),
+    agentTargets: async ({ key, opener }) => ({ targets: await batches.targets(key, opener) }),
     // A send is not stopped by its caller leaving: a retry with the same id finds where it got to.
     sendBatch: ({ key, batch }) => runtime.run(batches.send(key, batch)),
     stopAgent: ({ key, batchId }) => batches.stop(key, batchId),
@@ -297,19 +317,7 @@ function registerRpc(
       inbox: ({ keys }) => changes.review.inbox(keys),
       hostChanges: ({ keys }) => changes.review.hostChanges(keys),
       checkoutHosts: () => changes.review.checkoutHosts(),
-      changeDetail: ({ keys, prNumber, threadId }, context) =>
-        prNumber === undefined
-          ? changes.review.detail(keys)
-          : runtime.run(
-              changes.review.prLinkDetail(keys[0]!, threadId),
-              context.experimental_signal,
-            ),
-      changeFiles: ({ key, revision }, context) =>
-        runtime.run(changes.review.files(key, revision), context.experimental_signal),
-      changePatches: ({ key, revision, paths }, context) =>
-        runtime.run(changes.review.patches(key, revision, paths), context.experimental_signal),
-      changeCommits: ({ key, revision }, context) =>
-        runtime.run(changes.review.commits(key, revision), context.experimental_signal),
+      ...changeReadHandlers(runtime, changes.review),
       ...changes.checkoutWork.handlers,
       ...forgeHandlers(runtime, changes),
       ...reviewHandlers(runtime, changes.review, start),
@@ -633,6 +641,7 @@ export function createSourceControl(deps: SourceControlDeps) {
       now: deps.now,
       model: guideSettings(bb),
       worktreeHost,
+      withoutThread: changes.paths.withoutThread,
     });
     // Once active: waiting runs start, and running ones a restart left are asked about.
     bb.background.service("guides", {

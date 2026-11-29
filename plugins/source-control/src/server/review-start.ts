@@ -15,6 +15,7 @@ import type {
 import { instructionFiles } from "@bb-plugins/instructions";
 import { z } from "zod";
 import { githubRepo, reviewTag, type ChangeKey } from "../core/ids.ts";
+import { noThreadIn, parsePathChangeKey } from "../core/checkout-work.ts";
 import { parseChangeKey, type ChangeDetail, type ReviewRevision } from "../core/review.ts";
 import type { Placement } from "../core/change.ts";
 import type { ReviewItems } from "./review-items.ts";
@@ -180,7 +181,10 @@ export async function changeHome(
     const placement = store
       .checkouts()
       .find((each) => each.hostId === source.hostId && each.path === source.path);
-    if (!placement) return "No thread has this checkout any more.";
+    if (!placement)
+      return parsePathChangeKey(key)
+        ? noThreadIn(source.path)
+        : "No thread has this checkout any more.";
     const environment = await bb.sdk.environments.get({ environmentId: placement.environmentId });
     return {
       projectId: environment.projectId,

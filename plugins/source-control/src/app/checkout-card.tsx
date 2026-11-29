@@ -3,15 +3,15 @@
  * it is, in a checkout or on a branch other than the one bb placed its thread
  * on. The server reads that path on the thread's own host. A Change bb can
  * open (a listed checkout has it, or it has a pull request) is that Change's
- * card; a branch only this checkout knows shows as a branch to ship.
+ * card; a branch only this checkout knows shows as a branch to review and ship.
  */
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
 import { useMemo, useRef, type ReactNode } from "react";
-import { describeProblem, type ThreadChange } from "../core/change.ts";
-import { checkoutWorkKey } from "../core/checkout-work.ts";
+import { describeProblem, type Placement, type ThreadChange } from "../core/change.ts";
+import { checkoutWorkKey, pathChangeKey } from "../core/checkout-work.ts";
 import { canShip, changeState, hasWork, summarize, type ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import {
@@ -24,24 +24,39 @@ import {
   useSeen,
 } from "./chat-card.tsx";
 import { plural } from "./format.ts";
+import { OpenReviewButton } from "./open-review-button.tsx";
 import { Quiet, ShipButton, threadShip, useShipThread } from "./thread-card.tsx";
 import { CompactButton } from "./components/ui/button.tsx";
 import { StateBadge } from "./page/rail.tsx";
 import { AlertDescription } from "./components/ui/alert.tsx";
 
-/** A branch with commits that no listed checkout or pull request has: what it is, where, and Ship it. */
+/**
+ * A branch with commits that no listed checkout or pull request has: what it
+ * is, where, Open review, and Ship it. The review reads this checkout, which
+ * the server remembers once the card has read it.
+ */
 function BranchCard({
+  threadId,
   summary,
+  placement,
   where,
   ship,
 }: {
+  threadId: string;
   summary: ChangeSummary;
+  placement: Placement;
   where: string;
   ship: ReturnType<typeof useShipThread>;
 }) {
   const branch = summary.branch!;
   const chip = statusChip(changeState(summary));
   const commits = branch.commits.length + branch.moreCommits;
+  // Keyed by where the branch is checked out, so its review reads this checkout with no card on screen.
+  const reviewKey = pathChangeKey({
+    hostId: placement.hostId,
+    path: placement.path,
+    branch: branch.name,
+  });
   return (
     <div className={CARD} data-testid="sc-card-branch">
       <div className="flex min-w-0 items-start gap-2 p-3">
@@ -64,11 +79,10 @@ function BranchCard({
           </span>
         </div>
       </div>
-      {canShip(summary) ? (
-        <div className="flex min-w-0 flex-wrap gap-2 px-3 pb-3">
-          <ShipButton ship={ship} />
-        </div>
-      ) : null}
+      <div className="flex min-w-0 flex-wrap gap-2 px-3 pb-3">
+        <OpenReviewButton threadId={threadId} changeKey={reviewKey} />
+        {canShip(summary) ? <ShipButton ship={ship} /> : null}
+      </div>
       {ship.sent ? (
         <output className="px-3 pb-3 text-[12px] leading-4 text-muted-foreground">
           {ship.sent}
@@ -116,12 +130,16 @@ function Unread({
 
 /** Work only this checkout knows: its branch, else nothing to ship. */
 function LocalWork({
+  threadId,
   summary,
+  placement,
   where,
   ship,
   stale,
 }: {
+  threadId: string;
   summary: ChangeSummary;
+  placement: Placement;
   where: string;
   ship: ReturnType<typeof useShipThread>;
   /** Why the read drawn here could not be renewed, when it could not. */
@@ -129,7 +147,15 @@ function LocalWork({
 }) {
   let body: ReactNode;
   if (summary.branch && hasWork(summary))
-    body = <BranchCard summary={summary} where={where} ship={ship} />;
+    body = (
+      <BranchCard
+        threadId={threadId}
+        summary={summary}
+        placement={placement}
+        where={where}
+        ship={ship}
+      />
+    );
   else
     body = (
       <Quiet testId="sc-card-clean">
@@ -193,7 +219,9 @@ export function CheckoutCard({
   else if (summary && checkout)
     body = (
       <LocalWork
+        threadId={threadId}
         summary={summary}
+        placement={checkout.placement}
         where={`${checkout.placement.hostName}:${checkout.placement.path}`}
         ship={ship}
         stale={offline ? "Offline." : problem ? describeProblem(problem) : null}

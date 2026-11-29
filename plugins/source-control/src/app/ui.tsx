@@ -31,12 +31,14 @@ export function Pending({ pending, icon }: { pending: boolean; icon?: string }) 
   return icon ? <Icon name={icon} className="size-3.5 shrink-0" aria-hidden /> : null;
 }
 
-/**
- * A card's wrapping action, at the panel's 28px control height: 36px under a
- * finger on a phone, as bb's own controls are.
- */
-export const CARD_ACTION_CLASS =
-  "min-w-0 flex-[1_1_8rem] max-md:pointer-coarse:h-9 max-md:pointer-coarse:text-[14px]";
+/** A control's 44px touch target under a finger on a phone, Apple's minimum. */
+export const COARSE_TARGET_CLASS = "max-md:pointer-coarse:h-11 max-md:pointer-coarse:text-[14px]";
+
+/** A card's wrapping action, at the panel's 28px control height. */
+export const CARD_ACTION_CLASS = `min-w-0 flex-[1_1_8rem] ${COARSE_TARGET_CLASS}`;
+
+/** The same action at its label's width, among a header's controls. */
+export const HEADER_ACTION_CLASS = `shrink-0 ${COARSE_TARGET_CLASS}`;
 
 /**
  * A quiet text action beside a status line, such as Retry or Open thread:
@@ -135,17 +137,24 @@ export function OpenOnGitHub({
   href,
   label,
   compact = false,
+  className,
 }: {
   href: string;
   label: string;
   /** The phone header's 28px icon rather than the page header's 32px. */
   compact?: boolean;
+  className?: string;
 }) {
   return (
     <Hint label="Open in GitHub">
       {/* UrlLink takes no ref: the tooltip anchors on this span. */}
       <span className="inline-flex shrink-0">
-        <Button variant="outline" size="icon-sm" className={compact ? "size-7" : undefined} asChild>
+        <Button
+          variant="outline"
+          size="icon-sm"
+          className={cn(compact && "size-7", className)}
+          asChild
+        >
           <UrlLink href={href} aria-label={label}>
             <GitHubMark />
           </UrlLink>

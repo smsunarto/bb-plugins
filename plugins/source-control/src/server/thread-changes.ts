@@ -21,6 +21,7 @@ import {
 import { threadTag, type ChangeKey } from "../core/ids.ts";
 import type { ThreadStatus } from "../core/status.ts";
 import { createActions } from "./actions.ts";
+import { createPathChanges } from "./path-changes.ts";
 import { createCheckoutWork } from "./checkout-work.ts";
 import { createForgePublisher, createForgeReads } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
@@ -86,9 +87,15 @@ function branchChange(
   return { key: changeKeyForBranch(where.placement.hostId, workspace, branch), head: branch.head };
 }
 
+/** One checkout read, told to each of its readers in turn. */
+function tellEach(readers: readonly { checkoutRead(hostId: string, path: string): void }[]) {
+  return (hostId: string, path: string) => {
+    for (const reader of readers) reader.checkoutRead(hostId, path);
+  };
+}
+
 export function createThreadChanges(deps: ThreadChangesDeps) {
-  const { bb, store, now, share } = deps;
-  const hostDeadlineMs = deps.hostDeadlineMs ?? HOST_DEADLINE_MS;
+  const { bb, store, now, share, hostDeadlineMs = HOST_DEADLINE_MS } = deps;
   /** The threads each ChangeKey was last shown for, so a pull request read reaches all of them. */
   const keyThreads = new Map<ChangeKey, Set<string>>();
   /** Every thread showing the Change: on its checkout, or from memory with none. */
@@ -157,6 +164,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     now,
     deadlineMs: hostDeadlineMs,
   });
+  const paths = createPathChanges({ store, local });
   const beginForgeRead = createForgePublisher({
     store,
     invalidate,
@@ -182,6 +190,9 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   const refreshNow = Effect.fn("refreshThread")(function* (threadId: string) {
     const { where, changed, environment } = yield* placements.settle(threadId);
     if (changed) announce([threadId]);
+    // A thread placed in a checkout: what its other readers offer, such as an agent run, may change.
+    if (changed && where.state === "checkout")
+      checkoutRead(where.placement.hostId, where.placement.path);
     if (where.state === "none") return yield* remembered.read(threadId, environment);
     const { placement } = where;
     // GitHub's answer does not wait for a slow or sleeping host.
@@ -222,8 +233,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     threadsOnChange: owners,
     threadForgeHost: placements.threadForgeHost,
     worktreeHost: deps.worktreeHost,
+    paths,
   });
-  checkoutRead = review.checkoutRead;
   const remembered = createRemembered({
     store,
     announce,
@@ -263,15 +274,19 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     store,
     placements,
     local,
-    readForge: review.refresh,
+    readForge: review.readForge,
     invalidate,
   });
+  // Every reader of the checkout is told: its lists, its Changes, path reviews and the cards naming it.
+  checkoutRead = tellEach([review, checkoutWork]);
 
   return {
     /** Threads on the Change's branch, from the store and recent reads. */
     owners,
     /** Work a card names by path or branch, on the thread's own host. */
     checkoutWork,
+    /** Branches named by their checkout's path, which a card's Open review opens. */
+    paths,
     /** Stored rows only: serving a read never calls a host. */
     read(keys: readonly string[]): Record<string, ThreadChange> {
       return Object.fromEntries(keys.map((threadId) => [threadId, row(threadId)]));

@@ -33,6 +33,7 @@ function ChangeReview({ threadId, changeKey }: { threadId: string; changeKey: Ch
   const host = useMemo<ReviewHost>(
     () => ({
       go: (target) => (target.key === changeKey ? setPlace(threadId, target) : openReview(target)),
+      threadId,
     }),
     [threadId, changeKey, openReview],
   );

@@ -30,7 +30,8 @@ import {
 import { parseChangeKey, type ChangeDetail } from "../core/review.ts";
 import type { ReviewComment } from "../forge/github.ts";
 import type { ForgeSites } from "./forge-sites.ts";
-import { changeHome } from "./review-start.ts";
+import { noThreadIn } from "../core/checkout-work.ts";
+import { changeHome, inlineCode } from "./review-start.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
@@ -93,6 +94,8 @@ function baseText(base: string | null): string {
 function agentText(input: {
   branch: string;
   repoName: string;
+  /** Where the branch is checked out, when that is not the receiving thread's own checkout. */
+  checkout: { path: string; hostName: string } | null;
   base: string | null;
   head: string;
   items: ReviewItem[];
@@ -109,6 +112,12 @@ function agentText(input: {
     repoName: `\`${input.repoName}\``,
     head: input.head,
     base: baseText(input.base),
+    checkout: input.checkout
+      ? `\n\n${files.read("fix-batch-checkout", {
+          path: inlineCode(input.checkout.path),
+          host: inlineCode(input.checkout.hostName),
+        })}`
+      : "",
     items: input.items.length > 0 ? `Items:\n\n${input.items.map(itemLine).join("\n")}` : "",
     replies:
       replies.length > 0
@@ -180,6 +189,10 @@ export function createBatches(deps: {
   placementsFor: (key: ChangeKey) => ReturnType<Store["checkouts"]>;
   /** Threads whose branch is this Change's. */
   threadsOnChange: (key: ChangeKey) => string[];
+  /** The checkout a branch named by its path is in. Null for other Changes. */
+  pathPlacement: (key: ChangeKey) => { path: string; hostName: string } | null;
+  /** The path of a path Change no thread works in, so a new thread cannot start there. */
+  withoutThread: (key: ChangeKey) => string | null;
   worktreeHost: WorktreeHost;
   /** The reader's GitHub login on the Change's repository, when known. */
   viewer: (key: ChangeKey) => string | null;
@@ -231,6 +244,12 @@ export function createBatches(deps: {
     return { ...batch, agent, phase: batchPhase(batch, agent, head) };
   };
 
+  /** A path Change's checkout: the agent that answers works elsewhere. */
+  const pathCheckout = (key: ChangeKey): { path: string; hostName: string } | null => {
+    const placement = deps.pathPlacement(key);
+    return placement ? { path: placement.path, hostName: placement.hostName } : null;
+  };
+
   /** What the batch carries, from the items and drafts as they are now; a string when nothing can go. */
   const payloadOf = (key: ChangeKey, input: BatchInput): Payload | string => {
     const all = deps.items(key);
@@ -248,6 +267,7 @@ export function createBatches(deps: {
       text: agentText({
         branch: change?.row.branch ?? parseChangeKey(key)?.branch ?? key,
         repoName: change?.row.repo ?? "",
+        checkout: pathCheckout(key),
         base: change?.revision?.base ?? null,
         head: input.head,
         items,
@@ -311,8 +331,12 @@ export function createBatches(deps: {
   };
 
   /** Into the thread, or a new thread in the Change's project; the message is the payload's. */
-  const toAgent = (key: ChangeKey, batch: Batch, text: string) =>
-    Effect.tryPromise({
+  const toAgent = (key: ChangeKey, batch: Batch, text: string) => {
+    const path = deps.withoutThread(key);
+    // A path Change no thread works in has no checkout a new thread can start in: retrying cannot help.
+    if (path && batch.target.kind !== "thread" && !batch.threadId)
+      return Effect.fail<Problem>({ kind: "unavailable", detail: noThreadIn(path) });
+    return Effect.tryPromise({
       try: async (): Promise<Partial<Batch>> => {
         const marker = batchMarker(batch.id);
         if (batch.target.kind === "thread" || batch.threadId) {
@@ -345,6 +369,7 @@ export function createBatches(deps: {
       },
       catch: (error): Problem => ({ kind: "failed", site: "bb", detail: message(error) }),
     });
+  };
 
   const toGitHub = (
     key: ChangeKey,
@@ -496,9 +521,14 @@ export function createBatches(deps: {
         return { ok: false as const, message: message(error) };
       }
     },
-    /** Threads on the Change's branch, then those batches went to before; titles and status from bb. */
-    async targets(key: ChangeKey): Promise<AgentTarget[]> {
-      const onChange = deps.threadsOnChange(key);
+    /**
+     * Threads on the Change's branch, then those batches went to before;
+     * titles and status from bb. A path Change has no thread on its branch,
+     * so the thread its review was opened from (`opener`) answers instead.
+     */
+    async targets(key: ChangeKey, opener?: string): Promise<AgentTarget[]> {
+      const own = deps.threadsOnChange(key);
+      const onChange = own.length === 0 && opener && deps.pathPlacement(key) ? [opener] : own;
       const earlier = store
         .batches(key)
         .flatMap((batch) => (batch.threadId ? [batch.threadId] : []));

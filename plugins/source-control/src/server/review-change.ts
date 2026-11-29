@@ -36,12 +36,13 @@ import {
 } from "./forge-read.ts";
 import type { ForgeHost, ForgeSites } from "./forge-sites.ts";
 import { rowsOf } from "./review-sources.ts";
+import type { PathState } from "./path-changes.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
 export const moved = (detail: string): Problem => ({ kind: "moved", detail });
 
-type LocalMatch = {
+export type LocalMatch = {
   placement: Placement;
   workspace: WorkspaceValue;
   row: ChangeRow;
@@ -215,6 +216,8 @@ export function createReviewChange(deps: {
   inboxRow: (key: ChangeKey) => ChangeRow | null;
   beginForgeRead: BeginForgeRead;
   now: () => number;
+  /** A branch named by its checkout's path, when the key is one. */
+  paths: { state: (key: ChangeKey) => PathState | null };
 }) {
   const { store } = deps;
   const attempts = new Map<string, number>();
@@ -261,8 +264,12 @@ export function createReviewChange(deps: {
   };
 
   function detailOf(key: ChangeKey, forge = store.forge(key)): ChangeDetail {
+    const listed = localMatch(store, key);
+    const path = listed ? null : deps.paths.state(key);
+    if (path?.kind === "pending") return { state: "pending" };
+    if (path?.kind === "missing") return { state: "missing", problem: path.problem };
     return changeDetail(key, {
-      match: localMatch(store, key),
+      match: listed ?? path?.match ?? null,
       forge,
       fromInbox: deps.inboxRow(key),
     });

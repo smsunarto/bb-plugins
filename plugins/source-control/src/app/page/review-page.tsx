@@ -48,7 +48,7 @@ import {
 } from "../components/ui/dropdown-menu.tsx";
 import { Skeleton } from "../components/ui/skeleton.tsx";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs.tsx";
-import { Hint, OpenOnGitHub, Pending } from "../ui.tsx";
+import { COARSE_TARGET_CLASS, Hint, OpenOnGitHub, Pending } from "../ui.tsx";
 import { ChangesList } from "./changes-nav.tsx";
 import { CommitsView } from "./commits-view.tsx";
 import { ConversationView, PullRequestDescription } from "./conversation-view.tsx";
@@ -430,7 +430,15 @@ function HeaderSkeleton() {
   );
 }
 
-function Missing({ problem }: { problem: Extract<ChangeDetail, { state: "missing" }>["problem"] }) {
+function Missing({
+  changeKey,
+  problem,
+}: {
+  changeKey: ChangeKey;
+  problem: Extract<ChangeDetail, { state: "missing" }>["problem"];
+}) {
+  // Try again reads the Change's checkout and pull request now; the answer arrives as a new read.
+  const refresh = useRpcMutation({ contract: sourceControlContract, method: "refreshChange" });
   return (
     <Empty size="sm" data-testid="sc-review-missing" role="alert">
       <EmptyHeader>
@@ -444,6 +452,21 @@ function Missing({ problem }: { problem: Extract<ChangeDetail, { state: "missing
             : "No checkout or pull request bb can read has this branch. It may have been deleted, or the link may be from another bb."}
         </EmptyDescription>
       </EmptyHeader>
+      {problem ? (
+        <EmptyContent>
+          <CompactButton
+            size="sm"
+            variant="outline"
+            className={COARSE_TARGET_CLASS}
+            data-testid="sc-review-missing-retry"
+            disabled={refresh.isPending}
+            onClick={() => void refresh.mutate({ key: changeKey }).catch(() => undefined)}
+          >
+            <Pending pending={refresh.isPending} />
+            Try again
+          </CompactButton>
+        </EmptyContent>
+      ) : null}
     </Empty>
   );
 }
@@ -857,7 +880,12 @@ function Review({ location, width }: { location: Here; width: number }) {
             <EmptyDescription>Couldn't read this change. {query.error.message}</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            <CompactButton size="sm" variant="outline" onClick={() => void query.refetch()}>
+            <CompactButton
+              size="sm"
+              variant="outline"
+              className={COARSE_TARGET_CLASS}
+              onClick={() => void query.refetch()}
+            >
               Try again
             </CompactButton>
           </EmptyContent>
@@ -865,7 +893,7 @@ function Review({ location, width }: { location: Here; width: number }) {
       );
     return <HeaderSkeleton />;
   }
-  if (detail.state === "missing") return <Missing problem={detail.problem} />;
+  if (detail.state === "missing") return <Missing changeKey={key} problem={detail.problem} />;
   return (
     <ReviewReady
       location={location}

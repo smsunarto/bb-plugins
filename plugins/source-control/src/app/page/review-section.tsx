@@ -22,6 +22,7 @@ import {
 } from "../../core/items.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { cx, plural, shortAge } from "../format.ts";
+import { useGuide } from "../guide-data.ts";
 import { useChangeReview, useReviewActions } from "../review-data.ts";
 import {
   countLabel,
@@ -64,6 +65,9 @@ function RunStatus({ changeKey, run }: { changeKey: ChangeKey; run: ReviewRun | 
   const start = useRpcMutation({ contract: sourceControlContract, method: "startReview" });
   const navigate = useBbNavigate();
   const [started, setStarted] = useState<Started>(null);
+  // A branch named by its checkout's path that no thread works in: the guide says why no agent can start.
+  const problem = useGuide(changeKey).view?.problem;
+  const unavailable = problem?.kind === "unavailable" ? problem.detail : null;
   const onStart = () => {
     setStarted(null);
     start.mutate({ key: changeKey }).then(
@@ -81,16 +85,18 @@ function RunStatus({ changeKey, run }: { changeKey: ChangeKey; run: ReviewRun | 
     );
   };
   const action = (label: string) => (
-    <Button
-      variant="link"
-      size="sm"
-      className={cx(TEXT_LINK, "text-[11px] font-medium")}
-      disabled={start.isPending}
-      data-testid="sc-review-start"
-      onClick={onStart}
-    >
-      {start.isPending ? "Starting…" : label}
-    </Button>
+    <ReasonHint reason={unavailable}>
+      <Button
+        variant="link"
+        size="sm"
+        className={cx(TEXT_LINK, "text-[11px] font-medium")}
+        disabled={start.isPending || unavailable !== null}
+        data-testid="sc-review-start"
+        onClick={onStart}
+      >
+        {start.isPending ? "Starting…" : label}
+      </Button>
+    </ReasonHint>
   );
   const open = run ? (
     <Button
@@ -112,9 +118,10 @@ function RunStatus({ changeKey, run }: { changeKey: ChangeKey; run: ReviewRun | 
             started?.tone === "warning" ? "text-warning" : "text-(--tertiary-foreground)",
           )}
         >
-          {started?.text ?? "No review yet"}
+          {started?.text ?? (unavailable ? "Needs a thread in this checkout" : "No review yet")}
         </span>
         {action(run ? "Run again" : "Review with bb")}
+        {unavailable ? <span className="sr-only">{unavailable}</span> : null}
       </>
     );
   else if (run.state === "running")

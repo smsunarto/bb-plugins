@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "vitest";
 import { cleanup, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Branch, ThreadChange, WorkspaceValue } from "../core/change.ts";
-import { checkoutWorkKey, type CheckoutWork } from "../core/checkout-work.ts";
+import { checkoutWorkKey, pathChangeKey, type CheckoutWork } from "../core/checkout-work.ts";
 import { changeKeySchema } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { ChangeDirective } from "./chat-card.tsx";
@@ -13,6 +13,8 @@ afterEach(cleanup);
 const PATH = "/home/scott/git/dotfiles";
 const BRANCH = "scott/zsh";
 const KEY = changeKeySchema.parse(`gh:scott/dotfiles:scott:${BRANCH}`);
+/** The branch by where it is checked out: what the branch card's review opens. */
+const PATH_KEY = pathChangeKey({ hostId: "host-a", path: PATH, branch: BRANCH });
 const message = { id: "m1", threadId: "thread-a", turnId: null, projectId: null };
 
 const branch = (overrides: Partial<Branch> = {}): Branch => ({
@@ -66,7 +68,11 @@ function work(only: Branch, overrides: Partial<WorkspaceValue> = {}): CheckoutWo
   return { row, reviewable: false };
 }
 
-function render(attributes: Record<string, string>, answer: CheckoutWork) {
+function render(
+  attributes: Record<string, string>,
+  answer: CheckoutWork,
+  panel?: { openTab(): boolean },
+) {
   const asked: string[] = [];
   const shipped: unknown[] = [];
   const slot = renderSlot(
@@ -74,6 +80,7 @@ function render(attributes: Record<string, string>, answer: CheckoutWork) {
     { attributes, source: "::source-control", message, openWorkspaceFile: null },
     {
       experimental_rpcContract: sourceControlContract,
+      experimental_panel: panel,
       pluginId: "source-control",
       rpc: {
         workAtCheckout: ({ keys }: { keys: string[] }) => {
@@ -102,6 +109,52 @@ test("a checkout named by path shows its unpushed branch, where it is, and ships
   slot.getByTestId("sc-card-ship").click();
   await waitFor(() => expect(shipped).toEqual([{ threadId: "thread-a", at: key }]));
   expect(await slot.findByText("Asked the agent to ship it.")).toBeTruthy();
+});
+
+test("the branch card opens the branch's review beside the thread, with the Change card's button", async () => {
+  const { slot } = render({ path: PATH }, work(branch()), { openTab: () => true });
+  const card = await slot.findByTestId("sc-card-branch");
+  const open = slot.getByTestId("sc-open-review");
+  const ship = slot.getByTestId("sc-card-ship");
+  // One action row: Open review first, then Ship it, sharing the row as on a Change card.
+  expect(card.contains(open)).toBe(true);
+  expect(open.parentElement).toBe(ship.parentElement);
+  expect(open.nextElementSibling).toBe(ship);
+  expect(open.textContent).toBe("Open review");
+  expect(open.className).toBe(ship.className);
+  open.click();
+  expect(slot.inspection.experimental_panelCalls).toEqual([
+    {
+      method: "openTab",
+      options: {
+        tab: { id: "review", context: { kind: "thread" }, availability: "action" },
+        params: { key: PATH_KEY },
+        title: `Review · ${BRANCH}`,
+      },
+    },
+  ]);
+});
+
+test("a pushed branch with no ship left still opens its review", async () => {
+  const pushed = branch({
+    remote: { ref: `origin/${BRANCH}`, name: BRANCH },
+    status: "pushed",
+    push: "none",
+    ahead: 0,
+  });
+  const answer = work(pushed);
+  if (answer.row.state !== "checkout") throw new Error("fixture");
+  // GitHub answered with no pull request and the remote has the head: still a branch card.
+  answer.row.local.read!.value.github = null;
+  const { slot } = render({ path: PATH }, answer, { openTab: () => true });
+  await slot.findByTestId("sc-card-branch");
+  expect(slot.queryByTestId("sc-card-ship")).toBeNull();
+  const open = slot.getByTestId("sc-open-review");
+  expect(open.textContent).toBe("Open review");
+  open.click();
+  expect(slot.inspection.experimental_panelCalls).toMatchObject([
+    { method: "openTab", options: { params: { key: PATH_KEY } } },
+  ]);
 });
 
 test("a named checkout with only uncommitted files shows no card; with nothing, says so", async () => {

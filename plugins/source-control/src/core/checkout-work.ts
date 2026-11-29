@@ -6,6 +6,8 @@
  */
 import { z } from "zod";
 import { threadChangeSchema } from "./change.ts";
+import { changeKeyOf, type ChangeKey } from "./ids.ts";
+import { parseChangeKey } from "./review.ts";
 
 export type CheckoutTarget = {
   threadId: string;
@@ -76,3 +78,40 @@ export const checkoutWorkSchema = z
   .object({ row: threadChangeSchema, reviewable: z.boolean() })
   .strict();
 export type CheckoutWork = z.infer<typeof checkoutWorkSchema>;
+
+/**
+ * The ChangeKey a card's Open review uses for a branch no listed checkout or
+ * pull request has: `local:<hostId>:<path>:<branch>`, naming the checkout
+ * where the branch is checked out (a git read lists only that branch). The
+ * server resolves it from the key alone, so it keeps working with no card on
+ * screen. Comments and findings on it stay with this key once the branch
+ * has a pull request, which is a `gh:` Change of its own.
+ */
+export function pathChangeKey(target: { hostId: string; path: string; branch: string }): ChangeKey {
+  return changeKeyOf(
+    { hostId: target.hostId, commonDir: target.path, branch: target.branch },
+    null,
+  );
+}
+
+/** Why a branch named by its checkout's path cannot start an agent: no thread works there. */
+export const noThreadIn = (path: string) =>
+  `No thread works in ${path}, so bb can't start an agent there. Open a thread in that checkout.`;
+
+/** A listed checkout's key names its git directory, which no card names as a checkout. */
+const GIT_DIR = /\/\.git(?:\/|$)/;
+
+/**
+ * A `local:` key's host, path and branch, when the path and branch read as
+ * the card's would. A listed checkout's key, which names its git directory,
+ * is not one.
+ */
+export function parsePathChangeKey(
+  key: ChangeKey,
+): { hostId: string; path: string; branch: string } | null {
+  const parsed = parseChangeKey(key);
+  if (parsed?.kind !== "local") return null;
+  if (!PATH.test(parsed.commonDir) || GIT_DIR.test(parsed.commonDir)) return null;
+  if (!BRANCH.test(parsed.branch)) return null;
+  return { hostId: parsed.hostId, path: parsed.commonDir, branch: parsed.branch };
+}

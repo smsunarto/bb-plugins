@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { noThreadIn, pathChangeKey } from "../../core/checkout-work.ts";
+import { EMPTY_GUIDE_VIEW } from "../../core/guide.ts";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
@@ -386,6 +388,31 @@ test("Review with bb starts a review and says so", async () => {
   expect(await slot.findByText("Review started")).toBeTruthy();
 });
 
+test("on a branch named by its checkout's path that no thread works in, Review with bb is off and says why", async () => {
+  const key = pathChangeKey({ hostId: "host-a", path: "/work/dotfiles", branch: "scott/local" });
+  const why = noThreadIn("/work/dotfiles");
+  const slot = render(
+    {
+      ...reviewServer([]).handlers,
+      guideForChange: ({ keys }) =>
+        Object.fromEntries(
+          keys.map((each) => [
+            each,
+            { ...EMPTY_GUIDE_VIEW, problem: { kind: "unavailable" as const, detail: why } },
+          ]),
+        ),
+    },
+    DETAIL,
+    () => <ReviewPanel subPath={reviewPath({ key })} />,
+  );
+  const start = (await slot.findByTestId("sc-review-start")) as HTMLButtonElement;
+  await waitFor(() => expect(start.disabled).toBe(true));
+  expect(slot.getByTestId("sc-review-run").textContent).toContain(
+    "Needs a thread in this checkout",
+  );
+  expect(await reasonOf(start)).toBe(why);
+});
+
 test("an outdated item whose line this diff does not show is listed at the top of its file", async () => {
   const moved: ReviewItem = {
     ...finding(3, 9),
@@ -495,6 +522,60 @@ test("the tray lists what was checked in the rail, an annotation and the thread 
     expect(slot.getByTestId("sc-batch-pill").textContent).toContain("Agent working on 2"),
   );
   expect(within(rail).getAllByTestId("sc-review-fixing")).toHaveLength(2);
+});
+
+test("in a thread's side panel, the tray asks for agent targets with that thread as the opener", async () => {
+  const server = reviewServer([finding(1, 2)]);
+  const asked: unknown[] = [];
+  /** The review as a thread's Review tab hosts it. */
+  function InThreadPanel() {
+    const host = useMemo(() => ({ go: () => undefined, threadId: "thread-opener" }), []);
+    return (
+      <ReviewHostContext.Provider value={host}>
+        <ReviewPanel subPath={reviewPath({ key: KEY })} />
+      </ReviewHostContext.Provider>
+    );
+  }
+  const slot = render(
+    {
+      ...server.handlers,
+      agentTargets: (input) => {
+        asked.push(input);
+        return { targets: [] };
+      },
+    },
+    DETAIL,
+    InThreadPanel,
+  );
+  const rail = await slot.findByTestId("sc-rail-review");
+  fireEvent.click(within(rail).getAllByTestId("sc-review-check")[0]!);
+  fireEvent.click(slot.getByTestId("sc-send"));
+  await slot.findByTestId("sc-tray");
+  await waitFor(() => expect(asked).toEqual([{ key: KEY, opener: "thread-opener" }]));
+});
+
+test("a Change bb can't show says why, and Try again reads it now", async () => {
+  const refreshed: unknown[] = [];
+  const slot = render(
+    {
+      ...reviewServer([]).handlers,
+      refreshChange: (input) => {
+        refreshed.push(input);
+        return { ok: true as const };
+      },
+    },
+    {
+      state: "missing",
+      problem: { kind: "unavailable", detail: "scott/local is not a branch here." },
+    },
+    () => <ReviewPanel subPath={reviewPath({ key: KEY })} />,
+  );
+  const missing = await slot.findByTestId("sc-review-missing");
+  expect(missing.textContent).toContain("scott/local is not a branch here.");
+  // No thread's checkout moved: the reason is said as it is.
+  expect(missing.textContent).not.toContain("checkout moved");
+  fireEvent.click(within(missing).getByTestId("sc-review-missing-retry"));
+  await waitFor(() => expect(refreshed).toEqual([{ key: KEY }]));
 });
 
 /** The reason a disabled control gives a keyboard reader: its tooltip, once the span around it takes focus. */

@@ -37,6 +37,15 @@ export type ThreadBranchLookup = {
   ): Promise<void>;
 };
 
+/**
+ * What this server lifetime's last read of a checkout found. A stored read
+ * from an earlier lifetime is not a check: the checkout may have gone since.
+ */
+export type CheckoutSeen = "read" | "not-git" | "detached";
+
+/** Checkouts whose last finding is kept; the oldest is read again past it. */
+const SEEN_MAX = 1024;
+
 export function createLocalReads(deps: {
   store: Store;
   host: HostCalls;
@@ -44,12 +53,25 @@ export function createLocalReads(deps: {
   branches: ThreadBranchLookup;
   share: Share;
   announce: (threadIds: Iterable<string>) => void;
-  /** A checkout's facet changed: lists of the host's Changes read again. */
+  /**
+   * A read found the checkout changed: its value, its problem, or whether
+   * it is a repository with a branch checked out. Every reader of it is told.
+   */
   checkoutRead?: (hostId: string, path: string) => void;
   now: () => number;
   deadlineMs: number;
 }) {
   const { store, placements, announce } = deps;
+  /** What the last read of each checkout found this lifetime, by `checkoutId`, oldest first. */
+  const seen = new Map<string, CheckoutSeen>();
+  /** Records what a read found; whether that differs from the last read's finding. */
+  const see = (id: string, found: CheckoutSeen): boolean => {
+    const was = seen.get(id);
+    seen.delete(id);
+    seen.set(id, found);
+    if (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value!);
+    return was !== found;
+  };
 
   /** Read one checkout for every thread on it, unless its host is known to be away. */
   const readCheckout = (placement: Placement) =>
@@ -57,9 +79,12 @@ export function createLocalReads(deps: {
       `checkout:${checkoutId(placement)}`,
       Effect.gen(function* () {
         const { hostId, path } = placement;
+        const id = checkoutId(placement);
         const previous = store.local(hostId, path);
         const threads = store.threadsAt(hostId, path);
         let next: Facet<WorkspaceValue>;
+        // A read that fails says nothing new about what is there.
+        let found: CheckoutSeen = seen.get(id) ?? "read";
         if (!(yield* placements.connected(hostId))) {
           next = failed(previous, offline(placement));
         } else {
@@ -73,19 +98,21 @@ export function createLocalReads(deps: {
             next = failed(previous, failureProblem(placement, answer.success.error));
           } else if (answer.success.value.state === "workspace") {
             next = succeeded(answer.success.value.value, deps.now());
+            found = "read";
           } else {
-            const reason =
-              answer.success.value.state === "not-git"
-                ? "This thread's checkout is not a git repository."
-                : "This thread's checkout has no branch checked out.";
+            const notGit = answer.success.value.state === "not-git";
+            const reason = notGit
+              ? "This thread's checkout is not a git repository."
+              : "This thread's checkout has no branch checked out.";
             announce(placements.clear(threads, reason));
+            if (see(id, notGit ? "not-git" : "detached")) deps.checkoutRead?.(hostId, path);
             return;
           }
         }
-        if (store.setLocal(hostId, path, next)) {
-          announce(threads);
-          deps.checkoutRead?.(hostId, path);
-        }
+        const foundMoved = see(id, found);
+        const changed = store.setLocal(hostId, path, next);
+        if (changed) announce(threads);
+        if (changed || foundMoved) deps.checkoutRead?.(hostId, path);
       }),
     );
 
@@ -134,7 +161,14 @@ export function createLocalReads(deps: {
       deps.checkoutRead?.(hostId, path);
     });
 
-  return { readCheckout, settleBranch, turnEnded, unreachable };
+  return {
+    readCheckout,
+    /** What this lifetime's last read of the checkout found; null before its first read. */
+    seen: (placement: Placement): CheckoutSeen | null => seen.get(checkoutId(placement)) ?? null,
+    settleBranch,
+    turnEnded,
+    unreachable,
+  };
 }
 
 export type LocalReads = ReturnType<typeof createLocalReads>;

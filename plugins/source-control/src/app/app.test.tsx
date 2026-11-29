@@ -542,14 +542,61 @@ test("non-redundant forge diagnostics still render on sc-forge-line", async () =
   expect((await slot.findByTestId("sc-forge-line")).textContent).toContain("rate-limiting");
 });
 
-test("ThisThread omits the trailing container when there is no PR and no target action", async () => {
+test("ThisThread omits the trailing container when there is nothing to review and no target action", async () => {
   const row = checkout("scott/local-only", null);
   if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");
-  row.local.read.value = local("scott/local-only", { target: null });
+  const empty = branchOf("scott/local-only", { commits: [], ahead: 0 });
+  row.local.read.value = local("scott/local-only", {
+    target: null,
+    stacks: [{ key: empty.name, branches: [empty], assigned: [] }],
+  });
   const { slot } = renderRow(row);
   const title = await slot.findByTestId("sc-title");
   const topRow = title.parentElement!.parentElement!;
   expect(topRow.children).toHaveLength(1);
+  // No commits and no pull request: nothing to review, so no Open review either.
+  expect(slot.queryByTestId("sc-open-review")).toBeNull();
+});
+
+test("the tab's Open review opens the thread's local branch beside the thread", async () => {
+  const row = checkout("scott/local-only", null);
+  if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");
+  row.local.read.value = local("scott/local-only", { target: null });
+  const { slot } = renderRow(row, {}, { openTab: () => true });
+  const ready = await slot.findByTestId("sc-ready");
+  const open = await slot.findByTestId("sc-open-review");
+  expect(ready.contains(open)).toBe(true);
+  expect(open.textContent).toBe("Open review");
+  fireEvent.click(open);
+  expect(slot.inspection.experimental_panelCalls).toEqual([
+    {
+      method: "openTab",
+      options: {
+        tab: { id: "review", context: { kind: "thread" }, availability: "action" },
+        params: { key: row.key },
+        title: "Review · scott/local-only",
+      },
+    },
+  ]);
+});
+
+test("the tab's Open review opens the thread's Change when it has a pull request", async () => {
+  const { slot } = renderRow(
+    checkout("scott/forge-host", "Route server reads"),
+    {},
+    {
+      openTab: () => true,
+    },
+  );
+  fireEvent.click(await slot.findByTestId("sc-open-review"));
+  expect(slot.inspection.experimental_panelCalls).toMatchObject([
+    {
+      method: "openTab",
+      options: {
+        params: { key: "gh:smsunarto/bb-plugins:smsunarto:scott/forge-host" },
+      },
+    },
+  ]);
 });
 
 test("the tab is registered as Source Control", () => {

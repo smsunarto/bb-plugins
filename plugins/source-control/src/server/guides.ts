@@ -27,6 +27,7 @@ import {
   type FilesResult,
   type ReviewRevision,
 } from "../core/review.ts";
+import { noThreadIn } from "../core/checkout-work.ts";
 import { changeHome, fenced, inlineCode, quote } from "./review-start.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { GuideRow, Store } from "./store.ts";
@@ -252,6 +253,12 @@ export function createGuides(deps: {
   now: () => number;
   model: () => Promise<GuideModel>;
   worktreeHost: WorktreeHost;
+  /**
+   * The path of a branch named by its checkout's path that no thread works
+   * in, so no run can start (see `changeHome`): its review claims no guide
+   * and says why.
+   */
+  withoutThread: (key: ChangeKey) => string | null;
 }) {
   const { bb, store } = deps;
   /** Threads this server saw running since it started; any other is asked about once. */
@@ -425,6 +432,15 @@ export function createGuides(deps: {
     };
   };
 
+  /** The view, saying why a path Change has no guide. */
+  const shown = (key: ChangeKey): GuideView => {
+    const current = view(key);
+    const path = current.state === "none" ? deps.withoutThread(key) : null;
+    return path
+      ? { ...current, problem: { kind: "unavailable", detail: noThreadIn(path) } }
+      : current;
+  };
+
   /** Claims a run and starts the pump; returns the view after the claim. */
   const claim = (key: ChangeKey, again: boolean): GuideView => {
     if (store.claimGuide(key, deps.now(), again)) {
@@ -437,12 +453,12 @@ export function createGuides(deps: {
   return {
     /** Stored state only; a run that stopped after a restart fails on this read. */
     read(keys: readonly ChangeKey[]): Record<string, GuideView> {
-      return Object.fromEntries(keys.map((key) => [key, view(key)]));
+      return Object.fromEntries(keys.map((key) => [key, shown(key)]));
     },
     /** The review page opened: the Change's one run, if it has none yet. */
-    open: (key: ChangeKey) => claim(key, false),
+    open: (key: ChangeKey) => (deps.withoutThread(key) ? shown(key) : claim(key, false)),
     /** "Regenerate guide" and "Try again": a new run for the current head, unless one is running. */
-    rewrite: (key: ChangeKey) => claim(key, true),
+    rewrite: (key: ChangeKey) => (deps.withoutThread(key) ? shown(key) : claim(key, true)),
     setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): void {
       if (store.setViewed(key, path, blob, viewed)) changed(key);
     },

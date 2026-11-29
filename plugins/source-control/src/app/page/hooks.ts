@@ -27,7 +27,11 @@ export type Go = (
  * How the review moves when it is not the page: the side panel's Review tab
  * keeps its place itself, and has no Changes list to go back to.
  */
-export type ReviewHost = { go: Go };
+export type ReviewHost = {
+  go: Go;
+  /** The thread whose side panel shows the review; none on the review page. */
+  threadId?: string;
+};
 export const ReviewHostContext = createContext<ReviewHost | null>(null);
 
 /**
