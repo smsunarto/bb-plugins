@@ -1,8 +1,13 @@
+import { isLongLivedThread } from "./long-lived.ts";
+
 /** The two calls a nest makes on bb's threads, from the app's `useSdk()`. */
 interface Threads {
-  get(input: {
-    threadId: string;
-  }): Promise<{ id: string; projectId: string; parentThreadId: string | null }>;
+  get(input: { threadId: string }): Promise<{
+    id: string;
+    projectId: string;
+    parentThreadId: string | null;
+    originPluginId?: string | null;
+  }>;
   update(input: { threadId: string; parentThreadId: string | null }): Promise<unknown>;
 }
 
@@ -13,7 +18,14 @@ export type NestThreadResult =
   | { ok: true }
   | {
       ok: false;
-      reason: "self" | "same-parent" | "cross-project" | "cycle" | "not-found" | "update-failed";
+      reason:
+        | "self"
+        | "same-parent"
+        | "cross-project"
+        | "cycle"
+        | "long-lived"
+        | "not-found"
+        | "update-failed";
     };
 
 export interface ThreadNester {
@@ -39,6 +51,9 @@ export function createThreadNester(threads: Threads): ThreadNester {
         return { ok: false, reason: "not-found" };
       }
       if (source.parentThreadId === parentThreadId) return { ok: false, reason: "same-parent" };
+      if (parentThreadId !== null && isLongLivedThread(source)) {
+        return { ok: false, reason: "long-lived" };
+      }
       if (parentThreadId !== null) {
         let cursor: string | null = parentThreadId;
         for (let hop = 0; cursor !== null && hop < ANCESTOR_LIMIT; hop++) {

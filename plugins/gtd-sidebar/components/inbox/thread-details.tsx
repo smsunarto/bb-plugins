@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef } from "react";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { cn } from "../../lib/utils";
 import { experimental_Icon as RegistryIcon } from "@get-bb/plugin-sdk/app";
-import { CAPTAIN_DEFAULT_GLYPH, CAPTAIN_PLUGIN_ID, useCaptainIcon } from "../../lib/captain-icons";
+import { CAPTAIN_DEFAULT_GLYPH, useCaptainIcon } from "../../lib/captain-icons";
+import { isLongLivedThread } from "../../lib/long-lived";
 import { MachineGlobe } from "./machine-globe";
 import { useMachineColors, useRemoteMachine } from "./machine-appearance";
 
@@ -63,9 +64,9 @@ export function FadingText({ text, className }: { text: string; className?: stri
 export function HostLead({
   thread,
 }: {
-  thread: Pick<PluginSidebarThread, "id" | "host" | "originPluginId">;
+  thread: Pick<PluginSidebarThread, "id" | "host" | "originPluginId" | "parentThreadId">;
 }) {
-  if (thread.originPluginId === CAPTAIN_PLUGIN_ID) return <CaptainLead thread={thread} />;
+  if (isLongLivedThread(thread)) return <CaptainLead thread={thread} />;
   return <GlobeLead host={thread.host} />;
 }
 

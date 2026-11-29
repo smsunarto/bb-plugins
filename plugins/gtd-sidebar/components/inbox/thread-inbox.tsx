@@ -227,7 +227,7 @@ function InboxList({
   const captainProjectIds = useMemo(() => {
     const ids = new Set<string>();
     for (const thread of threads) {
-      if (isLongLivedThread(thread) && thread.parentThreadId === null) ids.add(thread.projectId);
+      if (isLongLivedThread(thread)) ids.add(thread.projectId);
     }
     return ids;
   }, [threads]);
@@ -379,7 +379,7 @@ function InboxList({
         isCompactViewport={isCompactViewport}
         command={command}
         drag={drag}
-        dropAllowed={threadDropAllowed(drag, tree, thread.id)}
+        dropAllowed={threadDropAllowed(drag, tree, thread.id, captainIds)}
         needsYou={needsYou[thread.id] ?? 0}
       />
     );
@@ -797,9 +797,10 @@ function threadDropAllowed(
   drag: SidebarDragApi | undefined,
   tree: readonly InboxThreadNode[],
   threadId: string,
+  captainIds: ReadonlySet<string>,
 ): boolean {
   const source = drag?.source;
-  return source?.kind === "thread" && nestDropAllowed(tree, source.threadId, threadId);
+  return source?.kind === "thread" && nestDropAllowed(tree, source.threadId, threadId, captainIds);
 }
 
 /** A family can park only when every member can park. */
