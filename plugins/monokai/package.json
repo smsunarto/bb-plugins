@@ -73,11 +73,9 @@
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
     "@pierre/diffs": "^1.2.9",
-    "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "better-sqlite3": "^12.0.0",
     "bun-types": "^1.4.0",
     "hono": "^4.11.9",
     "react": "19.2.8",

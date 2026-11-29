@@ -2,16 +2,18 @@
   "name": "@bb-plugins/testing",
   "version": "0.1.0",
   "private": true,
-  "description": "Test helpers shared by the plugins: a jsdom installer for component tests.",
+  "description": "Test helpers shared by the plugins: jsdom and SQLite test preloads.",
   "type": "module",
   "exports": {
-    ".": "./src/install-dom.ts"
+    ".": "./src/install-dom.ts",
+    "./sqlite-preload": "./src/sqlite-preload.ts"
   },
   "peerDependencies": {
     "jsdom": "*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "bun-types": "^1.4.0",
     "jsdom": "^25.0.0",
     "typescript": "^6.0.0"
   },

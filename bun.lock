@@ -144,6 +144,7 @@
       "version": "0.1.0",
       "devDependencies": {
         "@types/node": "^22.0.0",
+        "bun-types": "^1.4.0",
         "jsdom": "^25.0.0",
         "typescript": "^6.0.0",
       },
@@ -422,10 +423,8 @@
         "@radix-ui/react-select": "^2.3.3",
         "@radix-ui/react-tooltip": "^1.2.12",
         "@testing-library/react": "16.3.2",
-        "@types/better-sqlite3": "^7.6.12",
         "@types/node": "^22.0.0",
         "@types/react": "^19.0.0",
-        "better-sqlite3": "^12.0.0",
         "bun-types": "^1.4.0",
         "class-variance-authority": "^0.7.1",
         "clsx": "^2.1.1",
@@ -590,11 +589,9 @@
       "devDependencies": {
         "@bb-plugins/testing": "workspace:*",
         "@pierre/diffs": "^1.2.9",
-        "@types/better-sqlite3": "^7.6.12",
         "@types/node": "^22.0.0",
         "@types/react": "^19.0.0",
         "@types/react-dom": "^19.0.0",
-        "better-sqlite3": "^12.0.0",
         "bun-types": "^1.4.0",
         "hono": "^4.11.9",
         "react": "19.2.8",
@@ -610,6 +607,7 @@
         "@bb-plugins/instructions": "workspace:*",
       },
       "devDependencies": {
+        "@bb-plugins/testing": "workspace:*",
         "@get-bb/plugin-sdk": "0.6.157",
         "@types/node": "^22.0.0",
         "bun-types": "^1.4.0",
