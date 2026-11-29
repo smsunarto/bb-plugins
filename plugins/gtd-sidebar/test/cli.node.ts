@@ -44,10 +44,19 @@ describe("bb gtd-sidebar CLI", () => {
 
   it("needs a thread id or a thread context", async () => {
     await withCli(async (cli) => {
-      const result = await cli(["rename"]);
+      const result = await cli(["rename", "--title", "Fix login"]);
       assert.equal(result.exitCode, 2);
       assert.equal(result.stdout, "");
       assert.match(result.stderr, /Pass a thread id or run this command from a thread\./);
+    });
+  });
+
+  it("requires --title with exit code 2", async () => {
+    await withCli(async (cli) => {
+      const result = await cli(["rename"], { threadId: "thr_missing" });
+      assert.equal(result.exitCode, 2);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /Pass the new title with --title\./);
     });
   });
 
@@ -61,7 +70,7 @@ describe("bb gtd-sidebar CLI", () => {
 
   it("reports a failed rename on stderr with exit code 1", async () => {
     await withCli(async (cli) => {
-      const result = await cli(["rename"], { threadId: "thr_missing" });
+      const result = await cli(["rename", "--title", "Fix login"], { threadId: "thr_missing" });
       assert.equal(result.exitCode, 1);
       assert.equal(result.stdout, "");
       assert.notEqual(result.stderr, "");

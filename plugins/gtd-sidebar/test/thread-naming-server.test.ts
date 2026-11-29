@@ -78,7 +78,6 @@ function setup(options: { enabled?: boolean; projectRules?: string; title?: stri
   });
   const { renameCommand } = registerThreadNaming(host.bb, {
     settings,
-    inference: { complete: async () => "Generated title" },
   });
   host.bb.cli.register(
     defineCli({ name: "gtd-sidebar", summary: "test", commands: { rename: renameCommand } }),
@@ -268,14 +267,15 @@ describe("agent rename guard", () => {
     assert.deepEqual(updates, []);
   });
 
-  test("leaves renames of another thread and title regeneration unguarded", async () => {
+  test("leaves renames of another thread unguarded and requires --title", async () => {
     const { updates, turn, host, rename } = setup();
     turn.end();
     const child = await rename("Add CSV export", "thr_child");
     assert.equal(child.exitCode, 0, child.stderr);
     assert.deepEqual(updates, [{ threadId: "thr_child", title: "Add CSV export" }]);
-    const regenerated = await host.harness.runCli(["rename"], { threadId: THREAD_ID } as never);
-    assert.match(regenerated.stderr, /no user request to name/u);
+    const missingTitle = await host.harness.runCli(["rename"], { threadId: THREAD_ID } as never);
+    assert.equal(missingTitle.exitCode, 2);
+    assert.match(missingTitle.stderr, /Pass the new title with --title/u);
   });
 });
 

@@ -8,12 +8,10 @@
 import { defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
 // Relative, not the `@/` alias the frontend uses: bb loads this file directly
 // as a path source, so nothing rewrites tsconfig paths for it.
-import { gtdSidebarHostContract } from "./lib/host-contract.ts";
 import type { ThreadLifecycleRow } from "./lib/lifecycle.ts";
 import { threadFamilyIds } from "./lib/thread-family.ts";
 import { stayOpenReason } from "./lib/long-lived.ts";
 import { registerThreadNaming } from "./thread-naming-server.ts";
-import { createThreadTitleInference } from "./thread-title-inference.ts";
 import { RETIRED_PROJECT_MIGRATIONS } from "./lib/retired-project-migrations.ts";
 import { RETIRED_BOT_MIGRATIONS } from "./lib/retired-bot-migrations.ts";
 import { GTD_TAGS, gtdSidebarRpcContract } from "./lib/rpc-contract.ts";
@@ -40,7 +38,6 @@ interface LifecycleDbRow {
 }
 
 export default async function plugin(bb: BbPluginApi) {
-  const host = bb.hosts.experimental_client({ contract: gtdSidebarHostContract });
   const settings = bb.settings.define({
     localMachineId: {
       type: "string",
@@ -71,7 +68,6 @@ export default async function plugin(bb: BbPluginApi) {
   });
   const { threadNamer, renameCommand } = registerThreadNaming(bb, {
     settings,
-    inference: createThreadTitleInference(bb, host),
   });
 
   const db = bb.storage.database();

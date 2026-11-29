@@ -6,7 +6,6 @@ import {
   loadProjectTitleInstructions,
   type ThreadNamer,
 } from "./thread-namer.ts";
-import type { ThreadTitleInference } from "./thread-title-inference.ts";
 
 interface NamingSettings {
   get(): Promise<{ automaticallyNameThreads: boolean }>;
@@ -17,18 +16,18 @@ interface NamingSettings {
  * Thread naming end to end: the thread's agent titles it on the first request
  * and renames it when the work changes direction, through
  * `bb gtd-sidebar rename --title`, guided by instructions this registers for
- * root threads. Without --title the command regenerates a title through Codex.
+ * root threads.
  */
 export function registerThreadNaming(
   bb: BbPluginApi,
-  options: { settings: NamingSettings; inference: ThreadTitleInference },
+  options: { settings: NamingSettings },
 ): { threadNamer: ThreadNamer; renameCommand: ReturnType<typeof cliCommand> } {
   const { settings } = options;
   const projectTitleRules = createProjectTitleRulesCache(
     (environmentId) => loadProjectTitleInstructions(bb, environmentId),
     { onError: (error) => bb.log.warn(`could not read project title rules: ${String(error)}`) },
   );
-  const threadNamer = createThreadNamer(bb, { inference: options.inference });
+  const threadNamer = createThreadNamer(bb);
 
   // `configure` is synchronous, so it reads the setting from this copy.
   let namingEnabled = false;
@@ -71,13 +70,12 @@ export function registerThreadNaming(
       : ((await loadProjectTitleInstructions(bb, thread.environmentId)) ?? ""));
 
   const renameCommand = cliCommand({
-    summary:
-      "Rename a thread: set --title, or generate a title from its latest request with Codex.",
+    summary: "Rename a thread using --title.",
     options: {
       title: {
         type: "string",
         description:
-          "Title to set, at most 48 characters, following the thread's title rules. Omit it to generate one.",
+          "Title to set, at most 48 characters, following the thread's title rules (required).",
       },
     },
     positionals: [
@@ -105,9 +103,11 @@ export function registerThreadNaming(
         });
       }
       if (title === undefined) {
-        const result = await threadNamer.regenerateTitle(threadId);
-        if (!result.ok) throw new PluginCliError(result.error, { code: "rename_failed" });
-        return { exitCode: 0, stdout: `${result.title}\n` };
+        throw new PluginCliError("Pass the new title with --title.", {
+          code: "missing_title",
+          exitCode: 2,
+          hint: 'bb gtd-sidebar rename --title "<new title>"',
+        });
       }
 
       // An agent titling its own thread. So is a background agent in the same

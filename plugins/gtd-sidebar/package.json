@@ -40,7 +40,6 @@
       }
     },
     "server": "./server.ts",
-    "host": "./host.ts",
     "app": "./app.tsx",
     "skills": [
       "skills"
@@ -49,8 +48,6 @@
   "files": [
     "dist/server.js",
     "dist/server.meta.json",
-    "dist/host.js",
-    "dist/host.meta.json",
     "dist/app.js",
     "dist/app.meta.json",
     "dist/app.css",
@@ -59,13 +56,10 @@
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "server.ts",
-    "host.ts",
-    "host/",
     "app.tsx",
     "app.css",
     "thread-namer.ts",
     "thread-naming-server.ts",
-    "thread-title-inference.ts",
     "lib/",
     "components/",
     "hooks/",
@@ -74,7 +68,6 @@
   ],
   "dependencies": {
     "@animate-ui/react": "^2.4.1",
-    "@bb-plugins/codex-inference": "workspace:*",
     "@bb-plugins/instructions": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
     "@dnd-kit/core": "6.3.1",
@@ -128,7 +121,6 @@
   },
   "bundledDependencies": [
     "@bb-plugins/instructions",
-    "@bb-plugins/codex-inference",
     "@bb-plugins/ui"
   ]
 }
