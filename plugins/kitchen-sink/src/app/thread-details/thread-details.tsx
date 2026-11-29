@@ -11,7 +11,6 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -22,10 +21,10 @@ import {
 import { toast } from "sonner";
 
 import type { ProjectScript, ProjectScriptEdit } from "../../shared/thread-details.ts";
-import { useResponsiveOverlayBehavior } from "../components/ui/responsive-overlay.tsx";
-import { ShareButton, ShareIcon } from "../components/ui/share-button.tsx";
-import { canShare, share } from "../lib/native-shell.ts";
-import { rememberThreadShareMeta, threadSharePayload } from "../lib/share-thread.ts";
+import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
+import { ShareButton, ShareIcon, useShareAction } from "../components/ui/share-button.tsx";
+import { canShare } from "../lib/native-shell.ts";
+import { threadSharePayload } from "../lib/share-thread.ts";
 import { queryClient } from "../query.ts";
 import { queryKey, useRpcMutation as usePluginMutation, useRpcQuery } from "../rpc.ts";
 import { MenuItem, MenuLabel, MenuSeparator, RowMenu } from "./rows.tsx";
@@ -137,34 +136,14 @@ function useProjectScripts(projectId: string, enabled: boolean): ScriptsState {
       : { state: "loading" };
 }
 
-function ThreadShareMetaSubscriber() {
-  const { threads } = useSidebarThreads();
-  useEffect(() => {
-    rememberThreadShareMeta(threads);
-  }, [threads]);
-  return null;
-}
-
-function ThreadShareMetaSync() {
-  const available = useMemo(() => canShare(), []);
-  return available ? <ThreadShareMetaSubscriber /> : null;
-}
-
 /** App overlay: the open script editor, which outlives the card rows that opened it. */
 export function ScriptEditorOverlay() {
   const request = useSyncExternalStore(subscribeEditor, () => editorRequest);
+  if (!request) return null;
   return (
-    <>
-      <ThreadShareMetaSync />
-      {request ? (
-        <QueryClientProvider client={queryClient}>
-          <ScriptEditor
-            key={`${request.threadId}:${request.script?.id ?? "new"}`}
-            request={request}
-          />
-        </QueryClientProvider>
-      ) : null}
-    </>
+    <QueryClientProvider client={queryClient}>
+      <ScriptEditor key={`${request.threadId}:${request.script?.id ?? "new"}`} request={request} />
+    </QueryClientProvider>
   );
 }
 
@@ -305,7 +284,7 @@ function ShareThreadInfoRowContent({ threadId }: ExperimentalThreadInfoProps) {
         size="sm"
         iconPosition="end"
         iconClassName="size-3.5 shrink-0 text-muted-foreground pointer-coarse:size-4"
-        className="h-auto min-w-0 justify-start gap-1.5 px-0 py-0 text-left font-normal text-foreground hover:text-foreground/80 pointer-coarse:min-h-11 pointer-coarse:-my-2.5 pointer-coarse:py-2"
+        className="h-auto min-w-0 justify-start gap-1.5 border-0 px-0 py-0 text-left text-[length:inherit] font-normal leading-[inherit] text-foreground hover:text-foreground/80 pointer-coarse:min-h-11 pointer-coarse:-my-2.5 pointer-coarse:py-2"
       >
         <span className="truncate">Share thread link</span>
       </ShareButton>
@@ -314,19 +293,18 @@ function ShareThreadInfoRowContent({ threadId }: ExperimentalThreadInfoProps) {
 }
 
 function ShareThreadRow({ thread }: { thread: PluginSidebarThread }) {
-  const available = useMemo(() => canShare(), []);
   const payload = useMemo(
-    () =>
-      available ? threadSharePayload({ href: thread.href, title: thread.displayTitle }) : null,
-    [available, thread.href, thread.displayTitle],
+    () => threadSharePayload({ href: thread.href, title: thread.displayTitle }),
+    [thread.href, thread.displayTitle],
   );
-  if (payload === null) return null;
+  const onShare = useShareAction(payload);
+  if (onShare === null || payload === null) return null;
   return (
     <CardRow
-      leading={<ShareIcon className="size-3.5 shrink-0 pointer-coarse:size-4" />}
+      leading={<ShareIcon className="size-3.5 shrink-0 max-md:pointer-coarse:size-4" />}
       label="Share thread link"
       title={payload.url}
-      onClick={() => void share(payload)}
+      onClick={onShare}
     />
   );
 }
@@ -347,7 +325,7 @@ function ScriptsRow({
   onEdit(script: ProjectScript | null): void;
 }) {
   const terminal = useThreadTerminal(threadId);
-  const { supportsHover } = useResponsiveOverlayBehavior();
+  const isCoarse = usePointerCoarse();
   if (state.state === "loading") return <CardRow icon="Play" label="Loading scripts…" />;
   if (state.state === "failed") {
     return (
@@ -359,7 +337,7 @@ function ScriptsRow({
           trailing="Retry"
           onClick={state.retry}
         />
-        {!supportsHover && state.message ? (
+        {isCoarse && state.message ? (
           <p className="m-0 whitespace-normal break-words pb-1 pl-7 pr-2 text-[11px] leading-4 text-muted-foreground">
             {state.message}
           </p>

@@ -10,11 +10,11 @@ const { act, fireEvent, render, waitFor } = await import("@testing-library/react
 const { createElement, Fragment } = await import("react");
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { queryClient } = await import("../src/app/query.ts");
-const { rememberThreadShareMeta } = await import("../src/app/lib/share-thread.ts");
 const { RowActionButton } = await import("../src/app/thread-details/rows.tsx");
 
 const originalShare = Object.getOwnPropertyDescriptor(navigator, "share");
 const originalMatchMedia = window.matchMedia;
+const originalResizeObserver = globalThis.ResizeObserver;
 
 function setNavigatorShare(fn: ((data?: ShareData) => Promise<void>) | undefined) {
   Object.defineProperty(navigator, "share", {
@@ -89,12 +89,13 @@ function installFakeBridge(capabilities: readonly string[] = ["haptic", "share"]
 }
 
 afterEach(() => {
-  rememberThreadShareMeta([]);
   Reflect.deleteProperty(window as { bb?: unknown }, "bb");
   if (originalShare) Object.defineProperty(navigator, "share", originalShare);
   else Reflect.deleteProperty(navigator, "share");
   window.matchMedia = originalMatchMedia;
+  globalThis.ResizeObserver = originalResizeObserver;
   window.history.replaceState({}, "", "/");
+  document.title = "";
   document.body.innerHTML = "";
 });
 
@@ -106,6 +107,10 @@ async function renderThreadDetails({
   onSave = mock(async () => ({
     scripts: [] as Array<{ id: string; name: string; command: string }>,
   })),
+  onScriptsRead = mock(() => {
+    if (scripts instanceof Error) throw scripts;
+    return { scripts };
+  }),
 } = {}) {
   queryClient.clear();
   queryClient.setDefaultOptions({ queries: { retry: false } });
@@ -153,15 +158,12 @@ async function renderThreadDetails({
       },
       sdk: { terminals: { create: mock(async () => ({ id: "term_1" })) as never } },
       rpc: {
-        projectScripts: () => {
-          if (scripts instanceof Error) throw scripts;
-          return { scripts };
-        },
+        projectScripts: onScriptsRead,
         saveProjectScript: onSave,
       } as never,
     },
   );
-  return { app, slot, onSave };
+  return { app, slot, onSave, onScriptsRead };
 }
 
 describe("kitchen-sink share thread link", () => {
@@ -281,7 +283,7 @@ describe("kitchen-sink share thread link", () => {
     slot.unmount();
   });
 
-  test("registers the Share thread link command using sidebar thread href and gates availability", async () => {
+  test("registers the Share thread link command from the active page route and gates availability", async () => {
     setNavigatorShare(undefined);
     const app = (await loadPluginApp(() => import("../src/app/app.tsx"))) as unknown as {
       commandPaletteActions: Array<{
@@ -295,24 +297,18 @@ describe("kitchen-sink share thread link", () => {
     expect(command?.isAvailable?.({ threadId: "thr_1", projectId: "proj_1" })).toBe(false);
 
     const { requests } = installFakeBridge(["share"]);
-    // Without cached href or matching page route, command stays unavailable instead of guessing /threads/<id>.
+    // Off-route: unavailable instead of guessing /threads/<id>.
     expect(command?.isAvailable?.({ threadId: "thr_1", projectId: "proj_1" })).toBe(false);
 
-    rememberThreadShareMeta([
-      {
-        id: "thr_1",
-        projectId: "proj_1",
-        displayTitle: "Synced thread",
-        href: "/projects/proj_1/threads/thr_1",
-      } as never,
-    ]);
+    window.history.replaceState({}, "", "/projects/proj_1/threads/thr_1");
+    document.title = "Active thread";
     expect(command?.isAvailable?.({ threadId: "thr_1", projectId: "proj_1" })).toBe(true);
     await command?.run({ threadId: "thr_1", projectId: "proj_1" });
     expect(requests).toEqual([
       {
         kind: "share",
         payload: {
-          title: "Synced thread",
+          title: "Active thread",
           url: `${window.location.origin}/projects/proj_1/threads/thr_1`,
         },
       },
@@ -321,7 +317,7 @@ describe("kitchen-sink share thread link", () => {
 });
 
 describe("kitchen-sink touch UI", () => {
-  test("on tablet touch, MachineRow does not become a row button and RowMenu trigger opens Checkout actions with visible heading", async () => {
+  test("on tablet touch, MachineRow is not a button and RowMenu shows one heading in the floating dropdown", async () => {
     // 820px iPad portrait: non-compact width with coarse pointer.
     setMedia({ compact: false, coarse: true });
     const { slot } = await renderThreadDetails();
@@ -340,28 +336,42 @@ describe("kitchen-sink touch UI", () => {
     await waitFor(() => {
       const menu = document.querySelector<HTMLElement>("[role='menu']");
       expect(menu).not.toBeNull();
-      expect(menu?.textContent).toContain("Checkout actions");
+      // Floating tablet dropdown shows the group heading once ("Checkout"), not "Checkout actions" stacked above it.
+      expect(menu?.textContent).not.toContain("Checkout actions");
+      expect(menu?.textContent).toContain("Checkout");
       expect(menu?.textContent).toContain("/Users/scott/git/bb-plugins");
     });
     slot.unmount();
   });
 
-  test("shows full failed scripts error message outside CardRow on coarse pointer with working Retry", async () => {
-    setMedia({ compact: false, coarse: true });
+  test("shows full failed scripts error message outside CardRow on coarse pointer only, and Retry refetches", async () => {
     const longError =
       "The checkout host is offline and could not read project scripts from /Users/scott/git/bb-plugins";
-    const { slot } = await renderThreadDetails({ scripts: new Error(longError) });
 
+    // Narrow desktop with a mouse: stays like main (no extra inline error block).
+    setMedia({ compact: true, coarse: false });
+    const fine = await renderThreadDetails({ scripts: new Error(longError) });
+    await waitFor(() => expect(fine.slot.getByText("Scripts unavailable")).toBeTruthy());
+    expect(fine.slot.queryByText(longError)).toBeNull();
+    fine.slot.unmount();
+
+    // Coarse pointer: shows the full error outside the clickable retry row; clicking Retry refetches.
+    setMedia({ compact: false, coarse: true });
+    const coarse = await renderThreadDetails({ scripts: new Error(longError) });
     await waitFor(() => {
-      expect(slot.getByText("Scripts unavailable")).toBeTruthy();
-      const message = slot.getByText(longError);
-      expect(message.tagName).toBe("P");
+      expect(coarse.slot.getByText("Scripts unavailable")).toBeTruthy();
+      const message = coarse.slot.getByText(longError);
       expect(message.closest("button")).toBeNull();
     });
-    slot.unmount();
+    const readsBefore = coarse.onScriptsRead.mock.calls.length;
+    fireEvent.click(coarse.slot.getByText("Scripts unavailable"));
+    await waitFor(() =>
+      expect(coarse.onScriptsRead.mock.calls.length).toBeGreaterThan(readsBefore),
+    );
+    coarse.slot.unmount();
   });
 
-  test("RowActionButton keeps the same button instance when supportsHover flips", () => {
+  test("RowActionButton keeps the same button instance when pointer coarseness flips", () => {
     const media = setMedia({ compact: false, coarse: false });
     const rendered = render(
       createElement(RowActionButton, { icon: "ChevronDown", label: "Checkout actions" }),
@@ -376,7 +386,7 @@ describe("kitchen-sink touch UI", () => {
     rendered.unmount();
   });
 
-  test("ScriptDialog saves a new script cleanly on compact touch", async () => {
+  test("ScriptDialog presents as a compact bottom sheet and saves a new script cleanly", async () => {
     setMedia({ compact: true, coarse: true });
     const onSave = mock(async () => ({
       scripts: [{ id: "s1", name: "Test", command: "bun test" }],
@@ -384,6 +394,13 @@ describe("kitchen-sink touch UI", () => {
     const { slot } = await renderThreadDetails({ onSave });
 
     fireEvent.click(await slot.findByText("Add project script"));
+    await waitFor(() => {
+      const sheet = document.querySelector<HTMLElement>("[data-persistent-drawer-content]");
+      expect(sheet).not.toBeNull();
+      expect(sheet?.getAttribute("data-state")).toBe("open");
+      expect(document.querySelector("[data-persistent-drawer-handle]")).not.toBeNull();
+    });
+
     fireEvent.change(await slot.findByLabelText("Name"), { target: { value: "Test" } });
     fireEvent.change(await slot.findByLabelText("Command"), { target: { value: "bun test" } });
     fireEvent.click(await slot.findByRole("button", { name: "Save" }));
@@ -393,51 +410,89 @@ describe("kitchen-sink touch UI", () => {
     slot.unmount();
   });
 
-  test("TodoRow on touch has a visible expand affordance, preserves composer focus, and toggles expansion", async () => {
-    setMedia({ compact: true, coarse: true });
+  test("TodoRow stays static on narrow fine pointer and shows disclosure only for truncated rows on coarse pointer", async () => {
     const app = await loadPluginApp(() => import("../src/app/app.tsx"));
     const banner = app.composerCustomizations.find((entry) => entry.id === "rpiv-todo")
       ?.banners?.[0];
     if (!banner) throw new Error("Missing rpiv-todo banner");
-    const slot = renderSlot(
-      { id: "todos", component: banner.component } as never,
-      {},
-      {
-        pluginId: "kitchen-sink",
-        sdk: { subscribe: () => () => {} },
-        composer: { scope: { kind: "thread", threadId: "thr_todo" }, isRunning: false } as never,
-        settings: { values: { expandTodoList: true }, isLoading: false } as never,
-        rpc: {
-          getRpivTodos: () => ({
-            truncated: false,
-            items: [
-              {
-                id: "1",
-                text: "Verify long todo description wraps cleanly on tap",
-                status: "in_progress",
-                activeForm: "Testing mobile touch wrapping",
-              },
-            ],
-          }),
-        } as never,
-      },
-    );
 
-    const itemButton = await slot.findByRole("button", {
-      name: /Verify long todo description wraps cleanly on tap/,
-    });
-    // Uses kit Button and includes an expand chevron SVG.
-    expect(itemButton.getAttribute("data-slot")).toBe("button");
-    expect(itemButton.querySelectorAll("svg").length).toBeGreaterThanOrEqual(1);
-    expect(itemButton.getAttribute("aria-expanded")).toBe("false");
+    const longText = "Verify long todo description wraps cleanly on tap without clipping";
+    const shortText = "Short task";
+    const renderBanner = () =>
+      renderSlot(
+        { id: "todos", component: banner.component } as never,
+        {},
+        {
+          pluginId: "kitchen-sink",
+          sdk: { subscribe: () => () => {} },
+          composer: { scope: { kind: "thread", threadId: "thr_todo" }, isRunning: false } as never,
+          settings: { values: { expandTodoList: true }, isLoading: false } as never,
+          rpc: {
+            getRpivTodos: () => ({
+              truncated: false,
+              items: [
+                {
+                  id: "1",
+                  text: longText,
+                  status: "in_progress",
+                  activeForm: "Testing mobile touch wrapping",
+                },
+                { id: "2", text: shortText, status: "pending" },
+              ],
+            }),
+          } as never,
+        },
+      );
+
+    // Narrow desktop (700px) with a mouse: rows remain static with hover titles, no expand buttons.
+    setMedia({ compact: true, coarse: false });
+    const fine = renderBanner();
+    await fine.findByText(`#1 ${longText}`);
+    expect(fine.queryByRole("button", { name: new RegExp(longText) })).toBeNull();
+    expect(fine.queryByRole("button", { name: new RegExp(shortText) })).toBeNull();
+    fine.unmount();
+
+    // Coarse pointer: stub ResizeObserver so only the long item reports horizontal truncation.
+    const callbacks = new Set<() => void>();
+    globalThis.ResizeObserver = class {
+      private cb: () => void;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = () => cb([], this as unknown as ResizeObserver);
+      }
+      observe(target: Element) {
+        const isLong = target.textContent?.includes(longText) ?? false;
+        Object.defineProperty(target, "clientWidth", { configurable: true, value: 180 });
+        Object.defineProperty(target, "scrollWidth", {
+          configurable: true,
+          value: isLong ? 320 : 120,
+        });
+        callbacks.add(this.cb);
+        queueMicrotask(this.cb);
+      }
+      unobserve() {}
+      disconnect() {
+        callbacks.delete(this.cb);
+      }
+    } as unknown as typeof ResizeObserver;
+
+    setMedia({ compact: true, coarse: true });
+    const coarse = renderBanner();
+    const longButton = await coarse.findByRole("button", { name: new RegExp(longText) });
+    // Non-truncated item gets no expand button.
+    expect(coarse.queryByRole("button", { name: new RegExp(shortText) })).toBeNull();
+    expect(longButton.getAttribute("aria-expanded")).toBe("false");
 
     // Pointer down cancels focus theft so a phone keyboard stays in the composer.
     const down = new Event("pointerdown", { bubbles: true, cancelable: true });
-    itemButton.dispatchEvent(down);
+    longButton.dispatchEvent(down);
     expect(down.defaultPrevented).toBe(true);
 
-    fireEvent.click(itemButton);
-    expect(itemButton.getAttribute("aria-expanded")).toBe("true");
-    slot.unmount();
+    // Tapping toggles expansion and unwraps the text node.
+    const primarySpan = coarse.getByText(`#1 ${longText}`);
+    const collapsedClasses = primarySpan.className;
+    fireEvent.click(longButton);
+    expect(longButton.getAttribute("aria-expanded")).toBe("true");
+    expect(primarySpan.className).not.toBe(collapsedClasses);
+    coarse.unmount();
   });
 });

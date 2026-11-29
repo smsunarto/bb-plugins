@@ -1,11 +1,5 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
-import {
-  useState,
-  type ComponentPropsWithRef,
-  type ComponentPropsWithoutRef,
-  type ReactNode,
-  type Ref,
-} from "react";
+import type { ComponentPropsWithRef, ComponentPropsWithoutRef, ReactNode, Ref } from "react";
 import { CompactButton } from "../components/ui/button.tsx";
 import {
   DropdownMenu,
@@ -16,6 +10,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../components/ui/dropdown-menu.tsx";
+import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
 import { useResponsiveOverlayBehavior } from "../components/ui/responsive-overlay.tsx";
 import {
   Tooltip,
@@ -32,9 +27,9 @@ import {
 /**
  * An icon button for a card row's `action` slot.
  *
- * Keeps one stable element tree across hover/touch flips so Radix trigger refs
- * never remount, suppresses hover-only tooltips on touch pointers, and enlarges
- * the hit target to 44x44px on coarse pointers at any viewport width.
+ * Keeps one stable element tree across pointer changes so Radix trigger refs
+ * never remount, suppresses hover-only tooltips on coarse pointers, and enlarges
+ * to 44x44px only where bb's own rows grow (`max-md:pointer-coarse`).
  */
 export function RowActionButton({
   icon,
@@ -44,15 +39,11 @@ export function RowActionButton({
   icon: string;
   label: string;
 }) {
-  const { supportsHover } = useResponsiveOverlayBehavior();
-  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const isCoarse = usePointerCoarse();
 
   return (
     <TooltipProvider delayDuration={200}>
-      <Tooltip
-        open={supportsHover ? tooltipOpen : false}
-        onOpenChange={(next) => setTooltipOpen(supportsHover ? next : false)}
-      >
+      <Tooltip open={isCoarse ? false : undefined}>
         <TooltipTrigger asChild>
           <CompactButton
             variant="ghost"
@@ -60,12 +51,12 @@ export function RowActionButton({
             tone="muted"
             aria-label={label}
             {...props}
-            className="shrink-0 pointer-coarse:size-11"
+            className="shrink-0 max-md:pointer-coarse:size-11"
           >
-            <Icon name={icon} aria-hidden className="size-3.5 pointer-coarse:size-4" />
+            <Icon name={icon} aria-hidden className="size-3.5 max-md:pointer-coarse:size-4" />
           </CompactButton>
         </TooltipTrigger>
-        {supportsHover && tooltipOpen ? <TooltipContent>{label}</TooltipContent> : null}
+        {!isCoarse ? <TooltipContent>{label}</TooltipContent> : null}
       </Tooltip>
     </TooltipProvider>
   );
@@ -85,7 +76,8 @@ export function RowMenu({
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
-  const { supportsHover } = useResponsiveOverlayBehavior();
+  const { presentation } = useResponsiveOverlayBehavior();
+  const isCoarse = usePointerCoarse();
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -97,7 +89,7 @@ export function RowMenu({
         mobileTitle={label}
         className="max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] min-w-48 max-w-[min(20rem,calc(100vw-1rem))] overflow-y-auto"
       >
-        {!supportsHover ? (
+        {presentation === "drawer" && isCoarse ? (
           <>
             <DropdownMenuLabel className="text-sm font-medium text-foreground">
               {label}
