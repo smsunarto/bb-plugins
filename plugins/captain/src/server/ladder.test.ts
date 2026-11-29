@@ -3,6 +3,7 @@ import { CAPTAIN_DEADLINE_MS } from "./check.ts";
 import { FALLBACK_HEALTH_DEADLINE_MS, isRateLimit, RETRY_GRACE_MS } from "./fallback.ts";
 import { rungEligibility } from "./ladder.ts";
 import { FALLBACK_CHECK_BUDGET_MS, HEALTH_DEADLINE_MS } from "./rung-checks.ts";
+import { NOTICE } from "./store.ts";
 import {
   captainHost,
   deferred,
@@ -1206,6 +1207,54 @@ describe("rate-limit fallback", () => {
     expect(host.logs().some((entry) => entry.message.includes("check skipped"))).toBe(false);
     expect(host.server.store.fallback(failed)).toMatchObject({ toRung: 2 });
     expect(restartedRung(host)).toBe(2);
+  });
+
+  test("aborting a pass after one fallback's wake is claimed stops the next spawn without losing either wake line", async () => {
+    const { host, as, captainId, failed: first } = await rateLimited(CLAUDE_CAPPED);
+    host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
+    host.pool.status = ALL_READY;
+    const dispatchedSecond = await as(["dispatch", "BBPLUGINS-2", "--role", "Implement", "--json"]);
+    const second = String(json(dispatchedSecond.stdout).results[0]?.["thread"]);
+    host.pool.status = CLAUDE_CAPPED;
+    host.updateThread(second, { status: "error", updatedAt: host.now() });
+    host.events.set(second, host.events.get(first) ?? []);
+    host.retryDecisions.set(second, host.retryDecisions.get(first));
+
+    // Abort the pass as soon as the first fallback claims its wake notice, before the second spawns.
+    const passAbort = new AbortController();
+    const originalClaim = host.server.store.claimNotice.bind(host.server.store);
+    let claimedFirst: string | null = null;
+    const firstKey = NOTICE.fallbackWake(first);
+    const secondKey = NOTICE.fallbackWake(second);
+    host.server.store.claimNotice = (key, at) => {
+      const claimed = originalClaim(key, at);
+      if (claimed && claimedFirst === null && (key === firstKey || key === secondKey)) {
+        claimedFirst = key === firstKey ? first : second;
+        passAbort.abort(new Error("pass deadline"));
+      }
+      return claimed;
+    };
+
+    await host.server.check.pass(passAbort.signal).catch(() => undefined);
+    // Let the in-flight fallback loop settle after `withDeadline` rejected on abort.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(claimedFirst).not.toBeNull();
+    const pending = claimedFirst === first ? second : first;
+    // The second fallback was stopped before spawning, and the first wake still arrived.
+    expect(delegates(host)).toHaveLength(3);
+    expect(host.server.store.fallback(pending)?.newThreadId).toBeNull();
+    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+      expect.stringContaining(String(claimedFirst)),
+    ]);
+
+    // The next pass finishes the second fallback and delivers its wake too.
+    await host.server.check.pass();
+    expect(delegates(host)).toHaveLength(4);
+    const wakes = toCaptain(host, captainId).map((message) => message.text);
+    expect(wakes).toHaveLength(2);
+    expect(wakes.join("\n")).toContain(`BBPLUGINS-1 Implement ${first}`);
+    expect(wakes.join("\n")).toContain(`BBPLUGINS-2 Implement ${second}`);
   });
 
   test("opens nothing while presets or a provider list are unread, then picks the right rung on a later pass", async () => {

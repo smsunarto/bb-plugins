@@ -311,8 +311,7 @@ async function advance(
       deps.store.setFallbackArchived(fallback.failedThreadId);
     }
   } catch (error) {
-    if (signal?.aborted) throw error;
-    // Tasks or bb did not answer: the row keeps what is done, and the next pass resumes it.
+    // Tasks, bb, or a pass abort paused this fallback; keep what is done so earlier claimed wakes still send.
     deps.bb.log.warn(
       `fallback for ${fallback.failedThreadId} paused, next pass retries: ${(error as Error).message}`,
     );
