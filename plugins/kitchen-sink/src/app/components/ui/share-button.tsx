@@ -31,14 +31,28 @@ export function ShareIcon({ className }: { className?: string }) {
 /**
  * Resolve a share handler once per mount and fit `payload` once. Returns `null`
  * when sharing is unavailable or `payload` has neither text nor an http(s) URL.
+ * Ignores a second tap while a share request is still pending.
  */
 export function useShareAction(payload: SharePayload | null | undefined): (() => void) | null {
   const available = React.useMemo(() => canShare(), []);
+  const pendingRef = React.useRef(false);
   const fitted = React.useMemo(
     () => (available && payload ? fitSharePayload(payload) : null),
     [available, payload],
   );
-  return React.useMemo(() => (fitted === null ? null : () => void share(fitted)), [fitted]);
+  return React.useMemo(
+    () =>
+      fitted === null
+        ? null
+        : () => {
+            if (pendingRef.current) return;
+            pendingRef.current = true;
+            void share(fitted).finally(() => {
+              pendingRef.current = false;
+            });
+          },
+    [fitted],
+  );
 }
 
 export interface ShareButtonProps extends Omit<ButtonProps, "asChild"> {
