@@ -1,0 +1,224 @@
+import type { ThreadRequest } from "./types";
+
+export interface ConditionView {
+  kind: string;
+  globs?: string[];
+  labels?: string[];
+  logins?: string[];
+  regex?: string;
+  value?: number;
+}
+
+export interface RuleView {
+  id: string;
+  name: string;
+  repo: string;
+  enabled: boolean;
+  mode: string;
+  triggers: string[];
+  commentKeywords: string[];
+  conditions: ConditionView[];
+  authorTrust: string;
+  requesterTrust: string;
+  prompt: string;
+  request: ThreadRequest | null;
+  dedupe: string;
+  reviewStrategy: string;
+  visibility: string;
+  dangerous: boolean;
+}
+
+export interface RuleDraft {
+  name: string;
+  repo: string;
+  trust: string;
+  requesterTrust: string;
+  mode: string;
+  visibility: string;
+  prompt: string;
+  request: ThreadRequest;
+  triggers: string[];
+  commentKeywords: string;
+  pathGlobs: string;
+  baseBranch: string;
+  excludedAuthors: string;
+}
+
+const DEFAULT_THREAD_REQUEST: ThreadRequest = {
+  projectId: "",
+  providerId: "codex",
+  model: "",
+  permissionMode: "auto",
+};
+
+const SCALAR_DRAFT_KEYS = [
+  "name",
+  "repo",
+  "trust",
+  "requesterTrust",
+  "mode",
+  "visibility",
+  "prompt",
+  "commentKeywords",
+  "pathGlobs",
+  "baseBranch",
+  "excludedAuthors",
+] as const;
+
+function splitCsv(value: string): string[] {
+  return value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+export function usesKeywordTrigger(triggers: readonly string[]): boolean {
+  return triggers.some(
+    (trigger) => trigger === "comment_matches" || trigger === "pr_description_matches",
+  );
+}
+
+export function listensForPullRequests(triggers: readonly string[]): boolean {
+  return triggers.some((trigger) => trigger === "ready_for_review" || trigger === "new_commits");
+}
+
+export function excludedAuthorsValidationError(excludedAuthors: string): string | null {
+  return excludedAuthors.split(",").some((value) => value.trim() === "@")
+    ? "Add a GitHub username after @."
+    : null;
+}
+
+function joinConditionGlobs(conditions: readonly ConditionView[], kind: string): string {
+  return (conditions.find((condition) => condition.kind === kind)?.globs ?? []).join(", ");
+}
+
+function joinExcludedAuthors(conditions: readonly ConditionView[]): string {
+  return conditions
+    .filter((condition) => condition.kind === "exclude_author")
+    .flatMap((condition) => condition.logins ?? [])
+    .join(", ");
+}
+
+export function draftFromRule(rule: RuleView | null): RuleDraft {
+  if (rule === null) {
+    return {
+      name: "",
+      repo: "",
+      trust: "write_access",
+      requesterTrust: "write_access",
+      mode: "shadow",
+      visibility: "visible",
+      prompt: "",
+      request: { ...DEFAULT_THREAD_REQUEST },
+      triggers: ["ready_for_review"],
+      commentKeywords: "",
+      pathGlobs: "",
+      baseBranch: "",
+      excludedAuthors: "",
+    };
+  }
+  return {
+    name: rule.name,
+    repo: rule.repo,
+    trust: rule.authorTrust,
+    requesterTrust: rule.requesterTrust,
+    mode: rule.mode,
+    visibility: rule.visibility,
+    prompt: rule.prompt,
+    request: rule.request ?? { ...DEFAULT_THREAD_REQUEST },
+    triggers: rule.triggers,
+    commentKeywords: rule.commentKeywords.join(", "),
+    pathGlobs: joinConditionGlobs(rule.conditions, "paths"),
+    baseBranch: joinConditionGlobs(rule.conditions, "base_branch"),
+    excludedAuthors: joinExcludedAuthors(rule.conditions),
+  };
+}
+
+export function isDraftDirty(draft: RuleDraft, rule: RuleView | null): boolean {
+  if (rule === null) return false;
+  if (rule.request === null) return true;
+  const baseline = draftFromRule(rule);
+  if (SCALAR_DRAFT_KEYS.some((key) => draft[key] !== baseline[key])) return true;
+  return (
+    JSON.stringify(draft.triggers) !== JSON.stringify(baseline.triggers) ||
+    JSON.stringify(draft.request) !== JSON.stringify(baseline.request)
+  );
+}
+
+export function buildDraftConditions(draft: RuleDraft, rule: RuleView | null): ConditionView[] {
+  const list = (rule?.conditions ?? []).filter(
+    (condition) => !["paths", "base_branch", "exclude_author"].includes(condition.kind),
+  );
+  const globs = splitCsv(draft.pathGlobs);
+  if (globs.length > 0) list.push({ kind: "paths", globs });
+  const bases = splitCsv(draft.baseBranch);
+  if (bases.length > 0) list.push({ kind: "base_branch", globs: bases });
+  const logins = splitCsv(draft.excludedAuthors);
+  if (logins.length > 0) list.push({ kind: "exclude_author", logins });
+  return list;
+}
+
+function hasValidAgentSettings(
+  request: ThreadRequest,
+  existingRequest: ThreadRequest | null,
+): boolean {
+  if (!request.projectId || !request.model) return false;
+  if (request.environment) return true;
+  return existingRequest !== null && request.projectId === existingRequest.projectId;
+}
+
+export function draftToRuleInput(draft: RuleDraft, rule: RuleView | null) {
+  const name = draft.name.trim();
+  if (name.length === 0) {
+    throw new Error("Give the rule a name first");
+  }
+  const repo = draft.repo.trim();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    throw new Error("Repository must look like owner/repo");
+  }
+  if (draft.triggers.length === 0) {
+    throw new Error("Select at least one trigger");
+  }
+  const excludedError = excludedAuthorsValidationError(draft.excludedAuthors);
+  if (excludedError !== null) {
+    throw new Error(excludedError);
+  }
+  const keywords = splitCsv(draft.commentKeywords);
+  const keywordTrigger = usesKeywordTrigger(draft.triggers);
+  if (keywordTrigger && keywords.length === 0) {
+    throw new Error("Add at least one comment or description keyword");
+  }
+  if (!hasValidAgentSettings(draft.request, rule?.request ?? null)) {
+    throw new Error("Choose a project, workspace, and model in Agent settings.");
+  }
+
+  return {
+    name,
+    repo,
+    enabled: rule?.enabled ?? true,
+    mode: draft.mode as "shadow" | "live",
+    triggers: draft.triggers as (
+      | "ready_for_review"
+      | "new_commits"
+      | "new_issue"
+      | "pr_description_matches"
+      | "comment_matches"
+    )[],
+    commentKeywords: keywords,
+    conditions: buildDraftConditions(draft, rule) as never,
+    authorTrust: draft.trust as "org_members" | "write_access" | "past_contributors" | "anyone",
+    requesterTrust: draft.requesterTrust as
+      | "org_members"
+      | "write_access"
+      | "past_contributors"
+      | "anyone",
+    prompt: draft.prompt,
+    request: draft.request,
+    dedupe: (rule?.dedupe ?? (keywordTrigger ? "once_per_trigger_event" : "once_per_pr")) as
+      | "once_per_pr"
+      | "once_per_head_sha"
+      | "once_per_trigger_event",
+    reviewStrategy: (rule?.reviewStrategy ?? "update") as "update",
+    visibility: draft.visibility as "visible" | "hidden",
+  };
+}

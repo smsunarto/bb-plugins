@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   definePluginApp,
   useBbNavigate,
@@ -26,35 +26,18 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ExecutionSettings } from "./execution-settings";
-import type { Run, RunStatus, ThreadRequest } from "./lib/types";
-
-interface ConditionView {
-  kind: string;
-  globs?: string[];
-  labels?: string[];
-  logins?: string[];
-  regex?: string;
-  value?: number;
-}
-
-interface RuleView {
-  id: string;
-  name: string;
-  repo: string;
-  enabled: boolean;
-  mode: string;
-  triggers: string[];
-  commentKeywords: string[];
-  conditions: ConditionView[];
-  authorTrust: string;
-  requesterTrust: string;
-  prompt: string;
-  request: ThreadRequest | null;
-  dedupe: string;
-  reviewStrategy: string;
-  visibility: string;
-  dangerous: boolean;
-}
+import {
+  draftFromRule,
+  draftToRuleInput,
+  excludedAuthorsValidationError,
+  isDraftDirty,
+  listensForPullRequests,
+  usesKeywordTrigger,
+  type ConditionView,
+  type RuleDraft,
+  type RuleView,
+} from "./lib/rule-draft";
+import type { Run, RunStatus } from "./lib/types";
 
 interface CommentView {
   githubId: string | null;
@@ -64,6 +47,20 @@ interface CommentView {
   url: string | null;
   bodyExcerpt: string;
   attribution: string;
+}
+
+/** Assigns stable, collision-free React keys from a semantic key string. */
+function keyedItems<T>(
+  items: readonly T[],
+  baseKey: (item: T) => string,
+): { key: string; item: T }[] {
+  const counts = new Map<string, number>();
+  return items.map((item) => {
+    const base = baseKey(item);
+    const seen = counts.get(base) ?? 0;
+    counts.set(base, seen + 1);
+    return { key: seen === 0 ? base : `${base}#${seen}`, item };
+  });
 }
 
 const TRUST_LABEL: Record<string, string> = {
@@ -275,8 +272,11 @@ function RulesList({
             {rule.commentKeywords.map((keyword) => (
               <Chip key={keyword}>{keyword}</Chip>
             ))}
-            {rule.conditions.map((condition, index) => (
-              <Chip key={index}>{describeCondition(condition)}</Chip>
+            {keyedItems(
+              rule.conditions,
+              (condition) => `${condition.kind}:${describeCondition(condition)}`,
+            ).map(({ key, item: condition }) => (
+              <Chip key={key}>{describeCondition(condition)}</Chip>
             ))}
             <Chip tone={rule.authorTrust === "anyone" ? "warn" : "guard"}>
               {TRUST_LABEL[rule.authorTrust] ?? rule.authorTrust}
@@ -409,270 +409,393 @@ function RunOnTarget({ rule }: { rule: RuleView }) {
   );
 }
 
-interface RuleDraft {
-  name: string;
-  repo: string;
-  trust: string;
-  requesterTrust: string;
-  mode: string;
-  visibility: string;
-  prompt: string;
-  request: ThreadRequest;
-  triggers: string[];
-  commentKeywords: string;
-  pathGlobs: string;
-  baseBranch: string;
-  excludedAuthors: string;
-}
 // BB remounts nav panels when crossing its mobile layout breakpoint. Keep this
 // browser's in-progress editor until Save or Cancel, without writing the rule.
 const ruleDrafts = new Map<string, RuleDraft>();
 let openRule: RuleView | null | "new" = null;
 
+type DraftUpdater = <K extends keyof RuleDraft>(field: K, value: RuleDraft[K]) => void;
+
+function RuleKeywordFields({
+  fieldId,
+  draft,
+  onUpdate,
+}: {
+  fieldId: string;
+  draft: RuleDraft;
+  onUpdate: DraftUpdater;
+}) {
+  if (!usesKeywordTrigger(draft.triggers)) return null;
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
+      <div className="flex min-w-0 flex-col gap-1">
+        <Label
+          htmlFor={`${fieldId}-keywords`}
+          className="text-xs font-semibold text-muted-foreground"
+        >
+          Match keywords
+        </Label>
+        <Input
+          id={`${fieldId}-keywords`}
+          value={draft.commentKeywords}
+          onChange={(event) => onUpdate("commentKeywords", event.target.value)}
+          placeholder="@slopcop, slop check"
+        />
+      </div>
+      {draft.triggers.includes("comment_matches") ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          <Label
+            htmlFor={`${fieldId}-requester`}
+            className="text-xs font-semibold text-muted-foreground"
+          >
+            Who can request a review
+          </Label>
+          <OptionSelect
+            id={`${fieldId}-requester`}
+            value={draft.requesterTrust}
+            onValueChange={(value) => onUpdate("requesterTrust", value)}
+            options={TRUST_OPTIONS}
+            className="text-xs"
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RuleFiltersSection({
+  fieldId,
+  draft,
+  excludedAuthorsError,
+  onUpdate,
+}: {
+  fieldId: string;
+  draft: RuleDraft;
+  excludedAuthorsError: string | null;
+  onUpdate: DraftUpdater;
+}) {
+  const excludedAuthorsId = useId();
+  return (
+    <Collapsible className="border-t border-border pt-4">
+      <CollapsibleTrigger className="cursor-pointer text-sm font-semibold max-md:pointer-coarse:py-2">
+        Filters &amp; author exclusions
+      </CollapsibleTrigger>
+      <CollapsibleContent className="mt-3 flex flex-col gap-3">
+        <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1">
+            <Label
+              htmlFor={`${fieldId}-paths`}
+              className="text-xs font-semibold text-muted-foreground"
+            >
+              Changed paths match (PR only)
+            </Label>
+            <Input
+              id={`${fieldId}-paths`}
+              value={draft.pathGlobs}
+              onChange={(event) => onUpdate("pathGlobs", event.target.value)}
+              placeholder="src/auth/**, src/payments/**"
+            />
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <Label
+              htmlFor={`${fieldId}-branch`}
+              className="text-xs font-semibold text-muted-foreground"
+            >
+              Base branch (PR only)
+            </Label>
+            <Input
+              id={`${fieldId}-branch`}
+              value={draft.baseBranch}
+              onChange={(event) => onUpdate("baseBranch", event.target.value)}
+              placeholder="main"
+            />
+          </div>
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-1">
+          <Label
+            htmlFor={excludedAuthorsId}
+            className="text-xs font-semibold text-muted-foreground"
+          >
+            Exclude PR authors
+          </Label>
+          <Input
+            id={excludedAuthorsId}
+            aria-describedby={`${excludedAuthorsId}-hint`}
+            aria-invalid={excludedAuthorsError !== null}
+            value={draft.excludedAuthors}
+            onChange={(event) => onUpdate("excludedAuthors", event.target.value)}
+            placeholder="username, dependabot[bot]"
+          />
+          <span id={`${excludedAuthorsId}-hint`} className="text-xs text-muted-foreground">
+            Comma-separated GitHub usernames, with or without @. Matches ignore case. Leave empty to
+            review all qualifying authors.
+          </span>
+          {excludedAuthorsError !== null ? (
+            <span role="alert" className="text-xs text-destructive-text">
+              {excludedAuthorsError}
+            </span>
+          ) : null}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function RuleAuthorTrustSection({
+  fieldId,
+  trust,
+  onTrustChange,
+}: {
+  fieldId: string;
+  trust: string;
+  onTrustChange: (value: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Label htmlFor={`${fieldId}-trust`} className="text-sm font-semibold">
+          PR authors
+        </Label>
+        <span className="flex-1" />
+        <OptionSelect
+          id={`${fieldId}-trust`}
+          value={trust}
+          onValueChange={onTrustChange}
+          options={TRUST_OPTIONS}
+          className="h-7 w-auto text-xs"
+        />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Past contributors have had a commit merged into the repository.
+      </p>
+      {trust === "anyone" ? (
+        <p className="mt-2 rounded-md bg-surface-attention p-2 text-xs leading-relaxed">
+          <b className="text-warning-text">!</b> Pull request rules can check out unvetted code from
+          strangers. Issue text can also carry prompt injection. Use the narrowest suitable
+          permission mode below.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function RuleEditorFooter({
+  rule,
+  saving,
+  saveError,
+  dangerous,
+  onDelete,
+  onCancel,
+}: {
+  rule: RuleView | null;
+  saving: boolean;
+  saveError: string | null;
+  dangerous: boolean;
+  onDelete: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="sticky bottom-0 -mx-1 flex flex-wrap items-center gap-2 border-t border-border bg-background px-1 py-3">
+      {saveError ? (
+        <p role="alert" className="w-full text-sm text-destructive-text">
+          {saveError}
+        </p>
+      ) : null}
+      {dangerous ? (
+        <span className="text-xs text-warning-text">Live reviews from any author</span>
+      ) : null}
+      {rule ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={saving}
+          className="text-destructive-text"
+          onClick={onDelete}
+        >
+          Delete rule
+        </Button>
+      ) : null}
+      <span className="flex-1" />
+      <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={saving}>
+        Cancel
+      </Button>
+      <Button type="submit" size="sm" disabled={saving}>
+        {saving ? "Saving…" : "Save rule"}
+      </Button>
+    </div>
+  );
+}
+
+function RuleCoreFields({
+  fieldId,
+  draft,
+  onUpdate,
+}: {
+  fieldId: string;
+  draft: RuleDraft;
+  onUpdate: DraftUpdater;
+}) {
+  return (
+    <>
+      <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <Label
+            htmlFor={`${fieldId}-name`}
+            className="text-xs font-semibold text-muted-foreground"
+          >
+            Rule name
+          </Label>
+          <Input
+            id={`${fieldId}-name`}
+            value={draft.name}
+            onChange={(event) => onUpdate("name", event.target.value)}
+            placeholder="security-sweep"
+          />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <Label
+            htmlFor={`${fieldId}-repo`}
+            className="text-xs font-semibold text-muted-foreground"
+          >
+            Repository
+          </Label>
+          <Input
+            id={`${fieldId}-repo`}
+            value={draft.repo}
+            onChange={(event) => onUpdate("repo", event.target.value)}
+            placeholder="owner/repo"
+          />
+        </div>
+      </div>
+
+      <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <Label
+            htmlFor={`${fieldId}-mode`}
+            className="text-xs font-semibold text-muted-foreground"
+          >
+            Review mode
+          </Label>
+          <OptionSelect
+            id={`${fieldId}-mode`}
+            value={draft.mode}
+            onValueChange={(value) => onUpdate("mode", value)}
+            options={[
+              ["shadow", "Shadow — review without posting"],
+              ["live", "Live — post to GitHub"],
+            ]}
+          />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <Label
+            htmlFor={`${fieldId}-visibility`}
+            className="text-xs font-semibold text-muted-foreground"
+          >
+            Review threads
+          </Label>
+          <OptionSelect
+            id={`${fieldId}-visibility`}
+            value={draft.visibility}
+            onValueChange={(value) => onUpdate("visibility", value)}
+            options={[
+              ["visible", "Show in sidebar"],
+              ["hidden", "Hide from sidebar"],
+            ]}
+          />
+        </div>
+      </div>
+      <div className="flex min-w-0 flex-col gap-1">
+        <h3 className="text-sm font-semibold">Run when</h3>
+        <ToggleGroup
+          type="multiple"
+          size="sm"
+          variant="outline"
+          value={draft.triggers}
+          onValueChange={(value) => onUpdate("triggers", value)}
+          className="flex-wrap justify-start"
+        >
+          {Object.entries(TRIGGER_LABEL).map(([trigger, text]) => (
+            <ToggleGroupItem key={trigger} value={trigger} className="text-xs">
+              {text}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      </div>
+    </>
+  );
+}
+
 function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
   const fieldId = useId();
   const draftKey = rule?.id ?? "new";
-  const draft = ruleDrafts.get(draftKey);
-  const [name, setName] = useState(draft?.name ?? rule?.name ?? "");
-  const [repo, setRepo] = useState(draft?.repo ?? rule?.repo ?? "");
-  const [trust, setTrust] = useState(draft?.trust ?? rule?.authorTrust ?? "write_access");
-  const [requesterTrust, setRequesterTrust] = useState(
-    draft?.requesterTrust ?? rule?.requesterTrust ?? "write_access",
-  );
-  const [mode, setMode] = useState(draft?.mode ?? rule?.mode ?? "shadow");
-  const [visibility, setVisibility] = useState(draft?.visibility ?? rule?.visibility ?? "visible");
-
-  const [prompt, setPrompt] = useState(draft?.prompt ?? rule?.prompt ?? "");
-  const [request, setRequest] = useState<ThreadRequest>(
-    draft?.request ??
-      rule?.request ?? {
-        projectId: "",
-        providerId: "codex",
-        model: "",
-        permissionMode: "auto",
-      },
+  const [draft, setDraft] = useState<RuleDraft>(
+    () => ruleDrafts.get(draftKey) ?? draftFromRule(rule),
   );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [triggers, setTriggers] = useState<string[]>(
-    draft?.triggers ?? rule?.triggers ?? ["ready_for_review"],
-  );
-  const [commentKeywords, setCommentKeywords] = useState(
-    draft?.commentKeywords ?? (rule?.commentKeywords ?? []).join(", "),
-  );
-  const [pathGlobs, setPathGlobs] = useState<string>(
-    draft?.pathGlobs ??
-      (rule?.conditions.find((condition) => condition.kind === "paths")?.globs ?? []).join(", "),
-  );
-  const [baseBranch, setBaseBranch] = useState<string>(
-    draft?.baseBranch ??
-      (rule?.conditions.find((condition) => condition.kind === "base_branch")?.globs ?? []).join(
-        ", ",
-      ),
-  );
-  const excludedAuthorsId = useId();
-  const [excludedAuthors, setExcludedAuthors] = useState(
-    () =>
-      draft?.excludedAuthors ??
-      (rule?.conditions ?? [])
-        .filter((condition) => condition.kind === "exclude_author")
-        .flatMap((condition) => condition.logins ?? [])
-        .join(", "),
-  );
-  const excludedAuthorsError = excludedAuthors.split(",").some((value) => value.trim() === "@")
-    ? "Add a GitHub username after @."
-    : null;
 
   useEffect(() => {
-    ruleDrafts.set(draftKey, {
-      name,
-      repo,
-      trust,
-      requesterTrust,
-      mode,
-      visibility,
-      prompt,
-      request,
-      triggers,
-      commentKeywords,
-      pathGlobs,
-      baseBranch,
-      excludedAuthors,
-    });
-  }, [
-    draftKey,
-    name,
-    repo,
-    trust,
-    requesterTrust,
-    mode,
-    visibility,
-    prompt,
-    request,
-    triggers,
-    commentKeywords,
-    pathGlobs,
-    baseBranch,
-    excludedAuthors,
-  ]);
+    ruleDrafts.set(draftKey, draft);
+  }, [draftKey, draft]);
 
-  const conditions = useMemo(() => {
-    const list = (rule?.conditions ?? []).filter(
-      (condition) => !["paths", "base_branch", "exclude_author"].includes(condition.kind),
-    );
-    const globs = pathGlobs
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-    if (globs.length > 0) list.push({ kind: "paths", globs });
-    const bases = baseBranch
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-    if (bases.length > 0) list.push({ kind: "base_branch", globs: bases });
-    const logins = excludedAuthors
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-    if (logins.length > 0) list.push({ kind: "exclude_author", logins });
-    return list;
-  }, [rule, pathGlobs, baseBranch, excludedAuthors]);
+  const updateDraft = useCallback<DraftUpdater>((field, value) => {
+    setDraft((current) => ({ ...current, [field]: value }));
+  }, []);
 
-  const listensForPullRequests = triggers.some(
-    (trigger) => trigger === "ready_for_review" || trigger === "new_commits",
-  );
-  const dangerous = trust === "anyone" && mode === "live" && listensForPullRequests;
-
-  const hasUnsavedChanges =
-    rule !== null &&
-    (name !== rule.name ||
-      repo !== rule.repo ||
-      prompt !== rule.prompt ||
-      mode !== rule.mode ||
-      visibility !== rule.visibility ||
-      trust !== rule.authorTrust ||
-      requesterTrust !== rule.requesterTrust ||
-      JSON.stringify(triggers) !== JSON.stringify(rule.triggers) ||
-      pathGlobs !==
-        (rule.conditions.find((condition) => condition.kind === "paths")?.globs ?? []).join(", ") ||
-      baseBranch !==
-        (rule.conditions.find((condition) => condition.kind === "base_branch")?.globs ?? []).join(
-          ", ",
-        ) ||
-      excludedAuthors !==
-        rule.conditions
-          .filter((condition) => condition.kind === "exclude_author")
-          .flatMap((condition) => condition.logins ?? [])
-          .join(", ") ||
-      commentKeywords !== rule.commentKeywords.join(", ") ||
-      JSON.stringify(request) !== JSON.stringify(rule.request));
+  const excludedAuthorsError = excludedAuthorsValidationError(draft.excludedAuthors);
+  const dangerous =
+    draft.trust === "anyone" && draft.mode === "live" && listensForPullRequests(draft.triggers);
+  const hasUnsavedChanges = isDraftDirty(draft, rule);
 
   const handleSubmit = useCallback(async () => {
-    if (name.trim().length === 0) {
-      throw new Error("Give the rule a name first");
-    }
-    if (!/^[\w.-]+\/[\w.-]+$/.test(repo.trim())) {
-      throw new Error("Repository must look like owner/repo");
-    }
-    if (triggers.length === 0) {
-      throw new Error("Select at least one trigger");
-    }
-    if (excludedAuthorsError !== null) {
-      throw new Error(excludedAuthorsError);
-    }
-    const keywords = commentKeywords
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-    const usesKeywordTrigger = triggers.some((trigger) =>
-      ["comment_matches", "pr_description_matches"].includes(trigger),
-    );
-    if (usesKeywordTrigger && keywords.length === 0) {
-      throw new Error("Add at least one comment or description keyword");
-    }
-    if (
-      !request.projectId ||
-      !request.model ||
-      (!request.environment && (!rule?.request || request.projectId !== rule.request.projectId))
-    ) {
-      throw new Error("Choose a project, workspace, and model in Agent settings.");
-    }
-    await rpc.call("saveRule", {
-      id: rule?.id ?? null,
-      rule: {
-        name: name.trim(),
-        repo: repo.trim(),
-        enabled: rule?.enabled ?? true,
-        mode: mode as "shadow" | "live",
-        triggers: triggers as (
-          | "ready_for_review"
-          | "new_commits"
-          | "new_issue"
-          | "pr_description_matches"
-          | "comment_matches"
-        )[],
-        commentKeywords: keywords,
-        conditions: conditions as never,
-        authorTrust: trust as "org_members" | "write_access" | "past_contributors" | "anyone",
-        requesterTrust: requesterTrust as
-          | "org_members"
-          | "write_access"
-          | "past_contributors"
-          | "anyone",
-        prompt,
-        request,
-        dedupe: (rule?.dedupe ??
-          (usesKeywordTrigger ? "once_per_trigger_event" : "once_per_pr")) as
-          | "once_per_pr"
-          | "once_per_head_sha"
-          | "once_per_trigger_event",
-        reviewStrategy: (rule?.reviewStrategy ?? "update") as "update",
-        visibility: visibility as "visible" | "hidden",
-      },
-    });
+    const input = draftToRuleInput(draft, rule);
+    await rpc.call("saveRule", { id: rule?.id ?? null, rule: input });
     toast.success(
-      mode === "shadow"
-        ? `Saved '${name}' in shadow mode — it reviews but posts nothing.`
-        : `Saved '${name}' — it will post reviews to ${repo}.`,
+      draft.mode === "shadow"
+        ? `Saved '${draft.name}' in shadow mode — it reviews but posts nothing.`
+        : `Saved '${draft.name}' — it will post reviews to ${draft.repo}.`,
     );
     onDone();
-  }, [
-    commentKeywords,
-    conditions,
-    excludedAuthorsError,
-    mode,
-    name,
-    onDone,
-    repo,
-    requesterTrust,
-    rpc,
-    rule,
-    triggers,
-    trust,
-    visibility,
-    prompt,
-    request,
-  ]);
+  }, [draft, onDone, rpc, rule]);
+
+  const onFormSubmit = useCallback(
+    async (event: React.FormEvent) => {
+      event.preventDefault();
+      if (saving) return;
+      setSaving(true);
+      setSaveError(null);
+      try {
+        await handleSubmit();
+      } catch (error: unknown) {
+        setSaveError(
+          error instanceof Error ? error.message : "Could not save the rule. Try again.",
+        );
+      } finally {
+        setSaving(false);
+      }
+    },
+    [handleSubmit, saving],
+  );
+
+  const handleDelete = useCallback(async () => {
+    if (rule === null) return;
+    setSaving(true);
+    try {
+      await rpc.call("deleteRule", { id: rule.id });
+      onDone();
+    } catch (error: unknown) {
+      setSaveError(error instanceof Error ? error.message : "Could not delete the rule.");
+    } finally {
+      setSaving(false);
+    }
+  }, [onDone, rpc, rule]);
 
   return (
     <div className="@container min-w-0">
-      <form
-        className="flex min-w-0 flex-col gap-5"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (saving) return;
-          setSaving(true);
-          setSaveError(null);
-          void handleSubmit()
-            .catch((error: unknown) => {
-              setSaveError(
-                error instanceof Error ? error.message : "Could not save the rule. Try again.",
-              );
-            })
-            .finally(() => setSaving(false));
-        }}
-      >
+      <form className="flex min-w-0 flex-col gap-5" onSubmit={(event) => void onFormSubmit(event)}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold">{rule ? "Edit rule" : "New rule"}</h2>
           <span className="text-xs text-muted-foreground">
@@ -680,219 +803,24 @@ function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => voi
           </span>
         </div>
         <fieldset disabled={saving} className="contents">
-          <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-1">
-              <Label
-                htmlFor={`${fieldId}-name`}
-                className="text-xs font-semibold text-muted-foreground"
-              >
-                Rule name
-              </Label>
-              <Input
-                id={`${fieldId}-name`}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="security-sweep"
-              />
-            </div>
-            <div className="flex min-w-0 flex-col gap-1">
-              <Label
-                htmlFor={`${fieldId}-repo`}
-                className="text-xs font-semibold text-muted-foreground"
-              >
-                Repository
-              </Label>
-              <Input
-                id={`${fieldId}-repo`}
-                value={repo}
-                onChange={(event) => setRepo(event.target.value)}
-                placeholder="owner/repo"
-              />
-            </div>
-          </div>
+          <RuleCoreFields fieldId={fieldId} draft={draft} onUpdate={updateDraft} />
+          <RuleKeywordFields fieldId={fieldId} draft={draft} onUpdate={updateDraft} />
+          <RuleFiltersSection
+            fieldId={fieldId}
+            draft={draft}
+            excludedAuthorsError={excludedAuthorsError}
+            onUpdate={updateDraft}
+          />
+          <RuleAuthorTrustSection
+            fieldId={fieldId}
+            trust={draft.trust}
+            onTrustChange={(value) => updateDraft("trust", value)}
+          />
 
-          <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-1">
-              <Label
-                htmlFor={`${fieldId}-mode`}
-                className="text-xs font-semibold text-muted-foreground"
-              >
-                Review mode
-              </Label>
-              <OptionSelect
-                id={`${fieldId}-mode`}
-                value={mode}
-                onValueChange={setMode}
-                options={[
-                  ["shadow", "Shadow — review without posting"],
-                  ["live", "Live — post to GitHub"],
-                ]}
-              />
-            </div>
-            <div className="flex min-w-0 flex-col gap-1">
-              <Label
-                htmlFor={`${fieldId}-visibility`}
-                className="text-xs font-semibold text-muted-foreground"
-              >
-                Review threads
-              </Label>
-              <OptionSelect
-                id={`${fieldId}-visibility`}
-                value={visibility}
-                onValueChange={setVisibility}
-                options={[
-                  ["visible", "Show in sidebar"],
-                  ["hidden", "Hide from sidebar"],
-                ]}
-              />
-            </div>
-          </div>
-          <div className="flex min-w-0 flex-col gap-1">
-            <h3 className="text-sm font-semibold">Run when</h3>
-            <ToggleGroup
-              type="multiple"
-              size="sm"
-              variant="outline"
-              value={triggers}
-              onValueChange={setTriggers}
-              className="flex-wrap justify-start"
-            >
-              {Object.entries(TRIGGER_LABEL).map(([trigger, text]) => (
-                <ToggleGroupItem key={trigger} value={trigger} className="text-xs">
-                  {text}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </div>
-
-          {triggers.some((trigger) =>
-            ["comment_matches", "pr_description_matches"].includes(trigger),
-          ) ? (
-            <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
-              <div className="flex min-w-0 flex-col gap-1">
-                <Label
-                  htmlFor={`${fieldId}-keywords`}
-                  className="text-xs font-semibold text-muted-foreground"
-                >
-                  Match keywords
-                </Label>
-                <Input
-                  id={`${fieldId}-keywords`}
-                  value={commentKeywords}
-                  onChange={(event) => setCommentKeywords(event.target.value)}
-                  placeholder="@slopcop, slop check"
-                />
-              </div>
-              {triggers.includes("comment_matches") ? (
-                <div className="flex min-w-0 flex-col gap-1">
-                  <Label
-                    htmlFor={`${fieldId}-requester`}
-                    className="text-xs font-semibold text-muted-foreground"
-                  >
-                    Who can request a review
-                  </Label>
-                  <OptionSelect
-                    id={`${fieldId}-requester`}
-                    value={requesterTrust}
-                    onValueChange={setRequesterTrust}
-                    options={TRUST_OPTIONS}
-                    className="text-xs"
-                  />
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          <Collapsible className="border-t border-border pt-4">
-            <CollapsibleTrigger className="cursor-pointer text-sm font-semibold max-md:pointer-coarse:py-2">
-              Filters &amp; author exclusions
-            </CollapsibleTrigger>
-            <CollapsibleContent className="mt-3 flex flex-col gap-3">
-              <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
-                <div className="flex min-w-0 flex-col gap-1">
-                  <Label
-                    htmlFor={`${fieldId}-paths`}
-                    className="text-xs font-semibold text-muted-foreground"
-                  >
-                    Changed paths match (PR only)
-                  </Label>
-                  <Input
-                    id={`${fieldId}-paths`}
-                    value={pathGlobs}
-                    onChange={(event) => setPathGlobs(event.target.value)}
-                    placeholder="src/auth/**, src/payments/**"
-                  />
-                </div>
-                <div className="flex min-w-0 flex-col gap-1">
-                  <Label
-                    htmlFor={`${fieldId}-branch`}
-                    className="text-xs font-semibold text-muted-foreground"
-                  >
-                    Base branch (PR only)
-                  </Label>
-                  <Input
-                    id={`${fieldId}-branch`}
-                    value={baseBranch}
-                    onChange={(event) => setBaseBranch(event.target.value)}
-                    placeholder="main"
-                  />
-                </div>
-              </div>
-
-              <div className="flex min-w-0 flex-col gap-1">
-                <Label
-                  htmlFor={excludedAuthorsId}
-                  className="text-xs font-semibold text-muted-foreground"
-                >
-                  Exclude PR authors
-                </Label>
-                <Input
-                  id={excludedAuthorsId}
-                  aria-describedby={`${excludedAuthorsId}-hint`}
-                  aria-invalid={excludedAuthorsError !== null}
-                  value={excludedAuthors}
-                  onChange={(event) => setExcludedAuthors(event.target.value)}
-                  placeholder="username, dependabot[bot]"
-                />
-                <span id={`${excludedAuthorsId}-hint`} className="text-xs text-muted-foreground">
-                  Comma-separated GitHub usernames, with or without @. Matches ignore case. Leave
-                  empty to review all qualifying authors.
-                </span>
-                {excludedAuthorsError !== null ? (
-                  <span role="alert" className="text-xs text-destructive-text">
-                    {excludedAuthorsError}
-                  </span>
-                ) : null}
-              </div>
-            </CollapsibleContent>
-          </Collapsible>
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Label htmlFor={`${fieldId}-trust`} className="text-sm font-semibold">
-                PR authors
-              </Label>
-              <span className="flex-1" />
-              <OptionSelect
-                id={`${fieldId}-trust`}
-                value={trust}
-                onValueChange={setTrust}
-                options={TRUST_OPTIONS}
-                className="h-7 w-auto text-xs"
-              />
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Past contributors have had a commit merged into the repository.
-            </p>
-            {trust === "anyone" ? (
-              <p className="mt-2 rounded-md bg-surface-attention p-2 text-xs leading-relaxed">
-                <b className="text-warning-text">!</b> Pull request rules can check out unvetted
-                code from strangers. Issue text can also carry prompt injection. Use the narrowest
-                suitable permission mode below.
-              </p>
-            ) : null}
-          </div>
-
-          <ExecutionSettings value={request} onChange={setRequest} />
+          <ExecutionSettings
+            value={draft.request}
+            onChange={(value) => updateDraft("request", value)}
+          />
           <div className="flex min-w-0 flex-col gap-2">
             <Label htmlFor={`${fieldId}-prompt`} className="text-sm font-semibold">
               Review instructions
@@ -901,53 +829,21 @@ function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => voi
               id={`${fieldId}-prompt`}
               aria-label="Review instructions"
               readOnly={saving}
-              value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
+              value={draft.prompt}
+              onChange={(event) => updateDraft("prompt", event.target.value)}
               className="min-h-32 w-full resize-y text-sm leading-relaxed"
               placeholder="What should the agent check and report?"
             />
           </div>
         </fieldset>
-        <div className="sticky bottom-0 -mx-1 flex flex-wrap items-center gap-2 border-t border-border bg-background px-1 py-3">
-          {saveError ? (
-            <p role="alert" className="w-full text-sm text-destructive-text">
-              {saveError}
-            </p>
-          ) : null}
-          {dangerous ? (
-            <span className="text-xs text-warning-text">Live reviews from any author</span>
-          ) : null}
-          {rule ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={saving}
-              className="text-destructive-text"
-              onClick={() => {
-                setSaving(true);
-                void rpc
-                  .call("deleteRule", { id: rule.id })
-                  .then(onDone)
-                  .catch((error: unknown) => {
-                    setSaveError(
-                      error instanceof Error ? error.message : "Could not delete the rule.",
-                    );
-                  })
-                  .finally(() => setSaving(false));
-              }}
-            >
-              Delete rule
-            </Button>
-          ) : null}
-          <span className="flex-1" />
-          <Button type="button" variant="outline" size="sm" onClick={onDone} disabled={saving}>
-            Cancel
-          </Button>
-          <Button type="submit" size="sm" disabled={saving}>
-            {saving ? "Saving…" : "Save rule"}
-          </Button>
-        </div>
+        <RuleEditorFooter
+          rule={rule}
+          saving={saving}
+          saveError={saveError}
+          dangerous={dangerous}
+          onDelete={() => void handleDelete()}
+          onCancel={onDone}
+        />
       </form>
       {rule ? (
         <Collapsible className="mt-4 border-t border-border pt-4">
@@ -1004,32 +900,30 @@ function Activity({ runs }: { runs: Run[] }) {
   }, []);
 
   const loadComments = useCallback(
-    (runId: string) => {
+    async (runId: string) => {
       const seq = (commentSeqRef.current[runId] ?? 0) + 1;
       commentSeqRef.current[runId] = seq;
       setCommentsLoading((current) => ({ ...current, [runId]: true }));
       setCommentsError((current) => ({ ...current, [runId]: null }));
-      void rpc
-        .call("getRunComments", { runId })
-        .then((result) => {
-          if (!mountedRef.current || commentSeqRef.current[runId] !== seq) return;
-          setComments((current) => ({
-            ...current,
-            [runId]: result.comments as CommentView[],
-          }));
-          setCommentsError((current) => ({ ...current, [runId]: null }));
-        })
-        .catch((error: unknown) => {
-          if (!mountedRef.current || commentSeqRef.current[runId] !== seq) return;
-          setCommentsError((current) => ({
-            ...current,
-            [runId]: errorMessage(error, "Could not load comments."),
-          }));
-        })
-        .finally(() => {
-          if (!mountedRef.current || commentSeqRef.current[runId] !== seq) return;
+      try {
+        const result = await rpc.call("getRunComments", { runId });
+        if (!mountedRef.current || commentSeqRef.current[runId] !== seq) return;
+        setComments((current) => ({
+          ...current,
+          [runId]: result.comments as CommentView[],
+        }));
+        setCommentsError((current) => ({ ...current, [runId]: null }));
+      } catch (error: unknown) {
+        if (!mountedRef.current || commentSeqRef.current[runId] !== seq) return;
+        setCommentsError((current) => ({
+          ...current,
+          [runId]: errorMessage(error, "Could not load comments."),
+        }));
+      } finally {
+        if (mountedRef.current && commentSeqRef.current[runId] === seq) {
           setCommentsLoading((current) => ({ ...current, [runId]: false }));
-        });
+        }
+      }
     },
     [rpc],
   );
@@ -1038,7 +932,7 @@ function Activity({ runs }: { runs: Run[] }) {
     const nextExpanded = expanded === runId ? null : runId;
     setExpanded(nextExpanded);
     if (nextExpanded !== null && comments[runId] === undefined && !commentsLoading[runId]) {
-      loadComments(runId);
+      void loadComments(runId);
     }
   };
 
@@ -1107,13 +1001,18 @@ function Activity({ runs }: { runs: Run[] }) {
                   {commentsError[run.id] ? (
                     <LoadError
                       message={commentsError[run.id] as string}
-                      onRetry={() => loadComments(run.id)}
+                      onRetry={() => void loadComments(run.id)}
                     />
                   ) : null}
-                  {(comments[run.id] ?? []).map((comment, index) => (
+                  {keyedItems(
+                    comments[run.id] ?? [],
+                    (comment) =>
+                      comment.githubId ??
+                      `${comment.kind}:${comment.path ?? ""}:${comment.line ?? ""}:${comment.bodyExcerpt}`,
+                  ).map(({ key, item: comment }) => (
                     // Below 480px the path and the excerpt each take a full line; wider,
                     // the excerpt drops below a long path rather than shrink to a sliver.
-                    <div key={index} className="flex flex-wrap gap-x-2 gap-y-1 text-xs">
+                    <div key={key} className="flex flex-wrap gap-x-2 gap-y-1 text-xs">
                       <span className="min-w-[56px] shrink-0 rounded border border-border px-1 text-center font-mono text-subtle-foreground">
                         {comment.kind}
                       </span>
@@ -1153,151 +1052,252 @@ function Activity({ runs }: { runs: Run[] }) {
 const ACCOUNT_LABEL =
   "min-w-0 flex-1 truncate text-right text-xs @max-[28rem]/panel:order-last @max-[28rem]/panel:basis-full @max-[28rem]/panel:text-left";
 
-function SlopCopPanel() {
-  const rpc = useRpc<typeof rpcContract>();
-  const connectionState = useRealtimeConnectionState();
-  const [tab, setTab] = useState<"rules" | "activity">("rules");
-  const [editing, setEditing] = useState<RuleView | null | "new">(() => openRule);
-  const [rules, setRules] = useState<RuleView[]>([]);
-  const [rulesLoaded, setRulesLoaded] = useState(false);
-  const [rulesLoading, setRulesLoading] = useState(true);
-  const [rulesError, setRulesError] = useState<string | null>(null);
-  const [runs, setRuns] = useState<Run[]>([]);
-  const [runsLoaded, setRunsLoaded] = useState(false);
-  const [runsLoading, setRunsLoading] = useState(true);
-  const [runsError, setRunsError] = useState<string | null>(null);
-  const [ghLogin, setGhLogin] = useState<string | null>(null);
-  const [statusState, setStatusState] = useState<"loading" | "ready" | "error">("loading");
-  const [statusError, setStatusError] = useState<string | null>(null);
+function GhStatusLabel({
+  statusState,
+  statusError,
+  ghLogin,
+  onRetry,
+}: {
+  statusState: "loading" | "ready" | "error";
+  statusError: string | null;
+  ghLogin: string | null;
+  onRetry: () => void;
+}) {
+  if (statusState === "loading") {
+    return <span className={`${ACCOUNT_LABEL} text-subtle-foreground`}>Checking gh…</span>;
+  }
+  if (statusState === "error") {
+    return (
+      <span className={`${ACCOUNT_LABEL} text-destructive-text`} title={statusError ?? undefined}>
+        gh status unavailable{" "}
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          className="h-auto p-0 text-xs text-destructive-text underline"
+          onClick={onRetry}
+        >
+          Retry
+        </Button>
+      </span>
+    );
+  }
+  if (ghLogin === null) {
+    return <span className={`${ACCOUNT_LABEL} text-warning-text`}>gh not authenticated</span>;
+  }
+  return (
+    <span className={`${ACCOUNT_LABEL} text-subtle-foreground`} title={`gh: ${ghLogin}`}>
+      gh: {ghLogin}
+    </span>
+  );
+}
 
+function useMountedRef() {
   const mountedRef = useRef(true);
-  const rulesSeqRef = useRef(0);
-  const runsSeqRef = useRef(0);
-  const runsInFlightRef = useRef(false);
-  const runsQueuedRef = useRef(false);
-  const statusSeqRef = useRef(0);
-  const prevConnectionStateRef = useRef(connectionState);
-  const hasConnectedRef = useRef(connectionState === "connected");
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
   }, []);
+  return mountedRef;
+}
 
-  const loadRules = useCallback(() => {
-    const seq = ++rulesSeqRef.current;
-    void rpc
-      .call("listRules", null)
-      .then((result) => {
-        if (!mountedRef.current || rulesSeqRef.current !== seq) return;
-        setRules(result.rules as RuleView[]);
-        setRulesLoaded(true);
-        setRulesError(null);
-      })
-      .catch((error: unknown) => {
-        if (!mountedRef.current || rulesSeqRef.current !== seq) return;
-        setRulesError(errorMessage(error, "Could not load rules."));
-      })
-      .finally(() => {
-        if (!mountedRef.current || rulesSeqRef.current !== seq) return;
-        setRulesLoading(false);
-      });
-  }, [rpc]);
+function useRulesLoader(
+  rpc: ReturnType<typeof useRpc<typeof rpcContract>>,
+  mountedRef: React.RefObject<boolean>,
+) {
+  const [rules, setRules] = useState<RuleView[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
-  const retryRules = useCallback(() => {
-    setRulesLoading(true);
-    setRulesError(null);
-    loadRules();
-  }, [loadRules]);
+  const load = useCallback(async () => {
+    const seq = ++seqRef.current;
+    try {
+      const result = await rpc.call("listRules", null);
+      if (!mountedRef.current || seqRef.current !== seq) return;
+      setRules(result.rules as RuleView[]);
+      setLoaded(true);
+      setError(null);
+    } catch (caught: unknown) {
+      if (!mountedRef.current || seqRef.current !== seq) return;
+      setError(errorMessage(caught, "Could not load rules."));
+    } finally {
+      if (mountedRef.current && seqRef.current === seq) {
+        setLoading(false);
+      }
+    }
+  }, [mountedRef, rpc]);
 
-  const loadRuns = useCallback(
+  const retry = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    void load();
+  }, [load]);
+
+  return { rules, loaded, loading, error, load, retry };
+}
+
+function useRunsLoader(
+  rpc: ReturnType<typeof useRpc<typeof rpcContract>>,
+  mountedRef: React.RefObject<boolean>,
+) {
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const queuedRef = useRef(false);
+
+  const load = useCallback(
     (coalesce: boolean) => {
-      function run(shouldCoalesce: boolean) {
-        if (shouldCoalesce && runsInFlightRef.current) {
-          runsQueuedRef.current = true;
+      async function run(shouldCoalesce: boolean) {
+        if (shouldCoalesce && inFlightRef.current) {
+          queuedRef.current = true;
           return;
         }
-        runsInFlightRef.current = true;
-        const seq = ++runsSeqRef.current;
-        void rpc
-          .call("listRuns", { limit: 50 })
-          .then((result) => {
-            if (!mountedRef.current || runsSeqRef.current !== seq) return;
-            setRuns(result.runs);
-            setRunsLoaded(true);
-            setRunsError(null);
-          })
-          .catch((error: unknown) => {
-            if (!mountedRef.current || runsSeqRef.current !== seq) return;
-            setRunsError(errorMessage(error, "Could not load runs."));
-          })
-          .finally(() => {
-            if (runsSeqRef.current === seq) {
-              runsInFlightRef.current = false;
+        inFlightRef.current = true;
+        const seq = ++seqRef.current;
+        try {
+          const result = await rpc.call("listRuns", { limit: 50 });
+          if (!mountedRef.current || seqRef.current !== seq) return;
+          setRuns(result.runs);
+          setLoaded(true);
+          setError(null);
+        } catch (caught: unknown) {
+          if (!mountedRef.current || seqRef.current !== seq) return;
+          setError(errorMessage(caught, "Could not load runs."));
+        } finally {
+          if (seqRef.current === seq) {
+            inFlightRef.current = false;
+          }
+          if (mountedRef.current) {
+            if (queuedRef.current && !inFlightRef.current) {
+              queuedRef.current = false;
+              void run(true);
+            } else if (seqRef.current === seq) {
+              setLoading(false);
             }
-            if (!mountedRef.current) return;
-            if (runsQueuedRef.current && !runsInFlightRef.current) {
-              runsQueuedRef.current = false;
-              run(true);
-              return;
-            }
-            if (runsSeqRef.current === seq) {
-              setRunsLoading(false);
-            }
-          });
+          }
+        }
       }
-      run(coalesce);
+      void run(coalesce);
     },
-    [rpc],
+    [mountedRef, rpc],
   );
 
-  const retryRuns = useCallback(() => {
-    setRunsLoading(true);
-    setRunsError(null);
-    loadRuns(false);
-  }, [loadRuns]);
+  const retry = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    void load(false);
+  }, [load]);
 
-  const handleRunsChanged = useCallback(() => {
-    loadRuns(true);
-  }, [loadRuns]);
+  return { runs, loaded, loading, error, load, retry };
+}
 
-  const loadStatus = useCallback(() => {
-    const seq = ++statusSeqRef.current;
-    void rpc
-      .call("status", null)
-      .then((result) => {
-        if (!mountedRef.current || statusSeqRef.current !== seq) return;
-        setGhLogin(result.ghLogin);
-        setStatusState("ready");
-        setStatusError(null);
-      })
-      .catch((error: unknown) => {
-        if (!mountedRef.current || statusSeqRef.current !== seq) return;
-        setStatusState("error");
-        setStatusError(errorMessage(error, "Could not check gh status."));
-      });
-  }, [rpc]);
+function useStatusLoader(
+  rpc: ReturnType<typeof useRpc<typeof rpcContract>>,
+  mountedRef: React.RefObject<boolean>,
+) {
+  const [ghLogin, setGhLogin] = useState<string | null>(null);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
-  const retryStatus = useCallback(() => {
-    setStatusState((current) => (current === "ready" ? current : "loading"));
-    setStatusError(null);
-    loadStatus();
-  }, [loadStatus]);
+  const load = useCallback(async () => {
+    const seq = ++seqRef.current;
+    try {
+      const result = await rpc.call("status", null);
+      if (!mountedRef.current || seqRef.current !== seq) return;
+      setGhLogin(result.ghLogin);
+      setState("ready");
+      setError(null);
+    } catch (caught: unknown) {
+      if (!mountedRef.current || seqRef.current !== seq) return;
+      setState("error");
+      setError(errorMessage(caught, "Could not check gh status."));
+    }
+  }, [mountedRef, rpc]);
 
-  const refresh = useCallback(() => {
-    loadRules();
-    loadRuns(false);
-    loadStatus();
-  }, [loadRules, loadRuns, loadStatus]);
+  const retry = useCallback(() => {
+    setState((current) => (current === "ready" ? current : "loading"));
+    setError(null);
+    void load();
+  }, [load]);
+
+  return { ghLogin, state, error, load, retry };
+}
+
+function RulesTabBody({
+  rules,
+  loaded,
+  loading,
+  error,
+  onRetry,
+  onNew,
+  onEdit,
+  onToggle,
+}: {
+  rules: RuleView[];
+  loaded: boolean;
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onNew: () => void;
+  onEdit: (rule: RuleView) => void;
+  onToggle: (rule: RuleView, enabled: boolean) => void;
+}) {
+  return (
+    <>
+      {error !== null ? <LoadError message={error} onRetry={onRetry} /> : null}
+      {!loaded && loading ? (
+        <output className="block py-8 text-center text-xs text-muted-foreground">
+          Loading rules…
+        </output>
+      ) : null}
+      {loaded ? (
+        <RulesList rules={rules} onNew={onNew} onEdit={onEdit} onToggle={onToggle} />
+      ) : null}
+    </>
+  );
+}
+
+function ActivityTabBody({
+  runs,
+  loaded,
+  loading,
+  error,
+  onRetry,
+}: {
+  runs: Run[];
+  loaded: boolean;
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+}) {
+  return (
+    <>
+      {error !== null ? <LoadError message={error} onRetry={onRetry} /> : null}
+      {!loaded && loading ? (
+        <output className="block py-8 text-center text-xs text-muted-foreground">
+          Loading runs…
+        </output>
+      ) : null}
+      {loaded ? <Activity runs={runs} /> : null}
+    </>
+  );
+}
+
+function useRefreshOnReconnect(refresh: () => void) {
+  const connectionState = useRealtimeConnectionState();
+  const prevStateRef = useRef(connectionState);
+  const hasConnectedRef = useRef(connectionState === "connected");
 
   useEffect(() => {
-    refresh();
-  }, [refresh]);
-
-  useEffect(() => {
-    const prev = prevConnectionStateRef.current;
+    const prev = prevStateRef.current;
     const shouldRefresh =
       connectionState === "connected" &&
       prev !== "connected" &&
@@ -1305,28 +1305,73 @@ function SlopCopPanel() {
     if (connectionState === "connected") {
       hasConnectedRef.current = true;
     }
-    prevConnectionStateRef.current = connectionState;
+    prevStateRef.current = connectionState;
     if (shouldRefresh) {
       refresh();
     }
   }, [connectionState, refresh]);
+}
 
+function SlopCopPanel() {
+  const rpc = useRpc<typeof rpcContract>();
+  const mountedRef = useMountedRef();
+  const [tab, setTab] = useState<"rules" | "activity">("rules");
+  const [editing, setEditing] = useState<RuleView | null | "new">(() => openRule);
+
+  const rulesData = useRulesLoader(rpc, mountedRef);
+  const runsData = useRunsLoader(rpc, mountedRef);
+  const statusData = useStatusLoader(rpc, mountedRef);
+  const { load: loadRules } = rulesData;
+  const { load: loadRuns } = runsData;
+  const { load: loadStatus } = statusData;
+
+  const refresh = useCallback(() => {
+    void loadRules();
+    loadRuns(false);
+    void loadStatus();
+  }, [loadRules, loadRuns, loadStatus]);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  useRefreshOnReconnect(refresh);
+
+  const handleRunsChanged = useCallback(() => {
+    loadRuns(true);
+  }, [loadRuns]);
   useRealtime("runs-changed", handleRunsChanged);
 
+  const openEditor = useCallback((target: RuleView | "new") => {
+    openRule = target;
+    setEditing(target);
+  }, []);
+
+  const handleToggleRule = useCallback(
+    async (rule: RuleView, enabled: boolean) => {
+      try {
+        await rpc.call("setRuleEnabled", { id: rule.id, enabled });
+        void loadRules();
+      } catch (error: unknown) {
+        toast.error(errorMessage(error, "Could not update rule."));
+      }
+    },
+    [loadRules, rpc],
+  );
+
   if (editing !== null) {
+    const editingRule = editing === "new" ? null : editing;
+    const closeEditor = () => {
+      ruleDrafts.delete(editing === "new" ? "new" : editing.id);
+      openRule = null;
+      setEditing(null);
+      void rulesData.load();
+    };
     return (
       // Under bb Monokai on a phone the page runs under the home indicator and pads its end by it.
       <div className="h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] overflow-y-auto p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))]">
         <div className="mx-auto w-full max-w-3xl">
-          <RuleEditor
-            rule={editing === "new" ? null : editing}
-            onDone={() => {
-              ruleDrafts.delete(editing === "new" ? "new" : editing.id);
-              openRule = null;
-              setEditing(null);
-              loadRules();
-            }}
-          />
+          <RuleEditor rule={editingRule} onDone={closeEditor} />
         </div>
       </div>
     );
@@ -1342,7 +1387,7 @@ function SlopCopPanel() {
               <TabsTrigger key={value} value={value} className="capitalize">
                 {value}
                 <Badge variant="count" className="ml-1">
-                  {value === "rules" ? rules.length : runs.length}
+                  {value === "rules" ? rulesData.rules.length : runsData.runs.length}
                 </Badge>
               </TabsTrigger>
             ))}
@@ -1350,39 +1395,13 @@ function SlopCopPanel() {
         </Tabs>
         {/* The account label sits between the tabs and "New rule", truncating
             if it must; a narrow panel moves it to its own line under them. */}
-        {statusState === "loading" ? (
-          <span className={`${ACCOUNT_LABEL} text-subtle-foreground`}>Checking gh…</span>
-        ) : statusState === "error" ? (
-          <span
-            className={`${ACCOUNT_LABEL} text-destructive-text`}
-            title={statusError ?? undefined}
-          >
-            gh status unavailable{" "}
-            <Button
-              type="button"
-              variant="link"
-              size="sm"
-              className="h-auto p-0 text-xs text-destructive-text underline"
-              onClick={retryStatus}
-            >
-              Retry
-            </Button>
-          </span>
-        ) : ghLogin === null ? (
-          <span className={`${ACCOUNT_LABEL} text-warning-text`}>gh not authenticated</span>
-        ) : (
-          <span className={`${ACCOUNT_LABEL} text-subtle-foreground`} title={`gh: ${ghLogin}`}>
-            gh: {ghLogin}
-          </span>
-        )}
-        <Button
-          size="sm"
-          className="ml-auto"
-          onClick={() => {
-            openRule = "new";
-            setEditing("new");
-          }}
-        >
+        <GhStatusLabel
+          statusState={statusData.state}
+          statusError={statusData.error}
+          ghLogin={statusData.ghLogin}
+          onRetry={statusData.retry}
+        />
+        <Button size="sm" className="ml-auto" onClick={() => openEditor("new")}>
           New rule
         </Button>
       </div>
@@ -1390,47 +1409,24 @@ function SlopCopPanel() {
       <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))]">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
           {tab === "rules" ? (
-            <>
-              {rulesError !== null ? <LoadError message={rulesError} onRetry={retryRules} /> : null}
-              {!rulesLoaded && rulesLoading ? (
-                <output className="block py-8 text-center text-xs text-muted-foreground">
-                  Loading rules…
-                </output>
-              ) : rulesLoaded ? (
-                <RulesList
-                  rules={rules}
-                  onNew={() => {
-                    openRule = "new";
-                    setEditing("new");
-                  }}
-                  onEdit={(rule) => {
-                    openRule = rule;
-                    setEditing(rule);
-                  }}
-                  onToggle={(rule, enabled) => {
-                    void rpc
-                      .call("setRuleEnabled", { id: rule.id, enabled })
-                      .then(() => {
-                        loadRules();
-                      })
-                      .catch((error: unknown) => {
-                        toast.error(errorMessage(error, "Could not update rule."));
-                      });
-                  }}
-                />
-              ) : null}
-            </>
+            <RulesTabBody
+              rules={rulesData.rules}
+              loaded={rulesData.loaded}
+              loading={rulesData.loading}
+              error={rulesData.error}
+              onRetry={rulesData.retry}
+              onNew={() => openEditor("new")}
+              onEdit={openEditor}
+              onToggle={(rule, enabled) => void handleToggleRule(rule, enabled)}
+            />
           ) : (
-            <>
-              {runsError !== null ? <LoadError message={runsError} onRetry={retryRuns} /> : null}
-              {!runsLoaded && runsLoading ? (
-                <output className="block py-8 text-center text-xs text-muted-foreground">
-                  Loading runs…
-                </output>
-              ) : runsLoaded ? (
-                <Activity runs={runs} />
-              ) : null}
-            </>
+            <ActivityTabBody
+              runs={runsData.runs}
+              loaded={runsData.loaded}
+              loading={runsData.loading}
+              error={runsData.error}
+              onRetry={runsData.retry}
+            />
           )}
         </div>
       </div>
