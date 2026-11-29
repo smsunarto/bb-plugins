@@ -38,6 +38,7 @@ import {
 import { usePortalScopeProps } from "../lib/portal-scope.ts";
 import { cn } from "../lib/utils.ts";
 import { ImageSourceError, loadImageBlob } from "./image-source.ts";
+import { isTyping } from "./lightbox-hook.ts";
 import {
   clampShape,
   COLOR_HEX,
@@ -73,15 +74,19 @@ import { shapeFor, Stage, type StageIntent, type Tool } from "./Stage.tsx";
 type ThreadComposer = PluginComposerApi & { scope: { kind: "thread"; threadId: string } };
 
 /**
- * The thread composer an annotation goes to: the focused split pane's thread,
- * else the route's. Null on Home, settings and other pages with no thread
- * composer, where Annotate is not offered.
+ * The thread an annotation goes to: the focused split pane's thread, else the
+ * route's. Null on Home, settings and other pages with no thread, where
+ * Annotate is not offered.
  */
-function useTargetComposer(): ThreadComposer | null {
+function useTargetThread(): string | null {
   const layout = useSidebarSplitLayout();
-  const { threadId: routeThreadId } = useBbContext();
+  const { threadId } = useBbContext();
+  return layout?.panes.find((pane) => pane.isFocused)?.threadId ?? threadId ?? null;
+}
+
+/** The target thread's composer. Composers change on every keystroke, so only the open editor reads them. */
+function useTargetComposer(threadId: string | null): ThreadComposer | null {
   const composers = useComposers();
-  const threadId = layout?.panes.find((pane) => pane.isFocused)?.threadId ?? routeThreadId;
   return (
     composers.find(
       (composer): composer is ThreadComposer =>
@@ -92,12 +97,11 @@ function useTargetComposer(): ThreadComposer | null {
 
 /** The app overlay: publishes where an annotation would go, and shows the annotator for the current request. */
 export function AnnotatorOverlay() {
-  const target = useTargetComposer();
-  const threadId = target?.scope.threadId ?? null;
+  const threadId = useTargetThread();
   useEffect(() => setAnnotateTarget(threadId), [threadId]);
   useEffect(() => () => setAnnotateTarget(null), []);
   const request = useSyncExternalStore(subscribeAnnotateRequest, annotateRequest, () => null);
-  return request ? <Annotator key={request.id} request={request} target={target} /> : null;
+  return request ? <Annotator key={request.id} request={request} threadId={threadId} /> : null;
 }
 
 type Loaded =
@@ -294,10 +298,6 @@ function useEditor(image: Size | null) {
 }
 type Editor = ReturnType<typeof useEditor>;
 
-const isTyping = (target: EventTarget | null) =>
-  (target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable=true]") !=
-  null;
-
 const TOOL_KEYS: Readonly<Record<string, Tool>> = { v: "select", r: "rect", t: "text", c: "pin" };
 
 /** Shortcuts outside text fields, and Escape's steps back before it discards. */
@@ -324,7 +324,8 @@ function useEditorKeys(editor: Editor, prompt: string) {
   /** Escape leaves the field, then the selection, then asks once before discarding work. */
   const onEscape = (event: KeyboardEvent) => {
     const active = document.activeElement;
-    if (isTyping(active)) (active as HTMLElement).blur();
+    // Back to the editor, not <body>, so its shortcuts and undo keep working.
+    if (isTyping(active)) (active as HTMLElement).closest<HTMLElement>('[role="dialog"]')?.focus();
     else if (selected) select(null);
     else if (dirty && !confirming) setWarned({ history, prompt });
     else return;
@@ -346,13 +347,8 @@ function useProjectOf() {
   );
 }
 
-function Annotator({
-  request,
-  target,
-}: {
-  request: AnnotateRequest;
-  target: ThreadComposer | null;
-}) {
+function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: string | null }) {
+  const target = useTargetComposer(threadId);
   const sdk = useSdk();
   const projectOf = useProjectOf();
   const scope = usePortalScopeProps();
@@ -377,8 +373,10 @@ function Annotator({
         source: loaded.blob,
         image: loaded.image,
         name,
-        // What the user sees, typing included; an emptied text mark is dropped.
-        shapes: editor.shapes.filter((shape) => shape.kind !== "text" || shape.text.trim()),
+        // What the user sees, typing included and kept inside the image; an emptied text mark is dropped.
+        shapes: editor.shapes
+          .filter((shape) => shape.kind !== "text" || shape.text.trim())
+          .map((shape) => clampShape(shape, loaded.image, canvasMeasure)),
         prompt,
         composer: target,
         projectId: () => projectOf(target.scope.threadId),
@@ -412,6 +410,8 @@ function Annotator({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Content
           {...scope}
+          // Radix leaves this off; other plugins' key handlers (vimium) read it to stand aside.
+          aria-modal="true"
           aria-describedby={undefined}
           onOpenAutoFocus={(event) => {
             // Focus the editor itself, so its shortcuts work and no button starts out ringed.
@@ -468,7 +468,7 @@ function Annotator({
             <aside
               ref={keepFocusedFieldInView}
               aria-label="Comments and prompt"
-              className="flex shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-t border-border pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))] max-[899px]:max-h-[45%] max-[899px]:focus-within:max-h-[70%] min-[900px]:w-80 min-[900px]:border-t-0 min-[900px]:border-l min-[900px]:p-4"
+              className="flex shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-t border-border pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))] max-[899px]:max-h-[45%] min-[900px]:w-80 min-[900px]:border-t-0 min-[900px]:border-l min-[900px]:p-4"
             >
               {editor.selected?.kind === "text" ? (
                 <TextField editor={editor} shape={editor.selected} />
@@ -484,8 +484,9 @@ function Annotator({
 }
 
 /**
- * Keeps the focused field visible whenever the sheet resizes: it grows when a field takes focus,
- * and a phone keyboard shrinks it after that, once bb updates --bb-shell-height.
+ * Keeps the focused field visible whenever the sheet resizes, as when a phone keyboard opens
+ * and bb updates --bb-shell-height. Focus never resizes the sheet: that would move the image
+ * under a press that leaves a field.
  */
 function keepFocusedFieldInView(sheet: HTMLElement | null) {
   if (!sheet) return;
@@ -567,7 +568,7 @@ function ShapeField({
         node.select();
       }}
       className={cn(
-        "max-h-40 min-h-11 resize-none [field-sizing:content] pointer-coarse:text-base",
+        "max-h-40 min-h-11 scroll-my-6 resize-none [field-sizing:content] pointer-coarse:text-base",
         className,
       )}
       onFocus={() => {
@@ -611,7 +612,7 @@ function PromptField({ value, onChange }: { value: string; onChange: (value: str
         maxLength={4000}
         onChange={(event) => onChange(event.currentTarget.value)}
         placeholder="What should the agent do?"
-        className="max-h-40 min-h-16 resize-none [field-sizing:content] pointer-coarse:text-base"
+        className="max-h-40 min-h-16 scroll-my-6 resize-none [field-sizing:content] pointer-coarse:text-base"
       />
     </Field>
   );

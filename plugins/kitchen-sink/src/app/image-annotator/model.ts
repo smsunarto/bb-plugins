@@ -192,12 +192,15 @@ export function clampShape(shape: Shape, image: Size, measure: Measure): Shape {
         x: clamp(shape.x, 0, image.width - shape.width),
         y: clamp(shape.y, 0, image.height - shape.height),
       };
-    case "pin":
+    case "pin": {
+      // The whole badge stays on the image, so its number can be read.
+      const inset = metrics(image).pinRadius;
       return {
         ...shape,
-        x: clamp(shape.x, 0, image.width),
-        y: clamp(shape.y, 0, image.height),
+        x: clamp(shape.x, inset, image.width - inset),
+        y: clamp(shape.y, inset, image.height - inset),
       };
+    }
     case "text": {
       const x = clamp(shape.x, 0, image.width - textWrapWidth(shape.x, image));
       const { height } = textLayoutOf({ ...shape, x }, image, measure);

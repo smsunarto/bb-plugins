@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
@@ -88,10 +89,19 @@ interface StageProps {
 
 interface Active {
   readonly pointerId: number;
-  readonly bounds: DOMRect;
   value: Gesture;
   frame: number | null;
 }
+
+/** A finger's minimum target, in CSS pixels (Apple's 44pt). */
+const TOUCH_TARGET = 44;
+const COARSE = "(pointer: coarse)";
+const subscribeCoarse = (onChange: () => void) => {
+  const query = matchMedia(COARSE);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+};
+const isCoarse = () => matchMedia(COARSE).matches;
 
 /**
  * The image with its annotations: an `<img>` and an SVG whose viewBox is the
@@ -141,15 +151,19 @@ export const Stage = memo(function Stage({
     [],
   );
 
-  const toImage = (event: ReactPointerEvent, bounds: DOMRect): Point => ({
-    x: ((event.clientX - bounds.left) / bounds.width) * image.width,
-    y: ((event.clientY - bounds.top) / bounds.height) * image.height,
-  });
+  // Read where the image is now on every event, not once per gesture: if the layout moves
+  // mid-drag, the mark still follows the pointer.
+  const toImage = (event: ReactPointerEvent<SVGSVGElement>): Point => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    return {
+      x: ((event.clientX - bounds.left) / bounds.width) * image.width,
+      y: ((event.clientY - bounds.top) / bounds.height) * image.height,
+    };
+  };
 
   const onPointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
     if (event.button !== 0 || active.current) return;
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const start = toImage(event, bounds);
+    const start = toImage(event);
     const hit =
       (event.target as Element).closest("[data-shape-id]")?.getAttribute("data-shape-id") ?? null;
     let next: Gesture | null;
@@ -171,13 +185,13 @@ export const Stage = memo(function Stage({
       event.currentTarget.closest<HTMLElement>('[role="dialog"]')?.focus();
     }
     event.currentTarget.setPointerCapture(event.pointerId);
-    active.current = { pointerId: event.pointerId, bounds, value: next, frame: null };
+    active.current = { pointerId: event.pointerId, value: next, frame: null };
   };
 
   const onPointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
     const current = active.current;
     if (!current || event.pointerId !== current.pointerId) return;
-    const point = toImage(event, current.bounds);
+    const point = toImage(event);
     const { value } = current;
     current.value =
       value.kind === "move"
@@ -204,6 +218,9 @@ export const Stage = memo(function Stage({
     if (intent) onIntent(intent);
   };
 
+  const coarse = useSyncExternalStore(subscribeCoarse, isCoarse, () => false);
+  /** A finger's target in image pixels on a touch screen, so a scaled-down image's marks stay grabbable. */
+  const touchTarget = coarse && fit ? (TOUCH_TARGET * image.width) / fit.width : 0;
   const numbers = useMemo(() => pinNumbers(shapes), [shapes]);
   const movedId = draft?.kind === "move" ? draft.id : null;
   const moved = useMemo(() => {
@@ -241,6 +258,7 @@ export const Stage = memo(function Stage({
                 number={numbers.get(shape.id) ?? 0}
                 image={image}
                 selected={shape.id === selectedId}
+                touchTarget={touchTarget}
               />
             ))}
             {preview ? (
@@ -267,11 +285,14 @@ const ShapeMark = memo(function ShapeMark({
   number,
   image,
   selected,
+  touchTarget,
 }: {
   shape: Shape;
   number: number;
   image: Size;
   selected: boolean;
+  /** The least width of a handle, in image pixels; 0 off touch screens. */
+  touchTarget: number;
 }) {
   const m = metrics(image);
   const color = COLOR_HEX[shape.color];
@@ -292,7 +313,7 @@ const ShapeMark = memo(function ShapeMark({
           {...box}
           fill="none"
           stroke="transparent"
-          strokeWidth={Math.max(m.stroke * 6, 16)}
+          strokeWidth={Math.max(m.stroke * 6, 16, touchTarget)}
           pointerEvents="stroke"
         />
         {selected ? (
@@ -355,7 +376,12 @@ const ShapeMark = memo(function ShapeMark({
   const pin = pinGeometry(m.pinRadius);
   return (
     <g data-shape-id={shape.id} className="cursor-move">
-      <circle cx={shape.x} cy={shape.y} r={m.pinRadius * 1.6} fill="transparent" />
+      <circle
+        cx={shape.x}
+        cy={shape.y}
+        r={Math.max(m.pinRadius * 1.6, touchTarget / 2)}
+        fill="transparent"
+      />
       <circle
         cx={shape.x}
         cy={shape.y}

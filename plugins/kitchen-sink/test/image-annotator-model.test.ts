@@ -9,6 +9,7 @@ import {
   historyReducer,
   labelInk,
   layoutText,
+  metrics,
   moveShape,
   pinNumbers,
   rectBetween,
@@ -126,14 +127,20 @@ test("a rectangle can be drawn in any direction and stays inside the image", () 
   });
 });
 
-test("a moved shape stays inside the image", () => {
+test("a moved shape stays inside the image, a pin's whole badge included", () => {
   expect(moveShape(rect, { x: 1000, y: -1000 }, IMAGE, measure)).toMatchObject({
     x: IMAGE.width - 50,
     y: 0,
   });
+  // A pin stops with its whole badge on the image, so its number stays readable.
+  const { pinRadius } = metrics(IMAGE);
   expect(moveShape(pin("p", 10), { x: 5000, y: 5000 }, IMAGE, measure)).toMatchObject({
-    x: IMAGE.width,
-    y: IMAGE.height,
+    x: IMAGE.width - pinRadius,
+    y: IMAGE.height - pinRadius,
+  });
+  expect(moveShape(pin("p", 10), { x: -5000, y: -5000 }, IMAGE, measure)).toMatchObject({
+    x: pinRadius,
+    y: pinRadius,
   });
   const text: Shape = { id: "t", kind: "text", color: "red", x: 0, y: 0, text: "Hello" };
   const moved = moveShape(text, { x: 5000, y: 5000 }, IMAGE, measure);
