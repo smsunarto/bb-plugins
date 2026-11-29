@@ -7,6 +7,7 @@
 // The measured heights are in the browser evidence.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
@@ -186,7 +187,7 @@ function mockDevice(device: Device) {
   );
 }
 
-async function mountThreadComposer() {
+async function mountThreadComposer(text = "") {
   const input: ExperimentalComposerInput = {
     surface: "thread",
     executionControls: null,
@@ -226,7 +227,7 @@ async function mountThreadComposer() {
     composer,
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "t1" }, text: "" },
+      composer: { scope: { kind: "thread", threadId: "t1" }, text },
       composerRenderer: renderer,
       rpc: {
         starredModels: () => ({ models: [] }),
@@ -236,8 +237,8 @@ async function mountThreadComposer() {
   );
   // BB's follow-up composer wrapper, unfocused (no data-follow-up-composer-expanded).
   slot.container.setAttribute("data-follow-up-composer", "");
-  const editor = slot.container.querySelector(EDITOR);
-  const proseMirror = slot.container.querySelector(PROSE_MIRROR);
+  const editor = slot.container.querySelector<HTMLElement>(EDITOR);
+  const proseMirror = slot.container.querySelector<HTMLElement>(PROSE_MIRROR);
   if (!editor || !proseMirror) throw new Error("The composer rendered no editor");
   return { slot, editor, proseMirror };
 }
@@ -257,6 +258,8 @@ describe("the thread editor height by device", () => {
     mockDevice(PHONE);
     const { slot, editor, proseMirror } = await mountThreadComposer();
     try {
+      // The mock reached the composer's JS: a touch screen's Enter key inserts a line.
+      expect(proseMirror.getAttribute("enterkeyhint")).toBe("enter");
       expect(inherited(editor, "--t3-composer-editor-min-lines", PHONE)).toBe("2");
       // The phone rule outranks bb Monokai's one-line rule for unfocused narrow composers.
       expect(computed(editor, "min-height", PHONE)).toBe(
@@ -274,12 +277,13 @@ describe("the thread editor height by device", () => {
     }
   });
 
-  it.each([DESKTOP, NARROW_MOUSE])(
+  it.each([DESKTOP, NARROW_MOUSE].map((device) => [device.name, device] as const))(
     "keeps two 20px lines and the 50% cap on a %s",
-    async (device) => {
+    async (_name, device) => {
       mockDevice(device);
       const { slot, editor, proseMirror } = await mountThreadComposer();
       try {
+        expect(proseMirror.getAttribute("enterkeyhint")).toBe("send");
         expect(inherited(editor, "--t3-composer-editor-min-lines", device)).toBe("");
         expect(computed(editor, "min-height", device)).toBe("48px");
         expect(computed(editor, "max-height", device)).toBe(
@@ -294,8 +298,9 @@ describe("the thread editor height by device", () => {
 
   it("keeps one touch line and the 50% cap on an 820 tablet", async () => {
     mockDevice(TABLET);
-    const { slot, editor } = await mountThreadComposer();
+    const { slot, editor, proseMirror } = await mountThreadComposer();
     try {
+      expect(proseMirror.getAttribute("enterkeyhint")).toBe("enter");
       expect(inherited(editor, "--t3-composer-editor-min-lines", TABLET)).toBe("");
       expect(computed(editor, "min-height", TABLET)).toBe(
         "calc(var(--t3-composer-editor-min-lines, 1) * var(--t3-composer-editor-line-height) + 8px)",
@@ -303,6 +308,177 @@ describe("the thread editor height by device", () => {
       expect(computed(editor, "max-height", TABLET)).toBe(
         "min(calc(var(--bb-shell-height, 100dvh) * 0.5), var(--composer-editor-available-height, 100dvh))",
       );
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+});
+
+/** A ResizeObserver whose entries the test delivers, one record per constructed observer. */
+class FakeResizeObserver {
+  static instances: FakeResizeObserver[] = [];
+  readonly targets = new Set<Element>();
+  constructor(readonly callback: ResizeObserverCallback) {
+    FakeResizeObserver.instances.push(this);
+  }
+  observe(target: Element) {
+    this.targets.add(target);
+  }
+  unobserve(target: Element) {
+    this.targets.delete(target);
+  }
+  disconnect() {
+    this.targets.clear();
+  }
+}
+
+function observing(target: Element): FakeResizeObserver[] {
+  return FakeResizeObserver.instances.filter((observer) => observer.targets.has(target));
+}
+
+describe("the caret on a touch screen when the editor's cap changes", () => {
+  let frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+
+  const flushFrames = () =>
+    act(() => {
+      while (frames.size > 0) {
+        const pending = [...frames.values()];
+        frames = new Map();
+        for (const frame of pending) frame(0);
+      }
+    });
+
+  /** Delivers one border-box height for `target` to every observer watching it. */
+  const resize = (target: Element, height: number) =>
+    act(() => {
+      for (const observer of observing(target)) {
+        const entry = {
+          target,
+          borderBoxSize: [{ blockSize: height, inlineSize: 300 }],
+          contentRect: { height },
+        } as unknown as ResizeObserverEntry;
+        observer.callback([entry], observer as unknown as ResizeObserver);
+      }
+    });
+
+  /**
+   * A 15-line draft whose caret sits below a 100px box, so a reveal scrolls the box.
+   * jsdom has no layout, so the box, the caret and scrollTop are stubbed.
+   */
+  async function mountTallDraft(device: Device) {
+    mockDevice(device);
+    const text = Array.from({ length: 15 }, (_, line) => `Line ${line + 1}`).join("\n");
+    const mounted = await mountThreadComposer(text);
+    const { editor: scroll, proseMirror } = mounted;
+    const tiptap = (proseMirror as HTMLElement & { editor?: { view: { coordsAtPos: unknown } } })
+      .editor;
+    if (!tiptap) throw new Error("The ProseMirror node carries no editor");
+    const caretLookups = vi.fn(() => ({ top: 500, bottom: 520, left: 0, right: 0 }));
+    tiptap.view.coordsAtPos = caretLookups;
+    scroll.getBoundingClientRect = () => new DOMRect(0, 0, 300, 100);
+    let scrollTop = 0;
+    const scrolls: number[] = [];
+    Object.defineProperty(scroll, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+        scrolls.push(value);
+      },
+    });
+    flushFrames();
+    scrolls.length = 0;
+    caretLookups.mockClear();
+    const focus = () => {
+      act(() => proseMirror.focus());
+      expect(scroll.contains(document.activeElement)).toBe(true);
+      flushFrames();
+      scrolls.length = 0;
+      caretLookups.mockClear();
+    };
+    /** Shrinks the box the way the keyboard does: a taller height, then a shorter one. */
+    const shrink = () => {
+      resize(scroll, 338);
+      resize(scroll, 203);
+      flushFrames();
+    };
+    return { ...mounted, scroll, scrolls, caretLookups, focus, shrink };
+  }
+
+  beforeEach(() => {
+    document.documentElement.classList.add("dark");
+    localStorage.clear();
+    FakeResizeObserver.instances = [];
+    frames = new Map();
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => {
+      nextFrame += 1;
+      frames.set(nextFrame, frame);
+      return nextFrame;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+      frames.delete(id);
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.documentElement.classList.remove("dark");
+  });
+
+  it("scrolls the caret into view when the cap shrinks while the editor is focused", async () => {
+    const { slot, scroll, scrolls, caretLookups, focus, shrink } = await mountTallDraft(PHONE);
+    try {
+      expect(observing(scroll)).toHaveLength(1);
+      focus();
+      shrink();
+      expect(caretLookups).toHaveBeenCalled();
+      // Caret bottom 520 less box bottom 100, plus the reveal margin.
+      expect(scrolls.at(-1)).toBeGreaterThanOrEqual(420);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+    expect(observing(scroll)).toHaveLength(0);
+  });
+
+  it("leaves the scroll alone when the cap grows", async () => {
+    const { slot, scroll, scrolls, focus, shrink } = await mountTallDraft(PHONE);
+    try {
+      focus();
+      resize(scroll, 203);
+      resize(scroll, 338);
+      flushFrames();
+      expect(scrolls).toEqual([]);
+      // Control: the same mount reveals on a shrink.
+      shrink();
+      expect(scrolls.length).toBeGreaterThan(0);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("leaves the scroll alone when the editor is not focused", async () => {
+    const { slot, scrolls, focus, shrink } = await mountTallDraft(PHONE);
+    try {
+      shrink();
+      expect(scrolls).toEqual([]);
+      // Control: the same mount reveals once it has focus.
+      focus();
+      shrink();
+      expect(scrolls.length).toBeGreaterThan(0);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("does not watch the editor's height with a mouse", async () => {
+    const { slot, scroll, scrolls, focus, shrink } = await mountTallDraft(DESKTOP);
+    try {
+      expect(observing(scroll)).toHaveLength(0);
+      focus();
+      shrink();
+      expect(scrolls).toEqual([]);
     } finally {
       slot.lifecycle.unmount();
     }
