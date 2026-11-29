@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import {
   experimental_useSidebarThreads as useSidebarThreads,
   useBbContext,
@@ -7,6 +7,7 @@ import { ShareIcon, useShareAction } from "@/components/ui/share-button";
 import { canShare, resolveHttpShareUrl, type SharePayload } from "@/lib/native-shell";
 import { appTitle } from "./appDocument";
 import { IconButton, type IconButtonProps } from "./components/iconButton";
+import type { AnswerTarget } from "./LiveUi";
 
 /**
  * True inside a top-level titled Card that already owns Share for its surface,
@@ -19,14 +20,23 @@ export function useCanShare(): boolean {
   return useMemo(() => canShare(), []);
 }
 
-function usePageThreadShareUrl(): string | undefined {
-  const { threadId } = useBbContext();
+/**
+ * Resolve a thread-link share payload from `PluginSidebarThread.href`.
+ * Prefers the block's own runtime `threadId` (for split panes and side chats
+ * present in the sidebar), falling back to the active page thread when an
+ * embedded fork is not listed in the sidebar.
+ */
+function useThreadSharePayload(title: string, threadId: string | null): SharePayload | null {
+  const { threadId: pageThreadId } = useBbContext();
   const { threads } = useSidebarThreads();
   return useMemo(() => {
-    if (!threadId) return undefined;
-    const thread = threads.find((candidate) => candidate.id === threadId);
-    return resolveHttpShareUrl(thread?.href);
-  }, [threadId, threads]);
+    if (threadId === null) return null;
+    const thread =
+      threads.find((candidate) => candidate.id === threadId) ??
+      (pageThreadId ? threads.find((candidate) => candidate.id === pageThreadId) : undefined);
+    const url = resolveHttpShareUrl(thread?.href);
+    return url === undefined ? null : { title, url };
+  }, [title, threadId, pageThreadId, threads]);
 }
 
 /**
@@ -54,72 +64,100 @@ export function ShareActionButton({
   );
 }
 
-function CardShareButtonInner({
+function TitledCardShareInner({
   title,
-  onShareableChange,
+  threadId,
+  heading,
+  children,
 }: {
   title: string;
-  onShareableChange: (shareable: boolean) => void;
+  threadId: string;
+  heading: ReactNode;
+  children: ReactNode;
 }) {
-  const threadUrl = usePageThreadShareUrl();
-  const payload = useMemo(
-    () => (threadUrl === undefined ? null : { title, url: threadUrl }),
-    [title, threadUrl],
-  );
-  const onShare = useShareAction(payload);
-  const shareable = onShare !== null;
-  useEffect(() => {
-    onShareableChange(shareable);
-  }, [onShareableChange, shareable]);
-  if (onShare === null) return null;
+  const payload = useThreadSharePayload(title, threadId);
   return (
-    <IconButton label={`Share ${title}`} tooltip="Share" onClick={onShare} className="shrink-0">
-      <ShareIcon />
-    </IconButton>
+    <>
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        {heading}
+        <ShareActionButton
+          label={`Share ${title}`}
+          tooltip="Share"
+          payload={payload}
+          className="shrink-0"
+        />
+      </div>
+      <CardShareContext value={payload !== null}>{children}</CardShareContext>
+    </>
   );
 }
 
 /**
- * Share control for a top-level titled Card. Subscribes to sidebar threads only
- * when sharing is available inside a thread, never for untitled cards or plain blocks.
+ * Renders a top-level titled Card's heading + Share button and provides
+ * `CardShareContext` synchronously (no state or effect round-trip). Subscribes
+ * to sidebar threads only when sharing is available inside a thread.
  */
-export function CardShareButton({
+export function TitledCardShare({
   title,
-  enabled,
-  onShareableChange,
+  threadId,
+  heading,
+  children,
 }: {
   title: string;
-  enabled: boolean;
-  onShareableChange: (shareable: boolean) => void;
+  threadId: string | null;
+  heading: ReactNode;
+  children: ReactNode;
 }) {
-  if (!enabled) return null;
-  return <CardShareButtonInner title={title} onShareableChange={onShareableChange} />;
+  const available = useCanShare();
+  if (!available || threadId === null) {
+    return (
+      <>
+        <div className="flex min-w-0 items-start justify-between gap-2">{heading}</div>
+        {children}
+      </>
+    );
+  }
+  return (
+    <TitledCardShareInner title={title} threadId={threadId} heading={heading}>
+      {children}
+    </TitledCardShareInner>
+  );
 }
 
-function AppShareButtonInner({ html, full }: { html: string; full: boolean }) {
-  const threadUrl = usePageThreadShareUrl();
-  const payload = useMemo(
-    () => (threadUrl === undefined ? null : { title: appTitle(html) || "App", url: threadUrl }),
-    [html, threadUrl],
-  );
-  const onShare = useShareAction(payload);
-  if (onShare === null) return null;
+function AppShareButtonInner({
+  html,
+  threadId,
+  full,
+}: {
+  html: string;
+  threadId: string;
+  full: boolean;
+}) {
+  const title = useMemo(() => appTitle(html) || "App", [html]);
+  const payload = useThreadSharePayload(title, threadId);
+  if (payload === null) return null;
   return (
     <span className="inline-flex" title={full ? "Share app" : undefined}>
-      <IconButton label="Share app" tooltip="Share" onClick={onShare}>
-        <ShareIcon />
-      </IconButton>
+      <ShareActionButton label="Share app" tooltip="Share" payload={payload} />
     </span>
   );
 }
 
 /**
- * Share control for an ```app block. Shares the page thread's canonical URL
- * only (never clipped HTML), and subscribes to sidebar threads only when
- * sharing is available.
+ * Share control for an ```app block. Shares the thread's canonical URL only
+ * (never clipped HTML), and subscribes to sidebar threads only when sharing
+ * is available inside a thread.
  */
-export function AppShareButton({ html, full }: { html: string; full: boolean }) {
+export function AppShareButton({
+  html,
+  target,
+  full,
+}: {
+  html: string;
+  target: AnswerTarget;
+  full: boolean;
+}) {
   const available = useCanShare();
-  if (!available) return null;
-  return <AppShareButtonInner html={html} full={full} />;
+  if (!available || target.kind !== "thread") return null;
+  return <AppShareButtonInner html={html} threadId={target.threadId} full={full} />;
 }

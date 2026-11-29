@@ -430,4 +430,67 @@ describe("genui sharing", () => {
       { title: "Card, Default", text: `Card("Demo", [Text("hi")])` },
     ]);
   });
+
+  it("prefers the block's runtime thread href in a split pane and ignores a second tap while a share is pending", async () => {
+    mockPageContext.threads = [
+      ...mockPageContext.threads,
+      {
+        id: "thr_split_right",
+        projectId: "proj_2",
+        displayTitle: "Right pane thread",
+        href: "/projects/proj_2/threads/thr_split_right",
+      },
+    ];
+    let resolveShare!: () => void;
+    const requests: { kind: string; payload: unknown }[] = [];
+    (window as { bb?: unknown }).bb = {
+      native: {
+        bridgeVersion: 5,
+        capabilities: ["share"],
+        post: () => {},
+        request: (kind: string, payload: unknown) => {
+          requests.push({ kind, payload });
+          return new Promise<unknown>((resolve) => {
+            resolveShare = () => resolve({ shared: true });
+          });
+        },
+        subscribe: () => () => {},
+      },
+    };
+
+    render(
+      <SlotFence
+        language="ui"
+        status="closed"
+        code={`Card("Split card", [Text("Body")])`}
+        index={0}
+        message={{
+          id: "thr_split_right:assistant:1",
+          threadId: "thr_split_right",
+          turnId: "t1",
+          projectId: "proj_2",
+        }}
+        Original={() => <pre />}
+      />,
+    );
+
+    const shareButton = screen.getByRole("button", { name: "Share Split card" });
+    fireEvent.click(shareButton);
+    fireEvent.click(shareButton);
+    expect(requests).toEqual([
+      {
+        kind: "share",
+        payload: {
+          title: "Split card",
+          url: `${window.location.origin}/projects/proj_2/threads/thr_split_right`,
+        },
+      },
+    ]);
+
+    resolveShare();
+    await Promise.resolve();
+    await Promise.resolve();
+    fireEvent.click(shareButton);
+    expect(requests).toHaveLength(2);
+  });
 });

@@ -423,7 +423,7 @@ function AppFrame({
           )}
         >
           {/* Full screen, the dialog is in the top layer, above the tooltips' portal, so a native title carries each hint there. */}
-          <AppShareButton html={html} full={full} />
+          <AppShareButton html={html} target={target} full={full} />
           <span className="inline-flex" title={full ? "Download as HTML" : undefined}>
             <IconButton label="Download as HTML" onClick={download}>
               <Icon name="Download" aria-hidden />

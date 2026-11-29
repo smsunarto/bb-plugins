@@ -8,7 +8,7 @@ import { Tabs as TabsRoot, TabsContent, TabsList, TabsTrigger } from "@/componen
 import { cn } from "@/lib/utils";
 import { RenderNode, RenderNodes } from "../render";
 import { CardDepthContext, useUiRuntime } from "../runtime";
-import { CardShareButton, CardShareContext, useCanShare } from "../share";
+import { TitledCardShare } from "../share";
 import { finiteNumber, list, nodes, optionalText, text, type Props } from "../values";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
 import { SourceLine } from "./source";
@@ -39,11 +39,8 @@ export function Card({ props }: { props: Props }) {
   const { threadId } = useUiRuntime();
   const rise = useEntrance<HTMLElement>(FRAME);
   const { outer, inner } = useSmoothHeight<HTMLElement, HTMLDivElement>();
-  const available = useCanShare();
   const title = optionalText(props.title);
   const hasTitle = title !== null && title !== "";
-  const canShareCard = depth === 0 && hasTitle && available && threadId !== null;
-  const [cardShares, setCardShares] = useState(canShareCard);
   const childNodes = nodes(props.children);
   const children = <RenderNodes nodes={childNodes} />;
   if (depth > 0) {
@@ -71,16 +68,16 @@ export function Card({ props }: { props: Props }) {
       >
         <div ref={inner} className="flex min-w-0 flex-col gap-4">
           {hasTitle ? (
-            <div className="flex min-w-0 items-start justify-between gap-2">
-              <CardTitle title={title} nested={false} />
-              <CardShareButton
-                title={title}
-                enabled={canShareCard}
-                onShareableChange={setCardShares}
-              />
-            </div>
-          ) : null}
-          <CardShareContext value={canShareCard && cardShares}>{children}</CardShareContext>
+            <TitledCardShare
+              title={title}
+              threadId={threadId}
+              heading={<CardTitle title={title} nested={false} />}
+            >
+              {children}
+            </TitledCardShare>
+          ) : (
+            children
+          )}
         </div>
       </section>
     </CardDepthContext>
