@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { CAPTAIN_DEADLINE_MS } from "./check.ts";
-import { isRateLimit, RETRY_GRACE_MS } from "./fallback.ts";
+import { FALLBACK_HEALTH_DEADLINE_MS, isRateLimit, RETRY_GRACE_MS } from "./fallback.ts";
 import { rungEligibility } from "./ladder.ts";
 import { FALLBACK_CHECK_BUDGET_MS, HEALTH_DEADLINE_MS } from "./rung-checks.ts";
 import {
@@ -567,6 +567,32 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
       "rung 2 claude-code claude-opus-5-5 high; skipped rung 1 codex gpt-6-astra high: codex is not signed in on host_mac (session expired)",
     );
   });
+
+  test("dispatch still skips an unauthenticated codex rung when the readiness probe takes 3.2 s", async () => {
+    const { host, as } = await ladderHost();
+    const claude = { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" };
+    host.pool.status = { routing: {}, accounts: [] };
+    await host.harness.behavior.callRpc("setLadder", {
+      role: "implement",
+      rungs: [CODEX, claude],
+    });
+    setProviderState(host, "codex", {
+      status: "unauthenticated",
+      loginCommand: "codex login",
+    });
+    host.providerStates.hold = new Promise<void>((resolve) => {
+      setTimeout(resolve, 3_200);
+    });
+
+    const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    expect(result.exitCode).toBe(0);
+    expect(json(result.stdout).results[0]).toMatchObject({
+      state: "started",
+      rung: 2,
+      providerId: "claude-code",
+      skipped: [`rung 1 codex gpt-6-astra high: codex is not signed in on ${SERVER_HOST}`],
+    });
+  }, 10_000);
 
   test("generic-dialect ACP agents such as acp-antigravity report ready when installed and pass through", async () => {
     // bb's generic ACP bridge (provider-maintenance.ts:203-208) reports `status: "ready"`
@@ -1160,9 +1186,9 @@ describe("rate-limit fallback", () => {
   });
 
   test("a slow providerStates probe is capped inside the fallback budget and never makes the pass log check skipped", async () => {
-    expect(FALLBACK_CHECK_BUDGET_MS).toBeLessThan(15_000);
+    expect(HEALTH_DEADLINE_MS).toBeGreaterThanOrEqual(10_000);
     expect(FALLBACK_CHECK_BUDGET_MS).toBeLessThan(CAPTAIN_DEADLINE_MS);
-    expect(HEALTH_DEADLINE_MS).toBeLessThan(FALLBACK_CHECK_BUDGET_MS);
+    expect(FALLBACK_HEALTH_DEADLINE_MS).toBeLessThan(FALLBACK_CHECK_BUDGET_MS);
 
     const hung = deferred();
     const { host, failed } = await rateLimited(CLAUDE_CAPPED, {

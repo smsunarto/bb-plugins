@@ -148,11 +148,14 @@ export function rungRefusal(spec: Rung, check: RungCheck): Refusal | null {
 
 const DEADLINE_MS = 5_000;
 /**
- * Cap one `system.providerStates` probe so a slow remote host stays well under
- * `check.ts`'s `CAPTAIN_DEADLINE_MS` (20 s) and the 15 s fallback budget.
+ * Default deadline for one `system.providerStates` probe during dispatch:
+ * live host probes take ~2.4–4.5 s, so 10 s lets slow signed-out probes finish.
  */
-export const HEALTH_DEADLINE_MS = 3_000;
-/** Total wall-clock budget for all rung-check reads in one fallback pass (< 15 s). */
+export const HEALTH_DEADLINE_MS = 10_000;
+/**
+ * Total wall-clock budget for all rung-check reads in one fallback pass,
+ * leaving headroom inside `check.ts`'s 20 s `CAPTAIN_DEADLINE_MS`.
+ */
 export const FALLBACK_CHECK_BUDGET_MS = 12_000;
 
 type PresetFields = Pick<TasksPreset, "machineId" | "environmentKind" | "permissionMode">;
