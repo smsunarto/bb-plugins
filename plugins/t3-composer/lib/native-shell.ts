@@ -37,13 +37,13 @@ interface NativeBridge {
   bridgeVersion: number;
   capabilities?: unknown;
   post: (message: unknown) => void;
-  request?: (kind: string, payload: unknown) => Promise<unknown>;
-  subscribe?: (listener: (event: unknown) => void) => () => void;
+  request: (kind: string, payload: unknown) => Promise<unknown>;
+  subscribe: (listener: (event: unknown) => void) => () => void;
 }
 
 const MINIMUM_BRIDGE_VERSION = 1;
-const MAX_SHARE_TITLE_LENGTH = 200;
-const MAX_SHARE_TEXT_LENGTH = 4000;
+export const MAX_SHARE_TITLE_CODE_POINTS = 200;
+export const MAX_SHARE_TEXT_CODE_POINTS = 4000;
 const KNOWN_CAPABILITIES: ReadonlySet<string> = new Set(NATIVE_CAPABILITIES);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -57,7 +57,13 @@ function isBridgeUsable(version: unknown): version is number {
 }
 
 function isNativeBridge(value: unknown): value is NativeBridge {
-  return isRecord(value) && typeof value.post === "function" && isBridgeUsable(value.bridgeVersion);
+  return (
+    isRecord(value) &&
+    typeof value.post === "function" &&
+    typeof value.request === "function" &&
+    typeof value.subscribe === "function" &&
+    isBridgeUsable(value.bridgeVersion)
+  );
 }
 
 function readBridge(): NativeBridge | null {
@@ -85,10 +91,20 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
+function codePointLength(value: string): number {
+  let count = 0;
+  for (const _ of value) count += 1;
+  return count;
+}
+
 function canBridgeShare(payload: SharePayload): boolean {
   if (payload.text === undefined && payload.url === undefined) return false;
-  if (payload.title !== undefined && payload.title.length > MAX_SHARE_TITLE_LENGTH) return false;
-  if (payload.text !== undefined && payload.text.length > MAX_SHARE_TEXT_LENGTH) return false;
+  if (payload.title !== undefined && codePointLength(payload.title) > MAX_SHARE_TITLE_CODE_POINTS) {
+    return false;
+  }
+  if (payload.text !== undefined && codePointLength(payload.text) > MAX_SHARE_TEXT_CODE_POINTS) {
+    return false;
+  }
   if (payload.url !== undefined && !isHttpUrl(payload.url)) return false;
   return true;
 }
@@ -111,6 +127,17 @@ export function hasCapability(capability: NativeCapability): boolean {
 }
 
 /**
+ * Whether sharing is available in the current environment — either through
+ * the mobile shell bridge's `share` capability or the Web Share API.
+ */
+export function canShare(): boolean {
+  return (
+    hasCapability("share") ||
+    (typeof navigator !== "undefined" && typeof navigator.share === "function")
+  );
+}
+
+/**
  * Play a native haptic through the mobile shell bridge.
  *
  * No-ops outside the shell or when the shell lacks the `haptic` capability.
@@ -129,26 +156,31 @@ export function haptic(kind: HapticKind): boolean {
  * Open the native share sheet through the mobile bridge, or fall back to
  * `navigator.share` when the bridge cannot accept the share.
  *
+ * Empty strings for `title`, `text`, or `url` are treated as absent. Title
+ * (200) and text (4000) bridge limits are counted in Unicode code points to
+ * match the shell's zod validation.
+ *
  * Once the bridge path is chosen, returns `true` on resolve (including when
- * the user dismisses the native sheet) and `false` on reject (including bridge
- * timeout) without falling through to `navigator.share`.
+ * the user dismisses the native sheet) and `false` on reject without falling
+ * through to `navigator.share`.
+ *
+ * Known limitation: the mobile bridge rejects pending non-clipboard requests
+ * after 10s (`packages/mobile-bridge/src/inject.ts`). A native share sheet
+ * held open longer than 10s causes `share()` to resolve to `false` even though
+ * the sheet remains open; exempting or extending the `"share"` timeout requires
+ * a follow-up change in `get-bb/bb`'s mobile bridge.
  */
 export async function share(payload: SharePayload): Promise<boolean> {
   const cleaned: SharePayload = {};
-  if (payload.title !== undefined) cleaned.title = payload.title;
-  if (payload.text !== undefined) cleaned.text = payload.text;
-  if (payload.url !== undefined) cleaned.url = payload.url;
+  if (payload.title !== undefined && payload.title !== "") cleaned.title = payload.title;
+  if (payload.text !== undefined && payload.text !== "") cleaned.text = payload.text;
+  if (payload.url !== undefined && payload.url !== "") cleaned.url = payload.url;
   if (cleaned.title === undefined && cleaned.text === undefined && cleaned.url === undefined) {
     return false;
   }
 
   const bridge = readBridge();
-  if (
-    bridge !== null &&
-    typeof bridge.request === "function" &&
-    readCapabilities(bridge).includes("share") &&
-    canBridgeShare(cleaned)
-  ) {
+  if (bridge !== null && readCapabilities(bridge).includes("share") && canBridgeShare(cleaned)) {
     try {
       await bridge.request("share", cleaned);
       return true;
@@ -176,7 +208,7 @@ export async function share(payload: SharePayload): Promise<boolean> {
  */
 export function onResume(cb: () => void): () => void {
   const bridge = readBridge();
-  if (bridge === null || typeof bridge.subscribe !== "function") return () => {};
+  if (bridge === null) return () => {};
   const unsubscribe = bridge.subscribe((event) => {
     if (isRecord(event) && event.type === "resume") cb();
   });
