@@ -82,8 +82,17 @@ struct UsageWindow: Decodable {
     let windowMinutes: Int?
     /// Set on a per-model weekly limit. Null on the shared limits.
     let model: String?
+    /// Optional pool heading when an account reports separate model groups (e.g. Antigravity).
+    let group: String?
 
     var resetDate: Date? { date(resetAt) }
+
+    /// Full name for menu bar tooltips and accessibility (e.g. "Claude/GPT weekly").
+    var tooltipLabel: String {
+        guard let group, !group.isEmpty else { return label }
+        let suffix = windowMinutes != nil ? label.prefix(1).lowercased() + label.dropFirst() : label
+        return "\(group) \(suffix)"
+    }
 
     /// The pool keeps a window's last reading until its next read, so a window whose
     /// reset has passed is shown as the fresh window it now is.
@@ -332,7 +341,7 @@ struct UsageRow: View {
                     .lineLimit(1)
                     .fixedSize()
             } : nil
-            // A label too long to share its line, such as Antigravity's "Claude/GPT weekly",
+            // A label too long to share its line, such as a custom or unknown window name,
             // puts the reset under it instead of truncating. The Spacer alone sets the 8 pt
             // gap, so a row stacks only when label and reset cannot fit 8 pt apart.
             ViewThatFits(in: .horizontal) {
@@ -484,10 +493,31 @@ struct AccountCard: View {
         }
     }
 
+    private struct WindowSection {
+        let title: String?
+        let windows: [UsageWindow]
+    }
+
+    /// Group consecutive windows sharing a pool heading into divider-separated sections.
+    /// Providers without group headings (Codex, Claude) produce one untitled section.
+    private func windowSections(_ windows: [UsageWindow]) -> [WindowSection] {
+        var sections: [WindowSection] = []
+        for window in windows {
+            let title = window.group.flatMap { $0.isEmpty ? nil : $0 }
+            if let last = sections.last, last.title == title {
+                sections[sections.count - 1] = WindowSection(title: title, windows: last.windows + [window])
+            } else {
+                sections.append(WindowSection(title: title, windows: [window]))
+            }
+        }
+        return sections
+    }
+
     private func card(provider: Provider, account: Account) -> some View {
         let (subtitle, isError) = subtitle(account)
         let routing = routing(account)
         let tint = Brand.tint(provider.id)
+        let sections = windowSections(account.windows)
         let resets = account.resetCredits?.available(at: store.now) ?? []
         let webResets = resets.isEmpty && account.webResetCredits?.isFresh(at: store.now) == true ? account.webResetCredits : nil
         let hasExtras = !resets.isEmpty || webResets != nil || account.extraUsage != nil
@@ -522,11 +552,25 @@ struct AccountCard: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            if !account.windows.isEmpty {
-                Divider().padding(.top, 6).padding(.bottom, 12)
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(account.windows.enumerated()), id: \.offset) { _, window in
-                        UsageRow(window: window, tint: tint, now: store.now, showsPace: !account.disabled)
+            ForEach(Array(sections.enumerated()), id: \.offset) { index, section in
+                if index == 0 {
+                    Divider().padding(.top, 6).padding(.bottom, 12)
+                } else {
+                    Divider().padding(.vertical, 12)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    if let title = section.title {
+                        Text(title)
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(Array(section.windows.enumerated()), id: \.offset) { _, window in
+                            UsageRow(window: window, tint: tint, now: store.now, showsPace: !account.disabled)
+                        }
                     }
                 }
             }
@@ -656,7 +700,7 @@ final class ProviderItem: NSObject, NSMenuDelegate {
         let stale = provider?.error != nil || account?.error != nil
         button.appearsDisabled = stale
         let name = provider?.name ?? providerId
-        let detail = window.map { "\($0.label) \(title) left" } ?? "No usage reading"
+        let detail = window.map { "\($0.tooltipLabel) \(title) left" } ?? "No usage reading"
         button.toolTip = [account.map { "\(name) · \($0.identity)" } ?? name, detail]
             .joined(separator: "\n")
         button.setAccessibilityLabel("\(name), \(detail)\(stale ? ", not up to date" : "")")

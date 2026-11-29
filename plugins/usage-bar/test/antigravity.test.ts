@@ -6,8 +6,10 @@ import { delimiter, join } from "node:path";
 import {
   type AntigravityProbe,
   createAntigravityReader,
+  parseAntigravityIdentity,
   parseAntigravityUsage,
   probeAntigravity,
+  readAntigravityIdentity,
   supportedVersion,
 } from "../src/server/lib/antigravity.ts";
 import { NO_EXTRAS } from "../src/server/lib/extras.ts";
@@ -28,39 +30,43 @@ function used(): unknown {
   return body;
 }
 
-test("the recorded /usage payload maps to one window per limit, session first", () => {
+test("the recorded /usage payload maps to grouped windows, session first", () => {
   const parsed = parseAntigravityUsage(recorded);
   expect(parsed).toStrictEqual({
     kind: "ok",
     windows: [
       {
-        label: "Gemini session",
+        label: "Session",
         usedPercent: 0,
         resetAt: Date.parse("2026-11-26T02:46:09Z"),
         windowMinutes: 300,
         model: null,
+        group: "Gemini",
       },
       {
-        label: "Gemini weekly",
+        label: "Weekly",
         usedPercent: 0,
         resetAt: Date.parse("2026-12-02T21:46:09Z"),
         windowMinutes: 10080,
         model: null,
+        group: "Gemini",
       },
       // A full limit with no scheduled reset reports the Unix epoch.
       {
-        label: "Claude/GPT session",
+        label: "Session",
         usedPercent: 0,
         resetAt: null,
         windowMinutes: 300,
         model: null,
+        group: "Claude/GPT",
       },
       {
-        label: "Claude/GPT weekly",
+        label: "Weekly",
         usedPercent: 0,
         resetAt: null,
         windowMinutes: 10080,
         model: null,
+        group: "Claude/GPT",
       },
     ],
   });
@@ -78,17 +84,18 @@ test("used and exhausted limits read as used; unknown windows keep their name", 
   const parsed = parseAntigravityUsage(body);
   if (parsed.kind !== "ok") throw new Error(parsed.kind);
   expect(
-    parsed.windows.map(({ label, usedPercent, windowMinutes }) => ({
+    parsed.windows.map(({ group, label, usedPercent, windowMinutes }) => ({
+      group,
       label,
       usedPercent,
       windowMinutes,
     })),
   ).toStrictEqual([
-    { label: "Gemini session", usedPercent: 0, windowMinutes: 300 },
-    { label: "Gemini weekly", usedPercent: 62.5, windowMinutes: 10080 },
-    { label: "Gemini Monthly Limit Remaining", usedPercent: 50, windowMinutes: null },
-    { label: "Claude/GPT session", usedPercent: 0, windowMinutes: 300 },
-    { label: "Claude/GPT weekly", usedPercent: 100, windowMinutes: 10080 },
+    { group: "Gemini", label: "Session", usedPercent: 0, windowMinutes: 300 },
+    { group: "Gemini", label: "Weekly", usedPercent: 62.5, windowMinutes: 10080 },
+    { group: "Gemini", label: "Monthly Limit Remaining", usedPercent: 50, windowMinutes: null },
+    { group: "Claude/GPT", label: "Session", usedPercent: 0, windowMinutes: 300 },
+    { group: "Claude/GPT", label: "Weekly", usedPercent: 100, windowMinutes: 10080 },
   ]);
 });
 
@@ -138,8 +145,100 @@ test("window ids from the CLI never reach Object.prototype", () => {
     const parsed = parseAntigravityUsage(body(window));
     if (parsed.kind !== "ok") throw new Error(parsed.kind);
     expect(parsed.windows).toStrictEqual([
-      { label: "Gemini Odd", usedPercent: 50, resetAt: null, windowMinutes: null, model: null },
+      {
+        label: "Odd",
+        usedPercent: 50,
+        resetAt: null,
+        windowMinutes: null,
+        model: null,
+        group: "Gemini",
+      },
     ]);
+  }
+});
+
+test("parseAntigravityIdentity extracts email from keyring, hex, accounts file, or synthetic JWT", () => {
+  const keyringFixture = JSON.stringify({
+    token: { access_token: "not-a-real-token", token_type: "Bearer" },
+    auth_method: "consumer",
+    id_token_email: "  scott@example.com  ",
+  });
+  expect(parseAntigravityIdentity(keyringFixture)).toStrictEqual({
+    email: "scott@example.com",
+    plan: null,
+  });
+
+  // macOS `security find-generic-password -w` hex-encoded UTF-8 payload.
+  const hexFixture = Buffer.from(keyringFixture, "utf8").toString("hex");
+  expect(parseAntigravityIdentity(hexFixture)).toStrictEqual({
+    email: "scott@example.com",
+    plan: null,
+  });
+
+  expect(parseAntigravityIdentity(JSON.stringify({ active: "active@example.com" }))).toStrictEqual({
+    email: "active@example.com",
+    plan: null,
+  });
+
+  // Synthetic unsigned JWT fixture holding no real credentials.
+  const header = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ email: "jwt@example.com" })).toString("base64url");
+  expect(
+    parseAntigravityIdentity(JSON.stringify({ token: { id_token: `${header}.${payload}.sig` } })),
+  ).toStrictEqual({ email: "jwt@example.com", plan: null });
+
+  for (const invalid of [
+    "",
+    "not json",
+    JSON.stringify({ id_token_email: "not-an-email" }),
+    JSON.stringify({ id_token_email: "has spaces@example.com" }),
+    JSON.stringify({ token: { access_token: "placeholder" } }),
+  ]) {
+    expect(parseAntigravityIdentity(invalid)).toStrictEqual({ email: null, plan: null });
+  }
+});
+
+test("readAntigravityIdentity checks keyring first, then falls back to local files", async () => {
+  const home = await mkdtemp(join(tmpdir(), "usage-bar-agy-id-"));
+  try {
+    expect(
+      await readAntigravityIdentity(signal, {
+        homeDir: home,
+        readKeyring: async () => JSON.stringify({ id_token_email: "keyring@example.com" }),
+      }),
+    ).toStrictEqual({ email: "keyring@example.com", plan: null });
+
+    await mkdir(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+    await writeFile(
+      join(home, ".gemini", "google_accounts.json"),
+      JSON.stringify({ active: "google@example.com" }),
+    );
+    expect(
+      await readAntigravityIdentity(signal, {
+        homeDir: home,
+        readKeyring: async () => null,
+      }),
+    ).toStrictEqual({ email: "google@example.com", plan: null });
+
+    await writeFile(
+      join(home, ".gemini", "antigravity-cli", "oauth_tokens.json"),
+      JSON.stringify({ id_token_email: "file@example.com" }),
+    );
+    expect(
+      await readAntigravityIdentity(signal, {
+        homeDir: home,
+        readKeyring: async () => null,
+      }),
+    ).toStrictEqual({ email: "file@example.com", plan: null });
+
+    expect(
+      await readAntigravityIdentity(AbortSignal.abort(), {
+        homeDir: home,
+        readKeyring: async () => JSON.stringify({ id_token_email: "unused@example.com" }),
+      }),
+    ).toStrictEqual({ email: null, plan: null });
+  } finally {
+    await rm(home, { recursive: true, force: true });
   }
 });
 
@@ -181,19 +280,33 @@ test("absent or signed-out Antigravity shows no provider", async () => {
   }
 });
 
-test("a reading lasts 5 minutes; a failure keeps it; signing out removes it", async () => {
+test("a reading lasts 5 minutes; a failure keeps identity and windows; signing out removes it", async () => {
+  const debugLogs: string[] = [];
   const fake = scripted([
-    { status: "ok", body: recorded },
+    { status: "ok", body: recorded, identity: { email: "scott@example.com", plan: null } },
     { status: "failed" },
     { status: "signed-out" },
   ]);
-  const read = createAntigravityReader(fake.probe, fake.now);
+  const read = createAntigravityReader(fake.probe, fake.now, {
+    warn: () => {},
+    debug: (message) => debugLogs.push(message),
+  });
   const first = await read(signal, true);
   expect(first).toMatchObject({
     id: "antigravity",
     name: "Antigravity",
-    accounts: [{ id: "antigravity", plan: null, current: true, status: "ready", observedAt: 0 }],
+    accounts: [
+      {
+        id: "antigravity",
+        identity: "scott@example.com",
+        plan: null,
+        current: true,
+        status: "ready",
+        observedAt: 0,
+      },
+    ],
   });
+  expect(debugLogs[0]).toContain("email=scott@example.com, plan=none");
   fake.advance(299_999);
   expect(await read(signal, false)).toBe(first);
   expect(fake.calls).toBe(1);
@@ -457,7 +570,9 @@ function agyProbeTests() {
     await writeFile(agy, `#!/bin/sh\n${body}\n`);
     await chmod(agy, 0o755);
   };
-  const probe = (on = signal, timeoutMs?: number) => probeAntigravity(on, () => agy, timeoutMs);
+  const stubIdentity = async () => ({ email: "scott@example.com", plan: null });
+  const probe = (on = signal, timeoutMs?: number) =>
+    probeAntigravity(on, () => agy, timeoutMs, stubIdentity);
 
   test("probe: a supported agy answers /usage with JSON, no stray flags, and a narrow env", async () => {
     // Openers on the server's PATH that would log a browser launch.
@@ -484,7 +599,11 @@ xdg-open "https://accounts.google.com/o/oauth2/auth" || exit 6
 [ "$*" = "-p /usage --output-format json --log-file /dev/null" ] || exit 8
 cat "${dir}/usage.json"`);
     try {
-      expect(await probe()).toStrictEqual({ status: "ok", body: recorded });
+      expect(await probe()).toStrictEqual({
+        status: "ok",
+        body: recorded,
+        identity: { email: "scott@example.com", plan: null },
+      });
     } finally {
       process.env = saved;
     }
