@@ -213,7 +213,7 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
     });
 
     function ReviewProbe({ subjects }: { subjects: PluginSidebarThread[] }) {
-      const threads = useHiddenWorkerActivity(subjects);
+      const { threads } = useHiddenWorkerActivity(subjects);
       const lifecycle = useLifecycle(threads);
       const tree = buildInboxTree(threads, (thread) => lifecycle.shelfFor(thread));
       return createElement(

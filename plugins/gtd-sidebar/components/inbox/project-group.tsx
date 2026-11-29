@@ -1,5 +1,5 @@
 import { SlidingDisclosure } from "./sliding-disclosure";
-import { useCallback, useState, type CSSProperties, type ReactNode } from "react";
+import { forwardRef, useCallback, useState, type CSSProperties, type ReactNode } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
@@ -8,9 +8,18 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "../ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+} from "../ui/dropdown-menu";
+import { usePointerCoarse } from "../ui/hooks/use-pointer-coarse";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Icon, type IconName } from "../hugeicon";
 import { cn } from "../../lib/utils";
+import { haptic } from "../../lib/native-shell";
+import { useIosLongPress } from "../../hooks/use-ios-long-press";
 import { FadingText } from "./thread-details";
 import { MenuSurface, openMenuFromKeyboard } from "./menu-surface";
 import { useNestProjectHeader } from "../../hooks/use-nest-drag";
@@ -32,22 +41,9 @@ export function SortableProjectGroup(props: ProjectGroupProps) {
 /**
  * One project inside a shelf: a header naming the project, then its rows.
  *
- * The shelf still answers the larger question (can the user act?), so the
- * header carries only the project name. The count shows while the group is
- * folded, where it is the group's whole footprint: `needs-you / total` when
- * something in it asks for the user, the total alone otherwise. Hovering the
- * header trades the count for a new-thread button. Compact viewports keep the
- * count and button visible for touch access.
- *
- * Right-clicking the header offers "Move up" / "Move down", and a sortable
- * group drags by its header — both reorder the project in bb's own order,
- * the same order every shelf groups by, so the move lands identically under
- * each shelf. The menu, opened by Shift+F10 or the Menu key, stays as the
- * keyboard path: the sortable handle is pointer-only.
- *
- * The header is also the drop target that lifts a nested row back to the top
- * level of its project (see use-nest-drag), lit while a row that may drop
- * there is over it.
+ * Right-clicking the header (or pressing Shift+F10 / Menu) opens Move up /
+ * Move down on fine pointers — including narrow desktop windows — while coarse
+ * touch long-press opens the kit DropdownMenu bottom sheet.
  */
 export function ProjectGroup({
   projectId,
@@ -76,75 +72,38 @@ export function ProjectGroup({
     },
     [setDropRef, measureRef],
   );
-  const [hovered, setHovered] = useState(false);
-  // Reaching the new-thread button by keyboard trades the count for it, as
-  // hovering the header does.
-  const [newFocusVisible, setNewFocusVisible] = useState(false);
-  // Keyboard focus on the toggle shows the fold chevron, as hovering does.
-  const [toggleFocusVisible, setToggleFocusVisible] = useState(false);
-  const showChevron = hovered || toggleFocusVisible;
-  const count = attention > 0 ? `${attention} / ${families}` : `${families}`;
+  const isCoarsePointer = usePointerCoarse();
+  const useTouchSheet = isCompactViewport && isCoarsePointer;
+  const [touchSheetOpen, setTouchSheetOpen] = useState(false);
+  const [touchPressed, setTouchPressed] = useState(false);
+  const longPress = useIosLongPress<HTMLElement>(() => setTouchSheetOpen(true), {
+    enabled: useTouchSheet,
+    resolve: (element) => element.closest<HTMLElement>(".gtd-project-group-header"),
+    mouse: false,
+    onPressChange: (target) => setTouchPressed(target !== null),
+  });
+  const hasReorderMenu = onMoveUp !== undefined || onMoveDown !== undefined;
+
   const header = (
-    <div
-      ref={setHeaderRef}
-      data-index={measureIndex}
-      className={cn(
-        "gtd-project-group-header group/pg",
-        isCompactViewport && "gtd-project-group-header-touch",
-      )}
-      data-drop-target={drop.isOver ? "true" : undefined}
-      data-new-focus-visible={newFocusVisible}
-      onPointerEnter={(event) => {
-        if (event.pointerType !== "touch") setHovered(true);
-      }}
-      onPointerLeave={() => setHovered(false)}
-      onPointerCancel={() => setHovered(false)}
-      // The pointer activator only: the sortable keeps keyboard reorder to the
-      // context menu's Move up/down, and a bubbled Space on the toggle must
-      // stay a toggle.
-      onPointerDown={(event) => sortable?.listeners?.onPointerDown?.(event)}
-    >
-      <button
-        type="button"
-        onClick={onToggle}
-        onFocus={(event) => setToggleFocusVisible(event.currentTarget.matches(":focus-visible"))}
-        onBlur={() => setToggleFocusVisible(false)}
-        onKeyDown={(event) => {
-          if (onMoveUp !== undefined || onMoveDown !== undefined) openMenuFromKeyboard(event);
-        }}
-        aria-expanded={expanded}
-        aria-label={`${name} project${expanded ? "" : `, ${spokenCount(families, attention)}`}`}
-        className="gtd-project-group-toggle"
-      >
-        <span className="gtd-disclosure gtd-project-group-chevron">
-          <Icon
-            key={showChevron ? "chevron" : "folder"}
-            name={showChevron ? "ChevronDown" : "Folder"}
-            className={cn(
-              "gtd-chevron-motion",
-              isCompactViewport ? "size-4" : "size-3",
-              showChevron && !expanded && "-rotate-90",
-            )}
-          />
-        </span>
-        <FadingText text={name} className="gtd-project-group-name" />
-        {expanded ? null : (
-          <span
-            className={cn("gtd-project-group-count", attention > 0 && "gtd-project-group-attn")}
-          >
-            {count}
-          </span>
-        )}
-      </button>
-      <HeaderButton
-        label={`New thread in ${name}`}
-        icon="Plus"
-        className="gtd-project-group-new"
-        onClick={() => onNewThread(projectId)}
-        onFocusVisibleChange={setNewFocusVisible}
-      />
-    </div>
+    <ProjectGroupHeader
+      headerRef={setHeaderRef}
+      measureIndex={measureIndex}
+      name={name}
+      families={families}
+      attention={attention}
+      expanded={expanded}
+      isCompactViewport={isCompactViewport}
+      useTouchSheet={useTouchSheet}
+      touchPressed={touchPressed}
+      isDropOver={drop.isOver}
+      hasReorderMenu={hasReorderMenu}
+      onToggle={onToggle}
+      onNewThread={() => onNewThread(projectId)}
+      onSortablePointerDown={(event) => sortable?.listeners?.onPointerDown?.(event)}
+      longPressProps={longPress}
+    />
   );
+
   return (
     <div
       ref={sortable?.setNodeRef}
@@ -153,33 +112,248 @@ export function ProjectGroup({
       data-dragging={sortable?.isDragging || undefined}
       style={sortableStyle(sortable)}
     >
-      {onMoveUp === undefined && onMoveDown === undefined ? (
-        header
+      {!useTouchSheet && hasReorderMenu ? (
+        <ProjectGroupContextMenu name={name} onMoveUp={onMoveUp} onMoveDown={onMoveDown}>
+          {header}
+        </ProjectGroupContextMenu>
       ) : (
-        <ContextMenu>
-          <ContextMenuTrigger asChild>{header}</ContextMenuTrigger>
-          <MenuSurface aria-label={`${name} project actions`}>
-            <ContextMenuGroup>
-              {onMoveUp === undefined ? null : (
-                <ContextMenuItem onSelect={onMoveUp}>
-                  <Icon name="ChevronUp" />
-                  Move up
-                </ContextMenuItem>
-              )}
-              {onMoveDown === undefined ? null : (
-                <ContextMenuItem onSelect={onMoveDown}>
-                  <Icon name="ChevronDown" />
-                  Move down
-                </ContextMenuItem>
-              )}
-            </ContextMenuGroup>
-          </MenuSurface>
-        </ContextMenu>
+        header
       )}
+      {useTouchSheet ? (
+        <ProjectGroupTouchSheet
+          name={name}
+          open={touchSheetOpen}
+          onOpenChange={setTouchSheetOpen}
+          onNewThread={() => onNewThread(projectId)}
+          onMoveUp={onMoveUp}
+          onMoveDown={onMoveDown}
+        />
+      ) : null}
       <SlidingDisclosure open={expanded}>
         <ul className="gtd-project-group-rows flex flex-col">{children}</ul>
       </SlidingDisclosure>
     </div>
+  );
+}
+
+interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
+  headerRef: (element: HTMLDivElement | null) => void;
+  measureIndex: number | undefined;
+  name: string;
+  families: number;
+  attention: number;
+  expanded: boolean;
+  isCompactViewport: boolean;
+  useTouchSheet: boolean;
+  touchPressed: boolean;
+  isDropOver: boolean;
+  hasReorderMenu: boolean;
+  onToggle: () => void;
+  onNewThread: () => void;
+  onSortablePointerDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
+  longPressProps: ReturnType<typeof useIosLongPress<HTMLElement>>;
+}
+
+const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
+  function ProjectGroupHeader(
+    {
+      headerRef,
+      measureIndex,
+      name,
+      families,
+      attention,
+      expanded,
+      isCompactViewport,
+      useTouchSheet,
+      touchPressed,
+      isDropOver,
+      hasReorderMenu,
+      onToggle,
+      onNewThread,
+      onSortablePointerDown,
+      longPressProps,
+      onContextMenu,
+      onPointerDown,
+      onPointerEnter,
+      onPointerLeave,
+      onPointerCancel,
+      ...triggerProps
+    },
+    forwardedRef,
+  ) {
+    const [hovered, setHovered] = useState(false);
+    const [newFocusVisible, setNewFocusVisible] = useState(false);
+    const [toggleFocusVisible, setToggleFocusVisible] = useState(false);
+    const showChevron = hovered || toggleFocusVisible;
+    const count = attention > 0 ? `${attention} / ${families}` : `${families}`;
+    const toggleAriaLabel = `${name} project${expanded ? "" : `, ${spokenCount(families, attention)}`}`;
+    const setCombinedRef = useCallback(
+      (element: HTMLDivElement | null) => {
+        headerRef(element);
+        if (typeof forwardedRef === "function") forwardedRef(element);
+        else if (forwardedRef !== null) forwardedRef.current = element;
+      },
+      [headerRef, forwardedRef],
+    );
+
+    return (
+      <div
+        {...triggerProps}
+        ref={setCombinedRef}
+        data-index={measureIndex}
+        className={cn(
+          "gtd-project-group-header group/pg",
+          isCompactViewport && "gtd-project-group-header-touch",
+          useTouchSheet && touchPressed && "bg-sidebar-accent",
+        )}
+        data-drop-target={isDropOver ? "true" : undefined}
+        data-new-focus-visible={newFocusVisible}
+        onContextMenu={onContextMenu}
+        onPointerEnter={(event) => {
+          onPointerEnter?.(event);
+          if (event.pointerType !== "touch") setHovered(true);
+        }}
+        onPointerLeave={(event) => {
+          onPointerLeave?.(event);
+          setHovered(false);
+        }}
+        onPointerCancel={(event) => {
+          onPointerCancel?.(event);
+          setHovered(false);
+        }}
+        // The pointer activator only: the sortable keeps keyboard reorder to the
+        // context menu's Move up/down, and a bubbled Space on the toggle must
+        // stay a toggle.
+        onPointerDown={(event) => {
+          onPointerDown?.(event);
+          onSortablePointerDown?.(event);
+        }}
+        {...longPressProps}
+      >
+        <button
+          type="button"
+          onClick={onToggle}
+          onFocus={(event) => setToggleFocusVisible(event.currentTarget.matches(":focus-visible"))}
+          onBlur={() => setToggleFocusVisible(false)}
+          onKeyDown={(event) => {
+            if (!useTouchSheet && hasReorderMenu) openMenuFromKeyboard(event);
+          }}
+          aria-expanded={expanded}
+          aria-label={toggleAriaLabel}
+          className="gtd-project-group-toggle"
+        >
+          <span className="gtd-disclosure gtd-project-group-chevron">
+            <Icon
+              key={showChevron ? "chevron" : "folder"}
+              name={showChevron ? "ChevronDown" : "Folder"}
+              className={cn(
+                "gtd-chevron-motion",
+                isCompactViewport ? "size-4" : "size-3",
+                showChevron && !expanded && "-rotate-90",
+              )}
+            />
+          </span>
+          <FadingText text={name} className="gtd-project-group-name" />
+          {expanded ? null : (
+            <span
+              className={cn("gtd-project-group-count", attention > 0 && "gtd-project-group-attn")}
+            >
+              {count}
+            </span>
+          )}
+        </button>
+        <HeaderButton
+          label={`New thread in ${name}`}
+          icon="Plus"
+          className="gtd-project-group-new"
+          omitTooltip={useTouchSheet}
+          onClick={onNewThread}
+          onFocusVisibleChange={setNewFocusVisible}
+        />
+      </div>
+    );
+  },
+);
+
+function ProjectGroupContextMenu({
+  name,
+  onMoveUp,
+  onMoveDown,
+  children,
+}: {
+  name: string;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <MenuSurface aria-label={`${name} project actions`}>
+        <ContextMenuGroup>
+          {onMoveUp === undefined ? null : (
+            <ContextMenuItem onSelect={onMoveUp}>
+              <Icon name="ChevronUp" />
+              Move up
+            </ContextMenuItem>
+          )}
+          {onMoveDown === undefined ? null : (
+            <ContextMenuItem onSelect={onMoveDown}>
+              <Icon name="ChevronDown" />
+              Move down
+            </ContextMenuItem>
+          )}
+        </ContextMenuGroup>
+      </MenuSurface>
+    </ContextMenu>
+  );
+}
+
+/**
+ * Coarse-touch replacement for the header's hover-only New thread tooltip and
+ * desktop right-click Move up/down menu, built on the kit DropdownMenu drawer.
+ */
+function ProjectGroupTouchSheet({
+  name,
+  open,
+  onOpenChange,
+  onNewThread,
+  onMoveUp,
+  onMoveDown,
+}: {
+  name: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onNewThread: () => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+}) {
+  const select = (action: () => void) => () => {
+    haptic("selection");
+    action();
+  };
+  return (
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenuContent mobileTitle={`${name} project actions`}>
+        <DropdownMenuLabel>{name}</DropdownMenuLabel>
+        <DropdownMenuItem className="min-h-11" onSelect={select(onNewThread)}>
+          <Icon name="Plus" aria-hidden />
+          <span className="truncate">New thread in {name}</span>
+        </DropdownMenuItem>
+        {onMoveUp === undefined ? null : (
+          <DropdownMenuItem className="min-h-11" onSelect={select(onMoveUp)}>
+            <Icon name="ChevronUp" aria-hidden />
+            <span className="truncate">Move up</span>
+          </DropdownMenuItem>
+        )}
+        {onMoveDown === undefined ? null : (
+          <DropdownMenuItem className="min-h-11" onSelect={select(onMoveDown)}>
+            <Icon name="ChevronDown" aria-hidden />
+            <span className="truncate">Move down</span>
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -192,35 +366,40 @@ function spokenCount(families: number, attention: number) {
 
 /**
  * The header's start button (New thread), reporting keyboard focus so the
- * header can hide its count.
+ * header can hide its count. Omits the hover-only tooltip on coarse touch
+ * pointers; fine pointers (wide or narrow) keep the tooltip.
  */
 function HeaderButton({
   label,
   icon,
   className,
+  omitTooltip,
   onClick,
   onFocusVisibleChange,
 }: {
   label: string;
   icon: IconName;
   className: string;
+  omitTooltip: boolean;
   onClick: () => void;
   onFocusVisibleChange: (focusVisible: boolean) => void;
 }) {
+  const button = (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onClick}
+      onFocus={(event) => onFocusVisibleChange(event.currentTarget.matches(":focus-visible"))}
+      onBlur={() => onFocusVisibleChange(false)}
+      className={className}
+    >
+      <Icon name={icon} className="size-3" />
+    </button>
+  );
+  if (omitTooltip) return button;
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={label}
-          onClick={onClick}
-          onFocus={(event) => onFocusVisibleChange(event.currentTarget.matches(":focus-visible"))}
-          onBlur={() => onFocusVisibleChange(false)}
-          className={className}
-        >
-          <Icon name={icon} className="size-3" />
-        </button>
-      </TooltipTrigger>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
   );

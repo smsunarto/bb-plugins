@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   useRealtimeConnectionState,
   useSdk,
@@ -37,6 +37,12 @@ function runningByOwner(lists: readonly WorkerList[]): Map<string, number> {
   return running;
 }
 
+export interface HiddenWorkerActivityState {
+  threads: readonly PluginSidebarThread[];
+  /** Triggers an immediate hidden-worker refresh without re-rendering the list. */
+  refresh: () => void;
+}
+
 /**
  * Hidden Review and Arena workers are absent from the sidebar roster; the
  * thread that launched them still has live work. Reviewers are children of
@@ -44,10 +50,11 @@ function runningByOwner(lists: readonly WorkerList[]): Map<string, number> {
  */
 export function useHiddenWorkerActivity(
   threads: readonly PluginSidebarThread[],
-): readonly PluginSidebarThread[] {
+): HiddenWorkerActivityState {
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
   const refreshRef = useRef<(() => void) | null>(null);
+  const refreshNowRef = useRef<(() => void) | null>(null);
   const previousConnection = useRef(connection);
   const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map());
 
@@ -116,7 +123,15 @@ export function useHiddenWorkerActivity(
         Math.max(0, Math.min(BURST_DEBOUNCE_MS, burstStartedAt + BURST_MAX_WAIT_MS - now)),
       );
     };
+    const refreshNow = () => {
+      if (inFlight) {
+        dirty = true;
+        return;
+      }
+      void refresh();
+    };
     refreshRef.current = schedule;
+    refreshNowRef.current = refreshNow;
     const unsubscribe = sdk.subscribe({
       event: "thread:changed",
       callback: (event) => {
@@ -129,6 +144,7 @@ export function useHiddenWorkerActivity(
       clearTimeout(timer);
       unsubscribe();
       if (refreshRef.current === schedule) refreshRef.current = null;
+      if (refreshNowRef.current === refreshNow) refreshNowRef.current = null;
     };
   }, [sdk]);
 
@@ -138,7 +154,11 @@ export function useHiddenWorkerActivity(
     if (previous !== "connected" && connection === "connected") refreshRef.current?.();
   }, [connection]);
 
-  return useMemo(
+  const refresh = useCallback(() => {
+    refreshNowRef.current?.();
+  }, []);
+
+  const enrichedThreads = useMemo(
     () =>
       threads.map((thread) => {
         const workers = counts.get(thread.id) ?? 0;
@@ -153,4 +173,6 @@ export function useHiddenWorkerActivity(
       }),
     [threads, counts],
   );
+
+  return useMemo(() => ({ threads: enrichedThreads, refresh }), [enrichedThreads, refresh]);
 }

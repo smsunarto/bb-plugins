@@ -6,6 +6,12 @@ import type { PluginSidebarThread, PluginThreadActionTarget } from "@get-bb/plug
  */
 export const ARCHIVE_ACTION_KEY = "bb--core/archive";
 
+/** bb's own Pin / Unpin thread action key in the shared row-action registry. */
+export const PIN_ACTION_KEY = "bb--core/pin";
+
+/** bb's own Mark read / Mark unread thread action key in the shared registry. */
+export const READ_ACTION_KEY = "bb--core/read";
+
 /**
  * Actions the touch sheet leaves out, so a long press offers only the moves
  * that matter on a phone. The desktop right-click menu keeps them all.

@@ -52,7 +52,11 @@ export const ROW_MENU_ATTRIBUTE = "data-gtd-menu-row";
 function rowOf(element: Element): HTMLElement | null {
   const row = element.closest<HTMLElement>(`[${ROW_MENU_ATTRIBUTE}]`);
   // A row being renamed keeps its gestures for the editor.
-  return row === null || row.querySelector("[data-sidebar-rename-editor]") ? null : row;
+  if (row === null || row.querySelector("[data-sidebar-rename-editor]")) return null;
+  // A row currently swiped open uses taps to close, not the long-press sheet.
+  const swipeRow = row.closest("[data-gtd-swipe-state]");
+  if (swipeRow !== null && swipeRow.getAttribute("data-gtd-swipe-state") !== "closed") return null;
+  return row;
 }
 
 /**

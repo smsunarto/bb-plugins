@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useId,
+  useMemo,
   type KeyboardEvent,
   type PointerEvent,
   type CSSProperties,
@@ -21,6 +22,7 @@ import { openMenuFromKeyboard } from "./menu-surface";
 import { useThreadRename, type ThreadRename } from "./inline-rename";
 import { LIST_HOVER_TRANSITION } from "./row-motion";
 import { ROW_MENU_ATTRIBUTE, useRowMenuState, type RowMenuState } from "./row-menu";
+import { SwipeableThreadRow, type SwipeAction } from "./swipe-row";
 import {
   findThreadAction,
   rowActionPlan,
@@ -195,8 +197,44 @@ const ThreadCardBody = memo(function ThreadCardBody({
     </>
   );
   const metadata = <RowMetadata thread={thread} hidden={rename.isEditing} />;
+  const swipeDisabled = rename.isEditing || menuState === "open";
+  const threadIsUnread = thread.isUnread;
+  const threadIsPinned = thread.pinnedAt !== null;
+  const canArchive = !isLongLivedThread(thread);
+  const swipeActions = useMemo<readonly SwipeAction[]>(() => {
+    if (!isCompactViewport) return [];
+    const pinAction: SwipeAction = {
+      id: "pin",
+      label: threadIsPinned ? "Unpin" : "Pin",
+      ariaLabel: threadIsPinned ? "Unpin" : "Pin",
+      icon: threadIsPinned ? "PinOff" : "Pin",
+      tone: "primary",
+      onAction: () => command({ kind: "toggle-pin", threadId: thread.id }),
+    };
+    const readAction: SwipeAction = {
+      id: "read",
+      label: threadIsUnread ? "Read" : "Unread",
+      ariaLabel: threadIsUnread ? "Mark read" : "Mark unread",
+      icon: threadIsUnread ? "MailOpen" : "Mail",
+      tone: "info",
+      onAction: () => command({ kind: "toggle-read", threadId: thread.id }),
+    };
+    if (!canArchive) return [pinAction, readAction];
+    return [
+      {
+        id: "archive",
+        label: "Archive",
+        ariaLabel: "Archive",
+        icon: "Archive",
+        tone: "destructive",
+        onAction: () => command({ kind: "settle", threadId: thread.id }),
+      },
+      pinAction,
+      readAction,
+    ];
+  }, [isCompactViewport, threadIsUnread, threadIsPinned, canArchive, command, thread.id]);
 
-  return (
+  const row = (
     <div
       ref={setNestRef}
       {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
@@ -245,7 +283,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
       <div
         className={cn(
           "pointer-events-none relative flex items-center gap-1",
-          isCompactViewport ? "h-10" : "gtd-summary h-8",
+          isCompactViewport ? "h-10 pointer-coarse:h-11" : "gtd-summary h-8",
         )}
       >
         {isCompactViewport ? (
@@ -276,6 +314,14 @@ const ThreadCardBody = memo(function ThreadCardBody({
         )}
       </div>
     </div>
+  );
+
+  if (!isCompactViewport) return row;
+
+  return (
+    <SwipeableThreadRow threadId={thread.id} disabled={swipeDisabled} actions={swipeActions}>
+      {row}
+    </SwipeableThreadRow>
   );
 });
 
@@ -317,7 +363,7 @@ function threadCardPresentation({
       !isCompactViewport && "gtd-thread-row",
       touchRowClass(isCompactViewport, isEditing),
       LIST_HOVER_TRANSITION,
-      isCompactViewport ? "min-h-10 py-0" : "rounded-md",
+      isCompactViewport ? "min-h-10 pointer-coarse:min-h-11 py-0" : "rounded-md",
       isActive ? "bg-state-active" : "hover:bg-sidebar-accent",
       !isActive && isOpenInSplit && "bg-sidebar-accent/30",
       ...rowMenuFill(menuState, isActive, isCompactViewport),
