@@ -90,8 +90,10 @@ export function registerRpc(
     defaults: [...DEFAULT_LADDERS[role]],
   });
   const routines = routineHandlers(deps, live);
+  const taskReads = taskHandlers(deps, live, readCrew, owners, crewUnavailable, crewRecovered);
   bb.rpc.register(captainContract, {
     ...routines,
+    ...taskReads,
     ladders: () => ({ roles: LADDER_ROLES.map(ladderOf) }),
     setLadder: ({ role, rungs }) => {
       deps.store.setLadderJson(role, rungs === null ? null : JSON.stringify(rungs), deps.now());
@@ -110,20 +112,6 @@ export function registerRpc(
     crewRoster: async ({ captainId }) => {
       live(captainId);
       return crewRoster(deps, captainId, readCrew);
-    },
-    tasks: async ({ captainId }) => {
-      live(captainId);
-      const listing = await captainTasks(deps, readCrew, captainId, owners);
-      if (listing.crewError === null) crewRecovered(captainId);
-      else crewUnavailable.add(captainId);
-      return listing;
-    },
-    activeTasks: async ({ captainId }) => {
-      live(captainId);
-      const listing = await captainActiveTasks(deps, readCrew, captainId, owners);
-      if (listing.crewError === null) crewRecovered(captainId);
-      else crewUnavailable.add(captainId);
-      return listing;
     },
     drive: ({ captainId }) => {
       live(captainId);
@@ -232,24 +220,7 @@ export function registerRpc(
     captainOf,
     within,
     createCrewWatch(deps, crewPollMs, crewReads.changed, lifetime),
-    (captainId, signal) =>
-      watchTasks(deps, captainId, signal, tasksPollMs, {
-        crewReads,
-        crewUnavailable,
-        crewRecovered,
-        owners,
-        signature: openTasksSignature,
-        tag: crewTag,
-      }),
-    (captainId, signal) =>
-      watchTasks(deps, captainId, signal, tasksPollMs, {
-        crewReads,
-        crewUnavailable,
-        crewRecovered,
-        owners,
-        signature: activeTasksSignature,
-        tag: activeTasksTag,
-      }),
+    { crewReads, crewUnavailable, crewRecovered, owners, tasksPollMs },
   );
   registerDriveScan(deps, captainOf, within, driveScanMs);
 
@@ -257,19 +228,52 @@ export function registerRpc(
   return { ownersReady };
 }
 
+function taskHandlers(
+  deps: CommandDeps,
+  live: (captainId: string) => void,
+  readCrew: (captainId: string) => CrewSnapshot,
+  owners: OwnerBackfill,
+  crewUnavailable: Set<string>,
+  crewRecovered: (captainId: string) => void,
+) {
+  const trackCrew = (captainId: string, crewError: string | null) => {
+    if (crewError === null) crewRecovered(captainId);
+    else crewUnavailable.add(captainId);
+  };
+  return {
+    tasks: async ({ captainId }: { captainId: string }) => {
+      live(captainId);
+      const listing = await captainTasks(deps, readCrew, captainId, owners);
+      trackCrew(captainId, listing.crewError);
+      return listing;
+    },
+    activeTasks: async ({ captainId }: { captainId: string }) => {
+      live(captainId);
+      const listing = await captainActiveTasks(deps, readCrew, captainId, owners);
+      trackCrew(captainId, listing.crewError);
+      return listing;
+    },
+  };
+}
+
 /**
  * A watched banner or Overview: bb's thread events cover run states; a new or
  * answered interaction has no event, so the crew list is rechecked while
- * watched. Both reads share one loop per Captain. The Overview's tasks also
- * recheck Tasks, for a change made outside the crew.
+ * watched. Both reads share one loop per Captain. The Overview's tasks and the
+ * banner's narrow activeTasks each recheck Tasks with their own signature.
  */
 function registerCrewWatch(
   deps: CommandDeps,
   captainOf: (read: object) => string | null,
   within: (signal: AbortSignal) => AbortSignal,
   crewWatch: (captainId: string, signal: AbortSignal) => Promise<void>,
-  tasksWatch: (captainId: string, signal: AbortSignal) => Promise<void>,
-  activeTasksWatch: (captainId: string, signal: AbortSignal) => Promise<void>,
+  tasksState: {
+    crewReads: CrewReads;
+    crewUnavailable: ReadonlySet<string>;
+    crewRecovered: (id: string) => void;
+    owners: Pick<OwnerBackfill, "ensure">;
+    tasksPollMs: number;
+  },
 ): void {
   for (const method of ["crew", "crewRoster", "tasks", "activeTasks"] as const) {
     deps.bb.rpc.experimental_whileWatched(method, async (read, watched) => {
@@ -277,11 +281,25 @@ function registerCrewWatch(
       if (captainId === null) return;
       const signal = within(watched);
       if (method === "tasks") {
-        await Promise.all([crewWatch(captainId, signal), tasksWatch(captainId, signal)]);
+        await Promise.all([
+          crewWatch(captainId, signal),
+          watchTasks(deps, captainId, signal, tasksState.tasksPollMs, {
+            ...tasksState,
+            signature: openTasksSignature,
+            tag: crewTag,
+          }),
+        ]);
         return;
       }
       if (method === "activeTasks") {
-        await Promise.all([crewWatch(captainId, signal), activeTasksWatch(captainId, signal)]);
+        await Promise.all([
+          crewWatch(captainId, signal),
+          watchTasks(deps, captainId, signal, tasksState.tasksPollMs, {
+            ...tasksState,
+            signature: activeTasksSignature,
+            tag: activeTasksTag,
+          }),
+        ]);
         return;
       }
       return crewWatch(captainId, signal);

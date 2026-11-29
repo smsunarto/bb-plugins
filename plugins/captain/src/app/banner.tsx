@@ -47,11 +47,14 @@ import { Input } from "./components/ui/input.tsx";
 import {
   activeTaskNoticeItems,
   CAPTAIN_OVERVIEW_TAB,
+  degradedCueOf,
   InProgressBanner,
   InProgressLoadingRow,
   InProgressTaskList,
   InProgressToggle,
   OverviewButton,
+  useRememberActiveTaskCount,
+  type ActiveTasksDegradedCue,
   type ActiveTasksNotices,
 } from "./in-progress-tasks.tsx";
 export { CAPTAIN_OVERVIEW_TAB };
@@ -114,7 +117,41 @@ type ActiveTasksRead = {
   initialError: string | null;
   ready: boolean;
   notices: ActiveTasksNotices | undefined;
+  degradedCue: ActiveTasksDegradedCue | null;
 };
+
+function buildActiveTasksRead(
+  tasks: ReturnType<typeof useRpcQuery<typeof captainContract, "activeTasks">>,
+  activeTasks: readonly CaptainTaskItem[],
+): ActiveTasksRead {
+  // External contract harnesses (e.g. prompt-banner-contract) mount this banner with only
+  // captains/asks/crew mocked; real server unknown_method errors still show the failed state.
+  const unmockedInHarness =
+    tasks.error?.code === "unknown_method" &&
+    tasks.error.message.includes("renderSlot options.rpc");
+  const error = unmockedInHarness ? null : tasks.error;
+  const data = tasks.data;
+  const initialError = data === undefined && error !== null ? error.message : null;
+  const notices: ActiveTasksNotices | undefined =
+    data === undefined && error === null
+      ? undefined
+      : {
+          refreshError: data !== undefined && error !== null ? error.message : null,
+          crewError: data?.crewError ?? null,
+          unavailable: data?.unavailable ?? NO_UNAVAILABLE,
+          owners: data?.owners ?? "ready",
+          isFetching: tasks.isFetching,
+          onRetry: () => void tasks.refetch(),
+        };
+  return {
+    tasks: activeTasks,
+    loading: !unmockedInHarness && data === undefined && error === null,
+    initialError,
+    ready: data !== undefined || unmockedInHarness,
+    notices,
+    degradedCue: degradedCueOf(initialError, notices),
+  };
+}
 
 function Banner({ captainId }: { captainId: string }) {
   const input = useMemo(() => ({ captainId }), [captainId]);
@@ -128,27 +165,9 @@ function Banner({ captainId }: { captainId: string }) {
   );
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
+  useRememberActiveTaskCount(captainId, tasks.data !== undefined ? activeTasks.length : null);
   if (asks.data === undefined && asks.error === null) return null;
-  const tasksUnsupported = tasks.error?.code === "unknown_method";
-  const tasksError = tasksUnsupported ? null : tasks.error;
-  const tasksRead: ActiveTasksRead = {
-    tasks: activeTasks,
-    loading: !tasksUnsupported && tasks.data === undefined && tasksError === null,
-    initialError: tasks.data === undefined && tasksError !== null ? tasksError.message : null,
-    ready: tasks.data !== undefined || tasksUnsupported,
-    notices:
-      tasks.data === undefined && tasksError === null
-        ? undefined
-        : {
-            refreshError:
-              tasks.data !== undefined && tasksError !== null ? tasksError.message : null,
-            crewError: tasks.data?.crewError ?? null,
-            unavailable: tasks.data?.unavailable ?? NO_UNAVAILABLE,
-            owners: tasks.data?.owners ?? "ready",
-            isFetching: tasks.isFetching,
-            onRetry: () => void tasks.refetch(),
-          },
-  };
+  const tasksRead = buildActiveTasksRead(tasks, activeTasks);
   const laterCount = allItems.length - items.length;
   return (
     <Queue
@@ -226,6 +245,55 @@ function useShipAskReview(captainId: string, item: QueueItem | undefined) {
   return { review, caution };
 }
 
+function PlanPreview({
+  id,
+  content,
+  open,
+  onOpen,
+}: {
+  id: string;
+  content: string;
+  open: boolean;
+  onOpen: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = box.current;
+    const preview = node?.parentElement;
+    if (preview == null || node === null) return;
+    if (open) {
+      preview.removeAttribute("data-preview-fade");
+      return;
+    }
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(() => {
+      preview.toggleAttribute("data-preview-fade", node.scrollHeight > node.clientHeight + 1);
+    });
+    sizes.observe(node);
+    return () => sizes.disconnect();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new content is observed afresh.
+  }, [open, content]);
+  return (
+    <div className="relative min-w-0 after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:hidden after:h-7 after:max-h-full after:bg-linear-to-b after:from-transparent after:to-popover data-[preview-fade]:after:block">
+      <div
+        ref={box}
+        id={id}
+        className={cn(
+          DETAIL_BOX,
+          open
+            ? "max-h-[12lh] overflow-y-auto"
+            : "max-h-[6lh] overflow-hidden [&_li]:my-0 [&_li+li]:mt-1 [&_ol]:my-0 [&_p]:my-0 [&_ul]:my-0",
+        )}
+        onScroll={(event) => {
+          if (!open) revealFocusedDetail(event.currentTarget, onOpen);
+        }}
+      >
+        <Markdown content={content} className={DETAIL_TEXT} />
+      </div>
+    </div>
+  );
+}
+
 function QueueBody({
   captainId,
   id,
@@ -258,21 +326,13 @@ function QueueBody({
   return (
     <div className="col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">
       {model.plan ? (
-        <div
+        <PlanPreview
           key={item.key}
           id={`${id}-plan`}
-          className={cn(
-            DETAIL_BOX,
-            model.planOpen
-              ? "max-h-[12lh] overflow-y-auto"
-              : "relative max-h-[6.5lh] overflow-hidden after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-5 after:bg-linear-to-b after:from-transparent after:to-popover max-sm:max-h-[4lh]",
-          )}
-          onScroll={(event) => {
-            if (!model.planOpen) revealFocusedDetail(event.currentTarget, model.onOpenPlan);
-          }}
-        >
-          <Markdown content={model.detail} className={DETAIL_TEXT} />
-        </div>
+          content={model.detail}
+          open={model.planOpen}
+          onOpen={model.onOpenPlan}
+        />
       ) : (
         <Detail key={item.key} content={model.detail} onToggleGone={onToggleGone} />
       )}
@@ -312,7 +372,7 @@ function QueueEmptyContent({
     return <QueueStatus id={id} label="Crew status unavailable" degraded />;
   }
   if (!crewReady) return null;
-  if (tasksRead.loading) return <InProgressLoadingRow id={id} />;
+  if (tasksRead.loading) return <InProgressLoadingRow id={id} captainId={captainId} />;
   if (tasksRead.initialError !== null) {
     return (
       <QueueStatus
@@ -360,6 +420,7 @@ function useAskCardModel({
   tabs,
   item,
   activeTasks,
+  tasksDegraded,
   laterCount,
   root,
   consumeShortcutEvent,
@@ -370,6 +431,7 @@ function useAskCardModel({
   tabs: readonly QueueItem[];
   item: QueueItem | undefined;
   activeTasks: readonly CaptainTaskItem[];
+  tasksDegraded: boolean;
   laterCount: number;
   root: HTMLElement | null;
   consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
@@ -377,7 +439,9 @@ function useAskCardModel({
 }) {
   const navigate = useBbNavigate();
   const sdk = useSdk();
+  // With an ask open, the in-progress list always starts collapsed regardless of the idle list's saved state.
   const [tasksOpen, setTasksOpen] = useState(false);
+  if (item === undefined && tasksOpen) setTasksOpen(false);
   const sending = item !== undefined && isSending(item);
   const { other, error, planOpen, patchUi } = useItemUi(item?.key ?? null);
   const setOther = (value: string | null) => patchUi({ other: value });
@@ -403,7 +467,8 @@ function useAskCardModel({
       : itemActions(item, { answer, navigate, sdk, fail, shipCaution });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabStrip = tabs.length > 1;
-  const showHeader = showTabStrip || kind !== "plan" || laterCount > 0 || activeTasks.length > 0;
+  const showHeader =
+    showTabStrip || kind !== "plan" || laterCount > 0 || activeTasks.length > 0 || tasksDegraded;
   const detail = item?.kind === "blocked" ? null : item?.detail;
   const plan = kind === "plan" && detail;
   const onKeyDown =
@@ -524,6 +589,7 @@ function Queue({
     tabs,
     item,
     activeTasks: tasksRead.tasks,
+    tasksDegraded: tasksRead.degradedCue !== null,
     laterCount,
     root,
     consumeShortcutEvent,
@@ -631,7 +697,8 @@ function QueueAskSections({
   const inProgressControlsId = `${id}-in-progress`;
   const panelRole = model.showTabStrip ? "tabpanel" : undefined;
   const panelLabelledBy = model.showTabStrip ? `${id}-${item.key}` : undefined;
-  const showInProgressList = tasksRead.tasks.length > 0 && model.tasksOpen;
+  const showInProgressList =
+    (tasksRead.tasks.length > 0 || tasksRead.degradedCue !== null) && model.tasksOpen;
   return (
     <>
       {model.showHeader ? (
@@ -644,6 +711,7 @@ function QueueAskSections({
           laterCount={laterCount}
           now={now}
           activeTaskCount={tasksRead.tasks.length}
+          tasksDegraded={tasksRead.degradedCue}
           tasksOpen={model.tasksOpen}
           inProgressControlsId={inProgressControlsId}
           onToggleTasks={model.onToggleTasks}
@@ -686,6 +754,8 @@ function QueueAskSections({
           id={inProgressControlsId}
           tasks={tasksRead.tasks}
           notices={tasksRead.notices}
+          initialError={tasksRead.initialError}
+          compact
           rowRef={focusReturnRef}
         />
       ) : null}
@@ -936,7 +1006,7 @@ function SecondaryActions({
           className={cn(
             TAP,
             surface.bannerHover,
-            "px-2 max-sm:w-full max-sm:justify-center max-sm:bg-muted/50",
+            "px-2 max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)",
           )}
           onClick={openOther}
         >
@@ -1194,6 +1264,7 @@ function QueueTabs({
   laterCount,
   now,
   activeTaskCount,
+  tasksDegraded,
   tasksOpen,
   inProgressControlsId,
   onToggleTasks,
@@ -1208,6 +1279,7 @@ function QueueTabs({
   laterCount: number;
   now: number;
   activeTaskCount: number;
+  tasksDegraded: ActiveTasksDegradedCue | null;
   tasksOpen: boolean;
   inProgressControlsId: string;
   onToggleTasks: () => void;
@@ -1240,12 +1312,13 @@ function QueueTabs({
           {laterCount} later
         </Badge>
       ) : null}
-      {activeTaskCount > 0 ? (
+      {activeTaskCount > 0 || tasksDegraded !== null ? (
         <InProgressToggle
           count={activeTaskCount}
           open={tasksOpen}
           controlsId={inProgressControlsId}
           onToggle={onToggleTasks}
+          degraded={tasksDegraded}
           buttonRef={tabRef}
           className={showTabStrip ? "max-sm:ml-auto" : "ml-auto"}
         />

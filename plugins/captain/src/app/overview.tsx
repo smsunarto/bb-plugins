@@ -11,7 +11,6 @@ import {
   experimental_useAppPanel as useAppPanel,
   experimental_useCanOpenFileExternally as useCanOpenFileExternally,
   experimental_usePanelTabs as usePanelTabs,
-  experimental_usePluginId as usePluginId,
   experimental_useRpcQuery as useRpcQuery,
   experimental_useTabVisible as useTabVisible,
   type ExperimentalThreadTabProps,
@@ -31,6 +30,7 @@ import {
 import { age, isSending, orderQueue, type QueueItem } from "../contract/queue.ts";
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { ActionButton, OtherAnswer, TAP, itemActions, useItemCommands, useNow } from "./banner.tsx";
+import { useStoredThreadState } from "./collapsed-storage.ts";
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { EmptyState } from "./components/ui/empty-state.tsx";
@@ -300,42 +300,31 @@ function subscribeOnline(onChange: () => void): () => void {
 
 /** Which sections are collapsed, kept per thread in this browser. */
 function useCollapsed(threadId: string): [Collapsed, (id: SectionId) => void] {
-  const pluginId = usePluginId();
-  const key = `${pluginId}:overview:${threadId}`;
-  const [state, setState] = useState<{ key: string; collapsed: Collapsed }>(() => ({
-    key,
-    collapsed: readCollapsed(key),
-  }));
-  const collapsed = state.key === key ? state.collapsed : readCollapsed(key);
+  const [collapsed, setCollapsed] = useStoredThreadState(
+    "overview",
+    threadId,
+    parseCollapsed,
+    OPEN,
+  );
   const toggle = useCallback(
     (id: SectionId) => {
-      const next = { ...collapsed, [id]: !collapsed[id] };
-      setState({ key, collapsed: next });
-      try {
-        window.localStorage.setItem(key, JSON.stringify(next));
-      } catch {
-        // Storage refused: the state still holds for this session.
-      }
+      setCollapsed((current) => ({ ...current, [id]: !current[id] }));
     },
-    [collapsed, key],
+    [setCollapsed],
   );
   return [collapsed, toggle];
 }
 
-function readCollapsed(key: string): Collapsed {
-  try {
-    const stored = JSON.parse(window.localStorage.getItem(key) ?? "null") as Partial<Collapsed>;
-    if (stored === null || typeof stored !== "object") return OPEN;
-    return {
-      needs: stored.needs === true,
-      // Tasks took the place of Threads: a collapsed Threads stays collapsed.
-      tasks: stored.tasks === true || (stored as { threads?: unknown }).threads === true,
-      routines: stored.routines === true,
-      drive: stored.drive === true,
-    };
-  } catch {
-    return OPEN;
-  }
+function parseCollapsed(raw: unknown): Collapsed {
+  if (raw === null || typeof raw !== "object") return OPEN;
+  const stored = raw as Partial<Collapsed> & { threads?: unknown };
+  return {
+    needs: stored.needs === true,
+    // Tasks took the place of Threads: a collapsed Threads stays collapsed.
+    tasks: stored.tasks === true || stored.threads === true,
+    routines: stored.routines === true,
+    drive: stored.drive === true,
+  };
 }
 
 function Section({

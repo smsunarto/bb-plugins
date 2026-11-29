@@ -46,21 +46,10 @@ export const ACTIVE_TONE_CLASS: Readonly<Record<ActiveTaskTone, string>> = {
   muted: "text-muted-foreground",
 };
 
-/** Banner priority order: errored and needs-input first, then ready to ship, working, in review, in progress. */
-function activeTaskRank(task: CaptainTaskItem): number {
-  if (task.crew?.state === "errored") return 0;
-  if (task.crew?.state === "needs-input") return 1;
-  if (task.ready) return 2;
-  if (task.crew?.state === "working") return 3;
-  return task.status === "in_review" ? 4 : 5;
-}
-
-/** Tasks currently under way (in progress or in review), ordered with errored and needs-input first. */
+/** Tasks currently under way (in progress or in review), preserved in server rank order. */
 export function activeWorkTasks(tasks: readonly CaptainTaskItem[] | undefined): CaptainTaskItem[] {
   if (tasks === undefined) return [];
-  return tasks
-    .filter((task) => task.status === "in_progress" || task.status === "in_review")
-    .sort((a, b) => activeTaskRank(a) - activeTaskRank(b) || b.updatedAt - a.updatedAt);
+  return tasks.filter((task) => task.status === "in_progress" || task.status === "in_review");
 }
 
 /**
@@ -109,12 +98,13 @@ function BannerTaskRow({
   task,
   divider,
   rowRef,
+  onOpenCrew,
 }: {
   task: CaptainTaskItem;
   divider: boolean;
   rowRef?: RefCallback<HTMLElement>;
+  onOpenCrew: (threadId: string) => void;
 }) {
-  const navigate = useBbNavigate();
   const crew = task.crew;
   const role = crew?.role ?? "Crew";
   const state = formatActiveTaskState(task);
@@ -129,7 +119,8 @@ function BannerTaskRow({
         className={cn(
           TAP,
           surface.bannerHover,
-          "flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:px-2.5 max-sm:pe-2",
+          "flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
+          crew === null ? "pe-3" : "max-sm:pe-2",
         )}
       >
         <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
@@ -160,7 +151,7 @@ function BannerTaskRow({
             "me-1.5 shrink-0 gap-1 px-1.5 text-2xs font-normal whitespace-nowrap focus-visible:ring-inset",
             toneClass,
           )}
-          onClick={() => navigate.toThread(crew.threadId)}
+          onClick={() => onOpenCrew(crew.threadId)}
         >
           <Icon
             name={icon.name}
@@ -194,7 +185,14 @@ export function TaskRow({
 }) {
   const navigate = useBbNavigate();
   if (variant === "banner") {
-    return <BannerTaskRow task={task} divider={divider} rowRef={rowRef} />;
+    return (
+      <BannerTaskRow
+        task={task}
+        divider={divider}
+        rowRef={rowRef}
+        onOpenCrew={(threadId) => navigate.toThread(threadId)}
+      />
+    );
   }
   const crew = task.crew;
   const role = crew?.role ?? "Crew";

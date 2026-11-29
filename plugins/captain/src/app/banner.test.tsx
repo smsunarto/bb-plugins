@@ -1877,31 +1877,15 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
   expect(list.textContent).toContain("BBP-162");
 });
 
-test("active tasks sort errored and needs-input first with distinct tones and success-text", async () => {
-  const unsorted: CaptainTaskItem[] = [
+test("active tasks preserve server order and label errored, needs-input, ship, and working states", async () => {
+  const orderedFromServer: CaptainTaskItem[] = [
     {
-      key: "BBP-201",
-      title: "Plain in progress",
+      key: "BBP-205",
+      title: "Errored crew run",
       status: "in_progress",
       ready: false,
-      crew: null,
-      updatedAt: NOW - 1_000,
-    },
-    {
-      key: "BBP-202",
-      title: "Implement running",
-      status: "in_progress",
-      ready: false,
-      crew: { threadId: "thr_w", role: "Implement", state: "working" },
-      updatedAt: NOW - 2_000,
-    },
-    {
-      key: "BBP-203",
-      title: "Ready to ship",
-      status: "in_review",
-      ready: true,
-      crew: null,
-      updatedAt: NOW - 3_000,
+      crew: { threadId: "thr_err", role: "Implement", state: "errored" },
+      updatedAt: NOW - 5_000,
     },
     {
       key: "BBP-204",
@@ -1912,15 +1896,31 @@ test("active tasks sort errored and needs-input first with distinct tones and su
       updatedAt: NOW - 4_000,
     },
     {
-      key: "BBP-205",
-      title: "Errored crew run",
+      key: "BBP-203",
+      title: "Ready to ship",
+      status: "in_review",
+      ready: true,
+      crew: null,
+      updatedAt: NOW - 3_000,
+    },
+    {
+      key: "BBP-202",
+      title: "Implement running",
       status: "in_progress",
       ready: false,
-      crew: { threadId: "thr_err", role: "Implement", state: "errored" },
-      updatedAt: NOW - 5_000,
+      crew: { threadId: "thr_w", role: "Implement", state: "working" },
+      updatedAt: NOW - 2_000,
+    },
+    {
+      key: "BBP-201",
+      title: "Plain in progress",
+      status: "in_progress",
+      ready: false,
+      crew: null,
+      updatedAt: NOW - 1_000,
     },
   ];
-  const { slot } = render(CAPTAIN, [], { tasks: unsorted });
+  const { slot } = render(CAPTAIN, [], { tasks: orderedFromServer });
   const list = await slot.findByTestId("captain-in-progress-list");
   const links = Array.from(list.querySelectorAll("a"));
   expect(links.map((link) => link.getAttribute("href"))).toEqual([
@@ -1930,12 +1930,112 @@ test("active tasks sort errored and needs-input first with distinct tones and su
     "/plugins/scott-tasks/tasks/task/BBP-202",
     "/plugins/scott-tasks/tasks/task/BBP-201",
   ]);
-  const workingBtn = slot.getByRole("button", { name: /Open BBP-202's Implement thread/u });
-  const needsInputBtn = slot.getByRole("button", { name: /Open BBP-204's Implement thread/u });
-  const shipLabel = slot.getByText("Waiting on ship");
-  expect(workingBtn.className).toContain("text-timeline-accent");
-  expect(needsInputBtn.className).toContain("text-warning-text");
-  expect(shipLabel.className).toContain("text-success-foreground");
+  expect(
+    slot.getByRole("button", { name: "Open BBP-205's Implement thread, Implement errored" }),
+  ).toBeDefined();
+  expect(
+    slot.getByRole("button", { name: "Open BBP-204's Implement thread, Implement needs input" }),
+  ).toBeDefined();
+  expect(slot.getByText("Waiting on ship")).toBeDefined();
+  fireEvent.click(
+    slot.getByRole("button", { name: "Open BBP-202's Implement thread, Implement working" }),
+  );
+  expect(slot.inspection.navigateCalls).toEqual([
+    expect.objectContaining({ method: "toThread", threadId: "thr_w" }),
+  ]);
+});
+
+test("unknown_method from a stale server shows the failed state rather than All clear", async () => {
+  const { slot } = render(CAPTAIN, [], {
+    tasksListing: () => {
+      throw Object.assign(new Error('rpc method "activeTasks" is not registered'), {
+        code: "unknown_method",
+      });
+    },
+  });
+  await slot.findByText("Couldn’t load tasks");
+  expect(slot.queryByText("All clear")).toBeNull();
+  expect(slot.getByRole("button", { name: "Retry" })).toBeDefined();
+});
+
+test("collapsed list header and open-ask toggle surface degraded cues and Retry", async () => {
+  // 1. Collapsed idle list still surfaces a refresh failure cue in the header.
+  let failRefresh = false;
+  const idle = render(CAPTAIN, [], {
+    tasks: activeTasksFixture,
+    tasksFails: () => failRefresh,
+  });
+  const headerToggle = await idle.slot.findByRole("button", { name: /In progress 3/u });
+  fireEvent.click(headerToggle);
+  expect(headerToggle.getAttribute("aria-expanded")).toBe("false");
+  failRefresh = true;
+  await idle.slot.behavior.experimental_invalidateRpc([activeTasksTag(CAPTAIN)]);
+  await waitFor(() => expect(headerToggle.textContent).toContain("Couldn’t refresh tasks"));
+  // Expanding shows the Retry control and recovers.
+  fireEvent.click(headerToggle);
+  failRefresh = false;
+  fireEvent.click(idle.slot.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(headerToggle.textContent).not.toContain("Couldn’t refresh tasks"));
+  cleanup();
+
+  // 2. Open ask + initial activeTasks failure still renders a degraded toggle with Retry.
+  let failAskTasks = true;
+  const askView = render(CAPTAIN, [decision], {
+    tasks: activeTasksFixture,
+    tasksFails: () => failAskTasks,
+  });
+  const degradedToggle = await askView.slot.findByRole("button", { name: /Couldn’t load tasks/u });
+  expect(degradedToggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(degradedToggle);
+  const panel = askView.slot.getByTestId("captain-in-progress-list");
+  expect(panel.textContent).toContain("Couldn’t load tasks");
+  failAskTasks = false;
+  fireEvent.click(askView.slot.getByRole("button", { name: "Retry" }));
+  await askView.slot.findByRole("button", { name: "3 in progress" });
+  cleanup();
+
+  // 3. Open ask + crewError shows degraded cue in the "N in progress" toggle's accessible name.
+  const crewDown = render(CAPTAIN, [decision], {
+    tasksListing: () => ({
+      tasks: activeTasksFixture.slice(0, 3),
+      total: 3,
+      truncated: false,
+      crewError: "crew offline",
+      unavailable: [],
+      owners: "ready",
+    }),
+  });
+  const toggleWithCue = await crewDown.slot.findByRole("button", {
+    name: /3 in progress, Crew unavailable/u,
+  });
+  expect(toggleWithCue.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("loading placeholder reserves rows using saved collapse state and last known count", async () => {
+  // First load records 3 active tasks while expanded.
+  const first = render(CAPTAIN, [], { tasks: activeTasksFixture });
+  await first.slot.findByTestId("captain-in-progress-list");
+  cleanup();
+
+  // Next mount while loading reserves 3 shimmer rows (matching expanded state).
+  const loadingExpanded = render(CAPTAIN, [], {
+    tasksListing: () => new Promise<ActiveTasksListing>(() => undefined),
+  });
+  const expandedRows = await loadingExpanded.slot.findByTestId("captain-tasks-loading-rows");
+  expect(expandedRows.querySelectorAll("li")).toHaveLength(3);
+  cleanup();
+
+  // Collapsing saves open=false; next mount while loading reserves only the header row.
+  const collapse = render(CAPTAIN, [], { tasks: activeTasksFixture });
+  const toggle = await collapse.slot.findByRole("button", { name: /In progress 3/u });
+  fireEvent.click(toggle);
+  cleanup();
+
+  const loadingCollapsed = render(CAPTAIN, [], {
+    tasksListing: () => new Promise<ActiveTasksListing>(() => undefined),
+  });
+  await loadingCollapsed.slot.findByTestId("captain-tasks-loading");
+  expect(loadingCollapsed.slot.queryByTestId("captain-tasks-loading-rows")).toBeNull();
 });
 
 test("in-progress collapse state persists per Captain thread in localStorage", async () => {

@@ -1,12 +1,10 @@
 import { surface } from "@bb-plugins/ui/surface";
-import {
-  experimental_useAppPanel as useAppPanel,
-  experimental_usePluginId as usePluginId,
-} from "@get-bb/plugin-sdk/app";
-import { useCallback, useState, type RefCallback } from "react";
+import { experimental_useAppPanel as useAppPanel } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, type RefCallback } from "react";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { TAP } from "./banner-tokens.ts";
+import { useStoredThreadState } from "./collapsed-storage.ts";
 import { Badge } from "./components/ui/badge.tsx";
 import { Button, CompactButton } from "./components/ui/button.tsx";
 import { Icon } from "./components/ui/icon.tsx";
@@ -26,6 +24,12 @@ export type ActiveTasksNotices = {
   owners: "ready" | "pending" | "failed";
   isFetching: boolean;
   onRetry: () => void;
+};
+
+export type ActiveTasksDegradedCue = {
+  label: string;
+  title: string;
+  destructive: boolean;
 };
 
 type NoticeItem = { text: string; title: string; retryable: boolean; destructive: boolean };
@@ -72,6 +76,61 @@ export function activeTaskNoticeItems(notices: ActiveTasksNotices | undefined): 
   return items;
 }
 
+/** Summarise any degraded notice (or initial failure) into a compact header/toggle cue. */
+export function degradedCueOf(
+  initialError: string | null,
+  notices: ActiveTasksNotices | undefined,
+): ActiveTasksDegradedCue | null {
+  if (initialError !== null) {
+    return { label: "Couldn’t load tasks", title: initialError, destructive: true };
+  }
+  const items = activeTaskNoticeItems(notices);
+  if (items.length === 0) return null;
+  return {
+    label: items[0]!.text,
+    title: items.map((entry) => entry.title).join(" · "),
+    destructive: items.some((entry) => entry.destructive),
+  };
+}
+
+type InProgressStorage = { open: boolean; lastCount: number };
+const DEFAULT_IN_PROGRESS_STORAGE: InProgressStorage = { open: true, lastCount: 0 };
+/** Max placeholder rows reserved while loading; list container caps at max-h-44 / max-sm:max-h-48. */
+const MAX_LOADING_ROWS = 6;
+
+function parseInProgressStorage(raw: unknown): InProgressStorage {
+  if (raw === null || typeof raw !== "object") return DEFAULT_IN_PROGRESS_STORAGE;
+  const stored = raw as { open?: unknown; lastCount?: unknown };
+  const open = typeof stored.open === "boolean" ? stored.open : true;
+  const lastCount =
+    typeof stored.lastCount === "number" &&
+    Number.isInteger(stored.lastCount) &&
+    stored.lastCount >= 0
+      ? stored.lastCount
+      : 0;
+  return { open, lastCount };
+}
+
+function useInProgressStorage(captainId: string) {
+  return useStoredThreadState(
+    "banner-in-progress",
+    captainId,
+    parseInProgressStorage,
+    DEFAULT_IN_PROGRESS_STORAGE,
+  );
+}
+
+/** Persist the last known active task count per Captain so reload placeholders match the list height. */
+export function useRememberActiveTaskCount(captainId: string, count: number | null): void {
+  const [stored, setStored] = useInProgressStorage(captainId);
+  useEffect(() => {
+    if (count === null || stored.lastCount === count) return;
+    setStored((current) =>
+      current.lastCount === count ? current : { ...current, lastCount: count },
+    );
+  }, [count, setStored, stored.lastCount]);
+}
+
 /** Shared button opening the Captain Overview tab from banner status rows. */
 export function OverviewButton({ className }: { className?: string }) {
   const panel = useAppPanel();
@@ -94,65 +153,63 @@ export function OverviewButton({ className }: { className?: string }) {
   );
 }
 
-/** Reserved-height loading row shown while active tasks first load so the banner does not jump. */
-export function InProgressLoadingRow({ id }: { id: string }) {
+/**
+ * Reserved-height loading skeleton shown while active tasks first load. Uses the
+ * Captain's saved collapse state and last known row count (capped at the list's
+ * max height) so transitioning to the loaded list avoids a visible jump.
+ */
+export function InProgressLoadingRow({ id, captainId }: { id: string; captainId: string }) {
+  const [stored] = useInProgressStorage(captainId);
+  const rows = stored.open ? Math.min(stored.lastCount, MAX_LOADING_ROWS) : 0;
   return (
-    <div
-      aria-busy="true"
-      data-testid="captain-tasks-loading"
-      className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5"
-    >
-      <Icon name={DEFAULT_ICON_GLYPH} aria-hidden className="size-3.5 shrink-0 text-foreground" />
-      <span id={id} className="sr-only">
-        Loading active tasks
-      </span>
-      <span aria-hidden className="flex min-w-0 flex-1 items-center">
-        <span className="h-3 w-24 animate-pulse rounded bg-muted" />
-      </span>
-      <OverviewButton className="-mr-1.5" />
+    <div aria-busy="true" data-testid="captain-tasks-loading" className="flex min-w-0 flex-col">
+      <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5">
+        <Icon name={DEFAULT_ICON_GLYPH} aria-hidden className="size-3.5 shrink-0 text-foreground" />
+        <span id={id} className="sr-only">
+          Loading active tasks
+        </span>
+        <span aria-hidden className="flex min-w-0 flex-1 items-center">
+          <span className="h-3 w-24 animate-pulse rounded bg-muted" />
+        </span>
+        <OverviewButton className="-mr-1.5" />
+      </div>
+      {rows > 0 ? (
+        <ul
+          aria-hidden
+          data-testid="captain-tasks-loading-rows"
+          className={cn(
+            surface.divider,
+            "m-0 flex max-h-44 list-none flex-col overflow-hidden bg-popover p-0 max-sm:max-h-48",
+          )}
+        >
+          {Array.from({ length: rows }, (_, index) => (
+            <li
+              key={index}
+              className={cn(
+                TAP,
+                "flex min-w-0 items-center gap-1.5 px-3 py-1.5 max-sm:px-2.5",
+                index > 0 && surface.divider,
+              )}
+            >
+              <span className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted" />
+              <span className="flex min-w-0 flex-1 flex-col-reverse gap-0.5 sm:flex-row sm:items-center sm:gap-1.5">
+                <span className="h-3.5 w-12 shrink-0 animate-pulse rounded bg-muted" />
+                <span className="h-4 w-3/5 animate-pulse rounded bg-muted" />
+              </span>
+              <span className="h-3.5 w-20 shrink-0 animate-pulse rounded bg-muted" />
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
-}
-
-/** Persist whether the banner's In progress list is expanded, per Captain thread. */
-function useInProgressOpen(captainId: string): [boolean, () => void] {
-  const pluginId = usePluginId();
-  const key = `${pluginId}:banner-in-progress:${captainId}`;
-  const [state, setState] = useState<{ key: string; open: boolean }>(() => ({
-    key,
-    open: readInProgressOpen(key),
-  }));
-  const open = state.key === key ? state.open : readInProgressOpen(key);
-  const toggle = useCallback(() => {
-    const next = !open;
-    setState({ key, open: next });
-    try {
-      window.localStorage.setItem(key, JSON.stringify({ open: next }));
-    } catch {
-      // Storage refused: the state still holds for this session.
-    }
-  }, [key, open]);
-  return [open, toggle];
-}
-
-function readInProgressOpen(key: string): boolean {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (raw === null) return true;
-    const stored = JSON.parse(raw) as { open?: unknown } | null;
-    if (stored !== null && typeof stored === "object" && typeof stored.open === "boolean") {
-      return stored.open;
-    }
-    return true;
-  } catch {
-    return true;
-  }
 }
 
 /**
  * Replaces the "All clear" row when the Captain has in-progress or in-review
  * tasks and no open asks. Starts expanded so active work is visible at a glance,
- * and remembers its folded state per Captain thread.
+ * remembers its folded state per Captain thread, and keeps any degraded cue
+ * visible in the header when collapsed.
  */
 export function InProgressBanner({
   id,
@@ -167,8 +224,14 @@ export function InProgressBanner({
   notices?: ActiveTasksNotices;
   focusReturnRef?: RefCallback<HTMLElement>;
 }) {
-  const [open, toggle] = useInProgressOpen(captainId);
+  const [stored, setStored] = useInProgressStorage(captainId);
+  const open = stored.open;
+  const toggle = useCallback(() => {
+    setStored((current) => ({ ...current, open: !current.open }));
+  }, [setStored]);
   const listId = `${id}-tasks`;
+  const cue = degradedCueOf(null, notices);
+  const cueTone = cue?.destructive ? "text-destructive" : "text-warning-text";
   return (
     <div data-testid="captain-in-progress" className="flex min-w-0 flex-col">
       <div className="flex min-h-8 w-full min-w-0 items-center text-xs text-foreground">
@@ -177,6 +240,7 @@ export function InProgressBanner({
           type="button"
           aria-expanded={open}
           aria-controls={listId}
+          title={cue?.title}
           className={cn(
             TAP,
             surface.bannerHover,
@@ -189,12 +253,24 @@ export function InProgressBanner({
             aria-hidden
             className="size-3.5 shrink-0 text-foreground"
           />
-          <span id={id} className="truncate font-medium text-foreground">
+          <span id={id} className="shrink-0 font-medium text-foreground">
             In progress
           </span>
           <Badge variant="count" size="sm" className="shrink-0 tabular-nums">
             {tasks.length}
           </Badge>
+          {cue === null ? null : (
+            <>
+              <Icon name="AlertTriangle" aria-hidden className={cn("size-3.5 shrink-0", cueTone)} />
+              {open ? (
+                <span className="sr-only">{cue.label}</span>
+              ) : (
+                <span className={cn("min-w-0 truncate text-2xs font-normal", cueTone)}>
+                  {cue.label}
+                </span>
+              )}
+            </>
+          )}
           <Icon
             name={open ? "ChevronDown" : "ChevronRight"}
             aria-hidden
@@ -211,16 +287,17 @@ export function InProgressBanner({
 }
 
 /**
- * Compact header button shown while an ask is open so the in-progress task list
- * stays one tap away without adding vertical height above the ask's actions.
- * Keeps a 44px touch target around a compact visual pill on phones so tapping
- * never leaves a full-height slab flush with the card corner.
+ * Compact header toggle shown while an ask is open so the in-progress task list
+ * (or any degraded active-tasks state) stays one tap away. Uses the kit's
+ * `CompactButton variant="plain"` with a 44px touch target around a centered
+ * rounded pill so tapping on a phone leaves no full-height filled slab.
  */
 export function InProgressToggle({
   count,
   open,
   controlsId,
   onToggle,
+  degraded = null,
   buttonRef,
   className,
 }: {
@@ -228,18 +305,26 @@ export function InProgressToggle({
   open: boolean;
   controlsId: string;
   onToggle: () => void;
+  degraded?: ActiveTasksDegradedCue | null;
   buttonRef?: RefCallback<HTMLButtonElement>;
   className?: string;
 }) {
+  const cueTone = degraded?.destructive ? "text-destructive" : "text-warning-text";
+  const label = count > 0 ? `${count} in progress` : (degraded?.label ?? "Tasks unavailable");
+  const ariaLabel = count > 0 && degraded !== null ? `${label}, ${degraded.label}` : undefined;
   return (
-    <button
+    <CompactButton
       ref={buttonRef}
       type="button"
+      size="xs"
+      variant="plain"
       aria-expanded={open}
       aria-controls={controlsId}
+      aria-label={ariaLabel}
+      title={degraded?.title}
       className={cn(
         TAP,
-        "group inline-flex h-5 shrink-0 cursor-pointer items-center justify-end bg-transparent p-0 text-xs font-normal whitespace-nowrap text-muted-foreground tabular-nums outline-none",
+        "group h-5 shrink-0 justify-end p-0 font-normal whitespace-nowrap tabular-nums focus-visible:border-transparent focus-visible:shadow-none",
         className,
       )}
       onClick={onToggle}
@@ -249,12 +334,16 @@ export function InProgressToggle({
           !open && surface.bannerHover,
           "inline-flex h-5 items-center gap-1 rounded px-1.5 transition-colors group-hover:text-foreground group-focus-visible:ring-1 group-focus-visible:ring-ring pointer-coarse:h-6 pointer-coarse:rounded-md pointer-coarse:px-2",
           open && "bg-(--surface-selected) text-foreground",
+          count === 0 && degraded !== null && cueTone,
         )}
       >
-        <span>{count} in progress</span>
+        {degraded === null ? null : (
+          <Icon name="AlertTriangle" aria-hidden className={cn("size-3 shrink-0", cueTone)} />
+        )}
+        <span>{label}</span>
         <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden className="size-3 shrink-0" />
       </span>
-    </button>
+    </CompactButton>
   );
 }
 
@@ -263,14 +352,22 @@ export function InProgressTaskList({
   id,
   tasks,
   notices,
+  initialError = null,
+  compact = false,
   rowRef,
 }: {
   id: string;
   tasks: readonly CaptainTaskItem[];
   notices?: ActiveTasksNotices;
+  initialError?: string | null;
+  /** Tighter mobile cap when expanded beneath an open ask so the banner header stays below bb's thread header. */
+  compact?: boolean;
   rowRef?: RefCallback<HTMLElement>;
 }) {
-  const items = activeTaskNoticeItems(notices);
+  const items =
+    initialError !== null
+      ? [{ text: "Couldn’t load tasks", title: initialError, retryable: true, destructive: true }]
+      : activeTaskNoticeItems(notices);
   const canRetry = items.some((entry) => entry.retryable);
   const hasDestructive = items.some((entry) => entry.destructive);
   return (
@@ -280,18 +377,18 @@ export function InProgressTaskList({
       className={cn(surface.divider, "bg-popover")}
     >
       {items.length === 0 ? null : (
-        <output
+        <div
           className={cn(
             "flex min-w-0 items-center gap-2 px-3 py-1 text-2xs leading-4 max-sm:px-2.5",
             hasDestructive ? "text-destructive" : "text-muted-foreground",
           )}
         >
-          <span
+          <output
             className="min-w-0 flex-1 truncate"
             title={items.map((entry) => entry.title).join(" · ")}
           >
             {items.map((entry) => entry.text).join(" · ")}
-          </span>
+          </output>
           {canRetry && notices !== undefined ? (
             <CompactButton
               type="button"
@@ -305,24 +402,27 @@ export function InProgressTaskList({
               {notices.isFetching ? "Retrying…" : "Retry"}
             </CompactButton>
           ) : null}
-        </output>
+        </div>
       )}
-      <ul
-        className={cn(
-          items.length > 0 && surface.divider,
-          "m-0 flex max-h-44 list-none flex-col overflow-y-auto overscroll-contain p-0 max-sm:max-h-48",
-        )}
-      >
-        {tasks.map((task, index) => (
-          <TaskRow
-            key={task.key}
-            task={task}
-            variant="banner"
-            divider={index > 0}
-            rowRef={rowRef}
-          />
-        ))}
-      </ul>
+      {tasks.length === 0 ? null : (
+        <ul
+          className={cn(
+            items.length > 0 && surface.divider,
+            "m-0 flex max-h-44 list-none flex-col overflow-y-auto overscroll-contain p-0",
+            compact ? "max-sm:max-h-[92px]" : "max-sm:max-h-48",
+          )}
+        >
+          {tasks.map((task, index) => (
+            <TaskRow
+              key={task.key}
+              task={task}
+              variant="banner"
+              divider={index > 0}
+              rowRef={rowRef}
+            />
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
