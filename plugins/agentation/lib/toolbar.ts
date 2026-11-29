@@ -207,119 +207,162 @@ export function hasLocalAnnotations(route: string): boolean {
   }
 }
 
-export function startAnnotationToolbar(
-  pluginId: string,
-  publish: (view: ToolbarView) => void,
-): () => void {
-  const rpc = createRpcClient<typeof rpcContract>(pluginId);
-  const lifetime = new AbortController();
+function report(message: string, error: unknown): void {
+  console.warn(`[agentation] ${message}:`, error);
+}
 
-  // Seed once; Agentation owns and persists every user change after this.
-  seedAgentationThemeDefault(localStorage, document.documentElement.classList.contains("dark"));
+class ToolbarController {
+  private readonly pluginId: string;
+  private readonly publish: (view: ToolbarView) => void;
+  private readonly rpc: ReturnType<typeof createRpcClient<typeof rpcContract>>;
+  private readonly lifetime = new AbortController();
 
-  let disposed = false;
-  let enabled = true;
-  let meta = pageMeta();
-  let routeRevision = 0;
-  let sessionId: string | null = null;
-  const cursor = createReconciledCursor();
-  let mountKey = 0;
-  let pendingWrites = 0;
-  let streamHealthy = false;
-  let reconcileDeferred = false;
-  let lastTarget: Element | null = null;
-  let localMutationRevision = 0;
+  private disposed = false;
+  private enabled = true;
+  private meta = pageMeta();
+  private routeRevision = 0;
+  private sessionId: string | null = null;
+  private readonly cursor = createReconciledCursor();
+  private mountKey = 0;
+  private pendingWrites = 0;
+  private streamHealthy = false;
+  private reconcileDeferred = false;
+  private lastTarget: Element | null = null;
+  private localMutationRevision = 0;
 
   // Queued work carries the page it was made on. bb can navigate between a
   // toolbar callback and the debounced flush that follows it, and an annotation
   // must land in the session for the page it describes, not for whatever page
   // the user happens to be looking at when the write finally goes out.
-  const upsertQueue = new Map<string, QueuedUpsert>();
-  const deleteQueue = new Map<string, QueuedDelete>();
+  private readonly upsertQueue = new Map<string, QueuedUpsert>();
+  private readonly deleteQueue = new Map<string, QueuedDelete>();
   // Unlike the live queues, this ledger retains revisions after extraction so
   // an older failed request cannot overwrite newer work already waiting in the
   // serialized mutation queue.
-  const latestRevisionById = new Map<string, number>();
-  const clearedThroughByRoute = new Map<string, number>();
-  const sessionsByRoute = createKeyedRequestCache<string, string>();
-  const mutationQueue = createSerialTaskQueue();
-  let flushTimer: ReturnType<typeof setTimeout> | null = null;
-  let pollTimer: ReturnType<typeof setTimeout> | null = null;
-  let stopWatchingRoute: (() => void) | null = null;
-  let stream: EventSource | null = null;
-  let streamWatchdog: ReturnType<typeof setTimeout> | null = null;
-  let reopenTimer: ReturnType<typeof setTimeout> | null = null;
-  let reopenDelay = STREAM_RETRY_MS;
+  private readonly latestRevisionById = new Map<string, number>();
+  private readonly clearedThroughByRoute = new Map<string, number>();
+  private readonly sessionsByRoute = createKeyedRequestCache<string, string>();
+  private readonly mutationQueue = createSerialTaskQueue();
+  private readonly pullQueue: ReturnType<typeof createCoalescingQueue>;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopWatchingRoute: (() => void) | null = null;
+  private stream: EventSource | null = null;
+  private streamWatchdog: ReturnType<typeof setTimeout> | null = null;
+  private reopenTimer: ReturnType<typeof setTimeout> | null = null;
+  private reopenDelay = STREAM_RETRY_MS;
 
-  function contextForNewAnnotation(): BbContext {
+  constructor(pluginId: string, publish: (view: ToolbarView) => void) {
+    this.pluginId = pluginId;
+    this.publish = publish;
+    this.rpc = createRpcClient<typeof rpcContract>(pluginId);
+    this.pullQueue = createCoalescingQueue(
+      () => this.pull(),
+      () => this.schedulePoll(),
+    );
+
+    // Seed once; Agentation owns and persists every user change after this.
+    seedAgentationThemeDefault(localStorage, document.documentElement.classList.contains("dark"));
+  }
+
+  start(): () => void {
+    try {
+      document.addEventListener("pointerdown", this.onPointerDown, {
+        capture: true,
+        signal: this.lifetime.signal,
+      });
+      document.addEventListener(
+        "visibilitychange",
+        () => {
+          if (document.hidden) return;
+          if (window.location.pathname !== this.meta.route) void this.switchRoute();
+          else void this.pullQueue.request();
+        },
+        { signal: this.lifetime.signal },
+      );
+
+      this.publishView();
+      void this.initialize().catch((error: unknown) => {
+        this.dispose();
+        report("Could not start annotation toolbar", error);
+      });
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
+
+    return () => this.dispose();
+  }
+
+  private contextForNewAnnotation(): BbContext {
     const { pluginId, surface, surfaceId, navigationItemId } = pluginUiSurfaceFor(
-      lastTarget,
-      meta.route,
+      this.lastTarget,
+      this.meta.route,
     );
     return {
-      route: meta.route,
+      route: this.meta.route,
       pluginId,
       surface,
       surfaceId,
       ...(navigationItemId ? { navigationItemId } : {}),
-      threadId: meta.threadId,
-      projectId: meta.projectId,
-      routeLabel: labelForRoute(meta.route),
+      threadId: this.meta.threadId,
+      projectId: this.meta.projectId,
+      routeLabel: labelForRoute(this.meta.route),
     };
   }
 
-  function enqueueUpsert(annotation: Annotation): void {
-    if (disposed) return;
+  private readonly enqueueUpsert = (annotation: Annotation): void => {
+    if (this.disposed) return;
     // Agentation has already updated its React state when this callback runs,
     // but its localStorage effect runs later. Mirror the authoritative local
     // delta now so a fast server echo cannot reconcile against the old row.
     saveAnnotations(
-      meta.route,
-      upsertLocalAnnotation(loadAnnotations<Annotation>(meta.route), annotation),
+      this.meta.route,
+      upsertLocalAnnotation(loadAnnotations<Annotation>(this.meta.route), annotation),
     );
-    localMutationRevision += 1;
-    latestRevisionById.set(annotation.id, localMutationRevision);
-    upsertQueue.set(annotation.id, {
+    this.localMutationRevision += 1;
+    this.latestRevisionById.set(annotation.id, this.localMutationRevision);
+    this.upsertQueue.set(annotation.id, {
       annotation: withoutBundleSource(annotation),
-      bb: contextForNewAnnotation(),
-      page: meta,
-      revision: localMutationRevision,
+      bb: this.contextForNewAnnotation(),
+      page: this.meta,
+      revision: this.localMutationRevision,
     });
-    deleteQueue.delete(annotation.id);
-    scheduleFlush();
-  }
+    this.deleteQueue.delete(annotation.id);
+    this.scheduleFlush();
+  };
 
-  function enqueueDelete(annotation: Annotation): void {
-    if (disposed) return;
+  private readonly enqueueDelete = (annotation: Annotation): void => {
+    if (this.disposed) return;
     // Agentation keeps the row for its 150 ms exit animation. Its callback is
     // nevertheless the user's committed delete, so persistence must reflect
     // that intent before any RPC response can trigger reconciliation.
     saveAnnotations(
-      meta.route,
-      deleteLocalAnnotation(loadAnnotations<Annotation>(meta.route), annotation.id),
+      this.meta.route,
+      deleteLocalAnnotation(loadAnnotations<Annotation>(this.meta.route), annotation.id),
     );
-    localMutationRevision += 1;
-    latestRevisionById.set(annotation.id, localMutationRevision);
-    upsertQueue.delete(annotation.id);
-    deleteQueue.set(annotation.id, {
+    this.localMutationRevision += 1;
+    this.latestRevisionById.set(annotation.id, this.localMutationRevision);
+    this.upsertQueue.delete(annotation.id);
+    this.deleteQueue.set(annotation.id, {
       id: annotation.id,
-      page: meta,
-      revision: localMutationRevision,
+      page: this.meta,
+      revision: this.localMutationRevision,
     });
-    scheduleFlush();
-  }
+    this.scheduleFlush();
+  };
 
-  function scheduleFlush(delayMs = FLUSH_DEBOUNCE_MS): void {
-    if (disposed || flushTimer !== null) return;
-    flushTimer = setTimeout(() => {
-      flushTimer = null;
-      void flush();
+  private scheduleFlush(delayMs = FLUSH_DEBOUNCE_MS): void {
+    if (this.disposed || this.flushTimer !== null) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      void this.flush();
     }, delayMs);
   }
 
-  async function flush(): Promise<void> {
-    if (disposed) return;
-    if (upsertQueue.size === 0 && deleteQueue.size === 0) return;
+  private async flush(): Promise<void> {
+    if (this.disposed) return;
+    if (this.upsertQueue.size === 0 && this.deleteQueue.size === 0) return;
 
     const byRoute = new Map<string, FlushGroup>();
     const bucket = (page: PageMeta): FlushGroup => {
@@ -330,22 +373,22 @@ export function startAnnotationToolbar(
       return created;
     };
 
-    for (const item of upsertQueue.values()) bucket(item.page).upserts.push(item);
-    for (const item of deleteQueue.values()) bucket(item.page).deletes.push(item);
-    upsertQueue.clear();
-    deleteQueue.clear();
+    for (const item of this.upsertQueue.values()) bucket(item.page).upserts.push(item);
+    for (const item of this.deleteQueue.values()) bucket(item.page).deletes.push(item);
+    this.upsertQueue.clear();
+    this.deleteQueue.clear();
 
-    await runMutation(async () => {
+    await this.runMutation(async () => {
       for (const group of byRoute.values()) {
-        const id = await sessionFor(group.page);
-        if (disposed) return;
+        const id = await this.sessionFor(group.page);
+        if (this.disposed) return;
         if (!id) {
-          requeue(group);
-          scheduleFlush(RETRY_DELAY_MS);
+          this.requeue(group);
+          this.scheduleFlush(RETRY_DELAY_MS);
           continue;
         }
         try {
-          await rpc.call("pushAnnotations", {
+          await this.rpc.call("pushAnnotations", {
             sessionId: id,
             upserts: group.upserts.map((item) => ({
               annotation: item.annotation,
@@ -366,81 +409,85 @@ export function startAnnotationToolbar(
           // immediately recreate the annotation.
           saveSynced(group.page.route, synced);
         } catch (error) {
-          if (disposed) return;
+          if (this.disposed) return;
           // Put the work back so the next flush retries it rather than
           // silently losing feedback the human already typed, and forget the
           // session: the most likely reason a push fails is that the server no
           // longer has it, and the retry should open a new one.
-          requeue(group);
-          sessionsByRoute.forget(group.page.route);
-          if (group.page.route === meta.route) sessionId = null;
+          this.requeue(group);
+          this.sessionsByRoute.forget(group.page.route);
+          if (group.page.route === this.meta.route) this.sessionId = null;
           // Without this the restored work waits for the user's next action,
           // and a non-empty queue also stops every reconcile — so the toolbar
           // would quietly stop showing agent decisions too.
-          scheduleFlush(RETRY_DELAY_MS);
+          this.scheduleFlush(RETRY_DELAY_MS);
           report("Could not save annotation", error);
         }
       }
     });
   }
 
-  async function runMutation(task: () => Promise<void>): Promise<void> {
+  private async runMutation(task: () => Promise<void>): Promise<void> {
     // Count queued work as busy too. Otherwise a reconcile could run between
     // Clear and the serialized RPC that makes that local state authoritative.
-    pendingWrites += 1;
+    this.pendingWrites += 1;
     try {
-      await mutationQueue.run(task);
+      await this.mutationQueue.run(task);
     } catch (error) {
       report("Could not complete an annotation mutation", error);
     } finally {
-      pendingWrites -= 1;
+      this.pendingWrites -= 1;
       // Mutation cursors can include unrelated agent decisions. Pull a full
       // snapshot only after the final queued mutation reaches the server.
-      if (!disposed && pendingWrites === 0) void pullQueue.request();
+      if (!this.disposed && this.pendingWrites === 0) void this.pullQueue.request();
     }
   }
 
-  function requeue(group: FlushGroup): void {
-    const clearedThrough = clearedThroughByRoute.get(group.page.route) ?? 0;
+  private requeue(group: FlushGroup): void {
+    const clearedThrough = this.clearedThroughByRoute.get(group.page.route) ?? 0;
 
     for (const item of group.upserts) {
       const id = item.annotation.id;
       if (
-        !shouldRequeueOperation(item.revision, clearedThrough, latestRevisionById.get(id) ?? null)
+        !shouldRequeueOperation(
+          item.revision,
+          clearedThrough,
+          this.latestRevisionById.get(id) ?? null,
+        )
       ) {
         continue;
       }
-      upsertQueue.set(id, item);
-      deleteQueue.delete(id);
+      this.upsertQueue.set(id, item);
+      this.deleteQueue.delete(id);
     }
     for (const item of group.deletes) {
       if (
         !shouldRequeueOperation(
           item.revision,
           clearedThrough,
-          latestRevisionById.get(item.id) ?? null,
+          this.latestRevisionById.get(item.id) ?? null,
         )
       ) {
         continue;
       }
-      deleteQueue.set(item.id, item);
-      upsertQueue.delete(item.id);
+      this.deleteQueue.set(item.id, item);
+      this.upsertQueue.delete(item.id);
     }
   }
 
   /** The session for one page, opened once and reused. */
-  async function resolveSession(
+  private async resolveSession(
     page: PageMeta,
     activationRevision: number | null = null,
   ): Promise<{ id: string; freshSnapshot: boolean } | null> {
-    if (disposed) return null;
-    const known = sessionsByRoute.get(page.route);
+    if (this.disposed) return null;
+    const known = this.sessionsByRoute.get(page.route);
     if (known) {
       if (
         activationRevision !== null &&
-        isCurrentRouteRequest(page.route, activationRevision, meta.route, routeRevision)
+        isCurrentRouteRequest(page.route, activationRevision, this.meta.route, this.routeRevision)
       ) {
-        sessionId = known;
+        this.sessionId = known;
       }
       return { id: known, freshSnapshot: false };
     }
@@ -449,9 +496,9 @@ export function startAnnotationToolbar(
       let openedAnnotations: StoredAnnotation[] | null = null;
       let openedCursor = 0;
       let openedToolbarEnabled = true;
-      const id = await sessionsByRoute.getOrCreate(page.route, async () => {
-        lifetime.signal.throwIfAborted();
-        const result = await rpc.call("openSession", {
+      const id = await this.sessionsByRoute.getOrCreate(page.route, async () => {
+        this.lifetime.signal.throwIfAborted();
+        const result = await this.rpc.call("openSession", {
           url: page.url,
           route: page.route,
           title: page.title,
@@ -463,7 +510,7 @@ export function startAnnotationToolbar(
         openedToolbarEnabled = result.config.toolbarEnabled;
         return result.session.id;
       });
-      if (disposed) return null;
+      if (this.disposed) return null;
 
       let freshSnapshot = false;
       // Background writes may open a session, but only the activation that is
@@ -471,40 +518,40 @@ export function startAnnotationToolbar(
       // A -> B -> A from the original, now-obsolete A request.
       if (
         activationRevision !== null &&
-        isCurrentRouteRequest(page.route, activationRevision, meta.route, routeRevision)
+        isCurrentRouteRequest(page.route, activationRevision, this.meta.route, this.routeRevision)
       ) {
-        sessionId = id;
+        this.sessionId = id;
         if (openedAnnotations !== null) {
-          applyConfig(openedToolbarEnabled);
-          const outcome = reconcile(openedAnnotations, page.route);
-          reconcileDeferred = outcome === "deferred";
-          cursor.observe(openedCursor, !reconcileDeferred);
+          this.applyConfig(openedToolbarEnabled);
+          const outcome = this.reconcile(openedAnnotations, page.route);
+          this.reconcileDeferred = outcome === "deferred";
+          this.cursor.observe(openedCursor, !this.reconcileDeferred);
           freshSnapshot = true;
         }
       }
       return { id, freshSnapshot };
     } catch (error) {
-      if (!disposed) report("Could not open an annotation session", error);
+      if (!this.disposed) report("Could not open an annotation session", error);
       return null;
     }
   }
 
-  async function sessionFor(page: PageMeta): Promise<string | null> {
-    return (await resolveSession(page, null))?.id ?? null;
+  private async sessionFor(page: PageMeta): Promise<string | null> {
+    return (await this.resolveSession(page, null))?.id ?? null;
   }
 
-  async function ensureSession(revision = routeRevision): Promise<string | null> {
-    const page = meta;
-    const resolved = await resolveSession(page, revision);
+  private async ensureSession(revision = this.routeRevision): Promise<string | null> {
+    const page = this.meta;
+    const resolved = await this.resolveSession(page, revision);
     if (
-      !disposed &&
+      !this.disposed &&
       resolved &&
       !resolved.freshSnapshot &&
-      isCurrentRouteRequest(page.route, revision, meta.route, routeRevision)
+      isCurrentRouteRequest(page.route, revision, this.meta.route, this.routeRevision)
     ) {
       // Joined an open started by background work or an obsolete activation,
       // or reused a cached session without a fresh snapshot.
-      void pullQueue.request();
+      void this.pullQueue.request();
     }
     return resolved?.id ?? null;
   }
@@ -520,16 +567,16 @@ export function startAnnotationToolbar(
    * The caller must not advance its cursor on a deferred result, or the change
    * it just skipped would never be offered again.
    */
-  function reconcile(
+  private reconcile(
     annotations: StoredAnnotation[],
     route: string,
   ): "applied" | "in-sync" | "deferred" {
-    if (disposed) return "deferred";
+    if (this.disposed) return "deferred";
     // The route may have changed while the request was in flight; writing the
     // old page's annotations into the new page's storage would be worse than
     // waiting for the next poll.
-    if (route !== meta.route) return "deferred";
-    if (pendingWrites > 0 || upsertQueue.size > 0 || deleteQueue.size > 0) {
+    if (route !== this.meta.route) return "deferred";
+    if (this.pendingWrites > 0 || this.upsertQueue.size > 0 || this.deleteQueue.size > 0) {
       return "deferred";
     }
     if (toolbarIsBusy()) return "deferred";
@@ -547,7 +594,7 @@ export function startAnnotationToolbar(
     const knownToServer = new Set(annotations.map((item) => item.id));
     const synced = loadSynced(route);
     const orphans = selectOrphans(local, knownToServer, synced);
-    for (const orphan of orphans) enqueueUpsert(orphan);
+    for (const orphan of orphans) this.enqueueUpsert(orphan);
 
     const next = [...open.map(toLocalAnnotation), ...orphans];
     // A complete snapshot acknowledges remote-originated rows too. Without
@@ -569,69 +616,65 @@ export function startAnnotationToolbar(
     }
 
     saveAnnotations(route, next);
-    publishView();
+    this.publishView();
     return "applied";
   }
 
-  function applyConfig(nextEnabled: boolean): void {
-    if (nextEnabled === enabled) return;
-    enabled = nextEnabled;
-    publishView();
+  private applyConfig(nextEnabled: boolean): void {
+    if (nextEnabled === this.enabled) return;
+    this.enabled = nextEnabled;
+    this.publishView();
   }
 
-  function report(message: string, error: unknown): void {
-    console.warn(`[agentation] ${message}:`, error);
-  }
-
-  function publishView(): void {
-    if (disposed) return;
-    if (!enabled) {
-      publish(null);
+  private publishView(): void {
+    if (this.disposed) return;
+    if (!this.enabled) {
+      this.publish(null);
       return;
     }
 
-    mountKey += 1;
-    publish({
-      key: `${meta.route}#${mountKey}`,
+    this.mountKey += 1;
+    this.publish({
+      key: `${this.meta.route}#${this.mountKey}`,
       props: {
         className: "bb-agentation-toolbar",
-        onAnnotationAdd: enqueueUpsert,
-        onAnnotationUpdate: enqueueUpsert,
-        onAnnotationDelete: enqueueDelete,
+        onAnnotationAdd: this.enqueueUpsert,
+        onAnnotationUpdate: this.enqueueUpsert,
+        onAnnotationDelete: this.enqueueDelete,
         onAnnotationsClear: () => {
-          if (disposed) return;
+          if (this.disposed) return;
           // Upstream delays storage cleanup for its staggered clear animation.
           // The callback is the committed local action, so publish the empty
           // projection immediately and let its internal animation continue.
-          saveAnnotations(meta.route, []);
-          void clearOnServer();
+          saveAnnotations(this.meta.route, []);
+          void this.clearOnServer();
         },
       },
     });
   }
 
-  async function clearOnServer(): Promise<void> {
-    const page = meta;
-    const activationRevision = routeRevision;
-    localMutationRevision += 1;
-    const clearRevision = localMutationRevision;
-    clearedThroughByRoute.set(page.route, clearRevision);
+  private async clearOnServer(): Promise<void> {
+    const page = this.meta;
+    const activationRevision = this.routeRevision;
+    this.localMutationRevision += 1;
+    const clearRevision = this.localMutationRevision;
+    this.clearedThroughByRoute.set(page.route, clearRevision);
     // "Clear all" is scoped to the page the toolbar is showing, so only that
     // page's queued work is abandoned.
-    for (const [id, item] of upsertQueue) {
-      if (item.page.route === page.route) upsertQueue.delete(id);
+    for (const [id, item] of this.upsertQueue) {
+      if (item.page.route === page.route) this.upsertQueue.delete(id);
     }
-    for (const [id, item] of deleteQueue) {
-      if (item.page.route === page.route) deleteQueue.delete(id);
+    for (const [id, item] of this.deleteQueue) {
+      if (item.page.route === page.route) this.deleteQueue.delete(id);
     }
     let clearSucceeded = false;
-    await runMutation(async () => {
+    await this.runMutation(async () => {
       // Resolve the session after older queued writes. A failed older push may
       // have invalidated the id that was current when Clear was clicked.
-      const id = await sessionFor(page);
-      if (disposed || !id) return;
+      const id = await this.sessionFor(page);
+      if (this.disposed || !id) return;
       try {
-        await rpc.call("clearSessionAnnotations", {
+        await this.rpc.call("clearSessionAnnotations", {
           sessionId: id,
         });
         saveSynced(page.route, []);
@@ -641,126 +684,126 @@ export function startAnnotationToolbar(
       }
     });
     if (
-      !disposed &&
+      !this.disposed &&
       !clearSucceeded &&
-      isCurrentRouteRequest(page.route, activationRevision, meta.route, routeRevision)
+      isCurrentRouteRequest(page.route, activationRevision, this.meta.route, this.routeRevision)
     ) {
       // Agentation cleared its local state before calling us. The server did
       // not change, so an ordinary pull at the old cursor would say unchanged
       // and leave a false zero. Reset this active route's read cursor to force
       // the authoritative server snapshot back into local storage.
-      cursor.reset();
-      void pullQueue.request();
+      this.cursor.reset();
+      void this.pullQueue.request();
     }
   }
 
-  async function pull(): Promise<void> {
-    if (disposed) return;
+  private async pull(): Promise<void> {
+    if (this.disposed) return;
     if (document.hidden) return;
-    if (!sessionId) {
+    if (!this.sessionId) {
       // The session could not be opened at mount, or a failed push dropped it.
       // The poll chain is the only thing still running at that point, so it has
       // to be what recovers — otherwise the toolbar stays mounted and inert for
       // the rest of the page's life, showing no agent decisions at all.
-      await ensureSession();
-      if (disposed || document.hidden || !sessionId) return;
+      await this.ensureSession();
+      if (this.disposed || document.hidden || !this.sessionId) return;
     }
-    const route = meta.route;
-    const activeSessionId = sessionId;
+    const route = this.meta.route;
+    const activeSessionId = this.sessionId;
     try {
-      const result = await rpc.call("pullSession", {
+      const result = await this.rpc.call("pullSession", {
         sessionId: activeSessionId,
-        cursor: cursor.value(),
+        cursor: this.cursor.value(),
       });
-      if (disposed) return;
-      applyConfig(result.config.toolbarEnabled);
-      if (route !== meta.route || activeSessionId !== sessionId) return;
+      if (this.disposed) return;
+      this.applyConfig(result.config.toolbarEnabled);
+      if (route !== this.meta.route || activeSessionId !== this.sessionId) return;
       if (!result.changed || result.annotations === undefined) {
-        reconcileDeferred = false;
+        this.reconcileDeferred = false;
         return;
       }
-      if (!cursor.hasNewer(result.cursor)) return;
+      if (!this.cursor.hasNewer(result.cursor)) return;
       // Hold the cursor back when the change could not be applied, so the next
       // poll offers it again instead of reporting "nothing new".
-      const outcome = reconcile(result.annotations, route);
-      reconcileDeferred = outcome === "deferred";
-      cursor.observe(result.cursor, !reconcileDeferred);
+      const outcome = this.reconcile(result.annotations, route);
+      this.reconcileDeferred = outcome === "deferred";
+      this.cursor.observe(result.cursor, !this.reconcileDeferred);
     } catch (error) {
       report("Could not refresh annotations", error);
     }
   }
 
-  const pullQueue = createCoalescingQueue(pull, schedulePoll);
-
-  function schedulePoll(): void {
-    if (disposed) return;
-    if (pollTimer !== null) clearTimeout(pollTimer);
+  private schedulePoll(): void {
+    if (this.disposed) return;
+    if (this.pollTimer !== null) clearTimeout(this.pollTimer);
     // A held-back change has no second event coming — the stream already fired
     // for it — so keep checking often until it can be applied.
     const delay =
-      streamHealthy && !reconcileDeferred && sessionId !== null ? IDLE_POLL_MS : FALLBACK_POLL_MS;
-    pollTimer = setTimeout(() => {
-      pollTimer = null;
-      void pullQueue.request();
+      this.streamHealthy && !this.reconcileDeferred && this.sessionId !== null
+        ? IDLE_POLL_MS
+        : FALLBACK_POLL_MS;
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      void this.pullQueue.request();
     }, delay);
   }
 
   /** Restart the silence watchdog. A relay can hold a dead stream open, and
    *  a stream that never says hello may be buffered whole, so a stream that
    *  stays quiet past two heartbeats is reopened. */
-  function watchStream(): void {
-    if (streamWatchdog !== null) clearTimeout(streamWatchdog);
-    streamWatchdog = setTimeout(() => {
-      streamWatchdog = null;
-      reopenStream();
+  private watchStream(): void {
+    if (this.streamWatchdog !== null) clearTimeout(this.streamWatchdog);
+    this.streamWatchdog = setTimeout(() => {
+      this.streamWatchdog = null;
+      this.reopenStream();
     }, STREAM_SILENCE_MS);
   }
 
-  function closeStream(): void {
-    stream?.close();
-    stream = null;
-    if (streamWatchdog !== null) clearTimeout(streamWatchdog);
-    streamWatchdog = null;
+  private closeStream(): void {
+    this.stream?.close();
+    this.stream = null;
+    if (this.streamWatchdog !== null) clearTimeout(this.streamWatchdog);
+    this.streamWatchdog = null;
   }
 
   /** Drop the stream, poll quickly meanwhile, and open a fresh one after a
    *  delay that doubles while attempts keep failing. */
-  function reopenStream(): void {
-    if (disposed) return;
-    closeStream();
-    streamHealthy = false;
-    schedulePoll();
-    if (reopenTimer !== null) return;
-    const delay = reopenDelay;
-    reopenDelay = Math.min(reopenDelay * 2, STREAM_REOPEN_MAX_MS);
-    reopenTimer = setTimeout(() => {
-      reopenTimer = null;
-      connectStream();
+  private reopenStream(): void {
+    if (this.disposed) return;
+    this.closeStream();
+    this.streamHealthy = false;
+    this.schedulePoll();
+    if (this.reopenTimer !== null) return;
+    const delay = this.reopenDelay;
+    this.reopenDelay = Math.min(this.reopenDelay * 2, STREAM_REOPEN_MAX_MS);
+    this.reopenTimer = setTimeout(() => {
+      this.reopenTimer = null;
+      this.connectStream();
     }, delay);
   }
 
-  function connectStream(): void {
-    if (disposed) return;
+  private connectStream(): void {
+    if (this.disposed) return;
     let source: EventSource;
     try {
-      source = new EventSource(`/api/v1/plugins/${encodeURIComponent(pluginId)}/http/events`);
+      source = new EventSource(`/api/v1/plugins/${encodeURIComponent(this.pluginId)}/http/events`);
     } catch (error) {
       report("Event stream unavailable, falling back to polling", error);
       return;
     }
-    stream = source;
-    watchStream();
+    this.stream = source;
+    this.watchStream();
 
     const alive = (): boolean => {
-      if (disposed || stream !== source) return false;
-      streamHealthy = true;
-      reopenDelay = STREAM_RETRY_MS;
-      watchStream();
+      if (this.disposed || this.stream !== source) return false;
+      this.streamHealthy = true;
+      this.reopenDelay = STREAM_RETRY_MS;
+      this.watchStream();
       return true;
     };
     source.addEventListener("hello", () => {
       // Changes sent while the stream was down arrive with this pull.
-      if (alive()) void pullQueue.request();
+      if (alive()) void this.pullQueue.request();
     });
     source.addEventListener("ping", () => {
       alive();
@@ -773,111 +816,91 @@ export function startAnnotationToolbar(
       } catch {
         // An unreadable frame still means something changed.
       }
-      if (changeConcernsSession(change, sessionId)) void pullQueue.request();
+      if (changeConcernsSession(change, this.sessionId)) void this.pullQueue.request();
     });
     source.addEventListener("error", () => {
-      if (disposed || stream !== source) return;
-      streamHealthy = false;
+      if (this.disposed || this.stream !== source) return;
+      this.streamHealthy = false;
       // EventSource reconnects a dropped connection on its own, but an answer
       // that is not a stream (the plugin reloading, the server restarting,
       // the tunnel's offline page) closes it for good. Reopen that one, or
       // the toolbar polls at the fallback rate until the page reloads.
-      if (source.readyState === EVENT_SOURCE_CLOSED) reopenStream();
-      else schedulePoll();
+      if (source.readyState === EVENT_SOURCE_CLOSED) this.reopenStream();
+      else this.schedulePoll();
     });
   }
 
-  function onPointerDown(event: Event): void {
+  private readonly onPointerDown = (event: Event): void => {
     const target = event.target;
     if (!(target instanceof Element)) return;
     if (isToolbarChrome(target)) return;
-    lastTarget = target;
-  }
+    this.lastTarget = target;
+  };
 
-  function watchRoute(): void {
-    if (disposed || stopWatchingRoute !== null) return;
-    stopWatchingRoute = subscribeRouteChange(() => {
-      if (disposed) return;
-      if (window.location.pathname === meta.route) return;
-      void switchRoute();
+  private watchRoute(): void {
+    if (this.disposed || this.stopWatchingRoute !== null) return;
+    this.stopWatchingRoute = subscribeRouteChange(() => {
+      if (this.disposed) return;
+      if (window.location.pathname === this.meta.route) return;
+      void this.switchRoute();
     });
   }
 
-  async function switchRoute(): Promise<void> {
+  private async switchRoute(): Promise<void> {
     // Adopt the new page synchronously, before any await: the route watcher
     // compares against `meta`, and a slow session round trip would otherwise
     // let the next navigation event start a second switch for the same page.
     const page = pageMeta();
-    const revision = routeRevision + 1;
-    routeRevision = revision;
-    meta = page;
-    sessionId = null;
-    cursor.reset();
-    reconcileDeferred = false;
-    lastTarget = null;
-    publishView();
+    const revision = this.routeRevision + 1;
+    this.routeRevision = revision;
+    this.meta = page;
+    this.sessionId = null;
+    this.cursor.reset();
+    this.reconcileDeferred = false;
+    this.lastTarget = null;
+    this.publishView();
     // Queued work carries the page it belongs to, so it does not have to be
     // drained before the switch — it will still reach the right session.
-    void flush();
-    const resolved = await resolveSession(page, revision);
+    void this.flush();
+    const resolved = await this.resolveSession(page, revision);
     if (
-      disposed ||
+      this.disposed ||
       !resolved ||
-      !isCurrentRouteRequest(page.route, revision, meta.route, routeRevision)
+      !isCurrentRouteRequest(page.route, revision, this.meta.route, this.routeRevision)
     ) {
       return;
     }
     // A fresh `openSession` already returned and reconciled the latest snapshot
     // and cursor. Only a cached or joined session needs an immediate pull.
     if (!resolved.freshSnapshot) {
-      await pullQueue.request();
+      await this.pullQueue.request();
     }
   }
 
-  function dispose(): void {
-    if (disposed) return;
-    disposed = true;
-    lifetime.abort();
-    if (flushTimer !== null) clearTimeout(flushTimer);
-    if (pollTimer !== null) clearTimeout(pollTimer);
-    stopWatchingRoute?.();
-    stopWatchingRoute = null;
-    if (reopenTimer !== null) clearTimeout(reopenTimer);
-    closeStream();
+  private dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.lifetime.abort();
+    if (this.flushTimer !== null) clearTimeout(this.flushTimer);
+    if (this.pollTimer !== null) clearTimeout(this.pollTimer);
+    this.stopWatchingRoute?.();
+    this.stopWatchingRoute = null;
+    if (this.reopenTimer !== null) clearTimeout(this.reopenTimer);
+    this.closeStream();
   }
 
-  async function initialize(): Promise<void> {
-    await ensureSession();
-    if (disposed) return;
-    connectStream();
-    schedulePoll();
-    watchRoute();
+  private async initialize(): Promise<void> {
+    await this.ensureSession();
+    if (this.disposed) return;
+    this.connectStream();
+    this.schedulePoll();
+    this.watchRoute();
   }
+}
 
-  try {
-    document.addEventListener("pointerdown", onPointerDown, {
-      capture: true,
-      signal: lifetime.signal,
-    });
-    document.addEventListener(
-      "visibilitychange",
-      () => {
-        if (document.hidden) return;
-        if (window.location.pathname !== meta.route) void switchRoute();
-        else void pullQueue.request();
-      },
-      { signal: lifetime.signal },
-    );
-
-    publishView();
-    void initialize().catch((error: unknown) => {
-      dispose();
-      report("Could not start annotation toolbar", error);
-    });
-  } catch (error) {
-    dispose();
-    throw error;
-  }
-
-  return dispose;
+export function startAnnotationToolbar(
+  pluginId: string,
+  publish: (view: ToolbarView) => void,
+): () => void {
+  return new ToolbarController(pluginId, publish).start();
 }

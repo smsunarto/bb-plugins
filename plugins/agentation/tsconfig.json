@@ -10,5 +10,5 @@
     },
     "skipLibCheck": false
   },
-  "include": ["server.ts", "app.tsx", "types", "components", "lib", "hooks", "test"]
+  "include": ["server.ts", "server", "app.tsx", "types", "components", "lib", "hooks", "test"]
 }

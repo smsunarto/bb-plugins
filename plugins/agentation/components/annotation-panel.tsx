@@ -91,11 +91,12 @@ function useAnnotations(filter: FilterId) {
       sharedRequest("listSessions", () => rpc.call("listSessions", { status: null })),
     ])
       .then(([annotationResult, sessionResult]) => {
-        if (seq !== requestSeq.current) return;
+        if (seq !== requestSeq.current) return undefined;
         setAnnotations(annotationResult.annotations);
         setRoutings(annotationResult.routings);
         setSessions(sessionResult.sessions);
         setError(null);
+        return undefined;
       })
       .catch((cause: unknown) => {
         if (seq !== requestSeq.current) return;
@@ -178,6 +179,194 @@ function useReconnectRefresh(refresh: () => Promise<void>): void {
   }, [connection, refresh]);
 }
 
+type AnnotationAction = "acknowledge" | "resolve" | "dismiss" | "reopen" | "delete";
+
+function AnnotationBadges({
+  annotation,
+  routing,
+}: {
+  annotation: StoredAnnotation;
+  routing: AnnotationRouting | undefined;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="font-mono text-xs text-foreground">{annotation.element}</span>
+      <Badge variant={statusBadge[annotation.status]}>{annotation.status}</Badge>
+      {routing ? (
+        <Badge variant={routing.state === "assigned" ? "info" : "secondary"}>
+          {routing.state === "assigned" ? `assigned: ${routing.threadId}` : routing.state}
+        </Badge>
+      ) : null}
+      {annotation.severity ? (
+        <Badge variant={severityBadge[annotation.severity]}>{annotation.severity}</Badge>
+      ) : null}
+      {annotation.intent ? <Badge variant="outline">{annotation.intent}</Badge> : null}
+      <Badge variant="outline">
+        {annotation.bb.pluginId ? `plugin: ${annotation.bb.pluginId}` : "bb shell"}
+      </Badge>
+      {annotation.bb.surface ? <Badge variant="outline">{annotation.bb.surface}</Badge> : null}
+    </div>
+  );
+}
+
+function AnnotationDetails({ annotation }: { annotation: StoredAnnotation }) {
+  return (
+    <dl className="mt-2 flex flex-col gap-1 text-[11px] text-muted-foreground">
+      <div className="truncate">
+        <dt className="inline font-medium">Selector: </dt>
+        <dd className="inline font-mono">{annotation.elementPath}</dd>
+      </div>
+      {annotation.reactComponents ? (
+        <div className="truncate">
+          <dt className="inline font-medium">React: </dt>
+          <dd className="inline font-mono">{annotation.reactComponents}</dd>
+        </div>
+      ) : null}
+      {annotation.sourceFile ? (
+        <div className="truncate">
+          <dt className="inline font-medium">Source: </dt>
+          <dd className="inline font-mono">{annotation.sourceFile}</dd>
+        </div>
+      ) : null}
+      {annotation.selectedText ? (
+        <div className="truncate">
+          <dt className="inline font-medium">Selected: </dt>
+          <dd className="inline">“{annotation.selectedText}”</dd>
+        </div>
+      ) : null}
+    </dl>
+  );
+}
+
+function AnnotationThread({ thread }: { thread: StoredAnnotation["thread"] }) {
+  if (thread.length === 0) return null;
+  return (
+    <div className="mt-2 flex gap-3">
+      <Separator orientation="vertical" />
+      <ul className="flex min-w-0 flex-1 flex-col gap-1">
+        {thread.map((message) => (
+          <li key={message.id} className="text-xs">
+            <span
+              className={cn(
+                "font-medium",
+                message.role === "agent" ? "text-primary" : "text-muted-foreground",
+              )}
+            >
+              {message.role}
+            </span>
+            <span className="text-foreground"> {message.content}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function AnnotationActions({
+  annotation,
+  assigned,
+  isClosed,
+  isBusy,
+  onMutate,
+  onRestage,
+  onOpenThread,
+}: {
+  annotation: StoredAnnotation;
+  assigned: Extract<AnnotationRouting, { state: "assigned" }> | null;
+  isClosed: boolean;
+  isBusy: boolean;
+  onMutate: (action: AnnotationAction) => void;
+  onRestage: () => void;
+  onOpenThread: (threadId: string) => void;
+}) {
+  const sourceThreadId =
+    annotation.bb.threadId && annotation.bb.threadId !== assigned?.threadId
+      ? annotation.bb.threadId
+      : null;
+
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      {!isClosed ? (
+        <>
+          <Button size="sm" variant="outline" disabled={isBusy} onClick={() => onMutate("resolve")}>
+            Resolve
+          </Button>
+          <Button size="sm" variant="ghost" disabled={isBusy} onClick={() => onMutate("dismiss")}>
+            Dismiss
+          </Button>
+        </>
+      ) : (
+        <Button size="sm" variant="outline" disabled={isBusy} onClick={() => onMutate("reopen")}>
+          Reopen
+        </Button>
+      )}
+      <Button size="sm" variant="ghost" disabled={isBusy} onClick={() => onMutate("delete")}>
+        Delete
+      </Button>
+      {assigned ? (
+        <Button size="sm" variant="ghost" onClick={() => onOpenThread(assigned.threadId)}>
+          Open assigned thread
+        </Button>
+      ) : null}
+      {sourceThreadId ? (
+        <Button size="sm" variant="ghost" onClick={() => onOpenThread(sourceThreadId)}>
+          Open source thread
+        </Button>
+      ) : null}
+      {!isClosed && assigned ? (
+        <Button size="sm" variant="ghost" disabled={isBusy} onClick={onRestage}>
+          Stage again
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function AnnotationReplyForm({
+  assigned,
+  isBusy,
+  reply,
+  onReplyChange,
+  onSubmit,
+}: {
+  assigned: boolean;
+  isBusy: boolean;
+  reply: string;
+  onReplyChange: (value: string) => void;
+  onSubmit: (message: string) => void;
+}) {
+  const disabled = !assigned || isBusy;
+  return (
+    <form
+      className="mt-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const message = reply.trim();
+        if (message.length === 0) return;
+        onSubmit(message);
+      }}
+    >
+      <InputGroup data-disabled={disabled}>
+        <InputGroupInput
+          value={reply}
+          placeholder={
+            assigned
+              ? "Reply in the assigned thread…"
+              : "Send this annotation to a thread before replying"
+          }
+          disabled={disabled}
+          onChange={(event) => onReplyChange(event.target.value)}
+        />
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton type="submit" disabled={disabled || reply.trim().length === 0}>
+            Reply
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
+    </form>
+  );
+}
+
 function AnnotationCard({
   annotation,
   routing,
@@ -206,8 +395,8 @@ function AnnotationCard({
     }
   };
 
-  const mutate = (action: "acknowledge" | "resolve" | "dismiss" | "reopen" | "delete") =>
-    run(async () => {
+  const mutate = (action: AnnotationAction) =>
+    void run(async () => {
       const result = await rpc.call("mutateAnnotation", {
         annotationId: annotation.id,
         action,
@@ -217,77 +406,36 @@ function AnnotationCard({
       return result.annotation ? { annotation: result.annotation } : {};
     }, `Could not ${action} the annotation`);
 
+  const restage = () =>
+    void run(async () => {
+      const result = await rpc.call("restageAnnotation", {
+        annotationId: annotation.id,
+      });
+      return { routing: result.routing };
+    }, "Could not stage the annotation again");
+
+  const submitReply = (message: string) =>
+    void run(async () => {
+      const result = await rpc.call("replyToAnnotation", {
+        annotationId: annotation.id,
+        message,
+      });
+      setReply("");
+      return result.annotation ? { annotation: result.annotation } : {};
+    }, "Could not post the reply");
+
   const isClosed = annotation.status === "resolved" || annotation.status === "dismissed";
   const assigned = routing?.state === "assigned" ? routing : null;
 
   return (
     <Card size="xs" className={cn(isClosed && "opacity-60")}>
       <CardContent>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-mono text-xs text-foreground">{annotation.element}</span>
-          <Badge variant={statusBadge[annotation.status]}>{annotation.status}</Badge>
-          {routing ? (
-            <Badge variant={routing.state === "assigned" ? "info" : "secondary"}>
-              {routing.state === "assigned" ? `assigned: ${routing.threadId}` : routing.state}
-            </Badge>
-          ) : null}
-          {annotation.severity ? (
-            <Badge variant={severityBadge[annotation.severity]}>{annotation.severity}</Badge>
-          ) : null}
-          {annotation.intent ? <Badge variant="outline">{annotation.intent}</Badge> : null}
-          <Badge variant="outline">
-            {annotation.bb.pluginId ? `plugin: ${annotation.bb.pluginId}` : "bb shell"}
-          </Badge>
-          {annotation.bb.surface ? <Badge variant="outline">{annotation.bb.surface}</Badge> : null}
-        </div>
+        <AnnotationBadges annotation={annotation} routing={routing} />
 
         <p className="mt-2 text-sm text-foreground">{annotation.comment}</p>
 
-        <dl className="mt-2 flex flex-col gap-1 text-[11px] text-muted-foreground">
-          <div className="truncate">
-            <dt className="inline font-medium">Selector: </dt>
-            <dd className="inline font-mono">{annotation.elementPath}</dd>
-          </div>
-          {annotation.reactComponents ? (
-            <div className="truncate">
-              <dt className="inline font-medium">React: </dt>
-              <dd className="inline font-mono">{annotation.reactComponents}</dd>
-            </div>
-          ) : null}
-          {annotation.sourceFile ? (
-            <div className="truncate">
-              <dt className="inline font-medium">Source: </dt>
-              <dd className="inline font-mono">{annotation.sourceFile}</dd>
-            </div>
-          ) : null}
-          {annotation.selectedText ? (
-            <div className="truncate">
-              <dt className="inline font-medium">Selected: </dt>
-              <dd className="inline">“{annotation.selectedText}”</dd>
-            </div>
-          ) : null}
-        </dl>
-
-        {annotation.thread.length > 0 ? (
-          <div className="mt-2 flex gap-3">
-            <Separator orientation="vertical" />
-            <ul className="flex min-w-0 flex-1 flex-col gap-1">
-              {annotation.thread.map((message) => (
-                <li key={message.id} className="text-xs">
-                  <span
-                    className={cn(
-                      "font-medium",
-                      message.role === "agent" ? "text-primary" : "text-muted-foreground",
-                    )}
-                  >
-                    {message.role}
-                  </span>
-                  <span className="text-foreground"> {message.content}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
+        <AnnotationDetails annotation={annotation} />
+        <AnnotationThread thread={annotation.thread} />
 
         {annotation.resolution ? (
           <p className="mt-2 text-xs text-muted-foreground">
@@ -295,109 +443,23 @@ function AnnotationCard({
           </p>
         ) : null}
 
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {!isClosed ? (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={isBusy}
-                onClick={() => void mutate("resolve")}
-              >
-                Resolve
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={isBusy}
-                onClick={() => void mutate("dismiss")}
-              >
-                Dismiss
-              </Button>
-            </>
-          ) : (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={isBusy}
-              onClick={() => void mutate("reopen")}
-            >
-              Reopen
-            </Button>
-          )}
-          <Button size="sm" variant="ghost" disabled={isBusy} onClick={() => void mutate("delete")}>
-            Delete
-          </Button>
-          {assigned ? (
-            <Button size="sm" variant="ghost" onClick={() => navigate.toThread(assigned.threadId)}>
-              Open assigned thread
-            </Button>
-          ) : null}
-          {annotation.bb.threadId && annotation.bb.threadId !== assigned?.threadId ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => navigate.toThread(annotation.bb.threadId as string)}
-            >
-              Open source thread
-            </Button>
-          ) : null}
-          {!isClosed && assigned ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={isBusy}
-              onClick={() =>
-                void run(async () => {
-                  const result = await rpc.call("restageAnnotation", {
-                    annotationId: annotation.id,
-                  });
-                  return { routing: result.routing };
-                }, "Could not stage the annotation again")
-              }
-            >
-              Stage again
-            </Button>
-          ) : null}
-        </div>
+        <AnnotationActions
+          annotation={annotation}
+          assigned={assigned}
+          isClosed={isClosed}
+          isBusy={isBusy}
+          onMutate={mutate}
+          onRestage={restage}
+          onOpenThread={(threadId) => navigate.toThread(threadId)}
+        />
 
-        <form
-          className="mt-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const message = reply.trim();
-            if (message.length === 0) return;
-            void run(async () => {
-              const result = await rpc.call("replyToAnnotation", {
-                annotationId: annotation.id,
-                message,
-              });
-              setReply("");
-              return result.annotation ? { annotation: result.annotation } : {};
-            }, "Could not post the reply");
-          }}
-        >
-          <InputGroup data-disabled={!assigned || isBusy}>
-            <InputGroupInput
-              value={reply}
-              placeholder={
-                assigned
-                  ? "Reply in the assigned thread…"
-                  : "Send this annotation to a thread before replying"
-              }
-              disabled={!assigned || isBusy}
-              onChange={(event) => setReply(event.target.value)}
-            />
-            <InputGroupAddon align="inline-end">
-              <InputGroupButton
-                type="submit"
-                disabled={!assigned || isBusy || reply.trim().length === 0}
-              >
-                Reply
-              </InputGroupButton>
-            </InputGroupAddon>
-          </InputGroup>
-        </form>
+        <AnnotationReplyForm
+          assigned={assigned !== null}
+          isBusy={isBusy}
+          reply={reply}
+          onReplyChange={setReply}
+          onSubmit={submitReply}
+        />
       </CardContent>
     </Card>
   );

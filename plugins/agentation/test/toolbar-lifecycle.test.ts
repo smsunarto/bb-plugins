@@ -32,6 +32,44 @@ if (!process.env.BB_AGENTATION_LIFECYCLE_CHILD) {
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
   }
 
+  function createFakeHistory(location: { pathname: string; href: string }) {
+    const updateUrl = (url?: string | URL | null) => {
+      if (typeof url === "string") {
+        location.pathname = url;
+        location.href = `https://bb.test${url}`;
+      }
+    };
+    return {
+      pushState: (_state: unknown, _title: string, url?: string | URL | null) => updateUrl(url),
+      replaceState: (_state: unknown, _title: string, url?: string | URL | null) => updateUrl(url),
+    };
+  }
+
+  function createFakeEventSourceClass(
+    streams: Set<
+      EventTarget & { readyState: number; close(): void; emit(type: string, data?: unknown): void }
+    >,
+    opened: Array<
+      EventTarget & { readyState: number; close(): void; emit(type: string, data?: unknown): void }
+    >,
+  ) {
+    return class FakeEventSource extends EventTarget {
+      readyState = 1;
+      constructor() {
+        super();
+        streams.add(this);
+        opened.push(this);
+      }
+      close() {
+        this.readyState = 2;
+        streams.delete(this);
+      }
+      emit(type: string, data: unknown = {}) {
+        this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }));
+      }
+    };
+  }
+
   function harness() {
     let time = 0;
     let nextTimer = 0;
@@ -41,23 +79,17 @@ if (!process.env.BB_AGENTATION_LIFECYCLE_CHILD) {
     const storage = new Map<string, string>();
     const annotations = new Map<string, Annotation[]>();
     const listeners = new Set<EventListenerOrEventListenerObject>();
-    const streams = new Set<FakeEventSource>();
+    type FakeStream = EventTarget & {
+      readyState: number;
+      close(): void;
+      emit(type: string, data?: unknown): void;
+    };
+    const streams = new Set<FakeStream>();
+    const opened: FakeStream[] = [];
+    const FakeEventSource = createFakeEventSourceClass(streams, opened);
     const location = { pathname: "/a", href: "https://bb.test/a" };
     const windowTarget = new EventTarget();
-    const history = {
-      pushState: (_state: unknown, _title: string, url?: string | URL | null) => {
-        if (typeof url === "string") {
-          location.pathname = url;
-          location.href = `https://bb.test${url}`;
-        }
-      },
-      replaceState: (_state: unknown, _title: string, url?: string | URL | null) => {
-        if (typeof url === "string") {
-          location.pathname = url;
-          location.href = `https://bb.test${url}`;
-        }
-      },
-    };
+    const history = createFakeHistory(location);
     const fakeWindow = {
       location,
       history,
@@ -86,22 +118,6 @@ if (!process.env.BB_AGENTATION_LIFECYCLE_CHILD) {
       if (method === "pullSession") return { ...snapshot(route), changed: false };
       throw new Error(`Unexpected RPC ${method}`);
     });
-    class FakeEventSource extends EventTarget {
-      readyState = 1;
-      constructor() {
-        super();
-        streams.add(this);
-        opened.push(this);
-      }
-      close() {
-        this.readyState = 2;
-        streams.delete(this);
-      }
-      emit(type: string, data: unknown = {}) {
-        this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }));
-      }
-    }
-    const opened: FakeEventSource[] = [];
     const document = {
       title: "Test page",
       hidden: false,

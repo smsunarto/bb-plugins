@@ -194,9 +194,10 @@ export function createLocalServerSupervisor(deps: LocalServerDeps) {
   /** SIGTERM, then SIGKILL after the grace period; never waits unboundedly. */
   async function terminateChild(running: LocalServerChild): Promise<void> {
     let exited = false;
-    void running.exited.then(() => {
+    void (async () => {
+      await running.exited;
       exited = true;
-    });
+    })();
     running.kill("SIGTERM");
     if (await waitUntilGone(() => exited, STOP_GRACE_MS, running.exited)) return;
     deps.log(`agentation server (pid ${running.pid}) ignored SIGTERM; sending SIGKILL`);
