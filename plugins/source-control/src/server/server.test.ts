@@ -444,6 +444,28 @@ function fakeApi(world: World, args: readonly string[], options: Parameters<Exec
   return args[1] === "--paginate" ? fakeRest(world, args) : null;
 }
 
+function fakePrWrite(world: World, login: string, args: readonly string[]) {
+  if (args[0] !== "pr" || (args[1] !== "ready" && args[1] !== "close")) return null;
+  (world.writes ??= []).push({ login, args: [...args] });
+  if (world.cannotSee?.includes(login)) {
+    return {
+      code: 1,
+      stdout: "",
+      stderr: "GraphQL: Could not resolve to a Repository (HTTP 404)",
+    };
+  }
+  return { code: 0, stdout: "", stderr: "" };
+}
+
+function findPrByNumber(world: World, number: number | undefined) {
+  if (number === undefined) return undefined;
+  for (const [branchName, prs] of Object.entries(world.pullRequests)) {
+    const match = (prs as { number: number }[]).find((pr) => pr.number === number);
+    if (match) return { ...match, headRefName: branchName };
+  }
+  return undefined;
+}
+
 function serverGh(world: World): Exec {
   return async (args, options) => {
     (world.ghRuns ??= []).push(Date.now());
@@ -452,34 +474,16 @@ function serverGh(world: World): Exec {
     if (special) return special;
     const token = options?.env?.GH_TOKEN;
     const login = token ? token.replace(/^tok-/, "") : world.serverAccounts[0]!;
-    if (args[0] === "pr" && (args[1] === "ready" || args[1] === "close")) {
-      (world.writes ??= []).push({ login, args });
-      if (world.cannotSee?.includes(login))
-        return {
-          code: 1,
-          stdout: "",
-          stderr: "GraphQL: Could not resolve to a Repository (HTTP 404)",
-        };
-      return { code: 0, stdout: "", stderr: "" };
-    }
+    const write = fakePrWrite(world, login, args);
+    if (write) return write;
     const body = JSON.parse(String(options?.stdin ?? "{}")) as {
       query?: string;
       variables?: { branch?: string; number?: number };
     };
     if (body.query?.includes("mine: search")) return fakeInbox(world, login);
     // A pull request read in full, by number: after the branch lookup, or by its known number.
-    const branchOf = Object.entries(world.pullRequests).find(([, prs]) =>
-      (prs as { number: number }[]).some((pr) => pr.number === body.variables?.number),
-    );
-    const byNumber =
-      body.query?.includes("pullRequest(number:") && branchOf
-        ? {
-            ...(branchOf[1] as { number: number }[]).find(
-              (pr) => pr.number === body.variables?.number,
-            ),
-            headRefName: branchOf[0],
-          }
-        : undefined;
+    const isByNumber = Boolean(body.query?.includes("pullRequest(number:"));
+    const byNumber = isByNumber ? findPrByNumber(world, body.variables?.number) : undefined;
     const head = byNumber?.headRefName ?? body.variables?.branch ?? "";
     world.ghCalls.push(head);
     (world.readAs ??= []).push(login);
@@ -492,19 +496,10 @@ function serverGh(world: World): Exec {
         }),
         stderr: "",
       };
-    if (body.query?.includes("pullRequest(number:"))
-      return {
-        code: 0,
-        stdout: JSON.stringify({ data: { repository: { pullRequest: byNumber ?? null } } }),
-        stderr: "",
-      };
-    return {
-      code: 0,
-      stdout: JSON.stringify({
-        data: { repository: { pullRequests: { nodes: world.pullRequests[head] ?? [] } } },
-      }),
-      stderr: "",
-    };
+    const data = isByNumber
+      ? { repository: { pullRequest: byNumber ?? null } }
+      : { repository: { pullRequests: { nodes: world.pullRequests[head] ?? [] } } };
+    return { code: 0, stdout: JSON.stringify({ data }), stderr: "" };
   };
 }
 
@@ -3046,6 +3041,9 @@ describe("grouped share", () => {
     expect(text).toContain('"uncommittedFiles": 1');
     expect(text).toContain("`::source-control` on its own line");
     expect(text).toContain("`bb thread archive --self`");
+    expect(text).toContain("Settle only after the work has merged");
+    expect(text).toContain("Do not archive while a pull request is still open");
+    expect(text).not.toContain("An open pull request awaiting review is not follow-up work");
     // A thread bb has no checkout for is told so, and nothing is sent.
     expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-none" })).toEqual({
       ok: false,
