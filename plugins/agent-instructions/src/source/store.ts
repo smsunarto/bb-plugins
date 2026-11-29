@@ -314,9 +314,11 @@ export function openSourceStore(bb: BbPluginApi) {
   async function readSkillFileBuffers(
     skillName: string,
     files: readonly LoadedSkillFile[],
+    signal?: AbortSignal,
   ): Promise<{ path: string; executable: boolean; sha256: string; bytes: Buffer }[]> {
     const out: { path: string; executable: boolean; sha256: string; bytes: Buffer }[] = [];
     for (const f of files) {
+      signal?.throwIfAborted();
       const read = await readSyncFile(sourceDir, `skills/${skillName}/${f.path}`);
       if (!read) continue;
       out.push({
@@ -1124,6 +1126,11 @@ export function openSourceStore(bb: BbPluginApi) {
       this.startWatch();
     },
 
+    /** Resolves once every queued disk read, write, and reload has settled. */
+    async idle(): Promise<void> {
+      await queue;
+    },
+
     dispose(): void {
       disposed = true;
       watching = false;
@@ -1180,12 +1187,14 @@ export function openSourceStore(bb: BbPluginApi) {
         .map((s) => ({ name: s.name, treeSha: s.treeSha }));
     },
 
+    /** Reads a skill's files; throws once `signal` aborts, between files. */
     async skillFiles(
       name: string,
+      signal?: AbortSignal,
     ): Promise<{ path: string; executable: boolean; bytes: Uint8Array }[]> {
       const found = skills.find((s) => s.name === name);
       if (!found) return [];
-      const buffers = await readSkillFileBuffers(name, found.files);
+      const buffers = await readSkillFileBuffers(name, found.files, signal);
       return buffers.map((f) => ({
         path: f.path,
         executable: f.executable,

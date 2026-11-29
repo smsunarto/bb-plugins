@@ -1,6 +1,7 @@
 import { defineCli, defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { catalogContracts } from "../catalog/contract.ts";
-import { openPublisher } from "../catalog/publish.ts";
+import { openPublisher, PublishStopped } from "../catalog/publish.ts";
+import { settlesWithin } from "../shared/deadline.ts";
 import { catalogHandlers } from "../catalog/rpc.ts";
 import { documentContracts } from "../documents/model.ts";
 import { documentHandlers } from "../documents/server.ts";
@@ -34,7 +35,21 @@ export const contract = defineRpcContract({
   targets: targetsContract,
 });
 
-export default async function plugin(bb: BbPluginApi): Promise<void> {
+/** The longest dispose waits for a running publish and the store's disk work, together. */
+const DISPOSE_DEADLINE_MS = 3_000;
+
+/**
+ * The server entry, with its dispose deadline as a parameter so tests need not
+ * wait out the real one.
+ */
+export function createPlugin(options: { disposeDeadlineMs?: number } = {}) {
+  const disposeDeadlineMs = options.disposeDeadlineMs ?? DISPOSE_DEADLINE_MS;
+  return (bb: BbPluginApi) => startPlugin(bb, disposeDeadlineMs);
+}
+
+export default createPlugin();
+
+async function startPlugin(bb: BbPluginApi, disposeDeadlineMs: number): Promise<void> {
   const store = openSourceStore(bb);
   const host = bb.hosts.experimental_client({
     contract: hostContract,
@@ -85,8 +100,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       .then(
         ({ problems, warnings }) =>
           [...problems, ...warnings].forEach((finding) => bb.log.warn(`publish: ${finding}`)),
-        (error: unknown) =>
-          bb.log.error(`publishing the catalog failed: ${(error as Error).message}`),
+        (error: unknown) => {
+          // Dispose stopped it on purpose; the next instance publishes.
+          if (error instanceof PublishStopped) return;
+          bb.log.error(`publishing the catalog failed: ${(error as Error).message}`);
+        },
       );
   }
 
@@ -124,14 +142,23 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }
   });
 
-  bb.onDispose(() => {
+  // bb awaits this before it drops the instance, on reload, disable, and update,
+  // with no deadline of its own. A publish left running would keep writing the
+  // user tier from this instance's old snapshot after the next instance has
+  // published, so dispose stops it, but never waits longer than `disposeDeadlineMs`.
+  bb.onDispose(async () => {
+    const deadline = Date.now() + disposeDeadlineMs;
     if (localSyncTimer) {
       clearTimeout(localSyncTimer);
       localSyncTimer = null;
     }
     unsubChange();
-    store.dispose();
     sync.dispose();
+    await publisher.stop(Math.max(0, deadline - Date.now()));
+    store.dispose();
+    // A candidate bb discards mid-load is disposed while `store.load()` still holds the store.
+    if (!(await settlesWithin(store.idle(), Math.max(0, deadline - Date.now()))))
+      bb.log.warn("dispose: the source store was still busy at the deadline; letting it go");
   });
 
   await store.load();
