@@ -65,18 +65,7 @@ const SOURCES: Partial<Record<ComponentName, string>> = {
   Treemap: instructionText.read("sources/treemap"),
   Board: instructionText.read("sources/board"),
   Acceptance: instructionText.read("sources/acceptance"),
-  Transcript: instructionText.read("sources/transcript"),
   Provenance: instructionText.read("sources/provenance"),
-};
-
-/**
- * For components whose API is too big for the instructions: the whole of it,
- * adapted from Zeron's show_visual reference (crates/mcp/src/tools.rs), whose
- * ui.scene and ui.shader these match.
- */
-const NOTES: Partial<Record<ComponentName, string>> = {
-  Scene: instructionText.read("components/scene"),
-  Shader: instructionText.read("components/shader"),
 };
 
 export function isComponentName(name: string): name is ComponentName {
@@ -128,7 +117,6 @@ export async function examplesReport(
       [
         `## ${componentSignature(component)}`,
         ...(source === undefined ? [] : [`Save the data with: ${source}`]),
-        ...(NOTES[component] === undefined ? [] : [NOTES[component]]),
         ...(described.length > 0 ? described : ["No example yet."]),
       ].join("\n"),
     );

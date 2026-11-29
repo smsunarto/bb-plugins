@@ -39,11 +39,6 @@ export interface ImageLoader {
 /** A text file read for a component, or a user-facing reason it couldn't be. */
 export type TextFile = { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string };
 
-/** A binary file read for a component (a Scene's model, environment or texture), or a user-facing reason it couldn't be. */
-export type AssetBytes =
-  | { readonly ok: true; readonly bytes: ArrayBuffer; readonly type: string }
-  | { readonly ok: false; readonly error: string };
-
 /** What rendered components may do to their UI: local state, actions, files. */
 export interface UiRuntime {
   setValue(name: string, value: Value): void;
@@ -79,18 +74,6 @@ export interface UiRuntime {
   readText: ((path: string) => Promise<TextFile>) | null;
   /** Streams a thread video via an SDK lease, or reads a bounded gallery blob. */
   loadVideo: ((src: string, renew?: boolean) => Promise<VideoUrl>) | null;
-  /**
-   * Reads a recording of the thread (wav, mp3, m4a, aac, ogg, flac, webm or
-   * caf; 25 MB cap; the gallery's own files in the gallery) as a URL an
-   * <audio> can play. Null where the surface can't load files. Never rejects.
-   */
-  loadAudio: ((src: string) => Promise<ImageUrl>) | null;
-  /**
-   * Reads a file a Scene names (glb, gltf, hdr, png, jpg or webp; 10 MB cap;
-   * the gallery's own files in the gallery) as bytes and our MIME type for
-   * it. Null where the surface can't load files. Never rejects.
-   */
-  loadAsset: ((src: string) => Promise<AssetBytes>) | null;
   /**
    * True once the thread has a user message after the reply holding this
    * block (typed, or sent from any UI): its choices are no longer the question.

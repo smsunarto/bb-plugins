@@ -30,8 +30,6 @@ beforeEach(() => {
     loadImage: null,
     holdHeight: () => () => {},
     readText: null,
-    loadAudio: null,
-    loadAsset: null,
     loadVideo: load,
     superseded: false,
     threadId: "thread-a",

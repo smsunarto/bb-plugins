@@ -64,7 +64,7 @@ export interface ComponentSpec {
 }
 
 /** Instruction-prompt grouping; one line per group. */
-export type ComponentGroup = "Layout" | "Content" | "Media" | "Data" | "Inputs" | "Widgets" | "Project" | "Dev" | "Manage" | "Evidence" | "3D";
+export type ComponentGroup = "Layout" | "Content" | "Media" | "Data" | "Inputs" | "Widgets" | "Project" | "Dev" | "Manage" | "Evidence";
 
 export interface CatalogComponentSpec extends ComponentSpec {
   readonly group: ComponentGroup;
@@ -700,12 +700,6 @@ export const COMPONENTS = {
     params: [{ name: "images", kind: "list" }],
     summary: "a visual difference vs a reference or before/after: [src | {src, label?}], reference first; wipe, blink, pixel diff",
   },
-  Transcript: {
-    group: "Evidence",
-    params: [{ name: "tracks", kind: "any" }, { name: "audio", kind: "string", optional: true }],
-    summary:
-      "transcription or speaker errors: [{name, words: [{text, start, end, speaker?}]} | {name, text}], the first is the reference; WER; a word seeks the audio",
-  },
   Provenance: {
     group: "Evidence",
     params: [{ name: "stages", kind: "list" }, { name: "expected", kind: "any", optional: true }],
@@ -717,37 +711,6 @@ export const COMPONENTS = {
     params: [{ name: "items", kind: "list" }],
     summary:
       "BB plugins you installed, reloaded or removed, each with what BB runs now: [{id, action: installed|reloaded|removed|not-reloaded, note?}]; note: why not reloaded",
-  },
-  // 3D: Zeron's ui.scene and ui.shader. The full object and uniform reference
-  // is in the gallery examples' notes (ui_examples), not the instructions.
-  Scene: {
-    group: "3D",
-    params: [
-      { name: "objects", kind: "function" },
-      { name: "height", kind: "number", optional: true },
-      { name: "camera", kind: "any", optional: true },
-      { name: "orbit", kind: "boolean", optional: true },
-      { name: "spin", kind: "number", optional: true },
-      { name: "animate", kind: "boolean", optional: true },
-    ],
-    summary: "[{shape, at, …}] or t => [...] per frame",
-  },
-  Shader: {
-    group: "3D",
-    params: [
-      { name: "code", kind: "string" },
-      { name: "height", kind: "number", optional: true },
-      { name: "buffers", kind: "list", optional: true },
-      { name: "inputs", kind: "any", optional: true },
-      { name: "textures", kind: "list", optional: true },
-      { name: "blend", kind: "enum", optional: true, values: ["light", "alpha", "opaque"] },
-      { name: "bloom", kind: "number", optional: true },
-      { name: "orbit", kind: "boolean", optional: true },
-      { name: "spin", kind: "number", optional: true },
-      { name: "camera", kind: "any", optional: true },
-      { name: "animate", kind: "boolean", optional: true },
-    ],
-    summary: "Shadertoy GLSL",
   },
 } as const satisfies Record<string, CatalogComponentSpec>;
 

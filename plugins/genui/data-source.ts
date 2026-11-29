@@ -46,41 +46,10 @@ const IMAGE_TYPES: Readonly<Record<string, string>> = {
   avif: "image/avif",
 };
 
-/** Audio types a Transcript may play, by extension; the MIME type is ours, not the file's claim. */
-const AUDIO_TYPES: Readonly<Record<string, string>> = {
-  wav: "audio/wav",
-  mp3: "audio/mpeg",
-  m4a: "audio/mp4",
-  aac: "audio/aac",
-  ogg: "audio/ogg",
-  oga: "audio/ogg",
-  opus: "audio/ogg",
-  flac: "audio/flac",
-  webm: "audio/webm",
-  caf: "audio/x-caf",
-};
-
-/** A recording is bigger than a picture: about 13 minutes of 16 kHz mono WAV. */
-export const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
-
 export const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 const VIDEO_TYPES: Readonly<Record<string, string>> = {
   mp4: "video/mp4", webm: "video/webm", ogv: "video/ogg", mov: "video/quicktime",
 };
-
-/** Files a Scene loads (models, environments, textures), by extension; the MIME type is ours. */
-const ASSET_TYPES: Readonly<Record<string, string>> = {
-  glb: "model/gltf-binary",
-  gltf: "model/gltf+json",
-  hdr: "image/vnd.radiance",
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  webp: "image/webp",
-};
-
-/** A model with its textures, or an HDR environment, is bigger than a picture. */
-export const MAX_ASSET_BYTES = 10 * 1024 * 1024;
 
 export type LoadedImage = { readonly ok: true; readonly dataUrl: string } | { readonly ok: false; readonly error: string };
 
@@ -215,18 +184,6 @@ export function loadThreadImage(bb: BbPluginApi, threadId: string, requested: st
   return loadMediaWith(read, requested, IMAGE_TYPES, MAX_IMAGE_BYTES, "images");
 }
 
-/** Reads one audio file for a thread (a Transcript's recording) as a data URL. Failures are values. */
-export function loadThreadAudio(bb: BbPluginApi, threadId: string, requested: string): Promise<LoadedImage> {
-  const read: FileReader = (target, maxBytes) => readThreadFile(bb, threadId, target, maxBytes);
-  return loadMediaWith(read, requested, AUDIO_TYPES, MAX_AUDIO_BYTES, "recordings");
-}
-
-/** Reads one file a Scene names (a model, environment or texture) for a thread as a data URL. Failures are values. */
-export function loadThreadAsset(bb: BbPluginApi, threadId: string, requested: string): Promise<LoadedImage> {
-  const read: FileReader = (target, maxBytes) => readThreadFile(bb, threadId, target, maxBytes);
-  return loadMediaWith(read, requested, ASSET_TYPES, MAX_ASSET_BYTES, "files");
-}
-
 /** A path in this plugin's package: the bundle runs from dist/, tests from the root. */
 export function packagePath(...parts: string[]): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -274,12 +231,10 @@ async function readGalleryFile(requested: string, maxBytes: number): Promise<Fil
     const { size } = await stat(target);
     if (size > maxBytes) return { ok: false, error: `${size} bytes is over the ${maxBytes}-byte limit` };
     const extension = /\.([^./\\]+)$/.exec(requested)?.[1].toLowerCase() ?? "";
-    // Text formats (svg, an embedded .gltf) stay UTF-8; everything else is bytes, which UTF-8 would mangle.
+    // Text formats (svg) stay UTF-8; everything else is bytes, which UTF-8 would mangle.
     const binary =
       (Object.hasOwn(IMAGE_TYPES, extension) && extension !== "svg") ||
-      Object.hasOwn(AUDIO_TYPES, extension) ||
-      Object.hasOwn(VIDEO_TYPES, extension) ||
-      (Object.hasOwn(ASSET_TYPES, extension) && extension !== "gltf");
+      Object.hasOwn(VIDEO_TYPES, extension);
     const content = await readFile(target);
     return binary
       ? { ok: true, content: content.toString("base64"), encoding: "base64" }
@@ -296,14 +251,6 @@ export function loadGalleryFile(requested: string, { raw = false }: { raw?: bool
 
 export function loadGalleryImage(requested: string): Promise<LoadedImage> {
   return loadMediaWith(readGalleryFile, requested, IMAGE_TYPES, MAX_IMAGE_BYTES, "images");
-}
-
-export function loadGalleryAudio(requested: string): Promise<LoadedImage> {
-  return loadMediaWith(readGalleryFile, requested, AUDIO_TYPES, MAX_AUDIO_BYTES, "recordings");
-}
-
-export function loadGalleryAsset(requested: string): Promise<LoadedImage> {
-  return loadMediaWith(readGalleryFile, requested, ASSET_TYPES, MAX_ASSET_BYTES, "files");
 }
 
 export function loadGalleryVideo(requested: string): Promise<LoadedImage> {

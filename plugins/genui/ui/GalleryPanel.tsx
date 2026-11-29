@@ -14,7 +14,7 @@ import type { GalleryExample } from "./FrameFooter";
 import { GalleryHeader, groupAnchor, type GallerySelection } from "./GalleryHeader";
 import { componentsIn, GALLERY_GROUPS } from "./gallery-search";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
-import { useVideoLoader, useAssetLoader, useAudioLoader, useImageLoader, useLoadedData, useTextLoader } from "./useLoadedData";
+import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useMotionScope } from "./components/motion";
 
 const PANEL = "gallery";
@@ -240,8 +240,6 @@ function ExampleBody({ example }: { example: GalleryExample }) {
   const loadImage = useImageLoader("gallery");
   const readText = useTextLoader("gallery");
   const loadVideo = useVideoLoader("gallery");
-  const loadAudio = useAudioLoader("gallery");
-  const loadAsset = useAssetLoader("gallery");
 
   if (source.status === "loading") return <Notice>Loading…</Notice>;
   if (source.status === "failed") return <Notice>Couldn&apos;t read {file}: {source.message}</Notice>;
@@ -258,8 +256,6 @@ function ExampleBody({ example }: { example: GalleryExample }) {
       loadImage={loadImage}
       readText={readText}
       loadVideo={loadVideo}
-      loadAudio={loadAudio}
-      loadAsset={loadAsset}
       threadId={galleryThread()}
       blockKey={null}
       gallery={example}

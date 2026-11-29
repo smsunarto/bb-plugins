@@ -7,7 +7,7 @@ import { compile } from "../core";
 import type { rpcContract } from "../server";
 import { useAnswerComposers } from "./answerSheet";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
-import { useVideoLoader, useAssetLoader, useAudioLoader, useImageLoader, useLoadedData, useTextLoader } from "./useLoadedData";
+import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useReplyIndex, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -93,8 +93,6 @@ function StoredUi({
   const loadImage = useImageLoader({ threadId }, `bb.genui.state:${id}`);
   const readText = useTextLoader({ threadId });
   const loadVideo = useVideoLoader({ threadId });
-  const loadAudio = useAudioLoader({ threadId });
-  const loadAsset = useAssetLoader({ threadId });
   const superseded = useSuperseded(threadId, messageId);
   const motion = useMotionScope();
 
@@ -124,8 +122,6 @@ function StoredUi({
           loadImage={loadImage}
           readText={readText}
           loadVideo={loadVideo}
-      loadAudio={loadAudio}
-          loadAsset={loadAsset}
           superseded={superseded}
           threadId={threadId}
           blockKey={`bb.genui.state:${id}`}

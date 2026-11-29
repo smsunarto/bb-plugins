@@ -31,13 +31,9 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   listGallery,
-  loadGalleryAsset,
-  loadGalleryAudio,
   loadGalleryVideo,
   loadGalleryFile,
   loadGalleryImage,
-  loadThreadAsset,
-  loadThreadAudio,
   loadThreadFile,
   loadThreadImage,
   readGallerySpec,
@@ -94,7 +90,7 @@ export const MOTION_SETTINGS = {
     type: "boolean",
     label: "Animations",
     description:
-      "Lets inline UI move: text fades in, rows and cards rise into place, charts draw, sections glide open, maps and carousels scroll smoothly, and 3D scenes and shaders play. Off, nothing moves: everything appears at once, transitions are instant, and 3D scenes and shaders hold a still frame. The system's reduced-motion setting is honoured either way. Sandboxed apps keep their own motion.",
+      "Lets inline UI move: text fades in, rows and cards rise into place, charts draw, sections glide open, and maps and carousels scroll smoothly. Off, nothing moves: everything appears at once and transitions are instant. The system's reduced-motion setting is honoured either way. Sandboxed apps keep their own motion.",
     default: true,
   },
 } as const;
@@ -178,16 +174,6 @@ export const rpcContract = defineRpcContract({
       z.object({ ok: z.literal(false), error: z.string() }),
     ]),
   },
-  // A recording a Transcript plays (25 MB cap), as a data URL.
-  load_audio: {
-    input: z.object({ threadId: z.string().min(1), path: filePath }),
-    output: loadedImage,
-  },
-  // A file a Scene loads (glb, gltf, hdr, png, jpg, webp; 10 MB cap), as a data URL the client decodes to bytes.
-  load_asset: {
-    input: z.object({ threadId: z.string().min(1), path: filePath }),
-    output: loadedImage,
-  },
   render_markdown: {
     input: z.object({ threadId: z.string().min(1), text: z.string() }),
     output: z.object({ markdown: z.string() }),
@@ -207,7 +193,7 @@ export const rpcContract = defineRpcContract({
     output: loadedData,
   },
   gallery_media: {
-    input: z.object({ kind: z.enum(["image", "video", "audio", "asset"]), path: filePath }),
+    input: z.object({ kind: z.enum(["image", "video"]), path: filePath }),
     output: loadedImage,
   },
   // Excalifont for Excalidraw-style diagrams (Diagram), as a data URL.
@@ -500,8 +486,6 @@ export default async function plugin(bb: BbPluginApi) {
     load_data: ({ threadId, path, raw }) => loadThreadFile(bb, threadId, path, { raw }),
     load_image: ({ threadId, path }) => loadThreadImage(bb, threadId, path),
     load_video: ({ threadId, path, renew }) => previewThreadVideo(bb, threadId, path, renew),
-    load_audio: ({ threadId, path }) => loadThreadAudio(bb, threadId, path),
-    load_asset: ({ threadId, path }) => loadThreadAsset(bb, threadId, path),
     async render_markdown({ threadId, text }) {
       const markdown = await renderReplyMarkdown(
         text,
@@ -518,8 +502,6 @@ export default async function plugin(bb: BbPluginApi) {
       ({
         image: loadGalleryImage,
         video: loadGalleryVideo,
-        audio: loadGalleryAudio,
-        asset: loadGalleryAsset,
       })[kind](path),
     sketch_font: async () => ({ dataUrl: await sketchFontDataUrl() }),
     web_image: ({ url }) => web.image(url),

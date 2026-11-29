@@ -112,44 +112,6 @@ describe("the Animations setting", () => {
     expect((await load()).reducedMotion()).toBe(false);
   });
 
-  it("stops a 3D frame loop that is already playing, and starts it again", async () => {
-    let handles = 0;
-    const pending = new Map<number, FrameRequestCallback>();
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-      pending.set(++handles, callback);
-      return handles;
-    });
-    vi.stubGlobal("cancelAnimationFrame", (handle: number) => pending.delete(handle));
-    const step = () => {
-      const due = [...pending.values()];
-      pending.clear();
-      for (const callback of due) callback(performance.now());
-    };
-    settings.set(ON);
-    await load();
-    const { useFrameLoop } = await import("./gpu");
-    const frame = vi.fn();
-    function Loop() {
-      useFrameLoop(true, frame);
-      return null;
-    }
-    act(() => root.render(<Loop />));
-    step();
-    step();
-    expect(frame).toHaveBeenCalledTimes(2);
-
-    act(() => settings.set(OFF));
-    // One still frame, then nothing more is scheduled.
-    expect(frame).toHaveBeenCalledTimes(3);
-    expect(frame).toHaveBeenLastCalledWith(0, 0);
-    step();
-    expect(frame).toHaveBeenCalledTimes(3);
-
-    act(() => settings.set(ON));
-    step();
-    expect(frame).toHaveBeenCalledTimes(4);
-  });
-
   it("leaves the system's reduced-motion setting in charge while it is on", async () => {
     const motion = await load(true);
     settings.set(ON);

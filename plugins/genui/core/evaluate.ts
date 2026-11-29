@@ -3,8 +3,6 @@ import { CONSTANTS, FORBIDDEN_PROPERTIES, LIMITS, type ComponentName, type Compo
 import { validateCheckListRuntime } from "./checks";
 import { DiagnosticList, type Pos } from "./diagnostics";
 import { dataKey, languageOf, loadsReached, snippetLines, snippetRangeError, type LoadedData, type SnippetShown } from "./data";
-import { sceneErrors } from "./scene";
-import { shaderErrors } from "./shader-args";
 import { isSourced } from "./source";
 import type { Action, Binding, ComponentNode, Diagnostic, FunctionValue, PropsOf, UiNode, UiState, Value } from "./types";
 import {
@@ -573,11 +571,6 @@ class Interpreter {
       if (isSourced(type) && props.source === undefined) {
         const from = this.loadedFrom(call, spec);
         if (from.length > 0) props.loadedFrom = from;
-      }
-      const problems = type === "Scene" ? sceneErrors(props, 0) : type === "Shader" ? shaderErrors(props) : [];
-      if (problems.length > 0) {
-        const more = problems.length > 3 ? `; and ${problems.length - 3} more` : "";
-        throw new RuntimeError(call.pos, `${type}: ${problems.slice(0, 3).join("; ")}${more}`);
       }
       if (type === "Snippet") Object.assign(props, this.snippet(props));
       // `param` normalized every argument to `spec`, the catalog entry for `type`, and the lines above added what

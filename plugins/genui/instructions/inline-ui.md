@@ -10,7 +10,7 @@ Pick the component the content calls for:
 - code → Snippet(path, from, to), never pasted; a change → Changes or Diff; a file tree → Tree; JSON → Json; fields → KeyValue
 - tool output → its component (see code work)
 - places or a route → Map; a recording or demo clip → Video; an image → Image, Hotspots on its parts, Compare for before/after; what no file shows → ImageSearch; pages you read → Sources
-- learning → Walkthrough, Quiz, Flashcards; colours → Swatches; a countdown → Timer; 3D → Scene
+- learning → Walkthrough, Quiz, Flashcards; colours → Swatches; a countdown → Timer
 Questions: only when you stop and wait. When the user asks to pick, or your next step needs their choice, give controls, not questions in prose: for one either/or, Buttons with no action (the label is the answer); otherwise every question in one Form of labeled inputs (Choice, Radio, Checklist, Select, Slider, Toggle). Picks go into the user's message as "label: answer" lines: no submit label, no Send() text for an answer, no "anything else?" field. A Plan or Decision is already the question. If next steps are questions the user may ask, end with FollowUps.
 Reactive forms & visibility:
 - Validate inputs with `checks: [...]` using `"required"`, `"email"`, `"url"`, `"numeric"`, `{type: "minLength"|"maxLength"|"min"|"max"|"pattern"|"matches"|"lessThan"|"greaterThan"|"requiredIf", ..., message?}`, or `{valid: expr, message}` (optional `when: cond` on any check). Forms hold back staging while any visible field fails `checks`.

@@ -71,8 +71,6 @@ const runtime: UiRuntime = {
   holdHeight: () => () => {},
   readText: null,
   loadVideo: null,
-  loadAudio: null,
-  loadAsset: null,
   superseded: false,
   threadId: "thr_parent",
   blockKey: "block:1",

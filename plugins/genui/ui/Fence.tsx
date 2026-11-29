@@ -8,7 +8,7 @@ import { fileOpenTarget, THREAD_STORAGE_PREFIX } from "../core/file-target";
 import { useAnswerComposers } from "./answerSheet";
 import { AppBlock } from "./AppBlock";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
-import { useVideoLoader, useAssetLoader, useAudioLoader, useImageLoader, useLoadedData, useTextLoader } from "./useLoadedData";
+import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useReplyIndex, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -165,8 +165,6 @@ function UiFence({
   const loadImage = useImageLoader({ threadId }, stateKey);
   const readText = useTextLoader({ threadId });
   const loadVideo = useVideoLoader({ threadId });
-  const loadAudio = useAudioLoader({ threadId });
-  const loadAsset = useAssetLoader({ threadId });
   const answers = useAnswerTarget(threadId, messageId, fence, actions);
   const openFile = useCallback((path: string, line?: number) => actions.openFile(threadId, path, line), [actions, threadId]);
   const superseded = useSuperseded(threadId, messageId);
@@ -193,8 +191,6 @@ function UiFence({
       loadImage={loadImage}
       readText={readText}
       loadVideo={loadVideo}
-      loadAudio={loadAudio}
-      loadAsset={loadAsset}
       superseded={superseded}
       threadId={threadId}
       blockKey={stateKey}

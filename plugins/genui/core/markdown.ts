@@ -3,7 +3,6 @@
 import type { LoadedData } from "./data";
 import { acceptanceVerdict, cellsLine, checkLabel, isCellGap, isGap, needsPlaces, ownerContradiction, readAcceptance, type Check, type Evidence as AcceptanceEvidence } from "./acceptance";
 import { conditionDifferences, conditionsWarning, readCompare, type CompareImage } from "./compare";
-import { analyse, countsText, describeRegion, formatClock, formatWer, readTracks } from "./transcript";
 import {
   formatConditions,
   formatRatio,
@@ -142,7 +141,6 @@ import {
   type Evidence as ProvenanceEvidence,
   type Fact as ProvenanceFact,
 } from "./provenance";
-import { readScene, type Shape } from "./scene";
 import { sameCaption, sourceCaption, sourceFileLabel, type SourceCaption } from "./source";
 import { walkNodes, type ComponentNode, type UiNode, type Value } from "./types";
 
@@ -896,12 +894,6 @@ const FORMATTERS: Partial<Record<UiNode["type"], BlockFormatter>> = {
   Compare: (_, props) => compareMarkdown(props.images),
   Provenance: (_, props) => provenanceMarkdown(props.stages, props.expected),
   Acceptance: (_, props) => acceptanceMarkdown(props.criteria, props.columns),
-  Transcript: (_, props, ctx) => transcriptMarkdown(props.tracks, inline(props.audio, ctx).trim()),
-  Scene: (_, props) => sceneMarkdown(props.objects),
-  Shader: (_, props) => {
-    const passes = 1 + list(props.buffers).length;
-    return `_GPU shader (${passes} pass${passes === 1 ? "" : "es"}). Open this reply in BB to see it._`;
-  },
   Error: (node) => `_(error: ${(node as Extract<UiNode, { type: "Error" }>).props.message})_`,
   Loading: (node) => `_(loading ${(node as Extract<UiNode, { type: "Loading" }>).props.path})_`,
 };
@@ -926,23 +918,6 @@ function blockBody(node: UiNode, ctx: MarkdownContext): string {
   const props: Readonly<Record<string, Value>> = node.props;
   const formatter = FORMATTERS[node.type];
   return formatter !== undefined ? formatter(node, props, ctx) : genericBlock(node, props, ctx);
-}
-
-const SHAPE_PLURALS: Record<Shape, string> = {
-  box: "boxes", sphere: "spheres", cylinder: "cylinders", surface: "surfaces", mesh: "meshes", line: "lines", path: "paths",
-  point: "points", label: "labels", grid: "grids", axes: "axes", model: "models", environment: "environments", sprite: "sprites",
-};
-
-/** "_3D scene: 3 spheres, 1 surface. …_": what the scene holds at t = 0, by shape in first-seen order. */
-function sceneMarkdown(objects: Value | undefined): string {
-  const counts = new Map<Shape, number>();
-  for (const object of readScene(objects ?? null, 0).objects) {
-    // Lighting and the floor aren't things a reader would count.
-    if (object.shape === "environment" || object.shape === "grid" || object.shape === "axes") continue;
-    counts.set(object.shape, (counts.get(object.shape) ?? 0) + 1);
-  }
-  const parts = [...counts].map(([shape, count]) => `${count} ${count === 1 ? shape : SHAPE_PLURALS[shape]}`);
-  return `_3D scene${parts.length === 0 ? "" : `: ${parts.join(", ")}`}. Open this reply in BB to turn it._`;
 }
 
 const ENTITY_KINDS: Record<string, string> = {
@@ -2439,47 +2414,6 @@ function acceptanceMarkdown(criteria: Value | undefined, columns: Value | undefi
     `_${legend}_`,
     gapList.length === 0 ? "" : [`**Gaps** (${gapCells} ${gapCells === 1 ? "cell" : "cells"})`, ...gapList, moreLine(gapList.length, gaps.length, "gap")].filter((part) => part !== "").join("\n"),
   ]);
-}
-
-/** Words of a lone transcript shown before "…". */
-const TRANSCRIPT_EXCERPT_WORDS = 80;
-
-/** Transcripts as WER per hypothesis, then each error with its time; a lone transcript as its text. */
-function transcriptMarkdown(value: Value | undefined, audio: string): string {
-  const read = readTracks(value);
-  if (!read.ok) return `_(${read.error})_`;
-  const analysis = analyse(read.tracks);
-  if (analysis === null) return "**Transcript** · no words";
-  const { reference, refTokens, comparisons, regions } = analysis;
-  const end = Math.max(0, ...read.tracks.flatMap((track) => track.words.map((word) => word.end ?? 0)));
-  const facts = [`${refTokens.length} ${refTokens.length === 1 ? "word" : "words"}`, end > 0 ? formatClock(end, false) : ""].filter((part) => part !== "");
-  const recording = audio === "" ? "" : `Recording: \`${audio}\``;
-  if (comparisons.length === 0) {
-    const words = reference.words.slice(0, TRANSCRIPT_EXCERPT_WORDS).map((word) => word.text);
-    return paragraphs([
-      [`**Transcript** · ${reference.name}`, ...facts].join(" · "),
-      `> ${words.join(" ")}${reference.words.length > words.length ? " …" : ""}`,
-      recording,
-    ]);
-  }
-  const score = (index: number) => {
-    const comparison = comparisons[index];
-    return `WER ${comparison.wer === null ? "—" : formatWer(comparison.wer)} (${countsText(comparison.counts)})`;
-  };
-  const head =
-    comparisons.length === 1
-      ? `**Transcript** · ${read.tracks[1].name} against ${reference.name}: ${score(0)} · ${facts.join(" · ")}`
-      : [
-          [`**Transcript** · ${comparisons.length} transcripts against ${reference.name}`, ...facts].join(" · "),
-          ...comparisons.map((comparison, index) => `- ${read.tracks[comparison.track].name}: ${score(index)}`),
-        ].join("\n");
-  const shown = regions.slice(0, MARKDOWN_ROWS);
-  const lines = shown.map((region) => {
-    const at = region.start === null ? "" : `${formatClock(region.start)} `;
-    const who = comparisons.length > 1 ? `${read.tracks[region.track].name}: ` : "";
-    return `- ${at}${who}${describeRegion(region)}`;
-  });
-  return paragraphs([head, lines.length === 0 ? "" : [...lines, moreLine(shown.length, regions.length, "error")].filter((part) => part !== "").join("\n"), recording]);
 }
 
 /** Sources across every nested card/tab, for check_ui's media validation. */

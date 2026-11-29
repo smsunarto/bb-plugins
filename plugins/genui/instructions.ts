@@ -24,39 +24,18 @@ import {
   COMPONENTS,
   componentSignature,
   type ComponentGroup,
-  type ComponentSpec,
   TAUGHT_COMPONENTS,
 } from "./core/catalog";
 
 const instructionText = instructionFiles(import.meta.url);
 
-/**
- * Groups too big for the reference: their required params only, with the
- * full API in the ui_examples notes (examples.ts NOTES), which the line says
- * to read first.
- */
-const BRIEF_GROUPS: Partial<Record<ComponentGroup, string>> = {
-  "3D": "3D (ui_examples first: full API)",
-};
-
 /** One line per group: `Group: Sig: summary · Sig · …`. */
 function componentLines(groups: readonly ComponentGroup[]): string {
   const lines = new Map<ComponentGroup, string[]>(groups.map((group) => [group, []]));
   for (const name of TAUGHT_COMPONENTS) {
-    const spec: ComponentSpec = COMPONENTS[name];
-    const brief = `${name}(${spec.params
-      .filter((param) => !param.optional)
-      .map((param) => param.name)
-      .join(", ")}, …): ${spec.summary}`;
-    lines
-      .get(COMPONENTS[name].group)
-      ?.push(
-        Object.hasOwn(BRIEF_GROUPS, COMPONENTS[name].group) ? brief : componentSignature(name),
-      );
+    lines.get(COMPONENTS[name].group)?.push(componentSignature(name));
   }
-  return [...lines]
-    .map(([group, entries]) => `${BRIEF_GROUPS[group] ?? group}: ${entries.join(" · ")}`)
-    .join("\n");
+  return [...lines].map(([group, entries]) => `${group}: ${entries.join(" · ")}`).join("\n");
 }
 
 const actionList = Object.entries(ACTIONS)
@@ -71,7 +50,6 @@ export const REFERENCE_MORE_GROUPS: readonly ComponentGroup[] = [
   "Media",
   "Dev",
   "Manage",
-  "3D",
 ];
 
 export const UI_REFERENCE = instructionText.read("tools/check_ui.instructions", {

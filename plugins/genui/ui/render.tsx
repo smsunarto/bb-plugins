@@ -38,14 +38,11 @@ import { Plugins } from "./components/plugins";
 import { Provenance } from "./components/Provenance";
 import { Entity, Hotspots, Sources } from "./components/references";
 import { SourceLine } from "./components/source";
-import { Scene } from "./components/Scene";
-import { Shader } from "./components/Shader";
 import { StackTrace } from "./components/StackTrace";
 import { Table } from "./components/Table";
 import { Tests } from "./components/Tests";
 import { PullRequest } from "./components/pullRequest";
 import { Threads } from "./components/threads";
-import { Transcript } from "./components/Transcript";
 import { Board, Roadmap, Status } from "./components/tracking";
 import { Treemap } from "./components/Treemap";
 import { Waterfall } from "./components/Waterfall";
@@ -142,9 +139,6 @@ const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf
   Provenance,
   Plugins,
   Acceptance,
-  Transcript,
-  Scene,
-  Shader,
 };
 
 /**

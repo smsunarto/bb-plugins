@@ -75,8 +75,6 @@ export function LiveUi({
   loadImage,
   readText,
   loadVideo,
-  loadAudio,
-  loadAsset,
   superseded = false,
   threadId,
   blockKey,
@@ -94,8 +92,6 @@ export function LiveUi({
   loadImage: UiRuntime["loadImage"];
   readText: UiRuntime["readText"];
   loadVideo: UiRuntime["loadVideo"];
-  loadAudio: UiRuntime["loadAudio"];
-  loadAsset: UiRuntime["loadAsset"];
   /**
    * A later user message exists in the thread (see UiRuntime.superseded);
    * null while that isn't known yet, when the block remembers no height.
@@ -210,8 +206,6 @@ export function LiveUi({
       holdHeight,
       readText,
       loadVideo,
-  loadAudio,
-      loadAsset,
       superseded: superseded === true,
       threadId,
       blockKey,
@@ -225,7 +219,7 @@ export function LiveUi({
         }
       },
     }),
-    [setValue, openFile, loadImage, holdHeight, readText, loadVideo, loadAudio, loadAsset, superseded, threadId, blockKey, runAction],
+    [setValue, openFile, loadImage, holdHeight, readText, loadVideo, superseded, threadId, blockKey, runAction],
   );
 
   const blockRoot = useRef<HTMLDivElement | null>(null);

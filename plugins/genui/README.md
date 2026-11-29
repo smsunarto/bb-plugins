@@ -87,11 +87,11 @@ BB shows a card with a plan switch, a seat slider and a live total. Moving the s
 
 ## What you get
 
-- **87 components in 11 groups**, from cards, tables and charts to maps, kanban boards, Gantt roadmaps, quizzes, real 3D scenes, GPU shaders and sandboxed mini-apps. Browse all of them, with 180+ examples, on the **Gen-UI Gallery** page in BB's sidebar.
+- **84 components in 10 groups**, from cards, tables and charts to maps, kanban boards, Gantt roadmaps, quizzes and sandboxed mini-apps. Browse all of them, with 170+ examples, on the **Gen-UI Gallery** page in BB's sidebar.
 - **Interactive without extra model calls.** Sliders, toggles, editable tables and filters re-evaluate the UI in the page. Buttons, forms and plan approvals put your answers in your message, however many questions a reply asks; nothing is sent until you send it.
 - **Files instead of retyped numbers.** The agent saves what a tool printed and the component reads it: test reports (vitest, jest, JUnit), logs, ESLint / `tsc` / SARIF findings, coverage (lcov, istanbul, coverage.py, Go), `npm outdated` and `npm audit`, CI runs, HAR files, hyperfine benchmarks. Code is shown from the file, at the lines asked for. Tables, charts and metrics say where their numbers came from: the file they loaded, or the `source:` the agent gave.
 - **Your BB project, read live.** `Changes()`, `Commits()`, `Threads()` and `Environments()` show the thread's diff, its branch, its workers and your worktrees, straight from BB.
-- **Evidence you can check.** Acceptance grids that say what was really verified and by whom, image comparisons with a pixel difference, transcripts aligned word by word with their word error rate, the chain from a commit to what is actually installed or deployed, and the plugins a handoff reloaded beside what BB runs now.
+- **Evidence you can check.** Acceptance grids that say what was really verified and by whom, image comparisons with a pixel difference, the chain from a commit to what is actually installed or deployed, and the plugins a handoff reloaded beside what BB runs now.
 - **At home in BB.** Components use BB's own colours and type, follow light and dark mode, render while the reply streams, and keep their state as you scroll back. They follow your system's reduced-motion setting, and the plugin's _Animations_ setting turns motion off altogether.
 
 <table>
@@ -133,11 +133,7 @@ BB shows a card with a plan switch, a seat slider and a live total. Moving the s
   </tr>
   <tr>
     <td><b>Evidence</b></td>
-    <td>Acceptance · Compare · Transcript · Provenance · Plugins</td>
-  </tr>
-  <tr>
-    <td><b>3D</b></td>
-    <td>Scene (solids, glass, surfaces, glTF models, HDR lighting; animated by <code>t =&gt; [...]</code>) · Shader (Shadertoy-style GLSL, multi-pass)</td>
+    <td>Acceptance · Compare · Provenance · Plugins</td>
   </tr>
 </table>
 
@@ -162,7 +158,6 @@ bb genui ask "Plan a two-day trip to Lisbon"
 - **Tokens.** Sessions whose replies you read get about 15 KB of instructions (6,432 tokens, measured) that teach the components. Worker threads that another agent spawns get none. A UI costs no extra model call: it is part of the reply. BB sends the instructions again each time it restarts the agent process for a thread, and those copies stay in the context until it is compacted.
 - **Web lookups**, on by default and controlled by the plugin's _Web lookups_ setting. They run on the BB server, never in the page: photo search on Wikimedia Commons (ImageSearch), the lead photo of a Wikipedia article a Map place names (en.wikipedia.org and Commons), place names to coordinates with Photon (Map), map tiles from OpenStreetMap, and https images a UI shows, fetched through a proxy that refuses private addresses. Each service sees your IP address and what is looked up (the search words, the article titles, the place names, the map area), never the rest of the thread. With the setting off, nothing is fetched and the components say so.
 - **Files.** Components read only the thread's workspace, its thread storage and `/tmp`. Screenshots returned from external tool/cache directories must first be copied into one of those locations. `check_ui` verifies local images in Image, Gallery, Compare, Hotspots and Entity with the same sandboxed image loader as the renderer, including missing-file and size failures.
-- **Size and GPU.** The 3D components bundle three.js, so the plugin's page code is about 1.6 MB (0.9 MB without them). A Scene or Shader holds a WebGL context only while it is near the screen, at most six at once; the others show their last frame as an image.
 - **Elsewhere.** `bb genui render` prints a thread's last reply with every UI turned into plain markdown, for the terminal or for tools that read BB's SDK.
 
 ## How it fits into BB
