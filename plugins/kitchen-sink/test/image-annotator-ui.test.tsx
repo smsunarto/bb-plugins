@@ -18,6 +18,8 @@ const IMAGE = { width: 100, height: 50 };
 let frameSize = { ...IMAGE };
 let svgBox = { left: 0, top: 0, ...IMAGE };
 let coarse = false;
+/** The editor dialog's height; shorter than the window while a phone keyboard is open. */
+let dialogHeight = window.innerHeight;
 /** Text the PNG burn drew, with its baseline. */
 let burned: { text: string; y: number }[] = [];
 
@@ -42,16 +44,25 @@ beforeAll(() => {
   URL.revokeObjectURL = () => {};
   target["ResizeObserver"] = class {
     constructor(private readonly callback: ResizeObserverCallback) {}
-    observe() {
-      this.callback([{ contentRect: { ...frameSize } } as ResizeObserverEntry], this as never);
+    observe(element: Element) {
+      const size =
+        element.getAttribute("role") === "dialog"
+          ? { width: 400, height: dialogHeight }
+          : frameSize;
+      this.callback([{ contentRect: { ...size } } as ResizeObserverEntry], this as never);
     }
     disconnect() {}
   };
-  target["matchMedia"] = (query: string) => ({
-    matches: query === "(pointer: coarse)" && coarse,
+  // Read live: the kit's media-query hook keeps one list per query.
+  const matchMedia = (query: string) => ({
+    get matches() {
+      return query === "(pointer: coarse)" && coarse;
+    },
     addEventListener() {},
     removeEventListener() {},
   });
+  target["matchMedia"] = matchMedia;
+  (window as unknown as Record<string, unknown>)["matchMedia"] = matchMedia;
   const prototype = window.Element.prototype as unknown as Record<string, unknown>;
   prototype["setPointerCapture"] = () => {};
   prototype["releasePointerCapture"] = () => {};
@@ -83,6 +94,7 @@ afterEach(() => {
   frameSize = { ...IMAGE };
   svgBox = { left: 0, top: 0, ...IMAGE };
   coarse = false;
+  dialogHeight = window.innerHeight;
   burned = [];
 });
 
@@ -164,7 +176,17 @@ async function press(target: Element, from: { x: number; y: number }, to = from)
 
 const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 const tool = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-const shapes = (svg: Element) => svg.querySelectorAll("[data-shape-id]");
+/** The visible marks; each also has an invisible grab area drawn beneath all of them. */
+const shapes = (svg: Element) => svg.querySelectorAll("g[data-shape-id]");
+/** A rectangle mark's visible outline, the one stroked in a palette colour. */
+const outline = (root: ParentNode) =>
+  [...root.querySelectorAll("[data-shape-id] rect")].find((rect) =>
+    Object.values(COLOR_HEX).includes(rect.getAttribute("stroke") as never),
+  )!;
+/** A rectangle mark's invisible grab band along its edge. */
+const edgeBand = (root: ParentNode) => root.querySelector('[pointer-events="stroke"]')!;
+/** The pins' invisible grab rings, in pin order. */
+const pinRings = (root: ParentNode) => [...root.querySelectorAll('circle[fill="transparent"]')];
 
 test("the overlay offers Annotate only where there is a thread to send to", () => {
   const thread = render();
@@ -228,7 +250,7 @@ test("rectangles and text can be moved, recoloured, deleted and undone", async (
   expect(shapes(svg)).toHaveLength(2);
 
   tool("Select and move");
-  const box = () => svg.querySelector("[data-shape-id] rect:nth-of-type(2)")!;
+  const box = () => outline(svg);
   await press(box(), { x: 10, y: 10 }, { x: 30, y: 15 });
   expect(box().getAttribute("x")).toBe("30");
   // Dragged far off the image, it stops at the edge.
@@ -270,7 +292,7 @@ test("a second finger neither moves nor ends the first finger's drawing", async 
   fireEvent.pointerMove(svg, at({ x: 40, y: 30 }, 1));
   fireEvent.pointerUp(svg, at({ x: 40, y: 30 }, 1));
   expect(shapes(svg)).toHaveLength(1);
-  const drawn = svg.querySelector("[data-shape-id] rect:nth-of-type(2)")!;
+  const drawn = outline(svg);
   expect([drawn.getAttribute("width"), drawn.getAttribute("height")]).toEqual(["30", "20"]);
 });
 
@@ -375,7 +397,7 @@ test("a drag keeps following the pointer when the layout moves the image mid-ges
   fireEvent.pointerMove(svg, at({ x: 30, y: 40 }));
   fireEvent.pointerUp(svg, at({ x: 30, y: 40 }));
   // The far corner is under the pointer: client (30, 40) is image (60, 40) in the new layout.
-  const drawn = svg.querySelector("[data-shape-id] rect:nth-of-type(2)")!;
+  const drawn = outline(svg);
   expect(["x", "y", "width", "height"].map((name) => drawn.getAttribute(name))).toEqual([
     "10",
     "10",
@@ -400,8 +422,42 @@ test("Escape in a field hands keys back to the editor: undo works and what is se
   expect(slot.inspection.composer.draft.text).not.toContain("yellow-pin");
 });
 
-test("on a touch screen, marks are grabbable by a finger however small the image is shown", async () => {
+test("on a touch screen, Select makes marks finger-sized; drawing tools still place marks", async () => {
   coarse = true;
+  frameSize = { width: IMAGE.width / 2, height: IMAGE.height / 2 };
+  svgBox = { left: 0, top: 0, ...frameSize };
+  render();
+  const svg = await openImage();
+  // Image pixels are twice the client pixels here. Pin 1 at (30,26), then a rectangle around it,
+  // (4,4)–(96,48), drawn after it.
+  tool("Numbered comment");
+  await press(svg, { x: 15, y: 13 });
+  tool("Rectangle");
+  await press(svg, { x: 2, y: 2 }, { x: 48, y: 24 });
+  expect(shapes(svg)).toHaveLength(2);
+
+  // With the comment tool, a tap inside the rectangle places pin 2; the rectangle stays put.
+  tool("Numbered comment");
+  await press(svg, { x: 33, y: 13 });
+  expect(shapes(svg)).toHaveLength(3);
+  expect(outline(svg).getAttribute("x")).toBe("4");
+  expect(Number(edgeBand(svg).getAttribute("stroke-width"))).toBeLessThan(44);
+
+  // Under Select, 44 CSS pixels: 88 image pixels at half size.
+  tool("Select and move");
+  expect(Number(edgeBand(svg).getAttribute("stroke-width"))).toBe(88);
+  expect(pinRings(svg).map((ring) => Number(ring.getAttribute("r")))).toEqual([44, 44]);
+  // Pin 1's badge sits inside the rectangle's band and pin 2's ring; a press on it moves pin 1.
+  // (jsdom does no hit testing; the browser check covers that the badge is on top.)
+  const badge = [...svg.querySelectorAll("g[data-shape-id] circle")].find(
+    (circle) => circle.getAttribute("cx") === "30" && circle.getAttribute("fill") !== "none",
+  )!;
+  await press(badge, { x: 15, y: 13 }, { x: 20, y: 13 });
+  expect(outline(svg).getAttribute("x")).toBe("4");
+  expect(pinRings(svg).map((ring) => ring.getAttribute("cx"))).toEqual(["40", "66"]);
+});
+
+test("with a mouse, Select keeps marks their drawn size", async () => {
   frameSize = { width: IMAGE.width / 2, height: IMAGE.height / 2 };
   svgBox = { left: 0, top: 0, ...frameSize };
   render();
@@ -409,13 +465,18 @@ test("on a touch screen, marks are grabbable by a finger however small the image
   fireEvent.pointerDown(svg, at({ x: 5, y: 5 }));
   fireEvent.pointerMove(svg, at({ x: 30, y: 20 }));
   fireEvent.pointerUp(svg, at({ x: 30, y: 20 }));
-  tool("Numbered comment");
-  await press(svg, { x: 40, y: 10 });
-  // Shown at half size, 44 CSS pixels are 88 image pixels.
-  const handle = svg.querySelector("[data-shape-id] rect:nth-of-type(3)")!;
-  expect(Number(handle.getAttribute("stroke-width"))).toBe(88);
-  const pinHit = svg.querySelector("[data-shape-id] circle")!;
-  expect(Number(pinHit.getAttribute("r"))).toBe(44);
+  tool("Select and move");
+  expect(Number(edgeBand(svg).getAttribute("stroke-width"))).toBeLessThan(44);
+});
+
+test("a focused swatch isn't typing: Delete still removes the selected mark", async () => {
+  render();
+  const svg = await openImage();
+  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
+  const blue = screen.getByRole("radio", { name: "Blue" });
+  blue.focus();
+  fireEvent.keyDown(blue, { key: "Delete" });
+  expect(shapes(svg)).toHaveLength(0);
 });
 
 test("text typed and sent without a blur is burned inside the image", async () => {
@@ -432,4 +493,14 @@ test("text typed and sent without a blur is burned inside the image", async () =
   const lines = burned.filter(({ text }) => text === "one" || text === "two");
   expect(lines.map(({ text }) => text)).toEqual(["one", "two"]);
   for (const { y } of lines) expect(y).toBeLessThanOrEqual(IMAGE.height);
+});
+
+test("the editor knows when a phone keyboard has shrunk it, so the sheet can make room", async () => {
+  render();
+  await openImage();
+  expect(screen.getByRole("dialog").hasAttribute("data-keyboard")).toBe(false);
+  act(() => closeAnnotator());
+  dialogHeight = window.innerHeight - 300;
+  await openImage();
+  expect(screen.getByRole("dialog").hasAttribute("data-keyboard")).toBe(true);
 });

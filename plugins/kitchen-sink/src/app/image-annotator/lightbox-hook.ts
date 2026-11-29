@@ -17,6 +17,7 @@
  */
 
 import type { AnnotateRequest } from "./request.ts";
+import { isTyping } from "./typing.ts";
 
 /** bb's lightbox close button, for an image or a video. */
 const CLOSE = 'button[aria-label="Close image preview"], button[aria-label="Close video preview"]';
@@ -79,15 +80,6 @@ function penIcon(document: Document): SVGElement {
     svg.append(node);
   }
   return svg;
-}
-
-/** Whether a key pressed on `target` is typing, so a bare-letter shortcut must leave it alone. */
-export function isTyping(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null;
-  return (
-    element?.isContentEditable === true ||
-    element?.closest?.("input:not([type=radio]):not([type=checkbox]), textarea, select") != null
-  );
 }
 
 /** Whether there is a thread to send to, and a way to hear when that changes. */

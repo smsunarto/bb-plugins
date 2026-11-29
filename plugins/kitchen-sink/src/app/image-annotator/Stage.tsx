@@ -4,15 +4,16 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
 import {
   COLOR_HEX,
   FONT_FAMILY,
   HALO,
   haloWidth,
   labelInk,
+  layered,
   metrics,
   moveShape,
   pinNumbers,
@@ -95,13 +96,6 @@ interface Active {
 
 /** A finger's minimum target, in CSS pixels (Apple's 44pt). */
 const TOUCH_TARGET = 44;
-const COARSE = "(pointer: coarse)";
-const subscribeCoarse = (onChange: () => void) => {
-  const query = matchMedia(COARSE);
-  query.addEventListener("change", onChange);
-  return () => query.removeEventListener("change", onChange);
-};
-const isCoarse = () => matchMedia(COARSE).matches;
 
 /**
  * The image with its annotations: an `<img>` and an SVG whose viewBox is the
@@ -218,10 +212,16 @@ export const Stage = memo(function Stage({
     if (intent) onIntent(intent);
   };
 
-  const coarse = useSyncExternalStore(subscribeCoarse, isCoarse, () => false);
-  /** A finger's target in image pixels on a touch screen, so a scaled-down image's marks stay grabbable. */
-  const touchTarget = coarse && fit ? (TOUCH_TARGET * image.width) / fit.width : 0;
+  const coarse = usePointerCoarse();
+  /**
+   * A finger's target in image pixels, so a scaled-down image's marks stay grabbable on a touch
+   * screen. Only under Select: with a drawing tool a press places a mark, however close to another.
+   */
+  const touchTarget =
+    coarse && fit && tool === "select" ? (TOUCH_TARGET * image.width) / fit.width : 0;
   const numbers = useMemo(() => pinNumbers(shapes), [shapes]);
+  // Pins above text above rectangles, so a press on a pin's badge never lands on an edge band.
+  const ordered = useMemo(() => layered(shapes), [shapes]);
   const movedId = draft?.kind === "move" ? draft.id : null;
   const moved = useMemo(() => {
     if (draft?.kind !== "move") return null;
@@ -251,14 +251,23 @@ export const Stage = memo(function Stage({
             onPointerUp={(event) => end(event, false)}
             onPointerCancel={(event) => end(event, true)}
           >
-            {shapes.map((shape) => (
+            {/* Grab areas first, under every visible mark: a press on a pin's badge or a mark's
+                outline always takes that mark, whatever wider grab area overlaps it. */}
+            {ordered.map((shape) => (
+              <GrabArea
+                key={shape.id}
+                shape={shape.id === movedId && moved ? moved : shape}
+                image={image}
+                touchTarget={touchTarget}
+              />
+            ))}
+            {ordered.map((shape) => (
               <ShapeMark
                 key={shape.id}
                 shape={shape.id === movedId && moved ? moved : shape}
                 number={numbers.get(shape.id) ?? 0}
                 image={image}
                 selected={shape.id === selectedId}
-                touchTarget={touchTarget}
               />
             ))}
             {preview ? (
@@ -279,20 +288,61 @@ export const Stage = memo(function Stage({
 
 const halo = { stroke: HALO.color, strokeOpacity: HALO.opacity, fill: "none" } as const;
 
+/**
+ * The invisible area around a mark that a press grabs it by: a rectangle's edge band and a
+ * pin's ring. A band leaves the rectangle's middle free, so a press there can draw a new one.
+ */
+const GrabArea = memo(function GrabArea({
+  shape,
+  image,
+  touchTarget,
+}: {
+  shape: Shape;
+  image: Size;
+  /** The least width of a grab area, in image pixels; 0 unless a finger is selecting. */
+  touchTarget: number;
+}) {
+  const m = metrics(image);
+  if (shape.kind === "rect")
+    return (
+      <rect
+        data-shape-id={shape.id}
+        x={shape.x}
+        y={shape.y}
+        width={shape.width}
+        height={shape.height}
+        fill="none"
+        stroke="transparent"
+        strokeWidth={Math.max(m.stroke * 6, 16, touchTarget)}
+        pointerEvents="stroke"
+        className="cursor-move"
+      />
+    );
+  if (shape.kind === "pin")
+    return (
+      <circle
+        data-shape-id={shape.id}
+        cx={shape.x}
+        cy={shape.y}
+        r={Math.max(m.pinRadius * 1.6, touchTarget / 2)}
+        fill="transparent"
+        className="cursor-move"
+      />
+    );
+  return null;
+});
+
 /** One mark; memoised, so dragging or typing redraws only the shape that changed. */
 const ShapeMark = memo(function ShapeMark({
   shape,
   number,
   image,
   selected,
-  touchTarget,
 }: {
   shape: Shape;
   number: number;
   image: Size;
   selected: boolean;
-  /** The least width of a handle, in image pixels; 0 off touch screens. */
-  touchTarget: number;
 }) {
   const m = metrics(image);
   const color = COLOR_HEX[shape.color];
@@ -308,14 +358,6 @@ const ShapeMark = memo(function ShapeMark({
       <g data-shape-id={shape.id} className="cursor-move">
         <rect {...box} {...halo} strokeWidth={m.stroke + 2 * Math.max(1, m.stroke / 2)} />
         <rect {...box} fill="none" stroke={color} strokeWidth={m.stroke} />
-        {/* A wide invisible edge is the handle, so a press inside the rectangle can still draw a new one. */}
-        <rect
-          {...box}
-          fill="none"
-          stroke="transparent"
-          strokeWidth={Math.max(m.stroke * 6, 16, touchTarget)}
-          pointerEvents="stroke"
-        />
         {selected ? (
           <rect
             x={shape.x - m.stroke * 2}
@@ -376,12 +418,6 @@ const ShapeMark = memo(function ShapeMark({
   const pin = pinGeometry(m.pinRadius);
   return (
     <g data-shape-id={shape.id} className="cursor-move">
-      <circle
-        cx={shape.x}
-        cy={shape.y}
-        r={Math.max(m.pinRadius * 1.6, touchTarget / 2)}
-        fill="transparent"
-      />
       <circle
         cx={shape.x}
         cy={shape.y}

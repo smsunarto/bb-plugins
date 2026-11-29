@@ -10,6 +10,7 @@ import {
   HALO,
   haloWidth,
   labelInk,
+  layered,
   metrics,
   pinNumbers,
   PIN_RING,
@@ -73,7 +74,7 @@ export function drawAnnotations(
   const { stroke, fontSize, pinRadius } = metrics(image);
   const numbers = pinNumbers(shapes);
   context.lineJoin = "round";
-  for (const shape of shapes) {
+  for (const shape of layered(shapes)) {
     const color = COLOR_HEX[shape.color];
     if (shape.kind === "rect") {
       withHalo(context, () => {

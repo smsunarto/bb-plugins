@@ -38,7 +38,6 @@ import {
 import { usePortalScopeProps } from "../lib/portal-scope.ts";
 import { cn } from "../lib/utils.ts";
 import { ImageSourceError, loadImageBlob } from "./image-source.ts";
-import { isTyping } from "./lightbox-hook.ts";
 import {
   clampShape,
   COLOR_HEX,
@@ -70,6 +69,7 @@ import {
 } from "./request.ts";
 import { sendAnnotation } from "./send.ts";
 import { shapeFor, Stage, type StageIntent, type Tool } from "./Stage.tsx";
+import { isTyping } from "./typing.ts";
 
 type ThreadComposer = PluginComposerApi & { scope: { kind: "thread"; threadId: string } };
 
@@ -429,7 +429,8 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
             sentTo.current.focus();
           }}
           // bb sets --bb-shell-height to the visual viewport while a phone keyboard is open.
-          className="fixed inset-x-0 top-0 z-50 flex h-[var(--bb-shell-height,100dvh)] flex-col bg-background text-foreground outline-none"
+          ref={markKeyboardOpen}
+          className="group/annotator fixed inset-x-0 top-0 z-50 flex h-[var(--bb-shell-height,100dvh)] flex-col bg-background text-foreground outline-none"
         >
           <DialogPrimitive.Title className="sr-only">Annotate {name}</DialogPrimitive.Title>
           <header className="flex shrink-0 flex-col gap-2 border-b border-border pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] min-[900px]:flex-row min-[900px]:items-center min-[900px]:gap-4">
@@ -462,13 +463,16 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
             </p>
           ) : null}
           <div className="flex min-h-0 flex-1 flex-col min-[900px]:flex-row">
-            <div className="flex min-h-16 min-w-0 flex-1 bg-surface-recessed p-3 min-[900px]:p-6">
+            {/* While a phone keyboard is open the image may shrink away and the sheet grows, so the
+                focused field has room. Both follow the shell's height only, never focus: a press
+                can't move the image. */}
+            <div className="flex min-h-16 min-w-0 flex-1 bg-surface-recessed p-3 group-data-keyboard/annotator:min-h-0 group-data-keyboard/annotator:p-0 min-[900px]:p-6">
               <StageArea loaded={loaded} alt={request.alt} editor={editor} />
             </div>
             <aside
               ref={keepFocusedFieldInView}
               aria-label="Comments and prompt"
-              className="flex shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-t border-border pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))] max-[899px]:max-h-[45%] min-[900px]:w-80 min-[900px]:border-t-0 min-[900px]:border-l min-[900px]:p-4"
+              className="flex shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-t border-border pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))] max-[899px]:max-h-[45%] max-[899px]:group-data-keyboard/annotator:max-h-[max(75%,min(100%,10rem))] min-[900px]:w-80 min-[900px]:border-t-0 min-[900px]:border-l min-[900px]:p-4"
             >
               {editor.selected?.kind === "text" ? (
                 <TextField editor={editor} shape={editor.selected} />
@@ -481,6 +485,23 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   );
+}
+
+/**
+ * Marks the editor `data-keyboard` while a phone keyboard is open: bb then shrinks the shell, so
+ * the editor is well short of the window. Its height follows the shell only, so neither focus
+ * nor a press can change the layout this drives.
+ */
+function markKeyboardOpen(editor: HTMLElement | null) {
+  if (!editor) return;
+  const view = editor.ownerDocument.defaultView;
+  if (!view) return;
+  const observer = new ResizeObserver(([entry]) => {
+    if (entry)
+      editor.toggleAttribute("data-keyboard", view.innerHeight - entry.contentRect.height > 80);
+  });
+  observer.observe(editor);
+  return () => observer.disconnect();
 }
 
 /**

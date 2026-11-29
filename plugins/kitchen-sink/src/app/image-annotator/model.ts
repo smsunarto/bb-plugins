@@ -209,6 +209,13 @@ export function clampShape(shape: Shape, image: Size, measure: Measure): Shape {
   }
 }
 
+const LAYER: Readonly<Record<Shape["kind"], number>> = { rect: 0, text: 1, pin: 2 };
+
+/** Shapes in drawing order: rectangles, then text, then pins on top, each in creation order. */
+export function layered(shapes: readonly Shape[]): readonly Shape[] {
+  return [...shapes].sort((a, b) => LAYER[a.kind] - LAYER[b.kind]);
+}
+
 /** Pins in number order: the first pin is 1. */
 export function pinsOf(shapes: readonly Shape[]): PinShape[] {
   return shapes.filter((shape): shape is PinShape => shape.kind === "pin");
