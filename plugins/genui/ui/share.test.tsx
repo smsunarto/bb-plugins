@@ -336,13 +336,26 @@ describe("genui sharing", () => {
     ]);
   });
 
-  it("keeps Card children mounted and preserves Input focus when a state-bound title changes from empty to non-empty and back", () => {
-    installFakeBridge();
+  it("keeps Card children mounted, Input focus, and the inner Share's pending tap when a state-bound title changes from empty to non-empty and back", () => {
+    // A share that never settles: a second tap on the same Share sends nothing.
+    const requests: { kind: string; payload: unknown }[] = [];
+    (window as { bb?: unknown }).bb = {
+      native: {
+        bridgeVersion: 5,
+        capabilities: ["share"],
+        post: () => {},
+        request: (kind: string, payload: unknown) => {
+          requests.push({ kind, payload });
+          return new Promise<unknown>(() => {});
+        },
+        subscribe: () => () => {},
+      },
+    };
     render(
       <SlotFence
         language="ui"
         status="closed"
-        code={`$t = ""\nCard($t, [Input($t, label: "Title")])`}
+        code={`$t = ""\nCard($t, [Input($t, label: "Title"), Code("echo ok", "bash")])`}
         index={0}
         message={{
           id: "thr_parent:assistant:state-title",
@@ -353,21 +366,30 @@ describe("genui sharing", () => {
         Original={() => <pre />}
       />,
     );
+    const shareNames = () =>
+      screen
+        .queryAllByRole("button", { name: /Share/ })
+        .map((button) => button.getAttribute("aria-label"));
 
     const input = screen.getByLabelText("Title") as HTMLInputElement;
     input.focus();
     expect(document.activeElement).toBe(input);
-    expect(screen.queryByRole("button", { name: /Share/ })).toBeNull();
+    expect(shareNames()).toEqual(["Share code"]);
+    fireEvent.click(screen.getByRole("button", { name: "Share code" }));
+    expect(requests).toHaveLength(1);
 
     fireEvent.change(input, { target: { value: "x" } });
     expect(screen.getByRole("heading", { name: "x" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Share x" })).toBeTruthy();
+    expect(shareNames()).toEqual(["Share x"]);
     expect(document.activeElement).toBe(input);
 
     fireEvent.change(input, { target: { value: "" } });
     expect(screen.queryByRole("heading")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Share/ })).toBeNull();
+    expect(shareNames()).toEqual(["Share code"]);
     expect(document.activeElement).toBe(input);
+    // The inner Share stayed mounted across the flip, so its share is still pending.
+    fireEvent.click(screen.getByRole("button", { name: "Share code" }));
+    expect(requests).toHaveLength(1);
   });
 
   it("adds no header row or Share button to an untitled Card, while keeping Share on a Code block inside it", () => {
