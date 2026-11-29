@@ -9,7 +9,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Icon, type IconName } from "../hugeicon";
+import { experimental_Icon as HostIcon } from "@get-bb/plugin-sdk/app";
 import { cn } from "../../lib/utils";
 import { haptic } from "../../lib/native-shell";
 import {
@@ -22,6 +22,7 @@ import {
 } from "../../lib/swipe-gesture";
 
 export type SwipeActionTone = "destructive" | "primary" | "info";
+export type SwipeActionIcon = "Archive" | "Mail" | "MailOpen" | "Pin" | "PinOff";
 
 export interface SwipeAction {
   id: string;
@@ -29,7 +30,7 @@ export interface SwipeAction {
   label: string;
   /** Accessible name for the action button. */
   ariaLabel: string;
-  icon: IconName;
+  icon: SwipeActionIcon;
   tone: SwipeActionTone;
   onAction: () => void;
 }
@@ -44,6 +45,9 @@ const TONE_CLASS: Readonly<Record<SwipeActionTone, string>> = {
 const SWIPE_CLICK_SUPPRESS_MS = 320;
 /** Matches `.gtd-swipe-content` settle duration plus a small margin. */
 const SWIPE_SETTLE_MS = 250;
+/** Minimum uncovered width before a tile's label fades in (prevents mid-drag clipping). */
+const TILE_LABEL_FADE_START_PX = 52;
+const TILE_LABEL_FADE_END_PX = 62;
 
 type SwipeRowPhase = "closed" | "dragging" | "armed" | "open";
 
@@ -60,7 +64,7 @@ interface RegisteredSwipeRow {
   getActions: () => readonly SwipeAction[];
   isDisabled: () => boolean;
   getOffset: () => number;
-  applyOffset: (offset: number, revealWidth: number) => void;
+  applyOffset: (offset: number, revealWidth: number, armed: boolean) => void;
   setDragging: (armed: boolean) => void;
   settleTo: (targetOffset: number, revealWidth: number) => void;
   resetImmediate: () => void;
@@ -76,7 +80,8 @@ class SwipeRowController {
   private openRowId: string | null = null;
   private active: ActiveSwipe | null = null;
   private suppressClickUntil = 0;
-  private swallowCurrentTouch = false;
+  /** Exact dismissing touchstart event so taps outside SwipeRowArea never stick. */
+  private swallowedTouchStartEvent: Event | null = null;
   private docListenersAttached = false;
   private docDetachTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -124,6 +129,7 @@ class SwipeRowController {
   }
 
   dispose(): void {
+    this.swallowedTouchStartEvent = null;
     this.closeAll();
     this.detachDocListeners();
   }
@@ -188,9 +194,11 @@ class SwipeRowController {
     if (rowEl?.getAttribute("data-gtd-swipe-row") === this.openRowId) {
       return;
     }
-    this.swallowCurrentTouch = true;
-    this.setSuppressClick();
+    // Keyed to this exact touchstart event so taps outside SwipeRowArea never
+    // stick and drop the next row swipe.
+    this.swallowedTouchStartEvent = event;
     this.closeAll();
+    this.setSuppressClick();
   };
 
   /**
@@ -216,12 +224,14 @@ class SwipeRowController {
   };
 
   handleTouchStart = (event: TouchEvent): void => {
+    const isDismissTap = this.swallowedTouchStartEvent === event;
+    this.swallowedTouchStartEvent = null;
     if (event.touches.length !== 1) {
       // Second finger mid-swipe always settles cleanly to closed.
       this.closeAll();
       return;
     }
-    if (this.swallowCurrentTouch) return;
+    if (isDismissTap) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
     if (target.closest("[data-gtd-swipe-actions]") !== null) return;
@@ -243,6 +253,13 @@ class SwipeRowController {
     };
   };
 
+  /**
+   * Registered in CAPTURE phase (`{ capture: true, passive: false }`) so
+   * `event.preventDefault()` runs before bb's target-level horizontal-dismiss
+   * `touchmove` listener. Once a row claims a rightward swipe, bb sees
+   * `!dragging && event.defaultPrevented` and aborts drawer tracking for the rest
+   * of that touch — even if the finger later reverses left past `startX`.
+   */
   handleTouchMove = (event: TouchEvent): void => {
     const current = this.active;
     if (current === null) return;
@@ -287,12 +304,12 @@ class SwipeRowController {
 
     if (event.cancelable) event.preventDefault();
     if (result.crossedThreshold) haptic("selection");
-    row.applyOffset(result.state.offset, result.state.bounds.revealWidth);
+    row.applyOffset(result.state.offset, result.state.bounds.revealWidth, result.state.armed);
     row.setDragging(result.state.armed);
   };
 
   handleTouchEnd = (cancelled: boolean): void => {
-    this.swallowCurrentTouch = false;
+    this.swallowedTouchStartEvent = null;
     const current = this.active;
     this.active = null;
     if (current === null) return;
@@ -312,11 +329,11 @@ class SwipeRowController {
       return;
     }
 
-    this.setSuppressClick();
     const revealWidth = current.drag.kind === "horizontal" ? current.drag.bounds.revealWidth : 0;
 
     if (outcome.kind === "trigger") {
       if (this.openRowId === current.rowId) this.openRowId = null;
+      this.setSuppressClick();
       row.settleTo(0, revealWidth);
       const primary = row.getActions()[0];
       primary?.onAction();
@@ -324,11 +341,12 @@ class SwipeRowController {
     }
     if (outcome.kind === "open") {
       this.openRowId = current.rowId;
-      this.ensureDocListeners();
+      this.setSuppressClick();
       row.settleTo(outcome.offset, revealWidth);
       return;
     }
     if (this.openRowId === current.rowId) this.openRowId = null;
+    this.setSuppressClick();
     row.settleTo(0, revealWidth);
   };
 
@@ -374,13 +392,16 @@ export function SwipeRowArea({
     const onTouchCancel = () => controller.handleTouchEnd(true);
 
     area.addEventListener("touchstart", controller.handleTouchStart, { passive: true });
-    area.addEventListener("touchmove", controller.handleTouchMove, { passive: false });
+    area.addEventListener("touchmove", controller.handleTouchMove, {
+      capture: true,
+      passive: false,
+    });
     area.addEventListener("touchend", onTouchEnd, { passive: true });
     area.addEventListener("touchcancel", onTouchCancel, { passive: true });
     return () => {
       controller.dispose();
       area.removeEventListener("touchstart", controller.handleTouchStart);
-      area.removeEventListener("touchmove", controller.handleTouchMove);
+      area.removeEventListener("touchmove", controller.handleTouchMove, true);
       area.removeEventListener("touchend", onTouchEnd);
       area.removeEventListener("touchcancel", onTouchCancel);
     };
@@ -425,9 +446,11 @@ export function SwipeableThreadRow({
   const [visual, setVisual] = useState<SwipeVisualState>(RESTING_VISUAL);
   const rowRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const trayRef = useRef<HTMLDivElement>(null);
   const armedBadgeRef = useRef<HTMLDivElement>(null);
   const offsetRef = useRef(0);
+  const armedRef = useRef(false);
   const revealWidthRef = useRef(actions.length * SWIPE_TILE_WIDTH_PX);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -444,15 +467,43 @@ export function SwipeableThreadRow({
     }
   }, []);
 
-  const applyTransforms = useCallback((offset: number, revealWidth: number) => {
+  const applyTransforms = useCallback((offset: number, revealWidth: number, armed: boolean) => {
     offsetRef.current = offset;
+    armedRef.current = armed;
     revealWidthRef.current = revealWidth;
+    if (rowRef.current !== null) {
+      rowRef.current.toggleAttribute("data-no-sidebar-swipe", offset > 0);
+    }
     if (contentRef.current !== null) {
       contentRef.current.style.transform = `translate3d(${offset}px, 0, 0)`;
+    }
+    if (backdropRef.current !== null) {
+      const showBackdrop = offset > revealWidth || armed;
+      backdropRef.current.style.opacity = showBackdrop ? "1" : "0";
+      // Right edge stops flush with the sliding row (`offset + 1px`), never
+      // extending behind the row's rounded right corners.
+      backdropRef.current.style.transform = `translate3d(calc(${offset + 1}px - 100%), 0, 0)`;
     }
     if (trayRef.current !== null) {
       const trayShift = Math.max(0, offset - revealWidth);
       trayRef.current.style.transform = `translate3d(${trayShift}px, 0, 0)`;
+      // Hide each tile's label until enough of the tile is uncovered so labels
+      // never clip mid-drag when opening or dragging an open row back closed.
+      const tileInners = trayRef.current.querySelectorAll<HTMLElement>(
+        "[data-gtd-swipe-tile-inner]",
+      );
+      for (let i = 0; i < tileInners.length; i++) {
+        const uncovered =
+          offset >= revealWidth ? SWIPE_TILE_WIDTH_PX : offset - i * SWIPE_TILE_WIDTH_PX;
+        const opacity =
+          uncovered <= TILE_LABEL_FADE_START_PX
+            ? 0
+            : uncovered >= TILE_LABEL_FADE_END_PX
+              ? 1
+              : (uncovered - TILE_LABEL_FADE_START_PX) /
+                (TILE_LABEL_FADE_END_PX - TILE_LABEL_FADE_START_PX);
+        tileInners[i]!.style.opacity = String(opacity);
+      }
     }
     if (armedBadgeRef.current !== null) {
       const badgeX = Math.max(12, offset - SWIPE_TILE_WIDTH_PX - 12);
@@ -462,7 +513,13 @@ export function SwipeableThreadRow({
 
   const clearTransforms = useCallback(() => {
     offsetRef.current = 0;
+    armedRef.current = false;
+    if (rowRef.current !== null) rowRef.current.removeAttribute("data-no-sidebar-swipe");
     if (contentRef.current !== null) contentRef.current.style.transform = "";
+    if (backdropRef.current !== null) {
+      backdropRef.current.style.transform = "";
+      backdropRef.current.style.opacity = "0";
+    }
     if (trayRef.current !== null) trayRef.current.style.transform = "";
     if (armedBadgeRef.current !== null) armedBadgeRef.current.style.transform = "";
   }, []);
@@ -474,9 +531,9 @@ export function SwipeableThreadRow({
       getActions: () => latestRef.current.actions,
       isDisabled: () => latestRef.current.disabled,
       getOffset: () => offsetRef.current,
-      applyOffset: (offset, revealWidth) => {
+      applyOffset: (offset, revealWidth, armed) => {
         clearSettleTimer();
-        applyTransforms(offset, revealWidth);
+        applyTransforms(offset, revealWidth, armed);
       },
       setDragging: (armed) => {
         const nextPhase: SwipeRowPhase = armed ? "armed" : "dragging";
@@ -497,7 +554,7 @@ export function SwipeableThreadRow({
           return;
         }
         clearSettleTimer();
-        applyTransforms(targetOffset, revealWidth);
+        applyTransforms(targetOffset, revealWidth, false);
         const nextPhase: SwipeRowPhase = targetOffset > 0 ? "open" : "closed";
         setVisual({ phase: nextPhase, animating: true });
         settleTimerRef.current = setTimeout(() => {
@@ -544,7 +601,7 @@ export function SwipeableThreadRow({
   // without reading offsetRef during render.
   useLayoutEffect(() => {
     if (showSurface || isArmed) {
-      applyTransforms(offsetRef.current, revealWidthRef.current);
+      applyTransforms(offsetRef.current, revealWidthRef.current, armedRef.current || isArmed);
     }
   }, [showSurface, isArmed, applyTransforms]);
 
@@ -560,8 +617,9 @@ export function SwipeableThreadRow({
         <SwipeActionTray
           actions={actions}
           revealWidth={revealWidth}
-          armed={visual.phase === "armed"}
+          armed={isArmed}
           animating={visual.animating}
+          backdropRef={backdropRef}
           trayRef={trayRef}
           armedBadgeRef={armedBadgeRef}
           onActivate={activateAction}
@@ -584,6 +642,7 @@ function SwipeActionTray({
   revealWidth,
   armed,
   animating,
+  backdropRef,
   trayRef,
   armedBadgeRef,
   onActivate,
@@ -592,6 +651,7 @@ function SwipeActionTray({
   revealWidth: number;
   armed: boolean;
   animating: boolean;
+  backdropRef: RefObject<HTMLDivElement | null>;
   trayRef: RefObject<HTMLDivElement | null>;
   armedBadgeRef: RefObject<HTMLDivElement | null>;
   onActivate: (action: SwipeAction) => void;
@@ -601,8 +661,17 @@ function SwipeActionTray({
     <div
       data-gtd-swipe-actions="right"
       data-gtd-swipe-armed={armed ? "true" : undefined}
-      className={cn("absolute inset-0 overflow-hidden rounded-xl", TONE_CLASS[primary.tone])}
+      className="absolute inset-0 overflow-hidden rounded-xl"
     >
+      <div
+        ref={backdropRef}
+        aria-hidden
+        data-gtd-swipe-animating={animating ? "true" : undefined}
+        className={cn(
+          "gtd-swipe-backdrop pointer-events-none absolute inset-0",
+          TONE_CLASS[primary.tone],
+        )}
+      />
       <div
         ref={trayRef}
         data-gtd-swipe-animating={animating ? "true" : undefined}
@@ -616,7 +685,6 @@ function SwipeActionTray({
           <SwipeActionButton
             key={action.id}
             action={action}
-            armed={false}
             onActivate={() => onActivate(action)}
           />
         ))}
@@ -625,11 +693,14 @@ function SwipeActionTray({
         <div
           ref={armedBadgeRef}
           aria-hidden
-          className="pointer-events-none absolute inset-y-0 left-0 flex items-center"
+          className={cn(
+            "pointer-events-none absolute inset-y-0 left-0 flex items-center",
+            TONE_CLASS[primary.tone],
+          )}
           style={{ width: `${SWIPE_TILE_WIDTH_PX}px` }}
         >
           <span className="flex w-full flex-col items-center justify-center gap-0.5 text-2xs font-medium leading-none select-none">
-            <Icon name={primary.icon} className="size-3.5 shrink-0" aria-hidden />
+            <HostIcon name={primary.icon} className="size-3.5 shrink-0" aria-hidden />
             <span className="whitespace-nowrap">{primary.label}</span>
           </span>
         </div>
@@ -640,18 +711,15 @@ function SwipeActionTray({
 
 function SwipeActionButton({
   action,
-  armed,
   onActivate,
 }: {
   action: SwipeAction;
-  armed: boolean;
   onActivate: () => void;
 }) {
   return (
     <button
       type="button"
       data-gtd-swipe-action={action.id}
-      data-gtd-swipe-armed={armed ? "true" : undefined}
       aria-label={action.ariaLabel}
       onClick={(event) => {
         event.preventDefault();
@@ -664,8 +732,11 @@ function SwipeActionButton({
       )}
       style={{ width: `${SWIPE_TILE_WIDTH_PX}px` }}
     >
-      <span className="flex flex-col items-center justify-center gap-0.5">
-        <Icon name={action.icon} className="size-3.5 shrink-0" aria-hidden />
+      <span
+        data-gtd-swipe-tile-inner=""
+        className="flex flex-col items-center justify-center gap-0.5"
+      >
+        <HostIcon name={action.icon} className="size-3.5 shrink-0" aria-hidden />
         <span className="whitespace-nowrap">{action.label}</span>
       </span>
     </button>

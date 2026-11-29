@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   useRealtimeConnectionState,
   useSdk,
@@ -37,6 +37,12 @@ function runningByOwner(lists: readonly WorkerList[]): Map<string, number> {
   return running;
 }
 
+export interface HiddenWorkerActivityState {
+  threads: readonly PluginSidebarThread[];
+  /** Triggers an immediate hidden-worker refresh without re-rendering the list. */
+  refresh: () => void;
+}
+
 /**
  * Hidden Review and Arena workers are absent from the sidebar roster; the
  * thread that launched them still has live work. Reviewers are children of
@@ -44,14 +50,12 @@ function runningByOwner(lists: readonly WorkerList[]): Map<string, number> {
  */
 export function useHiddenWorkerActivity(
   threads: readonly PluginSidebarThread[],
-  refreshSeq = 0,
-): readonly PluginSidebarThread[] {
+): HiddenWorkerActivityState {
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
   const refreshRef = useRef<(() => void) | null>(null);
   const refreshNowRef = useRef<(() => void) | null>(null);
   const previousConnection = useRef(connection);
-  const previousRefreshSeq = useRef(refreshSeq);
   const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map());
 
   // oxlint-disable-next-line react-doctor/effect-needs-cleanup -- Cleanup aborts the lookup, clears the nested retry timer, and unsubscribes; covered by the unmount test.
@@ -150,13 +154,11 @@ export function useHiddenWorkerActivity(
     if (previous !== "connected" && connection === "connected") refreshRef.current?.();
   }, [connection]);
 
-  useEffect(() => {
-    if (refreshSeq === previousRefreshSeq.current) return;
-    previousRefreshSeq.current = refreshSeq;
+  const refresh = useCallback(() => {
     refreshNowRef.current?.();
-  }, [refreshSeq]);
+  }, []);
 
-  return useMemo(
+  const enrichedThreads = useMemo(
     () =>
       threads.map((thread) => {
         const workers = counts.get(thread.id) ?? 0;
@@ -171,4 +173,6 @@ export function useHiddenWorkerActivity(
       }),
     [threads, counts],
   );
+
+  return useMemo(() => ({ threads: enrichedThreads, refresh }), [enrichedThreads, refresh]);
 }

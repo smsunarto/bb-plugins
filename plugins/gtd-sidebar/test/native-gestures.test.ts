@@ -119,7 +119,8 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     await import("@testing-library/react");
   const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
   installTestPluginRuntime();
-  const { createContext, createElement, useCallback, useContext, useMemo } = await import("react");
+  const { createContext, createElement, useCallback, useContext, useMemo, useSyncExternalStore } =
+    await import("react");
   const sdk = { ...(await import("@get-bb/plugin-sdk/app")) };
 
   interface HostCalls {
@@ -138,6 +139,11 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     calls: HostCalls;
     lifecycle: LifecycleApi;
     plugins?: readonly { id: string; enabled: boolean; status: string }[];
+    rpcRefreshing?: {
+      current: boolean;
+      listeners: Set<() => void>;
+      set: (value: boolean) => void;
+    };
   }
 
   const HostContext = createContext<HostState | null>(null);
@@ -153,10 +159,21 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     experimental_useSidebarThreads: () => useHost().sidebar,
     experimental_useRpcRefresh: () => {
       const host = useHost();
+      const ctrl = host.rpcRefreshing;
+      const isRefreshing = useSyncExternalStore(
+        (listener) => {
+          if (ctrl === undefined) return () => {};
+          ctrl.listeners.add(listener);
+          return () => ctrl.listeners.delete(listener);
+        },
+        () => ctrl?.current ?? false,
+        () => false,
+      );
       return {
-        isRefreshing: false,
+        isRefreshing,
         refresh: () => {
           host.calls.rpcRefresh += 1;
+          if (ctrl !== undefined) ctrl.set(true);
         },
       };
     },
@@ -582,6 +599,44 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       view.unmount();
       assert.equal(bridge.listenerCount(), 0);
     });
+
+    it("keeps the pull spinner open until rpcRefresh.isRefreshing settles past the 280ms dwell (L3)", async () => {
+      const listeners = new Set<() => void>();
+      const rpcRefreshing = {
+        current: false,
+        listeners,
+        set(value: boolean) {
+          this.current = value;
+          for (const listener of listeners) listener();
+        },
+      };
+      const host = makeHost([makeThread("t1")]);
+      host.rpcRefreshing = rpcRefreshing;
+      const view = mountInbox(host, true);
+      const scroller = view.container.querySelector(
+        "[data-gtd-thread-scroll='compact']",
+      ) as HTMLElement;
+      scroller.scrollTop = 0;
+
+      act(() => {
+        dispatchTouch(scroller, "touchstart", 120, 40);
+        dispatchTouch(scroller, "touchmove", 120, 220);
+        dispatchTouch(scroller, "touchend", 120, 220);
+      });
+      assert.equal(scroller.getAttribute("data-gtd-pull-state"), "refreshing");
+
+      // Past the 280ms minimum dwell, spinner MUST still be refreshing while isRefreshing is true
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 360));
+      });
+      assert.equal(scroller.getAttribute("data-gtd-pull-state"), "refreshing");
+
+      // Once gtd-sidebar's own RPC reads land (isRefreshing -> false), spinner settles to idle
+      act(() => {
+        rpcRefreshing.set(false);
+      });
+      await waitFor(() => assert.equal(scroller.getAttribute("data-gtd-pull-state"), "idle"));
+    });
   });
 
   describe("Project group actions on coarse touch vs narrow fine pointer", () => {
@@ -651,6 +706,33 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       fireEvent.keyDown(alphaToggle, { key: "F10", shiftKey: true });
       const moveDownKbd = await screen.findByRole("menuitem", { name: "Move down" });
       assert.ok(moveDownKbd);
+    });
+
+    it("composes header onPointerCancel with Radix ContextMenuTrigger so cancelled touch holds never open the menu (L5)", async () => {
+      setCoarsePointer(true);
+      const host = makeHost([
+        makeThread("t1", { projectId: "proj-1" }),
+        makeThread("t2", { projectId: "proj-2" }),
+      ]);
+      // Wide coarse screen (e.g. tablet): ContextMenuTrigger wraps ProjectGroupHeader
+      const view = mountInbox(host, false);
+      const header = view.container.querySelector(".gtd-project-group-header") as HTMLElement;
+      assert.ok(header);
+
+      const pointerDown = new window.Event("pointerdown", { bubbles: true, cancelable: true });
+      Object.defineProperty(pointerDown, "pointerType", { value: "touch" });
+      Object.defineProperty(pointerDown, "button", { value: 0 });
+      const pointerCancel = new window.Event("pointercancel", { bubbles: true, cancelable: true });
+      Object.defineProperty(pointerCancel, "pointerType", { value: "touch" });
+
+      act(() => {
+        header.dispatchEvent(pointerDown);
+        header.dispatchEvent(pointerCancel);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 750));
+      });
+      assert.equal(screen.queryByRole("menuitem", { name: "Move down" }), null);
     });
 
     it("renders NewCaptainDialog as a ResponsiveDrawerShell bottom sheet on compact viewports", async () => {

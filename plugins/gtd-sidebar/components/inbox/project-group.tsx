@@ -174,6 +174,9 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
       longPressProps,
       onContextMenu,
       onPointerDown,
+      onPointerEnter,
+      onPointerLeave,
+      onPointerCancel,
       ...triggerProps
     },
     forwardedRef,
@@ -207,10 +210,17 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
         data-new-focus-visible={newFocusVisible}
         onContextMenu={onContextMenu}
         onPointerEnter={(event) => {
+          onPointerEnter?.(event);
           if (event.pointerType !== "touch") setHovered(true);
         }}
-        onPointerLeave={() => setHovered(false)}
-        onPointerCancel={() => setHovered(false)}
+        onPointerLeave={(event) => {
+          onPointerLeave?.(event);
+          setHovered(false);
+        }}
+        onPointerCancel={(event) => {
+          onPointerCancel?.(event);
+          setHovered(false);
+        }}
         // The pointer activator only: the sortable keeps keyboard reorder to the
         // context menu's Move up/down, and a bubbled Space on the toggle must
         // stay a toggle.

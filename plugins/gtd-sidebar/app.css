@@ -475,15 +475,21 @@
   color: var(--muted-foreground);
   cursor: pointer;
 }
-/* Touch: the full 44px row height and a 32px column, a finger-sized target.
-   thread-card.tsx mirrors the width when it pads the row's content. */
+/* Touch: the full 40px compact row height (44px on coarse pointers) and a 32px
+   column, a finger-sized target. thread-card.tsx mirrors the width when it pads
+   the row's content. */
 .gtd-disclosure.gtd-disclosure-touch {
   /* 4px in, so the 16px glyph sits 12px from the row edge and 12px from the title. */
   left: calc(
     var(--gtd-group-indent, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px) + 4px
   );
   width: 32px;
-  height: 44px;
+  height: 40px;
+}
+@media (pointer: coarse) {
+  .gtd-disclosure.gtd-disclosure-touch {
+    height: 44px;
+  }
 }
 .gtd-disclosure:focus {
   outline: none;
@@ -714,7 +720,8 @@
 }
 
 .gtd-swipe-content[data-gtd-swipe-animating="true"],
-.gtd-swipe-tray[data-gtd-swipe-animating="true"] {
+.gtd-swipe-tray[data-gtd-swipe-animating="true"],
+.gtd-swipe-backdrop[data-gtd-swipe-animating="true"] {
   transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 
@@ -734,7 +741,7 @@
 
 .gtd-swipe-tile-info {
   background-color: var(--info, var(--primary));
-  color: var(--primary-foreground);
+  color: var(--info-foreground, var(--primary-foreground));
 }
 
 /* Rubber-band pull-to-refresh at the top of the compact thread list. */
@@ -745,6 +752,7 @@
 @media (prefers-reduced-motion: reduce) {
   .gtd-swipe-content[data-gtd-swipe-animating="true"],
   .gtd-swipe-tray[data-gtd-swipe-animating="true"],
+  .gtd-swipe-backdrop[data-gtd-swipe-animating="true"],
   .gtd-swipe-tray,
   .gtd-pull-content[data-gtd-pull-animating="true"] {
     transition: none;

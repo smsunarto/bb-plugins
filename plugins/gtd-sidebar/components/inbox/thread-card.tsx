@@ -283,7 +283,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
       <div
         className={cn(
           "pointer-events-none relative flex items-center gap-1",
-          isCompactViewport ? "h-11" : "gtd-summary h-8",
+          isCompactViewport ? "h-10 pointer-coarse:h-11" : "gtd-summary h-8",
         )}
       >
         {isCompactViewport ? (
@@ -363,7 +363,7 @@ function threadCardPresentation({
       !isCompactViewport && "gtd-thread-row",
       touchRowClass(isCompactViewport, isEditing),
       LIST_HOVER_TRANSITION,
-      isCompactViewport ? "min-h-11 py-0" : "rounded-md",
+      isCompactViewport ? "min-h-10 pointer-coarse:min-h-11 py-0" : "rounded-md",
       isActive ? "bg-state-active" : "hover:bg-sidebar-accent",
       !isActive && isOpenInSplit && "bg-sidebar-accent/30",
       ...rowMenuFill(menuState, isActive, isCompactViewport),

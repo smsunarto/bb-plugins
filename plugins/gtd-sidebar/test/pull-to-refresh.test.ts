@@ -230,12 +230,14 @@ describe("PullToRefreshSurface & usePullToRefresh", () => {
     assert.equal(scroller.getAttribute("data-gtd-pull-state"), "idle");
     assert.equal(content.style.transform, "");
 
-    // scrollTop > 0 mid-pull resets to 0
+    // scrollTop > 0 mid-pull on a non-cancelable move resets to 0
     act(() => {
       dispatchTouches(scroller, "touchstart", [{ clientX: 100, clientY: 40 }]);
       dispatchTouches(scroller, "touchmove", [{ clientX: 100, clientY: 110 }]);
       scroller.scrollTop = 12;
-      dispatchTouches(scroller, "touchmove", [{ clientX: 100, clientY: 130 }]);
+      const nonCancelable = new window.Event("touchmove", { bubbles: true, cancelable: false });
+      Object.defineProperty(nonCancelable, "touches", { value: [{ clientX: 100, clientY: 130 }] });
+      scroller.dispatchEvent(nonCancelable);
       dispatchTouches(scroller, "touchend", []);
     });
     assert.equal(scroller.getAttribute("data-gtd-pull-state"), "idle");
@@ -252,7 +254,7 @@ describe("PullToRefreshSurface & usePullToRefresh", () => {
     assert.equal(content.style.transform, "");
   });
 
-  it("never triggers when scrollTop > 0 and skips scrollTop reads while rejected or idle", () => {
+  it("never triggers when scrollTop > 0 and skips scrollTop reads while rejected or cancelably pulling (L7)", () => {
     let refreshes = 0;
     let scrollTopReads = 0;
     function SpyHarness() {
@@ -295,5 +297,19 @@ describe("PullToRefreshSurface & usePullToRefresh", () => {
       dispatchTouches(scroller, "touchend", []);
     });
     assert.equal(refreshes, 0);
+
+    // Cancelable pulling frames read scrollTop only at start/pending, never per frame
+    currentScrollTop = 0;
+    scrollTopReads = 0;
+    act(() => {
+      dispatchTouches(scroller, "touchstart", [{ clientX: 100, clientY: 40 }]);
+      dispatchTouches(scroller, "touchmove", [{ clientX: 100, clientY: 80 }]); // locks pulling
+      const readsAtLock = scrollTopReads;
+      for (const y of [100, 120, 140, 160, 180, 200]) {
+        dispatchTouches(scroller, "touchmove", [{ clientX: 100, clientY: y }]);
+      }
+      assert.equal(scrollTopReads, readsAtLock);
+      dispatchTouches(scroller, "touchcancel", []);
+    });
   });
 });

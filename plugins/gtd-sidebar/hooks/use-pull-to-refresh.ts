@@ -136,7 +136,11 @@ export function usePullToRefresh({
       }
 
       const touch = event.touches[0]!;
-      const result = movePull(gestureRef.current, touch.clientX, touch.clientY, el.scrollTop);
+      // Only read `scrollTop` while pending (before locking) or if the browser
+      // made the move non-cancelable (native scroll already started). While
+      // pulling with cancelable moves, preventDefault() keeps scrollTop at 0.
+      const scrollTop = currentKind === "pending" || !event.cancelable ? el.scrollTop : 0;
+      const result = movePull(gestureRef.current, touch.clientX, touch.clientY, scrollTop);
       gestureRef.current = result.state;
       if (result.aborted) {
         abortActivePull();

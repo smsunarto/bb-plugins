@@ -180,10 +180,8 @@ function InboxList({
 }: PluginThreadListProps) {
   const sidebar = useSidebarThreads({ experimental_lifecycles: SIDEBAR_LIFECYCLES });
   const { status, projects } = sidebar;
-  const [workerRefreshSeq, setWorkerRefreshSeq] = useState(0);
-  const sidebarThreads = useStableThreads(
-    useHiddenWorkerActivity(sidebar.threads, workerRefreshSeq),
-  );
+  const workerActivity = useHiddenWorkerActivity(sidebar.threads);
+  const sidebarThreads = useStableThreads(workerActivity.threads);
   const now = useMinuteClock();
   const lifecycle = useLifecycle(sidebarThreads);
   const namingThreads = useNamingThreads();
@@ -239,9 +237,7 @@ function InboxList({
     searchQuery,
     captainIds,
   );
-  const refreshSidebarData = useSidebarRefresh(refetchCaptain, () =>
-    setWorkerRefreshSeq((seq) => seq + 1),
-  );
+  const refreshSidebarData = useSidebarRefresh(refetchCaptain, workerActivity.refresh);
   const captainsAttention = useMemo(
     () => shelves.captains.reduce((sum, row) => sum + (needsYou[row.node.thread.id] ?? 0), 0),
     [shelves.captains, needsYou],
@@ -836,12 +832,20 @@ function NestDragGhost({ title }: { title: string }) {
   );
 }
 
+/** Grace window for `rpcRefresh.isRefreshing` to flip true after `refresh()`. */
+const RPC_REFRESH_START_GRACE_MS = 60;
+/** Upper bound so a stuck network read never leaves the pull spinner open forever. */
+const RPC_REFRESH_MAX_WAIT_MS = 10_000;
+
 /**
  * One deduplicated refresh path for pull-to-refresh and app resume:
  * - `rpcRefresh.refresh()` invalidates gtd-sidebar's own RPC queries once
- *   (`listLifecycle`, `listCollapsedThreads`, `listNamingThreads`).
+ *   (`listLifecycle`, `listCollapsedThreads`, `listNamingThreads`) and awaits
+ *   `rpcRefresh.isRefreshing` returning to false so the pull spinner stays
+ *   visible until gtd-sidebar's reads actually land.
  * - `refetchCaptain()` refreshes Captain's separate plugin scope.
- * - `refreshWorkers()` refreshes hidden Review/Arena worker counts.
+ * - `refreshWorkers()` refreshes hidden Review/Arena worker counts without
+ *   re-rendering `InboxList`.
  *
  * Note: bb's `experimental_useSidebarThreads` has no client refetch API; its
  * core thread roster refreshes over bb's own realtime connection.
@@ -851,10 +855,56 @@ function useSidebarRefresh(
   refreshWorkers: () => void,
 ): () => Promise<void> {
   const rpcRefresh = useRpcRefresh();
+  const isRefreshingRef = useRef(rpcRefresh.isRefreshing);
+  const waitersRef = useRef<Set<{ sawActive: boolean; finish: () => void }>>(new Set());
+
+  useEffect(() => {
+    isRefreshingRef.current = rpcRefresh.isRefreshing;
+    for (const waiter of waitersRef.current) {
+      if (rpcRefresh.isRefreshing) {
+        waiter.sawActive = true;
+      } else if (waiter.sawActive) {
+        waiter.finish();
+      }
+    }
+  }, [rpcRefresh.isRefreshing]);
+
+  useEffect(
+    () => () => {
+      for (const waiter of waitersRef.current) waiter.finish();
+      waitersRef.current.clear();
+    },
+    [],
+  );
+
+  const waitForRpcRefresh = useCallback(() => {
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const waiter = {
+        sawActive: isRefreshingRef.current,
+        finish: () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(graceTimer);
+          clearTimeout(maxTimer);
+          waitersRef.current.delete(waiter);
+          resolve();
+        },
+      };
+      const graceTimer = setTimeout(() => {
+        if (!waiter.sawActive && !isRefreshingRef.current) waiter.finish();
+      }, RPC_REFRESH_START_GRACE_MS);
+      const maxTimer = setTimeout(() => waiter.finish(), RPC_REFRESH_MAX_WAIT_MS);
+      waitersRef.current.add(waiter);
+    });
+  }, []);
+
   const refresh = useCommittedEvent(async () => {
+    const rpcDone = waitForRpcRefresh();
     rpcRefresh.refresh();
     refreshWorkers();
-    await Promise.allSettled([refetchCaptain()]);
+    const captainDone = refetchCaptain().catch(() => undefined);
+    await Promise.all([rpcDone, captainDone]);
   });
   useEffect(() => onResume(() => void refresh()), [refresh]);
   return refresh;

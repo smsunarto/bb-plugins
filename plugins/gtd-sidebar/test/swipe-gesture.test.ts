@@ -13,6 +13,8 @@ import {
 } from "../lib/swipe-gesture.ts";
 
 installDom();
+const { installTestPluginRuntime } = await import("@get-bb/plugin-sdk/testing/app");
+installTestPluginRuntime();
 const { act, cleanup, fireEvent, render } = await import("@testing-library/react");
 const { SwipeableThreadRow, SwipeRowArea, useCloseOpenSwipeRow } =
   await import("../components/inbox/swipe-row.tsx");
@@ -540,5 +542,237 @@ describe("SwipeableThreadRow component", () => {
     act(() => setDisabled(true));
     act(() => setDisabled(false));
     assert.equal(mounts, 1);
+  });
+
+  it("blocks bb's target-level horizontal-dismiss handler when a rightward swipe reverses left (M1)", () => {
+    const calls: string[] = [];
+    const view = render(
+      createElement(
+        SwipeRowArea,
+        { enabled: true },
+        createElement(
+          SwipeableThreadRow,
+          { threadId: "t1", actions: sampleActions(calls) },
+          createElement("a", { href: "#" }, "Thread one"),
+        ),
+      ),
+    );
+    const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+    const anchor = row.querySelector("a")!;
+    Object.defineProperty(row, "clientWidth", { value: 320, configurable: true });
+
+    // Mirrors bb's useHorizontalDismissDrag: listens on e.target in bubble phase,
+    // aborts if !dragging && event.defaultPrevented, otherwise tracks leftward drags.
+    let drawerActive = false;
+    let drawerDragging = false;
+    let drawerAborted = false;
+    let drawerStartX = 0;
+    const onTargetStart = (e: Event) => {
+      const te = e as TouchEvent;
+      if (te.target instanceof Element && te.target.closest("[data-no-sidebar-swipe]")) return;
+      drawerActive = true;
+      drawerDragging = false;
+      drawerAborted = false;
+      drawerStartX = te.touches[0]!.clientX;
+    };
+    const onTargetMove = (e: Event) => {
+      if (!drawerActive) return;
+      const te = e as TouchEvent;
+      if (!drawerDragging && te.defaultPrevented) {
+        drawerActive = false;
+        drawerAborted = true;
+        return;
+      }
+      const dx = te.touches[0]!.clientX - drawerStartX;
+      if (!drawerDragging && dx < -12) drawerDragging = true;
+    };
+    anchor.addEventListener("touchstart", onTargetStart);
+    anchor.addEventListener("touchmove", onTargetMove);
+
+    // 1. Start rightward on closed row, then reverse leftward past startX:
+    // capture-phase preventDefault aborts bb's drawer handler on the claim frame.
+    act(() => {
+      touchStart(anchor, [{ clientX: 120, clientY: 20 }]);
+      touchMove(anchor, [{ clientX: 180, clientY: 20 }]);
+      touchMove(anchor, [{ clientX: 40, clientY: 20 }]);
+      touchEnd(anchor);
+    });
+    assert.equal(drawerAborted, true);
+    assert.equal(drawerDragging, false);
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+
+    // 2. A swipe that starts as leftward still reaches bb's drawer handler untouched.
+    act(() => {
+      touchStart(anchor, [{ clientX: 200, clientY: 20 }]);
+      touchMove(anchor, [{ clientX: 140, clientY: 20 }]);
+      touchEnd(anchor);
+    });
+    assert.equal(drawerAborted, false);
+    assert.equal(drawerDragging, true);
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+  });
+
+  it("allows the very next row swipe after closing an open row by tapping outside SwipeRowArea (M2)", () => {
+    const calls: string[] = [];
+    const view = render(
+      createElement(
+        "div",
+        null,
+        createElement("header", { "data-testid": "bb-header" }, "bb header"),
+        createElement(
+          SwipeRowArea,
+          { enabled: true },
+          createElement(
+            SwipeableThreadRow,
+            { threadId: "t1", actions: sampleActions(calls) },
+            createElement("div", null, "Thread one"),
+          ),
+        ),
+      ),
+    );
+    const outside = view.getByTestId("bb-header");
+    const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+    Object.defineProperty(row, "clientWidth", { value: 320, configurable: true });
+
+    // Open row
+    act(() => {
+      touchStart(row, [{ clientX: 20, clientY: 20 }]);
+      touchMove(row, [{ clientX: 160, clientY: 20 }]);
+      touchEnd(row);
+    });
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
+
+    // Tap completely outside SwipeRowArea (touchend never hits SwipeRowArea)
+    act(() => {
+      touchStart(outside, [{ clientX: 20, clientY: 5 }]);
+      touchEnd(outside);
+    });
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+
+    // Immediately swipe the row again — must NOT be swallowed
+    let secondMove!: Event;
+    act(() => {
+      touchStart(row, [{ clientX: 20, clientY: 20 }]);
+      secondMove = touchMove(row, [{ clientX: 160, clientY: 20 }]);
+      touchEnd(row);
+    });
+    assert.equal(secondMove.defaultPrevented, true);
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
+  });
+
+  it("detaches document capture listeners after closing a row by swipe or full swipe (L4)", async () => {
+    const added: string[] = [];
+    const removed: string[] = [];
+    const origAdd = document.addEventListener.bind(document);
+    const origRemove = document.removeEventListener.bind(document);
+    document.addEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      opts?: unknown,
+    ) => {
+      if (type === "touchstart" || type === "click") added.push(type);
+      return origAdd(type, listener, opts as AddEventListenerOptions);
+    }) as typeof document.addEventListener;
+    document.removeEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      opts?: unknown,
+    ) => {
+      if (type === "touchstart" || type === "click") removed.push(type);
+      return origRemove(type, listener, opts as EventListenerOptions);
+    }) as typeof document.removeEventListener;
+
+    try {
+      const calls: string[] = [];
+      const view = render(
+        createElement(
+          SwipeRowArea,
+          { enabled: true },
+          createElement(
+            SwipeableThreadRow,
+            { threadId: "t1", actions: sampleActions(calls) },
+            createElement("div", null, "Thread one"),
+          ),
+        ),
+      );
+      const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+      Object.defineProperty(row, "clientWidth", { value: 320, configurable: true });
+
+      // Open row -> attaches touchstart & click; swipe closed -> detaches both after suppress window
+      act(() => {
+        touchStart(row, [{ clientX: 20, clientY: 20 }]);
+        touchMove(row, [{ clientX: 160, clientY: 20 }]);
+        touchEnd(row);
+      });
+      assert.deepEqual(added, ["touchstart", "click"]);
+      assert.deepEqual(removed, []);
+
+      act(() => {
+        touchStart(row, [{ clientX: 200, clientY: 20 }]);
+        touchMove(row, [{ clientX: 30, clientY: 20 }]);
+        touchEnd(row);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 380));
+      });
+      assert.deepEqual(removed, ["touchstart", "click"]);
+
+      // Full swipe -> detaches both after suppress window too
+      added.length = 0;
+      removed.length = 0;
+      act(() => {
+        touchStart(row, [{ clientX: 20, clientY: 20 }]);
+        touchMove(row, [{ clientX: 280, clientY: 20 }]);
+        touchEnd(row);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 380));
+      });
+      assert.deepEqual(added, ["touchstart", "click"]);
+      assert.deepEqual(removed, ["touchstart", "click"]);
+    } finally {
+      document.addEventListener = origAdd;
+      document.removeEventListener = origRemove;
+    }
+  });
+
+  it("hides partially uncovered tile labels mid-drag so labels never clip (L9)", () => {
+    const view = render(
+      createElement(
+        SwipeRowArea,
+        { enabled: true },
+        createElement(
+          SwipeableThreadRow,
+          { threadId: "t1", actions: sampleActions([]) },
+          createElement("div", null, "Thread one"),
+        ),
+      ),
+    );
+    const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+    Object.defineProperty(row, "clientWidth", { value: 320, configurable: true });
+
+    // Drag 50px (40px net after 10px slop): Archive tile is < 52px uncovered -> hidden
+    act(() => {
+      touchStart(row, [{ clientX: 20, clientY: 20 }]);
+      touchMove(row, [{ clientX: 70, clientY: 20 }]);
+    });
+    const inners = () =>
+      [...row.querySelectorAll<HTMLElement>("[data-gtd-swipe-tile-inner]")].map((el) =>
+        Number(el.style.opacity),
+      );
+    assert.deepEqual(inners(), [0, 0, 0]);
+
+    // Drag to 100px net (clientX 130): Archive fully visible (1), Pin only 36px uncovered -> hidden (0)
+    act(() => {
+      touchMove(row, [{ clientX: 130, clientY: 20 }]);
+    });
+    assert.deepEqual(inners(), [1, 0, 0]);
+
+    // Release past half reveal -> settles open at 192px -> all 3 labels visible (1)
+    act(() => {
+      touchMove(row, [{ clientX: 190, clientY: 20 }]);
+      touchEnd(row);
+    });
+    assert.deepEqual(inners(), [1, 1, 1]);
   });
 });
