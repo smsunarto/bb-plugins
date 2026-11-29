@@ -26,20 +26,18 @@ export const LONG_LIVED_REASON = "Captain threads stay open";
 
 export function isLongLivedThread(thread: {
   originPluginId?: string | null;
-  parentThreadId?: string | null;
+  parentThreadId: string | null;
 }): boolean {
   const origin = thread.originPluginId;
   return (
-    origin != null &&
-    LONG_LIVED_ORIGIN_PLUGIN_IDS.has(origin) &&
-    (thread.parentThreadId ?? null) === null
+    origin != null && LONG_LIVED_ORIGIN_PLUGIN_IDS.has(origin) && thread.parentThreadId === null
   );
 }
 
 /** `LONG_LIVED_REASON` for a long-lived thread, else null. */
 export function stayOpenReason(thread: {
   originPluginId?: string | null;
-  parentThreadId?: string | null;
+  parentThreadId: string | null;
 }): string | null {
   return isLongLivedThread(thread) ? LONG_LIVED_REASON : null;
 }

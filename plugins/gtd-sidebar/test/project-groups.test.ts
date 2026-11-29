@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { buildInboxTree, visibleInboxRows } from "../lib/inbox-tree.ts";
+import { isLongLivedThread } from "../lib/long-lived.ts";
 import {
   applyProjectMove,
   groupCollapseKey,
@@ -57,8 +58,14 @@ function thread(id: string, overrides: Partial<PluginSidebarThread> = {}): Plugi
   };
 }
 
-function rows(threads: PluginSidebarThread[], shelf = "nextAction") {
-  const tree = buildInboxTree(threads, () => "active").filter((node) => node.shelf === shelf);
+function rows(
+  threads: PluginSidebarThread[],
+  shelf = "nextAction",
+  captainIds?: ReadonlySet<string>,
+) {
+  const tree = buildInboxTree(threads, () => "active", "", { captainIds }).filter(
+    (node) => node.shelf === shelf,
+  );
   return visibleInboxRows(tree, new Set());
 }
 
@@ -155,52 +162,52 @@ describe("project groups", () => {
 
   it("ignores stale crew isUnread in folded Captain attention counts while keeping real Captain or crew alerts", () => {
     for (const crewOrigin of ["scott-tasks", "captain"] as const) {
-      // Running crew child with stale recovered-error isUnread must not increment attention.
-      const runningCrew = groupRowsByProject(
-        rows(
-          [
-            thread("captain", { originPluginId: "captain", isUnread: false }),
-            thread("crew", {
-              parentThreadId: "captain",
-              originPluginId: crewOrigin,
-              indicator: "runtime",
-              isUnread: true,
-            }),
-          ],
-          "waiting",
-        ),
-      );
+      // Running crew child with stale recovered-error isUnread must nest under Captain and not increment attention.
+      const runningThreads = [
+        thread("captain", { originPluginId: "captain", isUnread: false }),
+        thread("crew", {
+          parentThreadId: "captain",
+          originPluginId: crewOrigin,
+          indicator: "runtime",
+          isUnread: true,
+        }),
+      ];
+      const runningCaptainIds = new Set(runningThreads.filter(isLongLivedThread).map((t) => t.id));
+      const runningCrew = groupRowsByProject(rows(runningThreads, "captains", runningCaptainIds));
+      assert.equal(runningCrew[0]!.families, 1);
+      assert.equal(runningCrew[0]!.rows.find((row) => row.node.thread.id === "crew")?.depth, 1);
       assert.equal(runningCrew[0]!.attention, 0);
 
       // Captain's own unread response still counts even while crew is running.
-      const unreadCaptain = groupRowsByProject(
-        rows(
-          [
-            thread("captain", { originPluginId: "captain", isUnread: true }),
-            thread("crew", {
-              parentThreadId: "captain",
-              originPluginId: crewOrigin,
-              indicator: "runtime",
-              isUnread: false,
-            }),
-          ],
-          "waiting",
-        ),
-      );
+      const unreadThreads = [
+        thread("captain", { originPluginId: "captain", isUnread: true }),
+        thread("crew", {
+          parentThreadId: "captain",
+          originPluginId: crewOrigin,
+          indicator: "runtime",
+          isUnread: false,
+        }),
+      ];
+      const unreadCaptainIds = new Set(unreadThreads.filter(isLongLivedThread).map((t) => t.id));
+      const unreadCaptain = groupRowsByProject(rows(unreadThreads, "captains", unreadCaptainIds));
+      assert.equal(unreadCaptain[0]!.families, 1);
+      assert.equal(unreadCaptain[0]!.rows.find((row) => row.node.thread.id === "crew")?.depth, 1);
       assert.equal(unreadCaptain[0]!.attention, 1);
 
-      // Blocked crew child still counts.
-      const blockedCrew = groupRowsByProject(
-        rows([
-          thread("captain", { originPluginId: "captain", isUnread: false }),
-          thread("crew", {
-            parentThreadId: "captain",
-            originPluginId: crewOrigin,
-            hasPendingInteraction: true,
-            indicator: "waiting-for-input",
-          }),
-        ]),
-      );
+      // Blocked crew child nests under Captain and lifts the family to Next Action.
+      const blockedThreads = [
+        thread("captain", { originPluginId: "captain", isUnread: false }),
+        thread("crew", {
+          parentThreadId: "captain",
+          originPluginId: crewOrigin,
+          hasPendingInteraction: true,
+          indicator: "waiting-for-input",
+        }),
+      ];
+      const blockedCaptainIds = new Set(blockedThreads.filter(isLongLivedThread).map((t) => t.id));
+      const blockedCrew = groupRowsByProject(rows(blockedThreads, "nextAction", blockedCaptainIds));
+      assert.equal(blockedCrew[0]!.families, 1);
+      assert.equal(blockedCrew[0]!.rows.find((row) => row.node.thread.id === "crew")?.depth, 1);
       assert.equal(blockedCrew[0]!.attention, 1);
     }
   });

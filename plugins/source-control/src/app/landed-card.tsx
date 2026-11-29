@@ -50,17 +50,16 @@ const ARCHIVE_KEYS = ["bb--core/archive"];
 const LONG_LIVED_ORIGIN_PLUGIN_IDS: ReadonlySet<string> = new Set(["captain"]);
 const LONG_LIVED_REASON = "Captain threads stay open";
 
-export function isLongLivedThread(thread: {
+function isLongLivedThread(thread: {
   originPluginId?: string | null;
-  parentThreadId?: string | null;
+  parentThreadId: string | null;
 }): boolean {
   const origin = thread.originPluginId;
   return (
-    origin != null &&
-    LONG_LIVED_ORIGIN_PLUGIN_IDS.has(origin) &&
-    (thread.parentThreadId ?? null) === null
+    origin != null && LONG_LIVED_ORIGIN_PLUGIN_IDS.has(origin) && thread.parentThreadId === null
   );
 }
+
 const PR_ICONS = { merged: "GitMerge", open: "GitPullRequest", closed: "GitPullRequestClosed" };
 const POLL_MS = 60_000;
 
@@ -297,16 +296,20 @@ function SettleButton({ threadId }: { threadId: string }) {
       live = false;
     };
   }, [sdk, readRequest]);
-  const thread = row ?? stored;
-  const target = useMemo(
-    () => (row ? rowTarget(row) : stored ? storedTarget(stored) : null),
+  const resolved = useMemo(
+    () =>
+      row
+        ? { thread: row, target: rowTarget(row) }
+        : stored
+          ? { thread: stored, target: storedTarget(stored) }
+          : null,
     [row, stored],
   );
-  if (target && target.archivedAt === null && thread !== null && isLongLivedThread(thread))
+  if (resolved && resolved.target.archivedAt === null && isLongLivedThread(resolved.thread))
     return <StaysOpenButton />;
-  if (target && target.archivedAt === null)
-    return <ArchiveButton target={target} onDone={() => setAsked((n) => n + 1)} />;
-  const settled = target !== null;
+  if (resolved && resolved.target.archivedAt === null)
+    return <ArchiveButton target={resolved.target} onDone={() => setAsked((n) => n + 1)} />;
+  const settled = resolved !== null;
   return (
     <CompactButton
       size="sm"

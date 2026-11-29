@@ -74,6 +74,29 @@ describe("nestDropAllowed", () => {
     assert.equal(nestDropAllowed(roots, "other", "missing"), false);
     assert.equal(nestDropAllowed(roots, "missing", "other"), false);
   });
+
+  it("refuses nesting a root Captain or RPC-listed Captain while allowing Captain-origin crew", () => {
+    const withCaptain = buildInboxTree(
+      [
+        thread("captain", { originPluginId: "captain" }),
+        thread("rpc-captain"),
+        thread("crew", { parentThreadId: "captain", originPluginId: "captain" }),
+        thread("other"),
+      ],
+      () => "active",
+      "",
+      { captainIds: new Set(["captain", "rpc-captain"]) },
+    );
+    const captainIds = new Set(["captain", "rpc-captain"]);
+    // Root Captain cannot be nested even when captainIds is omitted.
+    assert.equal(nestDropAllowed(withCaptain, "captain", "other"), false);
+    assert.equal(nestDropAllowed(withCaptain, "captain", "other", captainIds), false);
+    // RPC-listed Captain cannot be nested either.
+    assert.equal(nestDropAllowed(withCaptain, "rpc-captain", "other", captainIds), false);
+    // A Captain-origin crew child can be re-nested, and other rows can nest under a Captain.
+    assert.equal(nestDropAllowed(withCaptain, "crew", "other", captainIds), true);
+    assert.equal(nestDropAllowed(withCaptain, "other", "captain", captainIds), true);
+  });
 });
 
 describe("unnestDropAllowed", () => {
@@ -85,7 +108,14 @@ describe("unnestDropAllowed", () => {
 });
 
 /** bb's threads area reduced to the two calls the nester makes. */
-function fakeThreads(rows: { id: string; projectId: string; parentThreadId: string | null }[]) {
+function fakeThreads(
+  rows: {
+    id: string;
+    projectId: string;
+    parentThreadId: string | null;
+    originPluginId?: string | null;
+  }[],
+) {
   const updates: { threadId: string; parentThreadId: string | null | undefined }[] = [];
   const threads = {
     updates,
@@ -148,5 +178,17 @@ describe("createThreadNester", () => {
       throw new Error("host offline");
     };
     assert.deepEqual(await nester.nest("other", "root"), { ok: false, reason: "update-failed" });
+  });
+
+  it("refuses nesting a root Captain without writing, while allowing a Captain-origin crew child", async () => {
+    const { threads, nester } = nesterOver([
+      { id: "captain", projectId: "one", parentThreadId: null, originPluginId: "captain" },
+      { id: "crew", projectId: "one", parentThreadId: "captain", originPluginId: "captain" },
+      { id: "other", projectId: "one", parentThreadId: null, originPluginId: null },
+    ]);
+    assert.deepEqual(await nester.nest("captain", "other"), { ok: false, reason: "long-lived" });
+    assert.deepEqual(threads.updates, []);
+    assert.deepEqual(await nester.nest("crew", "other"), { ok: true });
+    assert.deepEqual(threads.updates, [{ threadId: "crew", parentThreadId: "other" }]);
   });
 });

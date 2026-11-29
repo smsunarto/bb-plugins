@@ -8,7 +8,7 @@ import type {
   PluginThreadActionTarget,
 } from "@get-bb/plugin-sdk/app";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { isLongLivedThread, LandedDirective } from "./landed-card.tsx";
+import { LandedDirective } from "./landed-card.tsx";
 
 afterEach(cleanup);
 
@@ -55,6 +55,22 @@ function makeSidebarThread(
   };
 }
 
+function makeStoredThread(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    projectId: "proj-1",
+    parentThreadId: null,
+    parentNotifications: "auto",
+    archivedAt: null,
+    pinnedAt: null,
+    sectionId: null,
+    status: "idle",
+    environmentId: null,
+    originPluginId: null,
+    ...overrides,
+  };
+}
+
 function renderLanded(options: {
   threadId: string;
   sidebarThreads?: PluginSidebarThread[];
@@ -79,19 +95,7 @@ function renderLanded(options: {
       },
       sdk: {
         threads: {
-          get: async () =>
-            options.storedThread ?? {
-              id: options.threadId,
-              projectId: "proj-1",
-              parentThreadId: null,
-              parentNotifications: "auto",
-              archivedAt: null,
-              pinnedAt: null,
-              sectionId: null,
-              status: "idle",
-              environmentId: null,
-              originPluginId: null,
-            },
+          get: async () => options.storedThread ?? makeStoredThread(options.threadId),
         },
       } as never,
       threadActions: (target: PluginThreadActionTarget): PluginThreadActionEntry[] => [
@@ -127,21 +131,6 @@ function renderLanded(options: {
   );
 }
 
-describe("isLongLivedThread", () => {
-  test("treats only root Captain-origin threads as long-lived", () => {
-    expect(isLongLivedThread({ originPluginId: "captain" })).toBe(true);
-    expect(isLongLivedThread({ originPluginId: "captain", parentThreadId: null })).toBe(true);
-    expect(isLongLivedThread({ originPluginId: "captain", parentThreadId: "thr_captain" })).toBe(
-      false,
-    );
-    expect(
-      isLongLivedThread({ originPluginId: "scott-tasks", parentThreadId: "thr_captain" }),
-    ).toBe(false);
-    expect(isLongLivedThread({ originPluginId: null, parentThreadId: null })).toBe(false);
-    expect(isLongLivedThread({})).toBe(false);
-  });
-});
-
 describe("LandedCard Settle button", () => {
   test("disables Settle with the stays-open reason for a root Captain thread in the sidebar", async () => {
     const slot = renderLanded({
@@ -160,18 +149,10 @@ describe("LandedCard Settle button", () => {
     const slot = renderLanded({
       threadId: "thr_captain",
       sidebarThreads: [],
-      storedThread: {
-        id: "thr_captain",
-        projectId: "proj-1",
-        parentThreadId: null,
-        parentNotifications: "auto",
-        archivedAt: null,
-        pinnedAt: null,
-        sectionId: null,
-        status: "idle",
-        environmentId: null,
+      storedThread: makeStoredThread("thr_captain", {
         originPluginId: "captain",
-      },
+        parentThreadId: null,
+      }),
     });
     await slot.findByText("Captain threads stay open");
     const button = slot.getByTestId("sc-landed-settle") as HTMLButtonElement;
@@ -206,18 +187,10 @@ describe("LandedCard Settle button", () => {
       const slot = renderLanded({
         threadId: "thr_crew",
         sidebarThreads: [],
-        storedThread: {
-          id: "thr_crew",
-          projectId: "proj-1",
-          parentThreadId: "thr_captain",
-          parentNotifications: "auto",
-          archivedAt: null,
-          pinnedAt: null,
-          sectionId: null,
-          status: "idle",
-          environmentId: null,
+        storedThread: makeStoredThread("thr_crew", {
           originPluginId,
-        },
+          parentThreadId: "thr_captain",
+        }),
         archived,
       });
       const button = (await slot.findByTestId("sc-landed-settle")) as HTMLButtonElement;

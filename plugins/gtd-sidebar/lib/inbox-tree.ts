@@ -439,19 +439,22 @@ function indexTree(
 
 /**
  * Whether dropping `sourceId` onto `targetId` may nest it there: both rows are
- * in the forest and the same project, the target is not the source, not its
- * current parent (a no-op), and not somewhere inside its family (a cycle).
+ * in the forest and the same project, the source is not a long-lived Captain
+ * (Captains stay top-level), the target is not the source, not its current
+ * parent (a no-op), and not somewhere inside its family (a cycle).
  */
 export function nestDropAllowed(
   roots: readonly InboxThreadNode[],
   sourceId: string,
   targetId: string,
+  captainIds: ReadonlySet<string> = NO_CAPTAINS,
 ): boolean {
   if (sourceId === targetId) return false;
   const index = indexTree(roots);
   const source = index.get(sourceId);
   const target = index.get(targetId);
   if (source === undefined || target === undefined) return false;
+  if (isLongLivedThread(source.node.thread) || captainIds.has(sourceId)) return false;
   if (source.node.thread.projectId !== target.node.thread.projectId) return false;
   if (source.parentId === targetId) return false;
   for (

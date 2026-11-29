@@ -104,23 +104,21 @@ describe("threads that stay open", () => {
   });
 
   test("detects root Captain threads only, not Captain-origin crew children", () => {
-    assert.equal(isLongLivedThread({ originPluginId: "captain" }), true);
     assert.equal(isLongLivedThread({ originPluginId: "captain", parentThreadId: null }), true);
     assert.equal(
       isLongLivedThread({ originPluginId: "captain", parentThreadId: "thr_captain" }),
       false,
     );
-    assert.equal(isLongLivedThread({ originPluginId: "scott-tasks" }), false);
+    assert.equal(isLongLivedThread({ originPluginId: "scott-tasks", parentThreadId: null }), false);
     assert.equal(
       isLongLivedThread({ originPluginId: "scott-tasks", parentThreadId: "thr_captain" }),
       false,
     );
-    assert.equal(isLongLivedThread({ originPluginId: null }), false);
-    assert.equal(isLongLivedThread({}), false);
+    assert.equal(isLongLivedThread({ originPluginId: null, parentThreadId: null }), false);
+    assert.equal(isLongLivedThread({ parentThreadId: null }), false);
   });
 
   test("gives the reason for a root Captain only", () => {
-    assert.equal(stayOpenReason({ originPluginId: "captain" }), LONG_LIVED_REASON);
     assert.equal(
       stayOpenReason({ originPluginId: "captain", parentThreadId: null }),
       LONG_LIVED_REASON,
@@ -129,6 +127,6 @@ describe("threads that stay open", () => {
       stayOpenReason({ originPluginId: "captain", parentThreadId: "thr_captain" }),
       null,
     );
-    assert.equal(stayOpenReason({ originPluginId: "scott-tasks" }), null);
+    assert.equal(stayOpenReason({ originPluginId: "scott-tasks", parentThreadId: null }), null);
   });
 });
