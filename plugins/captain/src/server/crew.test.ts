@@ -1100,7 +1100,7 @@ describe("bb captain ask", () => {
 
     const result = await as([
       "ask",
-      "Merge BBPLUGINS-2",
+      "Ship BBPLUGINS-2",
       "--kind",
       "ship",
       "--task",
@@ -1657,7 +1657,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     );
   });
 
-  test("compatibility: a legacy pre-rename Merge answer on an old ship ask is accepted as equal to Ship", async () => {
+  test("compatibility: a legacy pre-rename Merge answer on an old ship ask is accepted as equal to Ship and dedupes reruns", async () => {
     const { host, captainId, as } = await crewHost();
     const oldAsk = host.server.store.openAsk({
       captainId,
@@ -1667,7 +1667,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
       verdict: "passed",
       text: "Ship BBPLUGINS-1: Render PR images",
       detail: `Review passed at ${head}.`,
-      options: ["Ship", "Hold"],
+      options: ["Merge", "Hold"],
       askedAt: 100,
     });
     expect(host.server.store.answerAsk(oldAsk.id, "Merge", "user", 200)).toBe(true);
@@ -1679,6 +1679,31 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     const retried = await as(["ask", "resolve", oldAsk.id, "--answer", "Ship"]);
     expect(retried.exitCode).toBe(0);
     expect(host.server.store.ask(oldAsk.id)?.answerDeliveredAt).not.toBeNull();
+
+    // Rerunning verdict --ship for the already-approved head dedupes and opens no second ask.
+    const rerun = await as([...verdictArgs, "--json"]);
+    expect(rerun.exitCode).toBe(0);
+    expect(json(rerun.stdout).results[1]).toMatchObject({ id: oldAsk.id, state: "exists" });
+    expect(host.server.store.asksOf(captainId)).toHaveLength(1);
+  });
+
+  test("verdict --ship dedupes an already-answered Ship ask for the same head", async () => {
+    const { host, captainId, as } = await crewHost();
+    const first = await as([...verdictArgs, "--json"]);
+    expect(first.exitCode).toBe(0);
+    const askId = String(json(first.stdout).results[1]?.["id"]);
+
+    const answered = await run(host, ["ask", "resolve", askId, "--answer", "Ship"]);
+    expect(answered.exitCode).toBe(0);
+
+    const again = await as([...verdictArgs, "--json"]);
+    expect(again.exitCode).toBe(0);
+    expect(json(again.stdout).results[1]).toMatchObject({
+      id: askId,
+      state: "exists",
+      answer: "Ship",
+    });
+    expect(host.server.store.asksOf(captainId)).toHaveLength(1);
   });
 
   test("the banner answers as the user; another plugin cannot answer", async () => {

@@ -134,7 +134,18 @@ export type FakeOptions = {
 };
 
 /** Offline test default so unit tests never shell out to live GitHub. */
-function noopShipDataProvider(): ShipDataProvider {
+function noopShipDataProvider(
+  pullRequests: Map<
+    string,
+    {
+      url: string;
+      number: number;
+      title: string;
+      state: "open" | "draft" | "merged" | "closed";
+      threadIds: string[];
+    }[]
+  >,
+): ShipDataProvider {
   return {
     readRepoInfo: async (repo) => ({
       nameWithOwner: repo,
@@ -142,12 +153,33 @@ function noopShipDataProvider(): ShipDataProvider {
       parent: null,
       defaultBranch: "main",
     }),
-    readPullRequest: async () => null,
-    findPullRequestForHead: async () => null,
-    readDefaultBranch: async () => "main",
-    readCompare: async () => {
-      throw new Error("ship data unavailable in test host");
+    readPullRequest: async (_repo, prNumber) => {
+      for (const list of pullRequests.values()) {
+        const hit = list.find((pr) => pr.number === prNumber);
+        if (hit !== undefined) {
+          return {
+            number: hit.number,
+            title: hit.title,
+            url: hit.url,
+            state: hit.state,
+            baseBranch: "main",
+            headSha: null,
+          };
+        }
+      }
+      return null;
     },
+    findPullRequestForHead: async () => null,
+    readCompare: async (_repo, _baseRef, head) => ({
+      mergeBase: "0".repeat(40),
+      commits: [{ sha: head, subject: "stub commit" }],
+      commitsTruncated: false,
+      files: [],
+      filesTruncated: false,
+      totalAdditions: 0,
+      totalDeletions: 0,
+      patches: new Map(),
+    }),
     readFilePatch: async () => null,
     readChecks: async () => EMPTY_CHECKS,
     readBranchHead: async () => null,
@@ -410,6 +442,8 @@ export async function captainHost(options: FakeOptions = {}) {
         threadIds: string[];
       }[]
     >(),
+    unavailablePullRequestThreads: new Map<string, string[]>(),
+    listTaskPullRequestsFails: false,
     comments: [] as FakeComment[],
     fieldDefinitions: new Map<string, string[]>(),
     delegateMode: "ok" as DelegateMode,
@@ -705,11 +739,16 @@ export async function captainHost(options: FakeOptions = {}) {
             .filter((row) => row.taskId === input["taskId"])
             .map(({ threadId, liveStatus, presetName }) => ({ threadId, liveStatus, presetName })),
         };
-      case "listTaskPullRequests":
+      case "listTaskPullRequests": {
+        if (tasks.listTaskPullRequestsFails) {
+          throw new Error("listTaskPullRequests failed");
+        }
+        const taskId = String(input["taskId"]);
         return {
-          pullRequests: tasks.pullRequests.get(String(input["taskId"])) ?? [],
-          unavailableThreadIds: [],
+          pullRequests: tasks.pullRequests.get(taskId) ?? [],
+          unavailableThreadIds: tasks.unavailablePullRequestThreads.get(taskId) ?? [],
         };
+      }
       case "createTask": {
         const project = tasks.projects.find((entry) => entry.id === input["projectId"]);
         if (project === undefined) return { ok: false, error: { message: "project not found" } };
@@ -1194,7 +1233,7 @@ export async function captainHost(options: FakeOptions = {}) {
     ...(options.fallbackCheck === undefined ? {} : { fallbackCheck: options.fallbackCheck }),
     driveScanMs: options.driveScanMs ?? 40,
     tasksPollMs: options.tasksPollMs ?? 40,
-    shipData: options.shipData ?? noopShipDataProvider(),
+    shipData: options.shipData ?? noopShipDataProvider(tasks.pullRequests),
   };
   let server = await start(host.bb, startOptions);
   await server.ready;

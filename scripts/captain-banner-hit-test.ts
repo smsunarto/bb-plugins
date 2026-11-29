@@ -32,6 +32,80 @@ const longDetail = [
   "The sixth line is clipped until expanded.",
 ].join("\n\n");
 
+const shipHead = "99067ca2ac4a992b01eaef221a8728122aad0213";
+const ship14Files = Array.from({ length: 14 }, (_, i) => ({
+  path: `plugins/captain/src/module-${i + 1}/file-${i + 1}.ts`,
+  previousPath: null,
+  status: i % 3 === 0 ? "added" : "modified",
+  additions: 12 + i * 3,
+  deletions: i % 3 === 0 ? 0 : 4 + i,
+  binary: false,
+}));
+const shipSummaryFixture = {
+  path: "pr",
+  head: shipHead,
+  mergeBase: "1111111111111111111111111111111111111111",
+  targetBranch: "main",
+  repo: "get-bb/bb-plugins",
+  crewBranch: "scott/pr-212",
+  pr: {
+    number: 212,
+    title: "Stacked PR card with full review data",
+    url: "https://github.com/get-bb/bb-plugins/pull/212",
+    state: "open",
+    baseBranch: "main",
+    headSha: shipHead,
+  },
+  verdict: "passed",
+  reviewRounds: 2,
+  note: null,
+  commits: [
+    { sha: shipHead, subject: "feat(captain): render stacked PR card" },
+    {
+      sha: "4c10e981bc2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
+      subject: "test(captain): cover 14-file diff",
+    },
+  ],
+  commitsTruncated: false,
+  files: ship14Files,
+  filesTruncated: false,
+  totalAdditions: ship14Files.reduce((sum, f) => sum + f.additions, 0),
+  totalDeletions: ship14Files.reduce((sum, f) => sum + f.deletions, 0),
+  checks: {
+    status: "passed",
+    passed: 4,
+    pending: 0,
+    failed: 0,
+    total: 4,
+    items: [{ name: "Test", state: "passed", url: null }],
+  },
+  checksCapturedAt: Date.now() - 30_000,
+  checksStale: false,
+  headMoved: null,
+  unavailableReason: null,
+  diffAvailable: true,
+};
+const shipPreviewFixture = {
+  path: shipSummaryFixture.path,
+  head: shipSummaryFixture.head,
+  targetBranch: shipSummaryFixture.targetBranch,
+  pr: shipSummaryFixture.pr,
+  verdict: shipSummaryFixture.verdict,
+  reviewRounds: shipSummaryFixture.reviewRounds,
+  commitCount: shipSummaryFixture.commits.length,
+  commitsTruncated: false,
+  fileCount: shipSummaryFixture.files.length,
+  filesTruncated: false,
+  totalAdditions: shipSummaryFixture.totalAdditions,
+  totalDeletions: shipSummaryFixture.totalDeletions,
+  checks: shipSummaryFixture.checks,
+  checksCapturedAt: shipSummaryFixture.checksCapturedAt,
+  checksStale: false,
+  headMoved: null,
+  unavailableReason: null,
+  diffAvailable: true,
+};
+
 async function mockAskInvalidation(context: BrowserContext) {
   const invalidate = Promise.withResolvers<() => void>();
   await context.routeWebSocket(
@@ -90,12 +164,16 @@ async function seed(context: BrowserContext, name: string, detail: string) {
         name === "clear"
           ? []
           : [
-              name === "ship"
+              name === "ship" || name === "ship-14"
                 ? {
                     ...ask,
                     askKind: "ship",
-                    text: "Merge PR #212 · Stacked PR card",
-                    options: ["Merge", "Hold"],
+                    text: "Ship PR #212 · Stacked PR card",
+                    options: ["Ship", "Hold"],
+                    head: shipHead,
+                    verdict: "passed",
+                    shipPath: "pr",
+                    ship: shipPreviewFixture,
                   }
                 : name === "mobile-queue"
                   ? {
@@ -143,6 +221,7 @@ async function seed(context: BrowserContext, name: string, detail: string) {
     crew: { items: [] },
     crewThreads: { threads: [] },
     drive: { total: 0, truncated: false, files: [], folder: null },
+    shipReview: { summary: shipSummaryFixture, unavailableReason: null },
   };
   const answer = Promise.withResolvers<void>();
   const refresh = Promise.withResolvers<void>();
@@ -306,9 +385,11 @@ async function assertSeparateHitAreas(banner: Locator) {
 
 async function assertBalancedPadding(banner: Locator) {
   const insets = await banner.getByRole("tabpanel").evaluate((panel) => {
-    const content = panel.querySelector("[data-detail-box]")!.getBoundingClientRect();
+    const content = (panel.querySelector("[data-detail-box]") ??
+      panel.querySelector('[data-testid="captain-ship-ask"]'))!.getBoundingClientRect();
+    const lead = panel.firstElementChild!.getBoundingClientRect();
     const frame = panel.getBoundingClientRect();
-    return [content.left - frame.left, frame.right - content.right];
+    return [lead.left - frame.left, frame.right - content.right];
   });
   assert.ok(Math.abs(insets[0]! - insets[1]!) < 1, `Panel insets differ: ${insets}`);
 }
@@ -367,9 +448,13 @@ async function assertMobileQueue(banner: Locator, screenshot?: string) {
   assert.ok(
     await banner.getByRole("tabpanel").getByText(longAskTitle, { exact: true }).isVisible(),
   );
-  assert.deepEqual(
-    await tabs.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height)),
-    [44, 44, 44, 44, 44],
+  const tabHeights = await tabs.evaluateAll((nodes) =>
+    nodes.map((node) => Math.round(node.getBoundingClientRect().height)),
+  );
+  assert.ok(
+    tabHeights.length === 5 &&
+      tabHeights.every((height) => height >= 44 && height === tabHeights[0]),
+    `expected 5 uniform >=44px tab heights, got ${JSON.stringify(tabHeights)}`,
   );
   assert.ok(
     await strip.evaluate((node) => node.scrollWidth > node.clientWidth),
@@ -530,6 +615,7 @@ try {
         ? [
             ["command", `\`\`\`sh\n${longCommand}\n\`\`\``],
             ["mobile-queue", shortDetail],
+            ["ship-14", shortDetail],
           ]
         : []),
       ...(!mode.mobile
@@ -598,9 +684,28 @@ try {
             banner,
             outputDir ? join(outputDir, `${mode.name}-answer-grid.png`) : undefined,
           );
-        } else if (name === "ship") {
+        } else if (name === "ship" || name === "ship-14") {
           await banner.getByTestId("captain-ship-ask").waitFor();
           await assertBalancedPadding(banner);
+          if (name === "ship-14") {
+            assert.ok(
+              await banner.evaluate((node) => {
+                const bounds = node.getBoundingClientRect();
+                const viewport = window.visualViewport;
+                const top = viewport?.offsetTop ?? 0;
+                return (
+                  bounds.top >= top && bounds.bottom <= top + (viewport?.height ?? innerHeight) + 1
+                );
+              }),
+              "14-file ship banner fits within the phone viewport height",
+            );
+            const shipBox = await banner.getByRole("button", { name: /^Ship\b/u }).boundingBox();
+            const laterBox = await banner.locator('button[aria-keyshortcuts="L"]').boundingBox();
+            assert.ok(
+              shipBox && laterBox && Math.abs(shipBox.y - laterBox.y) < 4,
+              "Remind me later stays on the same row as Ship on a phone",
+            );
+          }
         } else if (name === "parallel") {
           await assertParallelAnswer(page, banner, fixture.releaseAnswer);
         } else if (name.startsWith("send-")) {

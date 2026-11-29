@@ -1,13 +1,13 @@
 /**
- * Ship-ask review data: captures and refreshes what a ship ask will land,
- * always pinned to the ask's exact recorded 40-hex `head`.
+ * Ship-ask review data: classifies PR vs direct ship path and captures a single
+ * immutable snapshot pinned to the ask's recorded 40-hex `head` and `mergeBase`.
  *
- * Every commit list, file list, check rollup, and file diff is queried for
- * `head` (never for a mutable branch or PR tip). When the PR or crew branch
- * has moved past `head`, we report `headMoved` while still showing the
- * recorded `head`'s files (from the immutable compare or captured snapshot)
- * and never showing the newer head's diff.
+ * `review()` and `diff()` read only that stored snapshot (backfilling once for
+ * legacy rows opened before `ship_data` existed). Live refresh checks only the
+ * current PR/branch tip (`headMoved`) and CI checks, never re-deriving commits,
+ * files, repo, or target branch from changing task state.
  */
+import { parsePullRequestUrl } from "@bb-plugins/review-request/pull-request-url";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -23,37 +23,52 @@ import {
   type ShipFilePatch,
   type ShipFileStatus,
   type ShipHeadMoved,
-  type ShipPath,
   type ShipPullRequest,
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
-import { taskPrefix } from "./crew.ts";
+import { crewOnTask, readCrew, taskPrefix, type CrewThread } from "./crew.ts";
 import type { Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { roleOfPreset, type ShipVerdict } from "./roles.ts";
+import type { ShipVerdict } from "./roles.ts";
 import type { Ask } from "./store.ts";
 import type { TasksTask } from "./tasks-client.ts";
 
 const execFileAsync = promisify(execFile);
 
-/** Bounded deadline for live GitHub/git reads behind the banner. */
+/** Bounded deadline for live GitHub reads behind the banner. */
 const LIVE_DEADLINE_MS = 10_000;
-/** Bounded deadline for best-effort snapshot capture inside `verdict --ship`. */
-const CAPTURE_DEADLINE_MS = 8_000;
+/** Bounded deadline for classification & snapshot capture inside `verdict --ship`. */
+const CAPTURE_DEADLINE_MS = 10_000;
 /** How long a live review read stays fresh in memory before re-checking CI/head-moved. */
 const REVIEW_TTL_MS = 15_000;
+/** Max cached review entries kept in memory. */
+const REVIEW_CACHE_MAX = 64;
 /** Max cumulative patch bytes returned by a whole-diff `shipDiff` call. */
 export const DIFF_BUDGET_BYTES = 512 * 1024;
-/** Max cached compare patch maps kept in memory. */
-const PATCH_CACHE_MAX = 32;
+/** Max cumulative patch bytes retained across all entries in the in-memory diff cache. */
+export const PATCH_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 const GH_MAX_BUFFER = 16 * 1024 * 1024;
 
-const SAFE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u;
-const SAFE_REF_RE = /^[A-Za-z0-9._/-]{1,200}$/u;
+/** Reject leading `-`, `..` path traversal, and empty segments. */
+const SAFE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+const SAFE_REF_RE = /^(?!-)(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*\/\/)[A-Za-z0-9._/-]{1,200}$/u;
+
+/** Direct-ship repo rules mirroring `skills/captain-ship/SKILL.md`. */
+const DIRECT_SHIP_OWNERS = new Set(["smsunarto"]);
+const DIRECT_SHIP_REPOS = new Set(["argus-labs/game-studio"]);
+
+export type ShipRepoInfo = {
+  nameWithOwner: string;
+  isFork: boolean;
+  /** Parent `<owner>/<name>` when `isFork` is true, else null. */
+  parent: string | null;
+  defaultBranch: string | null;
+};
 
 export type CompareData = {
+  mergeBase: string | null;
   commits: ShipCommit[];
   commitsTruncated: boolean;
   files: ShipFile[];
@@ -64,14 +79,6 @@ export type CompareData = {
   patches: ReadonlyMap<string, string>;
 };
 
-export type ShipRepoInfo = {
-  nameWithOwner: string;
-  isFork: boolean;
-  /** Parent `<owner>/<name>` when `isFork` is true, else null. */
-  parent: string | null;
-  defaultBranch: string | null;
-};
-
 export type ShipClassification =
   | {
       ok: true;
@@ -79,6 +86,7 @@ export type ShipClassification =
       repo: string;
       targetBranch: string;
       pr: ShipPullRequest;
+      crewBranch: string | null;
     }
   | {
       ok: true;
@@ -86,6 +94,19 @@ export type ShipClassification =
       repo: string;
       targetBranch: string;
       pr: null;
+      crewBranch: string | null;
+    }
+  | {
+      ok: false;
+      blockers: Blocker[];
+    };
+
+export type ShipPrepared =
+  | {
+      ok: true;
+      classified: Extract<ShipClassification, { ok: true }>;
+      detail: string;
+      summary: ShipSummary;
     }
   | {
       ok: false;
@@ -104,51 +125,42 @@ export type ShipDataProvider = {
     head: string,
     signal: AbortSignal,
   ): Promise<ShipPullRequest | null>;
-  readDefaultBranch(repo: string, signal: AbortSignal): Promise<string | null>;
   readCompare(
     repo: string,
-    targetBranch: string,
+    baseRef: string,
     head: string,
     signal: AbortSignal,
   ): Promise<CompareData>;
   readFilePatch(
     repo: string,
-    targetBranch: string,
+    baseRef: string,
     head: string,
     path: string,
     signal: AbortSignal,
   ): Promise<string | null>;
   readChecks(repo: string, head: string, signal: AbortSignal): Promise<ShipChecks>;
   readBranchHead(repo: string, branch: string, signal: AbortSignal): Promise<string | null>;
-  /**
-   * Optional local-git fallback for repos with no GitHub remote (or tests using
-   * a local git checkout): reads `<target>...<head>` and current branch head.
-   */
-  readLocalCompare?(
-    cwd: string,
-    targetBranch: string,
-    head: string,
-    signal: AbortSignal,
-  ): Promise<CompareData>;
-  readLocalBranchHead?(cwd: string, branch: string, signal: AbortSignal): Promise<string | null>;
 };
 
-// ── Pure parsers (exported for direct unit testing) ────────────────────
+// ── Pure validators & parsers (exported for direct unit testing) ───────
 
-export function parseRepoFromPrUrl(url: string): { repo: string; number: number } | null {
-  const match =
-    /^https?:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)(?:[/?#]|$)/iu.exec(
-      url.trim(),
-    );
-  if (!match?.[1] || !match[2]) return null;
-  const number = Number.parseInt(match[2], 10);
-  if (!Number.isSafeInteger(number) || number <= 0) return null;
-  return { repo: match[1], number };
+export function isSafeRepo(repo: string): boolean {
+  if (!SAFE_REPO_RE.test(repo)) return false;
+  const [owner, name] = repo.split("/");
+  return owner !== undefined && name !== undefined && !owner.includes("..") && !name.includes("..");
 }
 
-/** Direct-ship repo rules mirroring `skills/captain-ship/SKILL.md`. */
-const DIRECT_SHIP_OWNERS = new Set(["smsunarto"]);
-const DIRECT_SHIP_REPOS = new Set(["argus-labs/game-studio"]);
+export function isSafeRef(ref: string): boolean {
+  return SAFE_REF_RE.test(ref) && !ref.endsWith("/");
+}
+
+/** Parses an `https://github.com/<owner>/<repo>/pull/<number>` URL via `@bb-plugins/review-request`. */
+export function parseRepoFromPrUrl(url: string): { repo: string; number: number } | null {
+  const parsed = parsePullRequestUrl(url);
+  if (parsed === null) return null;
+  const repo = `${parsed.owner}/${parsed.repo}`;
+  return isSafeRepo(repo) ? { repo, number: parsed.number } : null;
+}
 
 /** Whether a GitHub repo is eligible for direct ship under `captain-ship`'s list (never forks). */
 export function isDirectShipRepo(info: Pick<ShipRepoInfo, "nameWithOwner" | "isFork">): boolean {
@@ -163,8 +175,8 @@ export function parseRepoLinesFromDrive(markdown: string | null): string[] {
   if (markdown === null) return [];
   const matches: string[] = [];
   for (const line of markdown.split(/\r?\n/u)) {
-    const match = /^Repo:\s*([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\s*$/iu.exec(line.trim());
-    if (match?.[1]) matches.push(match[1]);
+    const match = /^Repo:\s*([^\s]+)\s*$/iu.exec(line.trim());
+    if (match?.[1] && isSafeRepo(match[1])) matches.push(match[1]);
   }
   return matches;
 }
@@ -198,10 +210,16 @@ export function parseBriefRemoteLine(description: string | null | undefined): st
   return parseBriefFieldLine(description, "Remote");
 }
 
-/** Whether the brief's `Remote:` line (never prose elsewhere) says `direct ship`. */
+/**
+ * Whether the brief's `Remote:` line affirms `direct ship`.
+ * Rejects prose elsewhere, fenced blocks, and negated forms (`no direct ship`,
+ * `not direct ship`, `never direct ship`, `don't direct ship`, `without direct ship`).
+ */
 export function briefRemoteSaysDirectShip(description: string | null | undefined): boolean {
   const remoteLine = parseBriefRemoteLine(description);
-  return remoteLine !== null && /\bdirect[- ]ship\b/iu.test(remoteLine);
+  if (remoteLine === null) return false;
+  if (/\b(?:no|not|never|don['’]t|without)\s+direct[- ]ship\b/iu.test(remoteLine)) return false;
+  return /^(?:yes\s*[:,;—-]\s*|use\s+)?direct[- ]ship\b/iu.test(remoteLine);
 }
 
 /** Extracts the branch token from a `Target branch: <name>` line in a task brief. */
@@ -212,11 +230,10 @@ export function parseBriefTargetBranch(description: string | null | undefined): 
     .split(/\s+/u, 1)[0]
     ?.replace(/^`+|`+$/gu, "")
     .replace(/[.,;:!?)]+$/u, "");
-  if (!firstToken || firstToken.includes("..") || !SAFE_REF_RE.test(firstToken)) return null;
-  return firstToken;
+  return firstToken && isSafeRef(firstToken) ? firstToken : null;
 }
 
-/** Extracts `PR #123` from a detail string for legacy ship asks without stored `ship_path`. */
+/** Extracts `PR #123` from a detail string for legacy ship asks without stored `ship_data`. */
 export function parsePrNumberFromText(text: string): number | null {
   const match = /\bPR\s+#(\d+)\b/iu.exec(text);
   if (!match?.[1]) return null;
@@ -224,37 +241,23 @@ export function parsePrNumberFromText(text: string): number | null {
   return Number.isSafeInteger(number) && number > 0 ? number : null;
 }
 
-/** Extracts a target branch from phrases like `Ships directly to main` or `Ships PR #285 into main`. */
+/** Extracts a target branch from legacy ship detail text. */
 export function parseTargetBranchFromText(text: string): string | null {
   const match =
     /\b(?:ships?\s+directly\s+to|direct[- ]ship(?:s|ping)?\s+to|(?:ships?|merges?)\s+(?:PR\s+#\d+\s+)?into|fast[- ]forwards?\s+)\s*`?([A-Za-z0-9._/-]+)`?/iu.exec(
       text,
     );
   const raw = match?.[1]?.replace(/[.,;:!?)]+$/u, "") ?? "";
-  if (raw === "" || raw.includes("..") || !SAFE_REF_RE.test(raw)) return null;
-  return raw;
+  return raw !== "" && isSafeRef(raw) ? raw : null;
 }
 
-export function isExplicitDirectShip(text: string): boolean {
-  return (
-    (/\bships?\s+directly\s+to\b/iu.test(text) || /\bdirect[- ]ship\b/iu.test(text)) &&
-    !/\bPR\s+#\d+\b/iu.test(text)
-  );
-}
-
-/**
- * Strips Captain's generic ship-ask boilerplate (`Review passed at <sha>.`,
- * `Ships PR #...`, `Ships directly to ...`, `Ship lets the Captain ship...`,
- * `Hold keeps it open.`) so only meaningful notes (such as a `review skipped`
- * reason) remain.
- */
+/** Strips Captain's generic ship-ask boilerplate so only custom notes / skip reasons remain. */
 export function extractShipNote(detail: string, verdict: ShipVerdict | null): string | null {
   let text = detail.trim();
   if (text === "") return null;
   text = text.replace(/^Review\s+(?:passed|skipped)\s+at\s+[0-9a-f]{40}\.\s*/iu, "");
   text = text.replace(/\s*(?:Ship|Merge) lets the Captain ship it at that head[^]*$/iu, "");
   text = text.replace(/\s*Hold keeps it open\.?\s*$/iu, "");
-  // Drop redundant path sentence when the structured header already states it.
   if (verdict !== "skipped") {
     text = text.replace(
       /^(?:(?:Ships?|Merges?)\s+PR\s+#\d+\s+into\s+[^\s.]+(?:\s*\([^)]*\))?\.?\s*|Ships?\s+directly\s+to\s+[^\s.,]+(?:,\s*no\s+PR)?\.?\s*|Direct[- ]ship\s+to\s+[^\s.]+\.?\s*)/iu,
@@ -266,50 +269,60 @@ export function extractShipNote(detail: string, verdict: ShipVerdict | null): st
 }
 
 /**
- * Counts completed review rounds on a task from its Review crew threads'
- * `Final:` comments. `review skipped` always has 0 rounds.
+ * Counts completed review rounds on a task from Review crew `Final:` comments
+ * and Captain `Verdict: review (findings|passed)` comments; returns 0 for
+ * `skipped`, or null when no round markers exist.
  */
 export function countReviewRounds(
   verdict: ShipVerdict | null,
-  taskThreads: readonly { threadId: string; presetName?: string }[],
+  reviewThreadIds: ReadonlySet<string>,
   comments: readonly { body: string; kind: string; threadId: string | null }[],
-  crewRole: (threadId: string) => { role: string } | null,
 ): number | null {
   if (verdict === "skipped") return 0;
-  const reviewThreads = new Set<string>();
-  for (const thread of taskThreads) {
-    const stored = crewRole(thread.threadId);
-    const role = stored?.role ?? (thread.presetName ? roleOfPreset(thread.presetName) : null);
-    if (role === "review") reviewThreads.add(thread.threadId);
-  }
-  if (reviewThreads.size === 0) return null;
-  let rounds = 0;
+  let finalComments = 0;
+  let verdictComments = 0;
   for (const comment of comments) {
-    if (comment.threadId === null || !reviewThreads.has(comment.threadId)) continue;
-    const firstLine = comment.body.split(/\r?\n/u, 1)[0]?.trim() ?? "";
-    if (/^final:/iu.test(firstLine)) rounds += 1;
+    const trimmed = comment.body.trimStart();
+    if (comment.threadId !== null && reviewThreadIds.has(comment.threadId)) {
+      if (/^Final:/iu.test(trimmed)) finalComments += 1;
+    } else if (/^Verdict:\s*review\s+(?:findings|passed)\b/iu.test(trimmed)) {
+      verdictComments += 1;
+    }
   }
+  const rounds = Math.max(finalComments, verdictComments);
   return rounds > 0 ? rounds : null;
 }
 
-export function normalizeFileStatus(raw: string): ShipFileStatus {
-  switch (raw.toLowerCase()) {
-    case "added":
-    case "a":
-      return "added";
-    case "removed":
-    case "deleted":
-    case "d":
-      return "deleted";
-    case "renamed":
-    case "r":
-      return "renamed";
-    case "copied":
-    case "c":
-      return "copied";
-    default:
-      return "modified";
+/** Splits a multi-file `git diff` / GitHub `.diff` response into per-path patches. */
+export function splitUnifiedDiffByPath(raw: string): Map<string, string> {
+  const result = new Map<string, string>();
+  if (raw.trim() === "") return result;
+  const chunks = raw.split(/^diff --git /mu);
+  for (const chunk of chunks) {
+    if (chunk.trim() === "") continue;
+    const full = `diff --git ${chunk}`;
+    const firstLine = chunk.split(/\r?\n/u, 1)[0] ?? "";
+    const path = extractDiffPath(full, firstLine);
+    if (path !== null) result.set(path, full.trimEnd());
   }
+  return result;
+}
+
+function extractDiffPath(full: string, firstLine: string): string | null {
+  const plusLine = /^\+\+\+ b\/(.+)$/mu.exec(full)?.[1];
+  if (plusLine !== undefined) return unquoteGitPath(plusLine);
+  const minusLine = /^--- a\/(.+)$/mu.exec(full)?.[1];
+  if (minusLine !== undefined) return unquoteGitPath(minusLine);
+  const header = /^a\/(.+?) b\/(.+)$/u.exec(firstLine);
+  return header?.[2] ? unquoteGitPath(header[2]) : null;
+}
+
+function unquoteGitPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\"/gu, '"').replace(/\\\\/gu, "\\");
+  }
+  return trimmed;
 }
 
 export type RawCheckRun = {
@@ -325,48 +338,46 @@ export type RawCommitStatus = {
   target_url?: string | null;
 };
 
-/**
- * Rolls up GitHub check runs and commit statuses for one exact commit SHA into
- * a single status (`passed`, `pending`, `failed`, or `none`) plus item details.
- */
+function toHttpsOrNull(url: string | null | undefined): string | null {
+  if (!url) return null;
+  return url.startsWith("https://") ? url : null;
+}
+
 export function summarizeChecks(
   checkRuns: readonly RawCheckRun[],
   commitStatuses: readonly RawCommitStatus[],
 ): ShipChecks {
-  // Keep the latest entry per check name (GitHub check-runs can hold retries).
-  const byName = new Map<string, ShipCheckItem>();
+  const items: ShipCheckItem[] = [];
   for (const run of checkRuns) {
-    const state = classifyCheckRun(run.status, run.conclusion);
-    byName.set(run.name, { name: run.name, state, url: run.html_url ?? null });
+    items.push({
+      name: run.name,
+      state: classifyCheckRun(run.status, run.conclusion),
+      url: toHttpsOrNull(run.html_url),
+    });
   }
   for (const status of commitStatuses) {
-    const state = classifyCommitStatus(status.state);
-    if (!byName.has(status.context)) {
-      byName.set(status.context, {
-        name: status.context,
-        state,
-        url: status.target_url ?? null,
-      });
-    }
+    items.push({
+      name: status.context,
+      state: classifyCommitStatus(status.state),
+      url: toHttpsOrNull(status.target_url),
+    });
   }
-  const items = [...byName.values()];
+  if (items.length === 0) return EMPTY_CHECKS;
   let passed = 0;
   let pending = 0;
   let failed = 0;
   for (const item of items) {
-    if (item.state === "passed" || item.state === "neutral") passed += 1;
+    if (item.state === "passed") passed += 1;
     else if (item.state === "pending") pending += 1;
-    else failed += 1;
+    else if (item.state === "failed") failed += 1;
   }
-  const total = items.length;
-  const status: ShipChecks["status"] =
-    total === 0 ? "none" : failed > 0 ? "failed" : pending > 0 ? "pending" : "passed";
-  return { status, passed, pending, failed, total, items };
+  const status = failed > 0 ? "failed" : pending > 0 ? "pending" : "passed";
+  return { status, passed, pending, failed, total: items.length, items };
 }
 
 function classifyCheckRun(status: string, conclusion: string | null): ShipCheckItem["state"] {
-  if (status.toLowerCase() !== "completed") return "pending";
-  switch ((conclusion ?? "").toLowerCase()) {
+  if (status !== "completed") return "pending";
+  switch (conclusion) {
     case "success":
       return "passed";
     case "neutral":
@@ -378,14 +389,9 @@ function classifyCheckRun(status: string, conclusion: string | null): ShipCheckI
 }
 
 function classifyCommitStatus(state: string): ShipCheckItem["state"] {
-  switch (state.toLowerCase()) {
-    case "success":
-      return "passed";
-    case "pending":
-      return "pending";
-    default:
-      return "failed";
-  }
+  if (state === "success") return "passed";
+  if (state === "pending") return "pending";
+  return "failed";
 }
 
 export const UNAVAILABLE_CHECKS: ShipChecks = {
@@ -422,7 +428,7 @@ export function parseStoredShipSummary(
   }
 }
 
-// ── GitHub + local git provider ────────────────────────────────────────
+// ── GitHub provider (strictly remote via `gh`, never local crew git) ───
 
 const ghRepoSchema = z.object({
   nameWithOwner: z.string(),
@@ -453,6 +459,7 @@ const ghPrSchema = z.object({
 });
 
 const ghCompareSchema = z.object({
+  merge_base_commit: z.object({ sha: z.string() }).optional(),
   total_commits: z.number().int().nonnegative().optional(),
   commits: z
     .array(
@@ -466,10 +473,10 @@ const ghCompareSchema = z.object({
     .array(
       z.object({
         filename: z.string(),
-        previous_filename: z.string().nullable().optional(),
+        previous_filename: z.string().optional(),
         status: z.string(),
-        additions: z.number().int().nonnegative(),
-        deletions: z.number().int().nonnegative(),
+        additions: z.number().int().nonnegative().default(0),
+        deletions: z.number().int().nonnegative().default(0),
         patch: z.string().optional(),
       }),
     )
@@ -502,147 +509,110 @@ const ghCommitStatusSchema = z.object({
 });
 
 function assertSafeRepo(repo: string): void {
-  if (!SAFE_REPO_RE.test(repo)) throw new Error(`invalid repository ${JSON.stringify(repo)}`);
+  if (!isSafeRepo(repo)) throw new Error(`invalid repository ${JSON.stringify(repo)}`);
+}
+
+function assertSafeRef(ref: string): void {
+  if (!isSafeRef(ref)) throw new Error(`invalid git ref ${JSON.stringify(ref)}`);
 }
 
 function assertSafeHead(head: string): void {
   if (!FULL_SHA_RE.test(head)) throw new Error(`invalid commit sha ${JSON.stringify(head)}`);
 }
 
-function assertSafeRef(ref: string): void {
-  if (!SAFE_REF_RE.test(ref) || ref.includes("..")) {
-    throw new Error(`invalid ref ${JSON.stringify(ref)}`);
-  }
-}
-
-async function runGh(args: string[], signal: AbortSignal): Promise<string> {
-  const { stdout } = await execFileAsync("gh", args, {
-    encoding: "utf8",
-    maxBuffer: GH_MAX_BUFFER,
-    signal,
-  });
-  return stdout;
-}
-
-async function runGit(cwd: string, args: string[], signal: AbortSignal): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["--no-replace-objects", ...args], {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: GH_MAX_BUFFER,
-    signal,
-  });
-  return stdout;
-}
-
 function toPrState(state: string, isDraft?: boolean): ShipPullRequest["state"] {
-  const upper = state.toUpperCase();
-  if (upper === "MERGED") return "merged";
-  if (upper === "CLOSED") return "closed";
+  const lower = state.toLowerCase();
+  if (lower === "merged") return "merged";
+  if (lower === "closed") return "closed";
   return isDraft === true ? "draft" : "open";
 }
 
-/** Splits a multi-file unified diff output (`git diff` / GitHub `.diff`) into per-file patches keyed by path. */
-export function splitUnifiedDiffByPath(rawDiff: string): Map<string, string> {
-  const patches = new Map<string, string>();
-  if (rawDiff.trim() === "") return patches;
-  const sections = rawDiff.split(/^(?=diff --git )/mu);
-  for (const section of sections) {
-    if (!section.startsWith("diff --git ")) continue;
-    const plusMatch = /^\+\+\+ b\/(.+)$/mu.exec(section);
-    const minusMatch = /^--- a\/(.+)$/mu.exec(section);
-    const headerMatch = /^diff --git a\/(.+?) b\/(.+)$/mu.exec(section);
-    const path = plusMatch?.[1] ?? headerMatch?.[2] ?? minusMatch?.[1];
-    if (path) patches.set(path, section.trimEnd());
+function normalizeFileStatus(raw: string): ShipFileStatus {
+  switch (raw.toLowerCase()) {
+    case "added":
+      return "added";
+    case "removed":
+    case "deleted":
+      return "deleted";
+    case "renamed":
+      return "renamed";
+    case "copied":
+      return "copied";
+    default:
+      return "modified";
   }
-  return patches;
 }
 
-/** Parse `git diff --numstat -z` and `--name-status -z` + `git log` for a local git checkout. */
-export async function readLocalGitCompare(
-  cwd: string,
-  targetBranch: string,
-  head: string,
-  signal: AbortSignal,
-): Promise<CompareData> {
-  assertSafeRef(targetBranch);
-  assertSafeHead(head);
-  const range = `${targetBranch}...${head}`;
-  const [logOut, numstatOut, nameStatusOut, diffOut] = await Promise.all([
-    runGit(cwd, ["log", "--reverse", "--format=%H%x1f%s", `${targetBranch}..${head}`], signal),
-    runGit(cwd, ["diff", "--numstat", "-M", range], signal),
-    runGit(cwd, ["diff", "--name-status", "-M", range], signal),
-    runGit(cwd, ["diff", "-M", range], signal),
-  ]);
-  const commits: ShipCommit[] = logOut
-    .split(/\r?\n/u)
-    .filter((line) => line.trim() !== "")
-    .map((line) => {
-      const [sha = "", subject = ""] = line.split("\x1f");
-      return { sha: sha.toLowerCase(), subject };
-    })
-    .filter((commit) => commit.sha !== "");
-
-  const statusMap = new Map<string, { status: ShipFileStatus; previousPath: string | null }>();
-  for (const line of nameStatusOut.split(/\r?\n/u)) {
-    if (line.trim() === "") continue;
-    const parts = line.split("\t");
-    const code = parts[0] ?? "M";
-    const letter = code[0] ?? "M";
-    if ((letter === "R" || letter === "C") && parts[1] && parts[2]) {
-      statusMap.set(parts[2], {
-        status: normalizeFileStatus(letter),
-        previousPath: parts[1],
-      });
-    } else if (parts[1]) {
-      statusMap.set(parts[1], { status: normalizeFileStatus(letter), previousPath: null });
-    }
+function toPullRequest(pr: z.infer<typeof ghPrSchema>): ShipPullRequest {
+  if (!pr.url.startsWith("https://")) {
+    throw new Error(`pull request #${pr.number} has non-HTTPS URL`);
   }
+  return {
+    number: pr.number,
+    title: pr.title,
+    url: pr.url,
+    state: toPrState(pr.state, pr.isDraft),
+    baseBranch: pr.baseRefName,
+    headSha: pr.headRefOid?.toLowerCase() ?? null,
+  };
+}
 
-  const files: ShipFile[] = [];
+async function runGh(args: readonly string[], signal: AbortSignal): Promise<string> {
+  const { stdout } = await execFileAsync("gh", [...args], {
+    maxBuffer: GH_MAX_BUFFER,
+    signal,
+    env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+  });
+  return stdout;
+}
+
+function parseCompareResponse(raw: string): CompareData {
+  const data = ghCompareSchema.parse(JSON.parse(raw));
+  const mergeBaseRaw = data.merge_base_commit?.sha.toLowerCase() ?? null;
+  const mergeBase = mergeBaseRaw !== null && FULL_SHA_RE.test(mergeBaseRaw) ? mergeBaseRaw : null;
+  const commits: ShipCommit[] = data.commits.map((commit) => ({
+    sha: commit.sha.toLowerCase(),
+    subject: commit.commit.message.split(/\r?\n/u, 1)[0] ?? "",
+  }));
+  const patches = new Map<string, string>();
   let totalAdditions = 0;
   let totalDeletions = 0;
-  for (const line of numstatOut.split(/\r?\n/u)) {
-    if (line.trim() === "") continue;
-    const parts = line.split("\t");
-    if (parts.length < 3) continue;
-    const [addRaw = "0", delRaw = "0"] = parts;
-    const rawPath = parts.slice(2).join("\t");
-    // Handle `old => new` rename format in numstat if present.
-    const path = normalizeNumstatPath(rawPath);
-    const binary = addRaw === "-" || delRaw === "-";
-    const additions = binary ? 0 : Number.parseInt(addRaw, 10) || 0;
-    const deletions = binary ? 0 : Number.parseInt(delRaw, 10) || 0;
-    const meta = statusMap.get(path) ?? { status: "modified" as const, previousPath: null };
-    files.push({
-      path,
-      previousPath: meta.previousPath,
-      status: meta.status,
-      additions,
-      deletions,
+  const files: ShipFile[] = data.files.map((file) => {
+    totalAdditions += file.additions;
+    totalDeletions += file.deletions;
+    const status = normalizeFileStatus(file.status);
+    const binary =
+      file.patch === undefined &&
+      file.additions === 0 &&
+      file.deletions === 0 &&
+      status !== "renamed";
+    if (file.patch !== undefined) patches.set(file.filename, file.patch);
+    return {
+      path: file.filename,
+      previousPath: file.previous_filename ?? null,
+      status,
+      additions: file.additions,
+      deletions: file.deletions,
       binary,
-    });
-    totalAdditions += additions;
-    totalDeletions += deletions;
-  }
-
-  const patches = splitUnifiedDiffByPath(diffOut);
+    };
+  });
   return {
+    mergeBase,
     commits,
-    commitsTruncated: false,
+    commitsTruncated: (data.total_commits ?? commits.length) > commits.length,
     files,
-    filesTruncated: false,
+    filesTruncated: files.length >= 300,
     totalAdditions,
     totalDeletions,
     patches,
   };
 }
 
-function normalizeNumstatPath(raw: string): string {
-  const brace = /^(.*)\{[^}]* => ([^}]*)\}(.*)$/u.exec(raw);
-  if (brace) return `${brace[1]}${brace[2]}${brace[3]}`.replace(/\/+/gu, "/");
-  const arrow = /^.+ => (.+)$/u.exec(raw);
-  if (arrow?.[1]) return arrow[1];
-  return raw;
+/** Returns only an open PR whose `headRefOid` matches `head` exactly (never falls back to `list[0]`). */
+export function parseExactHeadPullRequest(raw: string, head: string): ShipPullRequest | null {
+  const list = z.array(ghPrSchema).parse(JSON.parse(raw));
+  const exact = list.find((pr) => pr.headRefOid?.toLowerCase() === head.toLowerCase());
+  return exact === undefined ? null : toPullRequest(exact);
 }
 
 export function createShipDataProvider(): ShipDataProvider {
@@ -650,7 +620,7 @@ export function createShipDataProvider(): ShipDataProvider {
     async readRepoInfo(repo, signal) {
       assertSafeRepo(repo);
       const raw = await runGh(
-        ["repo", "view", repo, "--json", "nameWithOwner,isFork,parent,defaultBranchRef"],
+        ["repo", "view", "--json", "nameWithOwner,isFork,parent,defaultBranchRef", "--", repo],
         signal,
       );
       const info = ghRepoSchema.parse(JSON.parse(raw));
@@ -659,9 +629,8 @@ export function createShipDataProvider(): ShipDataProvider {
       return {
         nameWithOwner: info.nameWithOwner,
         isFork: info.isFork,
-        parent,
-        defaultBranch:
-          defaultBranch !== null && SAFE_REF_RE.test(defaultBranch) ? defaultBranch : null,
+        parent: parent !== null && isSafeRepo(parent) ? parent : null,
+        defaultBranch: defaultBranch !== null && isSafeRef(defaultBranch) ? defaultBranch : null,
       };
     },
     async readPullRequest(repo, prNumber, signal) {
@@ -670,23 +639,16 @@ export function createShipDataProvider(): ShipDataProvider {
         [
           "pr",
           "view",
-          String(prNumber),
           "-R",
           repo,
           "--json",
           "number,title,url,state,isDraft,baseRefName,headRefOid",
+          "--",
+          String(prNumber),
         ],
         signal,
       );
-      const pr = ghPrSchema.parse(JSON.parse(raw));
-      return {
-        number: pr.number,
-        title: pr.title,
-        url: pr.url,
-        state: toPrState(pr.state, pr.isDraft),
-        baseBranch: pr.baseRefName,
-        headSha: pr.headRefOid?.toLowerCase() ?? null,
-      };
+      return toPullRequest(ghPrSchema.parse(JSON.parse(raw)));
     },
     async findPullRequestForHead(repo, head, signal) {
       assertSafeRepo(repo);
@@ -698,87 +660,38 @@ export function createShipDataProvider(): ShipDataProvider {
           "-R",
           repo,
           "--state",
-          "all",
+          "open",
           "--search",
           head,
           "--limit",
-          "5",
+          "10",
           "--json",
           "number,title,url,state,isDraft,baseRefName,headRefOid",
         ],
         signal,
       );
-      const list = z.array(ghPrSchema).parse(JSON.parse(raw));
-      const exact =
-        list.find((pr) => pr.headRefOid?.toLowerCase() === head.toLowerCase()) ?? list[0];
-      if (!exact) return null;
-      return {
-        number: exact.number,
-        title: exact.title,
-        url: exact.url,
-        state: toPrState(exact.state, exact.isDraft),
-        baseBranch: exact.baseRefName,
-        headSha: exact.headRefOid?.toLowerCase() ?? null,
-      };
+      return parseExactHeadPullRequest(raw, head);
     },
-    async readDefaultBranch(repo, signal) {
+    async readCompare(repo, baseRef, head, signal) {
       assertSafeRepo(repo);
-      const raw = await runGh(["api", `repos/${repo}`, "--jq", ".default_branch"], signal);
-      const branch = raw.trim();
-      return branch !== "" && SAFE_REF_RE.test(branch) ? branch : null;
-    },
-    async readCompare(repo, targetBranch, head, signal) {
-      assertSafeRepo(repo);
-      assertSafeRef(targetBranch);
+      assertSafeRef(baseRef);
       assertSafeHead(head);
-      const raw = await runGh(["api", `repos/${repo}/compare/${targetBranch}...${head}`], signal);
-      const data = ghCompareSchema.parse(JSON.parse(raw));
-      const commits: ShipCommit[] = data.commits.map((commit) => ({
-        sha: commit.sha.toLowerCase(),
-        subject: commit.commit.message.split(/\r?\n/u, 1)[0] ?? "",
-      }));
-      const patches = new Map<string, string>();
-      let totalAdditions = 0;
-      let totalDeletions = 0;
-      const files: ShipFile[] = data.files.map((file) => {
-        totalAdditions += file.additions;
-        totalDeletions += file.deletions;
-        const status = normalizeFileStatus(file.status);
-        const binary =
-          file.patch === undefined &&
-          file.additions === 0 &&
-          file.deletions === 0 &&
-          status !== "renamed";
-        if (file.patch !== undefined) patches.set(file.filename, file.patch);
-        return {
-          path: file.filename,
-          previousPath: file.previous_filename ?? null,
-          status,
-          additions: file.additions,
-          deletions: file.deletions,
-          binary,
-        };
-      });
-      return {
-        commits,
-        commitsTruncated: (data.total_commits ?? commits.length) > commits.length,
-        files,
-        filesTruncated: files.length >= 300,
-        totalAdditions,
-        totalDeletions,
-        patches,
-      };
+      const raw = await runGh(
+        ["api", `repos/${repo}/compare/${encodeURIComponent(baseRef)}...${head}`],
+        signal,
+      );
+      return parseCompareResponse(raw);
     },
-    async readFilePatch(repo, targetBranch, head, path, signal) {
+    async readFilePatch(repo, baseRef, head, path, signal) {
       assertSafeRepo(repo);
-      assertSafeRef(targetBranch);
+      assertSafeRef(baseRef);
       assertSafeHead(head);
       const raw = await runGh(
         [
           "api",
           "-H",
           "Accept: application/vnd.github.v3.diff",
-          `repos/${repo}/compare/${targetBranch}...${head}`,
+          `repos/${repo}/compare/${encodeURIComponent(baseRef)}...${head}`,
         ],
         signal,
       );
@@ -800,610 +713,656 @@ export function createShipDataProvider(): ShipDataProvider {
       assertSafeRef(branch);
       try {
         const raw = await runGh(
-          ["api", `repos/${repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"],
+          [
+            "api",
+            `repos/${repo}/git/ref/heads/${encodeURIComponent(branch)}`,
+            "--jq",
+            ".object.sha",
+          ],
           signal,
         );
         const sha = raw.trim().toLowerCase();
         return FULL_SHA_RE.test(sha) ? sha : null;
-      } catch {
-        return null;
-      }
-    },
-    readLocalCompare: readLocalGitCompare,
-    async readLocalBranchHead(cwd, branch, signal) {
-      assertSafeRef(branch);
-      try {
-        const out = await runGit(cwd, ["rev-parse", "--verify", branch], signal);
-        const sha = out.trim().toLowerCase();
-        return FULL_SHA_RE.test(sha) ? sha : null;
-      } catch {
-        return null;
+      } catch (error) {
+        const message = (error as Error).message;
+        if (/\b404\b|Not Found/iu.test(message)) return null;
+        throw error;
       }
     },
   };
 }
 
-// ── Service: capture, live review, and on-demand diff ──────────────────
-
-export type ShipService = ReturnType<typeof createShipService>;
+// ── Byte-bounded LRU cache for `shipDiff` patches ──────────────────────
 
 type CachedPatches = {
   files: ShipFile[];
   patches: ReadonlyMap<string, string>;
+  bytes: number;
 };
 
+function createByteBoundedPatchCache(maxBytes: number) {
+  const entries = new Map<string, CachedPatches>();
+  let totalBytes = 0;
+
+  function measureBytes(patches: ReadonlyMap<string, string>): number {
+    let bytes = 0;
+    for (const [path, patch] of patches) {
+      bytes += Buffer.byteLength(path, "utf8") + Buffer.byteLength(patch, "utf8");
+    }
+    return bytes;
+  }
+
+  function remove(key: string): void {
+    const existing = entries.get(key);
+    if (existing === undefined) return;
+    entries.delete(key);
+    totalBytes = Math.max(0, totalBytes - existing.bytes);
+  }
+
+  return {
+    get(key: string): CachedPatches | undefined {
+      const entry = entries.get(key);
+      if (entry === undefined) return undefined;
+      entries.delete(key);
+      entries.set(key, entry);
+      return entry;
+    },
+    set(key: string, files: ShipFile[], patches: ReadonlyMap<string, string>): CachedPatches {
+      remove(key);
+      const bytes = measureBytes(patches);
+      const entry: CachedPatches = { files, patches, bytes };
+      if (bytes > maxBytes) return entry;
+      entries.set(key, entry);
+      totalBytes += bytes;
+      while (totalBytes > maxBytes && entries.size > 1) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        remove(oldest);
+      }
+      return entry;
+    },
+    get totalBytes(): number {
+      return totalBytes;
+    },
+  };
+}
+
+// ── Crew & Drive helpers shared by classify / legacy backfill ──────────
+
+type ShipDeps = Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks" | "now">;
+
+async function readDriveRepoLines(
+  deps: Pick<CommandDeps, "bb" | "drive">,
+  captainId: string,
+  taskKey: string,
+): Promise<{ repoPath: string; lines: string[] }> {
+  const prefix = taskPrefix(taskKey);
+  const repoPath = prefix === "" ? "repos/<KEY>.md" : `repos/${prefix}.md`;
+  const storageRoot = await ensureStorageRoot(deps as CommandDeps).catch(() => null);
+  const repoDoc =
+    storageRoot !== null && prefix !== ""
+      ? deps.drive.read(join(storageRoot, captainId, "repos", `${prefix}.md`))
+      : null;
+  return { repoPath, lines: parseRepoLinesFromDrive(repoDoc) };
+}
+
+/** Reads the task's Implement branch and Review thread ids via `crew.ts` (`threads.list`). */
+async function readTaskCrewInfo(
+  deps: Pick<CommandDeps, "bb" | "store" | "tasks">,
+  captainId: string,
+  taskKey: string,
+): Promise<{
+  crewBranch: string | null;
+  implementBaseBranch: string | null;
+  reviewThreadIds: Set<string>;
+}> {
+  const crew: CrewThread[] = await readCrew(deps, captainId).catch(() => []);
+  const liveImpl = crewOnTask(crew, taskKey, "implement", { includeErrored: true })[0];
+  const anyImpl =
+    liveImpl ??
+    crew.find(
+      (member) =>
+        member.role === "implement" && member.rows.some((row) => row.task.key === taskKey),
+    );
+  let crewBranch = anyImpl?.thread.environmentBranchName ?? null;
+  if (crewBranch === null && anyImpl?.thread.environmentId != null) {
+    const envApi = (
+      deps.bb.sdk as {
+        experimental_environments?: {
+          get?: (input: { environmentId: string }) => Promise<{ branchName?: string | null }>;
+        };
+      }
+    ).experimental_environments;
+    if (envApi?.get !== undefined) {
+      const env = await envApi
+        .get({ environmentId: anyImpl.thread.environmentId })
+        .catch(() => null);
+      crewBranch = env?.branchName ?? null;
+    }
+  }
+  const reviewThreadIds = new Set<string>();
+  for (const member of crew) {
+    if (member.role === "review" && member.rows.some((row) => row.task.key === taskKey)) {
+      reviewThreadIds.add(member.thread.id);
+    }
+  }
+  return {
+    crewBranch,
+    implementBaseBranch: anyImpl?.crewRole?.baseBranch ?? null,
+    reviewThreadIds,
+  };
+}
+
+function buildShipDetail(
+  classified: Extract<ShipClassification, { ok: true }>,
+  head: string,
+  verdict: ShipVerdict,
+  reason: string | null,
+): string {
+  const pathLine =
+    classified.path === "pr"
+      ? `Ships PR #${classified.pr.number} into ${classified.targetBranch}.`
+      : `Ships directly to ${classified.targetBranch}, no PR.`;
+  return [
+    `Review ${verdict} at ${head}.`,
+    pathLine,
+    reason,
+    "Ship lets the Captain ship it at that head. Hold keeps it open.",
+  ]
+    .filter((part) => part !== null)
+    .join(" ");
+}
+
+function failBlockers(reason: string, fix: string): Extract<ShipClassification, { ok: false }> {
+  return { ok: false, blockers: [{ reason, fix }] };
+}
+
+async function resolveAttachedOpenPrs(
+  provider: ShipDataProvider,
+  attachedPrs: readonly { url: string; number: number; title: string; state: string }[],
+  prRepo: string,
+  taskKey: string,
+  signal: AbortSignal,
+): Promise<{ ok: true; openPrs: ShipPullRequest[] } | Extract<ShipClassification, { ok: false }>> {
+  const openPrs: ShipPullRequest[] = [];
+  for (const attached of attachedPrs) {
+    const parsed = parseRepoFromPrUrl(attached.url);
+    if (parsed === null) {
+      return failBlockers(
+        `cannot classify ship path: ${taskKey} PR #${attached.number} has invalid or non-HTTPS URL ${JSON.stringify(attached.url)}`,
+        `attach a valid https://github.com/${prRepo}/pull/<n> URL`,
+      );
+    }
+    if (parsed.repo.toLowerCase() !== prRepo.toLowerCase()) {
+      return failBlockers(
+        `cannot classify ship path: ${taskKey} PR #${attached.number} belongs to ${parsed.repo}, not ${prRepo}`,
+        `detach the mismatched PR or fix Repo: in repos/${taskPrefix(taskKey)}.md`,
+      );
+    }
+    const normalized = attached.state.trim().toLowerCase();
+    if (normalized === "merged" || normalized === "closed") continue;
+    let livePr: ShipPullRequest | null;
+    try {
+      livePr = await provider.readPullRequest(prRepo, parsed.number, signal);
+    } catch (error) {
+      return failBlockers(
+        `cannot classify ship path: gh pr view #${parsed.number} on ${prRepo} failed (${(error as Error).message})`,
+        `check gh auth and PR #${parsed.number} on ${prRepo}`,
+      );
+    }
+    if (livePr === null) {
+      return failBlockers(
+        `cannot classify ship path: PR #${parsed.number} was not found on ${prRepo}`,
+        `check PR #${parsed.number} on ${prRepo}`,
+      );
+    }
+    if (livePr.state === "open" || livePr.state === "draft") {
+      openPrs.push(livePr);
+    }
+  }
+  return { ok: true, openPrs };
+}
+
+function pickDirectOrPrPath(input: {
+  taskKey: string;
+  head: string;
+  repoInfo: ShipRepoInfo;
+  prRepo: string;
+  briefDirect: boolean;
+  fallbackTarget: string | null;
+  crewBranch: string | null;
+  openPrs: readonly ShipPullRequest[];
+}): ShipClassification {
+  const repoAllowsDirect = isDirectShipRepo(input.repoInfo);
+  if (repoAllowsDirect && input.briefDirect && input.openPrs.length === 0) {
+    if (input.fallbackTarget === null) {
+      return failBlockers(
+        `cannot classify ship path: direct ship for ${input.taskKey} has no target branch`,
+        `add "Target branch: <branch>" to ${input.taskKey}'s brief`,
+      );
+    }
+    return {
+      ok: true,
+      path: "direct",
+      repo: input.repoInfo.nameWithOwner,
+      targetBranch: input.fallbackTarget,
+      pr: null,
+      crewBranch: input.crewBranch,
+    };
+  }
+  if (input.openPrs.length === 0) {
+    const why = input.repoInfo.isFork
+      ? `${input.repoInfo.nameWithOwner} is a fork (ships by PR to ${input.prRepo}), and ${input.taskKey} has no open PR`
+      : !repoAllowsDirect
+        ? `${input.repoInfo.nameWithOwner} is not a direct-ship repo (ships by PR), and ${input.taskKey} has no open PR`
+        : `${input.taskKey}'s brief Remote: line does not affirm "direct ship" (so it ships by PR), and ${input.taskKey} has no open PR`;
+    const fix = repoAllowsDirect
+      ? `open a PR on ${input.prRepo} and attach it to ${input.taskKey}, or set "Remote: direct ship" in the brief`
+      : `open a PR on ${input.prRepo} and attach it to ${input.taskKey} before running verdict --ship`;
+    return failBlockers(`cannot classify ship path: ${why}`, fix);
+  }
+  let chosen = input.openPrs[0]!;
+  if (input.openPrs.length > 1) {
+    const exact = input.openPrs.filter((pr) => pr.headSha?.toLowerCase() === input.head);
+    if (exact.length !== 1) {
+      return failBlockers(
+        `cannot classify ship path: ${input.taskKey} has ${input.openPrs.length} open PRs (${input.openPrs.map((pr) => `#${pr.number}`).join(", ")})`,
+        "close or detach the extra PR so one open PR matches the reviewed head",
+      );
+    }
+    chosen = exact[0]!;
+  }
+  return {
+    ok: true,
+    path: "pr",
+    repo: input.prRepo,
+    targetBranch: chosen.baseBranch || input.fallbackTarget || "main",
+    pr: chosen,
+    crewBranch: input.crewBranch,
+  };
+}
+
+// ── Service: classify, capture, live review, and on-demand diff ────────
+
+export type ShipService = ReturnType<typeof createShipService>;
+
 export function createShipService(provider: ShipDataProvider) {
-  const patchCache = new Map<string, CachedPatches>();
+  const patchCache = createByteBoundedPatchCache(PATCH_CACHE_MAX_BYTES);
   const reviewCache = new Map<string, { at: number; result: ShipReviewResult }>();
   const inFlightReview = new Map<string, Promise<ShipReviewResult>>();
 
-  function cachePatches(key: string, entry: CachedPatches): void {
-    if (patchCache.has(key)) patchCache.delete(key);
-    patchCache.set(key, entry);
-    if (patchCache.size > PATCH_CACHE_MAX) {
-      const oldest = patchCache.keys().next().value;
-      if (oldest !== undefined) patchCache.delete(oldest);
+  function pruneReviewCache(now: number): void {
+    for (const [key, entry] of reviewCache) {
+      if (now - entry.at >= REVIEW_TTL_MS) reviewCache.delete(key);
+    }
+    while (reviewCache.size > REVIEW_CACHE_MAX) {
+      const oldest = reviewCache.keys().next().value;
+      if (oldest === undefined) break;
+      reviewCache.delete(oldest);
     }
   }
 
-  async function resolveContext(
-    deps: Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks">,
-    captain: Pick<Captain, "threadId">,
-    taskKey: string | null,
-    task: TasksTask | null,
-    head: string,
-    detail: string,
-  ): Promise<{
-    task: TasksTask | null;
-    repo: string | null;
-    prNumber: number | null;
-    taskThreads: { threadId: string; liveStatus: string; presetName?: string }[];
-    comments: { body: string; kind: string; threadId: string | null }[];
-    implementBranch: string | null;
-    implementBaseBranch: string | null;
-    localCwd: string | null;
-  }> {
-    const resolvedTask =
-      task ?? (taskKey === null ? null : await deps.tasks.getTaskByKey(taskKey).catch(() => null));
-    const prefix = taskKey ? taskPrefix(taskKey) : null;
-    const storageRoot = await ensureStorageRoot(deps as CommandDeps).catch(() => null);
-    const repoDoc =
-      storageRoot !== null && prefix !== null
-        ? deps.drive.read(join(storageRoot, captain.threadId, "repos", `${prefix}.md`))
-        : null;
-    let repo = parseRepoFromDrive(repoDoc);
-    let prNumber = parsePrNumberFromText(detail);
-
-    const [taskThreads, comments, taskPrs] =
-      resolvedTask === null
-        ? [[], [], []]
-        : await Promise.all([
-            deps.tasks.taskThreads(resolvedTask.id).catch(() => []),
-            deps.tasks.listComments(resolvedTask.id).catch(() => []),
-            deps.tasks.listTaskPullRequests(resolvedTask.id).catch(() => []),
-          ]);
-
-    if (taskPrs.length > 0) {
-      const chosen =
-        (prNumber === null ? undefined : taskPrs.find((pr) => pr.number === prNumber)) ??
-        taskPrs.find((pr) => pr.state === "open" || pr.state === "draft") ??
-        taskPrs[0];
-      if (chosen !== undefined) {
-        const parsed = parseRepoFromPrUrl(chosen.url);
-        if (parsed !== null) {
-          repo = parsed.repo;
-          prNumber = parsed.number;
-        }
-      }
+  function evictAsk(askId: string): void {
+    const prefix = `${askId}:`;
+    for (const key of reviewCache.keys()) {
+      if (key.startsWith(prefix)) reviewCache.delete(key);
     }
-
-    // Locate Implement crew thread for direct-ship baseBranch / branch-head check / local cwd.
-    let implementBranch: string | null = null;
-    let implementBaseBranch: string | null = null;
-    let localCwd: string | null = null;
-    const implementThread = taskThreads.find((t) => {
-      const stored = deps.store.crewRole(t.threadId);
-      const role = stored?.role ?? (t.presetName ? roleOfPreset(t.presetName) : null);
-      return role === "implement";
-    });
-    if (implementThread !== undefined) {
-      const stored = deps.store.crewRole(implementThread.threadId);
-      implementBaseBranch = stored?.baseBranch ?? null;
-      const threadInfo = await deps.bb.sdk.threads
-        .get({ threadId: implementThread.threadId })
-        .catch(() => null);
-      const raw = threadInfo as {
-        environmentBranchName?: string | null;
-        environment?: { cwd?: string | null; branchName?: string | null } | null;
-      } | null;
-      implementBranch = raw?.environmentBranchName ?? raw?.environment?.branchName ?? null;
-      localCwd = raw?.environment?.cwd ?? null;
-    }
-
-    return {
-      task: resolvedTask,
-      repo,
-      prNumber,
-      taskThreads,
-      comments,
-      implementBranch,
-      implementBaseBranch,
-      localCwd,
-    };
   }
 
-  async function readImplementThread(
-    deps: Pick<CommandDeps, "bb" | "store">,
-    taskThreads: readonly { threadId: string; presetName?: string }[],
-  ): Promise<{
-    implementBranch: string | null;
-    implementBaseBranch: string | null;
-    localCwd: string | null;
-  }> {
-    const implementThread = taskThreads.find((t) => {
-      const stored = deps.store.crewRole(t.threadId);
-      const role = stored?.role ?? (t.presetName ? roleOfPreset(t.presetName) : null);
-      return role === "implement";
-    });
-    if (implementThread === undefined) {
-      return { implementBranch: null, implementBaseBranch: null, localCwd: null };
-    }
-    const stored = deps.store.crewRole(implementThread.threadId);
-    const threadInfo = await deps.bb.sdk.threads
-      .get({ threadId: implementThread.threadId })
-      .catch(() => null);
-    const raw = threadInfo as {
-      environmentBranchName?: string | null;
-      environment?: { cwd?: string | null; branchName?: string | null } | null;
-    } | null;
-    return {
-      implementBranch: raw?.environmentBranchName ?? raw?.environment?.branchName ?? null,
-      implementBaseBranch: stored?.baseBranch ?? null,
-      localCwd: raw?.environment?.cwd ?? null,
-    };
-  }
-
-  /**
-   * Classifies a task's ship path (`pr` vs `direct`) using `captain-ship`'s exact
-   * rules: `repos/<KEY>.md`, `gh repo view`, fork check, the direct-ship list,
-   * the brief's `Remote:` line, and open PRs. Never trusts `--reason`.
-   */
   async function classifyShipPath(
-    deps: Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks">,
+    deps: ShipDeps,
     captain: Pick<Captain, "threadId">,
     input: { task: TasksTask; head: string },
+    signal: AbortSignal,
   ): Promise<ShipClassification> {
     const head = input.head.toLowerCase();
-    const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
-    const prefix = taskPrefix(input.task.key);
-    const storageRoot = await ensureStorageRoot(deps as CommandDeps).catch(() => null);
-    const repoPath = prefix === null ? "repos/<KEY>.md" : `repos/${prefix}.md`;
-    const repoDoc =
-      storageRoot !== null && prefix !== null
-        ? deps.drive.read(join(storageRoot, captain.threadId, "repos", `${prefix}.md`))
-        : null;
-    const repoLines = parseRepoLinesFromDrive(repoDoc);
-    if (repoLines.length === 0) {
-      return {
-        ok: false,
-        blockers: [
-          {
-            reason: `cannot classify ship path: ${repoPath} has no Repo: <owner>/<repo> line`,
-            fix: `write one "Repo: <owner>/<repo>" line to ${repoPath} in the Captain's Drive`,
-          },
-        ],
-      };
+    const { repoPath, lines } = await readDriveRepoLines(deps, captain.threadId, input.task.key);
+    if (lines.length === 0) {
+      return failBlockers(
+        `cannot classify ship path: ${repoPath} has no Repo: <owner>/<repo> line`,
+        `write one "Repo: <owner>/<repo>" line to ${repoPath} in the Captain's Drive`,
+      );
     }
-    if (repoLines.length > 1) {
-      return {
-        ok: false,
-        blockers: [
-          {
-            reason: `cannot classify ship path: ${repoPath} has ${repoLines.length} Repo: lines`,
-            fix: `keep a single "Repo: <owner>/<repo>" line in ${repoPath}`,
-          },
-        ],
-      };
+    if (lines.length > 1) {
+      return failBlockers(
+        `cannot classify ship path: ${repoPath} has ${lines.length} Repo: lines`,
+        `keep a single "Repo: <owner>/<repo>" line in ${repoPath}`,
+      );
     }
-    const configuredRepo = repoLines[0]!;
-
+    const configuredRepo = lines[0]!;
     let repoInfo: ShipRepoInfo;
     try {
       repoInfo = await provider.readRepoInfo(configuredRepo, signal);
     } catch (error) {
-      return {
-        ok: false,
-        blockers: [
-          {
-            reason: `cannot classify ship path: gh repo view ${configuredRepo} failed (${(error as Error).message})`,
-            fix: `check gh auth and "Repo: ${configuredRepo}" in ${repoPath}`,
-          },
-        ],
-      };
+      return failBlockers(
+        `cannot classify ship path: gh repo view ${configuredRepo} failed (${(error as Error).message})`,
+        `check gh auth and "Repo: ${configuredRepo}" in ${repoPath}`,
+      );
     }
-
     const prRepo =
       repoInfo.isFork && repoInfo.parent !== null ? repoInfo.parent : repoInfo.nameWithOwner;
-    const repoAllowsDirect = isDirectShipRepo(repoInfo);
-    const briefDirect = briefRemoteSaysDirectShip(input.task.description);
-    const briefTarget = parseBriefTargetBranch(input.task.description);
 
-    const [taskThreads, taskPrsResult] = await Promise.all([
-      deps.tasks.taskThreads(input.task.id).catch(() => []),
-      deps.tasks.listTaskPullRequests(input.task.id).then(
-        (prs) => ({ ok: true as const, prs }),
-        (error: unknown) => ({ ok: false as const, error }),
-      ),
-    ]);
-    if (!taskPrsResult.ok) {
-      return {
-        ok: false,
-        blockers: [
-          {
-            reason: `cannot classify ship path: could not read pull requests for ${input.task.key} (${(taskPrsResult.error as Error).message})`,
-            fix: "retry once Tasks is reachable",
-          },
-        ],
-      };
+    let prResult: Awaited<ReturnType<CommandDeps["tasks"]["listTaskPullRequests"]>>;
+    try {
+      prResult = await deps.tasks.listTaskPullRequests(input.task.id);
+    } catch (error) {
+      return failBlockers(
+        `cannot classify ship path: could not read pull requests for ${input.task.key} (${(error as Error).message})`,
+        "retry once Tasks is reachable",
+      );
     }
-    const { implementBaseBranch } = await readImplementThread(deps, taskThreads);
-    const fallbackTarget = briefTarget ?? implementBaseBranch ?? repoInfo.defaultBranch;
-
-    const openPrs: { pr: ShipPullRequest; repo: string }[] = [];
-    for (const attached of taskPrsResult.prs) {
-      const normalizedState = attached.state.trim().toLowerCase();
-      if (normalizedState === "merged" || normalizedState === "closed") continue;
-      const parsed = parseRepoFromPrUrl(attached.url);
-      const attachedRepo = parsed?.repo ?? prRepo;
-      const livePr = await provider
-        .readPullRequest(attachedRepo, attached.number, signal)
-        .catch(() => null);
-      if (livePr !== null) {
-        if (livePr.state === "open" || livePr.state === "draft") {
-          openPrs.push({ pr: livePr, repo: attachedRepo });
-        }
-      } else if (normalizedState === "open" || normalizedState === "draft") {
-        openPrs.push({
-          pr: {
-            number: attached.number,
-            title: attached.title,
-            url: attached.url,
-            state: normalizedState === "draft" ? "draft" : "open",
-            baseBranch: fallbackTarget ?? "main",
-            headSha: null,
-          },
-          repo: attachedRepo,
-        });
-      }
+    if (prResult.unavailableThreadIds.length > 0) {
+      return failBlockers(
+        `cannot classify ship path: pull request lookup unavailable for ${prResult.unavailableThreadIds.join(", ")}`,
+        "retry once the crew host is reachable",
+      );
     }
+    const attached = await resolveAttachedOpenPrs(
+      provider,
+      prResult.pullRequests,
+      prRepo,
+      input.task.key,
+      signal,
+    );
+    if (!attached.ok) return attached;
 
+    const openPrs = [...attached.openPrs];
     if (openPrs.length === 0) {
-      const found = await provider.findPullRequestForHead(prRepo, head, signal).catch(() => null);
+      let found: ShipPullRequest | null;
+      try {
+        found = await provider.findPullRequestForHead(prRepo, head, signal);
+      } catch (error) {
+        return failBlockers(
+          `cannot classify ship path: gh pr list on ${prRepo} failed (${(error as Error).message})`,
+          `check gh auth and retry on ${prRepo}`,
+        );
+      }
       if (found !== null && (found.state === "open" || found.state === "draft")) {
-        openPrs.push({ pr: found, repo: prRepo });
+        openPrs.push(found);
       }
     }
 
-    if (repoAllowsDirect && briefDirect && openPrs.length === 0) {
-      if (fallbackTarget === null) {
-        return {
-          ok: false,
-          blockers: [
-            {
-              reason: `cannot classify ship path: direct ship for ${input.task.key} has no target branch`,
-              fix: `add "Target branch: <branch>" to ${input.task.key}'s brief`,
-            },
-          ],
-        };
-      }
-      return {
-        ok: true,
-        path: "direct",
-        repo: repoInfo.nameWithOwner,
-        targetBranch: fallbackTarget,
-        pr: null,
-      };
+    const crewInfo = await readTaskCrewInfo(deps, captain.threadId, input.task.key);
+    const fallbackTarget =
+      parseBriefTargetBranch(input.task.description) ??
+      crewInfo.implementBaseBranch ??
+      repoInfo.defaultBranch;
+
+    return pickDirectOrPrPath({
+      taskKey: input.task.key,
+      head,
+      repoInfo,
+      prRepo,
+      briefDirect: briefRemoteSaysDirectShip(input.task.description),
+      fallbackTarget,
+      crewBranch: crewInfo.crewBranch,
+      openPrs,
+    });
+  }
+
+  async function verifyDirectBranchPushed(
+    repo: string,
+    targetBranch: string,
+    crewBranch: string | null,
+    head: string,
+    signal: AbortSignal,
+  ): Promise<
+    { ok: true; headMoved: ShipHeadMoved | null } | Extract<ShipClassification, { ok: false }>
+  > {
+    if (crewBranch === null || crewBranch === targetBranch) {
+      return { ok: true, headMoved: null };
+    }
+    let remoteHead: string | null;
+    try {
+      remoteHead = await provider.readBranchHead(repo, crewBranch, signal);
+    } catch (error) {
+      return failBlockers(
+        `cannot open ship ask: could not read branch ${crewBranch} on ${repo} (${(error as Error).message})`,
+        `push ${crewBranch} to ${repo} and retry`,
+      );
+    }
+    if (remoteHead === null) {
+      return failBlockers(
+        `cannot open ship ask: crew-branch-missing — branch ${crewBranch} is not pushed to ${repo}`,
+        `push ${crewBranch} at ${head} to ${repo} before running verdict --ship`,
+      );
+    }
+    const headMoved: ShipHeadMoved | null =
+      remoteHead.toLowerCase() === head
+        ? null
+        : { currentHead: remoteHead.toLowerCase(), source: "branch" };
+    return { ok: true, headMoved };
+  }
+
+  async function captureSnapshot(
+    deps: ShipDeps,
+    captain: Pick<Captain, "threadId">,
+    input: {
+      task: TasksTask;
+      head: string;
+      verdict: ShipVerdict;
+      classified: Extract<ShipClassification, { ok: true }>;
+      detail: string;
+    },
+    signal: AbortSignal,
+  ): Promise<{ ok: true; summary: ShipSummary } | Extract<ShipClassification, { ok: false }>> {
+    const head = input.head.toLowerCase();
+    const { classified } = input;
+    let headMoved: ShipHeadMoved | null = null;
+    if (classified.path === "direct") {
+      const pushed = await verifyDirectBranchPushed(
+        classified.repo,
+        classified.targetBranch,
+        classified.crewBranch,
+        head,
+        signal,
+      );
+      if (!pushed.ok) return pushed;
+      headMoved = pushed.headMoved;
+    } else if (classified.pr.headSha !== null && classified.pr.headSha.toLowerCase() !== head) {
+      headMoved = { currentHead: classified.pr.headSha.toLowerCase(), source: "pr" };
     }
 
-    if (openPrs.length === 0) {
-      const why = repoInfo.isFork
-        ? `${repoInfo.nameWithOwner} is a fork (ships by PR to ${prRepo}), and ${input.task.key} has no open PR`
-        : !repoAllowsDirect
-          ? `${repoInfo.nameWithOwner} is not a direct-ship repo (ships by PR), and ${input.task.key} has no open PR`
-          : `${input.task.key}'s brief Remote: line does not say "direct ship" (so it ships by PR), and ${input.task.key} has no open PR`;
-      const fix = repoAllowsDirect
-        ? `open a PR on ${prRepo} and attach it to ${input.task.key}, or set "Remote: direct ship" in the brief`
-        : `open a PR on ${prRepo} and attach it to ${input.task.key} before running verdict --ship`;
-      return {
-        ok: false,
-        blockers: [{ reason: `cannot classify ship path: ${why}`, fix }],
-      };
+    let compare: CompareData;
+    try {
+      compare = await provider.readCompare(classified.repo, classified.targetBranch, head, signal);
+    } catch (error) {
+      const hint =
+        classified.path === "direct"
+          ? `push the reviewed head ${head} to ${classified.repo} and retry`
+          : `check that ${head} and ${classified.targetBranch} exist on ${classified.repo}`;
+      return failBlockers(
+        `cannot capture ship snapshot for ${input.task.key} @${head}: ${(error as Error).message}`,
+        hint,
+      );
     }
 
-    let chosen = openPrs[0]!;
-    if (openPrs.length > 1) {
-      const exactMatches = openPrs.filter((entry) => entry.pr.headSha?.toLowerCase() === head);
-      if (exactMatches.length !== 1) {
-        return {
-          ok: false,
-          blockers: [
-            {
-              reason: `cannot classify ship path: ${input.task.key} has ${openPrs.length} open PRs (${openPrs.map((entry) => `#${entry.pr.number}`).join(", ")})`,
-              fix: "close or detach the extra PR so one open PR matches the reviewed head",
-            },
-          ],
-        };
-      }
-      chosen = exactMatches[0]!;
-    }
+    const [checksResult, comments, crewInfo] = await Promise.all([
+      provider.readChecks(classified.repo, head, signal).then(
+        (checks) => ({ checks, capturedAt: deps.now() as number | null }),
+        () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
+      ),
+      deps.tasks.listComments(input.task.id).catch(() => []),
+      readTaskCrewInfo(deps, captain.threadId, input.task.key),
+    ]);
 
     return {
       ok: true,
-      path: "pr",
-      repo: chosen.repo,
-      targetBranch: chosen.pr.baseBranch || fallbackTarget || "main",
-      pr: chosen.pr,
-    };
-  }
-
-  async function buildSummary(
-    deps: Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks">,
-    captain: Pick<Captain, "threadId">,
-    input: {
-      taskKey: string | null;
-      task?: TasksTask | null;
-      head: string;
-      verdict: ShipVerdict | null;
-      shipPath: ShipPath | null;
-      classified?: Extract<ShipClassification, { ok: true }> | null;
-      detail: string;
-      snapshot: ShipSummary | null;
-    },
-    deadlineMs: number,
-  ): Promise<ShipSummary> {
-    const head = input.head.toLowerCase();
-    const signal = AbortSignal.timeout(deadlineMs);
-    const ctx = await resolveContext(
-      deps,
-      captain,
-      input.taskKey,
-      input.task ?? null,
-      head,
-      input.detail,
-    );
-    const classified = input.classified ?? null;
-    const shipPath: ShipPath | null =
-      classified?.path ?? input.shipPath ?? input.snapshot?.path ?? null;
-    const isDirect = shipPath === "direct";
-    const repo = classified?.repo ?? ctx.repo ?? input.snapshot?.repo ?? null;
-    const prNumber = isDirect
-      ? null
-      : (classified?.pr?.number ?? ctx.prNumber ?? input.snapshot?.pr?.number ?? null);
-    const reviewRounds =
-      countReviewRounds(input.verdict, ctx.taskThreads, ctx.comments, (id) =>
-        deps.store.crewRole(id),
-      ) ??
-      input.snapshot?.reviewRounds ??
-      null;
-    const note = extractShipNote(input.detail, input.verdict);
-
-    let pr: ShipPullRequest | null = isDirect
-      ? null
-      : (classified?.pr ?? input.snapshot?.pr ?? null);
-    let headMoved: ShipHeadMoved | null = null;
-    let targetBranch =
-      classified?.targetBranch ??
-      parseTargetBranchFromText(input.detail) ??
-      parseBriefTargetBranch(ctx.task?.description) ??
-      ctx.implementBaseBranch ??
-      input.snapshot?.targetBranch ??
-      "main";
-
-    if (repo !== null) {
-      if (!isDirect && prNumber !== null) {
-        const livePr = await provider.readPullRequest(repo, prNumber, signal).catch(() => null);
-        if (livePr !== null) {
-          pr = livePr;
-          targetBranch = livePr.baseBranch;
-        }
-      } else if (!isDirect && !isExplicitDirectShip(input.detail) && pr === null) {
-        const foundPr = await provider.findPullRequestForHead(repo, head, signal).catch(() => null);
-        if (foundPr !== null) {
-          pr = foundPr;
-          targetBranch = foundPr.baseBranch;
-        }
-      } else if (
-        pr === null &&
-        classified === null &&
-        parseTargetBranchFromText(input.detail) === null &&
-        parseBriefTargetBranch(ctx.task?.description) === null &&
-        !ctx.implementBaseBranch
-      ) {
-        const defaultBranch = await provider.readDefaultBranch(repo, signal).catch(() => null);
-        if (defaultBranch !== null) targetBranch = defaultBranch;
-      }
-
-      if (!isDirect && pr !== null && pr.headSha !== null && pr.headSha.toLowerCase() !== head) {
-        headMoved = { currentHead: pr.headSha.toLowerCase(), source: "pr" };
-      } else if (
-        (isDirect || pr === null) &&
-        ctx.implementBranch !== null &&
-        ctx.implementBranch !== targetBranch
-      ) {
-        const remoteHead = await provider
-          .readBranchHead(repo, ctx.implementBranch, signal)
-          .catch(() => null);
-        const branchHead =
-          remoteHead ??
-          (ctx.localCwd !== null && provider.readLocalBranchHead !== undefined
-            ? await provider
-                .readLocalBranchHead(ctx.localCwd, ctx.implementBranch, signal)
-                .catch(() => null)
-            : null);
-        if (branchHead !== null && branchHead.toLowerCase() !== head) {
-          headMoved = { currentHead: branchHead.toLowerCase(), source: "branch" };
-        }
-      }
-    } else if (
-      ctx.localCwd !== null &&
-      ctx.implementBranch !== null &&
-      provider.readLocalBranchHead !== undefined
-    ) {
-      const localHead = await provider
-        .readLocalBranchHead(ctx.localCwd, ctx.implementBranch, signal)
-        .catch(() => null);
-      if (localHead !== null && localHead.toLowerCase() !== head) {
-        headMoved = { currentHead: localHead.toLowerCase(), source: "branch" };
-      }
-    }
-
-    const resolvedPath: ShipPath | null = shipPath ?? (pr !== null ? "pr" : null);
-
-    // Fetch commits, files, and checks pinned to the exact recorded `head`.
-    let compare: CompareData | null = null;
-    let compareError: string | null = null;
-    let checks: ShipChecks = input.snapshot?.checks ?? UNAVAILABLE_CHECKS;
-
-    if (repo !== null) {
-      const [compareResult, checksResult] = await Promise.allSettled([
-        provider.readCompare(repo, targetBranch, head, signal),
-        provider.readChecks(repo, head, signal),
-      ]);
-      if (compareResult.status === "fulfilled") {
-        compare = compareResult.value;
-        cachePatches(`${repo}\0${targetBranch}\0${head}`, {
-          files: compare.files,
-          patches: compare.patches,
-        });
-      } else {
-        compareError = (compareResult.reason as Error)?.message ?? "compare failed";
-      }
-      if (checksResult.status === "fulfilled") {
-        checks = checksResult.value;
-      } else if (input.snapshot === null) {
-        checks = UNAVAILABLE_CHECKS;
-      }
-    }
-    if (compare === null && ctx.localCwd !== null && provider.readLocalCompare !== undefined) {
-      try {
-        compare = await provider.readLocalCompare(ctx.localCwd, targetBranch, head, signal);
-        cachePatches(`local:${ctx.localCwd}\0${targetBranch}\0${head}`, {
-          files: compare.files,
-          patches: compare.patches,
-        });
-        compareError = null;
-        if (repo === null) checks = EMPTY_CHECKS;
-      } catch (error) {
-        if (compareError === null) compareError = (error as Error).message;
-        if (repo === null) checks = EMPTY_CHECKS;
-      }
-    } else if (repo === null && compare === null) {
-      compareError = "repository not configured in Drive repos/<KEY>.md";
-      checks = input.snapshot?.checks ?? EMPTY_CHECKS;
-    }
-
-    if (compare !== null) {
-      return {
-        path: resolvedPath,
+      summary: {
+        path: classified.path,
         head,
-        targetBranch,
-        repo,
-        pr,
+        mergeBase: compare.mergeBase,
+        targetBranch: classified.targetBranch,
+        repo: classified.repo,
+        crewBranch: classified.crewBranch,
+        pr: classified.pr,
         verdict: input.verdict,
-        reviewRounds,
-        note,
+        reviewRounds: countReviewRounds(input.verdict, crewInfo.reviewThreadIds, comments),
+        note: extractShipNote(input.detail, input.verdict),
         commits: compare.commits,
         commitsTruncated: compare.commitsTruncated,
         files: compare.files,
         filesTruncated: compare.filesTruncated,
         totalAdditions: compare.totalAdditions,
         totalDeletions: compare.totalDeletions,
-        checks,
+        checks: checksResult.checks,
+        checksCapturedAt: checksResult.capturedAt,
+        checksStale: false,
         headMoved,
         unavailableReason: null,
         diffAvailable: true,
-      };
-    }
-
-    // If live compare failed (e.g. offline or branch rewritten), preserve the captured
-    // snapshot for this exact `head` while updating live `headMoved` / `checks`.
-    if (input.snapshot !== null && input.snapshot.head === head) {
-      return {
-        ...input.snapshot,
-        path: resolvedPath ?? input.snapshot.path,
-        pr: isDirect ? null : (pr ?? input.snapshot.pr),
-        targetBranch,
-        reviewRounds: reviewRounds ?? input.snapshot.reviewRounds,
-        checks,
-        headMoved: headMoved ?? input.snapshot.headMoved,
-      };
-    }
-
-    return {
-      path: resolvedPath,
-      head,
-      targetBranch,
-      repo,
-      pr,
-      verdict: input.verdict,
-      reviewRounds,
-      note,
-      commits: [],
-      commitsTruncated: false,
-      files: [],
-      filesTruncated: false,
-      totalAdditions: 0,
-      totalDeletions: 0,
-      checks,
-      headMoved,
-      unavailableReason: compareError,
-      diffAvailable: false,
+      },
     };
   }
 
-  return {
-    /** Classify the task's ship path (`pr` vs `direct`) using `captain-ship`'s rules. */
-    classify: classifyShipPath,
+  /** One-time backfill for legacy ship rows opened before `ship_data` existed. */
+  async function backfillLegacySnapshot(
+    deps: ShipDeps,
+    captain: Pick<Captain, "threadId">,
+    ask: Ask,
+    signal: AbortSignal,
+  ): Promise<ShipSummary | null> {
+    if (ask.head === null || !FULL_SHA_RE.test(ask.head) || ask.taskKey === null) return null;
+    const head = ask.head.toLowerCase();
+    const { lines } = await readDriveRepoLines(deps, captain.threadId, ask.taskKey);
+    const repo = lines.length === 1 ? (lines[0] ?? null) : null;
+    if (repo === null) return null;
 
-    /** Best-effort snapshot captured when `verdict --ship` opens a ship ask. Never throws. */
-    async capture(
-      deps: Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks">,
+    const isDirect = ask.shipPath === "direct";
+    const prNumber = isDirect ? null : parsePrNumberFromText(ask.detail);
+    let pr: ShipPullRequest | null = null;
+    let targetBranch = parseTargetBranchFromText(ask.detail) ?? "main";
+    if (!isDirect && prNumber !== null) {
+      pr = await provider.readPullRequest(repo, prNumber, signal).catch(() => null);
+      if (pr !== null) targetBranch = pr.baseBranch;
+    }
+
+    const compare = await provider.readCompare(repo, targetBranch, head, signal).catch(() => null);
+    if (compare === null) return null;
+    const checks = await provider.readChecks(repo, head, signal).catch(() => UNAVAILABLE_CHECKS);
+    const crewInfo = await readTaskCrewInfo(deps, captain.threadId, ask.taskKey);
+    const summary: ShipSummary = {
+      path: ask.shipPath ?? (pr !== null ? "pr" : null),
+      head,
+      mergeBase: compare.mergeBase,
+      targetBranch,
+      repo,
+      crewBranch: crewInfo.crewBranch,
+      pr,
+      verdict: ask.verdict,
+      reviewRounds: null,
+      note: extractShipNote(ask.detail, ask.verdict),
+      commits: compare.commits,
+      commitsTruncated: compare.commitsTruncated,
+      files: compare.files,
+      filesTruncated: compare.filesTruncated,
+      totalAdditions: compare.totalAdditions,
+      totalDeletions: compare.totalDeletions,
+      checks,
+      checksCapturedAt: checks.status === "unavailable" ? null : deps.now(),
+      checksStale: false,
+      headMoved: null,
+      unavailableReason: null,
+      diffAvailable: true,
+    };
+    deps.store.setAskShipData(ask.id, JSON.stringify(summary));
+    return summary;
+  }
+
+  /** Refreshes ONLY live head-moved status and CI checks against the immutable snapshot. */
+  async function refreshFromSnapshot(
+    snapshot: ShipSummary,
+    now: number,
+    signal: AbortSignal,
+  ): Promise<ShipSummary> {
+    if (snapshot.repo === null) return snapshot;
+    const [headMoved, checksUpdate] = await Promise.all([
+      readLiveHeadMoved(provider, snapshot, signal),
+      provider.readChecks(snapshot.repo, snapshot.head, signal).then(
+        (checks) => ({ ok: true as const, checks }),
+        () => ({ ok: false as const }),
+      ),
+    ]);
+    const checks = checksUpdate.ok ? checksUpdate.checks : snapshot.checks;
+    const checksCapturedAt = checksUpdate.ok ? now : snapshot.checksCapturedAt;
+    const checksStale = !checksUpdate.ok && snapshot.checks.status !== "unavailable";
+    return {
+      ...snapshot,
+      headMoved: headMoved ?? snapshot.headMoved,
+      checks,
+      checksCapturedAt,
+      checksStale,
+    };
+  }
+
+  async function loadDiffPatches(
+    snapshot: ShipSummary,
+    signal: AbortSignal,
+  ): Promise<{ ok: true; cached: CachedPatches } | { ok: false; reason: string }> {
+    if (snapshot.repo === null) {
+      return { ok: false, reason: "diff source unavailable: snapshot has no repository" };
+    }
+    const baseRef = snapshot.mergeBase ?? snapshot.targetBranch;
+    const key = `${snapshot.repo}\0${baseRef}\0${snapshot.head}`;
+    const existing = patchCache.get(key);
+    if (existing !== undefined) return { ok: true, cached: existing };
+    try {
+      const compare = await provider.readCompare(snapshot.repo, baseRef, snapshot.head, signal);
+      const cached = patchCache.set(key, snapshot.files, compare.patches);
+      return { ok: true, cached };
+    } catch (error) {
+      return { ok: false, reason: (error as Error).message };
+    }
+  }
+
+  return {
+    /** Evict any cached live review result for an ask (call on answer/supersede). */
+    evict: evictAsk,
+
+    /** Classify the ship path AND capture the immutable snapshot before opening a ship ask. */
+    async prepare(
+      deps: ShipDeps,
       captain: Pick<Captain, "threadId">,
       input: {
         task: TasksTask;
         head: string;
         verdict: ShipVerdict;
-        classified: Extract<ShipClassification, { ok: true }>;
-        detail: string;
+        reason: string | null;
       },
-    ): Promise<ShipSummary | null> {
-      try {
-        return await buildSummary(
-          deps,
-          captain,
-          {
-            taskKey: input.task.key,
-            task: input.task,
-            head: input.head,
-            verdict: input.verdict,
-            shipPath: input.classified.path,
-            classified: input.classified,
-            detail: input.detail,
-            snapshot: null,
-          },
-          CAPTURE_DEADLINE_MS,
-        );
-      } catch (error) {
-        deps.bb.log.warn(
-          `ship snapshot capture failed for ${input.task.key} @${input.head}: ${(error as Error).message}`,
-        );
-        return null;
-      }
+    ): Promise<ShipPrepared> {
+      const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
+      const classified = await classifyShipPath(
+        deps,
+        captain,
+        { task: input.task, head: input.head },
+        signal,
+      );
+      if (!classified.ok) return classified;
+      const detail = buildShipDetail(
+        classified,
+        input.head.toLowerCase(),
+        input.verdict,
+        input.reason,
+      );
+      const captured = await captureSnapshot(
+        deps,
+        captain,
+        {
+          task: input.task,
+          head: input.head,
+          verdict: input.verdict,
+          classified,
+          detail,
+        },
+        signal,
+      );
+      if (!captured.ok) return captured;
+      return { ok: true, classified, detail, summary: captured.summary };
     },
 
-    /** Live review read for one ship ask, coalesced and TTL-cached. */
+    /** Live review read for one ship ask: reads snapshot only, refreshes head-moved & checks. */
     async review(
-      deps: Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks" | "now">,
+      deps: ShipDeps,
       captain: Pick<Captain, "threadId">,
       ask: Ask,
     ): Promise<ShipReviewResult> {
@@ -1413,42 +1372,34 @@ export function createShipService(provider: ShipDataProvider) {
       if (ask.head === null || !FULL_SHA_RE.test(ask.head)) {
         return { summary: null, unavailableReason: "ship ask has no recorded full head SHA" };
       }
+      const now = deps.now();
+      pruneReviewCache(now);
       const cacheKey = `${ask.id}:${ask.head}`;
       const cached = reviewCache.get(cacheKey);
-      if (cached !== undefined && deps.now() - cached.at < REVIEW_TTL_MS) {
+      if (cached !== undefined && now - cached.at < REVIEW_TTL_MS) {
         return cached.result;
       }
       const running = inFlightReview.get(cacheKey);
       if (running !== undefined) return running;
 
-      const snapshot = parseStoredShipSummary(ask.shipData, ask.head);
-      const promise = buildSummary(
-        deps,
-        captain,
-        {
-          taskKey: ask.taskKey,
-          head: ask.head,
-          verdict: ask.verdict,
-          shipPath: ask.shipPath,
-          detail: ask.detail,
-          snapshot,
-        },
-        LIVE_DEADLINE_MS,
-      )
-        .then((summary): ShipReviewResult => {
-          // Backfill snapshot once for legacy ship asks opened before ship_data existed.
-          if (ask.shipData === null && summary.files.length > 0) {
-            deps.store.setAskShipData(ask.id, JSON.stringify(summary));
-          }
-          const result: ShipReviewResult = {
-            summary,
-            unavailableReason: summary.unavailableReason,
-          };
-          reviewCache.set(cacheKey, { at: deps.now(), result });
-          return result;
-        })
+      const promise = (async (): Promise<ShipReviewResult> => {
+        const signal = AbortSignal.timeout(LIVE_DEADLINE_MS);
+        const stored =
+          parseStoredShipSummary(ask.shipData, ask.head) ??
+          (await backfillLegacySnapshot(deps, captain, ask, signal));
+        if (stored === null) {
+          return { summary: null, unavailableReason: "ship snapshot unavailable for this ask" };
+        }
+        const summary = await refreshFromSnapshot(stored, deps.now(), signal);
+        const result: ShipReviewResult = {
+          summary,
+          unavailableReason: summary.unavailableReason,
+        };
+        reviewCache.set(cacheKey, { at: deps.now(), result });
+        return result;
+      })()
         .catch((error: unknown): ShipReviewResult => ({
-          summary: snapshot,
+          summary: parseStoredShipSummary(ask.shipData, ask.head),
           unavailableReason: (error as Error).message,
         }))
         .finally(() => {
@@ -1458,9 +1409,9 @@ export function createShipService(provider: ShipDataProvider) {
       return promise;
     },
 
-    /** Unified file patch(es) for one ship ask at its exact recorded head. */
+    /** Unified file patch(es) for one ship ask, pinned to `snapshot.mergeBase..snapshot.head`. */
     async diff(
-      deps: Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks">,
+      deps: ShipDeps,
       captain: Pick<Captain, "threadId">,
       ask: Ask,
       path: string | null,
@@ -1475,145 +1426,140 @@ export function createShipService(provider: ShipDataProvider) {
       }
       const head = ask.head.toLowerCase();
       const signal = AbortSignal.timeout(LIVE_DEADLINE_MS);
-      const snapshot = parseStoredShipSummary(ask.shipData, head);
-      const ctx = await resolveContext(deps, captain, ask.taskKey, null, head, ask.detail);
-      const repo = snapshot?.repo ?? ctx.repo;
-      let targetBranch =
-        snapshot?.targetBranch ??
-        parseTargetBranchFromText(ask.detail) ??
-        ctx.implementBaseBranch ??
-        "main";
-
-      if (repo !== null && snapshot === null && ctx.prNumber !== null) {
-        const pr = await provider.readPullRequest(repo, ctx.prNumber, signal).catch(() => null);
-        if (pr !== null) targetBranch = pr.baseBranch;
-      }
-
-      let cached: CachedPatches | undefined;
-      let compareError: string | null = null;
-      if (repo !== null) {
-        const key = `${repo}\0${targetBranch}\0${head}`;
-        cached = patchCache.get(key);
-        if (cached === undefined) {
-          try {
-            const compare = await provider.readCompare(repo, targetBranch, head, signal);
-            cached = { files: compare.files, patches: compare.patches };
-            cachePatches(key, cached);
-          } catch (error) {
-            compareError = (error as Error).message;
-          }
-        }
-      }
-      if (
-        cached === undefined &&
-        ctx.localCwd !== null &&
-        provider.readLocalCompare !== undefined
-      ) {
-        const key = `local:${ctx.localCwd}\0${targetBranch}\0${head}`;
-        cached = patchCache.get(key);
-        if (cached === undefined) {
-          try {
-            const compare = await provider.readLocalCompare(
-              ctx.localCwd,
-              targetBranch,
-              head,
-              signal,
-            );
-            cached = { files: compare.files, patches: compare.patches };
-            cachePatches(key, cached);
-          } catch (error) {
-            if (compareError === null) compareError = (error as Error).message;
-          }
-        }
-      }
-      if (cached === undefined) {
+      const snapshot =
+        parseStoredShipSummary(ask.shipData, head) ??
+        (await backfillLegacySnapshot(deps, captain, ask, signal));
+      if (snapshot === null) {
         return {
           head,
           files: [],
           truncated: false,
-          unavailableReason: compareError ?? "diff source unavailable for this ask",
+          unavailableReason: "ship snapshot unavailable for this ask",
         };
       }
-
-      if (path !== null) {
-        const file = cached.files.find((entry) => entry.path === path);
-        if (file === undefined) {
-          return {
-            head,
-            files: [],
-            truncated: false,
-            unavailableReason: `${path} was not changed at ${head.slice(0, 7)}`,
-          };
-        }
-        let patch = cached.patches.get(file.path) ?? null;
-        if (patch === null && !file.binary && repo !== null) {
-          patch = await provider
-            .readFilePatch(repo, targetBranch, head, file.path, signal)
-            .catch(() => null);
-        }
-        return {
-          head,
-          files: [
-            {
-              ...file,
-              patch,
-              truncated: false,
-              unavailableReason: file.binary
-                ? null
-                : patch === null
-                  ? "Diff too large or unavailable from GitHub"
-                  : null,
-            },
-          ],
-          truncated: false,
-          unavailableReason: null,
-        };
+      const loaded = await loadDiffPatches(snapshot, signal);
+      if (!loaded.ok) {
+        return { head, files: [], truncated: false, unavailableReason: loaded.reason };
       }
+      return buildDiffResult({
+        provider,
+        snapshot,
+        cached: loaded.cached,
+        path,
+        signal,
+      });
+    },
 
-      // Whole diff: enforce cumulative byte budget so huge PRs stay responsive.
-      const files: ShipFilePatch[] = [];
-      let usedBytes = 0;
-      let truncated = false;
-      for (const file of cached.files) {
-        const rawPatch = cached.patches.get(file.path) ?? null;
-        if (file.binary) {
-          files.push({
-            ...file,
-            patch: null,
-            truncated: false,
-            unavailableReason: null,
-          });
-          continue;
-        }
-        if (rawPatch === null) {
-          files.push({
-            ...file,
-            patch: null,
-            truncated: true,
-            unavailableReason: "Open this file individually to load its diff",
-          });
-          continue;
-        }
-        const bytes = Buffer.byteLength(rawPatch, "utf8");
-        if (usedBytes + bytes > DIFF_BUDGET_BYTES && files.length > 0) {
-          truncated = true;
-          files.push({
-            ...file,
-            patch: null,
-            truncated: true,
-            unavailableReason: "Skipped from combined diff to stay fast; open this file to inspect",
-          });
-          continue;
-        }
-        usedBytes += bytes;
-        files.push({
-          ...file,
-          patch: rawPatch,
-          truncated: false,
-          unavailableReason: null,
-        });
-      }
-      return { head, files, truncated, unavailableReason: null };
+    /** Exposed for unit tests verifying byte-bounded patch cache eviction. */
+    get patchCacheBytes(): number {
+      return patchCache.totalBytes;
     },
   };
+}
+
+async function readLiveHeadMoved(
+  provider: ShipDataProvider,
+  snapshot: ShipSummary,
+  signal: AbortSignal,
+): Promise<ShipHeadMoved | null> {
+  if (snapshot.repo === null) return null;
+  if (snapshot.path !== "direct" && snapshot.pr !== null) {
+    const livePr = await provider
+      .readPullRequest(snapshot.repo, snapshot.pr.number, signal)
+      .catch(() => null);
+    if (livePr?.headSha != null && livePr.headSha.toLowerCase() !== snapshot.head) {
+      return { currentHead: livePr.headSha.toLowerCase(), source: "pr" };
+    }
+    return null;
+  }
+  if (snapshot.crewBranch !== null && snapshot.crewBranch !== snapshot.targetBranch) {
+    const branchHead = await provider
+      .readBranchHead(snapshot.repo, snapshot.crewBranch, signal)
+      .catch(() => null);
+    if (branchHead !== null && branchHead.toLowerCase() !== snapshot.head) {
+      return { currentHead: branchHead.toLowerCase(), source: "branch" };
+    }
+  }
+  return null;
+}
+
+async function buildSingleFileDiff(input: {
+  provider: ShipDataProvider;
+  snapshot: ShipSummary;
+  cached: CachedPatches;
+  path: string;
+  baseRef: string;
+  signal: AbortSignal;
+}): Promise<ShipDiffResult> {
+  const { provider, snapshot, cached, path, baseRef, signal } = input;
+  const meta = snapshot.files.find((file) => file.path === path);
+  if (meta === undefined) {
+    return {
+      head: snapshot.head,
+      files: [],
+      truncated: false,
+      unavailableReason: `file ${path} is not in this ask's snapshot`,
+    };
+  }
+  let patch = cached.patches.get(path) ?? null;
+  if (patch === null && !meta.binary && snapshot.repo !== null) {
+    patch = await provider
+      .readFilePatch(snapshot.repo, baseRef, snapshot.head, path, signal)
+      .catch(() => null);
+  }
+  const unavailableReason =
+    patch === null && !meta.binary ? "patch unavailable for this file" : null;
+  return {
+    head: snapshot.head,
+    files: [{ ...meta, patch, truncated: false, unavailableReason }],
+    truncated: false,
+    unavailableReason: null,
+  };
+}
+
+function buildCombinedDiff(snapshot: ShipSummary, cached: CachedPatches): ShipDiffResult {
+  let budget = 0;
+  let truncated = false;
+  const files: ShipFilePatch[] = [];
+  for (const file of snapshot.files) {
+    const rawPatch = cached.patches.get(file.path) ?? null;
+    if (rawPatch === null || file.binary) {
+      files.push({
+        ...file,
+        patch: null,
+        truncated: false,
+        unavailableReason: file.binary ? null : "patch omitted by compare; open file to load",
+      });
+      continue;
+    }
+    const bytes = Buffer.byteLength(rawPatch, "utf8");
+    if (budget + bytes > DIFF_BUDGET_BYTES && files.length > 0) {
+      truncated = true;
+      files.push({
+        ...file,
+        patch: null,
+        truncated: true,
+        unavailableReason: "omitted from combined diff (size limit); open file to load",
+      });
+      continue;
+    }
+    budget += bytes;
+    files.push({ ...file, patch: rawPatch, truncated: false, unavailableReason: null });
+  }
+  return { head: snapshot.head, files, truncated, unavailableReason: null };
+}
+
+async function buildDiffResult(input: {
+  provider: ShipDataProvider;
+  snapshot: ShipSummary;
+  cached: CachedPatches;
+  path: string | null;
+  signal: AbortSignal;
+}): Promise<ShipDiffResult> {
+  const { provider, snapshot, cached, path, signal } = input;
+  if (path !== null) {
+    const baseRef = snapshot.mergeBase ?? snapshot.targetBranch;
+    return buildSingleFileDiff({ provider, snapshot, cached, path, baseRef, signal });
+  }
+  return buildCombinedDiff(snapshot, cached);
 }

@@ -36,7 +36,7 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
-import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER } from "../contract/ship.ts";
+import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Badge } from "./components/ui/badge.tsx";
@@ -61,7 +61,8 @@ const MOBILE_ANSWER =
   "max-sm:h-auto max-sm:px-2 max-sm:py-2 max-sm:leading-4 max-sm:whitespace-normal";
 const ANSWER_ROW =
   "col-start-2 flex min-w-0 items-start gap-1.5 max-sm:col-span-2 max-sm:col-start-1";
-const HORIZONTAL_SCROLL = "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+export const HORIZONTAL_SCROLL =
+  "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 export const CAPTAIN_OVERVIEW_TAB = {
   id: "overview",
   context: { kind: "thread" },
@@ -205,10 +206,27 @@ function Queue({
       node.focus();
     }
   }, []);
+  const shipAskId = item?.kind === "ask" && item.askKind === "ship" ? item.id : null;
+  const shipReviewInput = useMemo(
+    () => ({ captainId, askId: shipAskId ?? "a0" }),
+    [captainId, shipAskId],
+  );
+  const shipReview = useRpcQuery({
+    contract: captainContract,
+    method: "shipReview",
+    input: shipReviewInput,
+    enabled: shipAskId !== null,
+  });
+  const shipCaution =
+    shipAskId !== null &&
+    isShipCaution(
+      shipReview.data?.summary ?? (item?.kind === "ask" ? item.ship : null),
+      shipReview.error?.message ?? shipReview.data?.unavailableReason ?? null,
+    );
   const actions =
     item === undefined || sending || pending
       ? []
-      : itemActions(item, { answer, navigate, sdk, fail });
+      : itemActions(item, { answer, navigate, sdk, fail, shipCaution });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabs = tabs.length > 1 || kind !== "plan" || laterCount > 0;
   const detail = item?.kind === "blocked" ? null : item?.detail;
@@ -236,6 +254,7 @@ function Queue({
     toggleGone.current = true;
   }, [root]);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (!event.currentTarget.contains(event.target as Node)) return;
     if (!keyboardFocus.current || other !== null) return;
     const swallow = toggleGone.current && event.key === "Enter";
     toggleGone.current = false;
@@ -265,6 +284,7 @@ function Queue({
     "data-bb-plugin": "captain",
     "data-bb-plugin-scope-captain": "",
     onFocus: (event: FocusEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.target as Node)) return;
       keyboardFocus.current = event.target.matches(":focus-visible");
     },
     onPointerDownCapture: () => {
@@ -334,6 +354,8 @@ function Queue({
             key={item.key}
             captainId={captainId}
             item={item}
+            review={shipReview}
+            caution={shipCaution}
             disabled={sending || pending}
             onAnswer={(choice) => void answer(item.id, choice)}
           />
@@ -466,17 +488,23 @@ function AnswerRow({
     );
   }
   const showOther = item.kind === "ask" && kind !== "ship";
+  const compactShipRow = kind === "ship";
   return (
     <div
       data-captain-answer-row=""
-      className={cn(ANSWER_ROW, "max-sm:flex-wrap max-sm:justify-end")}
+      className={cn(
+        ANSWER_ROW,
+        compactShipRow ? "flex-nowrap items-center" : "max-sm:flex-wrap max-sm:justify-end",
+      )}
     >
       {actions.length > 0 || plan ? (
         <div
           data-captain-answers=""
           className={cn(
             HORIZONTAL_SCROLL,
-            "-m-0.5 flex min-w-0 items-center gap-1.5 p-0.5 max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:overflow-visible max-sm:p-0",
+            compactShipRow
+              ? "-m-0.5 flex shrink-0 items-center gap-1.5 p-0.5"
+              : "-m-0.5 flex min-w-0 items-center gap-1.5 p-0.5 max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:overflow-visible max-sm:p-0",
           )}
         >
           {actions.map((action, index) => (
@@ -504,9 +532,8 @@ function AnswerRow({
         variant="outline"
         className={cn(
           TAP,
-          MOBILE_ANSWER,
           surface.bannerHover,
-          "text-muted-foreground hover:text-foreground",
+          "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
         )}
         aria-keyshortcuts="L"
         aria-description="Hide for an hour without answering"
@@ -664,6 +691,7 @@ function shortcut(
 ): (() => void) | undefined {
   if (event.metaKey || event.ctrlKey || event.altKey) return undefined;
   const target = event.target as HTMLElement;
+  if (!event.currentTarget.contains(target)) return undefined;
   if (document.activeElement !== target) return undefined;
   if (target.matches("input, textarea, select, [contenteditable]")) return undefined;
   const key = event.key.toLowerCase();
@@ -1070,6 +1098,7 @@ export function itemActions(
     navigate: ReturnType<typeof useBbNavigate>;
     sdk: ReturnType<typeof useSdk>;
     fail: (error: unknown) => void;
+    shipCaution?: boolean;
   },
 ): Action[] {
   switch (item.kind) {
@@ -1077,6 +1106,7 @@ export function itemActions(
       return item.options.map((option, index) => {
         const keyHint = index < 9 ? ` (${index + 1})` : "";
         if (item.askKind === "ship" && isShipApproval(option)) {
+          const caution = ctx.shipCaution ?? isShipCaution(item.ship);
           const shipHint =
             item.ship?.path === "direct" || item.shipPath === "direct"
               ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
@@ -1086,8 +1116,8 @@ export function itemActions(
           return {
             label: SHIP_ANSWER,
             run: () => ctx.answer(item.id, SHIP_ANSWER),
-            primary: index === 0,
-            recommended: index === 0,
+            primary: index === 0 && !caution,
+            recommended: index === 0 && !caution,
             tooltip: `Ship — ${shipHint}${keyHint}`,
           };
         }

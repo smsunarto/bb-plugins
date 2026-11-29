@@ -14,8 +14,8 @@ import { ASK_KINDS } from "./queue.ts";
 import {
   shipDiffResultSchema,
   shipPathSchema,
+  shipPreviewSchema,
   shipReviewResultSchema,
-  shipSummarySchema,
 } from "./ship.ts";
 import {
   ROUTINE_ACTIONS,
@@ -46,7 +46,7 @@ const askItem = z
     head: z.string().nullable().optional(),
     verdict: z.enum(["passed", "skipped"]).nullable().optional(),
     shipPath: shipPathSchema.nullable().optional(),
-    ship: shipSummarySchema.nullable().optional(),
+    ship: shipPreviewSchema.nullable().optional(),
     ...defer,
   })
   .strict();

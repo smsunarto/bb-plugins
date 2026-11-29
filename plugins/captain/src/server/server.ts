@@ -46,16 +46,14 @@ export type StartOptions = {
   shipData?: ShipDataProvider;
 };
 
-/** Wires the plugin; holds no logic of its own. Returns the parts tests drive. */
-export async function start(bb: BbPluginApi, options: StartOptions = {}) {
-  const store = openStore(bb);
-  const registry = createRegistry(store);
-  const drive = createDrive();
-  const files = instructionFiles(import.meta.url);
-  const tasks = createTasksClient(bb, options.tasksDeadlineMs);
-  const fields = createFields(tasks);
-  const now = options.now ?? Date.now;
-  const routines = createRoutines({
+function buildRoutineConfig(
+  bb: BbPluginApi,
+  store: ReturnType<typeof openStore>,
+  files: ReturnType<typeof instructionFiles>,
+  now: () => number,
+  options: StartOptions,
+) {
+  return {
     bb,
     store,
     files,
@@ -68,7 +66,29 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
       ? {}
       : { threadDeadlineMs: options.threadDeadlineMs }),
     defaultTimezone: options.defaultTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-  });
+  };
+}
+
+function buildCheckOptions(options: StartOptions): CheckOptions {
+  return {
+    ...(options.pokeDebounceMs === undefined ? {} : { pokeDebounceMs: options.pokeDebounceMs }),
+    ...(options.captainDeadlineMs === undefined
+      ? {}
+      : { captainDeadlineMs: options.captainDeadlineMs }),
+    ...(options.fallbackCheck === undefined ? {} : { fallback: options.fallbackCheck }),
+  };
+}
+
+/** Wires the plugin; holds no logic of its own. Returns the parts tests drive. */
+export async function start(bb: BbPluginApi, options: StartOptions = {}) {
+  const store = openStore(bb);
+  const registry = createRegistry(store);
+  const drive = createDrive();
+  const files = instructionFiles(import.meta.url);
+  const tasks = createTasksClient(bb, options.tasksDeadlineMs);
+  const fields = createFields(tasks);
+  const now = options.now ?? Date.now;
+  const routines = createRoutines(buildRoutineConfig(bb, store, files, now, options));
   const deps: CommandDeps = {
     bb,
     registry,
@@ -84,13 +104,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     routines,
     ship: createShipService(options.shipData ?? createShipDataProvider()),
   };
-  const check = createCheck(deps, {
-    ...(options.pokeDebounceMs === undefined ? {} : { pokeDebounceMs: options.pokeDebounceMs }),
-    ...(options.captainDeadlineMs === undefined
-      ? {}
-      : { captainDeadlineMs: options.captainDeadlineMs }),
-    ...(options.fallbackCheck === undefined ? {} : { fallback: options.fallbackCheck }),
-  });
+  const check = createCheck(deps, buildCheckOptions(options));
 
   bb.agents.configure((context) => {
     // A thread bb is building a session for can take an instruction notice it refused before.
@@ -154,6 +168,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     files,
     check,
     routines,
+    ship: deps.ship,
     ready,
     fieldsReady,
     audienceReady,

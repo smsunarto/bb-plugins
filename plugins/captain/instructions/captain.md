@@ -58,7 +58,7 @@ A wake line reads `[tasks] <key> <first line> · <thread> <role> · <attachment 
 - The task's state: `bb captain status` for its row, verdict and recorded head.
 - Check inline when that is one or two calls; otherwise hand the check to a background subagent with the brief's done-means, the path and the branch.
 - Before calling crew behavior a rule break, read what the task's brief (especially `Remote:` and `Rules`) actually told them.
-- Record a verdict only after you checked the report: `bb captain verdict <task> review passed --head <sha>`, or `review findings --head <sha>`. Add `--ship --reason "<ship path and branch>"` to a passed review to open its ship ask in the same call; `--ship` needs the full 40-hex `--head`, and `captain-ship` defines the reason.
+- Record a verdict only after you checked the report: `bb captain verdict <task> review passed --head <sha>`, or `review findings --head <sha>`. Add `--ship` to a passed review to open its ship ask in the same call; `--ship` needs the full 40-hex `--head` and classifies the ship path automatically (`--reason` is optional).
 - Implementation is ready only when its `review` verdict is `passed`, or `skipped` with `--reason "<why>"` under the skip rule in `captain-review-loop`.
 
 ## Task status

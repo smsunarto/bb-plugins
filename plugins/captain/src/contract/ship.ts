@@ -1,8 +1,9 @@
 /**
  * Shared contract types and schemas for a ship ask's reviewable work: PR or
- * direct-ship target, commits and changed files pinned to the ask's recorded
- * head, verification verdict/rounds, CI checks at that head, and on-demand
- * file patches. Pure, so both app and server import it.
+ * direct-ship path, commits and changed files pinned to the ask's recorded
+ * head and merge-base, verification verdict/rounds, CI checks at that head,
+ * slim queue previews, and on-demand file patches. Pure, so both app and
+ * server import it.
  */
 import { z } from "zod";
 
@@ -17,6 +18,11 @@ const LEGACY_SHIP_ANSWER = "Merge" as const;
 export function isShipApproval(answer: string | null | undefined): boolean {
   return answer === SHIP_ANSWER || answer === LEGACY_SHIP_ANSWER;
 }
+
+const httpsUrlSchema = z
+  .string()
+  .url()
+  .refine((value) => value.startsWith("https://"), "HTTPS URL required");
 
 export const shipPathSchema = z.enum(["pr", "direct"]);
 export type ShipPath = z.infer<typeof shipPathSchema>;
@@ -48,7 +54,7 @@ export const shipPullRequestSchema = z
   .object({
     number: z.number().int().positive(),
     title: z.string(),
-    url: z.string().url(),
+    url: httpsUrlSchema,
     state: z.enum(["open", "draft", "merged", "closed"]),
     baseBranch: z.string(),
     headSha: z.string().nullable(),
@@ -60,7 +66,7 @@ export const shipCheckItemSchema = z
   .object({
     name: z.string(),
     state: z.enum(["passed", "pending", "failed", "neutral"]),
-    url: z.string().nullable(),
+    url: httpsUrlSchema.nullable(),
   })
   .strict();
 export type ShipCheckItem = z.infer<typeof shipCheckItemSchema>;
@@ -89,8 +95,10 @@ export const shipSummarySchema = z
   .object({
     path: shipPathSchema.nullable(),
     head: z.string().regex(FULL_SHA_RE),
+    mergeBase: z.string().regex(FULL_SHA_RE).nullable(),
     targetBranch: z.string(),
     repo: z.string().nullable(),
+    crewBranch: z.string().nullable(),
     pr: shipPullRequestSchema.nullable(),
     verdict: z.enum(["passed", "skipped"]).nullable(),
     reviewRounds: z.number().int().nonnegative().nullable(),
@@ -102,12 +110,74 @@ export const shipSummarySchema = z
     totalAdditions: z.number().int().nonnegative(),
     totalDeletions: z.number().int().nonnegative(),
     checks: shipChecksSchema,
+    checksCapturedAt: z.number().nullable(),
+    checksStale: z.boolean(),
     headMoved: shipHeadMovedSchema.nullable(),
     unavailableReason: z.string().nullable(),
     diffAvailable: z.boolean(),
   })
   .strict();
 export type ShipSummary = z.infer<typeof shipSummarySchema>;
+
+/** Slim ship preview carried on `asks` queue items without the full commits/files arrays. */
+export const shipPreviewSchema = z
+  .object({
+    path: shipPathSchema.nullable(),
+    head: z.string().regex(FULL_SHA_RE),
+    targetBranch: z.string(),
+    pr: shipPullRequestSchema.nullable(),
+    verdict: z.enum(["passed", "skipped"]).nullable(),
+    reviewRounds: z.number().int().nonnegative().nullable(),
+    commitCount: z.number().int().nonnegative(),
+    commitsTruncated: z.boolean(),
+    fileCount: z.number().int().nonnegative(),
+    filesTruncated: z.boolean(),
+    totalAdditions: z.number().int().nonnegative(),
+    totalDeletions: z.number().int().nonnegative(),
+    checks: shipChecksSchema,
+    checksCapturedAt: z.number().nullable(),
+    checksStale: z.boolean(),
+    headMoved: shipHeadMovedSchema.nullable(),
+    unavailableReason: z.string().nullable(),
+    diffAvailable: z.boolean(),
+  })
+  .strict();
+export type ShipPreview = z.infer<typeof shipPreviewSchema>;
+
+export function toShipPreview(summary: ShipSummary): ShipPreview {
+  return {
+    path: summary.path,
+    head: summary.head,
+    targetBranch: summary.targetBranch,
+    pr: summary.pr,
+    verdict: summary.verdict,
+    reviewRounds: summary.reviewRounds,
+    commitCount: summary.commits.length,
+    commitsTruncated: summary.commitsTruncated,
+    fileCount: summary.files.length,
+    filesTruncated: summary.filesTruncated,
+    totalAdditions: summary.totalAdditions,
+    totalDeletions: summary.totalDeletions,
+    checks: summary.checks,
+    checksCapturedAt: summary.checksCapturedAt,
+    checksStale: summary.checksStale,
+    headMoved: summary.headMoved,
+    unavailableReason: summary.unavailableReason,
+    diffAvailable: summary.diffAvailable,
+  };
+}
+
+/** Whether Ship should be demoted from primary/recommended due to failed checks, moved head, or missing data. */
+export function isShipCaution(
+  ship: Pick<ShipPreview, "checks" | "headMoved" | "unavailableReason"> | null | undefined,
+  extraError?: string | null,
+): boolean {
+  if (extraError != null && extraError !== "") return true;
+  if (ship == null) return false;
+  return (
+    ship.checks.status === "failed" || ship.headMoved !== null || ship.unavailableReason !== null
+  );
+}
 
 export const shipFilePatchSchema = z
   .object({

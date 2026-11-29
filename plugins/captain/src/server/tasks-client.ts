@@ -305,35 +305,32 @@ export function createTasksClient(
       ).taskThreads;
     },
     /** Pull requests associated with a task's threads; returns empty when unsupported or unavailable. */
-    async listTaskPullRequests(taskId: string): Promise<
-      {
+    async listTaskPullRequests(taskId: string): Promise<{
+      pullRequests: {
         url: string;
         number: number;
         title: string;
         state: "open" | "draft" | "merged" | "closed";
         threadIds: string[];
-      }[]
-    > {
-      try {
-        const result = await call(
-          "listTaskPullRequests",
-          { taskId },
-          z.object({
-            pullRequests: z.array(
-              z.object({
-                url: z.string(),
-                number: z.number().int().positive(),
-                title: z.string(),
-                state: z.enum(["open", "draft", "merged", "closed"]),
-                threadIds: z.array(z.string()).default([]),
-              }),
-            ),
-          }),
-        );
-        return result.pullRequests;
-      } catch {
-        return [];
-      }
+      }[];
+      unavailableThreadIds: string[];
+    }> {
+      return await call(
+        "listTaskPullRequests",
+        { taskId },
+        z.object({
+          pullRequests: z.array(
+            z.object({
+              url: z.string(),
+              number: z.number().int().positive(),
+              title: z.string(),
+              state: z.enum(["open", "draft", "merged", "closed"]),
+              threadIds: z.array(z.string()).default([]),
+            }),
+          ),
+          unavailableThreadIds: z.array(z.string()).default([]),
+        }),
+      );
     },
     async createTask(input: {
       projectId: string;

@@ -905,6 +905,17 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         .all(captainId)
         .map(toAsk);
     },
+    /** Open or undelivered asks for one Captain, oldest first (filtered in SQL). */
+    pendingAsksOf(captainId: string): Ask[] {
+      return db
+        .prepare<[string], AskRecord>(
+          `SELECT * FROM asks
+           WHERE captain_id = ? AND (answer IS NULL OR answer_delivered_at IS NULL)
+           ORDER BY asked_at, rowid`,
+        )
+        .all(captainId)
+        .map(toAsk);
+    },
     /** Every Captain's open asks on one task, oldest first. */
     openAsksOnTask(taskKey: string): Ask[] {
       return db
@@ -927,6 +938,26 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
              AND answer IS NULL ORDER BY rowid LIMIT 1`,
         )
         .get(captainId, kind, taskKey, text);
+      return row === undefined ? null : toAsk(row);
+    },
+    /**
+     * An open or already-approved ship ask for this task, head and review verdict,
+     * regardless of title changes, so an approved head never gets a second ship ask.
+     */
+    findShipAskForHead(
+      captainId: string,
+      taskKey: string,
+      head: string,
+      verdict: ShipVerdict,
+    ): Ask | null {
+      const row = db
+        .prepare<[string, string, string, ShipVerdict], AskRecord>(
+          `SELECT * FROM asks
+           WHERE captain_id = ? AND kind = 'ship' AND task_key = ? AND head = ? AND verdict = ?
+             AND (answer IS NULL OR answer IN ('Ship', 'Merge'))
+           ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
+        )
+        .get(captainId, taskKey, head, verdict);
       return row === undefined ? null : toAsk(row);
     },
     /** The open ship ask for this task, head and review verdict, regardless of title changes. */

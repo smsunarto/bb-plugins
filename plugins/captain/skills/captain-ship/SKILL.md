@@ -53,7 +53,7 @@ The grant covers one change at one full head, once. Before shipping, confirm the
 Any new head needs re-verification and a new ship ask, whatever made it: a fix, a rebase after a rejected push, or another approved change landing first.
 
 1. Have the implementer produce the new head, and re-verify it with the task's Review thread.
-2. Open the new ask with `bb captain verdict <task> review passed --head <new sha> --ship --reason "<ship path and branch>"`. That call supersedes the open ask for the old head.
+2. Open the new ask with `bb captain verdict <task> review passed --head <new sha> --ship`. That call supersedes the open ask for the old head.
 
 The old Ship answer never covers a new head. Open ship asks only through `verdict --ship`, so each ask records its head and classified ship path. `--reason` is optional context; `verdict --ship` classifies the ship path from `repos/<KEY>.md`, `gh repo view`, the brief's `Remote:` line, and open PRs rather than free text.
 

@@ -194,6 +194,50 @@ export const SUPERSEDED = "Superseded";
  * Captain stops waiting on a Ship; the background check retries a failed send.
  * The recording Captain gets no send.
  */
+function shouldKeepShipAsk(
+  ask: Ask,
+  keepVerdict: ShipVerdict | null,
+  head: string | null,
+): boolean {
+  return keepVerdict !== null && ask.head === head && ask.verdict === keepVerdict;
+}
+
+async function supersedeOneShipAsk(
+  deps: CommandDeps,
+  captain: Captain,
+  taskId: string,
+  ask: Ask,
+  recorded: string,
+): Promise<{ superseded: boolean; notes: string[] }> {
+  const own = ask.captainId === captain.threadId;
+  if (!deps.store.answerAsk(ask.id, SUPERSEDED, "captain", deps.now(), { delivered: own })) {
+    return { superseded: false, notes: [] };
+  }
+  deps.ship.evict(ask.id);
+  const notes: string[] = [`${ask.id} superseded: it does not match the recorded ${recorded}`];
+  const owner = own
+    ? null
+    : (deps.registry.get(ask.captainId) ?? deps.store.captain(ask.captainId));
+  const whose = owner === null ? "" : `, the ${owner.name} Captain's ship ask,`;
+  const warning = await captainComment(
+    deps,
+    captain,
+    taskId,
+    `${SUPERSEDED}: ${ask.id}${whose} does not match the recorded ${recorded}; a Ship on it grants nothing.`,
+  );
+  if (warning !== null) notes.push(`warning: ${warning}`);
+  if (!own) {
+    const answered = deps.store.ask(ask.id);
+    if (answered !== null && answered.answer !== null && answered.answerDeliveredAt === null) {
+      const failed = await deliverAnswer(deps, { ...answered, answer: answered.answer });
+      if (failed !== null) {
+        notes.push(`warning: ${ask.id}: ${failed}; the background check retries it`);
+      }
+    }
+  }
+  return { superseded: true, notes };
+}
+
 export async function supersedeShipAsks(
   deps: CommandDeps,
   captain: Captain,
@@ -206,33 +250,13 @@ export async function supersedeShipAsks(
   const recorded = `review ${verdict.value}${head === null ? "" : ` at ${head}`}`;
   const stale = deps.store
     .openAsksOnTask(task.key)
-    .filter((ask) => ask.kind === "ship")
-    .filter((ask) => keepVerdict === null || ask.head !== head || ask.verdict !== keepVerdict);
+    .filter((ask) => ask.kind === "ship" && !shouldKeepShipAsk(ask, keepVerdict, head));
   const owners = new Set<string>();
   for (const ask of stale) {
-    const at = deps.now();
-    const own = ask.captainId === captain.threadId;
-    // The recording Captain knows; another Captain hears it, so it stops waiting on a Ship.
-    if (!deps.store.answerAsk(ask.id, SUPERSEDED, "captain", at, { delivered: own })) continue;
+    const result = await supersedeOneShipAsk(deps, captain, task.id, ask, recorded);
+    if (!result.superseded) continue;
     owners.add(ask.captainId);
-    const owner = own
-      ? null
-      : (deps.registry.get(ask.captainId) ?? deps.store.captain(ask.captainId));
-    const whose = owner === null ? "" : `, the ${owner.name} Captain's ship ask,`;
-    const warning = await captainComment(
-      deps,
-      captain,
-      task.id,
-      `${SUPERSEDED}: ${ask.id}${whose} does not match the recorded ${recorded}; a Ship on it grants nothing.`,
-    );
-    notes.push(`${ask.id} superseded: it does not match the recorded ${recorded}`);
-    if (warning !== null) notes.push(`warning: ${warning}`);
-    const answered = own ? null : deps.store.ask(ask.id);
-    if (answered !== null && answered.answer !== null && answered.answerDeliveredAt === null) {
-      const failed = await deliverAnswer(deps, { ...answered, answer: answered.answer });
-      if (failed !== null)
-        notes.push(`warning: ${ask.id}: ${failed}; the background check retries it`);
-    }
+    notes.push(...result.notes);
   }
   if (owners.size > 0) {
     deps.bb.rpc.experimental_invalidate([...owners].map(asksTag));
@@ -240,21 +264,30 @@ export async function supersedeShipAsks(
   return notes;
 }
 
-/** Validate against the open match and record a new ask in the same synchronous step. */
+function findMatchingExistingAsk(
+  deps: CommandDeps,
+  captainId: string,
+  draft: AskDraft,
+  taskKey: string | null,
+  text: string,
+): Ask | null {
+  if (draft.kind === "ship" && taskKey !== null && draft.head != null && draft.verdict != null) {
+    return deps.store.findShipAskForHead(captainId, taskKey, draft.head, draft.verdict);
+  }
+  return deps.store.findOpenAsk(captainId, draft.kind, taskKey, text);
+}
+
+/** Validate against the open/approved match and record a new ask in the same synchronous step. */
 function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const text = draft.text.trim();
   const target = draft.task;
   const resolved = target === null || "key" in target;
   const task = resolved ? target : null;
   const taskKey = task?.key ?? null;
-  const head = draft.head ?? null;
-  const verdict = draft.verdict ?? null;
   const options = draft.kind === "ship" ? [...SHIP_OPTIONS] : draft.options.map((o) => o.trim());
-  const existing = !resolved
-    ? null
-    : draft.kind === "ship" && taskKey !== null && head !== null && verdict !== null
-      ? deps.store.findOpenShipAsk(captain.threadId, taskKey, head, verdict)
-      : deps.store.findOpenAsk(captain.threadId, draft.kind, taskKey, text);
+  const existing = resolved
+    ? findMatchingExistingAsk(deps, captain.threadId, draft, taskKey, text)
+    : null;
   const blockers = askBlockers({ ...draft, hasTask: target !== null }, existing?.options);
   if (!resolved) blockers.push(target);
   if (existing === null) blockers.push(...optionLabelBlockers(options));
@@ -265,8 +298,8 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
       captainId: captain.threadId,
       taskKey,
       kind: draft.kind,
-      head,
-      verdict,
+      head: draft.head ?? null,
+      verdict: draft.verdict ?? null,
       shipPath: draft.shipPath ?? null,
       shipData: draft.shipData ?? null,
       text,
@@ -478,6 +511,34 @@ function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
   };
 }
 
+function resolveBlockers(ask: Ask, captain: Captain | null, answer: string): Blocker[] {
+  const blockers: Blocker[] = [];
+  if (captain === null) {
+    blockers.push({ reason: `${ask.id}'s Captain is archived`, fix: "nothing to answer" });
+  }
+  if (answer === "" || /[\r\n]/u.test(answer)) {
+    blockers.push({ reason: "an answer is one line of words", fix: '--answer "Ship"' });
+  }
+  const sameShipApproval =
+    ask.kind === "ship" && isShipApproval(ask.answer) && isShipApproval(answer);
+  if (ask.answer !== null && ask.answer !== answer && !sameShipApproval) {
+    blockers.push(alreadyAnsweredBlocker({ ...ask, answer: ask.answer }));
+  }
+  return blockers;
+}
+
+async function postAnsweredComment(
+  deps: CommandDeps,
+  captain: Captain,
+  ask: Ask,
+  answer: string,
+): Promise<string | null> {
+  if (ask.taskKey === null) return null;
+  const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
+  if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
+  return captainComment(deps, captain, task.id, `Answered: ${answer} (${ask.id})`);
+}
+
 /**
  * Answer an ask: record the answer and who gave it once, post it on the task,
  * and send it to the Captain. `bb captain ask resolve` and the banner both run
@@ -494,38 +555,21 @@ export async function resolveAsk(
 ): Promise<Resolved> {
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
-  const { id } = ask;
   const answer = rawAnswer.trim();
   const by = answerer(ask, fromThread);
   const captain = deps.registry.get(ask.captainId);
-  const blockers: Blocker[] = [];
-  if (captain === null) {
-    blockers.push({ reason: `${id}'s Captain is archived`, fix: "nothing to answer" });
-  }
-  if (answer === "" || /[\r\n]/u.test(answer)) {
-    blockers.push({ reason: "an answer is one line of words", fix: '--answer "Ship"' });
-  }
-  const sameShipApproval =
-    ask.kind === "ship" && isShipApproval(ask.answer) && isShipApproval(answer);
-  if (ask.answer !== null && ask.answer !== answer && !sameShipApproval) {
-    blockers.push(alreadyAnsweredBlocker({ ...ask, answer: ask.answer }));
-  }
+  const blockers = resolveBlockers(ask, captain, answer);
   if (blockers.length > 0 || captain === null) throw new Refusal(blockers);
 
   const notes: string[] = [];
-  if (ask.answer === null && deps.store.answerAsk(id, answer, by, deps.now())) {
+  if (ask.answer === null && deps.store.answerAsk(ask.id, answer, by, deps.now())) {
+    deps.ship.evict(ask.id);
     deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
-    if (ask.taskKey !== null) {
-      const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
-      const warning =
-        task === null
-          ? `comment not posted: task ${ask.taskKey} not read`
-          : await captainComment(deps, captain, task.id, `Answered: ${answer} (${id})`);
-      if (warning !== null) notes.push(`warning: ${warning}`);
-    }
+    const warning = await postAnsweredComment(deps, captain, ask, answer);
+    if (warning !== null) notes.push(`warning: ${warning}`);
   }
-  const answered = deps.store.ask(id);
-  if (answered === null || answered.answer === null) throw new Error(`${id} lost its answer`);
+  const answered = deps.store.ask(ask.id);
+  if (answered === null || answered.answer === null) throw new Error(`${ask.id} lost its answer`);
   let state: Resolved["state"] = "answered";
   if (answered.answerDeliveredAt === null) {
     const warning = await deliverAnswer(deps, { ...answered, answer: answered.answer });
@@ -534,5 +578,5 @@ export async function resolveAsk(
       notes.push(`warning: ${warning}; rerun this command to retry`);
     }
   }
-  return { ask: deps.store.ask(id) ?? answered, state, notes };
+  return { ask: deps.store.ask(ask.id) ?? answered, state, notes };
 }

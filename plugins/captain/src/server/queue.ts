@@ -14,6 +14,7 @@ import {
   type CrewRosterMember,
   type CrewState,
 } from "../contract/rpc.ts";
+import { toShipPreview } from "../contract/ship.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
@@ -122,8 +123,7 @@ export function askItems(
   captainId: string,
 ): (AskItem | HealthItem)[] {
   return deps.store
-    .asksOf(captainId)
-    .filter((ask) => ask.answer === null || ask.answerDeliveredAt === null)
+    .pendingAsksOf(captainId)
     .map((ask) =>
       ask.answer !== null && ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS
         ? answerHealth(deps, ask, ask.answer)
@@ -132,7 +132,8 @@ export function askItems(
 }
 
 function askItem(ask: Ask): AskItem {
-  const ship = ask.kind === "ship" ? parseStoredShipSummary(ask.shipData, ask.head) : null;
+  const shipSummary = ask.kind === "ship" ? parseStoredShipSummary(ask.shipData, ask.head) : null;
+  const ship = shipSummary === null ? null : toShipPreview(shipSummary);
   return {
     kind: "ask",
     key: `ask:${ask.id}`,

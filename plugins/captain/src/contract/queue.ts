@@ -4,7 +4,7 @@
  * without the server.
  */
 
-import type { ShipPath, ShipSummary } from "./ship.ts";
+import type { ShipPath, ShipPreview } from "./ship.ts";
 
 export const ASK_KINDS = ["decision", "ship", "access", "improve"] as const;
 export type AskKind = (typeof ASK_KINDS)[number];
@@ -30,8 +30,8 @@ export type AskItem = {
   verdict?: "passed" | "skipped" | null;
   /** Recorded ship path (`pr` or `direct`) when `verdict --ship` opened the ask. */
   shipPath?: ShipPath | null;
-  /** Cached ship summary captured when `verdict --ship` opened the ask, if any. */
-  ship?: ShipSummary | null;
+  /** Slim ship preview from the snapshot captured when `verdict --ship` opened the ask, if any. */
+  ship?: ShipPreview | null;
   snoozedUntil: number | null;
   skipOrder: number | null;
 };

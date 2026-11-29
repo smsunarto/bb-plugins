@@ -5,7 +5,12 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { QueueItem } from "../contract/queue.ts";
 import { asksTag, captainContract } from "../contract/rpc.ts";
-import type { ShipDiffResult, ShipReviewResult, ShipSummary } from "../contract/ship.ts";
+import {
+  toShipPreview,
+  type ShipDiffResult,
+  type ShipReviewResult,
+  type ShipSummary,
+} from "../contract/ship.ts";
 import { useNow } from "./banner.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
@@ -263,8 +268,10 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   const summary: ShipSummary = {
     path: "pr",
     head,
+    mergeBase: "0".repeat(40),
     targetBranch: "main",
     repo: "smsunarto/bb-plugins",
+    crewBranch: "scott/bbp-155",
     pr: {
       number: 285,
       title: "fix(captain): direct-ship script follow-ups (BBP-155)",
@@ -307,6 +314,8 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
       total: 4,
       items: [{ name: "Test", state: "passed", url: null }],
     },
+    checksCapturedAt: NOW - 60_000,
+    checksStale: false,
     headMoved: null,
     unavailableReason: null,
     diffAvailable: true,
@@ -320,7 +329,7 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
     head,
     verdict: "passed",
     shipPath: "pr",
-    ship: summary,
+    ship: toShipPreview(summary),
   };
   const { slot, of } = render(CAPTAIN, [shipItem], {
     shipReview: () => ({ summary, unavailableReason: null }),
@@ -341,14 +350,15 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   });
   const card = await slot.findByTestId("captain-needs-you");
   expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
-  // Prose boilerplate no longer leads; plain ship path, PR link, commits, files, verdict & checks show.
+  // Slim preview renders immediately before shipReview resolves.
   expect(card.textContent).not.toContain("Ship lets the Captain ship it");
   expect(slot.getByTestId("ship-path-line").textContent).toContain("Ships PR #285 into main");
   const prLink = slot.getByRole("link", { name: /PR #285/u });
   expect(prLink.getAttribute("href")).toBe("https://github.com/smsunarto/bb-plugins/pull/285");
   expect(card.textContent).toContain("Review passed · 1 round");
   expect(card.textContent).toContain("4 checks passed");
-  expect(card.textContent).toContain("fix(captain): address direct-ship follow-ups");
+  // Wait for shipReview to resolve and hydrate commits + files.
+  await slot.findByText("fix(captain): address direct-ship follow-ups");
   expect(card.textContent).toContain("+132");
   expect(card.textContent).toContain("−39");
 
@@ -366,9 +376,24 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
     path: "plugins/captain/skills/captain-ship/SKILL.md",
   });
 
-  // Switching to All files loads the whole diff.
+  // Switching to All files loads the whole diff, with Ship first in the dialog footer.
   fireEvent.click(slot.getByRole("tab", { name: "All files (2)" }));
   await waitFor(() => expect(slot.getAllByTestId("bb-diff")).toHaveLength(2));
+  const dialog = slot.getByRole("dialog");
+  const footerButtons = [...dialog.querySelectorAll("button")].map((b) => b.textContent?.trim());
+  const shipIdx = footerButtons.indexOf("Ship");
+  const dontShipIdx = footerButtons.indexOf("Don’t ship");
+  expect(shipIdx).toBeGreaterThan(-1);
+  expect(dontShipIdx).toBeGreaterThan(shipIdx);
+
+  // H1: keyboard shortcuts (1, 2, L, S) fired inside the portalled diff dialog must NOT answer or snooze.
+  const closeBtn = slot.getAllByRole("button", { name: /^Close$/ })[0]!;
+  act(() => closeBtn.focus());
+  for (const key of ["1", "2", "l", "s"]) {
+    fireEvent.keyDown(closeBtn, { key });
+  }
+  expect(of("resolveAsk")).toEqual([]);
+  expect(of("defer")).toEqual([]);
 });
 
 /**
@@ -891,17 +916,19 @@ test.each([
   { status: "pending" as const, expectedText: "1/3 checks pending", variantStatus: "pending" },
   { status: "failed" as const, expectedText: "1 check failed (Test)", variantStatus: "failed" },
 ])(
-  "ship ask shows distinct CI check status badge for $status",
+  "ship ask shows distinct CI check status badge for $status and demotes Ship on failure",
   async ({ status, expectedText, variantStatus }) => {
     const head = "a".repeat(40);
     const summary: ShipSummary = {
       path: "direct",
       head,
+      mergeBase: "0".repeat(40),
       targetBranch: "main",
       repo: "smsunarto/bb-plugins",
+      crewBranch: "scott/direct",
       pr: null,
       verdict: "passed",
-      reviewRounds: 2,
+      reviewRounds: status === "passed" ? 2 : null,
       note: null,
       commits: [{ sha: head, subject: "feat: direct ship change" }],
       commitsTruncated: false,
@@ -930,6 +957,8 @@ test.each([
           { name: "Test", state: status, url: null },
         ],
       },
+      checksCapturedAt: NOW - 30_000,
+      checksStale: false,
       headMoved: null,
       unavailableReason: null,
       diffAvailable: true,
@@ -941,7 +970,7 @@ test.each([
       head,
       verdict: "passed",
       shipPath: "direct",
-      ship: summary,
+      ship: toShipPreview(summary),
     };
     const { slot } = render(CAPTAIN, [shipItem], {
       shipReview: () => ({ summary, unavailableReason: null }),
@@ -954,18 +983,31 @@ test.each([
       "Ships directly to main, no PR",
     );
     expect(slot.queryByRole("link")).toBeNull();
-    expect(slot.getByTestId("captain-ship-ask").textContent).toContain("Review passed · 2 rounds");
+    // Review rounds render when known, and omit when null.
+    const shipText = slot.getByTestId("captain-ship-ask").textContent ?? "";
+    if (status === "passed") {
+      expect(shipText).toContain("Review passed · 2 rounds");
+      expect(slot.getByRole("button", { name: "Ship Recommended" })).toBeTruthy();
+    } else if (status === "failed") {
+      expect(shipText).toContain("Review passed");
+      expect(shipText).not.toContain("rounds");
+      // Failed checks demote Ship from primary/recommended.
+      expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
+      expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
+    }
   },
 );
 
-test("ship ask warns when head moved past recorded head while keeping recorded head files", async () => {
+test("ship ask labels stale snapshot checks and demotes Ship when head moved", async () => {
   const head = "1".repeat(40);
   const moved = "9".repeat(40);
   const summary: ShipSummary = {
     path: "direct",
     head,
+    mergeBase: "0".repeat(40),
     targetBranch: "main",
     repo: "smsunarto/bb-plugins",
+    crewBranch: "scott/moved",
     pr: null,
     verdict: "passed",
     reviewRounds: 1,
@@ -985,7 +1027,16 @@ test("ship ask warns when head moved past recorded head while keeping recorded h
     filesTruncated: false,
     totalAdditions: 12,
     totalDeletions: 0,
-    checks: { status: "none", passed: 0, pending: 0, failed: 0, total: 0, items: [] },
+    checks: {
+      status: "passed",
+      passed: 2,
+      pending: 0,
+      failed: 0,
+      total: 2,
+      items: [{ name: "Test", state: "passed", url: null }],
+    },
+    checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
+    checksStale: true,
     headMoved: { currentHead: moved, source: "branch" },
     unavailableReason: null,
     diffAvailable: true,
@@ -997,7 +1048,7 @@ test("ship ask warns when head moved past recorded head while keeping recorded h
     head,
     verdict: "passed",
     shipPath: "direct",
-    ship: summary,
+    ship: toShipPreview(summary),
   };
   const { slot } = render(CAPTAIN, [shipItem], {
     shipReview: () => ({ summary, unavailableReason: null }),
@@ -1005,7 +1056,13 @@ test("ship ask warns when head moved past recorded head while keeping recorded h
   const card = await slot.findByTestId("captain-ship-ask");
   expect(card.textContent).toContain("Branch moved to 9999999");
   expect(card.textContent).toContain("showing reviewed 1111111 only");
-  expect(card.textContent).toContain("reviewed.ts");
+  await slot.findByText("reviewed.ts");
+  const checksBadge = slot.getByTestId("ship-checks-badge");
+  expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
+  expect(checksBadge.textContent).toContain("stale");
+  // Head moved demotes Ship from primary/recommended.
+  expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
+  expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
 });
 
 test("a Plan decision opens its full detail from the action row", async () => {

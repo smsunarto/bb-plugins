@@ -10,12 +10,171 @@ import {
 import { actingFor } from "../caller.ts";
 import { resolveTask, tasksOrRefuse } from "../crew.ts";
 import { guard, Refusal, render, type Blocker, type Item } from "../output.ts";
-import { isShipVerdict, parseVerdictField, SHIP_READY_REVIEWS, VERDICT_FIELDS } from "../roles.ts";
-import { TasksError } from "../tasks-client.ts";
+import type { Captain } from "../registry.ts";
+import {
+  isShipVerdict,
+  parseVerdictField,
+  SHIP_READY_REVIEWS,
+  VERDICT_FIELDS,
+  type VerdictField,
+} from "../roles.ts";
+import type { ShipPrepared } from "../ship-data.ts";
+import type { Ask } from "../store.ts";
+import { TasksError, type TasksTask } from "../tasks-client.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** Statuses a ship-ready review moves to `in_review`; later ones are left alone. */
 const BEFORE_REVIEW: ReadonlySet<string> = new Set(["backlog", "todo", "in_progress"]);
+
+function validateVerdictArgs(input: {
+  taskArg: string;
+  role: string;
+  rawValue: string;
+  value: string;
+  field: VerdictField | null;
+  reason: string | null;
+  rawHead: string | null;
+  head: string | null;
+  ship: boolean;
+}): Blocker[] {
+  const blockers: Blocker[] = [];
+  if (input.field === null) {
+    blockers.push({
+      reason: `${JSON.stringify(input.role)} records no verdict`,
+      fix: "pass review or triage",
+    });
+  } else if (!(VERDICT_FIELDS[input.field] as readonly string[]).includes(input.value)) {
+    blockers.push({
+      reason: `${JSON.stringify(input.rawValue)} is not a ${input.field} verdict`,
+      fix: `pass one of ${VERDICT_FIELDS[input.field].join(", ")}`,
+    });
+  }
+  if (input.value === "skipped" && input.reason === null) {
+    blockers.push({
+      reason: "a skipped verdict needs its reason",
+      fix: `bb captain verdict ${input.taskArg} ${input.role} skipped --reason "<why>"`,
+    });
+  }
+  if (input.ship && input.field !== null && input.field !== "review") {
+    blockers.push({ reason: "--ship follows a review verdict", fix: "drop --ship" });
+  }
+  if (
+    input.ship &&
+    input.field === "review" &&
+    (input.head === null || !FULL_SHA.test(input.head))
+  ) {
+    blockers.push({
+      reason:
+        input.head === null
+          ? "--ship needs the head the review judged"
+          : `--ship needs the full 40-character head, not ${JSON.stringify(input.rawHead)}`,
+      fix: "pass --head <sha> with the full sha from the report, as git rev-parse HEAD prints it",
+    });
+  }
+  return blockers;
+}
+
+async function moveToInReview(
+  deps: CommandDeps,
+  task: TasksTask,
+  author: string,
+): Promise<string | null> {
+  if (!BEFORE_REVIEW.has(task.status)) return null;
+  try {
+    await deps.tasks.updateTaskStatus(task.id, "in_review", author);
+    return null;
+  } catch (error) {
+    if (!(error instanceof TasksError)) throw error;
+    return `warning: ${task.key} not moved to in_review: ${error.message}`;
+  }
+}
+
+async function postReasonOnce(
+  deps: CommandDeps,
+  captain: Captain,
+  task: TasksTask,
+  body: string,
+): Promise<string | null> {
+  const author = `${captain.name} Captain`;
+  const posted = await deps.tasks
+    .listComments(task.id)
+    .then((comments) => comments.some((c) => c.body === body && c.authorName === author))
+    .catch(() => false);
+  if (posted) return null;
+  const warning = await captainComment(deps, captain, task.id, body);
+  return warning === null ? null : `warning: ${warning}`;
+}
+
+async function prepareShipAsk(
+  deps: CommandDeps,
+  captain: Captain,
+  task: TasksTask,
+  head: string,
+  verdict: "passed" | "skipped",
+  reason: string | null,
+): Promise<{ existing: Ask | null; prepared: Extract<ShipPrepared, { ok: true }> | null }> {
+  const existing = deps.store.findShipAskForHead(captain.threadId, task.key, head, verdict);
+  if (existing !== null) return { existing, prepared: null };
+  const prepared = await deps.ship.prepare(deps, captain, { task, head, verdict, reason });
+  if (!prepared.ok) throw new Refusal(prepared.blockers);
+  return { existing: null, prepared };
+}
+
+async function applyVerdict(
+  deps: CommandDeps,
+  captain: Captain,
+  task: TasksTask,
+  args: {
+    field: VerdictField;
+    value: string;
+    head: string | null;
+    reason: string | null;
+    shipPlan: Awaited<ReturnType<typeof prepareShipAsk>> | null;
+  },
+): Promise<{ items: Item[]; notes: string[] }> {
+  const { field, value, head, reason, shipPlan } = args;
+  await tasksOrRefuse(() => deps.fields.ensure());
+  await tasksOrRefuse(() => deps.tasks.setField({ taskId: task.id, key: field, value, head }));
+  const notes: string[] = [];
+  if (field === "review" && SHIP_READY_REVIEWS.has(value)) {
+    const moveNote = await moveToInReview(deps, task, `${captain.name} Captain`);
+    if (moveNote !== null) notes.push(moveNote);
+  }
+  if (reason !== null) {
+    const body = `Verdict: ${field} ${value}${head === null ? "" : ` at ${head}`}. ${reason}`;
+    const commentNote = await postReasonOnce(deps, captain, task, body);
+    if (commentNote !== null) notes.push(commentNote);
+  }
+  const items: Item[] = [
+    {
+      id: task.key,
+      ok: true,
+      state: "recorded",
+      detail: `${field} ${value}${head === null ? "" : ` @${head}`}`,
+      data: { field, value, head, reason },
+    },
+  ];
+  if (field === "review") {
+    notes.push(...(await supersedeShipAsks(deps, captain, task, { value, head })));
+  }
+  if (shipPlan !== null && head !== null && isShipVerdict(value)) {
+    const { existing, prepared } = shipPlan;
+    const opened = await openAsk(deps, captain, {
+      kind: "ship",
+      task,
+      head,
+      verdict: value,
+      shipPath: prepared?.classified.path ?? existing?.shipPath ?? null,
+      shipData: prepared === null ? null : JSON.stringify(prepared.summary),
+      text: shipText(task.key, task.title),
+      detail: prepared?.detail ?? existing?.detail ?? `Review ${value} at ${head}.`,
+      options: [],
+    });
+    items.push(opened.item);
+    notes.push(...opened.notes);
+  }
+  return { items, notes };
+}
 
 export function verdictCommand(deps: CommandDeps) {
   return cliCommand({
@@ -53,45 +212,24 @@ export function verdictCommand(deps: CommandDeps) {
     run(input, ctx) {
       const json = input.options.json;
       return guard("captain verdict", json, async () => {
-        const { captain } = await actingFor(deps, ctx, {
-          captain: input.options.captain,
-        });
+        const { captain } = await actingFor(deps, ctx, { captain: input.options.captain });
         const { role, value: rawValue } = input.positionals;
         const value = rawValue.trim().toLowerCase();
         const reason = input.options.reason?.trim() || null;
         const rawHead = input.options.head?.trim() || null;
         const head = rawHead === null ? null : rawHead.toLowerCase();
         const field = parseVerdictField(role);
-        const blockers: Blocker[] = [];
-        if (field === null) {
-          blockers.push({
-            reason: `${JSON.stringify(role)} records no verdict`,
-            fix: "pass review or triage",
-          });
-        } else if (!(VERDICT_FIELDS[field] as readonly string[]).includes(value)) {
-          blockers.push({
-            reason: `${JSON.stringify(rawValue)} is not a ${field} verdict`,
-            fix: `pass one of ${VERDICT_FIELDS[field].join(", ")}`,
-          });
-        }
-        if (value === "skipped" && reason === null) {
-          blockers.push({
-            reason: "a skipped verdict needs its reason",
-            fix: `bb captain verdict ${input.positionals.task} ${role} skipped --reason "<why>"`,
-          });
-        }
-        if (input.options.ship && field !== null && field !== "review") {
-          blockers.push({ reason: "--ship follows a review verdict", fix: "drop --ship" });
-        }
-        if (input.options.ship && field === "review" && (head === null || !FULL_SHA.test(head))) {
-          blockers.push({
-            reason:
-              head === null
-                ? "--ship needs the head the review judged"
-                : `--ship needs the full 40-character head, not ${JSON.stringify(rawHead)}`,
-            fix: "pass --head <sha> with the full sha from the report, as git rev-parse HEAD prints it",
-          });
-        }
+        const blockers = validateVerdictArgs({
+          taskArg: input.positionals.task,
+          role,
+          rawValue,
+          value,
+          field,
+          reason,
+          rawHead,
+          head,
+          ship: input.options.ship === true,
+        });
         const resolved = await tasksOrRefuse(() =>
           resolveTask(deps, captain, input.positionals.task),
         );
@@ -104,100 +242,20 @@ export function verdictCommand(deps: CommandDeps) {
         }
         const { task } = resolved;
 
-        // Classify the ship path BEFORE recording the verdict so an unclassifiable
-        // ship ask refuses cleanly without partially mutating Tasks.
-        const existingShipAsk =
+        // Classify and capture the snapshot BEFORE mutating Tasks, so an
+        // unclassifiable or unpushed ship ask refuses cleanly without side effects.
+        const shipPlan =
           input.options.ship && head !== null && isShipVerdict(value)
-            ? deps.store.findOpenShipAsk(captain.threadId, task.key, head, value)
+            ? await prepareShipAsk(deps, captain, task, head, value, reason)
             : null;
-        const classified =
-          input.options.ship && head !== null && isShipVerdict(value) && existingShipAsk === null
-            ? await deps.ship.classify(deps, captain, { task, head })
-            : null;
-        if (classified !== null && !classified.ok) {
-          throw new Refusal(classified.blockers);
-        }
 
-        await tasksOrRefuse(() => deps.fields.ensure());
-        await tasksOrRefuse(() =>
-          deps.tasks.setField({ taskId: task.id, key: field, value, head }),
-        );
-        const notes: string[] = [];
-        const author = `${captain.name} Captain`;
-        if (field === "review" && SHIP_READY_REVIEWS.has(value) && BEFORE_REVIEW.has(task.status)) {
-          try {
-            await deps.tasks.updateTaskStatus(task.id, "in_review", author);
-          } catch (error) {
-            if (!(error instanceof TasksError)) throw error;
-            notes.push(`warning: ${task.key} not moved to in_review: ${error.message}`);
-          }
-        }
-        if (reason !== null) {
-          const body = `Verdict: ${field} ${value}${head === null ? "" : ` at ${head}`}. ${reason}`;
-          // A rerun posts the reason once: look for this exact comment first.
-          const posted = await deps.tasks
-            .listComments(task.id)
-            .then((comments) => comments.some((c) => c.body === body && c.authorName === author))
-            .catch(() => false);
-          if (!posted) {
-            const warning = await captainComment(deps, captain, task.id, body);
-            if (warning !== null) notes.push(`warning: ${warning}`);
-          }
-        }
-        const items: Item[] = [
-          {
-            id: task.key,
-            ok: true,
-            state: "recorded",
-            detail: `${field} ${value}${head === null ? "" : ` @${head}`}`,
-            data: { field, value, head, reason },
-          },
-        ];
-        if (field === "review") {
-          notes.push(...(await supersedeShipAsks(deps, captain, task, { value, head })));
-        }
-        if (input.options.ship && head !== null && isShipVerdict(value)) {
-          const pathLine =
-            classified !== null && classified.ok
-              ? classified.path === "pr"
-                ? `Ships PR #${classified.pr.number} into ${classified.targetBranch}.`
-                : `Ships directly to ${classified.targetBranch}, no PR.`
-              : null;
-          const detail = [
-            `Review ${value} at ${head}.`,
-            pathLine,
-            reason,
-            "Ship lets the Captain ship it at that head. Hold keeps it open.",
-          ]
-            .filter((part) => part !== null)
-            .join(" ");
-          const captured =
-            existingShipAsk !== null || classified === null || !classified.ok
-              ? null
-              : await deps.ship.capture(deps, captain, {
-                  task,
-                  head,
-                  verdict: value,
-                  classified,
-                  detail,
-                });
-          const opened = await openAsk(deps, captain, {
-            kind: "ship",
-            task,
-            head,
-            verdict: value,
-            shipPath:
-              classified !== null && classified.ok
-                ? classified.path
-                : (existingShipAsk?.shipPath ?? null),
-            shipData: captured === null ? null : JSON.stringify(captured),
-            text: shipText(task.key, task.title),
-            detail,
-            options: [],
-          });
-          items.push(opened.item);
-          notes.push(...opened.notes);
-        }
+        const { items, notes } = await applyVerdict(deps, captain, task, {
+          field,
+          value,
+          head,
+          reason,
+          shipPlan,
+        });
         return render(items, json, notes);
       });
     },
