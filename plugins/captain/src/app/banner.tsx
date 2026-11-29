@@ -6,6 +6,7 @@
  */
 import {
   Markdown,
+  experimental_useAppPanel as useAppPanel,
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate,
@@ -42,6 +43,7 @@ export { TAP };
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Badge } from "./components/ui/badge.tsx";
 import { Button, CompactButton } from "./components/ui/button.tsx";
+import { useMediaQuery } from "./components/ui/hooks/use-media-query.ts";
 import { Icon } from "./components/ui/icon.tsx";
 import { Input } from "./components/ui/input.tsx";
 import {
@@ -53,9 +55,10 @@ import {
   InProgressTaskList,
   InProgressToggle,
   OverviewButton,
-  useRememberActiveTaskCount,
+  useInProgressBannerState,
   type ActiveTasksDegradedCue,
   type ActiveTasksNotices,
+  type InProgressBannerState,
 } from "./in-progress-tasks.tsx";
 export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "./lib/utils.ts";
@@ -65,6 +68,8 @@ import { activeWorkTasks } from "./task-status.tsx";
 
 const NO_INPUT = {};
 const NO_UNAVAILABLE: readonly string[] = [];
+/** Matches Tailwind `max-sm` (< 640 px) or touch-primary devices where tall asks cannot expand tasks inline. */
+const PHONE_BANNER_QUERY = "(max-width: 639px), (pointer: coarse)";
 type ItemUi = { key: string | null; other: string | null; error: string | null; planOpen: boolean };
 const CLOSED_UI = { other: null, error: null, planOpen: false };
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
@@ -165,7 +170,10 @@ function Banner({ captainId }: { captainId: string }) {
   );
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
-  useRememberActiveTaskCount(captainId, tasks.data !== undefined ? activeTasks.length : null);
+  const inProgress = useInProgressBannerState(
+    captainId,
+    tasks.data !== undefined ? activeTasks.length : null,
+  );
   if (asks.data === undefined && asks.error === null) return null;
   const tasksRead = buildActiveTasksRead(tasks, activeTasks);
   const laterCount = allItems.length - items.length;
@@ -174,6 +182,7 @@ function Banner({ captainId }: { captainId: string }) {
       captainId={captainId}
       items={items}
       tasksRead={tasksRead}
+      inProgress={inProgress}
       laterCount={laterCount}
       now={now}
       crewReady={crew.data !== undefined}
@@ -256,40 +265,24 @@ function PlanPreview({
   open: boolean;
   onOpen: () => void;
 }) {
-  const box = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const node = box.current;
-    const preview = node?.parentElement;
-    if (preview == null || node === null) return;
-    if (open) {
-      preview.removeAttribute("data-preview-fade");
-      return;
-    }
-    if (typeof ResizeObserver === "undefined") return;
-    const sizes = new ResizeObserver(() => {
-      preview.toggleAttribute("data-preview-fade", node.scrollHeight > node.clientHeight + 1);
-    });
-    sizes.observe(node);
-    return () => sizes.disconnect();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new content is observed afresh.
-  }, [open, content]);
   return (
-    <div className="relative min-w-0 after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:hidden after:h-7 after:max-h-full after:bg-linear-to-b after:from-transparent after:to-popover data-[preview-fade]:after:block">
-      <div
-        ref={box}
-        id={id}
-        className={cn(
-          DETAIL_BOX,
-          open
-            ? "max-h-[12lh] overflow-y-auto"
-            : "max-h-[6lh] overflow-hidden [&_li]:my-0 [&_li+li]:mt-1 [&_ol]:my-0 [&_p]:my-0 [&_ul]:my-0",
-        )}
-        onScroll={(event) => {
-          if (!open) revealFocusedDetail(event.currentTarget, onOpen);
-        }}
-      >
-        <Markdown content={content} className={DETAIL_TEXT} />
-      </div>
+    <div
+      id={id}
+      data-plan-preview=""
+      className={cn(
+        DETAIL_BOX,
+        open
+          ? "max-h-[12lh] overflow-y-auto"
+          : "[&_li]:my-0 [&_li+li]:mt-1 [&_ol]:my-0 [&_p]:my-0 [&_ul]:my-0",
+      )}
+      onScroll={(event) => {
+        if (!open) revealFocusedDetail(event.currentTarget, onOpen);
+      }}
+    >
+      <Markdown
+        content={content}
+        className={cn(DETAIL_TEXT, !open && "line-clamp-5 sm:line-clamp-6")}
+      />
     </div>
   );
 }
@@ -352,16 +345,16 @@ const FRAME_CLASS_NAME =
 
 function QueueEmptyContent({
   id,
-  captainId,
   tasksRead,
+  inProgress,
   crewReady,
   asksError,
   crewError,
   focusReturnRef,
 }: {
   id: string;
-  captainId: string;
   tasksRead: ActiveTasksRead;
+  inProgress: InProgressBannerState;
   crewReady: boolean;
   asksError: string | undefined;
   crewError: string | undefined;
@@ -372,7 +365,9 @@ function QueueEmptyContent({
     return <QueueStatus id={id} label="Crew status unavailable" degraded />;
   }
   if (!crewReady) return null;
-  if (tasksRead.loading) return <InProgressLoadingRow id={id} captainId={captainId} />;
+  if (tasksRead.loading) {
+    return <InProgressLoadingRow id={id} open={inProgress.open} lastCount={inProgress.lastCount} />;
+  }
   if (tasksRead.initialError !== null) {
     return (
       <QueueStatus
@@ -389,8 +384,9 @@ function QueueEmptyContent({
     return (
       <InProgressBanner
         id={id}
-        captainId={captainId}
         tasks={tasksRead.tasks}
+        open={inProgress.open}
+        onToggleOpen={inProgress.onToggleOpen}
         notices={tasksRead.notices}
         focusReturnRef={focusReturnRef}
       />
@@ -414,13 +410,27 @@ function QueueEmptyContent({
   return <QueueStatus id={id} label="All clear" degraded={false} />;
 }
 
+/** Tracks the desktop inline task drawer under an open ask; closes when asks clear or on phone. */
+function useInlineTasksOpen(canExpand: boolean, onOpenOverview: () => void) {
+  const [tasksOpen, setTasksOpen] = useState(false);
+  if (!canExpand && tasksOpen) setTasksOpen(false);
+  const onToggleTasks = () => {
+    if (canExpand) {
+      setTasksOpen((open) => !open);
+    } else {
+      onOpenOverview();
+    }
+  };
+  return { tasksOpen, onToggleTasks };
+}
+
 function useAskCardModel({
   captainId,
   id,
   tabs,
   item,
-  activeTasks,
-  tasksDegraded,
+  hasTasksToggle,
+  isPhone,
   laterCount,
   root,
   consumeShortcutEvent,
@@ -430,18 +440,19 @@ function useAskCardModel({
   id: string;
   tabs: readonly QueueItem[];
   item: QueueItem | undefined;
-  activeTasks: readonly CaptainTaskItem[];
-  tasksDegraded: boolean;
+  hasTasksToggle: boolean;
+  isPhone: boolean;
   laterCount: number;
   root: HTMLElement | null;
   consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
   onClearSelected: () => void;
 }) {
   const navigate = useBbNavigate();
+  const panel = useAppPanel();
   const sdk = useSdk();
-  // With an ask open, the in-progress list always starts collapsed regardless of the idle list's saved state.
-  const [tasksOpen, setTasksOpen] = useState(false);
-  if (item === undefined && tasksOpen) setTasksOpen(false);
+  const { tasksOpen, onToggleTasks } = useInlineTasksOpen(item !== undefined && !isPhone, () =>
+    panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB }),
+  );
   const sending = item !== undefined && isSending(item);
   const { other, error, planOpen, patchUi } = useItemUi(item?.key ?? null);
   const setOther = (value: string | null) => patchUi({ other: value });
@@ -467,8 +478,7 @@ function useAskCardModel({
       : itemActions(item, { answer, navigate, sdk, fail, shipCaution });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabStrip = tabs.length > 1;
-  const showHeader =
-    showTabStrip || kind !== "plan" || laterCount > 0 || activeTasks.length > 0 || tasksDegraded;
+  const showHeader = showTabStrip || kind !== "plan" || laterCount > 0 || hasTasksToggle;
   const detail = item?.kind === "blocked" ? null : item?.detail;
   const plan = kind === "plan" && detail;
   const onKeyDown =
@@ -491,7 +501,7 @@ function useAskCardModel({
   };
   return {
     tasksOpen,
-    onToggleTasks: () => setTasksOpen((open) => !open),
+    onToggleTasks,
     sending,
     other,
     error,
@@ -560,6 +570,7 @@ function Queue({
   captainId,
   items,
   tasksRead,
+  inProgress,
   laterCount,
   now,
   crewReady,
@@ -569,6 +580,7 @@ function Queue({
   captainId: string;
   items: readonly QueueItem[];
   tasksRead: ActiveTasksRead;
+  inProgress: InProgressBannerState;
   laterCount: number;
   now: number;
   crewReady: boolean;
@@ -578,18 +590,21 @@ function Queue({
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
   const { queueItems, recordAnswer } = useRecordedAnswers(items);
   const waiting = queueItems.filter((entry) => !isSending(entry));
   const tabs = waiting.length > 0 ? waiting : queueItems;
   const item = tabs.find((entry) => entry.key === selected) ?? tabs[0];
   const { frameHandlers, onToggleGone, consumeShortcutEvent } = useBannerFocusHandlers(root);
+  const hasTasksToggle =
+    tasksRead.loading || tasksRead.tasks.length > 0 || tasksRead.degradedCue !== null;
   const model = useAskCardModel({
     captainId,
     id,
     tabs,
     item,
-    activeTasks: tasksRead.tasks,
-    tasksDegraded: tasksRead.degradedCue !== null,
+    hasTasksToggle,
+    isPhone,
     laterCount,
     root,
     consumeShortcutEvent,
@@ -613,8 +628,8 @@ function Queue({
       >
         <QueueEmptyContent
           id={id}
-          captainId={captainId}
           tasksRead={tasksRead}
+          inProgress={inProgress}
           crewReady={crewReady}
           asksError={asksError}
           crewError={crewError}
@@ -645,6 +660,8 @@ function Queue({
         waitingCount={waiting.length}
         item={item}
         tasksRead={tasksRead}
+        placeholderTaskCount={inProgress.lastCount}
+        isPhone={isPhone}
         laterCount={laterCount}
         now={now}
         asksError={asksError}
@@ -668,6 +685,8 @@ function QueueAskSections({
   waitingCount,
   item,
   tasksRead,
+  placeholderTaskCount,
+  isPhone,
   laterCount,
   now,
   asksError,
@@ -684,6 +703,8 @@ function QueueAskSections({
   waitingCount: number;
   item: QueueItem;
   tasksRead: ActiveTasksRead;
+  placeholderTaskCount: number;
+  isPhone: boolean;
   laterCount: number;
   now: number;
   asksError: string | undefined;
@@ -698,7 +719,7 @@ function QueueAskSections({
   const panelRole = model.showTabStrip ? "tabpanel" : undefined;
   const panelLabelledBy = model.showTabStrip ? `${id}-${item.key}` : undefined;
   const showInProgressList =
-    (tasksRead.tasks.length > 0 || tasksRead.degradedCue !== null) && model.tasksOpen;
+    !isPhone && (tasksRead.tasks.length > 0 || tasksRead.degradedCue !== null) && model.tasksOpen;
   return (
     <>
       {model.showHeader ? (
@@ -711,8 +732,11 @@ function QueueAskSections({
           laterCount={laterCount}
           now={now}
           activeTaskCount={tasksRead.tasks.length}
+          tasksLoading={tasksRead.loading}
+          placeholderTaskCount={placeholderTaskCount}
           tasksDegraded={tasksRead.degradedCue}
           tasksOpen={model.tasksOpen}
+          opensOverview={isPhone}
           inProgressControlsId={inProgressControlsId}
           onToggleTasks={model.onToggleTasks}
           onSelect={onSelect}
@@ -755,7 +779,6 @@ function QueueAskSections({
           tasks={tasksRead.tasks}
           notices={tasksRead.notices}
           initialError={tasksRead.initialError}
-          compact
           rowRef={focusReturnRef}
         />
       ) : null}
@@ -1264,8 +1287,11 @@ function QueueTabs({
   laterCount,
   now,
   activeTaskCount,
+  tasksLoading,
+  placeholderTaskCount,
   tasksDegraded,
   tasksOpen,
+  opensOverview,
   inProgressControlsId,
   onToggleTasks,
   onSelect,
@@ -1279,8 +1305,11 @@ function QueueTabs({
   laterCount: number;
   now: number;
   activeTaskCount: number;
+  tasksLoading: boolean;
+  placeholderTaskCount: number;
   tasksDegraded: ActiveTasksDegradedCue | null;
   tasksOpen: boolean;
+  opensOverview: boolean;
   inProgressControlsId: string;
   onToggleTasks: () => void;
   onSelect: (item: QueueItem) => void;
@@ -1290,7 +1319,9 @@ function QueueTabs({
     <div
       className={cn(
         "flex min-h-8 min-w-0 items-center gap-x-1.5 px-3 py-1 max-sm:px-2.5",
-        showTabStrip ? "flex-wrap" : "pointer-coarse:py-0 max-sm:min-h-7 max-sm:py-0.5",
+        showTabStrip
+          ? "flex-wrap pointer-coarse:pt-0"
+          : "pointer-coarse:py-0 max-sm:min-h-7 max-sm:py-0.5",
       )}
     >
       <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground" aria-live="polite">
@@ -1312,10 +1343,13 @@ function QueueTabs({
           {laterCount} later
         </Badge>
       ) : null}
-      {activeTaskCount > 0 || tasksDegraded !== null ? (
+      {tasksLoading || activeTaskCount > 0 || tasksDegraded !== null ? (
         <InProgressToggle
           count={activeTaskCount}
+          loading={tasksLoading}
+          placeholderCount={placeholderTaskCount}
           open={tasksOpen}
+          opensOverview={opensOverview}
           controlsId={inProgressControlsId}
           onToggle={onToggleTasks}
           degraded={tasksDegraded}
@@ -1330,7 +1364,7 @@ function QueueTabs({
           aria-label="Captain queue"
           className={cn(
             HORIZONTAL_SCROLL,
-            "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 max-sm:mt-1 max-sm:w-full max-sm:flex-none max-sm:items-stretch max-sm:gap-1",
+            "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 max-sm:mt-1 max-sm:w-full max-sm:flex-none max-sm:items-stretch max-sm:gap-1 pointer-coarse:mt-0",
           )}
           onKeyDown={(event) => {
             const index = tabs.indexOf(selected);

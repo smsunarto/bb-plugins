@@ -44,6 +44,7 @@ export function useStoredThreadState<T>(
         const current =
           previous.key === key ? previous.value : readStoredJson(key, parse, fallback);
         const resolved = typeof next === "function" ? (next as (c: T) => T)(current) : next;
+        if (resolved === current && previous.key === key) return previous;
         writeStoredJson(key, resolved);
         return { key, value: resolved };
       });

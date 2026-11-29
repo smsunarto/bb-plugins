@@ -2144,3 +2144,106 @@ test("blocked crew item exposes Open thread and Remind me later without Other", 
     }),
   );
 });
+
+test("collapse then expand preserves lastCount so reloading still reserves loading rows", async () => {
+  // Repro A: first load records 3 tasks, collapse then expand must not overwrite lastCount with 0.
+  const first = render(CAPTAIN, [], { tasks: activeTasksFixture });
+  const toggle = await first.slot.findByRole("button", { name: /In progress 3/u });
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  cleanup();
+
+  const loading = render(CAPTAIN, [], {
+    tasksListing: () => new Promise<ActiveTasksListing>(() => undefined),
+  });
+  const loadingRows = await loading.slot.findByTestId("captain-tasks-loading-rows");
+  expect(loadingRows.querySelectorAll("li")).toHaveLength(3);
+});
+
+test("an active task count change after collapse keeps the idle list collapsed across remounts", async () => {
+  // Repro B: collapsing then receiving a new active task count must not restore open=true.
+  const extraTask: CaptainTaskItem = {
+    ...activeTasksFixture[2]!,
+    key: "BBP-199",
+    title: "Fourth active task",
+  };
+  let currentTasks: CaptainTaskItem[] = activeTasksFixture;
+  const first = render(CAPTAIN, [], { tasks: () => currentTasks });
+  const toggle = await first.slot.findByRole("button", { name: /In progress 3/u });
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+  currentTasks = [...activeTasksFixture, extraTask];
+  await first.slot.behavior.experimental_invalidateRpc([activeTasksTag(CAPTAIN)]);
+  await first.slot.findByRole("button", { name: /In progress 4/u });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  cleanup();
+
+  const remount = render(CAPTAIN, [], { tasks: () => currentTasks });
+  const remountToggle = await remount.slot.findByRole("button", { name: /In progress 4/u });
+  expect(remountToggle.getAttribute("aria-expanded")).toBe("false");
+  expect(remount.slot.queryByTestId("captain-in-progress-list")).toBeNull();
+});
+
+test("with an ask open on a phone, the in-progress toggle opens Overview instead of expanding inline", async () => {
+  const realMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("639px") || query.includes("coarse"),
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+  try {
+    const plan = {
+      ...decision,
+      text: "Approve the plan · Narrow banner read",
+      options: ["Approve", "Revise"],
+    };
+    const { slot } = render(CAPTAIN, [plan], { tasks: activeTasksFixture });
+    const toggle = await slot.findByRole("button", { name: /3 in progress, open Overview/u });
+    expect(toggle.getAttribute("aria-expanded")).toBeNull();
+    expect(toggle.getAttribute("aria-controls")).toBeNull();
+    fireEvent.click(toggle);
+    expect(slot.queryByTestId("captain-in-progress-list")).toBeNull();
+    expect(slot.experimental_panelCalls).toEqual([
+      {
+        method: "openTab",
+        options: {
+          tab: { id: "overview", context: { kind: "thread" }, availability: "fixed" },
+        },
+      },
+    ]);
+  } finally {
+    window.matchMedia = realMatchMedia;
+  }
+});
+
+test("with an ask open, the header keeps a loading placeholder toggle so height stays constant", async () => {
+  let resolveTasks!: (value: ActiveTasksListing) => void;
+  const { slot } = render(CAPTAIN, [decision], {
+    tasksListing: () =>
+      new Promise<ActiveTasksListing>((resolve) => {
+        resolveTasks = resolve;
+      }),
+  });
+  const loadingToggle = await slot.findByRole("button", { name: /Loading active tasks/u });
+  expect(loadingToggle.getAttribute("aria-busy")).toBe("true");
+  expect(loadingToggle.textContent).toContain("in progress");
+
+  resolveTasks({
+    tasks: activeTasksFixture.slice(0, 3),
+    total: 3,
+    truncated: false,
+    crewError: null,
+    unavailable: [],
+    owners: "ready",
+  });
+  const loadedToggle = await slot.findByRole("button", { name: "3 in progress" });
+  expect(loadedToggle.getAttribute("aria-busy")).toBeNull();
+});

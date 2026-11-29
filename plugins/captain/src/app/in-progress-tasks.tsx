@@ -111,24 +111,37 @@ function parseInProgressStorage(raw: unknown): InProgressStorage {
   return { open, lastCount };
 }
 
-function useInProgressStorage(captainId: string) {
-  return useStoredThreadState(
+export type InProgressBannerState = {
+  open: boolean;
+  lastCount: number;
+  onToggleOpen: () => void;
+};
+
+/**
+ * Single owner of per-Captain `{ open, lastCount }` banner storage. Only `Banner`
+ * calls this hook and passes the state down; children never read or write storage,
+ * so toggling collapse and recording a new task count cannot overwrite each other.
+ */
+export function useInProgressBannerState(
+  captainId: string,
+  activeCount: number | null,
+): InProgressBannerState {
+  const [stored, setStored] = useStoredThreadState(
     "banner-in-progress",
     captainId,
     parseInProgressStorage,
     DEFAULT_IN_PROGRESS_STORAGE,
   );
-}
-
-/** Persist the last known active task count per Captain so reload placeholders match the list height. */
-export function useRememberActiveTaskCount(captainId: string, count: number | null): void {
-  const [stored, setStored] = useInProgressStorage(captainId);
   useEffect(() => {
-    if (count === null || stored.lastCount === count) return;
+    if (activeCount === null) return;
     setStored((current) =>
-      current.lastCount === count ? current : { ...current, lastCount: count },
+      current.lastCount === activeCount ? current : { ...current, lastCount: activeCount },
     );
-  }, [count, setStored, stored.lastCount]);
+  }, [activeCount, setStored]);
+  const onToggleOpen = useCallback(() => {
+    setStored((current) => ({ ...current, open: !current.open }));
+  }, [setStored]);
+  return { open: stored.open, lastCount: stored.lastCount, onToggleOpen };
 }
 
 /** Shared button opening the Captain Overview tab from banner status rows. */
@@ -158,9 +171,16 @@ export function OverviewButton({ className }: { className?: string }) {
  * Captain's saved collapse state and last known row count (capped at the list's
  * max height) so transitioning to the loaded list avoids a visible jump.
  */
-export function InProgressLoadingRow({ id, captainId }: { id: string; captainId: string }) {
-  const [stored] = useInProgressStorage(captainId);
-  const rows = stored.open ? Math.min(stored.lastCount, MAX_LOADING_ROWS) : 0;
+export function InProgressLoadingRow({
+  id,
+  open,
+  lastCount,
+}: {
+  id: string;
+  open: boolean;
+  lastCount: number;
+}) {
+  const rows = open ? Math.min(lastCount, MAX_LOADING_ROWS) : 0;
   return (
     <div aria-busy="true" data-testid="captain-tasks-loading" className="flex min-w-0 flex-col">
       <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5">
@@ -213,22 +233,19 @@ export function InProgressLoadingRow({ id, captainId }: { id: string; captainId:
  */
 export function InProgressBanner({
   id,
-  captainId,
   tasks,
+  open,
+  onToggleOpen,
   notices,
   focusReturnRef,
 }: {
   id: string;
-  captainId: string;
   tasks: readonly CaptainTaskItem[];
+  open: boolean;
+  onToggleOpen: () => void;
   notices?: ActiveTasksNotices;
   focusReturnRef?: RefCallback<HTMLElement>;
 }) {
-  const [stored, setStored] = useInProgressStorage(captainId);
-  const open = stored.open;
-  const toggle = useCallback(() => {
-    setStored((current) => ({ ...current, open: !current.open }));
-  }, [setStored]);
   const listId = `${id}-tasks`;
   const cue = degradedCueOf(null, notices);
   const cueTone = cue?.destructive ? "text-destructive" : "text-warning-text";
@@ -246,7 +263,7 @@ export function InProgressBanner({
             surface.bannerHover,
             "flex min-h-8 min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-start outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:px-2.5",
           )}
-          onClick={toggle}
+          onClick={onToggleOpen}
         >
           <Icon
             name={DEFAULT_ICON_GLYPH}
@@ -286,15 +303,78 @@ export function InProgressBanner({
   );
 }
 
+function toggleAriaLabel({
+  loading,
+  opensOverview,
+  count,
+  label,
+  degraded,
+}: {
+  loading: boolean;
+  opensOverview: boolean;
+  count: number;
+  label: string;
+  degraded: ActiveTasksDegradedCue | null;
+}): string | undefined {
+  if (loading)
+    return opensOverview ? "Loading active tasks, open Overview" : "Loading active tasks";
+  if (opensOverview) {
+    return count > 0 && degraded !== null
+      ? `${label}, ${degraded.label}, open Overview`
+      : `${label}, open Overview`;
+  }
+  return count > 0 && degraded !== null ? `${label}, ${degraded.label}` : undefined;
+}
+
+function toggleViewModel({
+  count,
+  loading,
+  placeholderCount,
+  open,
+  opensOverview,
+  degraded,
+}: {
+  count: number;
+  loading: boolean;
+  placeholderCount: number;
+  open: boolean;
+  opensOverview: boolean;
+  degraded: ActiveTasksDegradedCue | null;
+}) {
+  const cueTone = degraded?.destructive ? "text-destructive" : "text-warning-text";
+  const label = count > 0 ? `${count} in progress` : (degraded?.label ?? "Tasks unavailable");
+  const icon = opensOverview ? "ChevronRight" : open ? "ChevronUp" : "ChevronDown";
+  const ariaLabel = toggleAriaLabel({ loading, opensOverview, count, label, degraded });
+  const title = loading
+    ? undefined
+    : (degraded?.title ?? (opensOverview ? "Open Overview" : undefined));
+  const placeholderLabel = `${placeholderCount > 0 ? placeholderCount : "–"} in progress`;
+  return {
+    cueTone,
+    label,
+    placeholderLabel,
+    icon,
+    ariaLabel,
+    title,
+    expandedInline: !opensOverview && open,
+    showAlert: !loading && degraded !== null,
+    alertOnly: !loading && count === 0 && degraded !== null,
+  } as const;
+}
+
 /**
  * Compact header toggle shown while an ask is open so the in-progress task list
- * (or any degraded active-tasks state) stays one tap away. Uses the kit's
- * `CompactButton variant="plain"` with a 44px touch target around a centered
- * rounded pill so tapping on a phone leaves no full-height filled slab.
+ * (or any degraded active-tasks state) stays one tap away. On desktop it expands
+ * the inline list; on phones it opens the Captain Overview tab instead so tall
+ * asks never collide with bb's thread header. While tasks are loading it keeps a
+ * placeholder count so the header height stays constant.
  */
 export function InProgressToggle({
   count,
+  loading = false,
+  placeholderCount = 0,
   open,
+  opensOverview = false,
   controlsId,
   onToggle,
   degraded = null,
@@ -302,26 +382,36 @@ export function InProgressToggle({
   className,
 }: {
   count: number;
+  loading?: boolean;
+  placeholderCount?: number;
   open: boolean;
+  opensOverview?: boolean;
   controlsId: string;
   onToggle: () => void;
   degraded?: ActiveTasksDegradedCue | null;
   buttonRef?: RefCallback<HTMLButtonElement>;
   className?: string;
 }) {
-  const cueTone = degraded?.destructive ? "text-destructive" : "text-warning-text";
-  const label = count > 0 ? `${count} in progress` : (degraded?.label ?? "Tasks unavailable");
-  const ariaLabel = count > 0 && degraded !== null ? `${label}, ${degraded.label}` : undefined;
+  const view = toggleViewModel({
+    count,
+    loading,
+    placeholderCount,
+    open,
+    opensOverview,
+    degraded,
+  });
   return (
     <CompactButton
       ref={buttonRef}
       type="button"
       size="xs"
       variant="plain"
-      aria-expanded={open}
-      aria-controls={controlsId}
-      aria-label={ariaLabel}
-      title={degraded?.title}
+      disabled={loading && !opensOverview}
+      aria-busy={loading || undefined}
+      aria-expanded={opensOverview ? undefined : open}
+      aria-controls={opensOverview ? undefined : controlsId}
+      aria-label={view.ariaLabel}
+      title={view.title}
       className={cn(
         TAP,
         "group h-5 shrink-0 justify-end p-0 font-normal whitespace-nowrap tabular-nums focus-visible:border-transparent focus-visible:shadow-none",
@@ -331,17 +421,27 @@ export function InProgressToggle({
     >
       <span
         className={cn(
-          !open && surface.bannerHover,
+          !view.expandedInline && surface.bannerHover,
           "inline-flex h-5 items-center gap-1 rounded px-1.5 transition-colors group-hover:text-foreground group-focus-visible:ring-1 group-focus-visible:ring-ring pointer-coarse:h-6 pointer-coarse:rounded-md pointer-coarse:px-2",
-          open && "bg-(--surface-selected) text-foreground",
-          count === 0 && degraded !== null && cueTone,
+          view.expandedInline && "bg-(--surface-selected) text-foreground",
+          view.alertOnly && view.cueTone,
         )}
       >
-        {degraded === null ? null : (
-          <Icon name="AlertTriangle" aria-hidden className={cn("size-3 shrink-0", cueTone)} />
+        {view.showAlert ? (
+          <Icon name="AlertTriangle" aria-hidden className={cn("size-3 shrink-0", view.cueTone)} />
+        ) : null}
+        {loading ? (
+          <span aria-hidden className="opacity-60">
+            {view.placeholderLabel}
+          </span>
+        ) : (
+          <span>{view.label}</span>
         )}
-        <span>{label}</span>
-        <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden className="size-3 shrink-0" />
+        <Icon
+          name={view.icon}
+          aria-hidden
+          className={cn("size-3 shrink-0", loading && "opacity-60")}
+        />
       </span>
     </CompactButton>
   );
@@ -353,15 +453,12 @@ export function InProgressTaskList({
   tasks,
   notices,
   initialError = null,
-  compact = false,
   rowRef,
 }: {
   id: string;
   tasks: readonly CaptainTaskItem[];
   notices?: ActiveTasksNotices;
   initialError?: string | null;
-  /** Tighter mobile cap when expanded beneath an open ask so the banner header stays below bb's thread header. */
-  compact?: boolean;
   rowRef?: RefCallback<HTMLElement>;
 }) {
   const items =
@@ -408,8 +505,7 @@ export function InProgressTaskList({
         <ul
           className={cn(
             items.length > 0 && surface.divider,
-            "m-0 flex max-h-44 list-none flex-col overflow-y-auto overscroll-contain p-0",
-            compact ? "max-sm:max-h-[92px]" : "max-sm:max-h-48",
+            "m-0 flex max-h-44 list-none flex-col overflow-y-auto overscroll-contain p-0 max-sm:max-h-48",
           )}
         >
           {tasks.map((task, index) => (
