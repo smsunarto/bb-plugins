@@ -262,6 +262,15 @@ export const sourceControlContract = defineRpcContract({
     output: z.record(z.string(), changeDetailSchema),
     keyTags: (key: string) => [changeTag(key as ChangeKey), checksTag(key as ChangeKey)],
   },
+  /**
+   * Read the Change's checkout and pull request now, for a review's Try again:
+   * its listed checkout, or the checkout a path Change names. Readers of
+   * `changeDetail` are told when what they show moved.
+   */
+  refreshChange: {
+    input: z.object({ key: changeKeySchema }).strict(),
+    output: z.object({ ok: z.literal(true) }).strict(),
+  },
   /** A Change's files at one revision. Immutable per revision, so never tagged. */
   changeFiles: {
     input: z.object({ key: changeKeySchema, revision: reviewRevisionSchema }).strict(),
@@ -349,7 +358,14 @@ export const sourceControlContract = defineRpcContract({
   },
   /** Threads an agent batch can go to: those on the Change's branch first. Read on demand. */
   agentTargets: {
-    input: z.object({ key: changeKeySchema }).strict(),
+    input: z
+      .object({
+        key: changeKeySchema,
+        // The thread whose side panel shows the review: a branch named by its path has no thread of
+        // its own, so this one answers.
+        opener: threadIdSchema.optional(),
+      })
+      .strict(),
     output: z.object({ targets: z.array(agentTargetSchema).max(50) }).strict(),
   },
   /**

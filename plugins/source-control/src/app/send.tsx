@@ -49,6 +49,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover
 import { ToggleGroup, ToggleGroupItem } from "./components/ui/toggle-group.tsx";
 import { Hint, ReasonHint, TEXT_LINK } from "./ui.tsx";
 import { FocusContext, type Spot } from "./page/review-focus.ts";
+import { ReviewHostContext } from "./page/hooks.ts";
 
 /** The review's send actions keep the theme's accent, not the default foreground fill. */
 const PRIMARY =
@@ -931,10 +932,12 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
     submitError: error,
   } = controls;
   const agent = destination === "agent";
+  // In a thread's side panel, that thread answers a Change no thread is on (a branch named by its path).
+  const opener = useContext(ReviewHostContext)?.threadId;
   const targetsQuery = useRpcQuery({
     contract: sourceControlContract,
     method: "agentTargets",
-    input: { key: changeKey },
+    input: opener ? { key: changeKey, opener } : { key: changeKey },
     enabled: agent,
   });
   const targets = targetsQuery.data?.targets;

@@ -1,4 +1,4 @@
-Review comments on {{branch}} in {{repoName}}. They were written against `{{head}}`{{base}}.
+Review comments on {{branch}} in {{repoName}}. They were written against `{{head}}`{{base}}.{{checkout}}
 
 {{items}}{{replies}}
 

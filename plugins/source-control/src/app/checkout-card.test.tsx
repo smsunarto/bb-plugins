@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "vitest";
 import { cleanup, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Branch, ThreadChange, WorkspaceValue } from "../core/change.ts";
-import { checkoutWorkKey, type CheckoutWork } from "../core/checkout-work.ts";
+import { checkoutWorkKey, pathChangeKey, type CheckoutWork } from "../core/checkout-work.ts";
 import { changeKeySchema } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { ChangeDirective } from "./chat-card.tsx";
@@ -13,6 +13,8 @@ afterEach(cleanup);
 const PATH = "/home/scott/git/dotfiles";
 const BRANCH = "scott/zsh";
 const KEY = changeKeySchema.parse(`gh:scott/dotfiles:scott:${BRANCH}`);
+/** The branch by where it is checked out: what the branch card's review opens. */
+const PATH_KEY = pathChangeKey({ hostId: "host-a", path: PATH, branch: BRANCH });
 const message = { id: "m1", threadId: "thread-a", turnId: null, projectId: null };
 
 const branch = (overrides: Partial<Branch> = {}): Branch => ({
@@ -126,7 +128,7 @@ test("the branch card opens the branch's review beside the thread, with the Chan
       method: "openTab",
       options: {
         tab: { id: "review", context: { kind: "thread" }, availability: "action" },
-        params: { key: KEY },
+        params: { key: PATH_KEY },
         title: `Review · ${BRANCH}`,
       },
     },
@@ -144,10 +146,15 @@ test("a pushed branch with no ship left still opens its review", async () => {
   if (answer.row.state !== "checkout") throw new Error("fixture");
   // GitHub answered with no pull request and the remote has the head: still a branch card.
   answer.row.local.read!.value.github = null;
-  const { slot } = render({ path: PATH }, answer);
+  const { slot } = render({ path: PATH }, answer, { openTab: () => true });
   await slot.findByTestId("sc-card-branch");
   expect(slot.queryByTestId("sc-card-ship")).toBeNull();
-  expect(slot.getByTestId("sc-open-review").textContent).toBe("Open review");
+  const open = slot.getByTestId("sc-open-review");
+  expect(open.textContent).toBe("Open review");
+  open.click();
+  expect(slot.inspection.experimental_panelCalls).toMatchObject([
+    { method: "openTab", options: { params: { key: PATH_KEY } } },
+  ]);
 });
 
 test("a named checkout with only uncommitted files shows no card; with nothing, says so", async () => {

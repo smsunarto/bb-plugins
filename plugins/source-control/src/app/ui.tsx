@@ -31,16 +31,14 @@ export function Pending({ pending, icon }: { pending: boolean; icon?: string }) 
   return icon ? <Icon name={icon} className="size-3.5 shrink-0" aria-hidden /> : null;
 }
 
-/**
- * A card's wrapping action, at the panel's 28px control height: 36px under a
- * finger on a phone, as bb's own controls are.
- */
-export const CARD_ACTION_CLASS =
-  "min-w-0 flex-[1_1_8rem] max-md:pointer-coarse:h-9 max-md:pointer-coarse:text-[14px]";
+/** A control's 44px touch target under a finger on a phone, Apple's minimum. */
+export const COARSE_TARGET_CLASS = "max-md:pointer-coarse:h-11 max-md:pointer-coarse:text-[14px]";
+
+/** A card's wrapping action, at the panel's 28px control height. */
+export const CARD_ACTION_CLASS = `min-w-0 flex-[1_1_8rem] ${COARSE_TARGET_CLASS}`;
 
 /** The same action at its label's width, among a header's controls. */
-export const HEADER_ACTION_CLASS =
-  "shrink-0 max-md:pointer-coarse:h-9 max-md:pointer-coarse:text-[14px]";
+export const HEADER_ACTION_CLASS = `shrink-0 ${COARSE_TARGET_CLASS}`;
 
 /**
  * A quiet text action beside a status line, such as Retry or Open thread:

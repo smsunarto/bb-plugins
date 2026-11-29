@@ -430,7 +430,15 @@ function HeaderSkeleton() {
   );
 }
 
-function Missing({ problem }: { problem: Extract<ChangeDetail, { state: "missing" }>["problem"] }) {
+function Missing({
+  changeKey,
+  problem,
+}: {
+  changeKey: ChangeKey;
+  problem: Extract<ChangeDetail, { state: "missing" }>["problem"];
+}) {
+  // Try again reads the Change's checkout and pull request now; the answer arrives as a new read.
+  const refresh = useRpcMutation({ contract: sourceControlContract, method: "refreshChange" });
   return (
     <Empty size="sm" data-testid="sc-review-missing" role="alert">
       <EmptyHeader>
@@ -444,6 +452,20 @@ function Missing({ problem }: { problem: Extract<ChangeDetail, { state: "missing
             : "No checkout or pull request bb can read has this branch. It may have been deleted, or the link may be from another bb."}
         </EmptyDescription>
       </EmptyHeader>
+      {problem ? (
+        <EmptyContent>
+          <CompactButton
+            size="sm"
+            variant="outline"
+            data-testid="sc-review-missing-retry"
+            disabled={refresh.isPending}
+            onClick={() => void refresh.mutate({ key: changeKey }).catch(() => undefined)}
+          >
+            <Pending pending={refresh.isPending} />
+            Try again
+          </CompactButton>
+        </EmptyContent>
+      ) : null}
     </Empty>
   );
 }
@@ -865,7 +887,7 @@ function Review({ location, width }: { location: Here; width: number }) {
       );
     return <HeaderSkeleton />;
   }
-  if (detail.state === "missing") return <Missing problem={detail.problem} />;
+  if (detail.state === "missing") return <Missing changeKey={key} problem={detail.problem} />;
   return (
     <ReviewReady
       location={location}

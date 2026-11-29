@@ -252,6 +252,11 @@ export function createGuides(deps: {
   now: () => number;
   model: () => Promise<GuideModel>;
   worktreeHost: WorktreeHost;
+  /**
+   * A branch named by its checkout's path: no thread works there, so no run
+   * can start (see `changeHome`). Opening its review claims no guide.
+   */
+  isPath: (key: ChangeKey) => boolean;
 }) {
   const { bb, store } = deps;
   /** Threads this server saw running since it started; any other is asked about once. */
@@ -273,8 +278,7 @@ export function createGuides(deps: {
     revision: ReviewRevision,
     listed: readonly ChangeFile[],
   ): Promise<{ threadId: string } | { problem: Problem }> => {
-    // The guide prompt names the checkout's path.
-    const home = await changeHome(bb, store, key, revision, deps.worktreeHost, { named: true });
+    const home = await changeHome(bb, store, key, revision, deps.worktreeHost);
     if (typeof home === "string") return { problem: moved(home) };
     const pr = store.forge(key).read?.value ?? null;
     const open = pr && pr.state === "open" ? pr : null;
@@ -441,9 +445,9 @@ export function createGuides(deps: {
       return Object.fromEntries(keys.map((key) => [key, view(key)]));
     },
     /** The review page opened: the Change's one run, if it has none yet. */
-    open: (key: ChangeKey) => claim(key, false),
+    open: (key: ChangeKey) => (deps.isPath(key) ? view(key) : claim(key, false)),
     /** "Regenerate guide" and "Try again": a new run for the current head, unless one is running. */
-    rewrite: (key: ChangeKey) => claim(key, true),
+    rewrite: (key: ChangeKey) => (deps.isPath(key) ? view(key) : claim(key, true)),
     setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): void {
       if (store.setViewed(key, path, blob, viewed)) changed(key);
     },

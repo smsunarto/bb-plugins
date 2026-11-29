@@ -20,7 +20,13 @@ import { reviewAnswerSchema, reviewReadSchema } from "../contract/host.ts";
 import { createSourceControl } from "./server.ts";
 import { groupDirective } from "../core/directive.ts";
 import { changeKeySchema, changeTag } from "../core/ids.ts";
-import { checkoutWorkKey, checkoutWorkTag } from "../core/checkout-work.ts";
+import { FORGE_ACTIVE_MS } from "./forge-read.ts";
+import {
+  checkoutWorkKey,
+  checkoutWorkTag,
+  parsePathChangeKey,
+  pathChangeKey,
+} from "../core/checkout-work.ts";
 import type { ThreadStatus } from "../core/status.ts";
 
 type Harness = Awaited<ReturnType<typeof start>>["harness"];
@@ -126,6 +132,8 @@ type Host = {
   patches?: Record<string, string>;
   /** A range read's file list, in place of one modified `src/a.ts`. */
   files?: unknown[];
+  /** A range read's commits, in place of none. */
+  commits?: unknown[];
   /** Answers workspace reads with this failure, as a host missing a tool. */
   failure?: { code: string; message: string };
   /** Runs GitHub reads itself, against the world's fake GitHub, as its `ghAccounts`. */
@@ -508,6 +516,7 @@ function fakeRange(
   { read }: { read: { kind: string; paths?: string[] } },
   patches: Record<string, string> = {},
   files?: unknown[],
+  commits: unknown[] = [],
 ) {
   if (read.kind === "files")
     return {
@@ -526,7 +535,7 @@ function fakeRange(
         ],
       },
     };
-  if (read.kind === "commits") return { ok: true, value: { kind: "commits", commits: [] } };
+  if (read.kind === "commits") return { ok: true, value: { kind: "commits", commits } };
   return {
     ok: true,
     value: {
@@ -680,6 +689,7 @@ async function start(world: World, options: { hostDeadlineMs?: number } = {}) {
               input as { read: { kind: string; paths?: string[] } },
               host.patches,
               host.files,
+              host.commits,
             );
       if (method === "renewWatch") return { watching: true };
       if (method === "forgeAccounts") return { ok: true, value: { accounts: host.ghAccounts } };
@@ -3145,86 +3155,251 @@ describe("work a card names by checkout", () => {
     stop();
   });
 
-  test("a branch only a card names opens for review from that checkout, while the card stays a branch card", async () => {
-    const world = elsewhere();
-    world.hosts["host-a"]!.checkouts![DOTFILES]!.target = {
+  /** The path Change a branch card's Open review opens for `scott/zsh` in the dotfiles checkout. */
+  const PATH_KEY = pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: "scott/zsh" });
+  const ZSH_COMMITS = [
+    { id: "abc123", subject: "Load zsh plugins lazily", createdAt: null, conflicted: false },
+    { id: "abc122", subject: "Add the plugin list", createdAt: null, conflicted: false },
+  ];
+
+  /** The dotfiles branch with a target, as a card showed it once and then left the screen. */
+  async function namedOnce(world = elsewhere()) {
+    const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+    checkout.target = {
       ref: "origin/main",
       head: "def4567",
       behind: 0,
       base: null,
       lastFetched: null,
     };
-    const { harness, read, stop, hostCalls, invalidations, restart } = await shown(
-      world,
-      at(DOTFILES),
-    );
-    // The card is still a branch card: no listed checkout or pull request has the Change.
+    world.hosts["host-a"]!.commits = ZSH_COMMITS;
+    world.hosts["host-a"]!.patches = { "src/a.ts": "@@ -1 +1 @@\n-lazy = false\n+lazy = true" };
+    const shownOnce = await shown(world, at(DOTFILES));
+    shownOnce.stop();
+    const detail = async (harness = shownOnce.harness) =>
+      ((await harness.behavior.callRpc("changeDetail", { keys: [PATH_KEY] })) as any)[PATH_KEY];
+    const reads = (tag = changeTag(PATH_KEY)) =>
+      shownOnce.invalidations().filter((each) => each === tag).length;
+    return { world, ...shownOnce, detail, reads };
+  }
+
+  test("a branch named by its path reviews from its own checkout with no card on screen", async () => {
+    const { harness, read, hostCalls, detail } = await namedOnce();
+    // The card stays a branch card: no listed checkout or pull request has the branch.
     expect((await read()).reviewable).toBe(false);
-    // Naming the checkout tells an open review of the branch to read again.
-    const reviewReads = () => invalidations().filter((tag) => tag === changeTag(KEY as any)).length;
-    expect(reviewReads()).toBeGreaterThan(0);
-    const detail = ((await harness.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY];
-    expect(detail).toMatchObject({
+    const change = await detail();
+    expect(change).toMatchObject({
       state: "change",
-      row: { branch: "scott/zsh" },
+      row: { key: PATH_KEY, branch: "scott/zsh" },
       revision: {
         head: "abc123",
         base: "def4567",
         source: { kind: "host", hostId: "host-a", path: DOTFILES },
       },
     });
-    const revision = detail.revision;
-    expect(await harness.behavior.callRpc("changeFiles", { key: KEY, revision })).toMatchObject({
-      ok: true,
-      files: [{ path: "src/a.ts" }],
-    });
-    expect(await harness.behavior.callRpc("changeCommits", { key: KEY, revision })).toMatchObject({
-      ok: true,
-    });
-    expect(hostCalls("range").map((call) => (call.input as any).path)).toEqual([
-      DOTFILES,
-      DOTFILES,
+    const { revision } = change;
+    expect(
+      await harness.behavior.callRpc("changeFiles", { key: PATH_KEY, revision }),
+    ).toMatchObject({ ok: true, files: [{ path: "src/a.ts", additions: 3 }] });
+    expect(
+      await harness.behavior.callRpc("changeCommits", { key: PATH_KEY, revision }),
+    ).toMatchObject({ ok: true, commits: ZSH_COMMITS });
+    // One commit's own files and patches, as the Commits tab reads them.
+    const commit = { head: "abc122", base: "abc122^", source: revision.source };
+    expect(
+      await harness.behavior.callRpc("changeFiles", { key: PATH_KEY, revision: commit }),
+    ).toMatchObject({ ok: true, files: [{ path: "src/a.ts" }] });
+    const patches = (await harness.behavior.callRpc("changePatches", {
+      key: PATH_KEY,
+      revision: commit,
+      paths: ["src/a.ts"],
+    })) as any;
+    expect(patches.value.files[0].patch).toContain("+lazy = true");
+    expect(
+      hostCalls("range").map((call) => {
+        const input = call.input as any;
+        return [call.hostId, input.path, input.base, input.head, input.read.kind];
+      }),
+    ).toEqual([
+      ["host-a", DOTFILES, "def4567", "abc123", "files"],
+      ["host-a", DOTFILES, "def4567", "abc123", "commits"],
+      ["host-a", DOTFILES, "abc122^", "abc122", "files"],
+      ["host-a", DOTFILES, "abc122^", "abc122", "patches"],
     ]);
-    // The path still joins no list.
+    // The path joins no list.
     const hosts = (await harness.behavior.callRpc("checkoutHosts", {})) as any;
     expect(JSON.stringify(hosts)).not.toContain(DOTFILES);
-    // A new commit on the named branch moves its open review to the new head.
-    const announced = reviewReads();
-    const moved = world.hosts["host-a"]!.checkouts![DOTFILES]!;
-    moved.stacks[0]!.branches[0] = { ...moved.stacks[0]!.branches[0]!, head: "abc999" };
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(reviewReads()).toBeGreaterThan(announced);
-    expect(
-      ((await harness.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY].revision.head,
-    ).toBe("abc999");
-    // An agent run on it reuses the naming thread's environment, told the checkout's path.
-    expect(await harness.behavior.callRpc("startReview", { key: KEY })).toMatchObject({ ok: true });
-    expect(world.spawned?.[0]).toMatchObject({
-      pluginMetadata: { kind: "review", changeKey: KEY, head: "abc999" },
-      environment: { type: "reuse", environmentId: "env-thread-a" },
+  });
+
+  test("an open path Change follows its checkout: a new head, another branch, a removed checkout, an offline host", async () => {
+    const { world, harness, detail, reads } = await namedOnce();
+    const stop = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+    const zsh = checkout.stacks[0]!.branches[0]!;
+    // A new commit: the review moves to the new head, and its readers are told.
+    const before = reads();
+    checkout.stacks[0]!.branches[0] = { ...zsh, head: "abc999" };
+    await vi.advanceTimersByTimeAsync(FORGE_ACTIVE_MS);
+    expect((await detail()).revision.head).toBe("abc999");
+    expect(reads()).toBeGreaterThan(before);
+    // Another branch checked out there: this branch is no longer in the checkout.
+    const other = { ...zsh, name: "scott/fish", head: "fff111" };
+    world.hosts["host-a"]!.checkouts![DOTFILES] = {
+      ...checkout,
+      checkedOut: other.name,
+      stacks: [{ key: other.name, branches: [other], assigned: [] }],
+    };
+    await vi.advanceTimersByTimeAsync(FORGE_ACTIVE_MS);
+    expect(await detail()).toMatchObject({
+      state: "missing",
+      problem: { kind: "moved", detail: `scott/zsh is not a branch in ${DOTFILES} on studio-mac.` },
     });
-    expect(world.spawned?.[0]?.prompt).toContain(DOTFILES);
-    // Once the checkout holds no repository, its branch is no longer reviewable from it.
+    // The checkout removed: no repository there, rather than its last read.
     world.hosts["host-a"]!.checkouts![DOTFILES] = null;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(
-      ((await harness.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY].state,
-    ).not.toBe("change");
+    await vi.advanceTimersByTimeAsync(FORGE_ACTIVE_MS);
+    expect(await detail()).toMatchObject({
+      state: "missing",
+      problem: { detail: `No git repository bb can read at ${DOTFILES} on studio-mac.` },
+    });
+    // Back, then the host goes offline: the last read shows, saying the host is away.
+    world.hosts["host-a"]!.checkouts![DOTFILES] = checkout;
+    await vi.advanceTimersByTimeAsync(FORGE_ACTIVE_MS);
+    expect((await detail()).state).toBe("change");
+    world.hosts["host-a"]!.online = false;
+    await vi.advanceTimersByTimeAsync(FORGE_ACTIVE_MS);
+    expect(await detail()).toMatchObject({
+      state: "change",
+      problem: { kind: "host-offline" },
+    });
     stop();
-    // After a restart the server knows the checkout again once a card for it is on screen.
-    moved.stacks[0]!.branches[0] = { ...moved.stacks[0]!.branches[0]!, head: "abc123" };
-    world.hosts["host-a"]!.checkouts![DOTFILES] = moved;
+  });
+
+  test("after a restart a path Change reads its checkout before it shows, with no card; Try again reads it now", async () => {
+    const { world, restart } = await namedOnce();
     const next = await restart();
+    const detail = async () =>
+      ((await next.behavior.callRpc("changeDetail", { keys: [PATH_KEY] })) as any)[PATH_KEY];
+    // The stored read is from the last lifetime: not shown until the checkout is read again.
+    expect(await detail()).toEqual({ state: "pending" });
+    const stop = next.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(await detail()).toMatchObject({ state: "change", revision: { head: "abc123" } });
+    stop();
+    // Gone, then back: Try again reads it at once rather than waiting for a watch.
+    world.hosts["host-a"]!.checkouts![DOTFILES] = null;
+    await next.behavior.callRpc("refreshChange", { key: PATH_KEY });
+    expect((await detail()).state).toBe("missing");
+    world.hosts["host-a"]!.checkouts![DOTFILES] =
+      elsewhere().hosts["host-a"]!.checkouts![DOTFILES]!;
+    expect(await next.behavior.callRpc("refreshChange", { key: PATH_KEY })).toEqual({ ok: true });
+    expect((await detail()).state).toBe("change");
+  });
+
+  test("a path key reaches only what a card could: a host with a thread, a path bb has read", async () => {
+    const { harness, hostCalls } = await namedOnce();
+    const keys = [
+      pathChangeKey({ hostId: "host-a", path: "/Users/scott/never-read", branch: "main" }),
+      pathChangeKey({ hostId: "host-z", path: DOTFILES, branch: "scott/zsh" }),
+    ];
+    const ranges = hostCalls("range").length;
+    for (const key of keys) {
+      expect(
+        ((await harness.behavior.callRpc("changeDetail", { keys: [key] })) as any)[key],
+      ).toMatchObject({ state: "missing", problem: { kind: "moved" } });
+      const { hostId, path } = parsePathChangeKey(key)!;
+      const revision = { head: "abc123", base: "def4567", source: { kind: "host", hostId, path } };
+      expect(await harness.behavior.callRpc("changeFiles", { key, revision })).toMatchObject({
+        ok: false,
+      });
+    }
+    // A path key cannot read another checkout through a revision naming it.
+    const elsewhereRevision = {
+      head: "abc123",
+      base: "def4567",
+      source: { kind: "host", hostId: "host-a", path: "/Users/scott/never-read" },
+    };
     expect(
-      ((await next.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY].state,
-    ).not.toBe("change");
-    const again = next.behavior.experimental_watchRpc("workAtCheckout", { key: at(DOTFILES) });
-    await vi.advanceTimersByTimeAsync(1_000);
+      await harness.behavior.callRpc("changeFiles", { key: PATH_KEY, revision: elsewhereRevision }),
+    ).toMatchObject({ ok: false });
+    expect(hostCalls("range")).toHaveLength(ranges);
+  });
+
+  test("a pull request's review never resolves to a checkout a card named by path", async () => {
+    const world = elsewhere();
+    world.pullRequests["scott/zsh"] = [{ ...PR, headRefName: "scott/zsh", headRefOid: "beef01" }];
+    const { harness, stop } = await shown(world, at(DOTFILES));
+    stop();
+    const detail = ((await harness.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY];
+    expect(detail.revision).toMatchObject({ head: "beef01", source: { kind: "forge" } });
+  });
+
+  test("Send to agent on a path Change reaches the thread its review was opened from, told where the checkout is", async () => {
+    const anchor = (path: string, line: number) => ({
+      path,
+      line,
+      startLine: null,
+      side: "RIGHT" as const,
+      head: "abc123",
+    });
+    const { world, harness } = await namedOnce();
+    // Sending waits on bb's thread calls, which run on real time.
+    vi.useRealTimers();
+    await harness.behavior.callRpc("saveDraft", {
+      key: PATH_KEY,
+      draft: { id: "d-1", anchor: anchor("src/a.ts", 1), body: "Keep it lazy.", replyTo: null },
+    });
+    // No thread is on the branch, so only the opener is offered, as the one on it.
     expect(
-      ((await next.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY],
-    ).toMatchObject({ state: "change", revision: { source: { path: DOTFILES } } });
-    again();
+      await harness.behavior.callRpc("agentTargets", { key: PATH_KEY, opener: "thread-a" }),
+    ).toMatchObject({ targets: [{ threadId: "thread-a", onChange: true }] });
+    expect(await harness.behavior.callRpc("agentTargets", { key: PATH_KEY })).toEqual({
+      targets: [],
+    });
+    const batch = (id: string, target: unknown) => ({
+      id,
+      head: "abc123",
+      itemIds: [],
+      draftIds: ["d-1"],
+      destination: "agent" as const,
+      target,
+    });
+    expect(
+      await harness.behavior.callRpc("sendBatch", {
+        key: PATH_KEY,
+        batch: batch("b-1", { kind: "thread", threadId: "thread-a" }),
+      }),
+    ).toMatchObject({ state: "sent", threadId: "thread-a" });
+    const text = world.messages!["thread-a"]!.at(-1)!;
+    expect(text).toContain("Keep it lazy.");
+    expect(text).toContain(`checked out at \`${DOTFILES}\` on studio-mac`);
+    // A new thread has no checkout to start in: the batch fails, saying why, rather than waiting.
+    await harness.behavior.callRpc("saveDraft", {
+      key: PATH_KEY,
+      draft: { id: "d-2", anchor: anchor("src/a.ts", 1), body: "And here.", replyTo: null },
+    });
+    expect(
+      await harness.behavior.callRpc("sendBatch", {
+        key: PATH_KEY,
+        batch: { ...batch("b-2", { kind: "new-thread" }), draftIds: ["d-2"] },
+      }),
+    ).toMatchObject({
+      state: "failed",
+      problem: { kind: "moved", detail: expect.stringContaining(`No thread works in ${DOTFILES}`) },
+    });
+    expect(world.spawned ?? []).toEqual([]);
+  });
+
+  test("a path Change starts no guide, and Review with bb says why it cannot run", async () => {
+    const { world, harness } = await namedOnce();
+    expect(await harness.behavior.callRpc("openGuide", { key: PATH_KEY })).toMatchObject({
+      state: "none",
+    });
+    expect(await harness.behavior.callRpc("startReview", { key: PATH_KEY })).toEqual({
+      ok: false,
+      message: expect.stringContaining(`No thread works in ${DOTFILES}`),
+    });
+    expect(world.spawned ?? []).toEqual([]);
   });
 
   test("Ship it from the card names that checkout and hands its card line back", async () => {

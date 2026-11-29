@@ -55,7 +55,7 @@ import {
   DropdownMenuTrigger,
 } from "./components/ui/dropdown-menu.tsx";
 import { Skeleton } from "./components/ui/skeleton.tsx";
-import { OpenOnGitHub, Pending } from "./ui.tsx";
+import { HEADER_ACTION_CLASS, OpenOnGitHub, Pending } from "./ui.tsx";
 import { CommitControl } from "./commit.tsx";
 import { BaseCard } from "./base-card.tsx";
 import { HistoryCard } from "./history.tsx";
@@ -693,7 +693,11 @@ function HeaderActions({
   return (
     <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
       {reviewKey ? (
-        <OpenReviewButton threadId={threadId} changeKey={reviewKey} fill={false} />
+        <OpenReviewButton
+          threadId={threadId}
+          changeKey={reviewKey}
+          className={HEADER_ACTION_CLASS}
+        />
       ) : null}
       {pr ? <OpenOnGitHub href={pr.url} label={`Open #${pr.number} on GitHub`} /> : null}
       <TargetPull target={target} readOnly={row.readAsGit} vcs={vcs} />

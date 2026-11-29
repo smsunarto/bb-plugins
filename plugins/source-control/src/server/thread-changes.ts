@@ -21,6 +21,7 @@ import {
 import { threadTag, type ChangeKey } from "../core/ids.ts";
 import type { ThreadStatus } from "../core/status.ts";
 import { createActions } from "./actions.ts";
+import { createPathChanges } from "./path-changes.ts";
 import { createCheckoutWork } from "./checkout-work.ts";
 import { createForgePublisher, createForgeReads } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
@@ -87,8 +88,7 @@ function branchChange(
 }
 
 export function createThreadChanges(deps: ThreadChangesDeps) {
-  const { bb, store, now, share } = deps;
-  const hostDeadlineMs = deps.hostDeadlineMs ?? HOST_DEADLINE_MS;
+  const { bb, store, now, share, hostDeadlineMs = HOST_DEADLINE_MS } = deps;
   /** The threads each ChangeKey was last shown for, so a pull request read reaches all of them. */
   const keyThreads = new Map<ChangeKey, Set<string>>();
   /** Every thread showing the Change: on its checkout, or from memory with none. */
@@ -157,6 +157,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     now,
     deadlineMs: hostDeadlineMs,
   });
+  const paths = createPathChanges({ store, local, invalidate });
   const beginForgeRead = createForgePublisher({
     store,
     invalidate,
@@ -222,6 +223,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     threadsOnChange: owners,
     threadForgeHost: placements.threadForgeHost,
     worktreeHost: deps.worktreeHost,
+    paths,
   });
   checkoutRead = review.checkoutRead;
   const remembered = createRemembered({
@@ -262,9 +264,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   const checkoutWork = createCheckoutWork({
     store,
     placements,
-    local,
-    // The pull request only: the card's settle has just read the checkout itself.
-    readForge: review.readForge,
+    paths,
+    readForge: review.refresh,
     invalidate,
   });
 
@@ -273,6 +274,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     owners,
     /** Work a card names by path or branch, on the thread's own host. */
     checkoutWork,
+    /** Branches named by their checkout's path, which a card's Open review opens. */
+    paths,
     /** Stored rows only: serving a read never calls a host. */
     read(keys: readonly string[]): Record<string, ThreadChange> {
       return Object.fromEntries(keys.map((threadId) => [threadId, row(threadId)]));

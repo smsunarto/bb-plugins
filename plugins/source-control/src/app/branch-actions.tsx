@@ -881,6 +881,7 @@ export function PullButton({
         variant="outline"
         aria-label={behind > 0 ? `Pull ${plural(behind, "new commit")}` : "Pull"}
         data-host-bound="pull"
+        className="max-md:pointer-coarse:size-11"
         disabled={busy || gate !== null}
         onClick={() =>
           dispatch.send({ kind: "pull", accepted: null }, { head: null, target: targetHead })

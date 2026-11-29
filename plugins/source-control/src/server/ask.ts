@@ -122,8 +122,7 @@ export function createAsk(deps: {
       return thread.id;
     }
     // No owning thread (a pull request only) or several: a hidden thread in the Change's project.
-    // The ask context names the checkout's path.
-    const home = await changeHome(bb, store, key, revision, deps.worktreeHost, { named: true });
+    const home = await changeHome(bb, store, key, revision, deps.worktreeHost);
     if (typeof home === "string") throw new Error(home);
     const thread = await bb.sdk.threads.spawn({
       projectId: home.projectId,

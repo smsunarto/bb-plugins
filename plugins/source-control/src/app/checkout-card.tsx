@@ -10,8 +10,8 @@ import {
   useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
 import { useMemo, useRef, type ReactNode } from "react";
-import { describeProblem, type ThreadChange } from "../core/change.ts";
-import { checkoutWorkKey } from "../core/checkout-work.ts";
+import { describeProblem, type Placement, type ThreadChange } from "../core/change.ts";
+import { checkoutWorkKey, pathChangeKey } from "../core/checkout-work.ts";
 import { canShip, changeState, hasWork, summarize, type ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import {
@@ -38,17 +38,25 @@ import { AlertDescription } from "./components/ui/alert.tsx";
 function BranchCard({
   threadId,
   summary,
+  placement,
   where,
   ship,
 }: {
   threadId: string;
   summary: ChangeSummary;
+  placement: Placement;
   where: string;
   ship: ReturnType<typeof useShipThread>;
 }) {
   const branch = summary.branch!;
   const chip = statusChip(changeState(summary));
   const commits = branch.commits.length + branch.moreCommits;
+  // Keyed by where the branch is checked out, so its review reads this checkout with no card on screen.
+  const reviewKey = pathChangeKey({
+    hostId: placement.hostId,
+    path: placement.path,
+    branch: branch.name,
+  });
   return (
     <div className={CARD} data-testid="sc-card-branch">
       <div className="flex min-w-0 items-start gap-2 p-3">
@@ -71,12 +79,10 @@ function BranchCard({
           </span>
         </div>
       </div>
-      {summary.key || canShip(summary) ? (
-        <div className="flex min-w-0 flex-wrap gap-2 px-3 pb-3">
-          {summary.key ? <OpenReviewButton threadId={threadId} changeKey={summary.key} /> : null}
-          {canShip(summary) ? <ShipButton ship={ship} /> : null}
-        </div>
-      ) : null}
+      <div className="flex min-w-0 flex-wrap gap-2 px-3 pb-3">
+        <OpenReviewButton threadId={threadId} changeKey={reviewKey} />
+        {canShip(summary) ? <ShipButton ship={ship} /> : null}
+      </div>
       {ship.sent ? (
         <output className="px-3 pb-3 text-[12px] leading-4 text-muted-foreground">
           {ship.sent}
@@ -126,12 +132,14 @@ function Unread({
 function LocalWork({
   threadId,
   summary,
+  placement,
   where,
   ship,
   stale,
 }: {
   threadId: string;
   summary: ChangeSummary;
+  placement: Placement;
   where: string;
   ship: ReturnType<typeof useShipThread>;
   /** Why the read drawn here could not be renewed, when it could not. */
@@ -139,7 +147,15 @@ function LocalWork({
 }) {
   let body: ReactNode;
   if (summary.branch && hasWork(summary))
-    body = <BranchCard threadId={threadId} summary={summary} where={where} ship={ship} />;
+    body = (
+      <BranchCard
+        threadId={threadId}
+        summary={summary}
+        placement={placement}
+        where={where}
+        ship={ship}
+      />
+    );
   else
     body = (
       <Quiet testId="sc-card-clean">
@@ -205,6 +221,7 @@ export function CheckoutCard({
       <LocalWork
         threadId={threadId}
         summary={summary}
+        placement={checkout.placement}
         where={`${checkout.placement.hostName}:${checkout.placement.path}`}
         ship={ship}
         stale={offline ? "Offline." : problem ? describeProblem(problem) : null}

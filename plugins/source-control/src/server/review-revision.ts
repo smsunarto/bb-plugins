@@ -20,6 +20,7 @@ import type { ForgeSites } from "./forge-sites.ts";
 import type { LocalReads } from "./local-read.ts";
 import { callProblem, failureProblem, hostCall, type HostCalls } from "./host-calls.ts";
 import { localMatch, moved } from "./review-change.ts";
+import type { PathChanges } from "./path-changes.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
@@ -74,6 +75,7 @@ export function createRevisionReads(deps: {
   local: LocalReads;
   share: Share;
   deadlineMs: number;
+  paths: Pick<PathChanges, "placementFor">;
 }) {
   const { store } = deps;
   const forgeFiles = lru<ForgeFile[]>(REVISION_CACHE);
@@ -86,10 +88,13 @@ export function createRevisionReads(deps: {
     return own ? [own, ...all.filter((each) => each !== own)] : all;
   };
 
-  const onHost = (revision: HostRevision, read: RangeRead) =>
+  /** A host read for the Change: in a listed checkout, or the path Change's own checkout. */
+  const onHost = (key: ChangeKey, revision: HostRevision, read: RangeRead) =>
     Effect.gen(function* () {
       const { hostId, path } = revision.source;
-      const placement = store.checkoutAt(hostId, path);
+      const placement =
+        store.checkouts().find((each) => each.hostId === hostId && each.path === path) ??
+        deps.paths.placementFor(key, revision.source);
       if (!placement) return yield* Effect.fail(moved("No thread has this checkout any more."));
       const answer = yield* hostCall(deps.deadlineMs, (options) =>
         deps.host.range(hostId, { path, base: revision.base, head: revision.head, read }, options),
@@ -139,7 +144,7 @@ export function createRevisionReads(deps: {
       if (known) return Effect.succeed(known);
       return deps.share(
         `files:${id}`,
-        onHost(revision, { kind: "files" }).pipe(
+        onHost(key, revision, { kind: "files" }).pipe(
           Effect.map((answer) => (answer.kind === "files" ? answer.files : [])),
           Effect.tap((files) => Effect.sync(() => hostFiles.set(id, files))),
         ),
@@ -160,13 +165,16 @@ export function createRevisionReads(deps: {
       const previous = list.flatMap((file) =>
         wanted.has(file.path) && file.previousPath ? [file.previousPath] : [],
       );
-      const answer = yield* onHost(revision, { kind: "patches", paths: [...wanted, ...previous] });
+      const answer = yield* onHost(key, revision, {
+        kind: "patches",
+        paths: [...wanted, ...previous],
+      });
       return answer.kind === "patches" ? answer.files.filter((p) => wanted.has(p.path)) : [];
     });
 
   const commitsAt = (key: ChangeKey, revision: ReviewRevision) => {
     if (isHost(revision))
-      return onHost(revision, { kind: "commits" }).pipe(
+      return onHost(key, revision, { kind: "commits" }).pipe(
         Effect.map((answer): Commit[] => (answer.kind === "commits" ? answer.commits : [])),
       );
     const parsed = parseChangeKey(key);

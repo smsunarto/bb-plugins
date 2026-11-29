@@ -12,15 +12,16 @@ import { Effect } from "effect";
 import type { Viewer } from "../core/items.ts";
 import { parseChangeKey } from "../core/review.ts";
 import { createBatches } from "./batches.ts";
-import type { BeginForgeRead } from "./forge-read.ts";
+import { FORGE_ACTIVE_MS, type BeginForgeRead } from "./forge-read.ts";
 import type { ForgeHost, ForgeSites } from "./forge-sites.ts";
 import type { HostCalls } from "./host-calls.ts";
 import type { LocalReads } from "./local-read.ts";
 import { createReviewChange, localMatch } from "./review-change.ts";
+import type { PathChanges } from "./path-changes.ts";
 import { createPrImages } from "./pr-images.ts";
 import { createReviewItems } from "./review-items.ts";
 import { createRevisionReads } from "./review-revision.ts";
-import { createReviewSources, rowsOf } from "./review-sources.ts";
+import { checkoutsOn, createReviewSources, rowsOf } from "./review-sources.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
@@ -42,6 +43,8 @@ export function createReview(deps: {
   threadsOnChange: (key: ChangeKey) => string[];
   worktreeHost: WorktreeHost;
   threadForgeHost: (threadId: string) => Effect.Effect<ForgeHost | null>;
+  /** Branches named by their checkout's path, from a card's Open review. */
+  paths: PathChanges;
 }) {
   const sources = createReviewSources({
     ...deps,
@@ -91,6 +94,7 @@ export function createReview(deps: {
     items: items.items,
     placementsFor: revision.placementsFor,
     threadsOnChange: deps.threadsOnChange,
+    isPath: deps.paths.isPath,
     worktreeHost: deps.worktreeHost,
     viewer: (key) => viewer(key)?.login ?? null,
     invalidate: deps.invalidate,
@@ -130,13 +134,22 @@ export function createReview(deps: {
         [
           Effect.suspend(() => {
             const placement = localMatch(deps.store, key)?.placement;
-            return placement ? deps.local.readCheckout(placement) : Effect.void;
+            return placement ? deps.local.readCheckout(placement) : deps.paths.refresh(key);
           }),
           change.readForge(key),
         ],
         { concurrency: "unbounded", discard: true },
       ).pipe(Effect.ignore),
-    watchChange: change.watchChange,
+    /**
+     * While the Change is open. A path Change reads its checkout every round,
+     * as no listed checkout's watch covers it; a refresh announces what moved.
+     */
+    watchChange: (key: ChangeKey) =>
+      deps.paths.isPath(key)
+        ? Effect.forever(
+            deps.paths.refresh(key).pipe(Effect.andThen(Effect.sleep(FORGE_ACTIVE_MS))),
+          )
+        : change.watchChange(key),
     forgeAction: change.forgeAction,
     mergePolicy: change.mergePolicy,
     files: revision.files,
@@ -144,8 +157,7 @@ export function createReview(deps: {
     commits: revision.commits,
     /** A checkout was read and changed: its host's list and its Changes' headers read again. */
     checkoutRead(hostId: string, path: string) {
-      // Listed, or named by a card: a review reads either.
-      const placement = deps.store.checkoutAt(hostId, path);
+      const placement = checkoutsOn(deps.store, hostId).find((each) => each.path === path);
       const rows = placement ? rowsOf(deps.store, placement) : [];
       deps.invalidate([hostTag(hostId), ...rows.map((row) => changeTag(row.key))]);
       for (const row of rows) items.settleIfBehind(row.key);
