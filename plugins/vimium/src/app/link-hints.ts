@@ -226,6 +226,7 @@ const CLICKABLE_SELECTORS = [
 ] as const;
 const CANDIDATE_SELECTOR = [...CLICKABLE_SELECTORS, "[tabindex]"].join(", ");
 const NON_TABINDEX_SELECTOR = CLICKABLE_SELECTORS.join(", ");
+const MODAL_SELECTOR = '[aria-modal="true"]';
 
 // Hint-free regions. The conversation timeline rerenders and auto-scrolls
 // while an agent streams, so its hints would be stale the moment they drew,
@@ -542,6 +543,19 @@ function nativePickerPopups(): HTMLElement[] {
       const popup = id ? document.getElementById(id) : null;
       return popup && popup.getAttribute("data-state") !== "closed" ? [popup] : [];
     }),
+  );
+}
+
+/**
+ * Whether Escape is for something over the composer rather than the start of a sequence: an
+ * open native picker, or a modal dialog (a plugin's editor, bb's lightbox), whose Escape steps
+ * back inside it and whose next letter is its own shortcut.
+ */
+function escapeBelongsElsewhere(target: Element | null): boolean {
+  return (
+    target?.closest(MODAL_SELECTOR) != null ||
+    document.querySelector(MODAL_SELECTOR) !== null ||
+    nativePickerPopups().length > 0
   );
 }
 
@@ -929,7 +943,7 @@ export function mountLinkHints(context: PluginContentScriptContext): PluginConte
       !event.altKey &&
       !event.repeat &&
       // Last: this scans the document, and every other key fails a test above.
-      nativePickerPopups().length === 0
+      !escapeBelongsElsewhere(target)
     ) {
       escapePrefixUntil = Date.now() + 1500;
     } else if (!["Shift", "Control", "Meta", "Alt"].includes(event.key)) {

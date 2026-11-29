@@ -83,6 +83,38 @@ test("Escape then A activates Agentation from the composer without consuming nor
   }
 });
 
+test("an open modal dialog keeps Escape and the next letter: no sequence fires behind it", () => {
+  document.body.innerHTML =
+    "<div data-app-composer><textarea></textarea></div>" +
+    '<button aria-label="Toggle Agentation feedback mode">Feedback</button>' +
+    '<div role="dialog" aria-modal="true" tabindex="-1"><button id="inside">Tool</button></div>';
+  const button = document.querySelector<HTMLButtonElement>('[aria-label^="Toggle Agentation"]')!;
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  giveRect(button, 100, 100);
+  let activations = 0;
+  button.addEventListener("click", () => activations++);
+  const controller = newController();
+  const dispose = mountLinkHints(contextWith(controller.signal));
+  try {
+    // Focus in the dialog, as a focus trap keeps it, or fallen to <body> behind it.
+    for (const target of [dialog, document.getElementById("inside")!, document.body]) {
+      pressKey("Escape", target);
+      pressKey("a", target);
+      expect(activations).toBe(0);
+    }
+    // Once the dialog closes, the sequence works again.
+    dialog.remove();
+    const editor = document.querySelector("textarea")!;
+    pressKey("Escape", editor);
+    expect(pressKey("a", editor)).toBe(false);
+    expect(activations).toBe(1);
+  } finally {
+    void dispose();
+    controller.abort();
+    document.body.innerHTML = "";
+  }
+});
+
 interface ScrollFixture {
   readonly area: HTMLElement;
   readonly scrolls: Array<{ top: number; behavior: ScrollBehavior | undefined }>;
