@@ -75,7 +75,7 @@ import { usePointerCoarse } from "@/components/ui/hooks/use-pointer-coarse";
 import { getMediaQuerySnapshot, REDUCED_MOTION_QUERY } from "@/components/ui/hooks/use-media-query";
 import { blurActiveKeyboardInputWithin } from "@/components/ui/overlay-trigger";
 import { isImeComposing, isNonImeKey } from "@/lib/ime-keyboard";
-import { observeSharedResize } from "@/lib/shared-resize-observer";
+import { observedBorderBoxBlockSize, observeSharedResize } from "@/lib/shared-resize-observer";
 import { cn } from "@/lib/utils";
 import { AttachmentPreview } from "./AttachmentPreview";
 import {
@@ -2041,6 +2041,24 @@ export function PromptBoxInternal({
   useLayoutEffect(() => {
     scheduleRevealEditorSelection();
   }, [minHeight, scheduleRevealEditorSelection]);
+  // On touch screens the on-screen keyboard shrinks the editor's cap while it has focus;
+  // keep the caret in the smaller box.
+  useEffect(() => {
+    const scrollElement = editorScrollContainerRef.current;
+    if (!isPointerCoarse || !scrollElement) return;
+    let lastHeight: number | undefined;
+    return observeSharedResize(scrollElement, {
+      read: (entry) => (entry ? observedBorderBoxBlockSize(entry) : undefined),
+      write: (height) => {
+        if (height === undefined) return;
+        const shrank = lastHeight !== undefined && height < lastHeight;
+        lastHeight = height;
+        if (shrank && scrollElement.contains(document.activeElement)) {
+          scheduleRevealEditorSelection();
+        }
+      },
+    });
+  }, [isPointerCoarse, scheduleRevealEditorSelection]);
 
   useEffect(() => {
     setHistorySession(null);
