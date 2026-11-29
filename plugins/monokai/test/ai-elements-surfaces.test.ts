@@ -1002,13 +1002,13 @@ describe("bb Monokai shadcn Base UI AI Elements surfaces", () => {
       expect(resolvedProp(pluginChip, "min-height", PHONE_3X)).toBeUndefined();
       expect(resolvedProp(pluginChip, "background-color", DESKTOP)).toBeUndefined();
 
-      // 10. Checkpoint symmetric hairline rules use registered accent.match (#88c0d044).
+      // 10. Checkpoint symmetric hairline rules use registered accent.match token.
       expect(
         resolvedProp(document.getElementById("unread")!, "background-color", DESKTOP, "::before"),
-      ).toBe("#88c0d044");
+      ).toBe("var(--bb-monokai-accent-match)");
       expect(
         resolvedProp(document.getElementById("unread-rule")!, "background-color", DESKTOP),
-      ).toBe("#88c0d044");
+      ).toBe("var(--bb-monokai-accent-match)");
 
       // 11. Light / non-.dark document: zero Monokai rules apply to thread surfaces.
       document.documentElement.className = "";

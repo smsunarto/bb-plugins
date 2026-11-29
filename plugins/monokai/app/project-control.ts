@@ -218,7 +218,6 @@ export function mountProjectControl() {
   observer.observe(document.body, {
     subtree: true,
     childList: true,
-    characterData: true,
     attributes: true,
     attributeFilter: ["disabled", "aria-busy", "aria-expanded", "data-icon"],
   });

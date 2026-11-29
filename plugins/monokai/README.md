@@ -212,21 +212,22 @@ mode the palette contributes fonts only.
 
 ## Develop from source
 
-Install from source as shown under [Install](#install). The shipped CSS is
-generated from the TypeScript palette and a selector-focused template:
+Install from source as shown under [Install](#install). The `.dark` token block
+in `themes/bb-monokai.css` is generated from the TypeScript palette:
 
 ```sh
 $EDITOR plugins/monokai/scripts/generate-theme.ts
-$EDITOR plugins/monokai/scripts/bb-monokai.template.css
+$EDITOR plugins/monokai/themes/bb-monokai.css
 bun run --filter '@smsunarto/bb-plugin-monokai' generate:theme
 bun run --filter '@smsunarto/bb-plugin-monokai' check
 bb plugin reload monokai
 ```
 
-The palette in `generate-theme.ts` is the only color registry: every surface
-takes a role name, never a hex. `themes/bb-monokai.css` and
-`themes/bb-monokai-code.json` are generated; do not edit them. The syntax
-layer's scope map lives in `scripts/code-theme-rules.json`, also in role names.
+The palette in `generate-theme.ts` is the only color registry: rules outside the
+`@monokai-tokens` block in `themes/bb-monokai.css` reference `.dark` CSS custom
+properties, never raw hexes. `themes/bb-monokai-code.json` is generated; the
+syntax layer's scope map lives in `scripts/code-theme-rules.json`, also in role
+names.
 
 The generator rejects stale output, unknown roles, off-contract colors, missing
 tokens, wrong role mappings, illegible pairs, and a chrome-only role on a

@@ -1,7 +1,6 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { mountNewThreadLayout } from "./app/new-thread-layout.ts";
 
-import "./app/monaco-syntax-tokens.css";
 import "./app/diff-header.css";
 import "./app/project-control.css";
 import { mountArchiveToast } from "./app/archive-toast.ts";
@@ -18,7 +17,6 @@ import { mountPanelTabGlide } from "./app/panel-tab-glide.ts";
 import { mountTerminalAppearance } from "./app/terminal-appearance.ts";
 import { mountThreadHeaderRows } from "./app/thread-header-rows.ts";
 import { mountTimelineTrace } from "./app/timeline-trace.ts";
-import { mountMonacoSyntaxTokens } from "./app/monaco-syntax-tokens.ts";
 import { UiFontBridge } from "./app/ui-font-bridge.ts";
 import { HomeMarker } from "./app/home-marker.ts";
 import { ThreadMarker } from "./app/thread-marker.ts";
@@ -56,10 +54,6 @@ export default definePluginApp((app) => {
   app.slots.experimental_threadHeaderRow({
     id: "thread-marker",
     component: ThreadMarker,
-  });
-  app.contentScripts.register({
-    id: "monaco-syntax-tokens",
-    mount: mountMonacoSyntaxTokens,
   });
   app.contentScripts.register({ id: "new-thread-layout", mount: mountNewThreadLayout });
 });

@@ -184,9 +184,10 @@ test("clears framed border, title-bar seam, and 1px reservations in a real brows
       panelBeforeTop: "41px",
     });
 
-    // Under bb Monokai dark theme alone (first-paint parity before content scripts):
+    // Under bb Monokai dark theme + FRAME_BORDER_CSS (single owner of framed border removal):
     await page.evaluate(() => document.documentElement.classList.add("dark"));
     await page.addStyleTag({ content: themeCss });
+    await page.addStyleTag({ content: FRAME_BORDER_CSS });
     expect(await read()).toEqual({
       edgeDisplay: "none",
       seamDisplay: "none",

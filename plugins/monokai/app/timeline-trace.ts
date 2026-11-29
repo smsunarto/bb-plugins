@@ -1,4 +1,5 @@
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
+import { isMonokaiActive, onMonokaiActiveChange } from "./theme-active.ts";
 
 type RecordValue = Record<string, unknown>;
 
@@ -17,9 +18,6 @@ const TRACE_ATTRS = [
 
 const record = (value: unknown): RecordValue | null =>
   typeof value === "object" && value !== null ? (value as RecordValue) : null;
-
-const isMonokaiActive = (): boolean =>
-  getComputedStyle(document.documentElement).getPropertyValue("--bb-monokai-active").trim() === "1";
 
 const stringField = (obj: RecordValue, key: string): string | undefined => {
   const value = obj[key];
@@ -169,32 +167,6 @@ function collectRemovedRows(
   return added;
 }
 
-function isStylesheetNode(node: Node): boolean {
-  if (!(node instanceof Element)) return false;
-  const tag = node.tagName;
-  if (tag === "STYLE") return true;
-  return tag === "LINK" && (node.getAttribute("rel") ?? "").toLowerCase().includes("stylesheet");
-}
-
-function isThemeMutation(mutation: MutationRecord): boolean {
-  if (mutation.target === document.documentElement) {
-    return mutation.type === "attributes";
-  }
-  if (mutation.type === "characterData") {
-    return mutation.target.parentElement?.tagName === "STYLE";
-  }
-  if (mutation.type === "childList") {
-    if (mutation.target instanceof Element && mutation.target.tagName === "STYLE") return true;
-    for (const node of mutation.addedNodes) {
-      if (isStylesheetNode(node)) return true;
-    }
-    for (const node of mutation.removedNodes) {
-      if (isStylesheetNode(node)) return true;
-    }
-  }
-  return false;
-}
-
 /**
  * Tags bb timeline rows with exact `data-monokai-trace-*` attributes ONLY for
  * state pure CSS cannot express (failed work/system error status, mixed-summary
@@ -325,22 +297,11 @@ export function mountTimelineTrace({ signal }: PluginContentScriptContext) {
     dirtyRows.clear();
   };
 
-  const rootObserver = new MutationObserver((mutations) => {
+  flush();
+  const stopThemeWatch = onMonokaiActiveChange(() => {
     if (disposed) return;
-    if (!mutations.some(isThemeMutation)) return;
     themeCheckPending = true;
     schedule();
-  });
-
-  flush();
-  rootObserver.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["class", "style"],
-  });
-  rootObserver.observe(document.head, {
-    childList: true,
-    subtree: true,
-    characterData: true,
   });
 
   const dispose = () => {
@@ -348,7 +309,7 @@ export function mountTimelineTrace({ signal }: PluginContentScriptContext) {
     disposed = true;
     if (frame !== null) cancelAnimationFrame(frame);
     setBodyObserved(false);
-    rootObserver.disconnect();
+    stopThemeWatch();
     clearAll();
     for (const attr of TRACE_ATTRS) {
       for (const el of document.querySelectorAll(`[${attr}]`)) el.removeAttribute(attr);

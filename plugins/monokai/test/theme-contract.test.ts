@@ -15,10 +15,8 @@ import {
 import { auditTheme, renderCodeTheme, renderTheme, roleValues } from "../scripts/generate-theme";
 import { convertRules } from "../scripts/sync-code-theme";
 
-const templatePath = fileURLToPath(new URL("../scripts/bb-monokai.template.css", import.meta.url));
 const themePath = fileURLToPath(new URL("../themes/bb-monokai.css", import.meta.url));
 const codeThemePath = fileURLToPath(new URL("../themes/bb-monokai-code.json", import.meta.url));
-const template = await readFile(templatePath, "utf8");
 const theme = await readFile(themePath, "utf8");
 const codeTheme = await readFile(codeThemePath, "utf8");
 const codeThemeRules = readCodeThemeRules().rules;
@@ -52,8 +50,9 @@ describe("bb Monokai surface palette", () => {
       ".dark [data-promptbox] {\n  background-color: var(--agent-surface-background)",
     );
     expect(theme).toContain(
-      ".dark code.bg-muted\\/70,\n.dark .bb-markdown-prose :not(pre) > code {\n  background-color: var(--accent);\n  color: #eed996;",
+      ".dark code.bg-muted\\/70,\n.dark .bb-markdown-prose :not(pre) > code {\n  background-color: var(--accent);\n  color: var(--bb-monokai-code-string-soft);",
     );
+    expect(theme).toContain("--bb-monokai-code-string-soft: #eed996;");
     expect(theme).toContain(
       ".dark [data-message-column].group\\/message [data-markdown-preview],\n.dark .bb-markdown-prose,\n.dark .canvas-prose [data-markdown-preview] {\n  font-size: var(--agent-fluid-size)",
     );
@@ -62,13 +61,13 @@ describe("bb Monokai surface palette", () => {
 
   test("names remote machines with hues outside the feedback families", () => {
     expect(theme).toContain(
-      "--machine-1: #2987f8; /* 5.61:1 */\n  --machine-2: #07c3de; /* 9.35:1 */\n  --machine-3: #6dfee5; /* 16.07:1 */\n  --machine-4: #fd7ec8; /* 8.53:1 */\n  --machine-5: #aaa0fb; /* 8.65:1 */\n  --machine-6: #fec4ff; /* 13.79:1 */",
+      "--machine-1: #2987f8;\n  --machine-2: #07c3de;\n  --machine-3: #6dfee5;\n  --machine-4: #fd7ec8;\n  --machine-5: #aaa0fb;\n  --machine-6: #fec4ff;",
     );
   });
 
   test("pins annotated bb surfaces to their intended grounds", () => {
     expect(theme).toContain(
-      ".dark .thread-scrollbar > .flex.min-h-full.min-w-0.flex-col {\n  background-color: #121213",
+      ".dark .thread-scrollbar > .flex.min-h-full.min-w-0.flex-col {\n  background-color: var(--background)",
     );
     expect(theme).toContain(
       ".dark [data-promptbox] [data-promptbox-editor-scroll] {\n  background-color: transparent;\n  border-radius: 11px 11px 0 0",
@@ -88,10 +87,13 @@ describe("bb Monokai surface palette", () => {
 describe("bb Monokai contract audit", () => {
   test("keeps code bodies dark and gives headers and separators the requested surface", () => {
     expect(theme).toContain("--diffs-header-font-family: var(--font-sans)");
-    expect(theme).toContain("diffs-container {\n  --diffs-dark-bg: #181818;");
     expect(theme).toContain(
-      ".dark .bb-code-highlight.bb-code-highlight {\n  background-color: #181818;",
+      "diffs-container {\n  --diffs-dark-bg: var(--bb-monokai-ground-content);",
     );
+    expect(theme).toContain(
+      ".dark .bb-code-highlight.bb-code-highlight {\n  background-color: var(--bb-monokai-ground-content);",
+    );
+    expect(theme).toContain("--bb-monokai-ground-content: #181818;");
     for (const role of ["context-gutter", "buffer", "addition-number", "deletion-number"]) {
       expect(theme).toContain(`--diffs-bg-${role}-override: #181818`);
     }
@@ -106,8 +108,8 @@ describe("bb Monokai contract audit", () => {
     expect(theme).toContain(".dark .smart-embed-path,");
   });
 
-  test("the shipped CSS is generated from the code-owned roles and template", () => {
-    expect(theme).toBe(renderTheme(template));
+  test("the shipped CSS tokens are generated from the code-owned roles", () => {
+    expect(theme).toBe(renderTheme(theme));
   });
 
   test("defaults the full UI to Inter through the runtime font variable", () => {
@@ -200,7 +202,10 @@ describe("bb Monokai contract audit", () => {
       '.dark button.bg-primary,\n.dark button.bg-foreground,\n.dark button[data-bb-control="primary"] {\n  background-color: var(--control-primary);',
     );
     expect(theme).toContain(
-      `.dark [data-promptbox-send-menu].bg-foreground {\n  --background: ${roleValues["layer.sendSegmentLift"]};\n  background-color: var(--control-primary);\n  color: var(--foreground);`,
+      `.dark [data-promptbox-send-menu].bg-foreground {\n  --background: var(--bb-monokai-send-segment-lift);\n  background-color: var(--control-primary);\n  color: var(--foreground);`,
+    );
+    expect(theme).toContain(
+      `--bb-monokai-send-segment-lift: ${roleValues["layer.sendSegmentLift"]};`,
     );
   });
 
@@ -341,10 +346,9 @@ describe("bb Monokai contract audit", () => {
       "border-color: transparent;",
     );
     // The mask keeps the title-bar band whole and rounds the page below it;
-    // the SVG's rx is the 12px page radius.
+    // the SVG's rx is the 12px page radius. app/frame-border.ts owns the
+    // palette-independent inset-edge, inset::after, and 1px rim resets.
     const inset = body('.dark [data-framed] [data-sidebar="inset"]');
-    expect(inset).toContain("padding-inline: 0;");
-    expect(inset).toContain("padding-bottom: 0;");
     expect(inset).toContain("linear-gradient(black, black)");
     expect(inset).toContain("rx='12'");
     expect(inset).toContain(
@@ -352,11 +356,10 @@ describe("bb Monokai contract audit", () => {
     );
     expect(inset).toContain("mask-position: top, bottom;");
     expect(inset).toContain("clip-path: none;");
-    expect(body('.dark [data-framed] [data-sidebar="inset-edge"]')).toBe("\n  display: none;\n");
-    expect(body('.dark [data-framed] [data-sidebar="inset"]::after')).toContain("display: none;");
-    expect(
-      body('.dark [data-framed] [data-sidebar="inset"] aside[data-surface-tone="sidebar"]::before'),
-    ).toBe("\n  top: var(--bb-window-title-bar-height);\n");
+    expect(FRAME_BORDER_CSS).toContain('[data-framed] [data-sidebar="inset-edge"]');
+    expect(FRAME_BORDER_CSS).toContain('[data-framed] [data-sidebar="inset"]::after');
+    expect(FRAME_BORDER_CSS).toContain("padding-inline: 0;");
+    expect(FRAME_BORDER_CSS).toContain("top: var(--bb-window-title-bar-height);");
     // Neither sidebar edge glows; the right divider is the page's hairline.
     expect(body('.dark [data-testid="app-sidebar-resize-handle"]::before')).toBe(
       "\n  display: none;\n",
@@ -441,15 +444,15 @@ describe("bb Monokai contract audit", () => {
     );
   });
 
-  test("rejects an unknown template role", () => {
-    expect(() => renderTheme(`${template}\n.x { color: {{text.foreign}}; }\n`)).toThrow(
-      "Unknown theme role(s): text.foreign",
+  test("rejects an unresolved placeholder outside the generated token block", () => {
+    expect(() => renderTheme(`${theme}\n.x { color: {{text.foreign}}; }\n`)).toThrow(
+      "Theme CSS contains unresolved placeholder(s): {{text.foreign}}",
     );
   });
 
-  test("rejects a rendered hex in the selector template", () => {
-    expect(() => renderTheme(`${template}\n.x { color: #181818; }\n`)).toThrow(
-      "Theme template contains rendered hex(es): #181818. Use symbolic roles.",
+  test("rejects a rendered hex outside the generated token block", () => {
+    expect(() => renderTheme(`${theme}\n.x { color: #181818; }\n`)).toThrow(
+      "Theme CSS contains rendered hex(es) outside @monokai-tokens: #181818. Use CSS custom properties from .dark.",
     );
   });
 
@@ -474,7 +477,7 @@ describe("bb Monokai contract audit", () => {
       "> :is(.language-diagram, .language-patch, .language-diff) {\n  --sh-identifier: var(--foreground)",
     );
     expect(theme).toContain(
-      "> :is(.language-css, .language-scss, .language-less) {\n  --sh-property: #51dae9;\n  --sh-class: #a895fe;",
+      "> :is(.language-css, .language-scss, .language-less) {\n  --sh-property: var(--bb-monokai-code-type);\n  --sh-class: var(--bb-monokai-code-constant);",
     );
   });
 
@@ -680,7 +683,7 @@ describe("bb Monokai contract audit", () => {
 
   test("mirrors the Diffs.com header shell with Monokai color roles", () => {
     expect(theme).toContain(
-      ".dark [data-monokai-diff-panel] [data-monokai-diff-card] {\n  overflow: hidden;\n  border-color: var(--border);\n  border-radius: 10px;\n  background-color: #181818;",
+      ".dark [data-monokai-diff-panel] [data-monokai-diff-card] {\n  overflow: hidden;\n  border-color: var(--border);\n  border-radius: 10px;\n  background-color: var(--bb-monokai-ground-content);",
     );
     expect(theme).toContain(
       ".dark [data-monokai-diff-panel] [data-monokai-diff-shell] {\n  margin-top: 0;\n  display: flex;\n  align-items: center;\n  border-top: 0;\n  border-radius: 0;\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 400;\n}",

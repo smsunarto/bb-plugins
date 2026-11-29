@@ -1,5 +1,6 @@
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
 import { SVGSpriteSheet } from "@pierre/diffs";
+import { isMonokaiActive, onMonokaiActiveChange } from "./theme-active.ts";
 
 // bb's secondary panel, suffixed with a pane id in split workspaces, or its
 // compact shelf. The panel's resize handle shares the id prefix.
@@ -91,9 +92,7 @@ export function mountDiffHeader({ signal }: PluginContentScriptContext) {
   const reconcile = () => {
     frame = null;
     if (disposed) return;
-    const active =
-      getComputedStyle(document.documentElement).getPropertyValue("--bb-monokai-active").trim() ===
-      "1";
+    const active = isMonokaiActive();
     document.documentElement.toggleAttribute("data-monokai-diff-headers", active);
     filenames.forEach((element) => {
       if (!active || !element.isConnected) {
@@ -152,9 +151,8 @@ export function mountDiffHeader({ signal }: PluginContentScriptContext) {
     node instanceof Element && (node.matches(WATCHED) || node.querySelector(WATCHED) !== null);
   const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
-      // Streamed timeline text arrives here; without a filename to watch there is nothing to do.
       if (filenames.size === 0) break;
-      if (mutation.type !== "characterData" && mutation.type !== "childList") continue;
+      if (mutation.type !== "childList") continue;
       const target =
         mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
       const filename = target?.closest(".truncate");
@@ -176,11 +174,8 @@ export function mountDiffHeader({ signal }: PluginContentScriptContext) {
         const target =
           mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
         return (
-          target === document.documentElement ||
-          document.head.contains(target) ||
           // The cheap panel test first: a timeline record is in no panel.
-          Boolean(target?.closest(PANEL) && target.closest(HEADER)) ||
-          changed.some(containsWatched)
+          Boolean(target?.closest(PANEL) && target.closest(HEADER)) || changed.some(containsWatched)
         );
       })
     )
@@ -189,28 +184,17 @@ export function mountDiffHeader({ signal }: PluginContentScriptContext) {
   observer.observe(document.body, {
     childList: true,
     subtree: true,
-    characterData: true,
     attributes: true,
     attributeFilter: ["aria-expanded", "aria-label"],
   });
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["class", "style"],
-  });
-  observer.observe(document.head, { childList: true, subtree: true, characterData: true });
-  // A stylesheet that finishes loading can switch the theme on; an image or frame cannot.
-  const onLoad = (event: Event) => {
-    if (event.target instanceof HTMLLinkElement || event.target instanceof HTMLStyleElement)
-      schedule();
-  };
-  document.addEventListener("load", onLoad, true);
+  const stopThemeWatch = onMonokaiActiveChange(schedule);
   const dispose = () => {
     disposed = true;
     observer.disconnect();
+    stopThemeWatch();
     resizeObserver.disconnect();
     for (const element of filenames) element.removeAttribute("data-monokai-filename-overflow");
     filenames.clear();
-    document.removeEventListener("load", onLoad, true);
     signal.removeEventListener("abort", dispose);
     if (frame !== null) cancelAnimationFrame(frame);
     for (const icon of owned.values()) icon.remove();

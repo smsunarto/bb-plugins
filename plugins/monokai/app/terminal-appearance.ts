@@ -1,4 +1,5 @@
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
+import { onMonokaiActiveChange } from "./theme-active.ts";
 
 const ACTIVE_MOUNT = Symbol.for("bb.monokai.terminal-appearance.active-mount");
 const MAX_FIBER_DEPTH = 40;
@@ -201,10 +202,8 @@ function resyncHostTerminals(): void {
 }
 
 function relevantNode(node: Node): boolean {
-  if (!(node instanceof Element)) return node.parentElement?.tagName === "STYLE";
   return (
-    node.matches(".xterm, style, link[rel=stylesheet]") ||
-    node.querySelector(".xterm, style, link[rel=stylesheet]") !== null
+    node instanceof Element && (node.matches(".xterm") || node.querySelector(".xterm") !== null)
   );
 }
 
@@ -260,31 +259,20 @@ export function mountTerminalAppearance({ signal }: PluginContentScriptContext):
   };
   const observer = new MutationObserver((records) => {
     if (
-      records.some(
-        (mutation) =>
-          mutation.target === document.documentElement ||
-          mutation.target instanceof HTMLStyleElement ||
-          [...mutation.addedNodes, ...mutation.removedNodes].some(relevantNode),
+      records.some((mutation) =>
+        [...mutation.addedNodes, ...mutation.removedNodes].some(relevantNode),
       )
     )
       schedule();
   });
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["class", "style"],
-  });
-  observer.observe(document.head, { childList: true, characterData: true, subtree: true });
   observer.observe(document.body, { childList: true, subtree: true });
-  const onLoad = (event: Event) => {
-    if (event.target instanceof HTMLLinkElement) schedule();
-  };
-  document.addEventListener("load", onLoad, true);
+  const stopThemeWatch = onMonokaiActiveChange(schedule);
   const dispose = () => {
     if (disposed) return;
     disposed = true;
     signal.removeEventListener("abort", dispose);
     observer.disconnect();
-    document.removeEventListener("load", onLoad, true);
+    stopThemeWatch();
     if (frame !== null) cancelAnimationFrame(frame);
     for (const entry of applied.values()) restore(entry);
     if (applied.size > 0) resyncHostTerminals();

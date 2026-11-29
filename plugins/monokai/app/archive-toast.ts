@@ -49,7 +49,7 @@ export function mountArchiveToast({ signal }: Pick<PluginContentScriptContext, "
       else for (const node of record.addedNodes) inspect(node);
     }
   });
-  observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+  observer.observe(document.body, { childList: true, subtree: true });
   const dispose = () => {
     observer.disconnect();
     for (const toast of marked) clear(toast);

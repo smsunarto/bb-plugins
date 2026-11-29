@@ -12,7 +12,7 @@ paths, drawn as CSS masks.
 
 | What                                                                 | Where                                                      |
 | -------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `check`, `code-xml`, `globe`, and `mail` from `lucide-static` 1.52.0 | `scripts/bb-monokai.template.css`, `themes/bb-monokai.css` |
+| `check`, `code-xml`, `globe`, and `mail` from `lucide-static` 1.52.0 | `themes/bb-monokai.css` |
 
 ```text
 ISC License
