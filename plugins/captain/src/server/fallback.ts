@@ -19,7 +19,12 @@ import {
 } from "./ladder.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
-import { createCheckReader, type CheckReader } from "./rung-checks.ts";
+import {
+  createCheckReader,
+  FALLBACK_CHECK_BUDGET_MS,
+  type CheckReader,
+  type CheckReaderOptions,
+} from "./rung-checks.ts";
 import { ensureRungPreset, spawnCrew } from "./spawn.ts";
 import { reportedSince } from "./status.ts";
 import { NOTICE, type Fallback } from "./store.ts";
@@ -45,18 +50,28 @@ export const RETRY_GRACE_MS = 2 * 60_000;
 /** A provider-retry decision observed this long before the error event still belongs to it. */
 const DECISION_SLACK_MS = 5_000;
 
+/** Per-probe cap during a background fallback pass; `FALLBACK_CHECK_BUDGET_MS` caps the pass total. */
+export const FALLBACK_HEALTH_DEADLINE_MS = 3_000;
+
+export type FallbackOptions = Pick<
+  CheckReaderOptions,
+  "deadlineMs" | "healthDeadlineMs" | "totalBudgetMs"
+>;
+
 export async function runFallbacks(
   deps: CheckDeps,
   captain: Captain,
   threads: readonly ListedThread[],
   now: number,
+  signal?: AbortSignal,
+  options?: FallbackOptions,
 ): Promise<void> {
   const failed = threads.filter((thread) => isCandidate(deps, captain, thread));
   if (failed.length === 0 && deps.store.openFallbacks(captain.threadId).length === 0) return;
 
   const rows = await deps.tasks.crewSnapshot(threads.map((thread) => thread.id));
   const crew = joinCrew(deps, threads, rows);
-  const reads = passReads(deps);
+  const reads = passReads(deps, signal, options);
   for (const member of crew.filter((entry) => failed.includes(entry.thread))) {
     const verdict = await judge(deps, member, now);
     if (verdict === "wait") continue;
@@ -64,12 +79,12 @@ export async function runFallbacks(
       deps.store.noticeFirstSeen(NOTICE.noFallback(member.thread.id, member.thread.updatedAt), now);
       continue;
     }
-    await open(deps, captain, member, reads, now);
+    await open(deps, captain, member, reads, now, signal);
   }
 
   const lines: { key: string; failedThreadId: string; line: string }[] = [];
   for (const fallback of deps.store.openFallbacks(captain.threadId)) {
-    await deps.taskGuard(fallback.taskKey, () => advance(deps, captain, fallback, reads));
+    await deps.taskGuard(fallback.taskKey, () => advance(deps, captain, fallback, reads, signal));
     const after = deps.store.fallback(fallback.failedThreadId);
     const line = after === null ? null : wakeLine(deps, after);
     const key = NOTICE.fallbackWake(fallback.failedThreadId);
@@ -97,13 +112,18 @@ type Reads = {
   checks: CheckReader;
 };
 
-function passReads(deps: CheckDeps): Reads {
+function passReads(deps: CheckDeps, signal?: AbortSignal, options?: FallbackOptions): Reads {
   let pool: Promise<PoolView | null> | undefined;
   let presets: Promise<TasksPreset[]> | undefined;
   return {
     pool: () => (pool ??= readPool(deps.bb)),
     presets: () => (presets ??= deps.tasks.listPresets()),
-    checks: createCheckReader(deps.bb),
+    checks: createCheckReader(deps.bb, {
+      signal,
+      totalBudgetMs: options?.totalBudgetMs ?? FALLBACK_CHECK_BUDGET_MS,
+      healthDeadlineMs: options?.healthDeadlineMs ?? FALLBACK_HEALTH_DEADLINE_MS,
+      ...(options?.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
+    }),
   };
 }
 
@@ -190,6 +210,7 @@ async function open(
   member: CrewThread,
   reads: Reads,
   now: number,
+  signal?: AbortSignal,
 ): Promise<void> {
   const crewRole = member.crewRole;
   const row = member.rows[0];
@@ -206,10 +227,11 @@ async function open(
   const choice = await pickRung(ladder, await reads.pool(), now, {
     after: from,
     waitOnUnread: true,
-    check: (rung) =>
+    check: (rung, spec) =>
       reads.checks.rungCheck({
         role,
         rung,
+        providerId: spec.providerId,
         presets,
         bbProjectId,
         rungPresetName: (n) => rungPresetName(role, n),
@@ -221,6 +243,7 @@ async function open(
     );
     return;
   }
+  signal?.throwIfAborted();
   deps.store.openFallback({
     failedThreadId: member.thread.id,
     captainId: captain.threadId,
@@ -247,6 +270,7 @@ async function advance(
   captain: Captain,
   fallback: Fallback,
   reads: Reads,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (fallback.toRung === null) return;
   const role = fallback.role as LadderRole;
@@ -268,6 +292,7 @@ async function advance(
           spec,
           await reads.presets(),
         );
+        signal?.throwIfAborted();
         const started = await spawnCrew(deps, captain, {
           taskId: fallback.taskId,
           taskKey: fallback.taskKey,
@@ -286,7 +311,7 @@ async function advance(
       deps.store.setFallbackArchived(fallback.failedThreadId);
     }
   } catch (error) {
-    // Tasks or bb did not answer: the row keeps what is done, and the next pass resumes it.
+    // Tasks, bb, or a pass abort paused this fallback; keep what is done so earlier claimed wakes still send.
     deps.bb.log.warn(
       `fallback for ${fallback.failedThreadId} paused, next pass retries: ${(error as Error).message}`,
     );

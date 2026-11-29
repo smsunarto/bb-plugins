@@ -4,7 +4,8 @@ import { ANSWER_MAX_ATTEMPTS, deliverAnswer } from "./asks.ts";
 import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { joinCrew, listChildren, steer, type ListedThread } from "./crew.ts";
-import { runFallbacks } from "./fallback.ts";
+import { withDeadline } from "./deadline.ts";
+import { runFallbacks, type FallbackOptions } from "./fallback.ts";
 import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
@@ -48,7 +49,7 @@ export const REFUSED_MAX_ATTEMPTS = 6;
 const REFUSED_BASE_MS = CHECK_INTERVAL_MS;
 const REFUSED_MAX_DELAY_MS = 60 * 60_000;
 /** One Captain's reads and sends; a slower Captain is skipped this pass, not waited for. */
-const CAPTAIN_DEADLINE_MS = 20_000;
+export const CAPTAIN_DEADLINE_MS = 20_000;
 const CAPTAIN_CONCURRENCY = 4;
 /** One answer retry's send, so a hung send cannot hold the pass. */
 const SEND_DEADLINE_MS = 20_000;
@@ -70,8 +71,17 @@ type Refusals = Map<string, { attempts: number; nextAt: number }>;
 
 export type Check = ReturnType<typeof createCheck>;
 
-export function createCheck(deps: CheckDeps, options: { pokeDebounceMs?: number } = {}) {
+export type CheckOptions = {
+  pokeDebounceMs?: number;
+  /** Override one Captain's pass deadline; tests shorten it. */
+  captainDeadlineMs?: number;
+  /** Override fallback check deadlines/budget; tests shorten them. */
+  fallback?: FallbackOptions;
+};
+
+export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
   const pokeDebounceMs = options.pokeDebounceMs ?? POKE_DEBOUNCE_MS;
+  const captainDeadlineMs = options.captainDeadlineMs ?? CAPTAIN_DEADLINE_MS;
   let poked = false;
   let wakeSleep: (() => void) | null = null;
   let running: Promise<PassResult> | null = null;
@@ -112,8 +122,8 @@ export function createCheck(deps: CheckDeps, options: { pokeDebounceMs?: number 
       if (signal?.aborted) return { crew: 0 };
       try {
         return await withDeadline(
-          (scoped) => checkCaptain(deps, captain, refusals, scoped),
-          CAPTAIN_DEADLINE_MS,
+          (scoped) => checkCaptain(deps, captain, refusals, scoped, options.fallback),
+          captainDeadlineMs,
           signal,
         );
       } catch (error) {
@@ -190,6 +200,7 @@ async function checkCaptain(
   captain: Captain,
   refusals: Refusals,
   signal: AbortSignal,
+  fallbackOptions?: FallbackOptions,
 ): Promise<{ crew: number }> {
   const now = deps.now();
   const threads = await listChildren(deps.bb, captain.threadId, false, signal);
@@ -205,7 +216,7 @@ async function checkCaptain(
     }
   }
   try {
-    await runFallbacks(deps, captain, threads, now);
+    await runFallbacks(deps, captain, threads, now, signal, fallbackOptions);
   } catch (error) {
     signal.throwIfAborted();
     // A failed fallback read must not cost this pass its stall wakes; the next pass retries it.
@@ -496,31 +507,7 @@ async function retryAnswers(deps: CheckDeps, signal: AbortSignal | undefined): P
   }
 }
 
-/**
- * Run `work` with a signal that aborts after `ms` or when `outer` does, and
- * settle as soon as either happens, whether or not `work` honours the signal.
- */
-export async function withDeadline<T>(
-  work: (signal: AbortSignal) => Promise<T>,
-  ms: number,
-  outer?: AbortSignal,
-): Promise<T> {
-  const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(new Error(`no answer in ${ms / 1000}s`)), ms);
-  const signal = outer === undefined ? deadline.signal : AbortSignal.any([outer, deadline.signal]);
-  let onAbort = () => {};
-  try {
-    signal.throwIfAborted();
-    const aborted = new Promise<never>((_, reject) => {
-      onAbort = () => reject(signal.reason as Error);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-    return await Promise.race([work(signal), aborted]);
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener("abort", onAbort);
-  }
-}
+export { withDeadline };
 
 /** Map with at most `limit` calls in flight, results in input order. */
 async function mapLimit<T, R>(

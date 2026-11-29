@@ -1842,6 +1842,72 @@ describe("bb captain tell", () => {
     );
     expect(host.sent).toEqual([]);
   });
+
+  test("refuses with a dispatch fix when a target thread's provider was disabled instead of hitting bb's 409", async () => {
+    const { host, as } = await crewHost();
+    await host.harness.behavior.callRpc("setLadder", {
+      role: "review",
+      rungs: [{ providerId: "acp-antigravity", model: "gemini-4-neon", reasoningLevel: "high" }],
+    });
+    const started = await as([
+      "dispatch",
+      "BBPLUGINS-1",
+      "--role",
+      "Review",
+      "--base-branch",
+      "main",
+      "--json",
+    ]);
+    expect(started.exitCode).toBe(0);
+    const review = String(json(started.stdout).results[0]?.["thread"]);
+    host.sent.length = 0;
+
+    // Disable the provider after the thread started, as happened in 73d#6491.
+    const entry = host.providerCatalog.value?.find((provider) => provider.id === "acp-antigravity");
+    if (entry !== undefined) entry.enabled = false;
+
+    const text = await as([
+      "tell",
+      "BBPLUGINS-1",
+      "--role",
+      "Review",
+      "--message",
+      "Verify round 2 fixes.",
+    ]);
+    expect(text.exitCode).toBe(1);
+    expect(text.stdout).toBe(
+      `${review}  refused  BBPLUGINS-1  Review  acp-antigravity is disabled; fix: start a new thread with \`bb captain dispatch BBPLUGINS-1 --role Review\` (archive ${review} first, or pass --again), or enable acp-antigravity in Settings → Providers\n`,
+    );
+    expect(host.sent).toEqual([]);
+
+    const parsed = JSON.parse(
+      (
+        await as([
+          "tell",
+          "BBPLUGINS-1",
+          "--role",
+          "Review",
+          "--message",
+          "Verify round 2 fixes.",
+          "--json",
+        ])
+      ).stdout,
+    ) as { ok: boolean; results: Record<string, unknown>[] };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.results[0]).toMatchObject({
+      id: review,
+      ok: false,
+      state: "refused",
+      task: "BBPLUGINS-1",
+      role: "Review",
+      blockers: [
+        {
+          reason: "acp-antigravity is disabled",
+          fix: `start a new thread with \`bb captain dispatch BBPLUGINS-1 --role Review\` (archive ${review} first, or pass --again), or enable acp-antigravity in Settings → Providers`,
+        },
+      ],
+    });
+  });
 });
 
 describe("bb captain status", () => {

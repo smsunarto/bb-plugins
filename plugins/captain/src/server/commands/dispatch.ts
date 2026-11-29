@@ -10,7 +10,7 @@ import {
   type CrewThread,
 } from "../crew.ts";
 import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
-import { rungLabel, type LadderRole } from "../../contract/ladder.ts";
+import { rungLabel, type LadderRole, type Rung } from "../../contract/ladder.ts";
 import {
   pickRung,
   readPool,
@@ -310,10 +310,11 @@ async function validate(
     const bbProjectId =
       captain.repos.find((repo) => task.key.startsWith(`${repo.tasksProjectKey}-`))?.bbProjectId ??
       null;
-    return (rung: number) =>
+    return (rung: number, spec: Rung) =>
       reader.rungCheck({
         role,
         rung,
+        providerId: spec.providerId,
         presets,
         bbProjectId,
         rungPresetName: (n) => rungPresetName(role, n),
@@ -349,7 +350,7 @@ async function validate(
       // A forced rung skips the pool, not bb: a thread bb would refuse is not started.
       const refusal =
         choice.rung !== null && choice.forced
-          ? rungRefusal(choice.spec, await check(choice.rung))
+          ? rungRefusal(choice.spec, await check(choice.rung, choice.spec))
           : null;
       if (choice.rung !== null && refusal !== null) {
         unit.blockers.push({
@@ -357,11 +358,15 @@ async function validate(
           fix: refusal.fix,
         });
       } else if (choice.rung === null) {
+        const poolFix = `bb captain dispatch ${entry.task.key} --role ${label} --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset`;
+        const fix = choice.poolSkipped
+          ? [...choice.fixes, poolFix].join("; ")
+          : choice.fixes.length > 0
+            ? `${choice.fixes.join("; ")}; or add a rung in Captain settings`
+            : `add a rung in Captain settings`;
         unit.blockers.push({
           reason: `no rung of ${label}'s ladder can start now: ${choice.skipped.join("; ")}`,
-          fix: choice.poolSkipped
-            ? `bb captain dispatch ${entry.task.key} --role ${label} --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset`
-            : `fix what each rung names, or add a rung in Captain settings`,
+          fix,
         });
       } else unit.choice = choice;
       units.push(unit);

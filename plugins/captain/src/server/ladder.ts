@@ -11,8 +11,8 @@ import type { Store } from "./store.ts";
  * the pool knows which accounts are exhausted, and per Claude model family
  * which weekly caps are hit. A provider the pool does not route, such as an
  * ACP agent like Antigravity, is skipped only when bb would refuse its thread
- * (`rung-checks.ts`): not available on the machine it spawns on, or without
- * the role preset's permission mode.
+ * (`rung-checks.ts`): disabled, not available or not signed in on the machine
+ * it spawns on, or without the role preset's permission mode.
  */
 
 /** Rung 1 is the role's preset as `bb captain new` creates it; rung 2 is Codex. */
@@ -98,6 +98,8 @@ export type Eligibility =
       reason: string;
       /** `pool` when no account is free now; `refused` when bb would refuse the thread. */
       kind: "pool" | "refused";
+      /** How to unblock a rung bb refused, when known. */
+      fix?: string;
     };
 
 /**
@@ -111,7 +113,9 @@ export function rungEligibility(
   check?: RungCheck,
 ): Eligibility {
   const refusal = check === undefined ? null : rungRefusal(rung, check);
-  if (refusal !== null) return { eligible: false, reason: refusal.reason, kind: "refused" };
+  if (refusal !== null) {
+    return { eligible: false, reason: refusal.reason, kind: "refused", fix: refusal.fix };
+  }
   return poolEligibility(rung, pool, now);
 }
 
@@ -157,6 +161,8 @@ export type RungChoice = {
 export type NoRung = {
   rung: null;
   skipped: string[];
+  /** Each refused rung's own fix line, such as Settings → Providers or a login command. */
+  fixes: string[];
   /** Whether a rung was passed over for the pool, so `--rung` could still start it. */
   poolSkipped: boolean;
   /** A candidate rung's check could not be read, and `waitOnUnread` stopped there. */
@@ -177,7 +183,7 @@ export async function pickRung(
   options: {
     after?: number;
     forced?: number;
-    check?: (rung: number) => Promise<RungCheck>;
+    check?: (rung: number, spec: Rung) => Promise<RungCheck>;
     waitOnUnread?: boolean;
   } = {},
 ): Promise<RungChoice | NoRung> {
@@ -187,20 +193,22 @@ export async function pickRung(
     return { rung: options.forced, spec, skipped: [], forced: true };
   }
   const skipped: string[] = [];
+  const fixes: string[] = [];
   let poolSkipped = false;
   for (let index = options.after ?? 0; index < ladder.length; index++) {
     const spec = ladder[index] as Rung;
     const fromPool = poolEligibility(spec, pool, now);
-    const check = fromPool.eligible ? await options.check?.(index + 1) : undefined;
+    const check = fromPool.eligible ? await options.check?.(index + 1, spec) : undefined;
     if (check?.unread === true && options.waitOnUnread === true) {
-      return { rung: null, skipped, poolSkipped, waiting: true };
+      return { rung: null, skipped, fixes, poolSkipped, waiting: true };
     }
     const verdict = check === undefined ? fromPool : rungEligibility(spec, pool, now, check);
     if (verdict.eligible) return { rung: index + 1, spec, skipped, forced: false };
     if (verdict.kind === "pool") poolSkipped = true;
     skipped.push(`rung ${index + 1} ${rungLabel(spec)}: ${verdict.reason}`);
+    if (verdict.fix !== undefined) fixes.push(`rung ${index + 1}: ${verdict.fix}`);
   }
-  return { rung: null, skipped, poolSkipped, waiting: false };
+  return { rung: null, skipped, fixes, poolSkipped, waiting: false };
 }
 
 export const RETRY_PLUGIN_ID = "provider-retry";
