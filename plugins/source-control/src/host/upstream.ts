@@ -87,9 +87,16 @@ export async function trackingRefs(
       return [ref, upstream] as const;
     }),
   );
+  // Asked only when an upstream names another branch, as a branch cut from the target has.
+  const renamed = names.some((name) => {
+    const configured = upstreamOf.get(`refs/heads/${name}`) ?? "";
+    return configured.startsWith("refs/remotes/") && remoteName(configured) !== name;
+  });
+  const defaults = renamed ? await remoteDefaults(cwd, signal) : new Set<string>();
   const wanted = new Map<string, string>();
   for (const name of names) {
-    const configured = upstreamOf.get(`refs/heads/${name}`) ?? "";
+    let configured = upstreamOf.get(`refs/heads/${name}`) ?? "";
+    if (isBaseUpstream(name, configured, defaults)) configured = "";
     const ref = configured || (pushRemote ? `refs/remotes/${pushRemote}/${name}` : "");
     if (ref.startsWith("refs/remotes/")) wanted.set(name, ref);
   }
@@ -101,6 +108,43 @@ export async function trackingRefs(
   );
   for (const [name, ref] of wanted) if (existing.has(ref)) tracking.set(name, ref);
   return tracking;
+}
+
+/** The branch name `refs/remotes/<remote>/<name>` names on its remote. */
+export function remoteName(ref: string): string {
+  const rest = ref.slice("refs/remotes/".length);
+  return rest.slice(rest.indexOf("/") + 1);
+}
+
+/**
+ * Whether a branch's configured upstream is the base it was cut from rather
+ * than its own remote: a remote's default branch under another name.
+ * `git switch -c fix origin/main` records `origin/main` as the upstream of
+ * `fix`, yet `fix` was never pushed, its pull request's head is `fix`, and
+ * pushing it must never move `main`. `defaults` holds the full refs the
+ * remotes' `HEAD`s point at.
+ */
+export function isBaseUpstream(
+  branch: string,
+  upstream: string | null,
+  defaults: ReadonlySet<string>,
+): boolean {
+  return (
+    !!upstream &&
+    upstream.startsWith("refs/remotes/") &&
+    defaults.has(upstream) &&
+    remoteName(upstream) !== branch
+  );
+}
+
+/** The full refs every remote's `HEAD` points at: each remote's default branch, as last fetched. */
+export async function remoteDefaults(cwd: string, signal: AbortSignal): Promise<Set<string>> {
+  const output = await runGit(
+    cwd,
+    ["for-each-ref", "--format=%(symref)", "refs/remotes/*/HEAD"],
+    signal,
+  ).catch(() => "");
+  return new Set(output.split("\n").filter((ref) => ref.startsWith("refs/remotes/")));
 }
 
 /**

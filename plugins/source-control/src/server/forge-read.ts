@@ -111,6 +111,8 @@ export function createForgeReads(deps: {
     const branch = workspace ? findBranch(workspace, store.branch(threadId)) : null;
     if (!workspace || !branch || !workspace.github) return null;
     const key = changeKeyForBranch(placement.hostId, workspace, branch);
+    // The repository's default branch has no pull request of its own.
+    if (!key.startsWith("gh:")) return null;
     return {
       key,
       query: {

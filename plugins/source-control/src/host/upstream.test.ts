@@ -166,3 +166,19 @@ test("a push deletes the new upstream commits of the branch and every branch bel
   top.upstreamCommits = [{ ...top.upstreamCommits[0]!, commitId: "a".repeat(40) }];
   expect(upstreamLoss([top, copies])).toEqual(["a".repeat(40)]);
 });
+
+test("an upstream that is a remote's default branch under another name is the branch's base, not its remote", async () => {
+  git(repository, "update-ref", "refs/remotes/origin/main", "main");
+  git(repository, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  git(repository, "branch", "scott/cut", "main");
+  git(repository, "branch", "--quiet", "--set-upstream-to=origin/main", "scott/cut");
+  git(repository, "branch", "--quiet", "--set-upstream-to=origin/main", "main");
+  // No `origin/scott/cut` yet: the branch has no remote; main's own upstream stays.
+  expect(await trackingRefs(repository, ["scott/cut", "main"], signal)).toEqual(
+    new Map([["main", "refs/remotes/origin/main"]]),
+  );
+  git(repository, "update-ref", "refs/remotes/origin/scott/cut", "main");
+  expect((await trackingRefs(repository, ["scott/cut"], signal)).get("scott/cut")).toBe(
+    "refs/remotes/origin/scott/cut",
+  );
+});

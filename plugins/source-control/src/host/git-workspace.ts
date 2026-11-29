@@ -26,7 +26,7 @@ import {
   subjectOf,
   type PatchSet,
 } from "./parse.ts";
-import { countSides } from "./upstream.ts";
+import { countSides, isBaseUpstream, remoteDefaults, remoteName } from "./upstream.ts";
 
 export const MAX_PATCH_CHARS = 1_500_000;
 
@@ -124,15 +124,18 @@ async function trackingRefOf(cwd: string, branch: string, signal: AbortSignal) {
 
 /**
  * The branch's remote, as git pushes and pulls it: its configured upstream,
- * else the same name on the push remote. The target is the default branch
+ * else the same name on the push remote. An upstream that is a remote's
+ * default branch under another name is the base the branch was cut from,
+ * not its remote, so the branch reads as unpushed and pushes under its own
+ * name. The target is the default branch
  * of `origin` (or the only remote), from its `refs/remotes/<remote>/HEAD`.
  */
 async function remotes(cwd: string, branch: string, signal: AbortSignal) {
-  const [settings, trackingRef] = await Promise.all([
+  const [settings, configuredRef] = await Promise.all([
     remoteSettings(cwd, branch, signal),
     trackingRefOf(cwd, branch, signal),
   ]);
-  const { configuredPush, branchRemote, branchMerge, defaultPush, projectPush } = settings;
+  const { configuredPush, branchRemote, defaultPush, projectPush } = settings;
   const available = settings.remotes;
   const defaultRemote = available.includes("origin")
     ? "origin"
@@ -148,6 +151,12 @@ async function remotes(cwd: string, branch: string, signal: AbortSignal) {
   const defaultTarget = defaultRemote
     ? await optionalGit(cwd, ["symbolic-ref", "-q", `refs/remotes/${defaultRemote}/HEAD`], signal)
     : null;
+  // A branch cut from a remote's default branch tracks it as its base: it has no remote of its own yet.
+  const renamed =
+    configuredRef?.startsWith("refs/remotes/") && remoteName(configuredRef) !== branch;
+  const base = renamed && isBaseUpstream(branch, configuredRef, await remoteDefaults(cwd, signal));
+  const trackingRef = base ? null : configuredRef;
+  const branchMerge = base ? null : settings.branchMerge;
   const [target, tracking] = await Promise.all([
     remoteBranch(cwd, defaultTarget, signal),
     remoteBranch(

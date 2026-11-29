@@ -197,15 +197,34 @@ export function remoteBranchName(branch: Branch): string {
   return branch.remote?.name ?? branch.name;
 }
 
-/** The Change a branch of a checkout is: keyed by its remote name, so a renamed local branch is the same Change. */
+/** The name of the branch the workspace targets, `main` of `origin/main`; null when unknown. */
+export function targetBranchName(workspace: WorkspaceValue): string | null {
+  const ref = workspace.target?.ref ?? "";
+  const slash = ref.indexOf("/");
+  return slash > 0 && slash < ref.length - 1 ? ref.slice(slash + 1) : null;
+}
+
+/**
+ * The Change a branch of a checkout is: keyed by its remote name, so a
+ * renamed local branch is the same Change. The repository's own default
+ * branch is a local Change: a pull request from it, such as `main` into a
+ * release branch, is never a checkout's work. A fork's default branch keeps
+ * its pull request to the upstream repository.
+ */
 export function changeKeyForBranch(
   hostId: string,
   workspace: WorkspaceValue,
   branch: Branch,
 ): ChangeKey {
+  const name = remoteBranchName(branch);
+  const home = workspace.github;
+  const ownDefault =
+    home !== null &&
+    home.headOwner.toLowerCase() === home.repo.owner.toLowerCase() &&
+    name === targetBranchName(workspace);
   return changeKeyOf(
-    { hostId, commonDir: workspace.commonDir, branch: remoteBranchName(branch) },
-    workspace.github,
+    { hostId, commonDir: workspace.commonDir, branch: name },
+    ownDefault ? null : home,
   );
 }
 

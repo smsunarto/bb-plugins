@@ -4726,3 +4726,41 @@ describe("refresh, signal, and idle efficiency", () => {
     expect(eventListCalls).toBe(0);
   });
 });
+
+test("a pull request from the repository's default branch never becomes a checkout's card (BBP-198)", async () => {
+  const path = "/Users/scott/git/dotfiles";
+  const world = twoHosts();
+  const main = branch({
+    name: "main",
+    head: "abc123",
+    remote: { ref: "origin/main", name: "main" },
+    status: "ahead",
+    push: "push",
+    ahead: 1,
+  });
+  world.hosts["host-a"]!.checkouts = {
+    [path]: workspace(path, {
+      checkedOut: "main",
+      github: { repo: { owner: "smsunarto", name: "dotfiles" }, headOwner: "smsunarto" },
+      uncommitted: [],
+      stacks: [{ key: "main", branches: [main], assigned: [] }],
+      target: { ref: "origin/main", head: "def4567", behind: 0, base: null, lastFetched: null },
+    }),
+  };
+  // `main` into a release branch: its head is `main`, merged long ago.
+  world.pullRequests["main"] = [
+    { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
+  ];
+  vi.useFakeTimers();
+  const { harness } = await start(world);
+  const key = checkoutWorkKey({ threadId: "thread-a", path, branch: "main" });
+  const stop = harness.behavior.experimental_watchRpc("workAtCheckout", { key });
+  await vi.advanceTimersByTimeAsync(1_000);
+  const shown = ((await harness.behavior.callRpc("workAtCheckout", { keys: [key] })) as any)[key];
+  expect(shown).toMatchObject({ reviewable: false, row: { state: "checkout", branch: "main" } });
+  expect(shown.row.key).toMatch(/^local:host-a:/);
+  expect(shown.row.forge.read).toBeNull();
+  const detail = await harness.behavior.callRpc("changeDetail", { keys: [shown.row.key] });
+  expect(JSON.stringify(detail)).not.toContain("gitops");
+  stop();
+});

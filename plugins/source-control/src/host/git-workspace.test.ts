@@ -193,6 +193,19 @@ test("a differently named upstream is the remote and the push destination; a tri
   expect(git(fork, "for-each-ref", "--format=%(refname)").trim()).toBe("");
 });
 
+test("a branch cut from the default branch with its upstream set is unpushed, and pushes under its own name", async () => {
+  // `git worktree add -b x path origin/main` records origin/main as x's upstream (BBP-198).
+  git(isolated, "branch", "--quiet", `--set-upstream-to=origin/main`, name);
+  expect(await branch()).toMatchObject({ name, remote: null, status: "unpushed", push: "push" });
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, "main")).toBe(base);
+  expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
+  expect(await branch()).toMatchObject({
+    remote: { ref: `origin/${name}`, name },
+    status: "pushed",
+  });
+});
+
 test("a force push asks about the upstream commits it would delete, then publishes the read tip", async () => {
   await push();
   const elsewhere = join(scratch, "force-contributor");
