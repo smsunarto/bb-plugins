@@ -1,0 +1,184 @@
+export const NATIVE_CAPABILITIES = [
+  "haptic",
+  "badge",
+  "share",
+  "open-external",
+  "safe-area",
+  "open-native",
+] as const;
+
+export type NativeCapability = (typeof NATIVE_CAPABILITIES)[number];
+
+/**
+ * Shared haptic vocabulary for bb plugins:
+ * - `selection`: tab, picker, drawer, and toggle changes
+ * - `light`: send and light impact feedback
+ * - `success`: completed turn
+ * - `warning`: error or caution
+ */
+export type HapticKind = "selection" | "light" | "success" | "warning";
+
+export type ShellHapticKind = "selection" | "impact-light" | "success" | "warning";
+
+export const HAPTIC_SHELL_KINDS: Readonly<Record<HapticKind, ShellHapticKind>> = {
+  selection: "selection",
+  light: "impact-light",
+  success: "success",
+  warning: "warning",
+};
+
+export interface SharePayload {
+  title?: string;
+  text?: string;
+  url?: string;
+}
+
+interface NativeBridge {
+  bridgeVersion: number;
+  capabilities?: unknown;
+  post: (message: unknown) => void;
+  request?: (kind: string, payload: unknown) => Promise<unknown>;
+  subscribe?: (listener: (event: unknown) => void) => () => void;
+}
+
+const MINIMUM_BRIDGE_VERSION = 1;
+const MAX_SHARE_TITLE_LENGTH = 200;
+const MAX_SHARE_TEXT_LENGTH = 4000;
+const KNOWN_CAPABILITIES: ReadonlySet<string> = new Set(NATIVE_CAPABILITIES);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isBridgeUsable(version: unknown): version is number {
+  return (
+    typeof version === "number" && Number.isInteger(version) && version >= MINIMUM_BRIDGE_VERSION
+  );
+}
+
+function isNativeBridge(value: unknown): value is NativeBridge {
+  return isRecord(value) && typeof value.post === "function" && isBridgeUsable(value.bridgeVersion);
+}
+
+function readBridge(): NativeBridge | null {
+  if (typeof window === "undefined") return null;
+  const win: unknown = window;
+  if (!isRecord(win) || !isRecord(win.bb)) return null;
+  return isNativeBridge(win.bb.native) ? win.bb.native : null;
+}
+
+function isNativeCapability(value: unknown): value is NativeCapability {
+  return typeof value === "string" && KNOWN_CAPABILITIES.has(value);
+}
+
+function readCapabilities(bridge: NativeBridge): readonly NativeCapability[] {
+  if (!Array.isArray(bridge.capabilities)) return [];
+  return bridge.capabilities.filter(isNativeCapability);
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const protocol = new URL(value).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function canBridgeShare(payload: SharePayload): boolean {
+  if (payload.text === undefined && payload.url === undefined) return false;
+  if (payload.title !== undefined && payload.title.length > MAX_SHARE_TITLE_LENGTH) return false;
+  if (payload.text !== undefined && payload.text.length > MAX_SHARE_TEXT_LENGTH) return false;
+  if (payload.url !== undefined && !isHttpUrl(payload.url)) return false;
+  return true;
+}
+
+function isAbortError(error: unknown): boolean {
+  return isRecord(error) && error.name === "AbortError";
+}
+
+export function isNativeShell(): boolean {
+  return readBridge() !== null;
+}
+
+export function nativeCapabilities(): readonly NativeCapability[] {
+  const bridge = readBridge();
+  return bridge === null ? [] : readCapabilities(bridge);
+}
+
+export function hasCapability(capability: NativeCapability): boolean {
+  return nativeCapabilities().includes(capability);
+}
+
+/**
+ * Play a native haptic through the mobile shell bridge.
+ *
+ * No-ops outside the shell or when the shell lacks the `haptic` capability.
+ * Does not fall back to `navigator.vibrate`: Chromium logs intervention
+ * warnings for vibrations outside a direct user gesture (such as send effects
+ * or tab observers), and iOS Safari does not implement the Vibration API.
+ */
+export function haptic(kind: HapticKind): boolean {
+  const bridge = readBridge();
+  if (bridge === null || !readCapabilities(bridge).includes("haptic")) return false;
+  bridge.post({ type: "haptic", kind: HAPTIC_SHELL_KINDS[kind] });
+  return true;
+}
+
+/**
+ * Open the native share sheet through the mobile bridge, or fall back to
+ * `navigator.share` when the bridge cannot accept the share.
+ *
+ * Once the bridge path is chosen, returns `true` on resolve (including when
+ * the user dismisses the native sheet) and `false` on reject (including bridge
+ * timeout) without falling through to `navigator.share`.
+ */
+export async function share(payload: SharePayload): Promise<boolean> {
+  const cleaned: SharePayload = {};
+  if (payload.title !== undefined) cleaned.title = payload.title;
+  if (payload.text !== undefined) cleaned.text = payload.text;
+  if (payload.url !== undefined) cleaned.url = payload.url;
+  if (cleaned.title === undefined && cleaned.text === undefined && cleaned.url === undefined) {
+    return false;
+  }
+
+  const bridge = readBridge();
+  if (
+    bridge !== null &&
+    typeof bridge.request === "function" &&
+    readCapabilities(bridge).includes("share") &&
+    canBridgeShare(cleaned)
+  ) {
+    try {
+      await bridge.request("share", cleaned);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+    try {
+      await navigator.share(cleaned);
+      return true;
+    } catch (error) {
+      return isAbortError(error);
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Subscribe to the mobile shell's `resume` event (fired when the app returns to
+ * the foreground). Returns an unsubscribe function, or a no-op outside the
+ * shell.
+ */
+export function onResume(cb: () => void): () => void {
+  const bridge = readBridge();
+  if (bridge === null || typeof bridge.subscribe !== "function") return () => {};
+  const unsubscribe = bridge.subscribe((event) => {
+    if (isRecord(event) && event.type === "resume") cb();
+  });
+  return typeof unsubscribe === "function" ? unsubscribe : () => {};
+}

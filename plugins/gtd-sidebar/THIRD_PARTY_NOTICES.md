@@ -67,19 +67,6 @@ Source: <https://github.com/colinhacks/zod>
 
 ---
 
-## ios-haptics — `tijnjh/ios-haptics`
-
-MIT License, Copyright (c) 2025 tijn.
-
-`hapticTrigger` and `isIos` from v3.1.1 are copied verbatim into
-`lib/ios-haptics.ts` and compiled into `dist/app.js`. Vendored rather than
-depended on so the switch overlay can be reasoned about next to the menu it
-serves.
-
-Source: <https://github.com/tijnjh/ios-haptics>
-
----
-
 ## TanStack Virtual — `@tanstack/react-virtual`, `@tanstack/virtual-core`
 
 MIT License, Copyright (c) 2021-present Tanner Linsley.

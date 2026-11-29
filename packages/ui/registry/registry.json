@@ -743,6 +743,17 @@
       ]
     },
     {
+      "name": "native-shell",
+      "type": "registry:lib",
+      "description": "Shared mobile-shell bridge wrapper for capabilities, haptics, native share, and resume events.",
+      "files": [
+        {
+          "path": "lib/native-shell.ts",
+          "type": "registry:lib"
+        }
+      ]
+    },
+    {
       "name": "item",
       "type": "registry:ui",
       "description": "Vega list item: rows with media, title, description and actions; `row` size for dense lists and trees.",

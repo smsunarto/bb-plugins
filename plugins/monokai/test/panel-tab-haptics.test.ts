@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
-import { mountPanelTabHaptics, nativeSelectionHaptic } from "../app/panel-tab-haptics.ts";
+import { mountPanelTabHaptics } from "../app/panel-tab-haptics.ts";
 
 installDom();
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -34,6 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   controller.abort();
   document.body.replaceChildren();
+  Reflect.deleteProperty(window as { bb?: unknown }, "bb");
 });
 
 test("ticks once when the active tab moves", async () => {
@@ -61,15 +62,23 @@ test("stops once disposed", async () => {
   expect(ticks).toBe(0);
 });
 
-test("posts a selection haptic only through a bridge that offers haptics", () => {
+test("forwards tab switches to the native shell selection haptic by default", async () => {
+  controller.abort();
+  const bridgeController = new AbortController();
   const posted: unknown[] = [];
-  const view = {
-    bb: { native: { post: (m: unknown) => posted.push(m), capabilities: ["haptic"] } },
+  (window as { bb?: unknown }).bb = {
+    native: {
+      bridgeVersion: 5,
+      capabilities: ["haptic"],
+      post: (m: unknown) => posted.push(m),
+    },
   };
-  nativeSelectionHaptic(view as unknown as Window);
-  nativeSelectionHaptic({
-    bb: { native: { post: () => posted.push("x"), capabilities: [] } },
-  } as unknown as Window);
-  nativeSelectionHaptic({} as Window);
+  mountPanelTabHaptics({ signal: bridgeController.signal });
+
+  first.setAttribute("aria-pressed", "false");
+  second.setAttribute("aria-pressed", "true");
+  await flush();
+
+  bridgeController.abort();
   expect(posted).toEqual([{ type: "haptic", kind: "selection" }]);
 });

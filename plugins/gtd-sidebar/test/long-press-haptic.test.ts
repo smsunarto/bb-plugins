@@ -28,10 +28,14 @@ afterEach(() => {
   delete (window as { bb?: unknown }).bb;
 });
 
-it("plays a native medium impact in BB's mobile app when the long press lands", async () => {
+it("plays a native light impact in BB's mobile app when the long press lands", async () => {
   const posted: unknown[] = [];
   (window as { bb?: unknown }).bb = {
-    native: { capabilities: ["haptic"], post: (message: unknown) => posted.push(message) },
+    native: {
+      bridgeVersion: 5,
+      capabilities: ["haptic"],
+      post: (message: unknown) => posted.push(message),
+    },
   };
   const pressed: string[] = [];
   const { getByTestId } = render(
@@ -47,7 +51,7 @@ it("plays a native medium impact in BB's mobile app when the long press lands", 
   fireEvent.touchEnd(row);
 
   assert.deepEqual(pressed, ["a"]);
-  assert.deepEqual(posted, [{ type: "haptic", kind: "impact-medium" }]);
+  assert.deepEqual(posted, [{ type: "haptic", kind: "impact-light" }]);
 });
 
 it("holds only what the list resolves to a row", async () => {

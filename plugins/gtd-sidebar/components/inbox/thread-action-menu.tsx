@@ -1,4 +1,4 @@
-import { useCallback, useState, type CSSProperties } from "react";
+import { useCallback, type CSSProperties } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { usePortalScopeProps } from "../../lib/portal-scope";
 import { getMediaQuerySnapshot, REDUCED_MOTION_QUERY } from "../ui/hooks/use-media-query";
@@ -110,20 +110,6 @@ export function ThreadActionSheet({
     [origin],
   );
 
-  // The iOS haptic rides an invisible switch over each item, which swallows a
-  // scroll that starts on it (lib/ios-haptics). A sheet too tall for its
-  // screen, as on a phone held sideways, gives the tick up to stay scrollable.
-  const [scrollable, setScrollable] = useState(false);
-  const watchOverflow = useCallback((sheet: HTMLDivElement | null) => {
-    if (sheet === null) return;
-    const measure = () => setScrollable(sheet.scrollHeight > sheet.clientHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(sheet);
-    if (sheet.firstElementChild) observer.observe(sheet.firstElementChild);
-    return () => observer.disconnect();
-  }, []);
-
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange} modal={false}>
       <Dialog.Portal>
@@ -174,14 +160,12 @@ export function ThreadActionSheet({
             />
             <div className="gtd-sheet-row">
               <div
-                ref={watchOverflow}
                 // Theme tokens only: a `dark:` variant would follow the OS, not bb's theme.
                 className="gtd-sheet border border-border-hairline bg-popover text-popover-foreground"
               >
                 <ThreadSheetMenu
                   thread={target.thread}
                   plan={target.plan}
-                  haptics={!scrollable}
                   requestRename={() => rename.startEditingFromMenu(close)}
                   onClose={close}
                 />

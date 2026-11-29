@@ -6,7 +6,7 @@ import {
   type MouseEvent,
   type TouchEvent,
 } from "react";
-import { nativeHaptic } from "../lib/native-haptics";
+import { haptic } from "../lib/native-shell";
 
 /**
  * iOS's Fast Haptic Touch duration (Settings > Accessibility > Touch >
@@ -64,8 +64,7 @@ interface LongPressOptions<Target> {
  * After a fire, the tap's trailing `click` inside the element is swallowed so
  * the row's anchor does not also navigate. Only the element's own DOM subtree
  * counts: React portals bubble through the React tree, so a menu rendered by
- * the same component must not be caught, or its first tap would be cancelled
- * (and with it the `<input switch>` toggle that plays the iOS haptic).
+ * the same component must not be caught, or its first tap would be cancelled.
  */
 export function useIosLongPress<Target>(
   onLongPress: (press: LongPress<Target>) => void,
@@ -115,17 +114,7 @@ export function useIosLongPress<Target>(
           const current = press.current;
           if (current === null) return;
           fired.current = true;
-          // UIKit plays a medium impact as a context menu lifts. Outside BB's
-          // mobile app, Android browsers can still vibrate.
-          if (
-            !nativeHaptic("impact-medium") &&
-            typeof navigator !== "undefined" &&
-            "vibrate" in navigator
-          ) {
-            try {
-              navigator.vibrate(10);
-            } catch {}
-          }
+          haptic("light");
           // The press ends after the callback, which may want the target
           // as it looks while held.
           latest.current.onLongPress({ target: current.target, x: current.x, y: current.y });

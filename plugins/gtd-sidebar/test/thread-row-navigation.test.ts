@@ -2628,32 +2628,30 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
 
     it.each([false, true])(
-      "allows mobile menu scrolling with haptics enabled, overflow=%s",
-      async (overflow) => {
-        const userAgent = Object.getOwnPropertyDescriptor(navigator, "userAgent");
-        Object.defineProperty(navigator, "userAgent", { configurable: true, value: "iPhone" });
-        const prototype = dom.window.Element.prototype;
-        const clientHeight = Object.getOwnPropertyDescriptor(prototype, "clientHeight")!;
-        const scrollHeight = Object.getOwnPropertyDescriptor(prototype, "scrollHeight")!;
-        Object.defineProperty(prototype, "clientHeight", {
-          configurable: true,
-          get: () => (overflow ? 100 : 400),
-        });
-        Object.defineProperty(prototype, "scrollHeight", { configurable: true, get: () => 400 });
+      "plays a native selection haptic on mobile menu tap only when mobileHaptics is enabled, mobileHaptics=%s",
+      async (mobileHaptics) => {
+        const posted: unknown[] = [];
+        (window as { bb?: unknown }).bb = {
+          native: {
+            bridgeVersion: 5,
+            capabilities: ["haptic"],
+            post: (message: unknown) => posted.push(message),
+          },
+        };
         try {
           const view = mount(hostState([thread("a")]), { isCompactViewport: true }, "", {
-            settings: { mobileHaptics: true },
+            settings: { mobileHaptics },
           });
           await openMenu(row(view.slot, "a"), true);
           const menu = screen.getByRole("menu", { name: "Thread actions" });
-          assert.equal(within(menu).getAllByRole("menuitem").length, 4);
-          assert.equal(menu.querySelectorAll("[data-haptic-trigger]").length, overflow ? 0 : 4);
+          const items = within(menu).getAllByRole("menuitem");
+          assert.equal(items.length, 4);
+          posted.length = 0;
+          fireEvent.click(items[0]!);
+          assert.deepEqual(posted, mobileHaptics ? [{ type: "haptic", kind: "selection" }] : []);
         } finally {
           cleanup();
-          Object.defineProperty(prototype, "clientHeight", clientHeight);
-          Object.defineProperty(prototype, "scrollHeight", scrollHeight);
-          if (userAgent) Object.defineProperty(navigator, "userAgent", userAgent);
-          else Reflect.deleteProperty(navigator, "userAgent");
+          Reflect.deleteProperty(window as { bb?: unknown }, "bb");
         }
       },
     );

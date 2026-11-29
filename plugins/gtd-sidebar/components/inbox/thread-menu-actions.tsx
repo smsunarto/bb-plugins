@@ -15,7 +15,7 @@ import {
 } from "../ui/context-menu";
 import { Icon } from "../hugeicon";
 import { cn } from "../../lib/utils";
-import { attachHapticTrigger } from "../../lib/ios-haptics";
+import { haptic } from "../../lib/native-shell";
 import {
   ARCHIVE_ACTION_KEY,
   SHEET_HIDDEN_ACTION_KEYS,
@@ -237,14 +237,11 @@ const SHEET_ICON_CLASS = "flex size-[20px] shrink-0 items-center justify-center"
 export function ThreadSheetMenu({
   thread,
   plan,
-  haptics: hapticsAllowed,
   requestRename,
   onClose,
 }: {
   thread: PluginSidebarThread;
   plan: ThreadActionPlan;
-  /** False where the items' haptic overlays would get in the way. */
-  haptics: boolean;
   requestRename: () => void;
   /** Closes the sheet once an action or a choice has run. */
   onClose: () => void;
@@ -253,7 +250,7 @@ export function ThreadSheetMenu({
     .flat()
     .filter((row) => !SHEET_HIDDEN_ACTION_KEYS.has(row.key));
   const { values } = useSettings();
-  const haptics = hapticsAllowed && values?.mobileHaptics === true;
+  const haptics = values?.mobileHaptics === true;
   const [step, setStep] = useState<string | null>(null);
   const stepRow = step === null ? undefined : rows.find((row) => row.key === step);
   // An action closes the sheet behind it; moving between the actions and a
@@ -339,18 +336,19 @@ function SheetItem({
 }) {
   return (
     <div
-      // iOS plays its tick only for a tap on a native switch, so each item
-      // carries an invisible one (lib/ios-haptics).
-      ref={(element) => {
-        if (haptics) attachHapticTrigger(element);
-        else element?.querySelector("[data-haptic-trigger]")?.remove();
-      }}
       role="menuitem"
       tabIndex={-1}
       aria-label={label}
       aria-current={current ? "true" : undefined}
       aria-disabled={disabled || undefined}
-      onClick={disabled ? undefined : onSelect}
+      onClick={
+        disabled
+          ? undefined
+          : () => {
+              if (haptics) haptic("selection");
+              onSelect();
+            }
+      }
       onKeyDown={(event) => {
         if (disabled || (event.key !== "Enter" && event.key !== " ")) return;
         event.preventDefault();

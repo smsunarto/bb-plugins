@@ -238,8 +238,11 @@ the task has not changed.
 - On a phone, hold a row for half a second (iOS's own long-press timing) for the same
   menu, drawn as an iOS-style frosted sheet beside the lifted row: below a row in the
   top half of the screen, above one in the bottom half. A choice list, such as
-  notification levels, opens in place with Back. Menu taps can play a haptic on iOS
-  when enabled in settings. On a tablet the same hold opens the desktop menu.
+  notification levels, opens in place with Back. In bb's mobile app (iOS and Android),
+  long-pressing a row plays a light impact haptic, and menu-item taps play a selection
+  haptic when enabled in settings. Haptics run only inside bb's mobile app (no iOS Safari
+  switch overlay or Android browser `navigator.vibrate` fallback). On a tablet the same
+  hold opens the desktop menu.
 - Drag a card to a split pane, or Cmd/Ctrl-click to open one.
 - Drag a card onto another to nest it, or onto a project header to un-nest it.
 - Drag a project group header onto another group to reorder the project in bb.
@@ -272,7 +275,7 @@ services. The explicit naming command below is a separate user-requested inferen
 | Optional setting (key)                               | Default | Effect when enabled                                                                                                                                                                         |
 | ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Group threads by project (`groupThreadsByProject`)   | On      | Organize each shelf into project groups.                                                                                                                                                    |
-| Enable mobile haptics (`mobileHaptics`)              | Off     | Attach iOS tactile menu-tap switches. Turning off removes those switches, including from an open menu.                                                                                      |
+| Enable mobile haptics (`mobileHaptics`)              | Off     | Play a native selection haptic on long-press sheet item taps in bb's mobile app (iOS and Android).                                                                                          |
 | Let agents name threads (`automaticallyNameThreads`) | Off     | Give each root thread's agent instructions to title it on the first request and rename it when the work changes direction, with your project naming rules inlined. Off leaves titles to bb. |
 
 | Supporting preference            | Default           | Purpose                                                                                                   |

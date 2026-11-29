@@ -13,7 +13,7 @@ import {
 } from "react";
 import { isLastInputKeyboard } from "@/components/ui/overlay-trigger";
 import { cn } from "@/lib/utils";
-import { selectionHaptic } from "./haptics";
+import { haptic } from "@/lib/native-shell";
 import type { TraitOption } from "./traits";
 
 export function EffortSlider(props: {
@@ -72,7 +72,7 @@ export function EffortSlider(props: {
   };
 
   const moveTo = (next: number) => {
-    if (next !== index) selectionHaptic();
+    if (next !== index) haptic("selection");
     setDragIndex(next);
   };
 
@@ -124,7 +124,7 @@ export function EffortSlider(props: {
     if (next === null) return;
     event.preventDefault();
     event.stopPropagation();
-    if (next !== from) selectionHaptic();
+    if (next !== from) haptic("selection");
     commit(next);
   };
 
