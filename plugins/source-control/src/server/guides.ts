@@ -27,6 +27,7 @@ import {
   type FilesResult,
   type ReviewRevision,
 } from "../core/review.ts";
+import { noThreadIn } from "../core/checkout-work.ts";
 import { changeHome, fenced, inlineCode, quote } from "./review-start.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { GuideRow, Store } from "./store.ts";
@@ -253,10 +254,11 @@ export function createGuides(deps: {
   model: () => Promise<GuideModel>;
   worktreeHost: WorktreeHost;
   /**
-   * A branch named by its checkout's path: no thread works there, so no run
-   * can start (see `changeHome`). Opening its review claims no guide.
+   * The checkout a branch named by its path is in. No thread works there,
+   * so no run can start (see `changeHome`): its review claims no guide and
+   * says why.
    */
-  isPath: (key: ChangeKey) => boolean;
+  pathPlacement: (key: ChangeKey) => { path: string } | null;
 }) {
   const { bb, store } = deps;
   /** Threads this server saw running since it started; any other is asked about once. */
@@ -430,6 +432,15 @@ export function createGuides(deps: {
     };
   };
 
+  /** The view, saying why a path Change has no guide. */
+  const shown = (key: ChangeKey): GuideView => {
+    const current = view(key);
+    const path = current.state === "none" ? deps.pathPlacement(key)?.path : undefined;
+    return path
+      ? { ...current, problem: { kind: "unavailable", detail: noThreadIn(path) } }
+      : current;
+  };
+
   /** Claims a run and starts the pump; returns the view after the claim. */
   const claim = (key: ChangeKey, again: boolean): GuideView => {
     if (store.claimGuide(key, deps.now(), again)) {
@@ -442,12 +453,12 @@ export function createGuides(deps: {
   return {
     /** Stored state only; a run that stopped after a restart fails on this read. */
     read(keys: readonly ChangeKey[]): Record<string, GuideView> {
-      return Object.fromEntries(keys.map((key) => [key, view(key)]));
+      return Object.fromEntries(keys.map((key) => [key, shown(key)]));
     },
     /** The review page opened: the Change's one run, if it has none yet. */
-    open: (key: ChangeKey) => (deps.isPath(key) ? view(key) : claim(key, false)),
+    open: (key: ChangeKey) => (deps.pathPlacement(key) ? shown(key) : claim(key, false)),
     /** "Regenerate guide" and "Try again": a new run for the current head, unless one is running. */
-    rewrite: (key: ChangeKey) => (deps.isPath(key) ? view(key) : claim(key, true)),
+    rewrite: (key: ChangeKey) => (deps.pathPlacement(key) ? shown(key) : claim(key, true)),
     setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): void {
       if (store.setViewed(key, path, blob, viewed)) changed(key);
     },

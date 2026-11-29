@@ -87,6 +87,13 @@ function branchChange(
   return { key: changeKeyForBranch(where.placement.hostId, workspace, branch), head: branch.head };
 }
 
+/** One checkout read, told to each of its readers in turn. */
+function tellEach(readers: readonly { checkoutRead(hostId: string, path: string): void }[]) {
+  return (hostId: string, path: string) => {
+    for (const reader of readers) reader.checkoutRead(hostId, path);
+  };
+}
+
 export function createThreadChanges(deps: ThreadChangesDeps) {
   const { bb, store, now, share, hostDeadlineMs = HOST_DEADLINE_MS } = deps;
   /** The threads each ChangeKey was last shown for, so a pull request read reaches all of them. */
@@ -157,7 +164,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     now,
     deadlineMs: hostDeadlineMs,
   });
-  const paths = createPathChanges({ store, local, invalidate });
+  const paths = createPathChanges({ store, local });
   const beginForgeRead = createForgePublisher({
     store,
     invalidate,
@@ -225,7 +232,6 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     worktreeHost: deps.worktreeHost,
     paths,
   });
-  checkoutRead = review.checkoutRead;
   const remembered = createRemembered({
     store,
     announce,
@@ -264,10 +270,12 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   const checkoutWork = createCheckoutWork({
     store,
     placements,
-    paths,
-    readForge: review.refresh,
+    local,
+    readForge: review.readForge,
     invalidate,
   });
+  // Every reader of the checkout is told: its lists, its Changes, path reviews and the cards naming it.
+  checkoutRead = tellEach([review, checkoutWork]);
 
   return {
     /** Threads on the Change's branch, from the store and recent reads. */

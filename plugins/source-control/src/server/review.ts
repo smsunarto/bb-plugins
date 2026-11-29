@@ -6,13 +6,13 @@
  * with no checkout anywhere opens the same way as one with three; nothing is
  * read once the page is hidden.
  */
-import { changeTag, hostTag, type ChangeKey } from "../core/ids.ts";
+import { changeTag, hostTag, reviewTag, type ChangeKey } from "../core/ids.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import type { Viewer } from "../core/items.ts";
 import { parseChangeKey } from "../core/review.ts";
 import { createBatches } from "./batches.ts";
-import { FORGE_ACTIVE_MS, type BeginForgeRead } from "./forge-read.ts";
+import type { BeginForgeRead } from "./forge-read.ts";
 import type { ForgeHost, ForgeSites } from "./forge-sites.ts";
 import type { HostCalls } from "./host-calls.ts";
 import type { LocalReads } from "./local-read.ts";
@@ -25,6 +25,9 @@ import { checkoutsOn, createReviewSources, rowsOf } from "./review-sources.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
+
+/** Try again reads a Change at most this often. */
+export const RETRY_MS = 5_000;
 
 export function createReview(deps: {
   bb: BbPluginApi;
@@ -94,7 +97,7 @@ export function createReview(deps: {
     items: items.items,
     placementsFor: revision.placementsFor,
     threadsOnChange: deps.threadsOnChange,
-    isPath: deps.paths.isPath,
+    pathPlacement: deps.paths.placementOf,
     worktreeHost: deps.worktreeHost,
     viewer: (key) => viewer(key)?.login ?? null,
     invalidate: deps.invalidate,
@@ -108,6 +111,19 @@ export function createReview(deps: {
     pullRequest: (key) => deps.store.forge(key).read?.value ?? null,
     now: deps.now,
   });
+  const refresh = (key: ChangeKey) =>
+    Effect.all(
+      [
+        Effect.suspend(() => {
+          const placement = localMatch(deps.store, key)?.placement;
+          return placement ? deps.local.readCheckout(placement) : deps.paths.refresh(key);
+        }),
+        change.readForge(key),
+      ],
+      { concurrency: "unbounded", discard: true },
+    ).pipe(Effect.ignore);
+  /** When each Change was last tried again from the page. */
+  const retried = new Map<ChangeKey, number>();
   return {
     items,
     /** The pull request text's GitHub images, for the `/pr-image` route. */
@@ -129,38 +145,43 @@ export function createReview(deps: {
      * Read the Change's checkout and pull request now, so a run starts at the
      * head they have rather than the last one stored. Failures keep the stored read.
      */
-    refresh: (key: ChangeKey) =>
-      Effect.all(
-        [
-          Effect.suspend(() => {
-            const placement = localMatch(deps.store, key)?.placement;
-            return placement ? deps.local.readCheckout(placement) : deps.paths.refresh(key);
-          }),
-          change.readForge(key),
-        ],
-        { concurrency: "unbounded", discard: true },
-      ).pipe(Effect.ignore),
+    refresh,
     /**
-     * While the Change is open. A path Change reads its checkout every round,
-     * as no listed checkout's watch covers it; a refresh announces what moved.
+     * Try again from the page: `refresh`, at most once per Change every
+     * RETRY_MS however often it is pressed.
      */
+    retry: (key: ChangeKey) =>
+      Effect.suspend(() => {
+        const now = deps.now();
+        for (const [each, at] of retried) if (now - at >= RETRY_MS) retried.delete(each);
+        if (retried.has(key)) return Effect.void;
+        retried.set(key, now);
+        return refresh(key);
+      }),
+    /** While the Change is open. A path Change reads its checkout, as no listed checkout's watch covers it. */
     watchChange: (key: ChangeKey) =>
-      deps.paths.isPath(key)
-        ? Effect.forever(
-            deps.paths.refresh(key).pipe(Effect.andThen(Effect.sleep(FORGE_ACTIVE_MS))),
-          )
-        : change.watchChange(key),
+      deps.paths.isPath(key) ? deps.paths.watch(key) : change.watchChange(key),
     forgeAction: change.forgeAction,
     mergePolicy: change.mergePolicy,
     files: revision.files,
     patches: revision.patches,
     commits: revision.commits,
-    /** A checkout was read and changed: its host's list and its Changes' headers read again. */
+    /**
+     * A checkout was read and changed: its host's list, its listed Changes
+     * and the path Changes naming it read again, and their drafts and
+     * findings move to a new head.
+     */
     checkoutRead(hostId: string, path: string) {
       const placement = checkoutsOn(deps.store, hostId).find((each) => each.path === path);
-      const rows = placement ? rowsOf(deps.store, placement) : [];
-      deps.invalidate([hostTag(hostId), ...rows.map((row) => changeTag(row.key))]);
-      for (const row of rows) items.settleIfBehind(row.key);
+      const listed = placement ? rowsOf(deps.store, placement).map((row) => row.key) : [];
+      const named = deps.paths.keysAt(hostId, path);
+      const tags = [
+        ...(placement ? [hostTag(hostId)] : []),
+        ...listed.map(changeTag),
+        ...named.flatMap((key) => [changeTag(key), reviewTag(key)]),
+      ];
+      if (tags.length > 0) deps.invalidate(tags);
+      for (const key of [...listed, ...named]) items.settleIfBehind(key);
     },
   };
 }

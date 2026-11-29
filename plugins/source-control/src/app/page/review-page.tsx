@@ -48,7 +48,7 @@ import {
 } from "../components/ui/dropdown-menu.tsx";
 import { Skeleton } from "../components/ui/skeleton.tsx";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs.tsx";
-import { Hint, OpenOnGitHub, Pending } from "../ui.tsx";
+import { COARSE_TARGET_CLASS, Hint, OpenOnGitHub, Pending } from "../ui.tsx";
 import { ChangesList } from "./changes-nav.tsx";
 import { CommitsView } from "./commits-view.tsx";
 import { ConversationView, PullRequestDescription } from "./conversation-view.tsx";
@@ -457,6 +457,7 @@ function Missing({
           <CompactButton
             size="sm"
             variant="outline"
+            className={COARSE_TARGET_CLASS}
             data-testid="sc-review-missing-retry"
             disabled={refresh.isPending}
             onClick={() => void refresh.mutate({ key: changeKey }).catch(() => undefined)}
@@ -879,7 +880,12 @@ function Review({ location, width }: { location: Here; width: number }) {
             <EmptyDescription>Couldn't read this change. {query.error.message}</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            <CompactButton size="sm" variant="outline" onClick={() => void query.refetch()}>
+            <CompactButton
+              size="sm"
+              variant="outline"
+              className={COARSE_TARGET_CLASS}
+              onClick={() => void query.refetch()}
+            >
               Try again
             </CompactButton>
           </EmptyContent>

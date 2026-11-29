@@ -699,7 +699,13 @@ function HeaderActions({
           className={HEADER_ACTION_CLASS}
         />
       ) : null}
-      {pr ? <OpenOnGitHub href={pr.url} label={`Open #${pr.number} on GitHub`} /> : null}
+      {pr ? (
+        <OpenOnGitHub
+          href={pr.url}
+          label={`Open #${pr.number} on GitHub`}
+          className="max-md:pointer-coarse:size-11"
+        />
+      ) : null}
       <TargetPull target={target} readOnly={row.readAsGit} vcs={vcs} />
     </div>
   );

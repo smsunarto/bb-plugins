@@ -30,15 +30,13 @@ import {
 import { parseChangeKey, type ChangeDetail } from "../core/review.ts";
 import type { ReviewComment } from "../forge/github.ts";
 import type { ForgeSites } from "./forge-sites.ts";
-import { changeHome } from "./review-start.ts";
+import { noThreadIn } from "../core/checkout-work.ts";
+import { changeHome, inlineCode } from "./review-start.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
 const files = instructionFiles(import.meta.url);
-
-/** A send bb refused for good: the batch fails rather than waiting queued. */
-class Refused extends Error {}
 
 /** Problems a later Retry can get past: the batch waits queued. Anything else failed it. */
 const TRANSIENT = new Set<Problem["kind"]>([
@@ -115,7 +113,10 @@ function agentText(input: {
     head: input.head,
     base: baseText(input.base),
     checkout: input.checkout
-      ? `\n\n**Checkout:** the branch is checked out at \`${input.checkout.path}\` on ${input.checkout.hostName}. Read and edit it there, not in this thread's own checkout.`
+      ? `\n\n${files.read("fix-batch-checkout", {
+          path: inlineCode(input.checkout.path),
+          host: inlineCode(input.checkout.hostName),
+        })}`
       : "",
     items: input.items.length > 0 ? `Items:\n\n${input.items.map(itemLine).join("\n")}` : "",
     replies:
@@ -188,8 +189,8 @@ export function createBatches(deps: {
   placementsFor: (key: ChangeKey) => ReturnType<Store["checkouts"]>;
   /** Threads whose branch is this Change's. */
   threadsOnChange: (key: ChangeKey) => string[];
-  /** A branch named by its checkout's path: no thread works there. */
-  isPath: (key: ChangeKey) => boolean;
+  /** The checkout a branch named by its path is in; no thread works there. Null for other Changes. */
+  pathPlacement: (key: ChangeKey) => { path: string; hostName: string } | null;
   worktreeHost: WorktreeHost;
   /** The reader's GitHub login on the Change's repository, when known. */
   viewer: (key: ChangeKey) => string | null;
@@ -241,18 +242,13 @@ export function createBatches(deps: {
     return { ...batch, agent, phase: batchPhase(batch, agent, head) };
   };
 
-  /** What the batch carries, from the items and drafts as they are now; a string when nothing can go. */
   /** A path Change's checkout: the agent that answers works elsewhere. */
-  const pathCheckout = (
-    key: ChangeKey,
-    change: Extract<ChangeDetail, { state: "change" }> | null,
-  ): { path: string; hostName: string } | null => {
-    const source = change?.revision?.source;
-    if (!deps.isPath(key) || source?.kind !== "host") return null;
-    const hostName = store.checkouts().find((each) => each.hostId === source.hostId)?.hostName;
-    return { path: source.path, hostName: hostName ?? source.hostId };
+  const pathCheckout = (key: ChangeKey): { path: string; hostName: string } | null => {
+    const placement = deps.pathPlacement(key);
+    return placement ? { path: placement.path, hostName: placement.hostName } : null;
   };
 
+  /** What the batch carries, from the items and drafts as they are now; a string when nothing can go. */
   const payloadOf = (key: ChangeKey, input: BatchInput): Payload | string => {
     const all = deps.items(key);
     const byId = new Map(all.map((item) => [item.id, item]));
@@ -269,7 +265,7 @@ export function createBatches(deps: {
       text: agentText({
         branch: change?.row.branch ?? parseChangeKey(key)?.branch ?? key,
         repoName: change?.row.repo ?? "",
-        checkout: pathCheckout(key, change),
+        checkout: pathCheckout(key),
         base: change?.revision?.base ?? null,
         head: input.head,
         items,
@@ -333,8 +329,12 @@ export function createBatches(deps: {
   };
 
   /** Into the thread, or a new thread in the Change's project; the message is the payload's. */
-  const toAgent = (key: ChangeKey, batch: Batch, text: string) =>
-    Effect.tryPromise({
+  const toAgent = (key: ChangeKey, batch: Batch, text: string) => {
+    const path = deps.pathPlacement(key)?.path;
+    // A path Change has no checkout a new thread can start in: retrying cannot help.
+    if (path && batch.target.kind !== "thread" && !batch.threadId)
+      return Effect.fail<Problem>({ kind: "unavailable", detail: noThreadIn(path) });
+    return Effect.tryPromise({
       try: async (): Promise<Partial<Batch>> => {
         const marker = batchMarker(batch.id);
         if (batch.target.kind === "thread" || batch.threadId) {
@@ -354,8 +354,7 @@ export function createBatches(deps: {
         const revision = detail.state === "change" ? detail.revision : null;
         if (!revision) throw new Error("This Change has no revision an agent can work on.");
         const home = await changeHome(bb, store, key, revision, deps.worktreeHost);
-        // A path Change has no checkout a new thread can start in: retrying cannot help.
-        if (typeof home === "string") throw deps.isPath(key) ? new Refused(home) : new Error(home);
+        if (typeof home === "string") throw new Error(home);
         const thread = await bb.sdk.threads.spawn({
           projectId: home.projectId,
           environment: home.environment,
@@ -366,11 +365,9 @@ export function createBatches(deps: {
         });
         return { threadId: thread.id };
       },
-      catch: (error): Problem =>
-        error instanceof Refused
-          ? failure(error.message)
-          : { kind: "failed", site: "bb", detail: message(error) },
+      catch: (error): Problem => ({ kind: "failed", site: "bb", detail: message(error) }),
     });
+  };
 
   const toGitHub = (
     key: ChangeKey,
@@ -529,7 +526,7 @@ export function createBatches(deps: {
      */
     async targets(key: ChangeKey, opener?: string): Promise<AgentTarget[]> {
       const own = deps.threadsOnChange(key);
-      const onChange = own.length === 0 && opener && deps.isPath(key) ? [opener] : own;
+      const onChange = own.length === 0 && opener && deps.pathPlacement(key) ? [opener] : own;
       const earlier = store
         .batches(key)
         .flatMap((batch) => (batch.threadId ? [batch.threadId] : []));

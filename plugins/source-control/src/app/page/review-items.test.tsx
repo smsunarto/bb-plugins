@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pathChangeKey } from "../../core/checkout-work.ts";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
@@ -386,6 +387,20 @@ test("Review with bb starts a review and says so", async () => {
   expect(await slot.findByText("Review started")).toBeTruthy();
 });
 
+test("on a branch named by its checkout's path, Review with bb is off and says why", async () => {
+  const key = pathChangeKey({ hostId: "host-a", path: "/work/dotfiles", branch: "scott/local" });
+  const server = reviewServer([]);
+  const slot = render(server.handlers, DETAIL, () => <ReviewPanel subPath={reviewPath({ key })} />);
+  const start = (await slot.findByTestId("sc-review-start")) as HTMLButtonElement;
+  expect(start.disabled).toBe(true);
+  expect(slot.getByTestId("sc-review-run").textContent).toContain(
+    "Needs a thread in this checkout",
+  );
+  expect(await reasonOf(start)).toBe(
+    "No thread works in /work/dotfiles, so bb can't start an agent there. Open a thread in that checkout.",
+  );
+});
+
 test("an outdated item whose line this diff does not show is listed at the top of its file", async () => {
   const moved: ReviewItem = {
     ...finding(3, 9),
@@ -537,11 +552,16 @@ test("a Change bb can't show says why, and Try again reads it now", async () => 
         return { ok: true as const };
       },
     },
-    { state: "missing", problem: { kind: "moved", detail: "scott/local is not a branch here." } },
+    {
+      state: "missing",
+      problem: { kind: "unavailable", detail: "scott/local is not a branch here." },
+    },
     () => <ReviewPanel subPath={reviewPath({ key: KEY })} />,
   );
   const missing = await slot.findByTestId("sc-review-missing");
   expect(missing.textContent).toContain("scott/local is not a branch here.");
+  // No thread's checkout moved: the reason is said as it is.
+  expect(missing.textContent).not.toContain("checkout moved");
   fireEvent.click(within(missing).getByTestId("sc-review-missing-retry"));
   await waitFor(() => expect(refreshed).toEqual([{ key: KEY }]));
 });

@@ -23,7 +23,7 @@ import {
   type CheckoutWork,
 } from "../core/checkout-work.ts";
 import type { ChangeKey } from "../core/ids.ts";
-import type { PathChanges } from "./path-changes.ts";
+import type { CheckoutSeen, LocalReads } from "./local-read.ts";
 import type { Placements } from "./placement.ts";
 import { localMatch } from "./review-change.ts";
 import type { Store } from "./store.ts";
@@ -37,11 +37,19 @@ const none = (reason: string): CheckoutWork => ({
   reviewable: false,
 });
 
+/** A read that found no repository or no branch: the stored read says nothing about the checkout now. */
+function goneReason(found: CheckoutSeen | null, placement: Placement): string | null {
+  const where = `${placement.path} on ${placement.hostName}`;
+  if (found === "not-git") return `No git repository bb can read at ${where}.`;
+  if (found === "detached") return `${where} has no branch checked out.`;
+  return null;
+}
+
 export function createCheckoutWork(deps: {
   store: Store;
   placements: Pick<Placements, "settle">;
-  /** Reads the named checkout, sharing what it found with the reviews of its branches. */
-  paths: Pick<PathChanges, "read" | "unreadable">;
+  /** Reads the named checkout; every other reader of it is told through `checkoutRead`. */
+  local: Pick<LocalReads, "readCheckout" | "seen">;
   /** Read the Change's pull request now. */
   readForge: (key: ChangeKey) => Effect.Effect<void>;
   invalidate: (tags: readonly string[]) => void;
@@ -49,6 +57,8 @@ export function createCheckoutWork(deps: {
   const { store } = deps;
   /** Cards on screen, by key. */
   const watching = new Map<string, number>();
+  /** What each card on screen was last told it shows, by key. */
+  const announced = new Map<string, string>();
 
   const placementOf = (target: CheckoutTarget): Placement | null => {
     const where = store.placement(target.threadId);
@@ -62,9 +72,8 @@ export function createCheckoutWork(deps: {
     if (!where) return NOT_READ;
     if (where.state === "none") return { row: where, reviewable: false };
     const placement = placementOf(target)!;
-    // A read that found no repository: the stored read says nothing about this checkout now.
-    if (deps.paths.unreadable(placement))
-      return none(`No git repository bb can read at ${placement.path} on ${placement.hostName}.`);
+    const gone = goneReason(deps.local.seen(placement), placement);
+    if (gone) return none(gone);
     const local = store.local(placement.hostId, placement.path);
     const workspace = local.read?.value ?? null;
     const name = target.branch ?? workspace?.checkedOut ?? null;
@@ -106,20 +115,31 @@ export function createCheckoutWork(deps: {
       : JSON.stringify(row);
   };
 
+  /**
+   * Tell the card if what it shows moved since it was last told. Compared
+   * with that, not with the store before this read, as another reader of
+   * the checkout may have stored it first.
+   */
+  const announce = (key: string, target: CheckoutTarget) => {
+    const now = seen(target);
+    if (announced.get(key) === now) return;
+    announced.set(key, now);
+    deps.invalidate([checkoutWorkTag(key)]);
+  };
+
   /** Read the checkout and its branch's pull request now; announce the card if either moved. */
   const settle = Effect.fn("settleCheckoutWork")(function* (key: string) {
     const target = parseCheckoutWorkKey(key);
     if (!target) return;
-    const before = seen(target);
     if (!store.placement(target.threadId))
       yield* Effect.ignore(deps.placements.settle(target.threadId));
     const placement = placementOf(target);
     if (placement) {
-      yield* deps.paths.read(placement);
+      yield* deps.local.readCheckout(placement);
       const { row } = work(target);
       if (row.state === "checkout" && row.key) yield* Effect.ignore(deps.readForge(row.key));
     }
-    if (seen(target) !== before) deps.invalidate([checkoutWorkTag(key)]);
+    if (watching.has(key)) announce(key, target);
   });
 
   /** Stored rows only: serving a read never calls a host. */
@@ -138,6 +158,9 @@ export function createCheckoutWork(deps: {
     watch: (key: string) =>
       Effect.gen(function* () {
         watching.set(key, (watching.get(key) ?? 0) + 1);
+        // What the card read as it mounted: the first read tells it only what moved since.
+        const target = parseCheckoutWorkKey(key);
+        if (target && !announced.has(key)) announced.set(key, seen(target));
         while (true) {
           yield* settle(key);
           yield* Effect.sleep(CHECKOUT_WORK_MS);
@@ -147,10 +170,22 @@ export function createCheckoutWork(deps: {
           Effect.sync(() => {
             const left = (watching.get(key) ?? 1) - 1;
             if (left > 0) watching.set(key, left);
-            else watching.delete(key);
+            else {
+              watching.delete(key);
+              announced.delete(key);
+            }
           }),
         ),
       ),
+    /** Another reader found the checkout changed: the cards on screen naming it are told. */
+    checkoutRead(hostId: string, path: string) {
+      for (const key of watching.keys()) {
+        const target = parseCheckoutWorkKey(key);
+        const placement = target ? placementOf(target) : null;
+        if (target && placement?.hostId === hostId && placement.path === path)
+          announce(key, target);
+      }
+    },
     /** The thread's turn ended, as after Ship it: the cards on screen for it read again at once. */
     turnEnded: (threadId: string) =>
       Effect.forEach(

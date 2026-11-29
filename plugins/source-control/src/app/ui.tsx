@@ -137,17 +137,24 @@ export function OpenOnGitHub({
   href,
   label,
   compact = false,
+  className,
 }: {
   href: string;
   label: string;
   /** The phone header's 28px icon rather than the page header's 32px. */
   compact?: boolean;
+  className?: string;
 }) {
   return (
     <Hint label="Open in GitHub">
       {/* UrlLink takes no ref: the tooltip anchors on this span. */}
       <span className="inline-flex shrink-0">
-        <Button variant="outline" size="icon-sm" className={compact ? "size-7" : undefined} asChild>
+        <Button
+          variant="outline"
+          size="icon-sm"
+          className={cn(compact && "size-7", className)}
+          asChild
+        >
           <UrlLink href={href} aria-label={label}>
             <GitHubMark />
           </UrlLink>

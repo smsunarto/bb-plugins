@@ -143,7 +143,6 @@ function fixHandlers(runtime: Runtime, fix: FixChecks) {
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
 }
 
-/** Read-only histories of the thread's checkout: GitButler's oplog and the target under the base. */
 /** The selected Change on the review page: its header, a read now, and its files, patches and commits. */
 function changeReadHandlers(runtime: Runtime, review: Changes["review"]) {
   return {
@@ -153,7 +152,7 @@ function changeReadHandlers(runtime: Runtime, review: Changes["review"]) {
         : runtime.run(review.prLinkDetail(keys[0]!, threadId), context.experimental_signal),
     refreshChange: ({ key }, context) =>
       runtime
-        .run(review.refresh(key), context.experimental_signal)
+        .run(review.retry(key), context.experimental_signal)
         .then(() => ({ ok: true as const })),
     changeFiles: ({ key, revision }, context) =>
       runtime.run(review.files(key, revision), context.experimental_signal),
@@ -164,6 +163,7 @@ function changeReadHandlers(runtime: Runtime, review: Changes["review"]) {
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
 }
 
+/** Read-only histories of the thread's checkout: GitButler's oplog and the target under the base. */
 function historyHandlers(runtime: Runtime, changes: Changes) {
   return {
     oplog: ({ threadId }, context) =>
@@ -641,7 +641,7 @@ export function createSourceControl(deps: SourceControlDeps) {
       now: deps.now,
       model: guideSettings(bb),
       worktreeHost,
-      isPath: changes.paths.isPath,
+      pathPlacement: changes.paths.placementOf,
     });
     // Once active: waiting runs start, and running ones a restart left are asked about.
     bb.background.service("guides", {

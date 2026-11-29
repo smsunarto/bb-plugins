@@ -28,6 +28,8 @@ export const problemSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("no-site"), host: z.string() }).strict(),
   /** The thread's checkout is no longer where the write was asked for. */
   z.object({ kind: z.literal("moved"), detail: z.string() }).strict(),
+  /** What bb was asked for is not there, as a checkout no thread works in; the detail says what. */
+  z.object({ kind: z.literal("unavailable"), detail: z.string() }).strict(),
   z.object({ kind: z.literal("failed"), site: z.string(), detail: z.string() }).strict(),
 ]);
 export type Problem = z.infer<typeof problemSchema>;
@@ -564,6 +566,8 @@ export function describeProblem(problem: Problem): string {
       return `No signed-in GitHub CLI on the bb server or ${problem.host}, so pull request state is unknown.`;
     case "moved":
       return `The thread's checkout moved. ${problem.detail}`;
+    case "unavailable":
+      return problem.detail;
     case "failed":
       return `Reading from ${problem.site} failed.`;
   }
