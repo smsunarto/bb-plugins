@@ -226,7 +226,10 @@ const CLICKABLE_SELECTORS = [
 ] as const;
 const CANDIDATE_SELECTOR = [...CLICKABLE_SELECTORS, "[tabindex]"].join(", ");
 const NON_TABINDEX_SELECTOR = CLICKABLE_SELECTORS.join(", ");
-const MODAL_SELECTOR = '[aria-modal="true"]';
+// bb core's test for an open modal (AppCommandProvider): bb keeps some closed panels mounted
+// as inert aria-modal dialogs, such as the compact sidebar and panel shelf below 768px.
+const OPEN_MODAL_SELECTOR =
+  '[aria-modal="true"]:not([inert]):not([inert] *):not([data-state="closed"])';
 
 // Hint-free regions. The conversation timeline rerenders and auto-scrolls
 // while an agent streams, so its hints would be stale the moment they drew,
@@ -548,15 +551,16 @@ function nativePickerPopups(): HTMLElement[] {
 
 /**
  * Whether Escape is for something over the composer rather than the start of a sequence: an
- * open native picker, or a modal dialog (a plugin's editor, bb's lightbox), whose Escape steps
- * back inside it and whose next letter is its own shortcut.
+ * open native picker, or an open modal dialog (a plugin's editor, bb's lightbox), whose Escape
+ * steps back inside it and whose next letter is its own shortcut. A composer inside a modal
+ * (source-control's Fix dialog) still takes the sequence.
  */
 function escapeBelongsElsewhere(target: Element | null): boolean {
-  return (
-    target?.closest(MODAL_SELECTOR) != null ||
-    document.querySelector(MODAL_SELECTOR) !== null ||
-    nativePickerPopups().length > 0
-  );
+  const modalOwnsKeys =
+    target?.closest(COMPOSER_SELECTOR) == null &&
+    (target?.closest(OPEN_MODAL_SELECTOR) != null ||
+      document.querySelector(OPEN_MODAL_SELECTOR) !== null);
+  return modalOwnsKeys || nativePickerPopups().length > 0;
 }
 
 function modelTriggers(): HTMLElement[] {

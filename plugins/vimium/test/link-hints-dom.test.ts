@@ -87,7 +87,10 @@ test("an open modal dialog keeps Escape and the next letter: no sequence fires b
   document.body.innerHTML =
     "<div data-app-composer><textarea></textarea></div>" +
     '<button aria-label="Toggle Agentation feedback mode">Feedback</button>' +
-    '<div role="dialog" aria-modal="true" tabindex="-1"><button id="inside">Tool</button></div>';
+    // bb keeps closed panels mounted as inert modals below 768px; they must not count.
+    '<div role="dialog" aria-modal="true" inert data-state="closed"><button>Sidebar</button></div>' +
+    '<div role="dialog" aria-modal="true" tabindex="-1"><button id="inside">Tool</button>' +
+    '<div data-app-composer><textarea id="modal-composer"></textarea></div></div>';
   const button = document.querySelector<HTMLButtonElement>('[aria-label^="Toggle Agentation"]')!;
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   giveRect(button, 100, 100);
@@ -102,11 +105,41 @@ test("an open modal dialog keeps Escape and the next letter: no sequence fires b
       pressKey("a", target);
       expect(activations).toBe(0);
     }
+    // A composer inside the dialog (source-control's Fix dialog) still takes the sequence.
+    const modalComposer = document.getElementById("modal-composer")!;
+    pressKey("Escape", modalComposer);
+    expect(pressKey("a", modalComposer)).toBe(false);
+    expect(activations).toBe(1);
     // Once the dialog closes, the sequence works again.
     dialog.remove();
     const editor = document.querySelector("textarea")!;
     pressKey("Escape", editor);
     expect(pressKey("a", editor)).toBe(false);
+    expect(activations).toBe(2);
+  } finally {
+    void dispose();
+    controller.abort();
+    document.body.innerHTML = "";
+  }
+});
+
+test("closed panels bb keeps mounted as inert modals don't hold back Escape sequences", () => {
+  // Below 768px bb keeps its sidebar and panel shelf mounted, closed, as inert aria-modal dialogs.
+  document.body.innerHTML =
+    '<div role="dialog" aria-modal="true" inert data-state="closed"><button>Sidebar</button></div>' +
+    '<div role="dialog" aria-modal="true" data-state="closed"><button>Shelf</button></div>' +
+    '<button id="page">Page</button>' +
+    '<button aria-label="Toggle Agentation feedback mode">Feedback</button>';
+  const button = document.querySelector<HTMLButtonElement>('[aria-label^="Toggle Agentation"]')!;
+  const page = document.getElementById("page")!;
+  giveRect(button, 100, 100);
+  let activations = 0;
+  button.addEventListener("click", () => activations++);
+  const controller = newController();
+  const dispose = mountLinkHints(contextWith(controller.signal));
+  try {
+    pressKey("Escape", page);
+    expect(pressKey("a", page)).toBe(false);
     expect(activations).toBe(1);
   } finally {
     void dispose();
