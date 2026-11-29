@@ -313,6 +313,15 @@ export async function backfillOwners(
       counts[each.rule] = (counts[each.rule] ?? 0) + 1;
     }
   };
+  // Every owned task's verdicts, owners an earlier failed run recorded included; each task read once.
+  const carried = new Set<string>();
+  const carryVerdicts = async () => {
+    const owned = deps.store.allTaskOwners().filter((owner) => !carried.has(owner.taskId));
+    await deps.issues?.backfillVerdicts(
+      owned.map((owner) => ({ id: owner.taskId, key: owner.taskKey })),
+    );
+    for (const owner of owned) carried.add(owner.taskId);
+  };
   const crewOf = new Map<string, string>();
   for (const captain of captains) {
     for (const threadId of deps.store.crewThreadIdsOf(captain.threadId)) {
@@ -366,22 +375,19 @@ export async function backfillOwners(
   };
   const started = startOwners(evidence);
   record(started.assignments);
+  // Owners recorded so far get their verdicts now, so a later failure cannot list them without.
+  await carryVerdicts();
   const authorsOf = await readAuthors(deps, started.unowned);
   const finished = finishOwners(evidence, started, authorsOf);
   record(finished.assignments.slice(started.assignments.length));
+  await carryVerdicts();
   const result: BackfillResult = {
     complete: unreadable.length === 0,
     counts,
     unowned: finished.unowned.map((task) => task.key),
     unreadable,
   };
-  if (result.complete) {
-    // Every owned task's verdicts, inferred owners included, before the run counts as done.
-    await deps.issues?.backfillVerdicts(
-      deps.store.allTaskOwners().map((owner) => ({ id: owner.taskId, key: owner.taskKey })),
-    );
-    deps.store.setTaskOwnerBackfilled(at);
-  }
+  if (result.complete) deps.store.setTaskOwnerBackfilled(at);
   deps.bb.log.info(`task owners backfilled: ${JSON.stringify(result)}`);
   return result;
 }

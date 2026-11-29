@@ -96,6 +96,8 @@ const FIRST_LINE_ATTEMPTS = 3;
 const FIRST_LINE_DEADLINE_MS = 5_000;
 /** How many owed verdict copies one pass sends to Tasks. */
 const MIRRORS_PER_PASS = 20;
+/** Refused copies of one verdict after which it waits for a reload. */
+const MIRROR_ATTEMPTS = 3;
 
 function factsOf(row: TasksCrewRow): TaskFacts {
   const { task } = row;
@@ -340,6 +342,78 @@ async function readTrackerVerdicts(
   );
 }
 
+/**
+ * Copies of Captain's verdicts to the Tasks field, which Tasks keeps until it
+ * is no longer the tracker. A copy Tasks refuses is retried on later passes
+ * and left until a reload after `MIRROR_ATTEMPTS`, so it cannot hold back the
+ * rest.
+ */
+function createVerdictMirrors(
+  deps: Pick<IssuesDeps, "bb" | "store" | "tracker" | "fields" | "now">,
+  disposed: () => boolean,
+) {
+  /** Refused copies per `<task> <field>`. */
+  const failures = new Map<string, number>();
+  const keyOf = (verdict: IssueVerdict) => bindingKey(verdict.taskId, verdict.field);
+
+  /** Owed copies, oldest first, past the ones Tasks has refused `MIRROR_ATTEMPTS` times. */
+  function owed(limit: number): IssueVerdict[] {
+    const given = [...failures.values()].filter((count) => count >= MIRROR_ATTEMPTS).length;
+    return deps.store
+      .unmirroredVerdicts(limit + given)
+      .filter((verdict) => (failures.get(keyOf(verdict)) ?? 0) < MIRROR_ATTEMPTS)
+      .slice(0, limit);
+  }
+
+  /** Copy one verdict to Tasks; marks it copied unless a newer verdict replaced it meanwhile. Throws the tracker's error. */
+  async function copy(verdict: IssueVerdict): Promise<void> {
+    try {
+      await deps.fields.ensure();
+      await deps.tracker.setField({
+        taskId: verdict.taskId,
+        key: verdict.field,
+        value: verdict.value,
+        head: verdict.head,
+      });
+    } catch (error) {
+      failures.set(keyOf(verdict), (failures.get(keyOf(verdict)) ?? 0) + 1);
+      throw error;
+    }
+    failures.delete(keyOf(verdict));
+    deps.store.markVerdictMirrored(verdict, deps.now());
+  }
+
+  return {
+    copy,
+    /** Send Tasks the copies it still owes, a few per call; a missed deadline ends the call. Never throws. */
+    async pending(signal?: AbortSignal): Promise<void> {
+      try {
+        for (const verdict of owed(MIRRORS_PER_PASS)) {
+          if (signal?.aborted) return;
+          await copy(verdict).catch((error: unknown) => {
+            if (!(error instanceof TrackerError) || error.timedOut) throw error;
+            deps.bb.log.warn(
+              `${verdict.taskKey} ${verdict.field} not copied to Tasks: ${error.message}`,
+            );
+          });
+        }
+      } catch (error) {
+        if (!disposed() && !signal?.aborted) {
+          deps.bb.log.warn(`verdict copies to Tasks wait: ${(error as Error).message}`);
+        }
+      }
+    },
+    /** Whether Tasks still owes a copy `pending` will try again. */
+    owes(): boolean {
+      try {
+        return owed(1).length > 0;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
 export function createIssues(deps: IssuesDeps) {
   const retryMs = deps.backfillRetryMs ?? ISSUE_BACKFILL_RETRY_MS;
   const firstLineDeadlineMs = deps.firstLineDeadlineMs ?? FIRST_LINE_DEADLINE_MS;
@@ -353,7 +427,7 @@ export function createIssues(deps: IssuesDeps) {
   const boundAt = new Map<string, number>();
   /** Failed comment reads per task, for `fillFirstLines`. */
   const lineFailures = new Map<string, number>();
-
+  const mirrors = createVerdictMirrors(deps, () => disposed);
   deps.bb.onDispose(() => {
     disposed = true;
     if (retry !== null) clearTimeout(retry);
@@ -486,18 +560,6 @@ export function createIssues(deps: IssuesDeps) {
     return { rows, bindings };
   }
 
-  /** Copy one verdict to Tasks; marks it copied unless a newer verdict replaced it meanwhile. */
-  async function mirror(verdict: IssueVerdict): Promise<void> {
-    await deps.fields.ensure();
-    await deps.tracker.setField({
-      taskId: verdict.taskId,
-      key: verdict.field,
-      value: verdict.value,
-      head: verdict.head,
-    });
-    deps.store.markVerdictMirrored(verdict, deps.now());
-  }
-
   /** Read one task's comments under the first-line deadline; null when the read failed. */
   async function commentsFor(taskId: string, signal: AbortSignal | undefined) {
     try {
@@ -522,6 +584,8 @@ export function createIssues(deps: IssuesDeps) {
   return {
     ensure,
     ready,
+    mirrorPending: mirrors.pending,
+    owesMirrors: mirrors.owes,
     /** Record that Captain attached `threadId` to a task; every Captain attach comes through here. */
     bind(binding: IssueThread): void {
       deps.store.bindIssueThread(binding);
@@ -561,9 +625,9 @@ export function createIssues(deps: IssuesDeps) {
       return byTask;
     },
     /**
-     * Carry these tasks' verdicts from Tasks unless a newer one is on record,
-     * as when a Captain comes to own a task it never ran crew on. Throws the
-     * tracker's error.
+     * Carry these tasks' verdicts from Tasks where none is on record, as when
+     * a Captain comes to own a task it never ran crew on; a verdict Captain
+     * recorded stays as it is. Throws the tracker's error.
      */
     async backfillVerdicts(tasks: readonly TaskRef[]): Promise<void> {
       const verdicts = await readTrackerVerdicts(deps.tracker, tasks);
@@ -598,24 +662,11 @@ export function createIssues(deps: IssuesDeps) {
         ?.find((verdict) => verdict.field === field);
       if (recorded === undefined) return null;
       try {
-        await mirror(recorded);
+        await mirrors.copy(recorded);
         return null;
       } catch (error) {
         if (!(error instanceof TrackerError)) throw error;
         return `warning: ${task.key} ${field} not copied to Tasks yet; the next check retries: ${error.message}`;
-      }
-    },
-    /** Send Tasks the verdict copies it still owes, a few per call; a failure waits for the next. Never throws. */
-    async mirrorPending(signal?: AbortSignal): Promise<void> {
-      try {
-        for (const verdict of deps.store.unmirroredVerdicts(MIRRORS_PER_PASS)) {
-          if (signal?.aborted) return;
-          await mirror(verdict);
-        }
-      } catch (error) {
-        if (!disposed && !signal?.aborted) {
-          deps.bb.log.warn(`verdict copies to Tasks wait: ${(error as Error).message}`);
-        }
       }
     },
     /**

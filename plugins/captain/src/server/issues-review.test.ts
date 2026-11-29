@@ -2,6 +2,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { activeTasksTag, crewTag } from "../contract/rpc.ts";
 import { createIssues } from "./issues.ts";
+import { TrackerError } from "./tracker.ts";
 import { MIGRATIONS, NOTICE, openStore } from "./store.ts";
 import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
 
@@ -344,5 +345,131 @@ describe("M6: an unchanged crew read writes nothing and prepares little", () => 
     prepare.mockRestore();
     expect(changes()).toBe(before);
     expect(prepared).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("round 1 follow-ups: a backfill fills gaps and never replaces Captain's verdict", () => {
+  test("a copy Tasks stamped later does not move the recorded written time", async () => {
+    const { host, as } = await reviewHost();
+    const task = host.addTask("BBPLUGINS-1", { status: "todo" });
+    expect((await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"])).exitCode).toBe(0);
+    host.tasks.failing.add("setField");
+    host.setNow(3_000);
+    expect(
+      (await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD])).exitCode,
+    ).toBe(0);
+    host.tasks.failing.delete("setField");
+    host.setNow(4_000);
+    await host.server.check.pass();
+    expect(task.fields.get("review")?.writtenAt).toBe(new Date(4_000).toISOString());
+    expect((await as(["claim", "BBPLUGINS-1"])).exitCode).toBe(0);
+    expect(host.server.store.verdictsOf([task.id]).get(task.id)?.[0]?.writtenAt).toBe(
+      new Date(3_000).toISOString(),
+    );
+  });
+
+  test("a later Tasks field that disagrees does not replace the store's verdict on claim", async () => {
+    const { host, captainId, as } = await reviewHost();
+    const task = host.addTask("BBPLUGINS-1", { status: "todo" });
+    expect((await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"])).exitCode).toBe(0);
+    expect(
+      (await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD])).exitCode,
+    ).toBe(0);
+    task.fields.set("review", {
+      value: "findings",
+      head: null,
+      writtenAt: new Date(9_000).toISOString(),
+    });
+    expect((await as(["claim", "BBPLUGINS-1"])).exitCode).toBe(0);
+    expect(host.server.store.verdictsOf([task.id]).get(task.id)?.[0]).toMatchObject({
+      value: "passed",
+      head: HEAD,
+    });
+    expect(await readyOf(host, captainId)).toEqual({ "BBPLUGINS-1": true });
+  });
+
+  test("owners placed by a run that fails later still get their verdicts", async () => {
+    const { host, captainId } = await reviewHost();
+    const written = new Date(500).toISOString();
+    const placed = host.addTask("BBPLUGINS-2", {
+      status: "in_review",
+      description: "You are a crew thread for the Plugins Captain.\n\nNo code.",
+      fields: new Map([["review", { value: "skipped", head: null, writtenAt: written }]]),
+    });
+    // Nothing places this one but its comments, which cannot be read.
+    host.addTask("BBPLUGINS-3", { status: "todo" });
+    host.tasks.failing.add("listComments");
+    await upgradeFromMain(host, () => {
+      const db = host.bb.storage.database();
+      db.prepare("DELETE FROM task_owners").run();
+      db.prepare("DELETE FROM notices WHERE key = ?").run(NOTICE.ownerBackfill);
+    });
+    await host.server.issuesReady;
+    await host.server.ownersReady;
+    expect(host.server.store.taskOwnerBackfilled()).toBe(false);
+    expect(host.server.store.ownedTaskIds(captainId).has(placed.id)).toBe(true);
+    expect(
+      host.server.store
+        .verdictsOf([placed.id])
+        .get(placed.id)
+        ?.map((v) => v.value),
+    ).toEqual(["skipped"]);
+  });
+});
+
+describe("round 1 follow-ups: one refused copy does not hold back the rest", () => {
+  test("mirrorPending skips a verdict Tasks refuses and copies the next", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
+    onTestFinished(() => harness.lifecycle.dispose());
+    const store = openStore(bb);
+    for (const [at, taskId] of [
+      [1, "task_gone"],
+      [2, "task_ok"],
+    ] as const) {
+      store.putVerdict(
+        {
+          taskId,
+          taskKey: taskId,
+          field: "review",
+          value: "passed",
+          head: HEAD,
+          writtenAt: new Date(at).toISOString(),
+        },
+        at,
+      );
+    }
+    const setField = vi.fn(async (input: { taskId: string }) => {
+      if (input.taskId === "task_gone") {
+        throw new TrackerError("task_not_found", { cause: null, timedOut: false });
+      }
+      return null;
+    });
+    const issues = createIssues({
+      bb,
+      store,
+      tasks: { crewSnapshot: async () => [] },
+      tracker: { getTaskFields: async () => new Map(), listComments: async () => [], setField },
+      fields: { ensure: async () => undefined },
+      now: () => 10,
+    } as never);
+    await issues.mirrorPending();
+    expect(store.unmirroredVerdicts(10).map((v) => v.taskId)).toEqual(["task_gone"]);
+    expect(issues.owesMirrors()).toBe(true);
+  });
+
+  test("a check pass with an owed copy counts as busy, so the next pass comes soon", async () => {
+    const { host, as } = await reviewHost();
+    host.addTask("BBPLUGINS-1", { status: "todo" });
+    // No crew, so nothing but the owed copy keeps the pass busy.
+    expect((await as(["claim", "BBPLUGINS-1"])).exitCode).toBe(0);
+    expect((await host.server.check.pass()).busy).toBe(false);
+    host.tasks.failing.add("setField");
+    expect(
+      (await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD])).exitCode,
+    ).toBe(0);
+    expect((await host.server.check.pass()).busy).toBe(true);
+    host.tasks.failing.delete("setField");
+    await host.server.check.pass();
+    expect(host.server.store.unmirroredVerdicts(10)).toEqual([]);
   });
 });

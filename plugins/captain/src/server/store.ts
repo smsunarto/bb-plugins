@@ -810,10 +810,7 @@ function prepareIssueStatements(db: Database) {
     ),
     backfillVerdict: db.prepare(
       `INSERT INTO issue_verdicts ${VERDICT_COLUMNS}
-       ON CONFLICT (task_id, field) DO UPDATE SET task_key = excluded.task_key,
-         value = excluded.value, head = excluded.head, written_at = excluded.written_at,
-         recorded_at = excluded.recorded_at, mirrored_at = excluded.mirrored_at
-       WHERE excluded.written_at > issue_verdicts.written_at`,
+       ON CONFLICT (task_id, field) DO NOTHING`,
     ),
     unmirrored: db.prepare<[number], IssueVerdictRecord>(
       "SELECT * FROM issue_verdicts WHERE mirrored_at IS NULL ORDER BY recorded_at LIMIT ?",
@@ -1143,7 +1140,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     putVerdict(verdict: IssueVerdict, at: number): void {
       issue.putVerdict.run(...verdictValues(verdict, at, false));
     },
-    /** Record a verdict read from the tracker unless a newer one is already on record. */
+    /** Record a verdict read from the tracker where none is on record; Captain's own stays as it is. */
     backfillVerdict(verdict: IssueVerdict, at: number): void {
       issue.backfillVerdict.run(...verdictValues(verdict, at, true));
     },

@@ -635,29 +635,33 @@ describe("issue tables", () => {
     ]);
   });
 
-  test("a verdict backfill never replaces a newer verdict, and the tracker's tuple is kept exactly", () => {
+  test("a verdict backfill fills only a missing verdict, keeping the tracker's tuple exactly", () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
     onTestFinished(() => harness.lifecycle.dispose());
     const store = openStore(bb);
-    const verdict = (value: string, writtenAt: string) => ({
-      taskId: "task_1",
+    const verdict = (taskId: string, value: string, writtenAt: string) => ({
+      taskId,
       taskKey: "BBP-1",
       field: "review",
       value,
       head: "b".repeat(40),
       writtenAt,
     });
-    store.putVerdict(verdict("passed", "2026-11-02T00:00:00.000Z"), 1);
-    store.backfillVerdict(verdict("findings", "2026-11-01T00:00:00.000Z"), 2);
-    expect(store.verdictsOf(["task_1"]).get("task_1")?.[0]).toMatchObject({
-      value: "passed",
-      writtenAt: "2026-11-02T00:00:00.000Z",
-    });
-    store.backfillVerdict(verdict("findings", "2026-11-03T00:00:00.000Z"), 3);
-    expect(store.verdictsOf(["task_1"]).get("task_1")?.[0]).toMatchObject({
-      value: "findings",
-      writtenAt: "2026-11-03T00:00:00.000Z",
-    });
+    store.putVerdict(verdict("task_1", "passed", "2026-11-02T00:00:00.000Z"), 1);
+    // Captain's verdict stays, whatever time the tracker's copy carries.
+    for (const writtenAt of ["2026-11-01T00:00:00.000Z", "2026-11-03T00:00:00.000Z"]) {
+      store.backfillVerdict(verdict("task_1", "findings", writtenAt), 2);
+      expect(store.verdictsOf(["task_1"]).get("task_1")?.[0]).toMatchObject({
+        value: "passed",
+        writtenAt: "2026-11-02T00:00:00.000Z",
+      });
+    }
+    store.backfillVerdict(verdict("task_2", "findings", "2026-11-03T00:00:00.000Z"), 3);
+    expect(store.verdictsOf(["task_2"]).get("task_2")).toEqual([
+      verdict("task_2", "findings", "2026-11-03T00:00:00.000Z"),
+    ]);
+    // Read from the tracker, so it owes no copy back.
+    expect(store.unmirroredVerdicts(10).map((v) => v.taskId)).toEqual(["task_1"]);
   });
 
   test("a report's delivery follows the tracker but never moves back from delivered or undeliverable", () => {

@@ -157,7 +157,8 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     const busy =
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
-      deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0;
+      deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0 ||
+      deps.issues.owesMirrors();
     return { busy, skipped };
   }
 
