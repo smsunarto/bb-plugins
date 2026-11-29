@@ -1,7 +1,7 @@
 // Code, file snippets, diffs and diagrams drawn by BB's own viewers, so they
 // carry the user's code theme, highlighting and gutters exactly like code
 // elsewhere in BB.
-import { type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   experimental_Diff as HostDiff,
@@ -137,16 +137,13 @@ export function Code({ props }: { props: Props }) {
   const code = text(props.code);
   const language = optionalText(props.language)?.trim().toLowerCase() || null;
   const extension = language === null ? "txt" : (EXTENSIONS[language] ?? language.replace(/[^a-z0-9]/g, "")) || "txt";
+  const sharePayload = useMemo(() => ({ title: language ?? "code", text: code }), [language, code]);
   return (
     <CodeFrame
       caption={<span className="truncate">{language ?? "code"}</span>}
       actions={
         <span className="flex shrink-0 items-center gap-1">
-          <ShareActionButton
-            label="Share code"
-            tooltip="Share code"
-            getPayload={() => ({ title: language ?? "code", text: code })}
-          />
+          <ShareActionButton label="Share code" tooltip="Share code" payload={sharePayload} />
           <CopyButton code={code} />
         </span>
       }
@@ -230,7 +227,7 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
               <ShareActionButton
                 label={`Share ${label}`}
                 tooltip="Share code"
-                getPayload={() => ({ title: label, text: shown.code })}
+                payload={{ title: label, text: shown.code }}
               />
               <CopyButton code={shown.code} />
             </>

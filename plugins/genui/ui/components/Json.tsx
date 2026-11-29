@@ -187,6 +187,8 @@ export function Json({ props }: { props: Props }) {
     event.preventDefault();
   };
 
+  const jsonText = useMemo(() => JSON.stringify(value, null, 2), [value]);
+  const sharePayload = useMemo(() => ({ title: label ?? "JSON", text: jsonText }), [label, jsonText]);
   const caption = isContainer(rootKind) ? `${rootKind} · ${sizeText(value)}` : rootKind;
   return (
     <div ref={fade} className="min-w-0 overflow-hidden rounded-lg border border-border bg-background">
@@ -199,9 +201,9 @@ export function Json({ props }: { props: Props }) {
           <ShareActionButton
             label={`Share ${label ?? "the JSON"}`}
             tooltip="Share JSON"
-            getPayload={() => ({ title: label ?? "JSON", text: JSON.stringify(value, null, 2) })}
+            payload={sharePayload}
           />
-          <IconButton label={`Copy ${label ?? "the JSON"}`} tooltip="Copy JSON" onClick={() => copy(JSON.stringify(value, null, 2))}>
+          <IconButton label={`Copy ${label ?? "the JSON"}`} tooltip="Copy JSON" onClick={() => copy(jsonText)}>
             <Icon name="Copy" className="size-3.5" />
           </IconButton>
         </span>

@@ -2,16 +2,18 @@
 // a footer naming the example, with Source, Copy and Open. Source opens the
 // spec with numbered lines in BB's code viewer, the files it reads, and its
 // diagnostics. Chat replies show no chrome under a UI.
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { CompactButton } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icon";
+import { ShareButton } from "@/components/ui/share-button";
+import { fitSharePayload } from "@/lib/native-shell";
 import { cn } from "@/lib/utils";
 import type { Diagnostic } from "../core/types";
 import { SourceView, viewerPath } from "./components/code";
 import { WithTooltip } from "./components/iconButton";
-import { canShare, shareContent, ShareIcon } from "./share";
+import { useCanShare } from "./share";
 
 /** A file the spec reads with Load or Snippet, as the source panel lists it. */
 export interface SourceFile {
@@ -105,6 +107,11 @@ export function GalleryFooter({
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const { copied, copy } = useCopy(() => source, SOURCE_COPY);
+  const shareAvailable = useCanShare();
+  const sharePayload = useMemo(
+    () => (shareAvailable ? fitSharePayload({ title: exampleTitle(example), text: source }) : null),
+    [shareAvailable, example, source],
+  );
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
     <div
@@ -151,17 +158,17 @@ export function GalleryFooter({
               <span className={ACTION_LABEL}>Copy</span>
             </CompactButton>
           </WithTooltip>
-          {canShare() ? (
+          {sharePayload !== null ? (
             <WithTooltip tip="Share the source">
-              <CompactButton
+              <ShareButton
                 variant="ghost"
                 size="xs"
-                onClick={() => void shareContent({ title: exampleTitle(example), text: source })}
+                payload={sharePayload}
+                iconClassName="size-3.5"
                 className={ACTION}
               >
-                <ShareIcon className="size-3.5" />
                 <span className={ACTION_LABEL}>Share</span>
-              </CompactButton>
+              </ShareButton>
             </WithTooltip>
           ) : null}
           {example.open === null ? null : (

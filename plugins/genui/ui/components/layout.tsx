@@ -1,15 +1,15 @@
-import { useContext, useId, useRef, useState, type ReactNode } from "react";
-import { toMarkdown } from "../../core/markdown";
+import { useContext, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { sameCaption, sourceCaption } from "../../core/source";
-import type { ComponentNode, UiNode } from "../../core/types";
+import type { UiNode } from "../../core/types";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icon";
 import { Separator } from "@/components/ui/separator";
 import { Tabs as TabsRoot, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { fitSharePayload } from "@/lib/native-shell";
 import { cn } from "@/lib/utils";
 import { RenderNode, RenderNodes } from "../render";
 import { CardDepthContext } from "../runtime";
-import { artifactShareUrl, canShare, ShareActionButton } from "../share";
+import { CardShareContext, ShareActionButton, useCanShare, usePageThreadShareUrl } from "../share";
 import { finiteNumber, list, nodes, optionalText, text, type Props } from "../values";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
 import { SourceLine } from "./source";
@@ -39,7 +39,14 @@ export function Card({ props }: { props: Props }) {
   const depth = useContext(CardDepthContext);
   const rise = useEntrance<HTMLElement>(FRAME);
   const { outer, inner } = useSmoothHeight<HTMLElement, HTMLDivElement>();
+  const available = useCanShare();
+  const threadUrl = usePageThreadShareUrl();
   const title = optionalText(props.title);
+  const hasTitle = title !== null && title !== "";
+  const sharePayload = useMemo(
+    () => (depth === 0 && hasTitle && available && threadUrl ? fitSharePayload({ title, url: threadUrl }) : null),
+    [depth, hasTitle, available, title, threadUrl],
+  );
   const childNodes = nodes(props.children);
   const children = <RenderNodes nodes={childNodes} />;
   if (depth > 0) {
@@ -53,20 +60,6 @@ export function Card({ props }: { props: Props }) {
     );
   }
   // The frame rises in once and glides to each new height as content streams in.
-  const shareable = canShare();
-  const hasTitle = title !== null && title !== "";
-  const sharePayload = () => {
-    const cardNode: ComponentNode = {
-      kind: "node",
-      type: "Card",
-      key: "share",
-      props: { title, children: childNodes },
-    };
-    const markdown = toMarkdown([cardNode]).trim();
-    if (markdown !== "") return { title: hasTitle ? title : undefined, text: markdown };
-    const url = artifactShareUrl();
-    return url !== undefined ? { title: hasTitle ? title : "Card", url } : { title: hasTitle ? title : undefined, text: title ?? "" };
-  };
   return (
     <CardDepthContext value={depth + 1}>
       <section
@@ -80,18 +73,20 @@ export function Card({ props }: { props: Props }) {
         )}
       >
         <div ref={inner} className="flex min-w-0 flex-col gap-4">
-          {hasTitle || shareable ? (
+          {hasTitle ? (
             <div className="flex min-w-0 items-start justify-between gap-2">
-              {hasTitle ? <CardTitle title={title} nested={false} /> : <span />}
-              <ShareActionButton
-                label={hasTitle ? `Share ${title}` : "Share card"}
-                tooltip="Share"
-                getPayload={sharePayload}
-                className="shrink-0"
-              />
+              <CardTitle title={title} nested={false} />
+              {sharePayload !== null ? (
+                <ShareActionButton
+                  label={`Share ${title}`}
+                  tooltip="Share"
+                  payload={sharePayload}
+                  className="shrink-0"
+                />
+              ) : null}
             </div>
           ) : null}
-          {children}
+          <CardShareContext value={sharePayload !== null}>{children}</CardShareContext>
         </div>
       </section>
     </CardDepthContext>

@@ -228,7 +228,6 @@ function Header({ command, exit, output }: { command: string | null; exit: numbe
               <span className="select-none text-muted-foreground">$ </span>
               {command}
             </code>
-            <ShareActionButton label="Share the command" tooltip="Share command" getPayload={() => ({ title: "Command", text: command })} />
             <IconButton label="Copy the command" onClick={() => void run([{ kind: "action", type: "copy", text: command }])}>
               <Icon name="Copy" className="size-3.5" />
             </IconButton>
@@ -383,6 +382,8 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
     setCurrent(0);
   };
 
+  const allText = useMemo(() => output.lines.map((line) => line.text).join("\n"), [output.lines]);
+  const sharePayload = useMemo(() => ({ title: command ?? "Logs", text: allText }), [command, allText]);
   const currentRow = matches.length > 0 ? matches[Math.min(current, matches.length - 1)] : null;
   const earlier = range.start;
   const later = rows.length - end;
@@ -453,15 +454,12 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
               <ShareActionButton
                 label="Share all of the output"
                 tooltip="Share all"
-                getPayload={() => ({
-                  title: command ?? "Logs",
-                  text: output.lines.map((line) => line.text).join("\n"),
-                })}
+                payload={sharePayload}
               />
               <IconButton
                 label="Copy all of the output"
                 tooltip="Copy all"
-                onClick={() => void run([{ kind: "action", type: "copy", text: output.lines.map((line) => line.text).join("\n") }])}
+                onClick={() => void run([{ kind: "action", type: "copy", text: allText }])}
               >
                 <Icon name="Copy" className="size-3.5" />
               </IconButton>

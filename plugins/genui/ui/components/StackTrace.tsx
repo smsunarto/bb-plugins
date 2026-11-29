@@ -288,7 +288,7 @@ function Header({ trace, title }: { trace: Trace; title: string | null }) {
         <ShareActionButton
           label="Share the trace"
           tooltip="Share trace"
-          getPayload={() => ({ title: title ?? "Stack trace", text: trace.raw })}
+          payload={{ title: title ?? "Stack trace", text: trace.raw }}
         />
         <IconButton label="Copy the trace" onClick={() => void run([{ kind: "action", type: "copy", text: trace.raw }])}>
           <Icon name="Copy" className="size-3.5" />

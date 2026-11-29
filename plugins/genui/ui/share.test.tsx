@@ -4,16 +4,44 @@ import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppBlock } from "./AppBlock";
 import { Code, Snippet } from "./components/code";
+import { Logs } from "./components/Logs";
 import { GalleryFooter } from "./FrameFooter";
 import { UiRuntimeContext, type UiRuntime } from "./runtime";
-import { clipCodePoints } from "./share";
 import { SlotFence } from "./SlotFence";
 
 declare const jsdom: { window: Window & typeof globalThis };
 
+const mockPageContext = vi.hoisted(() => ({
+  threadId: "thr_parent" as string | null,
+  projectId: "proj_1" as string | null,
+  threads: [
+    {
+      id: "thr_parent",
+      projectId: "proj_1",
+      displayTitle: "Parent thread",
+      href: "/projects/proj_1/threads/thr_parent",
+    },
+    {
+      id: "thr_personal",
+      projectId: "proj_personal",
+      displayTitle: "Personal note",
+      href: "/threads/thr_personal",
+    },
+  ] as Array<{ id: string; projectId: string; displayTitle: string; href: string }>,
+}));
+
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...(await importOriginal<typeof PluginSdkApp>()),
+  useBbContext: () => ({
+    threadId: mockPageContext.threadId,
+    projectId: mockPageContext.projectId,
+  }),
+  experimental_useSidebarThreads: () => ({
+    status: "ready",
+    threads: mockPageContext.threads,
+    projects: [],
+  }),
   useComposers: () => [],
   useSdk: () => ({ threads: { send: vi.fn() } }),
   useBbNavigate: () => ({ openUrl: vi.fn(() => true) }),
@@ -36,7 +64,7 @@ const runtime: UiRuntime = {
   loadAudio: null,
   loadAsset: null,
   superseded: false,
-  threadId: "thr_1",
+  threadId: "thr_parent",
   blockKey: "block:1",
 };
 
@@ -85,7 +113,23 @@ beforeEach(() => {
   );
   vi.stubGlobal("localStorage", jsdom.window.localStorage);
   localStorage.clear();
-  window.history.replaceState({}, "", "/projects/proj_1/threads/thr_1");
+  mockPageContext.threadId = "thr_parent";
+  mockPageContext.projectId = "proj_1";
+  mockPageContext.threads = [
+    {
+      id: "thr_parent",
+      projectId: "proj_1",
+      displayTitle: "Parent thread",
+      href: "/projects/proj_1/threads/thr_parent",
+    },
+    {
+      id: "thr_personal",
+      projectId: "proj_personal",
+      displayTitle: "Personal note",
+      href: "/threads/thr_personal",
+    },
+  ];
+  window.history.replaceState({}, "", "/projects/proj_1/threads/thr_parent");
 });
 
 afterEach(() => {
@@ -94,13 +138,6 @@ afterEach(() => {
   if (originalShare) Object.defineProperty(navigator, "share", originalShare);
   else Reflect.deleteProperty(navigator, "share");
   vi.unstubAllGlobals();
-});
-
-describe("clipCodePoints", () => {
-  it("clips by Unicode code points without splitting surrogate pairs", () => {
-    expect(clipCodePoints("😀😀😀", 3)).toBe("😀😀😀");
-    expect(clipCodePoints("😀😀😀😀", 3)).toBe("😀😀…");
-  });
 });
 
 describe("genui sharing", () => {
@@ -113,7 +150,7 @@ describe("genui sharing", () => {
         stateKey="app:hidden"
         answers={{
           kind: "thread",
-          threadId: "thr_1",
+          threadId: "thr_parent",
           messageId: "m1",
           fence: 0,
           reply: 0,
@@ -129,7 +166,12 @@ describe("genui sharing", () => {
         status="closed"
         code={`Card("Release check", [Text("All checks pass")])`}
         index={0}
-        message={{ id: "thr_1:assistant:1", threadId: "thr_1", turnId: "t1", projectId: "proj_1" }}
+        message={{
+          id: "thr_parent:assistant:1",
+          threadId: "thr_parent",
+          turnId: "t1",
+          projectId: "proj_1",
+        }}
         Original={() => <pre />}
       />,
     );
@@ -155,17 +197,18 @@ describe("genui sharing", () => {
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
   });
 
-  it("shares an app block as a thread link through the native bridge", () => {
+  it("shares an app block using PluginSidebarThread.href for the page thread, including inside a side-chat embed", () => {
     const { requests } = installFakeBridge();
     render(
       <AppBlock
         html="<head><title>Orbit: launch / plan</title></head><body>ok</body>"
         ready
-        stateKey="app:share"
+        stateKey="app:sidechat"
         answers={{
           kind: "thread",
-          threadId: "thr_1",
-          messageId: "m1",
+          // Side-chat message belongs to a fork thread, while the page shows thr_parent.
+          threadId: "thr_fork_sidechat",
+          messageId: "m2",
           fence: 0,
           reply: 0,
           send: vi.fn(),
@@ -182,75 +225,114 @@ describe("genui sharing", () => {
         kind: "share",
         payload: {
           title: "Orbit launch plan",
-          url: `${window.location.origin}/projects/proj_1/threads/thr_1`,
+          url: `${window.location.origin}/projects/proj_1/threads/thr_parent`,
         },
       },
     ]);
   });
 
-  it("uses the thread's own path when sharing an app block from a split pane", () => {
-    const { requests } = installFakeBridge();
+  it("hides Share on an app block when no thread URL is available instead of falling back to HTML", () => {
+    installFakeBridge();
+    mockPageContext.threadId = null;
     render(
       <AppBlock
-        html="<title>Split App</title>"
+        html="<title>Standalone</title><p>body</p>"
         ready
-        stateKey="app:split"
-        answers={{
-          kind: "thread",
-          threadId: "thr_other",
-          messageId: "m2",
-          fence: 0,
-          reply: 0,
-          send: vi.fn(),
-        }}
+        stateKey="app:no-url"
+        answers={{ kind: "gallery" }}
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Share app", hidden: true }));
-    expect(requests).toEqual([
-      {
-        kind: "share",
-        payload: {
-          title: "Split App",
-          url: `${window.location.origin}/threads/thr_other`,
-        },
-      },
-    ]);
+    expect(screen.queryByRole("button", { name: "Share app", hidden: true })).toBeNull();
+    expect(screen.getByRole("button", { name: "Download as HTML", hidden: true })).toBeTruthy();
   });
 
-  it("shares a top-level ui Card as rendered markdown text through the native bridge, without adding Share to nested Cards", () => {
+  it("shares a titled top-level Card as the thread URL and suppresses nested Code and Card Share buttons", () => {
     const { requests } = installFakeBridge();
     render(
       <SlotFence
         language="ui"
         status="closed"
-        code={`Card("Release check", [Text("All checks pass"), Card("Nested", [Text("Detail")])])`}
+        code={`Card("Release check", [Code("const x = 1;", "typescript"), Card("Nested", [Text("Detail")])])`}
         index={0}
-        message={{ id: "thr_1:assistant:2", threadId: "thr_1", turnId: "t2", projectId: "proj_1" }}
+        message={{
+          id: "thr_fork:assistant:2",
+          threadId: "thr_fork",
+          turnId: "t2",
+          projectId: "proj_1",
+        }}
         Original={() => <pre />}
       />,
     );
 
+    // Only one Share button for the whole titled card surface (not a second one on the inner Code block).
     const buttons = screen.getAllByRole("button", { name: /Share/ });
     expect(buttons).toHaveLength(1);
-    fireEvent.click(buttons[0]!);
+    expect(buttons[0]!.getAttribute("aria-label")).toBe("Share Release check");
+    expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
 
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.kind).toBe("share");
-    expect(requests[0]?.payload).toEqual({
-      title: "Release check",
-      text: "**Release check**\n\nAll checks pass\n\n**Nested**\n\nDetail",
-    });
+    fireEvent.click(buttons[0]!);
+    expect(requests).toEqual([
+      {
+        kind: "share",
+        payload: {
+          title: "Release check",
+          url: `${window.location.origin}/projects/proj_1/threads/thr_parent`,
+        },
+      },
+    ]);
   });
 
-  it("shares Code and Snippet blocks as text through the native bridge and clips oversized code to 4000 code points", () => {
+  it("adds no header row or Share button to an untitled Card, while keeping Share on a Code block inside it", () => {
+    const { requests } = installFakeBridge();
+    const { container } = render(
+      <SlotFence
+        language="ui"
+        status="closed"
+        code={`Card("", [Code("echo ok", "bash")])`}
+        index={0}
+        message={{
+          id: "thr_parent:assistant:3",
+          threadId: "thr_parent",
+          turnId: "t3",
+          projectId: "proj_1",
+        }}
+        Original={() => <pre />}
+      />,
+    );
+
+    expect(container.querySelector("h3")).toBeNull();
+    const buttons = screen.getAllByRole("button", { name: /Share/ });
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.getAttribute("aria-label")).toBe("Share code");
+
+    fireEvent.click(buttons[0]!);
+    expect(requests).toEqual([
+      {
+        kind: "share",
+        payload: {
+          title: "bash",
+          text: "echo ok",
+        },
+      },
+    ]);
+  });
+
+  it("shares Code, Snippet, and Logs as text, clips oversized text to 4000 code points, and hides Share when text is empty", () => {
     const { requests } = installFakeBridge();
     const { rerender } = render(
+      <UiRuntimeContext value={runtime}>
+        <Code props={{ code: "   \n  ", language: "typescript" }} />
+      </UiRuntimeContext>,
+    );
+    expect(screen.queryByRole("button", { name: /Share/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
+
+    rerender(
       <UiRuntimeContext value={runtime}>
         <Code props={{ code: "const x = 1;", language: "typescript" }} />
       </UiRuntimeContext>,
     );
-
     fireEvent.click(screen.getByRole("button", { name: "Share code" }));
     expect(requests).toEqual([
       {
@@ -273,12 +355,28 @@ describe("genui sharing", () => {
         />
       </UiRuntimeContext>,
     );
-
     fireEvent.click(screen.getByRole("button", { name: "Share src/app.ts L3–4" }));
     expect(requests).toEqual([
       {
         kind: "share",
         payload: { title: "src/app.ts L3–4", text: "const a = 1;\nconst b = 2;" },
+      },
+    ]);
+
+    requests.length = 0;
+    rerender(
+      <UiRuntimeContext value={runtime}>
+        <Logs props={{ command: "bun test", output: "line 1\nline 2" }} />
+      </UiRuntimeContext>,
+    );
+    // Logs renders only one Share button (output toolbar), not a second one on the command header.
+    const logShareButtons = screen.getAllByRole("button", { name: /Share/ });
+    expect(logShareButtons).toHaveLength(1);
+    fireEvent.click(logShareButtons[0]!);
+    expect(requests).toEqual([
+      {
+        kind: "share",
+        payload: { title: "bun test", text: "line 1\nline 2" },
       },
     ]);
 
