@@ -359,12 +359,15 @@ export function createTasksClient(
       return await mutate("updateTask", { taskId, status, authorName });
     },
     fieldsOf,
-    async attachThread(input: {
-      taskId: string;
-      threadId: string;
-      presetName: string;
-    }): Promise<void> {
-      await call("taskThreadsAttach", input, z.object({ threadId: z.string() }));
+    async attachThread(
+      input: {
+        taskId: string;
+        threadId: string;
+        presetName: string;
+      },
+      signal?: AbortSignal,
+    ): Promise<void> {
+      await call("taskThreadsAttach", input, z.object({ threadId: z.string() }), signal);
     },
     /** Each thread's task rows, in calls of at most Tasks' cap; no call for no threads. `signal` cancels it. */
     async crewSnapshot(

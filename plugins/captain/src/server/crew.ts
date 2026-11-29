@@ -19,6 +19,7 @@ export type ListedThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["lis
 
 /** Authoritative crew binding stored on the thread itself under Captain's `pluginMetadata.crew`. */
 export type CrewMetadata = {
+  captainId: string;
   taskId: string;
   taskKey: string;
   role: Role;
@@ -27,6 +28,8 @@ export type CrewMetadata = {
   /** Set on rate-limit fallback restarts so reconcile/fallback matches the restart thread. */
   restarts?: string;
 };
+
+const CREW_TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/u;
 
 function nonEmptyString(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -43,12 +46,23 @@ export function parseCrewMetadata(meta: Record<string, unknown> | undefined): Cr
   const raw = meta?.["crew"];
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
+  const captainId = nonEmptyString(record["captainId"]);
   const taskId = nonEmptyString(record["taskId"]);
   const taskKey = nonEmptyString(record["taskKey"]);
   const role = parseRole(record["role"]);
-  if (taskId === null || taskKey === null || role === null) return null;
+  if (
+    captainId === null ||
+    !captainId.startsWith("thr_") ||
+    taskId === null ||
+    taskKey === null ||
+    !CREW_TASK_KEY.test(taskKey) ||
+    role === null
+  ) {
+    return null;
+  }
   const restarts = nonEmptyString(record["restarts"]);
   return {
+    captainId,
     taskId,
     taskKey,
     role,
@@ -62,6 +76,7 @@ export function parseCrewMetadata(meta: Record<string, unknown> | undefined): Cr
 export function crewMetadataPayload(meta: CrewMetadata): { crew: CrewMetadata } {
   return {
     crew: {
+      captainId: meta.captainId,
       taskId: meta.taskId,
       taskKey: meta.taskKey,
       role: meta.role,
@@ -121,9 +136,10 @@ export async function listChildren(
   }
 }
 
-/** Batch-read Captain's `pluginMetadata.crew` for `threadIds`, chunked at 200 with a deadline. */
+/** Batch-read Captain's `pluginMetadata.crew` for `threadIds`, ignoring threads stamped for another Captain. */
 export async function listCrewMetadata(
   bb: Pick<BbPluginApi, "sdk">,
+  captainId: string,
   threadIds: readonly string[],
   signal?: AbortSignal,
 ): Promise<Map<string, CrewMetadata>> {
@@ -142,7 +158,7 @@ export async function listCrewMetadata(
     );
     for (const row of threads) {
       const parsed = parseCrewMetadata(row.metadata);
-      if (parsed !== null) byThread.set(row.threadId, parsed);
+      if (parsed !== null && parsed.captainId === captainId) byThread.set(row.threadId, parsed);
     }
   }
   return byThread;
@@ -193,7 +209,7 @@ export async function readCrew(
   const ids = threads.map((thread) => thread.id);
   const [rows, metaByThread] = await Promise.all([
     deps.tasks.crewSnapshot(ids, undefined, signal),
-    listCrewMetadata(deps.bb, ids, signal),
+    listCrewMetadata(deps.bb, captainId, ids, signal),
   ]);
   return joinCrew(deps, threads, rows, metaByThread);
 }

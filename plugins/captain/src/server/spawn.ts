@@ -37,7 +37,11 @@ type SpawnDeps = Pick<
 
 export type SpawnEnvironment = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0]["environment"];
 
-export type SpawnErrorCode = "project_not_linked" | "spawn_target_invalid" | "spawn_failed";
+export type SpawnErrorCode =
+  | "project_not_linked"
+  | "spawn_target_invalid"
+  | "spawn_failed"
+  | "task_not_found";
 
 /** A crew spawn could not start: unlinked project, bad host/worktree target, or bb refusal. */
 export class SpawnError extends Error {
@@ -52,6 +56,8 @@ export class SpawnError extends Error {
 const MAX_CREW_THREAD_TITLE_WIDTH = 120;
 export const SPAWN_SDK_DEADLINE_MS = 10_000;
 const SPAWN_THREAD_DEADLINE_MS = 30_000;
+export const RECONCILE_BUDGET_MS = 5_000;
+const RECONCILE_CONCURRENCY = 2;
 
 export function crewThreadTitle(task: Pick<TrackerTask, "key" | "title">): string {
   return truncateToWidth(`${task.key} · ${task.title}`, MAX_CREW_THREAD_TITLE_WIDTH);
@@ -391,39 +397,57 @@ export function createTaskGuard() {
   };
 }
 
-/** Verify a task's Tasks project exists, belongs to `expectedRepo`, and links to its exact bb project. */
-function verifyOwnedProject(
+export type OwnedProjectResult =
+  | { ok: true; project: TrackerProject; linkedBbProjectId: string }
+  | { ok: false; code: SpawnErrorCode; reason: string };
+
+/** Check that a task's Tasks project exists, belongs to `expectedRepo`, and links to its exact bb project. */
+export function checkOwnedProject(
   expectedRepo: Repo,
   task: Pick<TrackerTask, "key" | "projectId">,
   projects: readonly TrackerProject[],
-): { project: TrackerProject; linkedBbProjectId: string } {
+): OwnedProjectResult {
   const project =
     (task.projectId === undefined
       ? undefined
       : projects.find((entry) => entry.id === task.projectId)) ??
     projects.find((entry) => entry.prefix === taskPrefix(task.key));
   if (project === undefined) {
-    throw new SpawnError("spawn_failed", `Project not found for ${task.key}`);
+    return { ok: false, code: "spawn_failed", reason: `Project not found for ${task.key}` };
   }
   if (project.prefix !== expectedRepo.tasksProjectKey) {
-    throw new SpawnError(
-      "spawn_failed",
-      `${task.key} (project ${project.prefix}) is not in this Captain's repo ${expectedRepo.tasksProjectKey}`,
-    );
+    return {
+      ok: false,
+      code: "spawn_failed",
+      reason: `${task.key} (project ${project.prefix}) is not in this Captain's repo ${expectedRepo.tasksProjectKey}`,
+    };
   }
   if (project.linkedBbProjectId === null) {
-    throw new SpawnError(
-      "project_not_linked",
-      `Task project "${project.name}" is not linked to a bb project`,
-    );
+    return {
+      ok: false,
+      code: "project_not_linked",
+      reason: `Task project "${project.name}" is not linked to a bb project`,
+    };
   }
   if (project.linkedBbProjectId !== expectedRepo.bbProjectId) {
-    throw new SpawnError(
-      "spawn_failed",
-      `Task project "${project.name}" is linked to ${project.linkedBbProjectId}, not this Captain's repo ${expectedRepo.bbProjectId}`,
-    );
+    return {
+      ok: false,
+      code: "spawn_failed",
+      reason: `Task project "${project.name}" is linked to ${project.linkedBbProjectId}, not this Captain's repo ${expectedRepo.bbProjectId}`,
+    };
   }
-  return { project, linkedBbProjectId: expectedRepo.bbProjectId };
+  return { ok: true, project, linkedBbProjectId: expectedRepo.bbProjectId };
+}
+
+/** Verify a task's Tasks project exists, belongs to `expectedRepo`, and links to its exact bb project. */
+function verifyOwnedProject(
+  expectedRepo: Repo,
+  task: Pick<TrackerTask, "key" | "projectId">,
+  projects: readonly TrackerProject[],
+): { project: TrackerProject; linkedBbProjectId: string } {
+  const result = checkOwnedProject(expectedRepo, task, projects);
+  if (!result.ok) throw new SpawnError(result.code, result.reason);
+  return { project: result.project, linkedBbProjectId: result.linkedBbProjectId };
 }
 
 async function readSpawnContext(
@@ -450,7 +474,7 @@ async function readSpawnContext(
     deps.tracker.listComments(input.taskId),
   ]);
   if (task === null) {
-    throw new SpawnError("spawn_failed", `Task not found: ${input.taskId}`);
+    throw new SpawnError("task_not_found", `Task not found: ${input.taskId}`);
   }
   const { project, linkedBbProjectId } = verifyOwnedProject(expectedRepo, task, projects);
   return {
@@ -468,7 +492,9 @@ export async function advanceTaskToInProgress(
   deps: Pick<SpawnDeps, "tracker">,
   captain: Pick<Captain, "name">,
   task: Pick<TrackerTask, "id" | "key" | "status">,
+  signal?: AbortSignal,
 ): Promise<string | null> {
+  signal?.throwIfAborted();
   if (task.status !== "backlog" && task.status !== "todo") return null;
   try {
     await deps.tracker.updateTaskStatus({
@@ -478,6 +504,7 @@ export async function advanceTaskToInProgress(
     });
     return null;
   } catch (error) {
+    if (signal?.aborted) throw error;
     const detail = error instanceof Error ? error.message : String(error);
     return `warning: ${task.key} stayed ${task.status}: ${detail}`;
   }
@@ -491,7 +518,7 @@ export async function applyPushLevel(
 ): Promise<string | null> {
   try {
     const warning = await withDeadline(
-      () => setPushLevel(bb, threadId),
+      (sig) => setPushLevel(bb, threadId, sig),
       SPAWN_SDK_DEADLINE_MS,
       signal,
     );
@@ -515,9 +542,10 @@ async function attachKnownThread(
   signal?: AbortSignal,
 ): Promise<string[]> {
   try {
-    await deps.tasks.attachThread({ taskId: task.id, threadId, presetName });
+    await deps.tasks.attachThread({ taskId: task.id, threadId, presetName }, signal);
     return [];
   } catch (error) {
+    if (signal?.aborted) throw error;
     if (!(error instanceof TasksError) || !error.timedOut) throw error;
     const rows = await deps.tasks
       .crewSnapshot([threadId], undefined, signal)
@@ -536,13 +564,32 @@ async function attachKnownThread(
 }
 
 /**
+ * True when a child carries this Captain's crew metadata and has never finished
+ * its first attach (and is not mid-adoption). Once `attachedAt` is recorded,
+ * Tasks detaches and manual status changes are respected.
+ */
+export function isNeverAttachedCrew(
+  deps: Pick<SpawnDeps, "store">,
+  captainId: string,
+  threadId: string,
+  meta: CrewMetadata | null,
+): boolean {
+  if (meta === null || meta.captainId !== captainId) return false;
+  if (deps.store.pendingAdoption(threadId, captainId) !== null) return false;
+  const existing = deps.store.crewRole(threadId);
+  if (existing !== null) return existing.captainId === captainId && existing.attachedAt === null;
+  return !deps.store.hasCrewRow(threadId);
+}
+
+/**
  * Dedupe before spawning: return an existing crew thread for `(taskId, role)`
- * from either live Tasks attachments or Captain's `pluginMetadata.crew`. An
- * unattached or errored thread that fallback has not yet handled counts as
- * existing so dispatch converges/attaches it instead of spawning a duplicate.
+ * from either live Tasks attachments or a never-attached thread carrying this
+ * Captain's `pluginMetadata.crew`. Once a thread has been attached, a detach in
+ * Tasks is respected and it no longer counts as live crew.
  */
 export function findExistingCrewForTask(
   deps: Pick<SpawnDeps, "store">,
+  captainId: string,
   crew: readonly CrewThread[],
   taskId: string,
   taskKey: string,
@@ -552,6 +599,7 @@ export function findExistingCrewForTask(
   if (attached !== undefined) return attached;
   const matched = crew
     .filter((member) => {
+      if (!isNeverAttachedCrew(deps, captainId, member.thread.id, member.meta)) return false;
       if (member.meta?.taskId !== taskId || member.meta.role !== role) return false;
       if (member.thread.status !== "error") return true;
       return (
@@ -564,8 +612,8 @@ export function findExistingCrewForTask(
   return matched[0];
 }
 
-function syncCrewRoleFromMetadata(
-  deps: Pick<SpawnDeps, "store">,
+function recordReconciledRole(
+  deps: Pick<SpawnDeps, "store" | "now">,
   captain: Captain,
   thread: CrewThread["thread"],
   meta: CrewMetadata,
@@ -573,37 +621,24 @@ function syncCrewRoleFromMetadata(
   signal?: AbortSignal,
 ): boolean {
   signal?.throwIfAborted();
-  if (deps.store.pendingAdoption(thread.id, captain.threadId) !== null) return false;
-  const existing = deps.store.crewRole(thread.id);
-  if (existing === null) {
-    if (deps.store.hasCrewRow(thread.id)) return false;
-    deps.store.putCrewRole({
-      threadId: thread.id,
-      captainId: captain.threadId,
-      role: meta.role,
-      reportDueSince: thread.createdAt,
-      contractSent: true,
-      rung: meta.rung,
-      baseBranch: meta.baseBranch,
-    });
+  const attachedAt = deps.now();
+  // Never overwrite spawn-written fields from metadata; only backfill missing rows and stamp first attach.
+  const wrote = deps.store.backfillCrewRole({
+    threadId: thread.id,
+    captainId: captain.threadId,
+    role: meta.role,
+    reportDueSince: thread.createdAt,
+    contractSent: true,
+    rung: meta.rung,
+    baseBranch: meta.baseBranch,
+    attachedAt,
+  });
+  if (wrote) {
     deps.store.markRulesSeen(thread.id, rulesInCrewMd);
-    return true;
+  } else {
+    deps.store.markCrewAttached(thread.id, attachedAt);
   }
-  const missingRung = existing.rung === null && meta.rung !== null;
-  const missingBranch = existing.baseBranch === null && meta.baseBranch !== null;
-  if (
-    existing.captainId === captain.threadId &&
-    existing.role === meta.role &&
-    (missingRung || missingBranch)
-  ) {
-    deps.store.putCrewRole({
-      ...existing,
-      rung: existing.rung ?? meta.rung,
-      baseBranch: existing.baseBranch ?? meta.baseBranch,
-    });
-    return true;
-  }
-  return false;
+  return wrote;
 }
 
 export type ReconcileOptions = {
@@ -612,11 +647,34 @@ export type ReconcileOptions = {
   signal?: AbortSignal;
 };
 
+async function reconcileAttachedMember(
+  deps: SpawnDeps,
+  captain: Captain,
+  repo: Repo,
+  member: CrewThread,
+  meta: CrewMetadata,
+  taskForStatus: Pick<TrackerTask, "id" | "key" | "status" | "projectId">,
+  projects: readonly TrackerProject[],
+  rulesInCrewMd: number,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  verifyOwnedProject(repo, taskForStatus, projects);
+  const notes: string[] = [];
+  const wroteRole = recordReconciledRole(deps, captain, member.thread, meta, rulesInCrewMd, signal);
+  const statusNote = await advanceTaskToInProgress(deps, captain, taskForStatus, signal);
+  if (statusNote !== null) notes.push(statusNote);
+  if (wroteRole) {
+    const pushNote = await applyPushLevel(deps.bb, member.thread.id, signal);
+    if (pushNote !== null) notes.push(pushNote);
+  }
+  return notes;
+}
+
 /**
- * Idempotently reconcile one child thread carrying Captain's `pluginMetadata.crew`:
- * validate `captain.repos`, write `crew_roles` from metadata, attach in Tasks
- * when missing, advance `backlog`/`todo` to `in_progress` (keeping `in_review`),
- * and set push level.
+ * Idempotently complete the first attach for one never-attached child carrying
+ * this Captain's `pluginMetadata.crew`: verify `captain.repos`, attach in Tasks
+ * when missing, record `crew_roles` + `attachedAt`, advance `backlog`/`todo` to
+ * `in_progress` once (keeping `in_review`), and set push level.
  */
 export async function reconcileCrewMember(
   deps: SpawnDeps,
@@ -625,7 +683,9 @@ export async function reconcileCrewMember(
   options: ReconcileOptions = {},
 ): Promise<string[]> {
   const meta = member.meta;
-  if (meta === null) return [];
+  if (!isNeverAttachedCrew(deps, captain.threadId, member.thread.id, meta) || meta === null) {
+    return [];
+  }
   const { signal } = options;
   signal?.throwIfAborted();
   const repo = captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(meta.taskKey));
@@ -633,37 +693,36 @@ export async function reconcileCrewMember(
     throw new SpawnError("spawn_failed", `${meta.taskKey} is not in this Captain's repos`);
   }
 
-  const notes: string[] = [];
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
-  const wroteRole = syncCrewRoleFromMetadata(
-    deps,
-    captain,
-    member.thread,
-    meta,
-    rulesInCrewMd,
-    signal,
-  );
+  const readProjects = () =>
+    options.listProjects === undefined ? deps.tracker.listProjects() : options.listProjects();
   const attachedRow = member.rows.find((row) => row.task.id === meta.taskId);
   if (attachedRow !== undefined) {
+    const projects = await readProjects();
+    signal?.throwIfAborted();
     const taskForStatus = options.knownTasks?.get(meta.taskId) ?? attachedRow.task;
-    const statusNote = await advanceTaskToInProgress(deps, captain, taskForStatus);
-    if (statusNote !== null) notes.push(statusNote);
-    if (wroteRole) {
-      const pushNote = await applyPushLevel(deps.bb, member.thread.id, signal);
-      if (pushNote !== null) notes.push(pushNote);
-    }
-    return notes;
+    return reconcileAttachedMember(
+      deps,
+      captain,
+      repo,
+      member,
+      meta,
+      taskForStatus,
+      projects,
+      rulesInCrewMd,
+      signal,
+    );
   }
 
   const [task, projects] = await Promise.all([
     options.knownTasks?.has(meta.taskId)
       ? Promise.resolve(options.knownTasks.get(meta.taskId) ?? null)
       : deps.tracker.getTask(meta.taskId),
-    options.listProjects === undefined ? deps.tracker.listProjects() : options.listProjects(),
+    readProjects(),
   ]);
   signal?.throwIfAborted();
   if (task === null) {
-    throw new SpawnError("spawn_failed", `Task not found: ${meta.taskId}`);
+    throw new SpawnError("task_not_found", `Task not found: ${meta.taskId}`);
   }
   verifyOwnedProject(repo, task, projects);
 
@@ -671,8 +730,9 @@ export async function reconcileCrewMember(
     meta.rung === null
       ? ROLE_SPECS[meta.role].label
       : rungPresetName(meta.role as LadderRole, meta.rung);
-  notes.push(...(await attachKnownThread(deps, task, member.thread.id, presetName, signal)));
-  const statusNote = await advanceTaskToInProgress(deps, captain, task);
+  const notes = await attachKnownThread(deps, task, member.thread.id, presetName, signal);
+  recordReconciledRole(deps, captain, member.thread, meta, rulesInCrewMd, signal);
+  const statusNote = await advanceTaskToInProgress(deps, captain, task, signal);
   if (statusNote !== null) notes.push(statusNote);
   const pushNote = await applyPushLevel(deps.bb, member.thread.id, signal);
   if (pushNote !== null) notes.push(pushNote);
@@ -681,49 +741,72 @@ export async function reconcileCrewMember(
   return notes;
 }
 
-function memberNeedsReconcile(deps: Pick<SpawnDeps, "store">, member: CrewThread): boolean {
-  const meta = member.meta;
-  if (meta === null) return false;
-  const attached = member.rows.find((row) => row.task.id === meta.taskId);
-  if (attached === undefined) return true;
-  if (attached.task.status === "backlog" || attached.task.status === "todo") return true;
-  const existing = deps.store.crewRole(member.thread.id);
-  if (existing === null) return !deps.store.hasCrewRow(member.thread.id);
-  return (
-    (existing.rung === null && meta.rung !== null) ||
-    (existing.baseBranch === null && meta.baseBranch !== null)
-  );
+async function runBounded<T>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const item = items[next++];
+      if (item !== undefined) await run(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 /**
- * Reconcile every child with Captain metadata that is unattached, missing its
- * role record, or still `backlog`/`todo`. Errors are logged per thread and
- * retried on the next pass; aborts rethrow immediately.
+ * Reconcile never-attached children carrying this Captain's metadata within a
+ * bounded time budget and concurrency. Errors are logged per thread and retried
+ * on the next pass; an outer abort rethrows immediately.
  */
 export async function reconcileCrew(
   deps: SpawnDeps,
   captain: Captain,
   crew: readonly CrewThread[],
-  options: { listProjects?: () => Promise<TrackerProject[]>; signal?: AbortSignal } = {},
+  options: {
+    listProjects?: () => Promise<TrackerProject[]>;
+    signal?: AbortSignal;
+    budgetMs?: number;
+    concurrency?: number;
+  } = {},
 ): Promise<void> {
-  const todo = crew.filter((member) => memberNeedsReconcile(deps, member));
+  const todo = crew.filter((member) =>
+    isNeverAttachedCrew(deps, captain.threadId, member.thread.id, member.meta),
+  );
   if (todo.length === 0) return;
   let projects: Promise<TrackerProject[]> | undefined;
   const listProjects = options.listProjects ?? (() => (projects ??= deps.tracker.listProjects()));
-  for (const member of todo) {
-    options.signal?.throwIfAborted();
-    try {
-      const notes = await reconcileCrewMember(deps, captain, member, {
-        listProjects,
-        signal: options.signal,
-      });
-      for (const note of notes) deps.bb.log.info(note);
-    } catch (error) {
-      if (options.signal?.aborted) throw error;
-      deps.bb.log.warn(
-        `reconcile for ${member.thread.id} (${member.meta?.taskKey ?? "?"}) paused, next pass retries: ${(error as Error).message}`,
-      );
-    }
+  const budgetMs = options.budgetMs ?? RECONCILE_BUDGET_MS;
+  const concurrency = Math.max(1, options.concurrency ?? RECONCILE_CONCURRENCY);
+  try {
+    await withDeadline(
+      (scoped) =>
+        runBounded(todo, concurrency, async (member) => {
+          if (scoped.aborted) return;
+          try {
+            const notes = await reconcileCrewMember(deps, captain, member, {
+              listProjects,
+              signal: scoped,
+            });
+            for (const note of notes) deps.bb.log.info(note);
+          } catch (error) {
+            if (options.signal?.aborted) throw error;
+            if (scoped.aborted) return;
+            deps.bb.log.warn(
+              `reconcile for ${member.thread.id} (${member.meta?.taskKey ?? "?"}) paused, next pass retries: ${(error as Error).message}`,
+            );
+          }
+        }),
+      budgetMs,
+      options.signal,
+    );
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    deps.bb.log.warn(
+      `reconcile for ${captain.threadId} reached its time budget; next pass continues`,
+    );
   }
 }
 
@@ -800,6 +883,7 @@ export async function spawnCrew(
       reportContract: deps.files.read("report"),
     });
     const metadata = crewMetadataPayload({
+      captainId: captain.threadId,
       taskId: context.task.id,
       taskKey: context.task.key,
       role: start.role,
@@ -837,12 +921,15 @@ export async function spawnCrew(
       contractSent: true,
       rung: start.rung,
       baseBranch: start.baseBranch ?? null,
+      attachedAt: null,
     });
     deps.store.markRulesSeen(thread.id, rulesInCrewMd);
 
     const presetName = rungPresetName(start.role, start.rung);
     const notes = await attachKnownThread(deps, context.task, thread.id, presetName, signal);
-    const statusNote = await advanceTaskToInProgress(deps, captain, context.task);
+    signal?.throwIfAborted();
+    deps.store.markCrewAttached(thread.id, deps.now());
+    const statusNote = await advanceTaskToInProgress(deps, captain, context.task, signal);
     if (statusNote !== null) notes.push(statusNote);
     const pushNote = await applyPushLevel(deps.bb, thread.id, signal);
     if (pushNote !== null) notes.push(pushNote);

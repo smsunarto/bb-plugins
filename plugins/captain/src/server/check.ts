@@ -12,12 +12,12 @@ import {
   type ListedThread,
 } from "./crew.ts";
 import { withDeadline } from "./deadline.ts";
-import { runFallbacks, type FallbackOptions } from "./fallback.ts";
+import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
 import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, roleOfPreset } from "./roles.ts";
-import { reconcileCrew } from "./spawn.ts";
+import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
 import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./tasks-client.ts";
@@ -126,11 +126,16 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       .liveCaptains()
       .map(({ archivedAt: _archived, ...captain }) => captain);
     const skipped: string[] = [];
+    const reconcileBudgetMs = Math.min(
+      RECONCILE_BUDGET_MS,
+      Math.max(100, Math.floor(captainDeadlineMs / 3)),
+    );
     const outcomes = await mapLimit(captains, CAPTAIN_CONCURRENCY, async (captain) => {
       if (signal?.aborted) return { crew: 0 };
       try {
         return await withDeadline(
-          (scoped) => checkCaptain(deps, captain, refusals, scoped, options.fallback),
+          (scoped) =>
+            checkCaptain(deps, captain, refusals, scoped, options.fallback, reconcileBudgetMs),
           captainDeadlineMs,
           signal,
         );
@@ -202,92 +207,55 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
   };
 }
 
-/** Read Captain metadata for all children and idempotently reconcile any unattached or missing-row crew. */
-async function reconcileCaptainCrew(
+/** Read Captain metadata for all children; a read error logs and degrades instead of skipping the pass. */
+async function readCaptainMetadata(
   deps: CheckDeps,
   captain: Captain,
   threads: readonly ListedThread[],
   signal: AbortSignal,
 ): Promise<Map<string, CrewMetadata>> {
   if (threads.length === 0) return new Map();
-  const metaByThread = await listCrewMetadata(
-    deps.bb,
-    threads.map((thread) => thread.id),
-    signal,
-  );
-  signal.throwIfAborted();
-  const withMeta = threads.filter(
-    (thread) =>
-      metaByThread.has(thread.id) &&
-      (!deps.store.hasCrewRow(thread.id) || deps.store.crewRole(thread.id) !== null),
-  );
-  if (withMeta.length === 0) return metaByThread;
   try {
-    const metaRows = await deps.tasks.crewSnapshot(
-      withMeta.map((thread) => thread.id),
-      undefined,
+    return await listCrewMetadata(
+      deps.bb,
+      captain.threadId,
+      threads.map((thread) => thread.id),
       signal,
     );
-    signal.throwIfAborted();
-    await reconcileCrew(deps, captain, joinCrew(deps, withMeta, metaRows, metaByThread), {
-      signal,
-    });
   } catch (error) {
-    signal.throwIfAborted();
-    deps.bb.log.warn(`reconcile for ${captain.threadId} skipped: ${(error as Error).message}`);
+    if (signal.aborted) throw error;
+    deps.bb.log.warn(
+      `crew metadata read for ${captain.threadId} skipped: ${(error as Error).message}`,
+    );
+    return new Map();
   }
-  return metaByThread;
 }
 
-/** One Captain's part of a pass. Any failed read throws, so nothing is written from a partial view. */
-async function checkCaptain(
+/** Read at most one crewSnapshot for the pass; throws only when stall/backfill needs it or signal aborts. */
+async function readPassSnapshot(
   deps: CheckDeps,
-  captain: Captain,
-  refusals: Refusals,
+  captainId: string,
+  snapshotIds: readonly string[],
+  requiredForStalls: boolean,
   signal: AbortSignal,
-  fallbackOptions?: FallbackOptions,
-): Promise<{ crew: number }> {
-  const now = deps.now();
-  const threads = await listChildren(deps.bb, captain.threadId, false, signal);
-  signal.throwIfAborted();
-  // Before any Tasks read, so a Tasks outage does not hold back the notice.
-  await sendInstructionChanges(deps, captain, threads, now, refusals, signal);
-  signal.throwIfAborted();
-  for (const thread of threads) {
-    if (thread.status !== "error") continue;
-    // A failure first seen now is a Since you left transition.
-    if (deps.store.noticeFirstSeen(NOTICE.failed(thread.id), now) === now) {
-      deps.bb.rpc.experimental_invalidate([sinceTag(captain.threadId)]);
-    }
-  }
-  const metaByThread = await reconcileCaptainCrew(deps, captain, threads, signal);
-  signal.throwIfAborted();
+): Promise<CrewRow[] | null> {
+  if (snapshotIds.length === 0) return [];
   try {
-    await runFallbacks(deps, captain, threads, now, signal, fallbackOptions, metaByThread);
+    return await deps.tasks.crewSnapshot(snapshotIds, undefined, signal);
   } catch (error) {
-    signal.throwIfAborted();
-    // A failed fallback read must not cost this pass its stall wakes; the next pass retries it.
-    deps.bb.log.warn(`fallback for ${captain.threadId} skipped: ${(error as Error).message}`);
+    if (signal.aborted || requiredForStalls) throw error;
+    deps.bb.log.warn(`crew snapshot for ${captainId} skipped: ${(error as Error).message}`);
+    return null;
   }
-  signal.throwIfAborted();
-  // Only an idle thread can stall, and only a thread with no role row needs one backfilled.
-  const needRows = threads.filter(
-    (thread) =>
-      (thread.status === "idle" && !thread.hasPendingInteraction) ||
-      !deps.store.hasCrewRow(thread.id),
-  );
-  const rows =
-    needRows.length === 0
-      ? []
-      : await deps.tasks.crewSnapshot(
-          needRows.map((t) => t.id),
-          undefined,
-          signal,
-        );
-  signal.throwIfAborted();
-  backfillRoles(deps, captain, needRows, rows);
-  recordCommandWaits(deps, threads, now);
+}
 
+function collectStalls(
+  deps: CheckDeps,
+  threads: readonly ListedThread[],
+  rows: readonly CrewRow[],
+  metaByThread: ReadonlyMap<string, CrewMetadata>,
+  now: number,
+): { key: string; line: string }[] {
   const stalls: { key: string; line: string }[] = [];
   for (const member of joinCrew(deps, threads, rows, metaByThread)) {
     const due = member.crewRole?.reportDueSince ?? null;
@@ -304,9 +272,90 @@ async function checkCaptain(
     const task = member.rows[0]?.task.key ?? "-";
     stalls.push({ key, line: `${task} ${member.thread.id} ${label} ${age(now, first)}` });
   }
-  await wakeForStalls(deps, captain, stalls, now);
+  return stalls;
+}
+
+/** One Captain's part of a pass. Any failed read throws, so nothing is written from a partial view. */
+async function checkCaptain(
+  deps: CheckDeps,
+  captain: Captain,
+  refusals: Refusals,
+  signal: AbortSignal,
+  fallbackOptions?: FallbackOptions,
+  reconcileBudgetMs = RECONCILE_BUDGET_MS,
+): Promise<{ crew: number }> {
+  const now = deps.now();
+  const threads = await listChildren(deps.bb, captain.threadId, false, signal);
+  signal.throwIfAborted();
+  // Before any Tasks read, so a Tasks outage does not hold back the notice.
+  await sendInstructionChanges(deps, captain, threads, now, refusals, signal);
+  signal.throwIfAborted();
+  for (const thread of threads) {
+    if (thread.status !== "error") continue;
+    // A failure first seen now is a Since you left transition.
+    if (deps.store.noticeFirstSeen(NOTICE.failed(thread.id), now) === now) {
+      deps.bb.rpc.experimental_invalidate([sinceTag(captain.threadId)]);
+    }
+  }
+  const metaByThread = await readCaptainMetadata(deps, captain, threads, signal);
+  signal.throwIfAborted();
+
+  // Only an idle thread can stall, and only a thread with no role row needs one backfilled.
+  const needRows = threads.filter(
+    (thread) =>
+      (thread.status === "idle" && !thread.hasPendingInteraction) ||
+      !deps.store.hasCrewRow(thread.id),
+  );
+  const neverAttached = threads.filter((thread) =>
+    isNeverAttachedCrew(deps, captain.threadId, thread.id, metaByThread.get(thread.id) ?? null),
+  );
+  const needsFallback = hasFallbackCandidates(deps, captain, threads, metaByThread);
+  const snapshotIds = needsFallback
+    ? threads.map((thread) => thread.id)
+    : [...new Set([...needRows, ...neverAttached].map((thread) => thread.id))];
+  // At most one crewSnapshot per pass, shared across fallbacks, stalls, backfill, and reconcile.
+  const sharedRows = await readPassSnapshot(
+    deps,
+    captain.threadId,
+    snapshotIds,
+    needRows.length > 0,
+    signal,
+  );
+  signal.throwIfAborted();
+
+  if (needsFallback && sharedRows !== null) {
+    try {
+      await runFallbacks(
+        deps,
+        captain,
+        threads,
+        now,
+        metaByThread,
+        signal,
+        fallbackOptions,
+        sharedRows,
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      // A failed fallback read must not cost this pass its stall wakes; the next pass retries it.
+      deps.bb.log.warn(`fallback for ${captain.threadId} skipped: ${(error as Error).message}`);
+    }
+  }
+  signal.throwIfAborted();
+
+  const rows = sharedRows ?? [];
+  backfillRoles(deps, captain, needRows, rows);
+  recordCommandWaits(deps, threads, now);
+  await wakeForStalls(deps, captain, collectStalls(deps, threads, rows, metaByThread, now), now);
   signal.throwIfAborted();
   await pushUndeliverable(deps, captain, rows, now, signal);
+  signal.throwIfAborted();
+  if (neverAttached.length > 0 && sharedRows !== null) {
+    await reconcileCrew(deps, captain, joinCrew(deps, neverAttached, sharedRows, metaByThread), {
+      signal,
+      budgetMs: reconcileBudgetMs,
+    });
+  }
   return { crew: threads.length };
 }
 
@@ -453,6 +502,7 @@ function backfillRoles(
       role,
       reportDueSince: thread.createdAt,
       contractSent: true,
+      attachedAt: thread.createdAt,
     });
     // Crew attached outside dispatch: its tasks are this Captain's, as a dispatch's are.
     // A pending adoption records its task itself once the attach succeeds.

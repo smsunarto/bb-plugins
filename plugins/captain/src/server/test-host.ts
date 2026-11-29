@@ -585,12 +585,24 @@ export async function captainHost(options: FakeOptions = {}) {
     return task;
   }
 
+  function liveStatusFor(row: FakeTaskThread): string {
+    if (
+      threads.get(row.threadId)?.status === "error" &&
+      (row.liveStatus === "starting" || row.liveStatus === "working" || row.liveStatus === "idle")
+    ) {
+      return "failed";
+    }
+    return row.liveStatus;
+  }
+
   function attach(taskId: string, threadId: string, presetName: string): void {
     const existing = tasks.taskThreads.find(
       (row) => row.taskId === taskId && row.threadId === threadId,
     );
+    const liveStatus = threads.get(threadId)?.status === "error" ? "failed" : "starting";
     if (existing !== undefined) {
       existing.presetName = presetName;
+      existing.liveStatus = liveStatus;
       existing.updatedAt = iso();
       return;
     }
@@ -598,7 +610,7 @@ export async function captainHost(options: FakeOptions = {}) {
       taskId,
       threadId,
       presetName,
-      liveStatus: "starting",
+      liveStatus,
       attachedAt: iso(),
       updatedAt: iso(),
     });
@@ -682,7 +694,11 @@ export async function captainHost(options: FakeOptions = {}) {
         return {
           taskThreads: tasks.taskThreads
             .filter((row) => row.taskId === input["taskId"])
-            .map(({ threadId, liveStatus, presetName }) => ({ threadId, liveStatus, presetName })),
+            .map((row) => ({
+              threadId: row.threadId,
+              liveStatus: liveStatusFor(row),
+              presetName: row.presetName,
+            })),
         };
       case "listAttachments":
         return { attachments: tasks.attachments.get(String(input["taskId"])) ?? [] };
@@ -756,7 +772,7 @@ export async function captainHost(options: FakeOptions = {}) {
             return {
               threadId: row.threadId,
               presetName: row.presetName,
-              liveStatus: row.liveStatus,
+              liveStatus: liveStatusFor(row),
               liveStatusChangedAt: row.updatedAt,
               attachedAt: row.attachedAt,
               updatedAt: row.updatedAt,

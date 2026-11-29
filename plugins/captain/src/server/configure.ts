@@ -45,13 +45,14 @@ export function identify(
   }
   if (parent === null) return { kind: "none" };
   const recorded = deps.store.crewRole(context.thread.id);
+  const crewMeta = parseCrewMetadata(meta);
+  const metaCrewRole = crewMeta?.captainId === parent.threadId ? crewMeta.role : null;
   // A row whose role was retired keeps its thread off metadata or a pending dispatch's role.
   const role =
     recorded?.role ??
     (deps.store.hasCrewRow(context.thread.id)
       ? null
-      : (parseCrewMetadata(meta)?.role ??
-        deps.registry.pendingRole(parent.threadId, context.thread.id)));
+      : (metaCrewRole ?? deps.registry.pendingRole(parent.threadId, context.thread.id)));
   return { kind: "crew", captain: parent, role };
 }
 

@@ -113,6 +113,7 @@ describe("bb captain dispatch", () => {
       contractSent: true,
       rung: 1,
       baseBranch: null,
+      attachedAt: host.now(),
     });
     expect(host.pushes).toEqual([
       { method: "threadNotifications.set", input: { threadId, level: "input-only" } },

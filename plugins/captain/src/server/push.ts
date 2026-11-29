@@ -14,17 +14,22 @@ const PUSH_DEADLINE_MS = 10_000;
 export async function setPushLevel(
   bb: Pick<BbPluginApi, "sdk">,
   threadId: string,
+  outer?: AbortSignal,
 ): Promise<string | null> {
+  const deadline = AbortSignal.timeout(PUSH_DEADLINE_MS);
+  const signal = outer === undefined ? deadline : AbortSignal.any([deadline, outer]);
   try {
+    outer?.throwIfAborted();
     await bb.sdk.plugins.callRpc({
       pluginId: PUSH_PLUGIN_ID,
       method: "threadNotifications.set",
       input: { threadId, level: "input-only" },
       outputSchema: z.object({ own: z.string() }),
-      signal: AbortSignal.timeout(PUSH_DEADLINE_MS),
+      signal,
     });
     return null;
   } catch (error) {
+    if (outer?.aborted) throw error;
     return `push level of ${threadId} not set to input-only: ${(error as Error).message}`;
   }
 }

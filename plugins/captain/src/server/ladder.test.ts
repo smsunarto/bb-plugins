@@ -1267,18 +1267,17 @@ describe("rate-limit fallback", () => {
 
     expect(claimedFirst).not.toBeNull();
     const pending = claimedFirst === first ? second : first;
-    // The second fallback was stopped before spawning, and the first wake still arrived.
+    // The second fallback was stopped before spawning, and the aborted pass released its claim instead of steering.
     expect(crewSpawns(host)).toHaveLength(3);
     expect(host.server.store.fallback(pending)?.newThreadId).toBeNull();
-    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
-      expect.stringContaining(String(claimedFirst)),
-    ]);
+    expect(host.server.store.fallback(String(claimedFirst))?.wokeAt).toBeNull();
+    expect(toCaptain(host, captainId)).toEqual([]);
 
-    // The next pass finishes the second fallback and delivers its wake too.
+    // The next pass finishes the second fallback and delivers both wakes without losing the first.
     await host.server.check.pass();
     expect(crewSpawns(host)).toHaveLength(4);
     const wakes = toCaptain(host, captainId).map((message) => message.text);
-    expect(wakes).toHaveLength(2);
+    expect(wakes).toHaveLength(1);
     expect(wakes.join("\n")).toContain(`BBPLUGINS-1 Implement ${first}`);
     expect(wakes.join("\n")).toContain(`BBPLUGINS-2 Implement ${second}`);
   });
@@ -1349,7 +1348,7 @@ describe("rate-limit fallback", () => {
   });
 
   test("reads only rungs after the failed one: an offline machine on a used rung blocks nothing", async () => {
-    const used = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, CODEX] });
+    const used = await rateLimited(ALL_READY, { ladder: [OPUS, CODEX] });
     const implementTemplate = presetNamed(used.host, "Implement");
     used.host.tasks.presets = used.host.tasks.presets.filter(
       (preset) => preset.name !== "Implement",

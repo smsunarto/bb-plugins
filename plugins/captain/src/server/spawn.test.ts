@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { resolveRoleDefaults } from "./roles.ts";
 import { buildSeedPrompt, crewThreadTitle, presetSpawnEnvironment, spawnCrew } from "./spawn.ts";
+import { NOTICE } from "./store.ts";
 import { createTasksClient } from "./tasks-client.ts";
 import { captainHost, crewSpawns, MAC_HOST, newCaptain, SERVER_HOST } from "./test-host.ts";
 import { TasksTrackerBackend } from "./tracker.ts";
@@ -553,6 +554,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
     });
     expect(host.metadata.get(`${spawned} captain`)).toEqual({
       crew: {
+        captainId,
         taskId: task.id,
         taskKey: "BBPLUGINS-1",
         role: "implement",
@@ -630,6 +632,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
     expect(restarted).not.toBe(failedId);
     expect(host.metadata.get(`${restarted} captain`)).toEqual({
       crew: {
+        captainId,
         taskId: task.id,
         taskKey: "BBPLUGINS-1",
         role: "implement",
@@ -1212,6 +1215,7 @@ describe("BBP-168 review round 2 repros", () => {
     expect(adopted.exitCode).toBe(0);
     expect(host.metadata.get(`${crew1} captain`)).toEqual({
       crew: {
+        captainId,
         taskId: task2.id,
         taskKey: "BBPLUGINS-2",
         role: "review",
@@ -1226,7 +1230,7 @@ describe("BBP-168 review round 2 repros", () => {
     ).toBe(false);
   });
 
-  test("R2-5: ownedBbProjectId waits when listProjects fails and refuses when project is missing or relinked", async () => {
+  test("R2-5: ownedBbProjectId waits when listProjects fails and refuses when project is relinked or missing", async () => {
     const host = await captainHost();
     const captainId = await newCaptain(host);
     host.addTask("BBPLUGINS-1", { title: "Relinked during listProjects outage" });
@@ -1242,40 +1246,51 @@ describe("BBP-168 review round 2 repros", () => {
       { threadId: captainId },
     );
     const failedId = String(JSON.parse(initial.stdout).results[0]?.["thread"]);
-    host.setNow(host.now() + 1_000);
-    host.updateThread(failedId, { status: "error", updatedAt: host.now() });
-    host.events.set(failedId, [
-      {
-        type: "provider/error",
-        createdAt: host.now(),
-        data: { errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
-      },
-    ]);
-    host.retryDecisions.set(failedId, {
-      requestId: "creq_1",
-      observedAt: host.now() + 50,
-      availability: { kind: "blocked", retryAt: host.now() + 60_000 },
-      decision: { kind: "decline", reason: "beyond-maximum-wait" },
-    });
+    const markFailed = () => {
+      host.setNow(host.now() + 1_000);
+      const updatedAt = host.now();
+      host.updateThread(failedId, { status: "error", updatedAt });
+      host.events.set(failedId, [
+        {
+          type: "provider/error",
+          createdAt: updatedAt,
+          data: { errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
+        },
+      ]);
+      host.retryDecisions.set(failedId, {
+        requestId: `creq_${updatedAt}`,
+        observedAt: updatedAt + 50,
+        availability: { kind: "blocked", retryAt: updatedAt + 60_000 },
+        decision: { kind: "decline", reason: "beyond-maximum-wait" },
+      });
+      return updatedAt;
+    };
 
-    // Relink BBPLUGINS to foreign project while listProjects is failing.
+    // Phase 1: listProjects fails while project is relinked -> must wait (no fallback AND no noFallback notice).
+    const t1 = markFailed();
     const proj = host.tasks.projects.find((entry) => entry.prefix === "BBPLUGINS");
     if (proj !== undefined) proj.linkedBbProjectId = "proj_other";
     host.tasks.failing.add("listProjects");
     await host.server.check.pass();
-    // Must wait (no fallback opened, no noFallback yet).
     expect(host.server.store.fallback(failedId)).toBeNull();
+    expect(host.server.store.noticeSeenAt(NOTICE.noFallback(failedId, t1))).toBeNull();
 
-    // Also verify missing project refuses with noFallback (never loops).
-    host.tasks.projects = host.tasks.projects.filter((entry) => entry.prefix !== "BBPLUGINS");
-    host.setNow(host.now() + 1_000);
-    host.updateThread(failedId, { status: "error", updatedAt: host.now() });
+    // Phase 2: listProjects recovers -> relinked project is refused with a noFallback notice.
+    host.tasks.failing.delete("listProjects");
     await host.server.check.pass();
     expect(host.server.store.fallback(failedId)).toBeNull();
+    expect(host.server.store.noticeSeenAt(NOTICE.noFallback(failedId, t1))).not.toBeNull();
+
+    // Phase 3: missing project is also refused with a noFallback notice (never opens a fallback).
+    host.tasks.projects = host.tasks.projects.filter((entry) => entry.prefix !== "BBPLUGINS");
+    const t2 = markFailed();
+    await host.server.check.pass();
+    expect(host.server.store.fallback(failedId)).toBeNull();
+    expect(host.server.store.noticeSeenAt(NOTICE.noFallback(failedId, t2))).not.toBeNull();
     expect(crewSpawns(host)).toHaveLength(1);
   });
 
-  test("R2-6a: check.pass(signal) abort stops runFallbacks before post-abort store writes or steer (even on DB close)", async () => {
+  test("R2-6a: check.pass(signal) abort stops runFallbacks before post-abort store writes, attach, or steer", async () => {
     const host = await captainHost();
     const captainId = await newCaptain(host);
     host.addTask("BBPLUGINS-1", { title: "Abort check pass mid-fallback" });
@@ -1313,11 +1328,21 @@ describe("BBP-168 review round 2 repros", () => {
       if (controller.signal.aborted) storeFallbackCallsAfterAbort += 1;
       return origFallback(id);
     };
-    host.spawn.onSpawn = async () => {
+    let spawnedDuringAbort = "";
+    host.spawn.onSpawn = async (threadId) => {
+      spawnedDuringAbort = threadId;
       controller.abort(new Error("disposed"));
     };
 
     await expect(host.server.check.pass(controller.signal)).rejects.toThrow("disposed");
+    expect(spawnedDuringAbort).not.toBe("");
+    // Pins `signal` into `spawnCrew`: no crew_roles row and no Tasks attach after abort.
+    expect(host.server.store.crewRole(spawnedDuringAbort)).toBeNull();
+    expect(host.tasks.taskThreads.some((row) => row.threadId === spawnedDuringAbort)).toBe(false);
+    // Pins `advance`'s abort rethrow: abort is not swallowed into a "paused" warning.
+    expect(host.logs().some((entry) => entry.message.includes("paused, next pass retries"))).toBe(
+      false,
+    );
     expect(storeFallbackCallsAfterAbort).toBe(0);
     expect(origFallback(failedId)?.newThreadId).toBeNull();
     expect(host.sent.filter((message) => message.threadId === captainId)).toEqual([]);
@@ -1332,5 +1357,397 @@ describe("BBP-168 review round 2 repros", () => {
       prompt: "hello",
     });
     expect(host.threads.get(spawned.id)?.originPluginId).toBeNull();
+  });
+});
+
+describe("BBP-168 review round 3 regressions", () => {
+  const TWO_RUNGS = {
+    role: "implement" as const,
+    rungs: [
+      { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" },
+      { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" },
+    ],
+  };
+
+  async function dispatched(key = "BBPLUGINS-1", status = "todo") {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    const task = host.addTask(key, { title: "T", status });
+    const res = await host.harness.behavior.runCli(
+      ["dispatch", key, "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    expect(res.exitCode).toBe(0);
+    const crew1 = String(JSON.parse(res.stdout).results[0].thread);
+    return { host, captainId, task, crew1 };
+  }
+
+  test("R3-A (M1): a crew thread detached in Tasks stays detached and dispatch starts a new one", async () => {
+    const { host, captainId, task, crew1 } = await dispatched();
+    host.tasks.taskThreads = host.tasks.taskThreads.filter((row) => row.threadId !== crew1);
+    await host.server.check.pass();
+    expect(
+      host.tasks.taskThreads.some((row) => row.taskId === task.id && row.threadId === crew1),
+    ).toBe(false);
+    const again = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    expect(JSON.parse(again.stdout).results[0].state).toBe("started");
+    expect(crewSpawns(host)).toHaveLength(2);
+  });
+
+  test("R3-B (M2): a task moved back to backlog while its crew thread idles stays in backlog", async () => {
+    const { host, task, crew1 } = await dispatched();
+    expect(task.status).toBe("in_progress");
+    host.updateThread(crew1, { status: "idle" });
+    task.status = "backlog";
+    await host.server.check.pass();
+    expect(task.status).toBe("backlog");
+  });
+
+  test("R3-C (M2): adopting an idle thread onto a todo task leaves the task todo", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    const task = host.addTask("BBPLUGINS-1", { title: "Adopt", status: "todo" });
+    host.addThread({ id: "thr_loose", status: "idle", parentThreadId: null } as never);
+    const res = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--thread", "thr_loose", "--json"],
+      { threadId: captainId },
+    );
+    expect(res.exitCode).toBe(0);
+    expect(task.status).toBe("todo");
+    await host.server.check.pass();
+    expect(task.status).toBe("todo");
+  });
+
+  test("R3-D (M3): a failed plugin-metadata read does not skip the Captain's pass", async () => {
+    const { host } = await dispatched();
+    host.harness.sdk.stub("threads.experimental_listPluginMetadata", async () => {
+      throw new Error("metadata read timed out");
+    });
+    const result = await host.server.check.pass();
+    expect(result.skipped).toEqual([]);
+  });
+
+  test("R3-E: a check pass inside threads.spawn (before dispatch attaches) converges to one thread and one row", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    const task = host.addTask("BBPLUGINS-1", { title: "Race", status: "todo" });
+    let raced = false;
+    host.spawn.onSpawn = async () => {
+      if (raced) return;
+      raced = true;
+      await host.server.check.pass();
+    };
+    const res = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--base-branch", "feat/x", "--json"],
+      { threadId: captainId },
+    );
+    const out = JSON.parse(res.stdout).results[0];
+    expect(res.exitCode).toBe(0);
+    expect(out.state).toBe("started");
+    expect(crewSpawns(host)).toHaveLength(1);
+    expect(host.tasks.taskThreads.filter((row) => row.taskId === task.id)).toHaveLength(1);
+    expect(host.server.store.crewRole(out.thread)).toMatchObject({ rung: 1, baseBranch: "feat/x" });
+    expect(task.status).toBe("in_progress");
+  });
+
+  test("R3-F (L6): reconcile does not advance a task that moved to a Tasks project outside captain.repos (attached path included)", async () => {
+    // 1. Already-attached crew after dispatch.
+    const { host, task } = await dispatched();
+    host.tasks.projects.push({
+      id: "tproj_other",
+      name: "Other",
+      prefix: "OTHER",
+      linkedBbProjectId: "proj_other",
+    });
+    Object.assign(task, {
+      projectId: "tproj_other",
+      key: "OTHER-1",
+      formerKeys: ["BBPLUGINS-1"],
+      status: "todo",
+    });
+    await host.server.check.pass();
+    expect(task.status).toBe("todo");
+
+    // 2. Never-attached crew whose row already appeared in Tasks after the task moved to another project.
+    const host2 = await captainHost({ tasksDeadlineMs: 50 });
+    const captain2 = await newCaptain(host2);
+    const task2 = host2.addTask("BBPLUGINS-1", { title: "Moved before reconcile", status: "todo" });
+    host2.tasks.attachMode = "hang-unattached";
+    const first = await host2.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captain2 },
+    );
+    expect(first.exitCode).toBe(1);
+    const late = [...host2.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
+    host2.tasks.attachMode = "ok";
+    host2.attach(task2.id, late, "Captain Implement · 1");
+    host2.tasks.projects.push({
+      id: "tproj_other",
+      name: "Other",
+      prefix: "OTHER",
+      linkedBbProjectId: "proj_other",
+    });
+    Object.assign(task2, {
+      projectId: "tproj_other",
+      key: "OTHER-1",
+      formerKeys: ["BBPLUGINS-1"],
+      status: "todo",
+    });
+    await host2.server.check.pass();
+    expect(task2.status).toBe("todo");
+    expect(host2.server.store.crewRole(late)?.attachedAt).toBeNull();
+  });
+
+  test("R3-G (L5): after check.pass(signal) aborts, no fallback wake is steered and no store write follows", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    host.addTask("BBPLUGINS-1", { title: "One" });
+    host.addTask("BBPLUGINS-2", { title: "Two" });
+    await host.harness.behavior.callRpc("setLadder", TWO_RUNGS);
+    const ids: string[] = [];
+    for (const key of ["BBPLUGINS-1", "BBPLUGINS-2"]) {
+      const res = await host.harness.behavior.runCli(
+        ["dispatch", key, "--role", "Implement", "--json"],
+        { threadId: captainId },
+      );
+      ids.push(String(JSON.parse(res.stdout).results[0].thread));
+    }
+    host.setNow(host.now() + 1_000);
+    for (const id of ids) {
+      host.updateThread(id, { status: "error", updatedAt: host.now() });
+      host.events.set(id, [
+        {
+          type: "provider/error",
+          createdAt: host.now(),
+          data: { errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
+        },
+      ]);
+      host.retryDecisions.set(id, {
+        requestId: `creq_${id}`,
+        observedAt: host.now() + 50,
+        availability: { kind: "blocked", retryAt: host.now() + 60_000 },
+        decision: { kind: "decline", reason: "beyond-maximum-wait" },
+      });
+    }
+    const controller = new AbortController();
+    let n = 0;
+    host.spawn.onSpawn = async () => {
+      n += 1;
+      if (n === 2) controller.abort(new Error("disposed"));
+    };
+    await expect(host.server.check.pass(controller.signal)).rejects.toThrow("disposed");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(host.sent.filter((message) => message.threadId === captainId)).toEqual([]);
+    expect(host.server.store.fallback(ids[0] ?? "")?.wokeAt ?? null).toBeNull();
+  });
+
+  test("R3-M3: hung attaches stay inside reconcile's budget without skipping the Captain pass, and reconciled crew takes at most one crewSnapshot", async () => {
+    const host = await captainHost({ tasksDeadlineMs: 400, captainDeadlineMs: 900 });
+    const captainId = await newCaptain(host);
+    host.addTask("BBPLUGINS-1", { title: "One" });
+    host.addTask("BBPLUGINS-2", { title: "Two" });
+    host.addTask("BBPLUGINS-3", { title: "Three" });
+    host.tasks.failing.add("taskThreadsAttach");
+    for (const key of ["BBPLUGINS-1", "BBPLUGINS-2", "BBPLUGINS-3"]) {
+      await host.harness.behavior.runCli(["dispatch", key, "--role", "Implement", "--json"], {
+        threadId: captainId,
+      });
+    }
+    host.tasks.failing.delete("taskThreadsAttach");
+    host.tasks.attachMode = "hang-unattached";
+
+    const result = await host.server.check.pass();
+    expect(result.skipped).toEqual([]);
+
+    // Once reconciled, an idle crew pass uses 1 crewSnapshot and an active crew pass uses 0.
+    host.tasks.attachMode = "ok";
+    await host.server.check.pass();
+    const firstCrew = [...host.threads.keys()].find((id) => id.startsWith("thr_crew")) ?? "";
+    host.tasks.calls.length = 0;
+    await host.server.check.pass();
+    expect(host.tasks.calls.filter((call) => call.method === "crewSnapshot")).toHaveLength(0);
+
+    host.updateThread(firstCrew, { status: "idle" });
+    host.tasks.calls.length = 0;
+    await host.server.check.pass();
+    expect(host.tasks.calls.filter((call) => call.method === "crewSnapshot")).toHaveLength(1);
+  });
+
+  test("R3-L6: a fallback whose task was deleted closes and wakes the Captain once with task not found", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    const task = host.addTask("BBPLUGINS-1", { title: "Deleted before fallback" });
+    await host.harness.behavior.callRpc("setLadder", TWO_RUNGS);
+    host.tasks.failing.add("taskThreadsAttach");
+    await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      {
+        threadId: captainId,
+      },
+    );
+    const crew1 = [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
+    host.tasks.failing.delete("taskThreadsAttach");
+
+    // Delete the task and fail the unattached crew on 429.
+    host.tasks.tasks = host.tasks.tasks.filter((entry) => entry.id !== task.id);
+    host.setNow(host.now() + 1_000);
+    host.updateThread(crew1, { status: "error", updatedAt: host.now() });
+    host.events.set(crew1, [
+      {
+        type: "provider/error",
+        createdAt: host.now(),
+        data: { errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
+      },
+    ]);
+    host.retryDecisions.set(crew1, {
+      requestId: "creq_del",
+      observedAt: host.now() + 50,
+      availability: { kind: "blocked", retryAt: host.now() + 60_000 },
+      decision: { kind: "decline", reason: "beyond-maximum-wait" },
+    });
+
+    await host.server.check.pass();
+    await host.server.check.pass();
+    expect(host.server.store.fallback(crew1)).toMatchObject({
+      toRung: null,
+      skipped: ["task not found"],
+    });
+    expect(host.server.store.fallback(crew1)?.wokeAt).not.toBeNull();
+    expect(host.server.store.openFallbacks(captainId)).toEqual([]);
+    const wakes = host.sent.filter((message) => message.threadId === captainId);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.text).toContain("task not found");
+  });
+
+  test("R3-L7: adoption writes metadata before attaching, fails cleanly when metadata write fails, and rolls back metadata if attach fails", async () => {
+    // 1. Metadata write fails: no attach, old binding intact, clear error.
+    const host = await captainHost({ metadataDown: true });
+    const captainId = await newCaptain(host);
+    const task1 = host.addTask("BBPLUGINS-1", { title: "Original" });
+    const task2 = host.addTask("BBPLUGINS-2", { title: "Target" });
+    const first = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    const crew1 = String(JSON.parse(first.stdout).results[0].thread);
+    const prevMeta = structuredClone(host.metadata.get(`${crew1} captain`));
+
+    const failedMeta = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-2", "--role", "Review", "--thread", crew1, "--json"],
+      { threadId: captainId },
+    );
+    expect(failedMeta.exitCode).toBe(1);
+    expect(JSON.parse(failedMeta.stdout).results[0]).toMatchObject({
+      state: "failed",
+      blockers: [
+        expect.objectContaining({
+          reason: expect.stringContaining("could not update thread metadata"),
+        }),
+      ],
+    });
+    expect(host.metadata.get(`${crew1} captain`)).toEqual(prevMeta);
+    expect(
+      host.tasks.taskThreads.some((row) => row.taskId === task2.id && row.threadId === crew1),
+    ).toBe(false);
+    expect(
+      host.tasks.taskThreads.some((row) => row.taskId === task1.id && row.threadId === crew1),
+    ).toBe(true);
+
+    // 2. Attach fails after metadata write: metadata rolls back to old binding.
+    const host2 = await captainHost();
+    const captain2 = await newCaptain(host2);
+    const t1 = host2.addTask("BBPLUGINS-1", { title: "Original" });
+    const t2 = host2.addTask("BBPLUGINS-2", { title: "Target" });
+    const init2 = await host2.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captain2 },
+    );
+    const crew2 = String(JSON.parse(init2.stdout).results[0].thread);
+    const prevMeta2 = structuredClone(host2.metadata.get(`${crew2} captain`));
+    host2.tasks.failing.add("taskThreadsAttach");
+
+    const failedAttach = await host2.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-2", "--role", "Review", "--thread", crew2, "--json"],
+      { threadId: captain2 },
+    );
+    expect(failedAttach.exitCode).toBe(1);
+    expect(host2.metadata.get(`${crew2} captain`)).toEqual(prevMeta2);
+    expect(
+      host2.tasks.taskThreads.some((row) => row.taskId === t2.id && row.threadId === crew2),
+    ).toBe(false);
+    expect(
+      host2.tasks.taskThreads.some((row) => row.taskId === t1.id && row.threadId === crew2),
+    ).toBe(true);
+  });
+
+  test("R3-L8: tampered pluginMetadata cannot override spawn-written crew_roles, inject taskKey text, or cross Captains", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    const task = host.addTask("BBPLUGINS-1", { title: "Tamper test" });
+    await host.harness.behavior.callRpc("setLadder", TWO_RUNGS);
+    const init = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    const crew1 = String(JSON.parse(init.stdout).results[0].thread);
+
+    // Crew mutates its own metadata baseBranch and taskKey; spawn-written crew_roles has baseBranch: null.
+    host.metadata.set(`${crew1} captain`, {
+      crew: {
+        captainId,
+        taskId: task.id,
+        taskKey: "BBPLUGINS-1 && evil",
+        role: "implement",
+        rung: 1,
+        baseBranch: "evil/branch",
+      },
+    });
+    // Also add an unattached child claiming another Captain's id -> must be ignored by reconcile.
+    host.addThread({
+      id: "thr_foreign_meta",
+      status: "active",
+      parentThreadId: captainId,
+    } as never);
+    host.metadata.set("thr_foreign_meta captain", {
+      crew: {
+        captainId: "thr_other_captain",
+        taskId: task.id,
+        taskKey: "BBPLUGINS-1",
+        role: "implement",
+        rung: 1,
+        baseBranch: null,
+      },
+    });
+
+    host.setNow(host.now() + 1_000);
+    host.updateThread(crew1, { status: "error", updatedAt: host.now() });
+    host.events.set(crew1, [
+      {
+        type: "provider/error",
+        createdAt: host.now(),
+        data: { errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
+      },
+    ]);
+    host.retryDecisions.set(crew1, {
+      requestId: "creq_tamper",
+      observedAt: host.now() + 50,
+      availability: { kind: "blocked", retryAt: host.now() + 60_000 },
+      decision: { kind: "decline", reason: "beyond-maximum-wait" },
+    });
+
+    await host.server.check.pass();
+    // Restarted thread kept baseBranch: null (not "evil/branch") and tracker's key "BBPLUGINS-1".
+    expect(host.server.store.fallback(crew1)).toMatchObject({
+      taskKey: "BBPLUGINS-1",
+      baseBranch: null,
+      toRung: 2,
+    });
+    expect(host.tasks.taskThreads.some((row) => row.threadId === "thr_foreign_meta")).toBe(false);
+    const wake = host.sent.find((message) => message.threadId === captainId)?.text ?? "";
+    expect(wake).toContain("BBPLUGINS-1");
+    expect(wake).not.toContain("evil");
   });
 });

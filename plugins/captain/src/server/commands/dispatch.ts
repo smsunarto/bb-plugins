@@ -29,6 +29,7 @@ import {
   advanceTaskToInProgress,
   applyPushLevel,
   findExistingCrewForTask,
+  isNeverAttachedCrew,
   reconcileCrewMember,
   roleContract,
   SPAWN_SDK_DEADLINE_MS,
@@ -340,7 +341,14 @@ async function validate(
       // A live (or metadata-matched unhandled) thread on the task and role reports exists; only a start needs a rung.
       const starts =
         flags.again ||
-        findExistingCrewForTask(deps, crew, entry.task.id, entry.task.key, role) === undefined;
+        findExistingCrewForTask(
+          deps,
+          captain.threadId,
+          crew,
+          entry.task.id,
+          entry.task.key,
+          role,
+        ) === undefined;
       if (!starts) {
         units.push(unit);
         continue;
@@ -537,17 +545,19 @@ async function dispatchUnit(
   const retry = `rerun bb captain dispatch ${unit.task.key} --role ${ROLE_SPECS[unit.role].label}`;
   const existing = flags.again
     ? undefined
-    : findExistingCrewForTask(deps, crew, unit.task.id, unit.task.key, unit.role);
+    : findExistingCrewForTask(deps, captain.threadId, crew, unit.task.id, unit.task.key, unit.role);
   if (existing !== undefined) {
     if (!flags.dryRun) {
       try {
         if (existing.meta !== null) {
-          notes.push(
-            ...(await reconcileCrewMember(deps, captain, existing, {
-              knownTasks: new Map([[unit.task.id, unit.task]]),
-              listProjects: plan.listProjects,
-            })),
-          );
+          if (isNeverAttachedCrew(deps, captain.threadId, existing.thread.id, existing.meta)) {
+            notes.push(
+              ...(await reconcileCrewMember(deps, captain, existing, {
+                knownTasks: new Map([[unit.task.id, unit.task]]),
+                listProjects: plan.listProjects,
+              })),
+            );
+          }
         } else {
           notes.push(
             ...(await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt)),
@@ -618,6 +628,7 @@ async function converge(
 ): Promise<string[]> {
   const notes: string[] = [];
   const existing = deps.store.crewRole(threadId);
+  const firstAttach = existing === null || existing.attachedAt === null;
   if (existing === null) {
     // A backfilled thread owes a report from its creation, so one that never reports reads as stalled.
     deps.store.backfillCrewRole({
@@ -628,10 +639,15 @@ async function converge(
       contractSent: true,
       rung: unit.choice?.rung ?? null,
       baseBranch: unit.baseBranch ?? null,
+      attachedAt: deps.now(),
     });
+  } else if (existing.attachedAt === null) {
+    deps.store.markCrewAttached(threadId, deps.now());
   }
-  const statusNote = await advanceTaskToInProgress(deps, captain, unit.task);
-  if (statusNote !== null) notes.push(statusNote);
+  if (firstAttach) {
+    const statusNote = await advanceTaskToInProgress(deps, captain, unit.task);
+    if (statusNote !== null) notes.push(statusNote);
+  }
   if (existing === null) {
     const warning = await applyPushLevel(deps.bb, threadId);
     if (warning !== null) notes.push(warning);
@@ -752,6 +768,136 @@ export async function checkAdoption(
   return adoptionBlockers(deps, captain, await readAdoptee(deps, threadId), null);
 }
 
+type PluginMetadataValue = Exclude<
+  Awaited<ReturnType<CommandDeps["bb"]["sdk"]["threads"]["getPluginMetadata"]>>[string],
+  undefined
+>;
+type PreviousCrew = { present: true; value: PluginMetadataValue } | { present: false };
+
+async function writeAdoptionMetadata(
+  deps: CommandDeps,
+  captainId: string,
+  threadId: string,
+  unit: Unit,
+): Promise<{ ok: true; previous: PreviousCrew } | { ok: false; detail: string }> {
+  try {
+    const current = await withDeadline(
+      (sig) => deps.bb.sdk.threads.getPluginMetadata({ threadId, signal: sig }),
+      SPAWN_SDK_DEADLINE_MS,
+    );
+    const existing = Object.hasOwn(current, "crew") ? current["crew"] : undefined;
+    const previous: PreviousCrew =
+      existing === undefined ? { present: false } : { present: true, value: existing };
+    await withDeadline(
+      (sig) =>
+        deps.bb.sdk.threads.updatePluginMetadata({
+          threadId,
+          set: crewMetadataPayload({
+            captainId,
+            taskId: unit.task.id,
+            taskKey: unit.task.key,
+            role: unit.role,
+            rung: null,
+            baseBranch: null,
+          }),
+          signal: sig,
+        }),
+      SPAWN_SDK_DEADLINE_MS,
+    );
+    return { ok: true, previous };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, detail: `could not update thread metadata: ${message}` };
+  }
+}
+
+async function restoreAdoptionMetadata(
+  deps: CommandDeps,
+  threadId: string,
+  previous: PreviousCrew,
+): Promise<void> {
+  await withDeadline(
+    (sig) =>
+      deps.bb.sdk.threads.updatePluginMetadata({
+        threadId,
+        ...(previous.present ? { set: { crew: previous.value } } : { remove: ["crew"] }),
+        signal: sig,
+      }),
+    SPAWN_SDK_DEADLINE_MS,
+  ).catch((error: unknown) => {
+    deps.bb.log.warn(`adopt metadata rollback for ${threadId} failed: ${(error as Error).message}`);
+  });
+}
+
+async function attachAndRecordAdoption(
+  deps: CommandDeps,
+  captain: Captain,
+  unit: Unit,
+  threadId: string,
+): Promise<{ item: Item; notes: string[] } | null> {
+  const metaWrite = await writeAdoptionMetadata(deps, captain.threadId, threadId, unit);
+  if (!metaWrite.ok) {
+    return {
+      item: unitItem(unit, "failed", {
+        thread: threadId,
+        detail: metaWrite.detail,
+        blockers: [
+          {
+            reason: metaWrite.detail,
+            fix: `rerun bb captain dispatch ${unit.task.key} --role ${ROLE_SPECS[unit.role].label} --thread ${threadId}`,
+          },
+        ],
+      }),
+      notes: [],
+    };
+  }
+  try {
+    await deps.tasks.attachThread({
+      taskId: unit.task.id,
+      threadId,
+      presetName: ROLE_SPECS[unit.role].label,
+    });
+  } catch (error) {
+    await restoreAdoptionMetadata(deps, threadId, metaWrite.previous);
+    if (!(error instanceof TasksError)) throw error;
+    return {
+      item: unitItem(unit, "failed", {
+        thread: threadId,
+        detail: error.message,
+        blockers: [
+          {
+            reason: error.message,
+            fix: `rerun bb captain dispatch ${unit.task.key} --thread ${threadId}`,
+          },
+        ],
+      }),
+      notes: [],
+    };
+  }
+  recordDispatched(deps, captain, unit.task);
+  const prior = deps.store.crewRole(threadId);
+  const newCaptain = prior?.captainId !== captain.threadId;
+  const newRole = newCaptain || prior?.role !== unit.role;
+  const attachedAt = deps.now();
+  // New to this Captain: only rules from now on top its messages. A role change keeps unseen rules.
+  deps.store.finishAdoption(
+    threadId,
+    newRole
+      ? {
+          threadId,
+          captainId: captain.threadId,
+          role: unit.role,
+          reportDueSince: null,
+          contractSent: false,
+          attachedAt,
+        }
+      : null,
+    newCaptain ? deps.store.latestRuleId(captain.threadId) : null,
+  );
+  if (!newRole) deps.store.markCrewAttached(threadId, attachedAt);
+  return null;
+}
+
 /**
  * Bring an existing thread into the crew: parent and `stuck`, attached to the
  * task with the role's preset, its role recorded. An active thread gets the
@@ -798,59 +944,8 @@ async function adopt(
       parentNotifications: "stuck",
     });
   }
-  try {
-    await deps.tasks.attachThread({
-      taskId: unit.task.id,
-      threadId,
-      presetName: ROLE_SPECS[unit.role].label,
-    });
-  } catch (error) {
-    if (!(error instanceof TasksError)) throw error;
-    const item = unitItem(unit, "failed", {
-      thread: threadId,
-      detail: error.message,
-      blockers: [
-        {
-          reason: error.message,
-          fix: `rerun bb captain dispatch ${unit.task.key} --thread ${threadId}`,
-        },
-      ],
-    });
-    return { item, notes: [] };
-  }
-  await withDeadline(
-    (sig) =>
-      deps.bb.sdk.threads.updatePluginMetadata({
-        threadId,
-        set: crewMetadataPayload({
-          taskId: unit.task.id,
-          taskKey: unit.task.key,
-          role: unit.role,
-          rung: null,
-          baseBranch: null,
-        }),
-        signal: sig,
-      }),
-    SPAWN_SDK_DEADLINE_MS,
-  );
-  recordDispatched(deps, captain, unit.task);
-  const prior = deps.store.crewRole(threadId);
-  const newCaptain = prior?.captainId !== captain.threadId;
-  const newRole = newCaptain || prior?.role !== unit.role;
-  // New to this Captain: only rules from now on top its messages. A role change keeps unseen rules.
-  deps.store.finishAdoption(
-    threadId,
-    newRole
-      ? {
-          threadId,
-          captainId: captain.threadId,
-          role: unit.role,
-          reportDueSince: null,
-          contractSent: false,
-        }
-      : null,
-    newCaptain ? deps.store.latestRuleId(captain.threadId) : null,
-  );
+  const failed = await attachAndRecordAdoption(deps, captain, unit, threadId);
+  if (failed !== null) return failed;
   const notes: string[] = [];
   let contract = deps.store.crewRole(threadId)?.contractSent === true ? "sent" : "on first tell";
   if (contract !== "sent" && isActive(thread.status)) {
