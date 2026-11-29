@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -771,14 +771,11 @@ test("R2 #6 & #8: 80-char boundary doc name trims cleanly and >5 MiB legacy file
   expect(plan8.errors.some((e) => e.includes("exceeds") || e.includes("sync limit"))).toBe(true);
 });
 
-// Reload: bb loads the new instance before it disposes the old one. The old
-// instance's publish must not outlive its dispose and write its stale snapshot
-// over what the new instance published.
-test("reload: the old instance's publish never relinks a disabled skill, rolls back AGENTS.md, or deletes the new copy", async () => {
-  const dataDir = await makeTemp("reload-publish-");
+/** A data dir whose two 60-file skills keep the boot publish running for a while. */
+async function bigCatalog(prefix: string) {
+  const dataDir = await makeTemp(prefix);
   const sourceDir = join(dataDir, "plugins/agent-instructions/source");
   await writeText(join(sourceDir, "instructions/doc_1.md"), "OLD_DOC\n");
-  // Skills big enough that the boot publish is still running at reload.
   for (const name of ["alpha", "beta"]) {
     await writeText(
       join(sourceDir, `skills/${name}/SKILL.md`),
@@ -796,6 +793,27 @@ test("reload: the old instance's publish never relinks a disabled skill, rolls b
       projects: { list: async () => [] },
     },
   });
+  return { dataDir, sourceDir, bb, harness };
+}
+
+// Dispose: bb drops the instance once its dispose hooks resolve; nothing it
+// started may write the user tier or the plugin folder after that.
+test("dispose: the boot publish stops before dispose resolves and writes nothing after", async () => {
+  const { dataDir, bb, harness } = await bigCatalog("dispose-publish-");
+  await plugin(bb);
+  await harness.lifecycle.dispose();
+
+  const listing = async () => (await readdir(dataDir, { recursive: true })).map(String).sort();
+  const atDispose = await listing();
+  await publishesSettled(dataDir, "agent-instructions");
+  expect(await listing()).toEqual(atDispose);
+});
+
+// Reload: bb loads the new instance before it disposes the old one. The old
+// instance's publish must not outlive its dispose and write its stale snapshot
+// over what the new instance published.
+test("reload: the old instance's publish never relinks a disabled skill, rolls back AGENTS.md, or deletes the new copy", async () => {
+  const { dataDir, sourceDir, bb, harness } = await bigCatalog("reload-publish-");
   await plugin(bb);
 
   await writeText(join(sourceDir, "skills/beta/.disabled"), "");
