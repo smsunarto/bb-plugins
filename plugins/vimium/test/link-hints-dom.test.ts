@@ -308,112 +308,6 @@ function installMenuTrigger(
   });
 }
 
-/** The ways the model-selection matrix opens bb's model picker. */
-const MODEL_OPENINGS = [
-  "shortcut",
-  "hint",
-  "manual",
-  "native",
-  "reopen",
-  "pending-reopen",
-  "native-reopen",
-  "native-pending-reopen",
-  "dismiss-pending",
-] as const;
-type ModelOpening = (typeof MODEL_OPENINGS)[number];
-
-/** Openings that first open the picker through Vimium and close it again. */
-const REOPENINGS = new Set<ModelOpening>([
-  "reopen",
-  "pending-reopen",
-  "native-reopen",
-  "native-pending-reopen",
-  "dismiss-pending",
-]);
-
-/**
- * bb's model picker dialog: a provider row, a model search, a model option,
- * and a Reasoning radiogroup. Each call appends a fresh dialog, focuses its
- * search, and reports picks through `onPick`.
- */
-function modelPickerOpener(trigger: HTMLElement, onPick: (name: string) => void): () => void {
-  return () => {
-    const dialog = document.createElement("div");
-    dialog.id = "model-popup";
-    dialog.setAttribute("role", "dialog");
-    dialog.innerHTML =
-      "<div><button>Codex</button><button>Claude</button></div>" +
-      '<input id="model-search" aria-label="Search models" aria-activedescendant="model-option">' +
-      '<div class="overflow-y-auto" role="listbox"><button id="model-option" role="option">Sol</button></div>' +
-      '<div role="radiogroup" aria-label="Reasoning"><button role="radio">Low</button>' +
-      '<button role="radio">Medium</button><button role="radio">High</button>' +
-      '<button role="radio">Extra High</button></div>' +
-      '<div role="radiogroup" aria-label="Other"><button role="radio">Unrelated</button></div>';
-    document.body.appendChild(dialog);
-    for (const [index, element] of [...dialog.querySelectorAll("button,input")].entries()) {
-      giveRect(element, 10, 40 + index * 30);
-    }
-    trigger.setAttribute("aria-controls", dialog.id);
-    trigger.setAttribute("aria-expanded", "true");
-    const search = dialog.querySelector<HTMLInputElement>("input")!;
-    search.focus();
-    search.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") onPick("Sol");
-      if (event.key === "Escape") dialog.remove();
-    });
-    dialog.querySelector("#model-option")!.addEventListener("click", () => {
-      onPick("Sol");
-    });
-    for (const radio of dialog.querySelectorAll<HTMLElement>('[aria-label="Reasoning"] button')) {
-      radio.addEventListener("click", () => {
-        onPick(radio.textContent ?? "");
-      });
-    }
-  };
-}
-
-/**
- * For a reopening, opens the picker with `m`, optionally picks, and removes
- * it. True when the trigger was collapsed and refocused as a native close
- * does, so the caller must yield a microtask before continuing. Kept
- * synchronous so the caller's awaits stay exactly where the test needs them.
- */
-function closeEarlierPicker(opening: ModelOpening, trigger: HTMLElement): boolean {
-  if (!REOPENINGS.has(opening)) return false;
-  pressKey("m");
-  if (opening !== "reopen" && opening !== "native-reopen")
-    document.getElementById("model-option")!.click();
-  document.getElementById("model-popup")!.remove();
-  if (!opening.startsWith("native-") && opening !== "dismiss-pending") return false;
-  trigger.setAttribute("aria-expanded", "false");
-  trigger.focus();
-  return true;
-}
-
-/** Opens the picker the way `opening` names: natively, by click, or through Vimium. */
-function openModelPicker(
-  opening: ModelOpening,
-  trigger: HTMLElement,
-  openPicker: () => void,
-): void {
-  if (opening === "native" || opening.startsWith("native-")) openPicker();
-  else if (opening !== "shortcut" && opening !== "hint") trigger.click();
-  else {
-    if (opening === "hint") pressKey("f");
-    expect(pressKey("m")).toBe(false);
-  }
-}
-
-/** Picks the Sol model by click or Enter, optionally after removing the search. */
-function selectModel(selection: "click" | "enter" | "no-search", search: HTMLInputElement): void {
-  if (selection === "no-search") {
-    search.remove();
-    document.getElementById("model-option")!.removeAttribute("role");
-  }
-  if (selection !== "enter") document.getElementById("model-option")!.click();
-  else expect(pressKey("Enter", search)).toBe(true);
-}
-
 beforeEach(() => {
   jest.useFakeTimers();
 });
@@ -1209,7 +1103,7 @@ describe("mountLinkHints", () => {
   });
 });
 
-// Navigation controls and model selection.
+// Navigation controls.
 describe("mountLinkHints", () => {
   test("s uses BB's visible search button when the sidebar provides one", () => {
     const controller = newController();
@@ -1435,130 +1329,10 @@ describe("mountLinkHints", () => {
     void dispose();
     controller.abort();
   });
-
-  for (const opening of MODEL_OPENINGS) {
-    for (const selection of ["click", "enter", "no-search"] as const) {
-      test(`model selection by ${selection} after ${opening} open scopes reasoning hints to Vimium`, async () => {
-        const controller = newController();
-        const dispose = mountLinkHints(contextWith(controller.signal));
-        document.body.innerHTML =
-          '<div data-app-composer><button id="model" aria-label="Provider, model and reasoning" aria-haspopup="dialog">Model</button><div id="composer" role="textbox" contenteditable="true"></div></div>';
-        const trigger = document.getElementById("model")!;
-        giveRect(trigger, 10, 10);
-        let picked = "";
-        const openPicker = modelPickerOpener(trigger, (name) => {
-          picked = name;
-        });
-        trigger.addEventListener("click", openPicker);
-        if (closeEarlierPicker(opening, trigger)) await Promise.resolve();
-        if (opening === "dismiss-pending") {
-          await eventually(() =>
-            expect(document.activeElement).toBe(document.getElementById("composer")),
-          );
-          expect(markers()).toEqual([]);
-          void dispose();
-          controller.abort();
-          return;
-        }
-        openModelPicker(opening, trigger, openPicker);
-        await wait(700);
-        expect(markers()).toEqual([]);
-        const search = document.querySelector<HTMLInputElement>("#model-search")!;
-        expect(document.activeElement).toBe(search);
-        expect(pressKey("f", search)).toBe(true);
-        selectModel(selection, search);
-        expect(picked).toBe("Sol");
-        if (opening !== "shortcut" && opening !== "hint") {
-          trigger.textContent = "Sol";
-          await wait(700);
-          expect(markers()).toEqual([]);
-          expect(pressKey("2", search)).toBe(true);
-          void dispose();
-          controller.abort();
-          return;
-        }
-        await eventually(() => expect(markers()).toEqual(["1", "2", "3", "4"]));
-        expect(pressKey("2", document.querySelector('[aria-label="Reasoning"] button')!)).toBe(
-          false,
-        );
-        expect(picked).toBe("Medium");
-        await eventually(() => expect(markers()).toEqual(["1", "2", "3", "4"]));
-        // Escape bubbles to the native popup from whichever reasoning control has focus.
-        document.getElementById("model-popup")!.addEventListener("keydown", (event) => {
-          if (event.key === "Escape") document.getElementById("model-popup")?.remove();
-        });
-        expect(pressKey("Escape", document.querySelector('[aria-label="Reasoning"] button')!)).toBe(
-          true,
-        );
-        expect(document.getElementById("model-popup")).toBeNull();
-        expect(markers()).toEqual([]);
-        void dispose();
-        controller.abort();
-      });
-    }
-  }
 });
 
 // Thread stepping, settling, scrolling, and disposal.
 describe("mountLinkHints", () => {
-  test("a portaled More models selection prompts reasoning and leaves navigation keys native", async () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-    document.body.innerHTML =
-      '<div data-app-composer><button id="model" aria-label="Provider, model and reasoning" aria-haspopup="dialog">Sol</button></div>';
-    const trigger = document.getElementById("model")!;
-    giveRect(trigger, 10, 10);
-    const openPicker = () => {
-      const popup = document.createElement("div");
-      popup.id = "main-model";
-      popup.setAttribute("role", "dialog");
-      popup.innerHTML =
-        '<div class="overflow-y-auto"><button id="main-option">Sol</button></div><div role="radiogroup" aria-label="Reasoning"><button role="radio">Low</button><button role="radio">Medium</button></div>';
-      document.body.appendChild(popup);
-      trigger.setAttribute("aria-controls", popup.id);
-      for (const [index, button] of [...popup.querySelectorAll("button")].entries())
-        giveRect(button, 10, 40 + index * 30);
-      const submenu = document.createElement("div");
-      submenu.setAttribute("role", "dialog");
-      submenu.innerHTML = '<button id="extra-model">Terra</button>';
-      document.body.appendChild(submenu);
-      giveRect(submenu.querySelector("button")!, 100, 40);
-      submenu.querySelector("button")!.addEventListener("click", () => {
-        trigger.textContent = "Terra";
-        submenu.remove();
-      });
-    };
-    trigger.addEventListener("click", openPicker);
-    pressKey("m");
-    document.getElementById("extra-model")!.click();
-    await eventually(() => expect(markers()).toEqual(["1", "2"]));
-    for (const key of ["ArrowDown", "ArrowLeft", "Tab", "Backspace", "Enter"]) {
-      const radio = document.querySelector<HTMLElement>('[role="radio"]')!;
-      expect(pressKey(key, radio)).toBe(true);
-      expect(markers()).toEqual([]);
-      document.getElementById("main-option")!.click();
-      await eventually(() => expect(markers()).toEqual(["1", "2"]));
-    }
-    document.getElementById("main-model")!.remove();
-    pressKey("Escape");
-    const foreign = document.createElement("div");
-    foreign.setAttribute("role", "listbox");
-    foreign.innerHTML = "<button>Unrelated</button>";
-    document.body.appendChild(foreign);
-    giveRect(foreign.querySelector("button")!, 10, 100);
-    pressKey("f");
-    const activeMarkers = markers();
-    expect(activeMarkers.length).toBeGreaterThan(0);
-    trigger.textContent = "Changed after picker closed";
-    await wait(600);
-    expect(markers()).toEqual(activeMarkers);
-    void dispose();
-    controller.abort();
-    trigger.textContent = "After disposal";
-    await wait(600);
-    expect(markers()).toEqual([]);
-  });
-
   test("l opens the renamed Machine control", async () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
