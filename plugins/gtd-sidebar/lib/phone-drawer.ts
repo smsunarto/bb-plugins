@@ -44,7 +44,7 @@
  * right panel mounted after the script is picked up immediately. Each batch
  * reads a few attributes and inline properties and no layout.
  */
-import { nativeHaptic } from "./native-haptics";
+import { haptic } from "./native-shell";
 
 const INSET = '[data-sidebar="inset"]';
 const PANEL_TESTID = "secondary-panel-shelf";
@@ -130,7 +130,7 @@ export function mountPhoneDrawer(
   signal: AbortSignal,
   effects: PhoneDrawerEffects = {
     opening: (inset) => dismissKeyboard(document, inset),
-    opened: () => nativeHaptic("selection"),
+    opened: () => haptic("selection"),
   },
   options: PhoneDrawerOptions = {},
 ): () => void {

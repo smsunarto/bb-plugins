@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
-import { mountPanelTabHaptics, nativeSelectionHaptic } from "../app/panel-tab-haptics.ts";
+import { mountPanelTabHaptics } from "../app/panel-tab-haptics.ts";
 
 installDom();
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -34,6 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   controller.abort();
   document.body.replaceChildren();
+  Reflect.deleteProperty(window as { bb?: unknown }, "bb");
 });
 
 test("ticks once when the active tab moves", async () => {
@@ -61,15 +62,31 @@ test("stops once disposed", async () => {
   expect(ticks).toBe(0);
 });
 
-test("posts a selection haptic only through a bridge that offers haptics", () => {
+test("posts a selection haptic only through a bridge that offers haptics", async () => {
+  controller.abort();
+  const bridgeController = new AbortController();
+  mountPanelTabHaptics({ signal: bridgeController.signal });
   const posted: unknown[] = [];
-  const view = {
-    bb: { native: { post: (m: unknown) => posted.push(m), capabilities: ["haptic"] } },
+
+  (window as { bb?: unknown }).bb = {
+    native: { post: (m: unknown) => posted.push(m), capabilities: ["haptic"] },
   };
-  nativeSelectionHaptic(view as unknown as Window);
-  nativeSelectionHaptic({
-    bb: { native: { post: () => posted.push("x"), capabilities: [] } },
-  } as unknown as Window);
-  nativeSelectionHaptic({} as Window);
+  first.setAttribute("aria-pressed", "false");
+  second.setAttribute("aria-pressed", "true");
+  await flush();
+
+  (window as { bb?: unknown }).bb = {
+    native: { post: () => posted.push("x"), capabilities: [] },
+  };
+  second.setAttribute("aria-pressed", "false");
+  first.setAttribute("aria-pressed", "true");
+  await flush();
+
+  Reflect.deleteProperty(window as { bb?: unknown }, "bb");
+  first.setAttribute("aria-pressed", "false");
+  second.setAttribute("aria-pressed", "true");
+  await flush();
+
+  bridgeController.abort();
   expect(posted).toEqual([{ type: "haptic", kind: "selection" }]);
 });

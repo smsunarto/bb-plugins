@@ -1,4 +1,5 @@
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
+import { haptic as nativeHaptic } from "./lib/native-shell.ts";
 
 /**
  * A light haptic tick when the right panel's active tab changes on a phone:
@@ -8,24 +9,11 @@ import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
  * attribute on a tab button is the switch. One tick per batch of mutations,
  * since one switch flips two buttons.
  *
- * The tick goes through BB's mobile app bridge, the same one gtd-sidebar's
- * phone drawer uses (`plugins/gtd-sidebar/lib/native-haptics.ts`); the app
+ * The tick goes through the shared `native-shell` bridge helper; the app
  * honours the device's Haptics setting. Outside the app there is no bridge
  * and nothing plays.
  */
 const TAB_BUTTON = '[data-testid="mobile-panel-tab-pager"] [data-tab-pill] > button[aria-pressed]';
-
-interface NativeBridge {
-  post?: unknown;
-  capabilities?: unknown;
-}
-
-export function nativeSelectionHaptic(view: Window): void {
-  const native = (view as { bb?: { native?: NativeBridge } }).bb?.native;
-  if (typeof native?.post !== "function") return;
-  if (!Array.isArray(native.capabilities) || !native.capabilities.includes("haptic")) return;
-  (native.post as (message: unknown) => void)({ type: "haptic", kind: "selection" });
-}
 
 export function mountPanelTabHaptics({
   signal,
@@ -34,7 +22,7 @@ export function mountPanelTabHaptics({
 }: Pick<PluginContentScriptContext, "signal"> & { document?: Document; haptic?: () => void }) {
   const view = doc.defaultView;
   if (signal.aborted || view === null) return () => {};
-  const tick = haptic ?? (() => nativeSelectionHaptic(view));
+  const tick = haptic ?? (() => nativeHaptic("selection"));
 
   const observer = new MutationObserver((records) => {
     for (const record of records) {
