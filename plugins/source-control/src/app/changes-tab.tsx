@@ -31,6 +31,7 @@ import {
 import { sourceControlContract } from "../contract/rpc.ts";
 import { PullButton, PullStatus, WORKSPACE, useVcsActions } from "./branch-actions.tsx";
 import { FindingsCard } from "./findings-card.tsx";
+import { OpenReviewButton } from "./open-review-button.tsx";
 import { HostGate, NO_CHECKOUT, offlineReason } from "./host-gate.ts";
 import { plural, shortRef } from "./format.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
@@ -666,6 +667,40 @@ function TargetPull({
   );
 }
 
+/**
+ * The header's trailing actions: Open review while the thread's Change has
+ * commits of its own or a pull request, Open on GitHub, and Pull. Nothing,
+ * not an empty container, when none applies.
+ */
+function HeaderActions({
+  threadId,
+  row,
+  branch,
+  pr,
+  target,
+  vcs,
+}: {
+  threadId: string;
+  row: CheckoutChange;
+  branch: Branch | null;
+  pr: ForgeValue | undefined;
+  target: WorkspaceValue["target"];
+  vcs: Vcs;
+}) {
+  const reviewKey = pr || (branch?.commits.length ?? 0) > 0 ? row.key : null;
+  const pulls = target !== null && (!row.readAsGit || target.behind > 0);
+  if (!pr && !reviewKey && !pulls) return null;
+  return (
+    <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+      {reviewKey ? (
+        <OpenReviewButton threadId={threadId} changeKey={reviewKey} fill={false} />
+      ) : null}
+      {pr ? <OpenOnGitHub href={pr.url} label={`Open #${pr.number} on GitHub`} /> : null}
+      <TargetPull target={target} readOnly={row.readAsGit} vcs={vcs} />
+    </div>
+  );
+}
+
 /** The thread's own Change, as board B heads it: state, title, and Pull, then branch, number, commits and size. */
 function ThisThread({
   threadId,
@@ -698,8 +733,6 @@ function ThisThread({
   const note = headerNote(forge, workspace, branch);
   const uncommitted = uncommittedCount(workspace);
   const visible = useTabVisible();
-  const hasTrailing =
-    Boolean(pr) || (workspace.target !== null && (!row.readAsGit || workspace.target.behind > 0));
   return (
     <section
       data-testid="sc-ready"
@@ -717,12 +750,14 @@ function ThisThread({
               {pr ? pr.title : (name ?? "No branch")}
             </span>
           </div>
-          {hasTrailing ? (
-            <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
-              {pr ? <OpenOnGitHub href={pr.url} label={`Open #${pr.number} on GitHub`} /> : null}
-              <TargetPull target={workspace.target} readOnly={row.readAsGit} vcs={vcs} />
-            </div>
-          ) : null}
+          <HeaderActions
+            threadId={threadId}
+            row={row}
+            branch={branch}
+            pr={pr}
+            target={workspace.target}
+            vcs={vcs}
+          />
         </div>
         <span
           className="flex min-w-0 flex-wrap items-center gap-x-2 text-[12px] leading-4"

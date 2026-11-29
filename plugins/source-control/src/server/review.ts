@@ -20,7 +20,7 @@ import { createReviewChange, localMatch } from "./review-change.ts";
 import { createPrImages } from "./pr-images.ts";
 import { createReviewItems } from "./review-items.ts";
 import { createRevisionReads } from "./review-revision.ts";
-import { checkoutsOn, createReviewSources, rowsOf } from "./review-sources.ts";
+import { createReviewSources, rowsOf } from "./review-sources.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
@@ -144,7 +144,8 @@ export function createReview(deps: {
     commits: revision.commits,
     /** A checkout was read and changed: its host's list and its Changes' headers read again. */
     checkoutRead(hostId: string, path: string) {
-      const placement = checkoutsOn(deps.store, hostId).find((each) => each.path === path);
+      // Listed, or named by a card: a review reads either.
+      const placement = deps.store.checkoutAt(hostId, path);
       const rows = placement ? rowsOf(deps.store, placement) : [];
       deps.invalidate([hostTag(hostId), ...rows.map((row) => changeTag(row.key))]);
       for (const row of rows) items.settleIfBehind(row.key);

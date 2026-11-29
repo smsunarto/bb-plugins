@@ -273,7 +273,8 @@ export function createGuides(deps: {
     revision: ReviewRevision,
     listed: readonly ChangeFile[],
   ): Promise<{ threadId: string } | { problem: Problem }> => {
-    const home = await changeHome(bb, store, key, revision, deps.worktreeHost);
+    // The guide prompt names the checkout's path.
+    const home = await changeHome(bb, store, key, revision, deps.worktreeHost, { named: true });
     if (typeof home === "string") return { problem: moved(home) };
     const pr = store.forge(key).read?.value ?? null;
     const open = pr && pr.state === "open" ? pr : null;

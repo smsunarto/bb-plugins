@@ -25,7 +25,7 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { FindingList, fixLabel } from "./findings-card.tsx";
 import { cx, plural, shortId } from "./format.ts";
 import { useNow } from "./page/hooks.ts";
-import { useOpenReview } from "./open-review.ts";
+import { OpenReviewButton } from "./open-review-button.tsx";
 import { StateBadge } from "./page/rail.tsx";
 import type { ChangeState } from "../core/status.ts";
 import { useChangeReview, useReviewActions } from "./review-data.ts";
@@ -289,7 +289,6 @@ function ReadyCard({
   thread: ThreadShip | null;
 }) {
   const key = detail.row.key;
-  const openReview = useOpenReview(threadId);
   const { stable } = useChangeReview(key, visible);
   const actions = useReviewActions(key);
   const fix = useFixSelected(key, stable, detail.head, threadId);
@@ -317,14 +316,7 @@ function ReadyCard({
         </div>
       ) : null}
       <div className="flex min-w-0 flex-wrap gap-2 px-3 pt-1 pb-3">
-        <CompactButton
-          size="sm"
-          variant="default"
-          onClick={() => openReview({ key })}
-          className={cx(CARD_ACTION_CLASS, "gap-2")}
-        >
-          Open review
-        </CompactButton>
+        <OpenReviewButton threadId={threadId} changeKey={key} />
         {thread?.button}
         {!grouped && readyToMerge(detail) ? (
           <CardMerge detail={detail} />

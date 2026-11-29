@@ -6,7 +6,8 @@
  *
  * The checkout's read is stored with every other checkout's, so a row is
  * served from the store. The path joins no list: bb's lists stay the
- * checkouts threads are placed on.
+ * checkouts threads are placed on. The store remembers the checkout as named,
+ * so a review of its branch reads it by key as it reads a listed one.
  */
 import { Effect } from "effect";
 import {
@@ -22,7 +23,7 @@ import {
   type CheckoutTarget,
   type CheckoutWork,
 } from "../core/checkout-work.ts";
-import type { ChangeKey } from "../core/ids.ts";
+import { changeTag, type ChangeKey } from "../core/ids.ts";
 import type { LocalReads } from "./local-read.ts";
 import { checkoutId, type Placements } from "./placement.ts";
 import { localMatch } from "./review-change.ts";
@@ -84,9 +85,11 @@ export function createCheckoutWork(deps: {
       local,
       forge,
     };
+    // Whether the card is that Change's card: a review also opens on a checkout only a card named.
     return {
       row,
-      reviewable: key !== null && (localMatch(store, key) !== null || !!forge.read?.value),
+      reviewable:
+        key !== null && (localMatch(store, key, { listed: true }) !== null || !!forge.read?.value),
     };
   }
 
@@ -121,9 +124,22 @@ export function createCheckoutWork(deps: {
       const id = checkoutId(placement);
       // A read that stored neither a new value nor a problem found no repository there, as
       // after a worktree is removed: the last stored read is no longer this checkout's.
-      if (facet.problem === null && facet.read?.at === readAt) unreadable.add(id);
-      else unreadable.delete(id);
+      const before = work(target).row;
+      let reviewMoved = false;
+      if (facet.problem === null && facet.read?.at === readAt) {
+        unreadable.add(id);
+        reviewMoved = store.forgetNamedCheckout(placement.hostId, placement.path);
+      } else {
+        unreadable.delete(id);
+        // A review of the named branch reads this checkout by its key, as it reads a listed one.
+        if (target.path !== null && facet.read) reviewMoved = store.nameCheckout(placement);
+      }
       const { row } = work(target);
+      // An open review of the branch reads it again: it gained or lost the checkout it reads.
+      const reviewed = [before, row].flatMap((each) =>
+        each.state === "checkout" && each.key ? [changeTag(each.key)] : [],
+      );
+      if (reviewMoved && reviewed.length > 0) deps.invalidate([...new Set(reviewed)]);
       if (row.state === "checkout" && row.key) yield* Effect.ignore(deps.readForge(row.key));
     }
     if (seen(target) !== before) deps.invalidate([checkoutWorkTag(key)]);

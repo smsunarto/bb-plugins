@@ -172,14 +172,22 @@ export async function changeHome(
   key: ChangeKey,
   revision: ReviewRevision,
   worktreeHost: WorktreeHost,
+  /**
+   * Whether a checkout only a card named may host the run. Its thread reuses
+   * the naming thread's environment, so its working directory is that
+   * thread's checkout: only a caller whose prompt names the path may say yes.
+   */
+  { named = false }: { named?: boolean } = {},
 ): Promise<
   { projectId: string; environment: SpawnArgs["environment"]; placement: Placement | null } | string
 > {
   const { source } = revision;
   if (source.kind === "host") {
-    const placement = store
-      .checkouts()
-      .find((each) => each.hostId === source.hostId && each.path === source.path);
+    const placement = named
+      ? store.checkoutAt(source.hostId, source.path)
+      : store
+          .checkouts()
+          .find((each) => each.hostId === source.hostId && each.path === source.path);
     if (!placement) return "No thread has this checkout any more.";
     const environment = await bb.sdk.environments.get({ environmentId: placement.environmentId });
     return {
@@ -214,7 +222,8 @@ async function reviewTarget(
   revision: ReviewRevision,
   worktreeHost: WorktreeHost,
 ): Promise<{ projectId: string; environment: SpawnArgs["environment"]; prompt: string } | string> {
-  const home = await changeHome(bb, store, key, revision, worktreeHost);
+  // The review prompt names the checkout's path.
+  const home = await changeHome(bb, store, key, revision, worktreeHost, { named: true });
   if (typeof home === "string") return home;
   const pr = store.forge(key).read?.value ?? null;
   if (home.placement)

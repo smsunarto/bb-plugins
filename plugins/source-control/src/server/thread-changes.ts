@@ -263,7 +263,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     store,
     placements,
     local,
-    readForge: review.refresh,
+    // The pull request only: the card's settle has just read the checkout itself.
+    readForge: review.readForge,
     invalidate,
   });
 

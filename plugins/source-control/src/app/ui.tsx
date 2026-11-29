@@ -38,6 +38,10 @@ export function Pending({ pending, icon }: { pending: boolean; icon?: string }) 
 export const CARD_ACTION_CLASS =
   "min-w-0 flex-[1_1_8rem] max-md:pointer-coarse:h-9 max-md:pointer-coarse:text-[14px]";
 
+/** The same action at its label's width, among a header's controls. */
+export const HEADER_ACTION_CLASS =
+  "shrink-0 max-md:pointer-coarse:h-9 max-md:pointer-coarse:text-[14px]";
+
 /**
  * A quiet text action beside a status line, such as Retry or Open thread:
  * the className for a Button variant="link" size="sm", in muted text.

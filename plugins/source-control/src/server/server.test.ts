@@ -19,7 +19,7 @@ import { runReviewRead } from "../forge/review.ts";
 import { reviewAnswerSchema, reviewReadSchema } from "../contract/host.ts";
 import { createSourceControl } from "./server.ts";
 import { groupDirective } from "../core/directive.ts";
-import { changeKeySchema } from "../core/ids.ts";
+import { changeKeySchema, changeTag } from "../core/ids.ts";
 import { checkoutWorkKey, checkoutWorkTag } from "../core/checkout-work.ts";
 import type { ThreadStatus } from "../core/status.ts";
 
@@ -3143,6 +3143,88 @@ describe("work a card names by checkout", () => {
     ).toHaveLength(2);
     expect(await read()).toMatchObject({ reviewable: true, row: { key: KEY } });
     stop();
+  });
+
+  test("a branch only a card names opens for review from that checkout, while the card stays a branch card", async () => {
+    const world = elsewhere();
+    world.hosts["host-a"]!.checkouts![DOTFILES]!.target = {
+      ref: "origin/main",
+      head: "def4567",
+      behind: 0,
+      base: null,
+      lastFetched: null,
+    };
+    const { harness, read, stop, hostCalls, invalidations, restart } = await shown(
+      world,
+      at(DOTFILES),
+    );
+    // The card is still a branch card: no listed checkout or pull request has the Change.
+    expect((await read()).reviewable).toBe(false);
+    // Naming the checkout tells an open review of the branch to read again.
+    const reviewReads = () => invalidations().filter((tag) => tag === changeTag(KEY as any)).length;
+    expect(reviewReads()).toBeGreaterThan(0);
+    const detail = ((await harness.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY];
+    expect(detail).toMatchObject({
+      state: "change",
+      row: { branch: "scott/zsh" },
+      revision: {
+        head: "abc123",
+        base: "def4567",
+        source: { kind: "host", hostId: "host-a", path: DOTFILES },
+      },
+    });
+    const revision = detail.revision;
+    expect(await harness.behavior.callRpc("changeFiles", { key: KEY, revision })).toMatchObject({
+      ok: true,
+      files: [{ path: "src/a.ts" }],
+    });
+    expect(await harness.behavior.callRpc("changeCommits", { key: KEY, revision })).toMatchObject({
+      ok: true,
+    });
+    expect(hostCalls("range").map((call) => (call.input as any).path)).toEqual([
+      DOTFILES,
+      DOTFILES,
+    ]);
+    // The path still joins no list.
+    const hosts = (await harness.behavior.callRpc("checkoutHosts", {})) as any;
+    expect(JSON.stringify(hosts)).not.toContain(DOTFILES);
+    // A new commit on the named branch moves its open review to the new head.
+    const announced = reviewReads();
+    const moved = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+    moved.stacks[0]!.branches[0] = { ...moved.stacks[0]!.branches[0]!, head: "abc999" };
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reviewReads()).toBeGreaterThan(announced);
+    expect(
+      ((await harness.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY].revision.head,
+    ).toBe("abc999");
+    // An agent run on it reuses the naming thread's environment, told the checkout's path.
+    expect(await harness.behavior.callRpc("startReview", { key: KEY })).toMatchObject({ ok: true });
+    expect(world.spawned?.[0]).toMatchObject({
+      pluginMetadata: { kind: "review", changeKey: KEY, head: "abc999" },
+      environment: { type: "reuse", environmentId: "env-thread-a" },
+    });
+    expect(world.spawned?.[0]?.prompt).toContain(DOTFILES);
+    // Once the checkout holds no repository, its branch is no longer reviewable from it.
+    world.hosts["host-a"]!.checkouts![DOTFILES] = null;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(
+      ((await harness.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY].state,
+    ).not.toBe("change");
+    stop();
+    // After a restart the server knows the checkout again once a card for it is on screen.
+    moved.stacks[0]!.branches[0] = { ...moved.stacks[0]!.branches[0]!, head: "abc123" };
+    world.hosts["host-a"]!.checkouts![DOTFILES] = moved;
+    const next = await restart();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(
+      ((await next.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY].state,
+    ).not.toBe("change");
+    const again = next.behavior.experimental_watchRpc("workAtCheckout", { key: at(DOTFILES) });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(
+      ((await next.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY],
+    ).toMatchObject({ state: "change", revision: { source: { path: DOTFILES } } });
+    again();
   });
 
   test("Ship it from the card names that checkout and hands its card line back", async () => {

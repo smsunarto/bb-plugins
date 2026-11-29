@@ -157,6 +157,45 @@ function parsed<T>(schema: z.ZodType<T>, json: string): T | null {
 export const LOCAL_CACHE_MAX = 500;
 /** Pull request, checks and placement rows kept parsed in memory. */
 export const FACET_CACHE_MAX = 4_000;
+/** Checkouts a card named by path that a review still finds, most recent kept. */
+export const NAMED_CHECKOUTS_MAX = 64;
+
+/**
+ * Checkouts a `::source-control{path}` card read that no thread is placed
+ * on. Held in memory only: a card on screen names its checkout again. A
+ * review of their branches finds them; the lists do not. `moved` runs when
+ * the set a review searches changes.
+ */
+function namedCheckouts(listed: () => readonly Placement[], moved: () => void) {
+  const named = new Map<string, Placement>();
+  const id = (hostId: string, path: string) => JSON.stringify([hostId, path]);
+  const listedAt = (hostId: string, path: string) =>
+    listed().find((each) => each.hostId === hostId && each.path === path);
+  return {
+    at: (hostId: string, path: string): Placement | undefined =>
+      listedAt(hostId, path) ?? named.get(id(hostId, path)),
+    /** The named ones no thread has since been placed on. */
+    unlisted: (): Placement[] =>
+      [...named.values()].filter((each) => !listedAt(each.hostId, each.path)),
+    /** Whether the checkout is newly named. */
+    add(placement: Placement): boolean {
+      const key = id(placement.hostId, placement.path);
+      const known = named.get(key);
+      named.delete(key);
+      named.set(key, placement);
+      let evicted = false;
+      while (named.size > NAMED_CHECKOUTS_MAX) evicted = named.delete(named.keys().next().value!);
+      if (!known || known.hostName !== placement.hostName || evicted) moved();
+      return !known;
+    },
+    /** Whether it was named. */
+    forget(hostId: string, path: string): boolean {
+      const known = named.delete(id(hostId, path));
+      if (known) moved();
+      return known;
+    },
+  };
+}
 
 /** A map that forgets its oldest entry past `max`, so a long-lived server stays bounded. */
 function boundedCache<K, V>(max: number) {
@@ -683,6 +722,8 @@ export function openStore(bb: BbPluginApi) {
   let checkoutsCache: Placement[] | null = null;
   /** Which checkouts hold each ChangeKey, in `checkouts()` order; rebuilt when a checkout or its read moves. */
   let changeIndex: Map<ChangeKey, Placement[]> | null = null;
+  /** The named checkouts `changeIndex` holds, so `listed` can leave them out. */
+  let indexedNamed = new Set<Placement>();
   const localKey = (hostId: string, path: string) => JSON.stringify([hostId, path]);
   const checkoutsMoved = () => {
     checkoutsCache = null;
@@ -750,13 +791,20 @@ export function openStore(bb: BbPluginApi) {
       else index.set(each, [placement]);
     }
   };
-  const checkoutsWith = (key: ChangeKey): readonly Placement[] => {
+  const named = namedCheckouts(checkouts, checkoutsMoved);
+  const checkoutsWith = (
+    key: ChangeKey,
+    { listed = false }: { listed?: boolean } = {},
+  ): readonly Placement[] => {
     if (!changeIndex) {
       const index = new Map<ChangeKey, Placement[]>();
       for (const placement of checkouts()) indexCheckout(index, placement);
+      indexedNamed = new Set(named.unlisted());
+      for (const placement of indexedNamed) indexCheckout(index, placement);
       changeIndex = index;
     }
-    return changeIndex.get(key) ?? [];
+    const all = changeIndex.get(key) ?? [];
+    return listed ? all.filter((each) => !indexedNamed.has(each)) : all;
   };
   const getInbox = db.prepare<[string], { json: string }>(
     `SELECT json FROM inbox_facet WHERE login = ?`,
@@ -794,8 +842,17 @@ export function openStore(bb: BbPluginApi) {
     checkouts(): Placement[] {
       return [...checkouts()];
     },
-    /** The checkouts whose last read holds the Change, in `checkouts()` order. */
+    /**
+     * The checkouts whose last read holds the Change, in `checkouts()` order,
+     * then the named ones; with `listed`, only those a thread is placed on.
+     */
     checkoutsWith,
+    /** The checkout at the path, listed or named by a card; undefined for one bb does not know. */
+    checkoutAt: named.at,
+    /** A card read this checkout by its path: a review of its branches may read it too. */
+    nameCheckout: named.add,
+    /** A card's checkout holds no repository any more. */
+    forgetNamedCheckout: named.forget,
     inbox,
     setInbox(login: string, rows: SourceRows): boolean {
       const changed = !sameRows(inbox(login), rows);

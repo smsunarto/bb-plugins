@@ -89,9 +89,7 @@ export function createRevisionReads(deps: {
   const onHost = (revision: HostRevision, read: RangeRead) =>
     Effect.gen(function* () {
       const { hostId, path } = revision.source;
-      const placement = store
-        .checkouts()
-        .find((each) => each.hostId === hostId && each.path === path);
+      const placement = store.checkoutAt(hostId, path);
       if (!placement) return yield* Effect.fail(moved("No thread has this checkout any more."));
       const answer = yield* hostCall(deps.deadlineMs, (options) =>
         deps.host.range(hostId, { path, base: revision.base, head: revision.head, read }, options),
