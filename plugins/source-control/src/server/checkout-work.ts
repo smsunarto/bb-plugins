@@ -28,6 +28,9 @@ import type { Placements } from "./placement.ts";
 import { localMatch } from "./review-change.ts";
 import type { Store } from "./store.ts";
 
+/** Cards whose last announcement is kept; the oldest is forgotten past it. */
+const ANNOUNCED_MAX = 256;
+
 /** A card on screen reads its checkout again this often; the thread's turn ending reads it at once. */
 export const CHECKOUT_WORK_MS = 60_000;
 
@@ -57,8 +60,17 @@ export function createCheckoutWork(deps: {
   const { store } = deps;
   /** Cards on screen, by key. */
   const watching = new Map<string, number>();
-  /** What each card on screen was last told it shows, by key. */
+  /**
+   * What each card was last told it shows, by key, oldest first. Kept once
+   * the card leaves the screen, so its reader's cache is still told what
+   * moved, and a card shown again compares with what it was told.
+   */
   const announced = new Map<string, string>();
+  const record = (key: string, shown: string) => {
+    announced.delete(key);
+    announced.set(key, shown);
+    if (announced.size > ANNOUNCED_MAX) announced.delete(announced.keys().next().value!);
+  };
 
   const placementOf = (target: CheckoutTarget): Placement | null => {
     const where = store.placement(target.threadId);
@@ -123,7 +135,7 @@ export function createCheckoutWork(deps: {
   const announce = (key: string, target: CheckoutTarget) => {
     const now = seen(target);
     if (announced.get(key) === now) return;
-    announced.set(key, now);
+    record(key, now);
     deps.invalidate([checkoutWorkTag(key)]);
   };
 
@@ -160,7 +172,7 @@ export function createCheckoutWork(deps: {
         watching.set(key, (watching.get(key) ?? 0) + 1);
         // What the card read as it mounted: the first read tells it only what moved since.
         const target = parseCheckoutWorkKey(key);
-        if (target && !announced.has(key)) announced.set(key, seen(target));
+        if (target && !announced.has(key)) record(key, seen(target));
         while (true) {
           yield* settle(key);
           yield* Effect.sleep(CHECKOUT_WORK_MS);
@@ -170,16 +182,14 @@ export function createCheckoutWork(deps: {
           Effect.sync(() => {
             const left = (watching.get(key) ?? 1) - 1;
             if (left > 0) watching.set(key, left);
-            else {
-              watching.delete(key);
-              announced.delete(key);
-            }
+            else watching.delete(key);
           }),
         ),
       ),
-    /** Another reader found the checkout changed: the cards on screen naming it are told. */
+    /** Another reader found the checkout changed: the cards naming it are told, on screen or not. */
     checkoutRead(hostId: string, path: string) {
-      for (const key of watching.keys()) {
+      // A copy: announcing moves the key to the end of the map.
+      for (const key of Array.from(announced.keys())) {
         const target = parseCheckoutWorkKey(key);
         const placement = target ? placementOf(target) : null;
         if (target && placement?.hostId === hostId && placement.path === path)

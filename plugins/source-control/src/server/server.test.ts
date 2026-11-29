@@ -19,7 +19,7 @@ import { runReviewRead } from "../forge/review.ts";
 import { reviewAnswerSchema, reviewReadSchema } from "../contract/host.ts";
 import { createSourceControl } from "./server.ts";
 import { groupDirective } from "../core/directive.ts";
-import { changeKeySchema, changeTag, reviewTag } from "../core/ids.ts";
+import { changeKeySchema, changeTag, guideTag, reviewTag } from "../core/ids.ts";
 import { PATH_READ_MS } from "./path-changes.ts";
 import { RETRY_MS } from "./review.ts";
 import {
@@ -3362,6 +3362,30 @@ describe("work a card names by checkout", () => {
     review();
   });
 
+  test("a card off screen and a review not open are still told when another reader moves their checkout", async () => {
+    const { world, harness, detail, invalidations, read } = await namedOnce();
+    // The review was shown once; neither it nor the card is on screen now.
+    expect((await detail()).state).toBe("change");
+    const count = (tag: string) => invalidations().filter((each) => each === tag).length;
+    const card = checkoutWorkTag(at(DOTFILES));
+    let before = [count(card), count(changeTag(PATH_KEY))];
+    const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+    world.hosts["host-a"]!.checkouts![DOTFILES] = null;
+    await harness.behavior.callRpc("refreshChange", { key: PATH_KEY });
+    expect([count(card), count(changeTag(PATH_KEY))]).toEqual([before[0]! + 1, before[1]! + 1]);
+    // Back, read by the card shown again: the review's cache is told too.
+    world.hosts["host-a"]!.checkouts![DOTFILES] = checkout;
+    before = [count(card), count(changeTag(PATH_KEY))];
+    const shownAgain = harness.behavior.experimental_watchRpc("workAtCheckout", {
+      key: at(DOTFILES),
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect([count(card), count(changeTag(PATH_KEY))]).toEqual([before[0]! + 1, before[1]! + 1]);
+    expect((await read()).row.state).toBe("checkout");
+    expect((await detail()).state).toBe("change");
+    shownAgain();
+  });
+
   test("a draft on a branch review moves to the new head once a commit is read", async () => {
     const { world, harness, invalidations } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
@@ -3532,7 +3556,7 @@ describe("work a card names by checkout", () => {
   });
 
   test("a path Change no thread works in starts no guide and says why, until a thread is placed there", async () => {
-    const { world, harness } = await namedOnce();
+    const { world, harness, invalidations } = await namedOnce();
     expect(await harness.behavior.callRpc("openGuide", { key: PATH_KEY })).toMatchObject({
       state: "none",
       problem: {
@@ -3548,7 +3572,12 @@ describe("work a card names by checkout", () => {
     // A thread placed there: the guide no longer says why not, and Review with bb runs there.
     vi.useRealTimers();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
+    const guideReads = invalidations().filter((tag) => tag === guideTag(PATH_KEY)).length;
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    // The review's guide is told a thread now works there.
+    expect(invalidations().filter((tag) => tag === guideTag(PATH_KEY)).length).toBeGreaterThan(
+      guideReads,
+    );
     const guide = ((await harness.behavior.callRpc("guideForChange", { keys: [PATH_KEY] })) as any)[
       PATH_KEY
     ];

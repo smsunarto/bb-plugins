@@ -26,6 +26,9 @@ import type { Store } from "./store.ts";
 /** An open path review reads its checkout this often, as a card on screen does. */
 export const PATH_READ_MS = 60_000;
 
+/** Path Changes a reader was shown, kept so a re-shown reader's cache is told what moved meanwhile. */
+const SHOWN_MAX = 256;
+
 /** What a path Change shows now. */
 export type PathState =
   | { kind: "match"; match: LocalMatch }
@@ -39,8 +42,19 @@ export function createPathChanges(deps: {
   local: Pick<LocalReads, "readCheckout" | "seen">;
 }) {
   const { store } = deps;
-  /** Open path reviews, by key: told when their checkout's read moves, whatever the branch shows. */
+  /** Open path reviews, by key: read while open. */
   const watched = new Map<ChangeKey, number>();
+  /**
+   * Path Changes shown this lifetime, oldest first: told when their
+   * checkout's read moves, open or not, since a reader's cache keeps a
+   * hidden one until it is told.
+   */
+  const shown = new Set<ChangeKey>();
+  const remember = (key: ChangeKey) => {
+    shown.delete(key);
+    shown.add(key);
+    if (shown.size > SHOWN_MAX) shown.delete(shown.values().next().value!);
+  };
 
   type Resolved = {
     target: { hostId: string; path: string; branch: string };
@@ -119,7 +133,9 @@ export function createPathChanges(deps: {
   /** What the key's path Change shows; null when the key names no path Change. */
   const state = (key: ChangeKey): PathState | null => {
     const resolved = resolve(key);
-    return resolved ? stateOf(resolved) : null;
+    if (!resolved) return null;
+    if (resolved.placement) remember(key);
+    return stateOf(resolved);
   };
 
   /** Read the key's checkout now; nothing for a key that names no path Change. */
@@ -156,11 +172,11 @@ export function createPathChanges(deps: {
     isPath: (key: ChangeKey) => !!resolve(key)?.placement,
     refresh,
     /**
-     * The open path reviews a read of the checkout may have moved, whatever
-     * their branch shows now. A review not open reads afresh when it opens.
+     * The path Changes a read of the checkout may have moved, whatever their
+     * branch shows now: every one shown this lifetime, open or not.
      */
     keysAt: (hostId: string, path: string): ChangeKey[] =>
-      [...watched.keys()].filter((key) => {
+      [...new Set([...shown, ...watched.keys()])].filter((key) => {
         const target = parsePathChangeKey(key);
         return target?.hostId === hostId && target.path === path;
       }),
