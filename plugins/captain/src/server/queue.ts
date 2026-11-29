@@ -27,7 +27,7 @@ import {
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
-import { NOTICE, type Ask } from "./store.ts";
+import { NOTICE, visibleMessageSeq, type Ask } from "./store.ts";
 import { TasksError, type CrewRow } from "./tasks-client.ts";
 
 /**
@@ -135,6 +135,7 @@ export function askItems(
 function askItem(ask: Ask, captainProjectId: string | null): AskItem {
   const shipSummary = ask.kind === "ship" ? parseStoredShipSummary(ask.shipData, ask.head) : null;
   const ship = shipSummary === null ? null : toShipPreview(shipSummary);
+  const messageSeq = visibleMessageSeq(ask.messageSeq);
   return {
     kind: "ask",
     key: `ask:${ask.id}`,
@@ -150,7 +151,7 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
     ...(ask.verdict === null ? {} : { verdict: ask.verdict }),
     ...(ask.shipPath === null ? {} : { shipPath: ask.shipPath }),
     ...(ship === null ? {} : { ship }),
-    ...(ask.messageSeq === null ? {} : { messageSeq: ask.messageSeq }),
+    ...(messageSeq === null ? {} : { messageSeq }),
     ...(captainProjectId === null || captainProjectId === "" ? {} : { captainProjectId }),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,

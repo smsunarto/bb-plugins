@@ -167,21 +167,23 @@ export function sourceControlReviewUrl(changeKey: string): string {
 /**
  * Derives Source Control's deterministic `gh:<owner>/<name>:<headOwner>:<branch>`
  * `ChangeKey` for a GitHub PR without cross-plugin RPCs or checkout lookups.
- * Returns null if `repo` is invalid or no branch name is available.
+ * Requires explicit `pr.headOwner` and `pr.headBranch` — returns null when either
+ * is absent/empty so the caller falls back to `pr.url` instead of guessing from
+ * the base owner or local checkout branch.
  */
 export function derivePrChangeKey(input: {
   repo: string | null | undefined;
   pr: Pick<ShipPullRequest, "headBranch" | "headOwner"> | null;
-  crewBranch?: string | null;
 }): string | null {
   const repo = input.repo ?? null;
   if (repo === null || !isSafeRepo(repo) || input.pr === null) return null;
-  const branch = (input.pr.headBranch ?? input.crewBranch ?? "").trim();
-  if (branch === "" || branch.includes(":")) return null;
+  const branch = (input.pr.headBranch ?? "").trim();
+  const headOwner = (input.pr.headOwner ?? "").trim();
+  if (branch === "" || branch.includes(":") || headOwner === "" || headOwner.includes(":")) {
+    return null;
+  }
   const [owner, name] = repo.split("/");
   if (!owner || !name) return null;
-  const headOwner = (input.pr.headOwner ?? owner).trim();
-  if (headOwner === "" || headOwner.includes(":")) return null;
   const key = `gh:${owner.toLowerCase()}/${name.toLowerCase()}:${headOwner.toLowerCase()}:${branch}`;
   return key.length <= 2048 ? key : null;
 }
@@ -221,7 +223,7 @@ export function buildSourceControlLink(
   source:
     | Pick<
         ShipSummary | ShipPreview,
-        "path" | "head" | "targetBranch" | "pr" | "repo" | "crewBranch" | "sourceControlKey"
+        "path" | "head" | "targetBranch" | "pr" | "repo" | "sourceControlKey"
       >
     | null
     | undefined,
@@ -240,7 +242,6 @@ export function buildSourceControlLink(
       derivePrChangeKey({
         repo: source.repo,
         pr: source.pr,
-        crewBranch: source.crewBranch,
       });
     if (key !== null) {
       return { kind: "change", key, href: sourceControlReviewUrl(key), label };
@@ -297,7 +298,7 @@ export function buildShipLinks(input: {
   summary:
     | Pick<
         ShipSummary | ShipPreview,
-        "path" | "head" | "targetBranch" | "pr" | "repo" | "crewBranch" | "sourceControlKey"
+        "path" | "head" | "targetBranch" | "pr" | "repo" | "sourceControlKey"
       >
     | null
     | undefined;

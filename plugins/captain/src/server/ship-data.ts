@@ -35,7 +35,7 @@ import { crewOnTask, readCrew, taskPrefix, type CrewThread } from "./crew.ts";
 import type { Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import type { ShipVerdict } from "./roles.ts";
-import type { Ask } from "./store.ts";
+import { visibleMessageSeq, type Ask } from "./store.ts";
 import type { TrackerTask, TrackerTaskPullRequests } from "./tracker.ts";
 
 const execFileAsync = promisify(execFile);
@@ -480,9 +480,12 @@ const ghPrSchema = z.object({
   isDraft: z.boolean().optional(),
   baseRefName: z.string(),
   headRefOid: z.string().nullable().optional(),
-  headRefName: z.string().min(1).nullable().optional(),
+  headRefName: z.string().nullable().optional(),
   headRepositoryOwner: z
-    .object({ login: z.string().min(1) })
+    .object({
+      id: z.string().nullable().optional(),
+      login: z.string().nullable().optional(),
+    })
     .nullable()
     .optional(),
 });
@@ -572,19 +575,24 @@ function normalizeFileStatus(raw: string): ShipFileStatus {
   }
 }
 
+function normalizeNonEmpty(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  return trimmed === "" ? null : trimmed;
+}
+
 function toPullRequest(pr: z.infer<typeof ghPrSchema>): ShipPullRequest {
   if (!pr.url.startsWith("https://")) {
     throw new Error(`pull request #${pr.number} has non-HTTPS URL`);
   }
-  const headBranch = pr.headRefName ?? null;
-  const headOwner = pr.headRepositoryOwner?.login ?? null;
+  const headBranch = normalizeNonEmpty(pr.headRefName);
+  const headOwner = normalizeNonEmpty(pr.headRepositoryOwner?.login);
   return {
     number: pr.number,
     title: pr.title,
     url: pr.url,
     state: toPrState(pr.state, pr.isDraft),
     baseBranch: pr.baseRefName,
-    headSha: pr.headRefOid?.toLowerCase() ?? null,
+    headSha: normalizeNonEmpty(pr.headRefOid)?.toLowerCase() ?? null,
     ...(headBranch === null ? {} : { headBranch }),
     ...(headOwner === null ? {} : { headOwner }),
   };
@@ -1239,7 +1247,6 @@ export function createShipService(provider: ShipDataProvider) {
         ? derivePrChangeKey({
             repo: classified.repo,
             pr: classified.pr,
-            crewBranch: classified.crewBranch,
           })
         : null;
 
@@ -1319,9 +1326,7 @@ export function createShipService(provider: ShipDataProvider) {
     if (compare === null) return null;
     const checks = await provider.readChecks(repo, head, signal).catch(() => UNAVAILABLE_CHECKS);
     const sourceControlKey =
-      resolved.pr !== null
-        ? derivePrChangeKey({ repo, pr: resolved.pr, crewBranch: crewInfo.crewBranch })
-        : null;
+      resolved.pr !== null ? derivePrChangeKey({ repo, pr: resolved.pr }) : null;
     const summary: ShipSummary = {
       path: ask.shipPath ?? (resolved.pr !== null ? "pr" : null),
       head,
@@ -1482,7 +1487,7 @@ export function createShipService(provider: ShipDataProvider) {
         return buildShipLinks({
           captainId: current.captainId,
           captainProjectId,
-          messageSeq: current.messageSeq,
+          messageSeq: visibleMessageSeq(current.messageSeq),
           taskKey: current.taskKey,
           summary,
         });

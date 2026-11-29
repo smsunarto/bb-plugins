@@ -6,7 +6,7 @@ import { Refusal, type Blocker, type Item } from "./output.ts";
 import { sendPush } from "./push.ts";
 import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "./roles.ts";
-import { NOTICE, type Answerer, type Ask, type AskKind } from "./store.ts";
+import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
 import { TrackerError, type TrackerTask } from "./tracker.ts";
 import { clip, displayWidth } from "./width.ts";
 
@@ -387,7 +387,7 @@ export function askItem(ask: Ask, state: string): Item {
       head: ask.head,
       verdict: ask.verdict,
       shipPath: ask.shipPath,
-      messageSeq: ask.messageSeq,
+      messageSeq: visibleMessageSeq(ask.messageSeq),
       text: ask.text,
       options: ask.options,
       answer: ask.answer,

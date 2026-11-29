@@ -226,7 +226,7 @@ export function registerRpc(
   );
   registerDriveScan(deps, captainOf, within, driveScanMs);
 
-  registerEvents(deps, crewReads.changed);
+  registerEvents(deps, crewReads.changed, lifetime.signal);
   return { ownersReady };
 }
 
@@ -502,7 +502,11 @@ function createCrewWatch(
  * is written as it is attached, before its run state or parent next changes,
  * so the same events refresh its row in the thread menus.
  */
-function registerEvents(deps: CommandDeps, changed: (captainId: string) => void): void {
+function registerEvents(
+  deps: CommandDeps,
+  changed: (captainId: string) => void,
+  signal: AbortSignal,
+): void {
   const { bb } = deps;
   const captainOf = (thread: { id: string; parentThreadId: string | null }) =>
     deps.registry.get(thread.id) ?? deps.registry.get(thread.parentThreadId);
@@ -512,6 +516,52 @@ function registerEvents(deps: CommandDeps, changed: (captainId: string) => void)
     bb.rpc.experimental_invalidate(
       captain === null ? [crewOfTag(thread.id)] : [crewTag(captain.threadId), crewOfTag(thread.id)],
     );
+  };
+  /** Coalesces concurrent `thread.idle` timeline scans per Captain; `again` runs one more pass. */
+  const shipLinkPasses = new Map<string, { again: boolean; promise: Promise<void> }>();
+  const resolveShipLinksOnIdle = (captainId: string): Promise<void> => {
+    if (signal.aborted) return Promise.resolve();
+    const pendingShipAsks = () =>
+      deps.store
+        .pendingAsksOf(captainId)
+        .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
+    if (pendingShipAsks().length === 0) return Promise.resolve();
+
+    const running = shipLinkPasses.get(captainId);
+    if (running !== undefined) {
+      running.again = true;
+      return running.promise;
+    }
+
+    const pass = { again: false, promise: Promise.resolve() };
+    pass.promise = (async () => {
+      try {
+        do {
+          pass.again = false;
+          if (signal.aborted) return;
+          const shipAsks = pendingShipAsks();
+          if (shipAsks.length === 0) return;
+          const { linked } = await resolveAndPersistShipAskMessages(
+            bb,
+            deps.store,
+            captainId,
+            shipAsks,
+            signal,
+          );
+          if (signal.aborted) return;
+          if (linked.length > 0) {
+            for (const askId of linked) deps.ship.evict(askId);
+            bb.rpc.experimental_invalidate([asksTag(captainId)]);
+          }
+        } while (pass.again && !signal.aborted);
+      } catch {
+        // Best-effort; next idle retries any asks still unresolved.
+      } finally {
+        if (shipLinkPasses.get(captainId) === pass) shipLinkPasses.delete(captainId);
+      }
+    })();
+    shipLinkPasses.set(captainId, pass);
+    return pass.promise;
   };
   for (const event of [
     "thread.created",
@@ -528,17 +578,7 @@ function registerEvents(deps: CommandDeps, changed: (captainId: string) => void)
       if (event !== "thread.idle") return;
       const ownCaptain = deps.registry.get(payload.thread.id);
       if (ownCaptain === null) return;
-      const shipAsks = deps.store
-        .pendingAsksOf(ownCaptain.threadId)
-        .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
-      if (shipAsks.length === 0) return;
-      return resolveAndPersistShipAskMessages(bb, deps.store, ownCaptain.threadId, shipAsks)
-        .then((persisted) => {
-          if (persisted.length === 0) return;
-          for (const askId of persisted) deps.ship.evict(askId);
-          bb.rpc.experimental_invalidate([asksTag(ownCaptain.threadId)]);
-        })
-        .catch(() => {});
+      return resolveShipLinksOnIdle(ownCaptain.threadId);
     });
   }
 }

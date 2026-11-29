@@ -371,6 +371,18 @@ export type CrewRule = { id: number; text: string };
 
 export { ASK_KINDS, type AskKind };
 
+/**
+ * Stored in `asks.message_seq` once the first completed Captain turn after
+ * `asked_at` did not name the task/ask (or the ask predates the timeline window),
+ * permanently selecting the task-page fallback without rescanning on later idles.
+ */
+export const MESSAGE_SEQ_NONE = -1;
+
+/** Converts stored `asks.message_seq` (`null` unresolved, `-1` none, `>= 0` seq) to a public seq or null. */
+export function visibleMessageSeq(messageSeq: number | null): number | null {
+  return messageSeq !== null && messageSeq >= 0 ? messageSeq : null;
+}
+
 /** An open decision waiting on the user: the one piece of work-facing state Captain owns. */
 export type Ask = {
   id: string;

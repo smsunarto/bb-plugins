@@ -16,15 +16,19 @@ import {
   type ShipPullRequest,
   type ShipReviewResult,
 } from "../contract/ship.ts";
-import type { ShipDataProvider } from "./ship-data.ts";
+import { parseExactHeadPullRequest, type ShipDataProvider } from "./ship-data.ts";
 import {
-  extractTurnTerminalAgentMessages,
+  extractCompletedTimelineTurns,
   matchesAskMessage,
-  resolveAndPersistShipAskMessages,
+  resolveShipAskMessageFromTimeline,
+  type TimelineRowLike,
+  type TimelineSnapshotLike,
 } from "./ship-links.ts";
-import { captainHost, newCaptain } from "./test-host.ts";
+import { MESSAGE_SEQ_NONE, visibleMessageSeq } from "./store.ts";
+import { captainHost, deferred, newCaptain } from "./test-host.ts";
 
 const HEAD = "a".repeat(40);
+const OTHER_HEAD = "f".repeat(40);
 const MERGE_BASE = "b".repeat(40);
 
 function writeRepoDoc(
@@ -82,6 +86,113 @@ function makeProvider(overrides: Partial<ShipDataProvider> = {}): ShipDataProvid
   };
 }
 
+function turnRow(
+  turnId: string,
+  opts: {
+    status: "completed" | "error" | "interrupted" | "pending";
+    seqStart: number;
+    seqEnd: number;
+    startedAt: number;
+    completedAt: number | null;
+    children?: unknown[] | null;
+  },
+): TimelineRowLike & Record<string, unknown> {
+  return {
+    id: `root:thr_cap:${turnId}:turn`,
+    kind: "turn",
+    turnId,
+    sourceSeqStart: opts.seqStart,
+    sourceSeqEnd: opts.seqEnd,
+    startedAt: opts.startedAt,
+    createdAt: opts.completedAt ?? opts.startedAt,
+    status: opts.status,
+    summaryCount: 1,
+    completedAt: opts.completedAt,
+    children: opts.children ?? null,
+  };
+}
+
+function assistantRow(
+  turnId: string | null,
+  opts: {
+    seq: number;
+    createdAt: number;
+    text: string;
+    startedAt?: number;
+    parentToolCallId?: string;
+    suppress?: boolean;
+  },
+): TimelineRowLike & Record<string, unknown> {
+  return {
+    id: `root:msg_${opts.seq}`,
+    kind: "conversation",
+    role: "assistant",
+    turnId,
+    messageSeq: opts.seq,
+    sourceSeqStart: opts.seq,
+    sourceSeqEnd: opts.seq,
+    startedAt: opts.startedAt ?? opts.createdAt - 5,
+    createdAt: opts.createdAt,
+    text: opts.text,
+    ...(opts.parentToolCallId === undefined ? {} : { parentToolCallId: opts.parentToolCallId }),
+    ...(opts.suppress === true ? { presentation: { suppress: true } } : {}),
+  };
+}
+
+function systemRow(
+  turnId: string | null,
+  opts: {
+    seq: number;
+    createdAt: number;
+    systemKind: "error" | "operation" | "debug" | "reconnect";
+    operationKind?: string;
+    status?: "completed" | "error" | "interrupted" | "pending" | null;
+    suppress?: boolean;
+  },
+): TimelineRowLike & Record<string, unknown> {
+  return {
+    id: `root:sys_${opts.seq}`,
+    kind: "system",
+    turnId,
+    sourceSeqStart: opts.seq,
+    sourceSeqEnd: opts.seq,
+    startedAt: opts.createdAt,
+    createdAt: opts.createdAt,
+    systemKind: opts.systemKind,
+    ...(opts.operationKind === undefined ? {} : { operationKind: opts.operationKind }),
+    status: opts.status ?? null,
+    title: opts.operationKind ?? opts.systemKind,
+    detail: null,
+    ...(opts.suppress === true ? { presentation: { suppress: true } } : {}),
+  };
+}
+
+function workRow(
+  turnId: string,
+  opts: {
+    seq: number;
+    createdAt: number;
+    workKind?: string;
+    status?: "completed" | "error" | "interrupted" | "pending";
+    suppress?: boolean;
+    childRows?: unknown[] | null;
+  },
+): TimelineRowLike & Record<string, unknown> {
+  return {
+    id: `root:work_${opts.seq}`,
+    kind: "work",
+    workKind: opts.workKind ?? "command",
+    turnId,
+    sourceSeqStart: opts.seq,
+    sourceSeqEnd: opts.seq,
+    startedAt: opts.createdAt,
+    createdAt: opts.createdAt,
+    status: opts.status ?? "completed",
+    ...(opts.suppress === true ? { presentation: { suppress: true } } : {}),
+    ...(opts.childRows === undefined ? {} : { childRows: opts.childRows }),
+  };
+}
+
 describe("ship-links pure helpers, URL encoding, and schemas", () => {
   test("sourceControlReviewUrl double-encodes ChangeKey for Source Control's navPanel route", () => {
     const key = "gh:smsunarto/bb-plugins:smsunarto:scott/bbp-185";
@@ -93,7 +204,7 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
     expect(decodeURIComponent(decodeURIComponent(segment))).toBe(key);
   });
 
-  test("derivePrChangeKey builds deterministic gh: key for same-repo and fork PRs, else null", () => {
+  test("derivePrChangeKey requires explicit pr.headOwner and pr.headBranch and never guesses from base owner or crewBranch", () => {
     const sameRepo: ShipPullRequest = {
       number: 297,
       title: "Same repo",
@@ -117,21 +228,47 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
       "gh:smsunarto/bb-plugins:contributor-fork:fix/issue-1",
     );
 
-    // Falls back to crewBranch when PR metadata lacks headBranch/headOwner.
-    const legacyPr: ShipPullRequest = {
-      number: 297,
-      title: "Legacy",
-      url: "https://github.com/smsunarto/bb-plugins/pull/297",
-      state: "open",
-      baseBranch: "main",
-      headSha: HEAD,
-    };
+    // Missing or empty headOwner MUST return null (never guess base owner).
     expect(
-      derivePrChangeKey({ repo: "smsunarto/bb-plugins", pr: legacyPr, crewBranch: "scott/legacy" }),
-    ).toBe("gh:smsunarto/bb-plugins:smsunarto:scott/legacy");
+      derivePrChangeKey({
+        repo: "basecamp/omarchy",
+        pr: { ...sameRepo, headOwner: undefined },
+      }),
+    ).toBeNull();
+    expect(
+      derivePrChangeKey({
+        repo: "basecamp/omarchy",
+        pr: { ...sameRepo, headOwner: null },
+      }),
+    ).toBeNull();
+    expect(
+      derivePrChangeKey({
+        repo: "basecamp/omarchy",
+        pr: { ...sameRepo, headOwner: "   " },
+      }),
+    ).toBeNull();
 
-    // Returns null when no branch name exists or repo is unsafe or branch contains `:`.
-    expect(derivePrChangeKey({ repo: "smsunarto/bb-plugins", pr: legacyPr })).toBeNull();
+    // Missing or empty headBranch MUST return null (never guess crewBranch).
+    expect(
+      derivePrChangeKey({
+        repo: "smsunarto/bb-plugins",
+        pr: { ...sameRepo, headBranch: undefined },
+      }),
+    ).toBeNull();
+    expect(
+      derivePrChangeKey({
+        repo: "smsunarto/bb-plugins",
+        pr: { ...sameRepo, headBranch: null },
+      }),
+    ).toBeNull();
+    expect(
+      derivePrChangeKey({
+        repo: "smsunarto/bb-plugins",
+        pr: { ...sameRepo, headBranch: "" },
+      }),
+    ).toBeNull();
+
+    // Rejects unsafe repo or `:` in branch/owner.
     expect(derivePrChangeKey({ repo: "owner/repo/../../settings", pr: sameRepo })).toBeNull();
     expect(
       derivePrChangeKey({
@@ -139,6 +276,86 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
         pr: { ...sameRepo, headBranch: "bad:branch" },
       }),
     ).toBeNull();
+    expect(
+      derivePrChangeKey({
+        repo: "smsunarto/bb-plugins",
+        pr: { ...sameRepo, headOwner: "bad:owner" },
+      }),
+    ).toBeNull();
+  });
+
+  test("parseExactHeadPullRequest handles unrelated deleted-fork PRs and normalizes empty head fields to null", () => {
+    const rawWithUnrelatedDeletedFork = JSON.stringify([
+      {
+        number: 101,
+        title: "Old deleted-fork PR",
+        url: "https://github.com/smsunarto/bb-plugins/pull/101",
+        state: "OPEN",
+        isDraft: false,
+        baseRefName: "main",
+        headRefOid: OTHER_HEAD,
+        headRefName: "",
+        headRepositoryOwner: { id: "", login: "" },
+      },
+      {
+        number: 102,
+        title: "Deleted-fork with nulls",
+        url: "https://github.com/smsunarto/bb-plugins/pull/102",
+        state: "OPEN",
+        baseRefName: "main",
+        headRefOid: "c".repeat(40),
+        headRefName: null,
+        headRepositoryOwner: { id: null, login: null },
+      },
+      {
+        number: 300,
+        title: "Target PR",
+        url: "https://github.com/smsunarto/bb-plugins/pull/300",
+        state: "OPEN",
+        isDraft: true,
+        baseRefName: "main",
+        headRefOid: HEAD,
+        headRefName: "scott/bbp-185",
+        headRepositoryOwner: { id: "MDQ6VXNlcjE=", login: "smsunarto" },
+      },
+    ]);
+
+    expect(parseExactHeadPullRequest(rawWithUnrelatedDeletedFork, HEAD)).toEqual({
+      number: 300,
+      title: "Target PR",
+      url: "https://github.com/smsunarto/bb-plugins/pull/300",
+      state: "draft",
+      baseBranch: "main",
+      headSha: HEAD,
+      headBranch: "scott/bbp-185",
+      headOwner: "smsunarto",
+    });
+
+    // When the matching PR itself comes from a deleted fork, empty strings normalize
+    // to absent fields so buildSourceControlLink falls back to pr.url.
+    const deletedForkMatch = parseExactHeadPullRequest(rawWithUnrelatedDeletedFork, OTHER_HEAD);
+    expect(deletedForkMatch).toEqual({
+      number: 101,
+      title: "Old deleted-fork PR",
+      url: "https://github.com/smsunarto/bb-plugins/pull/101",
+      state: "open",
+      baseBranch: "main",
+      headSha: OTHER_HEAD,
+    });
+    expect(
+      buildSourceControlLink({
+        path: "pr",
+        head: OTHER_HEAD,
+        targetBranch: "main",
+        repo: "smsunarto/bb-plugins",
+        pr: deletedForkMatch,
+        sourceControlKey: null,
+      }),
+    ).toEqual({
+      kind: "external",
+      href: "https://github.com/smsunarto/bb-plugins/pull/101",
+      label: "PR #101",
+    });
   });
 
   test("githubCompareUrl validates repo via SAFE_REPO_RE and percent-encodes segments", () => {
@@ -214,7 +431,7 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
     ).toBe(false);
   });
 
-  test("buildSourceControlLink and buildReviewLink handle PR, PR fallback, direct pinned compare, message, task, and null", () => {
+  test("buildSourceControlLink and buildReviewLink handle PR, PR fallback without headOwner/headBranch, direct compare, message, none marker, task, and null", () => {
     const prWithBranch: ShipPullRequest = {
       number: 300,
       title: "Ship links",
@@ -231,7 +448,6 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
         head: HEAD,
         targetBranch: "main",
         repo: "smsunarto/bb-plugins",
-        crewBranch: null,
         pr: prWithBranch,
         sourceControlKey: null,
       }),
@@ -242,15 +458,30 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
       label: "PR #300",
     });
 
-    // PR with no deterministic key falls back to GitHub PR URL.
+    // Missing headOwner falls back to GitHub PR URL even when headBranch exists.
+    expect(
+      buildSourceControlLink({
+        path: "pr",
+        head: HEAD,
+        targetBranch: "main",
+        repo: "basecamp/omarchy",
+        pr: { ...prWithBranch, headOwner: null },
+        sourceControlKey: null,
+      }),
+    ).toEqual({
+      kind: "external",
+      href: "https://github.com/smsunarto/bb-plugins/pull/300",
+      label: "PR #300",
+    });
+
+    // Missing headBranch falls back to GitHub PR URL.
     expect(
       buildSourceControlLink({
         path: "pr",
         head: HEAD,
         targetBranch: "main",
         repo: "smsunarto/bb-plugins",
-        crewBranch: null,
-        pr: { ...prWithBranch, headBranch: null, headOwner: null },
+        pr: { ...prWithBranch, headBranch: null },
         sourceControlKey: null,
       }),
     ).toEqual({
@@ -266,7 +497,6 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
         head: HEAD,
         targetBranch: "release/1.0",
         repo: "smsunarto/bb-plugins",
-        crewBranch: "scott/direct",
         pr: null,
         sourceControlKey: "gh:smsunarto/bb-plugins:smsunarto:scott/direct",
       }),
@@ -285,11 +515,16 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
       }),
     ).toEqual({ kind: "message", projectId: "proj_cap", threadId: "thr_cap", seq: 12 });
 
+    expect(visibleMessageSeq(MESSAGE_SEQ_NONE)).toBeNull();
+    expect(visibleMessageSeq(null)).toBeNull();
+    expect(visibleMessageSeq(0)).toBe(0);
+
+    // MESSAGE_SEQ_NONE (-1) falls back to task detail page.
     expect(
       buildReviewLink({
         captainId: "thr_cap",
         captainProjectId: "proj_cap",
-        messageSeq: null,
+        messageSeq: MESSAGE_SEQ_NONE,
         taskKey: "BBP-185",
       }),
     ).toEqual({
@@ -320,82 +555,309 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
       false,
     );
   });
+});
 
-  test("extractTurnTerminalAgentMessages keeps only top-level, non-suppressed, turn-terminal messages", () => {
-    const messages = extractTurnTerminalAgentMessages([
-      // Turn 1: subagent message + mid-turn narration + tool call + suppressed + final terminal message
-      { type: "turn/started", seq: 10, createdAt: 1000, data: {} },
-      {
-        type: "item/completed",
-        seq: 11,
-        createdAt: 1100,
-        data: {
-          item: { type: "agentMessage", parentToolCallId: "tc_sub", text: "Subagent BBP-185" },
-        },
-      },
-      {
-        type: "item/completed",
-        seq: 12,
-        createdAt: 1200,
-        parentToolCallId: "tc_sub2",
-        data: { item: { type: "agentMessage", text: "Row-level subagent BBP-185" } },
-      },
-      {
-        type: "item/completed",
-        seq: 13,
-        createdAt: 1300,
-        data: { item: { type: "agentMessage", text: "Mid-turn BBP-185 before tool call" } },
-      },
-      {
-        type: "item/completed",
-        seq: 14,
-        createdAt: 1400,
-        data: { item: { type: "commandExecution", command: "bb tasks show BBP-185" } },
-      },
-      {
-        type: "item/completed",
-        seq: 15,
-        createdAt: 1500,
-        data: {
-          item: {
-            type: "agentMessage",
-            presentation: { suppress: true },
-            text: "Suppressed BBP-185",
-          },
-        },
-      },
-      {
-        type: "item/completed",
-        seq: 16,
-        createdAt: 1600,
-        data: { item: { type: "agentMessage", text: "Final top-level BBP-185 reply" } },
-      },
-      // Subagent turn/completed must not affect top-level turn
-      { type: "turn/completed", seq: 17, createdAt: 1650, parentToolCallId: "tc_sub", data: {} },
-      { type: "turn/completed", seq: 18, createdAt: 1700, data: {} },
-      // Turn 2: narration followed by tool call with NO final reply -> must NOT match
-      { type: "turn/started", seq: 20, createdAt: 2000, data: {} },
-      {
-        type: "item/completed",
-        seq: 21,
-        createdAt: 2100,
-        data: { item: { type: "agentMessage", text: "Checking BBP-186..." } },
-      },
-      {
-        type: "item/completed",
-        seq: 22,
-        createdAt: 2200,
-        data: { item: { type: "mcpToolCall", tool: "check" } },
-      },
-      { type: "turn/completed", seq: 23, createdAt: 2300, data: {} },
-    ]);
+describe("timeline-based message resolution", () => {
+  test("ignores a subagent turn mid-way (nested children, delegation childRows, and parentToolCallId) and selects the top-level terminal message", () => {
+    const ask = { id: "a1", taskKey: "BBP-185", askedAt: 1_000 };
+    const timeline: TimelineSnapshotLike = {
+      rows: [
+        turnRow("turn_1", {
+          status: "completed",
+          seqStart: 8,
+          seqEnd: 15,
+          startedAt: 900,
+          completedAt: 1_200,
+          children: [
+            assistantRow("turn_sub", {
+              seq: 11,
+              createdAt: 1_020,
+              text: "Subagent nested BBP-185 summary",
+            }),
+          ],
+        }),
+        workRow("turn_1", {
+          seq: 12,
+          createdAt: 1_040,
+          workKind: "delegation",
+          status: "completed",
+          childRows: [
+            assistantRow("turn_sub", {
+              seq: 13,
+              createdAt: 1_050,
+              text: "Delegation child BBP-185 summary",
+            }),
+          ],
+        }),
+        assistantRow("turn_1", {
+          seq: 14,
+          createdAt: 1_060,
+          parentToolCallId: "tc_sub",
+          text: "Subagent top-level leaked BBP-185",
+        }),
+        assistantRow("turn_1", {
+          seq: 16,
+          createdAt: 1_150,
+          text: "Ready to ship BBP-185 (PR #300).",
+        }),
+      ],
+    };
 
-    expect(messages).toEqual([{ seq: 16, createdAt: 1600, text: "Final top-level BBP-185 reply" }]);
+    expect(resolveShipAskMessageFromTimeline(timeline, ask)).toBe(16);
+  });
+
+  test("mutation check: subagent filter rejects subagent-only match (parentToolCallId and nested children)", () => {
+    const ask = { id: "a1", taskKey: "BBP-185", askedAt: 1_000 };
+
+    // Only a row carrying parentToolCallId mentions BBP-185; no root reply follows it.
+    // Removing the parentToolCallId check in isSubagentTimelineRow fails this test!
+    const parentToolCallOnly: TimelineSnapshotLike = {
+      rows: [
+        turnRow("turn_1", {
+          status: "completed",
+          seqStart: 10,
+          seqEnd: 12,
+          startedAt: 900,
+          completedAt: 1_200,
+        }),
+        assistantRow("turn_1", {
+          seq: 13,
+          createdAt: 1_100,
+          parentToolCallId: "tc_sub",
+          text: "Subagent report for BBP-185",
+        }),
+      ],
+    };
+    expect(resolveShipAskMessageFromTimeline(parentToolCallOnly, ask)).toBe(MESSAGE_SEQ_NONE);
+
+    // Only a nested child inside turn.children mentions BBP-185; root reply is unrelated.
+    const nestedChildOnly: TimelineSnapshotLike = {
+      rows: [
+        turnRow("turn_1", {
+          status: "completed",
+          seqStart: 10,
+          seqEnd: 12,
+          startedAt: 900,
+          completedAt: 1_200,
+          children: [
+            assistantRow("turn_sub", {
+              seq: 11,
+              createdAt: 1_050,
+              text: "Subagent report for BBP-185",
+            }),
+          ],
+        }),
+        assistantRow("turn_1", {
+          seq: 14,
+          createdAt: 1_150,
+          text: "All clear.",
+        }),
+      ],
+    };
+    expect(resolveShipAskMessageFromTimeline(nestedChildOnly, ask)).toBe(MESSAGE_SEQ_NONE);
+  });
+
+  test("keeps terminal assistant message when followed by trailing reasoning or suppressed items", () => {
+    const ask = { id: "a1", taskKey: "BBP-185", askedAt: 1_000 };
+    const timeline: TimelineSnapshotLike = {
+      rows: [
+        turnRow("turn_1", {
+          status: "completed",
+          seqStart: 10,
+          seqEnd: 19,
+          startedAt: 900,
+          completedAt: 1_300,
+        }),
+        assistantRow("turn_1", {
+          seq: 20,
+          createdAt: 1_200,
+          text: "Ready to ship BBP-185.",
+        }),
+        systemRow("turn_1", {
+          seq: 21,
+          createdAt: 1_250,
+          systemKind: "operation",
+          operationKind: "reasoning",
+          status: "completed",
+        }),
+        workRow("turn_1", {
+          seq: 22,
+          createdAt: 1_260,
+          status: "completed",
+          suppress: true,
+        }),
+        assistantRow("turn_1", {
+          seq: 23,
+          createdAt: 1_270,
+          text: "Suppressed trailing note",
+          suppress: true,
+        }),
+      ],
+    };
+
+    expect(resolveShipAskMessageFromTimeline(timeline, ask)).toBe(20);
+  });
+
+  test("mutation check: suppress filter rejects suppressed-only assistant match", () => {
+    const ask = { id: "a1", taskKey: "BBP-185", askedAt: 1_000 };
+    // The ONLY assistant row mentioning BBP-185 is suppressed, with nothing after it.
+    // Removing isSuppressedTimelineRow fails this test!
+    const timeline: TimelineSnapshotLike = {
+      rows: [
+        turnRow("turn_1", {
+          status: "completed",
+          seqStart: 10,
+          seqEnd: 12,
+          startedAt: 900,
+          completedAt: 1_200,
+        }),
+        assistantRow("turn_1", {
+          seq: 13,
+          createdAt: 1_150,
+          text: "Suppressed BBP-185 message",
+          suppress: true,
+        }),
+      ],
+    };
+
+    expect(resolveShipAskMessageFromTimeline(timeline, ask)).toBe(MESSAGE_SEQ_NONE);
+  });
+
+  test("does not count failed, interrupted, or pending turns; waits for the next completed turn", () => {
+    const ask = { id: "a1", taskKey: "BBP-185", askedAt: 1_000 };
+
+    const failedTimeline: TimelineSnapshotLike = {
+      rows: [
+        turnRow("turn_err", {
+          status: "error",
+          seqStart: 10,
+          seqEnd: 12,
+          startedAt: 1_010,
+          completedAt: 1_100,
+        }),
+        assistantRow("turn_err", {
+          seq: 11,
+          createdAt: 1_050,
+          text: "Starting BBP-185 presentation...",
+        }),
+        systemRow("turn_err", {
+          seq: 12,
+          createdAt: 1_100,
+          systemKind: "error",
+          status: "error",
+        }),
+      ],
+    };
+    expect(extractCompletedTimelineTurns(failedTimeline)).toEqual([]);
+    expect(resolveShipAskMessageFromTimeline(failedTimeline, ask)).toBeNull();
+
+    const interruptedTimeline: TimelineSnapshotLike = {
+      rows: [
+        turnRow("turn_int", {
+          status: "interrupted",
+          seqStart: 15,
+          seqEnd: 17,
+          startedAt: 1_110,
+          completedAt: 1_200,
+        }),
+        assistantRow("turn_int", {
+          seq: 16,
+          createdAt: 1_150,
+          text: "Partial BBP-185",
+        }),
+      ],
+    };
+    expect(resolveShipAskMessageFromTimeline(interruptedTimeline, ask)).toBeNull();
+
+    const pendingTimeline: TimelineSnapshotLike = {
+      rows: [
+        workRow("turn_pend", { seq: 20, createdAt: 1_250, status: "pending" }),
+        assistantRow("turn_pend", { seq: 21, createdAt: 1_260, text: "Streaming BBP-185" }),
+      ],
+    };
+    expect(resolveShipAskMessageFromTimeline(pendingTimeline, ask)).toBeNull();
+
+    // Once a completed turn finishes after those failures, it IS selected.
+    const recoveredTimeline: TimelineSnapshotLike = {
+      rows: [
+        ...failedTimeline.rows,
+        ...interruptedTimeline.rows,
+        turnRow("turn_ok", {
+          status: "completed",
+          seqStart: 30,
+          seqEnd: 34,
+          startedAt: 1_300,
+          completedAt: 1_400,
+        }),
+        assistantRow("turn_ok", {
+          seq: 35,
+          createdAt: 1_390,
+          text: "Ready to ship BBP-185.",
+        }),
+      ],
+    };
+    expect(resolveShipAskMessageFromTimeline(recoveredTimeline, ask)).toBe(35);
+  });
+
+  test("marks asks as MESSAGE_SEQ_NONE when the first completed turn omits task/ask or when the ask predates the timeline window", () => {
+    const ask = { id: "a1", taskKey: "BBP-185", askedAt: 1_000 };
+
+    // First completed turn omits BBP-185; a later unrelated turn mentions BBP-185.
+    // Must return MESSAGE_SEQ_NONE and NEVER pick the later turn!
+    const twoTurns: TimelineSnapshotLike = {
+      rows: [
+        turnRow("turn_1", {
+          status: "completed",
+          seqStart: 10,
+          seqEnd: 12,
+          startedAt: 950,
+          completedAt: 1_100,
+        }),
+        assistantRow("turn_1", {
+          seq: 13,
+          createdAt: 1_090,
+          text: "Opened a ship ask; moving on to the next task.",
+        }),
+        turnRow("turn_2", {
+          status: "completed",
+          seqStart: 20,
+          seqEnd: 22,
+          startedAt: 2_000,
+          completedAt: 2_100,
+        }),
+        assistantRow("turn_2", {
+          seq: 23,
+          createdAt: 2_090,
+          text: "Routine check: BBP-185 is still snoozed.",
+        }),
+      ],
+    };
+    expect(resolveShipAskMessageFromTimeline(twoTurns, ask)).toBe(MESSAGE_SEQ_NONE);
+
+    // Pre-existing ask older than the paged timeline window gets MESSAGE_SEQ_NONE immediately.
+    const pagedWindow: TimelineSnapshotLike = {
+      rows: [
+        turnRow("turn_99", {
+          status: "completed",
+          seqStart: 900,
+          seqEnd: 910,
+          startedAt: 50_000,
+          completedAt: 50_100,
+        }),
+        assistantRow("turn_99", {
+          seq: 911,
+          createdAt: 50_090,
+          text: "Weekly sweep: BBP-185 still open.",
+        }),
+      ],
+      timelinePage: { olderCursor: { anchorId: "root:msg_899", anchorSeq: 899 } },
+    };
+    expect(resolveShipAskMessageFromTimeline(pagedWindow, ask)).toBe(MESSAGE_SEQ_NONE);
   });
 });
 
-describe("ship-ask link persistence, bounds, and evict race", () => {
-  test("PR path derives deterministic ChangeKey without RPCs, falls back to task page before idle, persists seq once on idle, and never rescans", async () => {
+describe("ship-ask link persistence, coalescing, signal, and evict race", () => {
+  test("PR path derives deterministic ChangeKey, falls back to task page before idle, persists seq once on idle, and never rescans", async () => {
     const pr: ShipPullRequest = {
       number: 297,
       title: "Ship-ask links",
@@ -437,7 +899,7 @@ describe("ship-ask link persistence, bounds, and evict race", () => {
     const ask = host.server.store.ask("a1")!;
     expect(ask.messageSeq).toBeNull();
 
-    // Before Captain finishes replying, shipReview falls back to task detail page with 0 event scans.
+    // Before Captain finishes replying, shipReview falls back to task detail page with 0 timeline reads.
     const beforeIdle = (await host.callRpc("shipReview", {
       captainId,
       askId: "a1",
@@ -456,52 +918,60 @@ describe("ship-ask link persistence, bounds, and evict race", () => {
         href: "/plugins/scott-tasks/tasks/task/BBPLUGINS-10",
       },
     });
-    expect(host.eventListCalls).toHaveLength(0);
+    expect(host.timelineCalls).toHaveLength(0);
 
-    // Emit pre-ask message, subagent message, mid-turn message + tool, and final presenting message.
-    host.events.set(captainId, [
-      {
-        type: "item/completed",
-        seq: 5,
-        createdAt: ask.askedAt - 500,
-        data: { item: { type: "agentMessage", text: "Earlier BBPLUGINS-10 note" } },
-      },
-      { type: "turn/started", seq: 8, createdAt: ask.askedAt - 100, data: {} },
-      {
-        type: "item/completed",
-        seq: 9,
-        createdAt: ask.askedAt + 10,
-        data: {
-          item: { type: "agentMessage", parentToolCallId: "tc_1", text: "Subagent BBPLUGINS-10" },
-        },
-      },
-      {
-        type: "item/completed",
-        seq: 10,
-        createdAt: ask.askedAt + 20,
-        data: { item: { type: "agentMessage", text: "Fetching details for BBPLUGINS-10..." } },
-      },
-      {
-        type: "item/completed",
-        seq: 11,
-        createdAt: ask.askedAt + 30,
-        data: { item: { type: "commandExecution", command: "bb tasks show BBPLUGINS-10" } },
-      },
-      {
-        type: "item/completed",
-        seq: 12,
-        createdAt: ask.askedAt + 50,
-        data: { item: { type: "agentMessage", text: "Ready to ship BBPLUGINS-10 (PR #297)." } },
-      },
-      { type: "turn/completed", seq: 13, createdAt: ask.askedAt + 60, data: {} },
-    ]);
+    // Timeline has an earlier completed turn, plus the presenting turn with a mid-way subagent and trailing reasoning.
+    host.timelines.set(captainId, {
+      rows: [
+        turnRow("turn_old", {
+          status: "completed",
+          seqStart: 1,
+          seqEnd: 4,
+          startedAt: ask.askedAt - 900,
+          completedAt: ask.askedAt - 500,
+        }),
+        assistantRow("turn_old", {
+          seq: 5,
+          createdAt: ask.askedAt - 510,
+          text: "Earlier BBPLUGINS-10 note",
+        }),
+        turnRow("turn_present", {
+          status: "completed",
+          seqStart: 8,
+          seqEnd: 11,
+          startedAt: ask.askedAt - 100,
+          completedAt: ask.askedAt + 60,
+          children: [
+            assistantRow("turn_sub", {
+              seq: 9,
+              createdAt: ask.askedAt + 10,
+              text: "Subagent BBPLUGINS-10",
+            }),
+          ],
+        }),
+        assistantRow("turn_present", {
+          seq: 12,
+          createdAt: ask.askedAt + 50,
+          text: "Ready to ship BBPLUGINS-10 (PR #297).",
+        }),
+        systemRow("turn_present", {
+          seq: 13,
+          createdAt: ask.askedAt + 55,
+          systemKind: "operation",
+          operationKind: "reasoning",
+          status: "completed",
+        }),
+      ],
+    });
 
     await host.harness.behavior.emitThreadEvent("thread.idle", {
       thread: { id: captainId, parentThreadId: null },
       lastAssistantText: "Ready to ship BBPLUGINS-10 (PR #297).",
     } as never);
 
-    expect(host.eventListCalls).toHaveLength(1);
+    expect(host.timelineCalls).toHaveLength(1);
+    expect(host.timelineCalls[0]?.includeNestedRows).toBe("false");
+    expect(host.timelineCalls[0]?.signal).toBeInstanceOf(AbortSignal);
     expect(host.server.store.ask("a1")?.messageSeq).toBe(12);
 
     const afterIdle = (await host.callRpc("shipReview", {
@@ -522,24 +992,208 @@ describe("ship-ask link persistence, bounds, and evict race", () => {
     expect(asks.items[0]?.messageSeq).toBe(12);
     expect(asks.items[0]?.captainProjectId).toBe(captainHomeProject);
 
-    // Subsequent unrelated thread.idle and later shipReview calls NEVER rescan or overwrite seq 12.
-    host.events.get(captainId)!.push(
-      { type: "turn/started", seq: 20, createdAt: ask.askedAt + 5_000, data: {} },
-      {
-        type: "item/completed",
-        seq: 21,
+    // Subsequent unrelated thread.idle NEVER rescans or overwrites seq 12.
+    host.timelines.get(captainId)!.rows.push(
+      turnRow("turn_later", {
+        status: "completed",
+        seqStart: 20,
+        seqEnd: 21,
+        startedAt: ask.askedAt + 5_000,
+        completedAt: ask.askedAt + 5_200,
+      }),
+      assistantRow("turn_later", {
+        seq: 22,
         createdAt: ask.askedAt + 5_100,
-        data: { item: { type: "agentMessage", text: "Later routine mentioning BBPLUGINS-10" } },
-      },
-      { type: "turn/completed", seq: 22, createdAt: ask.askedAt + 5_200, data: {} },
+        text: "Later routine mentioning BBPLUGINS-10",
+      }),
     );
     await host.harness.behavior.emitThreadEvent("thread.idle", {
       thread: { id: captainId, parentThreadId: null },
       lastAssistantText: "Later routine mentioning BBPLUGINS-10",
     } as never);
 
-    expect(host.eventListCalls).toHaveLength(1);
+    expect(host.timelineCalls).toHaveLength(1);
     expect(host.server.store.ask("a1")?.messageSeq).toBe(12);
+  });
+
+  test("unmatched first completed turn permanently stores MESSAGE_SEQ_NONE so later unrelated turns never relink or rescan", async () => {
+    const host = await captainHost({ shipData: makeProvider() });
+    const captainId = await newCaptain(host);
+    writeRepoDoc(host, captainId, "smsunarto/bb-plugins");
+
+    const task = host.addTask("BBPLUGINS-13", {
+      title: "Unmatched turn test",
+      description: "Target branch: main\nRemote: direct ship",
+    });
+    const impl = host.addThread({
+      id: "thr_impl13",
+      parentThreadId: captainId,
+      environmentBranchName: "scott/unmatched",
+    });
+    host.attach(task.id, impl.id, "Implement");
+
+    const verdict = await host.harness.behavior.runCli(
+      ["verdict", "BBPLUGINS-13", "review", "passed", "--head", HEAD, "--ship", "--json"],
+      { threadId: captainId },
+    );
+    expect(verdict.exitCode).toBe(0);
+    const ask = host.server.store.ask("a1")!;
+
+    // First completed turn does NOT name BBPLUGINS-13 or a1.
+    host.timelines.set(captainId, {
+      rows: [
+        turnRow("turn_1", {
+          status: "completed",
+          seqStart: 10,
+          seqEnd: 11,
+          startedAt: ask.askedAt - 50,
+          completedAt: ask.askedAt + 50,
+        }),
+        assistantRow("turn_1", {
+          seq: 12,
+          createdAt: ask.askedAt + 40,
+          text: "Ship ask is open in the banner.",
+        }),
+      ],
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: { id: captainId, parentThreadId: null },
+    } as never);
+
+    expect(host.timelineCalls).toHaveLength(1);
+    expect(host.server.store.ask("a1")?.messageSeq).toBe(MESSAGE_SEQ_NONE);
+
+    // Public asks + shipReview RPCs expose task-page fallback, never -1.
+    const asks = (await host.callRpc("asks", { captainId })) as {
+      items: { id: string; messageSeq?: number | null }[];
+    };
+    expect(asks.items[0]?.messageSeq).toBeUndefined();
+    const review = (await host.callRpc("shipReview", {
+      captainId,
+      askId: "a1",
+    })) as ShipReviewResult;
+    expect(review.links?.review).toEqual({
+      kind: "task",
+      taskKey: "BBPLUGINS-13",
+      href: "/plugins/scott-tasks/tasks/task/BBPLUGINS-13",
+    });
+
+    // Later unrelated turn mentions BBPLUGINS-13 -> must NOT rescan or relink!
+    host.timelines.get(captainId)!.rows.push(
+      turnRow("turn_2", {
+        status: "completed",
+        seqStart: 30,
+        seqEnd: 31,
+        startedAt: ask.askedAt + 10_000,
+        completedAt: ask.askedAt + 10_100,
+      }),
+      assistantRow("turn_2", {
+        seq: 32,
+        createdAt: ask.askedAt + 10_080,
+        text: "Routine: BBPLUGINS-13 is still snoozed; moving on.",
+      }),
+    );
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: { id: captainId, parentThreadId: null },
+    } as never);
+
+    expect(host.timelineCalls).toHaveLength(1);
+    expect(host.server.store.ask("a1")?.messageSeq).toBe(MESSAGE_SEQ_NONE);
+  });
+
+  test("coalesces concurrent thread.idle events and passes lifetime.signal", async () => {
+    const host = await captainHost({ shipData: makeProvider() });
+    const captainId = await newCaptain(host);
+    writeRepoDoc(host, captainId, "smsunarto/bb-plugins");
+
+    const task = host.addTask("BBPLUGINS-14", {
+      title: "Coalesce idle test",
+      description: "Target branch: main\nRemote: direct ship",
+    });
+    const impl = host.addThread({
+      id: "thr_impl14",
+      parentThreadId: captainId,
+      environmentBranchName: "scott/coalesce",
+    });
+    host.attach(task.id, impl.id, "Implement");
+
+    const verdict = await host.harness.behavior.runCli(
+      ["verdict", "BBPLUGINS-14", "review", "passed", "--head", HEAD, "--ship", "--json"],
+      { threadId: captainId },
+    );
+    expect(verdict.exitCode).toBe(0);
+    const ask = host.server.store.ask("a1")!;
+
+    // First pass sees a failed turn (so a1 remains null); while held, two more idles arrive.
+    // The coalesced loop must run exactly 1 follow-up pass (2 timeline calls total, not 3)
+    // and link a1 once the recovered turn completes.
+    host.timelines.set(captainId, {
+      rows: [
+        turnRow("turn_err", {
+          status: "error",
+          seqStart: 10,
+          seqEnd: 11,
+          startedAt: ask.askedAt + 10,
+          completedAt: ask.askedAt + 20,
+        }),
+      ],
+    });
+    const gate = deferred();
+    const firstCallStarted = deferred();
+    host.timelineHold.gate = gate.promise;
+    host.timelineHold.onCall = () => {
+      if (host.timelineCalls.length === 1) {
+        firstCallStarted.resolve();
+      } else if (host.timelineCalls.length === 2) {
+        host.timelines.set(captainId, {
+          rows: [
+            turnRow("turn_ok", {
+              status: "completed",
+              seqStart: 20,
+              seqEnd: 21,
+              startedAt: ask.askedAt + 50,
+              completedAt: ask.askedAt + 80,
+            }),
+            assistantRow("turn_ok", {
+              seq: 22,
+              createdAt: ask.askedAt + 75,
+              text: "Ready to ship BBPLUGINS-14.",
+            }),
+          ],
+        });
+      }
+    };
+
+    const idle1 = host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: { id: captainId, parentThreadId: null },
+    } as never);
+    await firstCallStarted.promise;
+
+    // Two concurrent idles arrive while the first timeline call is still in flight.
+    const idle2 = host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: { id: captainId, parentThreadId: null },
+    } as never);
+    const idle3 = host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: { id: captainId, parentThreadId: null },
+    } as never);
+
+    // Still only 1 in-flight timeline read while held!
+    expect(host.timelineCalls).toHaveLength(1);
+    const observedSignal = host.timelineCalls[0]?.signal;
+    expect(observedSignal).toBeInstanceOf(AbortSignal);
+    expect(observedSignal?.aborted).toBe(false);
+
+    host.timelineHold.gate = null;
+    gate.resolve();
+    await Promise.all([idle1, idle2, idle3]);
+
+    // Call 1 saw turn_err; idle2 + idle3 coalesced into exactly 1 follow-up call (call 2).
+    expect(host.timelineCalls).toHaveLength(2);
+    expect(host.server.store.ask("a1")?.messageSeq).toBe(22);
+
+    // Plugin reload aborts the previous lifetime.signal.
+    await host.reload();
+    expect(observedSignal?.aborted).toBe(true);
   });
 
   test("Direct path returns pinned GitHub compare link with zero cross-plugin RPCs", async () => {
@@ -650,15 +1304,22 @@ describe("ship-ask link persistence, bounds, and evict race", () => {
     await firstChecksStarted;
 
     // While first shipReview is still in-flight, Captain finishes its presenting reply.
-    host.events.set(captainId, [
-      {
-        type: "item/completed",
-        seq: 33,
-        createdAt: ask.askedAt + 100,
-        data: { item: { type: "agentMessage", text: "Presenting BBPLUGINS-12 for ship." } },
-      },
-      { type: "turn/completed", seq: 34, createdAt: ask.askedAt + 120, data: {} },
-    ]);
+    host.timelines.set(captainId, {
+      rows: [
+        turnRow("turn_present", {
+          status: "completed",
+          seqStart: 30,
+          seqEnd: 32,
+          startedAt: ask.askedAt - 50,
+          completedAt: ask.askedAt + 120,
+        }),
+        assistantRow("turn_present", {
+          seq: 33,
+          createdAt: ask.askedAt + 100,
+          text: "Presenting BBPLUGINS-12 for ship.",
+        }),
+      ],
+    });
     await host.harness.behavior.emitThreadEvent("thread.idle", {
       thread: { id: captainId, parentThreadId: null },
       lastAssistantText: "Presenting BBPLUGINS-12 for ship.",
@@ -699,53 +1360,5 @@ describe("ship-ask link persistence, bounds, and evict race", () => {
       threadId: captainId,
       seq: 33,
     });
-  });
-
-  test("bounded backward scan stops once events pass askedAt", async () => {
-    const pages = new Map<
-      number,
-      { type: string; seq: number; createdAt: number; data: unknown }[]
-    >();
-    const allEvents: { type: string; seq: number; createdAt: number; data: unknown }[] = [];
-    // 250 events: seqs 0..99 are BEFORE askedAt (t < 10_000), seqs 100..249 are AFTER askedAt.
-    for (let seq = 0; seq < 250; seq += 1) {
-      allEvents.push({
-        type: "item/completed",
-        seq,
-        createdAt: seq < 100 ? 5_000 + seq : 10_000 + seq,
-        data: { item: { type: "commandExecution", command: "noop" } },
-      });
-    }
-    pages.set(0, allEvents);
-
-    let listCalls = 0;
-    const bb = {
-      sdk: {
-        threads: {
-          events: {
-            list: async (args: { beforeSeq?: string; limit?: string }) => {
-              listCalls += 1;
-              const before = args.beforeSeq === undefined ? Infinity : Number(args.beforeSeq);
-              const limit = Number(args.limit ?? "100");
-              return allEvents
-                .filter((e) => e.seq < before)
-                .reverse()
-                .slice(0, limit);
-            },
-          },
-        },
-      },
-    } as never;
-    const store = {
-      setAskMessageSeqOnce: () => true,
-    };
-
-    // Page 1 returns seqs 249..150 (all >= 10_000). Page 2 returns seqs 149..50 (passes < 10_000 and stops!).
-    // Page 3 (seqs 49..0) must NEVER be fetched.
-    const persisted = await resolveAndPersistShipAskMessages(bb, store, "thr_cap", [
-      { id: "a1", taskKey: "BBP-185", askedAt: 10_000, messageSeq: null },
-    ]);
-    expect(persisted).toEqual([]);
-    expect(listCalls).toBe(2);
   });
 });

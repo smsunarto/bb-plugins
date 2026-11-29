@@ -471,18 +471,26 @@ export async function captainHost(options: FakeOptions = {}) {
   /** bb's provider-retry decision per thread; absent reads as no decision. */
   const retryDecisions = new Map<string, unknown>();
   /** Thread events per thread, oldest first, as `threads.events.list` serves them. */
-  const events = new Map<
+  const events = new Map<string, { type: string; createdAt: number; data: unknown }[]>();
+  /** Rendered timelines per thread, as `threads.timeline` serves them. */
+  const timelines = new Map<
     string,
-    { type: string; seq?: number; createdAt: number; parentToolCallId?: string; data: unknown }[]
+    {
+      rows: unknown[];
+      timelinePage?: { olderCursor: { anchorId: string; anchorSeq: number } | null };
+      activeThinking?: unknown;
+      activeWorkflows?: { turnId?: string | null }[];
+      activeBackgroundCommands?: { turnId?: string | null }[];
+    }
   >();
-  /** Recorded `threads.events.list` calls for scan-bound assertions. */
-  const eventListCalls: {
+  /** Recorded `threads.timeline` calls for coalescing, signal, and scan-bound assertions. */
+  const timelineCalls: {
     threadId: string;
-    types?: readonly string[];
-    order?: "asc" | "desc";
-    beforeSeq?: string;
-    limit?: string;
+    includeNestedRows?: string;
+    signal?: AbortSignal;
   }[] = [];
+  /** While set, `threads.timeline` waits for it (or aborts if `signal` fires). */
+  const timelineHold: { gate: Promise<void> | null; onCall?: () => void } = { gate: null };
   /** Threads whose archive fails. */
   const archiveFails = new Set<string>();
   const threads = new Map<string, Thread>();
@@ -1128,29 +1136,58 @@ export async function captainHost(options: FakeOptions = {}) {
             threadId,
             types,
             order,
-            beforeSeq,
-            limit,
           }: {
             threadId: string;
             types?: readonly string[];
             order?: "asc" | "desc";
-            beforeSeq?: string;
-            limit?: string;
           }) => {
-            eventListCalls.push({ threadId, types, order, beforeSeq, limit });
-            const before = beforeSeq === undefined ? null : Number(beforeSeq);
-            const max = limit === undefined ? null : Number(limit);
-            let rows = (events.get(threadId) ?? [])
+            const rows = (events.get(threadId) ?? [])
+              .filter((event) => types === undefined || types.includes(event.type))
               .map((event, index) =>
                 Object.assign({ id: `evt_${index}`, threadId, seq: index }, event),
-              )
-              .filter((event) => types === undefined || types.includes(event.type))
-              .filter((event) => before === null || event.seq < before);
-            if (order === "desc") rows = rows.reverse();
-            if (max !== null && Number.isFinite(max)) rows = rows.slice(0, max);
-            return rows as never;
+              );
+            return (order === "desc" ? rows.reverse() : rows) as never;
           },
         } as never,
+        timeline: async ({
+          threadId,
+          includeNestedRows,
+          signal,
+        }: {
+          threadId: string;
+          includeNestedRows?: string;
+          signal?: AbortSignal;
+        }) => {
+          timelineCalls.push({ threadId, includeNestedRows, signal });
+          timelineHold.onCall?.();
+          if (timelineHold.gate !== null) {
+            await new Promise<void>((resolve, reject) => {
+              if (signal?.aborted) {
+                reject(signal.reason ?? new Error("aborted"));
+                return;
+              }
+              const onAbort = () => reject(signal?.reason ?? new Error("aborted"));
+              signal?.addEventListener("abort", onAbort, { once: true });
+              void timelineHold.gate?.then(() => {
+                signal?.removeEventListener("abort", onAbort);
+                resolve();
+              });
+            });
+          }
+          const entry = timelines.get(threadId);
+          return {
+            rows: entry?.rows ?? [],
+            timelinePage: entry?.timelinePage ?? {
+              historySnapshot: "snap_1",
+              olderCursor: null,
+              olderRowsSourceSeqEnd: null,
+              returnedSegmentCount: entry?.rows.length ?? 0,
+            },
+            activeThinking: entry?.activeThinking ?? null,
+            activeWorkflows: entry?.activeWorkflows ?? [],
+            activeBackgroundCommands: entry?.activeBackgroundCommands ?? [],
+          } as never;
+        },
         archive: async ({ threadId }) => {
           if (archiveFails.has(threadId)) throw new Error(`archive of ${threadId} failed`);
           const thread = threads.get(threadId);
@@ -1331,7 +1368,9 @@ export async function captainHost(options: FakeOptions = {}) {
     pool,
     retryDecisions,
     events,
-    eventListCalls,
+    timelines,
+    timelineCalls,
+    timelineHold,
     archiveFails,
     threads,
     threadLists,
