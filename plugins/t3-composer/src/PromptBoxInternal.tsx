@@ -3448,12 +3448,6 @@ export function PromptBoxInternal({
                     />
                   </span>
                   {compactBeforeSend}
-                  {!showCompactLayout && offeredPromptSuggestion !== null ? (
-                    <PromptSuggestionAcceptButton
-                      isPointerCoarse={isPointerCoarse}
-                      onAccept={handleAcceptOfferedPromptSuggestion}
-                    />
-                  ) : null}
                   {!showCompactLayout || showCompactVoiceAction ? (
                     <>
                       {voice && !showVoiceActionGroup && (!showVoiceAsPrimaryAction || showStop) ? (
@@ -3480,6 +3474,12 @@ export function PromptBoxInternal({
                         </VoiceInputButton>
                       ) : null}
                     </>
+                  ) : null}
+                  {offeredPromptSuggestion !== null ? (
+                    <PromptSuggestionAcceptButton
+                      isPointerCoarse={isPointerCoarse}
+                      onAccept={handleAcceptOfferedPromptSuggestion}
+                    />
                   ) : null}
                   <div
                     data-promptbox-submit-group=""

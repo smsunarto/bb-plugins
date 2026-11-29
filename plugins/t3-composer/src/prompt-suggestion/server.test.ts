@@ -553,38 +553,78 @@ describe("registerPromptSuggestions", () => {
     expect(generate).toHaveBeenCalledTimes(4);
   });
 
-  it("invalidates a thread's tag when it is evicted from the bounded pending queue", async () => {
-    let releaseFirst!: () => void;
-    const { harness } = await setupServer({
-      generator: {
-        generate: async (ctx) => {
-          if (ctx.threadId === "thr-a") {
-            await new Promise<void>((resolve) => {
-              releaseFirst = resolve;
-            });
-          }
-          return { text: `Next for ${ctx.threadId}` };
+  it.each([3, 4])(
+    "defers evicted-thread invalidation until the queue drains so %i mounted composers never enter a read loop",
+    async (mountedCount) => {
+      let releaseActive!: () => void;
+      const { harness } = await setupServer({
+        generator: {
+          generate: async (ctx) => {
+            if (ctx.threadId === "thr-active") {
+              await new Promise<void>((resolve) => {
+                releaseActive = resolve;
+              });
+            }
+            return { text: `Next for ${ctx.threadId}` };
+          },
         },
-      },
-    });
-    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+      });
+      await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+      await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-active" });
+      await flushMicrotasks();
 
-    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-a" });
-    await flushMicrotasks();
+      const threads = Array.from({ length: mountedCount }, (_, i) => `thr-m-${i}`);
+      const tagToThread = new Map(
+        threads.map((t) => [JSON.stringify([promptSuggestionTag(t)]), t]),
+      );
+      let seenInvalidations = harness.inspection.experimental_rpcInvalidations.length;
+      const collectInvalidated = () => {
+        const inv = harness.inspection.experimental_rpcInvalidations;
+        const hits: string[] = [];
+        for (; seenInvalidations < inv.length; seenInvalidations += 1) {
+          const hit = tagToThread.get(JSON.stringify(inv[seenInvalidations]));
+          if (hit && !hits.includes(hit)) hits.push(hit);
+        }
+        return hits;
+      };
 
-    const invalidationsBefore = harness.inspection.experimental_rpcInvalidations.length;
-    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-b" });
-    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-c" });
-    // Queue cap is 2: queueing thr-d evicts thr-b and invalidates its tag.
-    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-d" });
+      // While thr-active is in flight, each mounted composer reads once and eviction must NOT loop.
+      const pending = [...threads];
+      let readsWhileBusy = 0;
+      while (pending.length > 0 && readsWhileBusy < 50) {
+        const threadId = pending.shift()!;
+        await harness.behavior.callRpc("promptSuggestion", { threadId });
+        readsWhileBusy += 1;
+        for (const hit of collectInvalidated()) {
+          if (!pending.includes(hit)) pending.push(hit);
+        }
+      }
+      expect(readsWhileBusy).toBe(mountedCount);
 
-    expect(
-      harness.inspection.experimental_rpcInvalidations.slice(invalidationsBefore),
-    ).toContainEqual([promptSuggestionTag("thr-b")]);
+      // Once thr-active finishes, queued threads drain and evicted threads are invalidated once.
+      releaseActive();
+      await flushMicrotasks();
 
-    releaseFirst();
-    await flushMicrotasks();
-  });
+      let totalPostReads = 0;
+      for (let wave = 0; wave < 4; wave += 1) {
+        const toRead = collectInvalidated();
+        if (toRead.length === 0) break;
+        for (const threadId of toRead) {
+          await harness.behavior.callRpc("promptSuggestion", { threadId });
+          totalPostReads += 1;
+        }
+        await flushMicrotasks();
+      }
+
+      // Strictly bounded total reads and every mounted composer receives its suggestion.
+      expect(readsWhileBusy + totalPostReads).toBeLessThanOrEqual(mountedCount * 3);
+      for (const threadId of threads) {
+        expect(await harness.behavior.callRpc("promptSuggestion", { threadId })).toEqual({
+          suggestion: { threadId, turnKey: "6", text: `Next for ${threadId}` },
+        });
+      }
+    },
+  );
 
   it("invalidates all suggestion queries, clears stored assistant text on disable, and bounds LRU", async () => {
     const { harness, getOutput } = await setupServer({ maxCacheSize: 2 });

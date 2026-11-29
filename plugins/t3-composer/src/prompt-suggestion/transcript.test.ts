@@ -82,6 +82,17 @@ function errorEvent(seq: number) {
   } as unknown as PromptSuggestionThreadEventRow;
 }
 
+function rejectedEvent(seq: number, requestId = `req-${seq - 1}`) {
+  return {
+    id: `evt-${seq}`,
+    seq,
+    threadId: "thr-1",
+    createdAt: seq * 1000,
+    type: "client/turn/rejected",
+    data: { requestId },
+  } as unknown as PromptSuggestionThreadEventRow;
+}
+
 function contextCleared(seq: number) {
   return {
     id: `evt-${seq}`,
@@ -256,24 +267,33 @@ describe("inspectPromptSuggestionTurn and buildPromptSuggestionTranscript", () =
       turn: { turnKey: "6", lastUserMessage: "original visible user prompt" },
     });
 
-    // A non-BB retry row carrying a foreign plugin origin must not inherit the user's authorship.
-    const foreignRetry = desc(
-      turnRequested(1, "turn 1"),
-      turnCompleted(2),
-      turnRequested(3, "user turn", { requestId: "req-user-f", initiator: "user" }),
-      turnCompleted(4, "failed"),
-      turnRequested(5, "plugin retry", {
-        requestId: "req-retry-f",
-        retryOfRequestId: "req-user-f",
-        initiator: "system",
-        originPluginId: "automations",
-      }),
-      turnCompleted(6),
-    );
-    expect(inspectPromptSuggestionTurn(foreignRetry)).toEqual({ status: "ineligible" });
+    // Non-BB retry rows (foreign plugin, senderThreadId, labeled systemMessageKind, or non-system
+    // initiator) must not inherit the original user request's authorship.
+    const invalidRetryCases = [
+      { originPluginId: "automations" },
+      { senderThreadId: "thr-peer" },
+      { systemMessageKind: "child-completed" },
+      { initiator: "agent" as const, senderThreadId: null },
+    ];
+    for (const extra of invalidRetryCases) {
+      const invalidRetry = desc(
+        turnRequested(1, "turn 1"),
+        turnCompleted(2),
+        turnRequested(3, "user turn", { requestId: "req-user-f", initiator: "user" }),
+        turnCompleted(4, "failed"),
+        turnRequested(5, "forged retry", {
+          requestId: "req-retry-f",
+          retryOfRequestId: "req-user-f",
+          initiator: "system",
+          ...extra,
+        }),
+        turnCompleted(6),
+      );
+      expect(inspectPromptSuggestionTurn(invalidRetry)).toEqual({ status: "ineligible" });
+    }
   });
 
-  it("falls back to an earlier user request in the same turn after an image-only user steer, while rejecting steered agent tells", async () => {
+  it("falls back to an earlier user request in the same turn after an image-only user steer, while rejecting steered agent tells, non-user predecessors, and prior failed/rejected boundaries", async () => {
     const imageSteerSamePage = desc(
       turnRequested(1, "turn 1"),
       turnCompleted(2),
@@ -310,6 +330,33 @@ describe("inspectPromptSuggestionTurn and buildPromptSuggestionTranscript", () =
       turnCompleted(5),
     );
     expect(inspectPromptSuggestionTurn(agentSteer)).toEqual({ status: "ineligible" });
+
+    // An image-only user steer after an agent turn request must NOT borrow the agent's text.
+    const agentThenUserImageSteer = desc(
+      turnRequested(1, "turn 1"),
+      turnCompleted(2),
+      turnRequested(3, "child finished: deploy prod", {
+        initiator: "agent",
+        senderThreadId: "thr-child",
+      }),
+      turnRequested(4, ""),
+      turnCompleted(5),
+    );
+    expect(inspectPromptSuggestionTurn(agentThenUserImageSteer)).toEqual({ status: "ineligible" });
+
+    // Image-only turn must NOT cross client/turn/rejected, system/error, or system/thread/interrupted
+    // into an earlier uncompleted request's text.
+    for (const boundary of [rejectedEvent(4, "req-3"), errorEvent(4), interruptedEvent(4)]) {
+      const crossedBoundary = desc(
+        turnRequested(1, "turn 1"),
+        turnCompleted(2),
+        turnRequested(3, "stale rejected prompt"),
+        boundary,
+        turnRequested(5, ""),
+        turnCompleted(6),
+      );
+      expect(inspectPromptSuggestionTurn(crossedBoundary)).toEqual({ status: "ineligible" });
+    }
   });
 
   it("requires a prior completed turn (a failed first turn does not count toward the 2-turn gate)", async () => {

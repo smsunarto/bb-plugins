@@ -521,6 +521,8 @@ describe("t3-composer prompt suggestion UI", () => {
     const actionRow = rendered.container.querySelector("[data-promptbox-action-row]");
     const tabButton = actionRow?.querySelector('[data-prompt-suggestion-accept="tab"]');
     expect(tabButton?.textContent).toBe("⇥ Tab");
+    expect(tabButton?.getAttribute("aria-label")).toContain("Tab");
+    expect(tabButton?.nextElementSibling?.hasAttribute("data-promptbox-submit-group")).toBe(true);
 
     await rendered.setComposerText("h");
 
@@ -530,7 +532,7 @@ describe("t3-composer prompt suggestion UI", () => {
     });
   });
 
-  it("renders the 44x44 Use button in the action row on coarse pointers and accepts on tap", async () => {
+  it("renders the Use button in the action row beside Send on coarse pointers and accepts on tap", async () => {
     const { rendered } = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
@@ -548,8 +550,8 @@ describe("t3-composer prompt suggestion UI", () => {
 
     expect(rendered.container.querySelector("[data-prompt-suggestion] button")).toBeNull();
     expect(tapButton.textContent).toBe("Use");
-    expect(tapButton.className).toContain("min-h-11");
-    expect(tapButton.className).toContain("min-w-11");
+    expect(tapButton.getAttribute("aria-label")).toContain("Use");
+    expect(tapButton.nextElementSibling?.hasAttribute("data-promptbox-submit-group")).toBe(true);
 
     fireEvent.click(tapButton);
     await waitFor(() => {

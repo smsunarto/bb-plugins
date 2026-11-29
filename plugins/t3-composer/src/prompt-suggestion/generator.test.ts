@@ -239,13 +239,39 @@ describe("instructions, args, input delimiters, and env allowlist", () => {
         HOME: linkBase,
       }),
     ).toBe(join(linkBase, "mise", "installs", "claude", "latest", "claude"));
+
+    // Also verify the `mise which` fallback preserves symlinked paths without realpath rewriting.
+    const whichShimsDir = join(realBase, "mise-which", "shims");
+    const whichPinnedDir = join(realBase, "mise-which", "installs", "claude", "2.0.0");
+    const whichBinDir = join(realBase, "mise-which-bin");
+    mkdirSync(whichShimsDir, { recursive: true });
+    mkdirSync(whichPinnedDir, { recursive: true });
+    mkdirSync(whichBinDir, { recursive: true });
+    const pinnedViaLink = join(linkBase, "mise-which", "installs", "claude", "2.0.0", "claude");
+    writeFileSync(join(whichPinnedDir, "claude"), "#!/bin/sh\necho ok\n", "utf8");
+    chmodSync(join(whichPinnedDir, "claude"), 0o755);
+    const whichMise = join(whichBinDir, "mise");
+    writeFileSync(
+      whichMise,
+      `#!/bin/sh\nif [ "$1" = "which" ] && [ "$2" = "claude" ]; then printf '%s\\n' ${JSON.stringify(pinnedViaLink)}; exit 0; fi\nexit 1\n`,
+      "utf8",
+    );
+    chmodSync(whichMise, 0o755);
+    symlinkSync(whichMise, join(whichShimsDir, "claude"));
+
+    expect(
+      await resolveClaudeExecutable({
+        PATH: `${join(linkBase, "mise-which", "shims")}${delimiter}${join(linkBase, "mise-which-bin")}`,
+        HOME: linkBase,
+      }),
+    ).toBe(pinnedViaLink);
   });
 });
 
 describe("normalizeSuggestedPrompt and parseClaudeJsonOutput", () => {
-  it("strips C0/DEL/C1 controls, invisible bidi/tag characters, and quotes while preserving joined emoji and VS16", () => {
+  it("strips C0/DEL/C1 controls, invisible format/bidi/tag chars, variation selectors (except VS16), and quotes while preserving joined emoji and VS16", () => {
     const raw =
-      '  "\u0007\u200BRun\u007F the\u0085\u009B\u202E full\u061C test\u{E0001} suite 👨‍👩‍👧 ❤️\nnow\uFEFF"  ';
+      '  "\u0007\u000B\u001B\u00AD\u200BRun\u007F\u200C the\u0085\u009B\u200E\u200F\u202E full\u061C\u2060\uFEFF test\u{E0001}\uFE00\uFE0E\u{E0100} suite 👨‍👩‍👧 ❤️\t\nnow"  ';
     expect(normalizeSuggestedPrompt(raw)).toBe("Run the full test suite 👨‍👩‍👧 ❤️ now");
   });
 

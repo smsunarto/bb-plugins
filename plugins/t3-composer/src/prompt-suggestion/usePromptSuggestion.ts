@@ -179,11 +179,15 @@ export function useAwaitingFreshSuggestion(
     }
     observedFetchIdRef.current = currentId;
     let cancelled = false;
-    void refetch().finally(() => {
-      if (!cancelled) {
-        setTransition((prev) => (prev.id === currentId ? { ...prev, settledId: currentId } : prev));
-      }
-    });
+    void refetch()
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) {
+          setTransition((prev) =>
+            prev.id === currentId ? { ...prev, settledId: currentId } : prev,
+          );
+        }
+      });
     return () => {
       cancelled = true;
     };

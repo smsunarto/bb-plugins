@@ -96,36 +96,13 @@ const ALLOWED_CHILD_ENV_KEYS = [
 ] as const;
 
 const DELIMITER_TAG_PATTERN = /<\/?(?:conversation_tail|user_message|assistant_reply)\b[^>]*>/gi;
-
-// Zero-width/invisible format code points stripped from suggestions (preserving ZWJ U+200D and
-// variation selectors such as VS16 U+FE0F so joined emoji stay intact).
-const DISALLOWED_FORMAT_CODE_POINTS = new Set([
-  0x00ad, 0x061c, 0x200b, 0x200c, 0x200e, 0x200f, 0xfeff,
-]);
-const DISALLOWED_CODE_POINT_RANGES: readonly (readonly [number, number])[] = [
-  [0x00, 0x08],
-  [0x0b, 0x0c],
-  [0x0e, 0x1f],
-  [0x7f, 0x9f],
-  [0x202a, 0x202e],
-  [0x2060, 0x206f],
-  [0xe0000, 0xe007f],
-];
-
-function isDisallowedCodePoint(cp: number): boolean {
-  if (DISALLOWED_FORMAT_CODE_POINTS.has(cp)) return true;
-  return DISALLOWED_CODE_POINT_RANGES.some(([min, max]) => cp >= min && cp <= max);
-}
+// Strip control, invisible format, and variation-selector code points while keeping whitespace
+// (\t, \n, \r), ZWJ (U+200D) for joined emoji, and VS16 (U+FE0F) for emoji presentation.
+const DISALLOWED_SUGGESTION_CHARS =
+  /(?![\t\n\r\u200D])[\p{Cc}\p{Cf}]|[\uFE00-\uFE0E\u{E0100}-\u{E01EF}]/gu;
 
 function stripInvisibleAndControls(raw: string): string {
-  let out = "";
-  for (const ch of raw) {
-    const cp = ch.codePointAt(0);
-    if (cp !== undefined && !isDisallowedCodePoint(cp)) {
-      out += ch;
-    }
-  }
-  return out;
+  return raw.replace(DISALLOWED_SUGGESTION_CHARS, "");
 }
 
 export function readPromptSuggestionSystemPrompt(): string {

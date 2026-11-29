@@ -90,6 +90,7 @@ class PromptSuggestionController {
   private readonly activeThreads = new Set<string>();
   private readonly staleThreads = new Set<string>();
   private readonly evaluatedThreads = new Set<string>();
+  private readonly evictedThreads = new Set<string>();
   // Global concurrency cap of 1 CLI process across the entire server. Held until any spawned
   // child process actually closes so abort/timeout/clearAll never overlap two live children.
   private activeRun: ActiveRun | null = null;
@@ -125,6 +126,7 @@ class PromptSuggestionController {
 
   private markEvaluated(threadId: string) {
     this.staleThreads.delete(threadId);
+    this.evictedThreads.delete(threadId);
     addLruSet(this.evaluatedThreads, threadId, this.maxCacheSize * 2);
   }
 
@@ -162,6 +164,7 @@ class PromptSuggestionController {
     this.abortThreadRun(threadId);
     this.staleThreads.delete(threadId);
     this.evaluatedThreads.delete(threadId);
+    this.evictedThreads.delete(threadId);
     this.dropCachedSuggestion(threadId);
     if (forgetHistory) {
       this.activeThreads.delete(threadId);
@@ -183,6 +186,7 @@ class PromptSuggestionController {
     this.lastRequestedAt.clear();
     this.staleThreads.clear();
     this.evaluatedThreads.clear();
+    this.evictedThreads.clear();
     if (shouldInvalidate) {
       this.invalidateAll();
     }
@@ -216,6 +220,7 @@ class PromptSuggestionController {
     this.activeThreads.add(threadId);
     this.abortThreadRun(threadId);
     this.staleThreads.delete(threadId);
+    this.evictedThreads.delete(threadId);
     // Keep `cache` and `attemptedTurnKey` intact so a non-turn active→idle cycle (such as
     // compaction) can restore the cached suggestion without re-spawning the CLI.
     if (this.enabled) {
@@ -247,16 +252,29 @@ class PromptSuggestionController {
   private requestEvaluation(threadId: string) {
     if (!this.enabled || this.activeThreads.has(threadId)) return;
     if (this.activeRun?.threadId === threadId && !this.activeRun.controller.signal.aborted) return;
+    this.evictedThreads.delete(threadId);
     const existingIndex = this.pendingQueue.indexOf(threadId);
     if (existingIndex !== -1) this.pendingQueue.splice(existingIndex, 1);
     this.pendingQueue.push(threadId);
     while (this.pendingQueue.length > MAX_PENDING_QUEUE) {
       const evicted = this.pendingQueue.shift();
       if (evicted !== undefined) {
-        this.invalidateThread(evicted);
+        // Defer invalidation until the queue drains so mounted composers cannot loop while busy.
+        addLruSet(this.evictedThreads, evicted, this.maxCacheSize * 2);
       }
     }
     this.drainQueue();
+  }
+
+  private flushEvictedThreads() {
+    if (this.evictedThreads.size === 0) return;
+    const evicted = [...this.evictedThreads];
+    this.evictedThreads.clear();
+    for (const threadId of evicted) {
+      if (!this.activeThreads.has(threadId)) {
+        this.invalidateThread(threadId);
+      }
+    }
   }
 
   private popFreshThread(): string | null {
@@ -280,7 +298,10 @@ class PromptSuggestionController {
   private drainQueue() {
     if (!this.enabled || this.activeRun !== null) return;
     const nextThreadId = this.popFreshThread();
-    if (nextThreadId === null) return;
+    if (nextThreadId === null) {
+      this.flushEvictedThreads();
+      return;
+    }
 
     const controller = new AbortController();
     const run: ActiveRun = { threadId: nextThreadId, controller };

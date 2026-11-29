@@ -16,6 +16,7 @@ type ClientTurnRequestedData = Extract<
  */
 export const PROMPT_SUGGESTION_EVENT_TYPES = [
   "client/turn/requested",
+  "client/turn/rejected",
   "turn/completed",
   "system/thread/interrupted",
   "system/error",
@@ -166,6 +167,7 @@ function findLatestCompletedTurn(
 }
 
 function isBbRetryRequest(data: ClientTurnRequestedData): boolean {
+  if (data.initiator !== "system") return false;
   if (typeof data.retryOfRequestId !== "string" || data.retryOfRequestId.length === 0) {
     return false;
   }
@@ -197,6 +199,14 @@ function resolveOriginatingRequest(
   return { status: "resolved", root: current };
 }
 
+function isImageFallbackBoundary(row: PromptSuggestionThreadEventRow): boolean {
+  return (
+    row.type === "client/turn/rejected" ||
+    row.type === "system/error" ||
+    row.type === "system/thread/interrupted"
+  );
+}
+
 function scanPriorEvents(olderEvents: readonly PromptSuggestionThreadEventRow[]): {
   readonly latestTurnRequests: readonly ClientTurnRequestedData[];
   readonly requestsById: Map<string, ClientTurnRequestedData>;
@@ -212,23 +222,14 @@ function scanPriorEvents(olderEvents: readonly PromptSuggestionThreadEventRow[])
 
   for (const row of olderEvents) {
     if (row.type === "client/turn/requested") {
-      if (typeof row.data.requestId === "string" && row.data.requestId.length > 0) {
-        requestsById.set(row.data.requestId, row.data);
-      }
-      if (inLatestTurn) {
-        latestTurnRequests.push(row.data);
-      }
-      continue;
-    }
-
-    if (row.type === "turn/completed") {
-      if (inLatestTurn && latestTurnRequests.length === 0) {
-        crossedWithoutRequest = true;
-      }
+      if (row.data.requestId) requestsById.set(row.data.requestId, row.data);
+      if (inLatestTurn) latestTurnRequests.push(row.data);
+    } else if (isImageFallbackBoundary(row)) {
+      inLatestTurn = inLatestTurn && latestTurnRequests.length === 0;
+    } else if (row.type === "turn/completed") {
+      crossedWithoutRequest ||= inLatestTurn && latestTurnRequests.length === 0;
       inLatestTurn = false;
-      if (row.data.status === "completed") {
-        hasPriorCompletedTurn = true;
-      }
+      hasPriorCompletedTurn ||= row.data.status === "completed";
     }
   }
 
@@ -239,6 +240,15 @@ function scanPriorEvents(olderEvents: readonly PromptSuggestionThreadEventRow[])
     inLatestTurn,
     crossedWithoutRequest,
   };
+}
+
+function requestUserText(
+  request: ClientTurnRequestedData,
+  originRoot: ClientTurnRequestedData,
+): string {
+  return isBbRetryRequest(request)
+    ? joinTextBlocks(originRoot.input)
+    : joinTextBlocks(request.input);
 }
 
 function resolveLatestTurnUserText(
@@ -256,7 +266,7 @@ function resolveLatestTurnUserText(
   if (newestOrigin.status === "missing_parent") return { status: "missing_parent" };
   if (isNonUserTurnRequest(newestOrigin.root)) return { status: "ineligible" };
 
-  const newestText = joinTextBlocks(newestRequest.input) || joinTextBlocks(newestOrigin.root.input);
+  const newestText = requestUserText(newestRequest, newestOrigin.root);
   if (newestText.length > 0) return { status: "found", text: newestText };
 
   // Image-only user steer: fall back to the newest earlier user request in the same turn with text.
@@ -265,7 +275,7 @@ function resolveLatestTurnUserText(
     const origin = resolveOriginatingRequest(candidate, requestsById);
     if (origin.status === "missing_parent") return { status: "missing_parent" };
     if (isNonUserTurnRequest(origin.root)) continue;
-    const candidateText = joinTextBlocks(candidate.input) || joinTextBlocks(origin.root.input);
+    const candidateText = requestUserText(candidate, origin.root);
     if (candidateText.length > 0) return { status: "found", text: candidateText };
   }
   return { status: "empty" };

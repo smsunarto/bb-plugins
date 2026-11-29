@@ -19,14 +19,30 @@ function coarseRules(): CSSStyleRule[] {
   return out;
 }
 
-/** The value the last touch-screen rule naming every `selectors` declares for `property`. */
-function declared(selectors: string[], property: string): string {
-  const rules = coarseRules().filter(
+function topLevelRules(): CSSStyleRule[] {
+  const style = document.createElement("style");
+  style.textContent = readFileSync(join(__dirname, "../app.css"), "utf8");
+  document.head.append(style);
+  const out: CSSStyleRule[] = [];
+  for (const rule of style.sheet!.cssRules) {
+    if (rule instanceof CSSStyleRule) out.push(rule);
+  }
+  style.remove();
+  return out;
+}
+
+function declaredIn(rules: CSSStyleRule[], selectors: string[], property: string): string {
+  const matching = rules.filter(
     (rule) =>
       selectors.every((selector) => rule.selectorText.includes(selector)) &&
       rule.style.getPropertyValue(property) !== "",
   );
-  return rules.at(-1)?.style.getPropertyValue(property) ?? "";
+  return matching.at(-1)?.style.getPropertyValue(property) ?? "";
+}
+
+/** The value the last touch-screen rule naming every `selectors` declares for `property`. */
+function declared(selectors: string[], property: string): string {
+  return declaredIn(coarseRules(), selectors, property);
 }
 
 const ICONS = [
@@ -68,7 +84,38 @@ describe("the action row on touch screens", () => {
     const pill = ["[data-prompt-suggestion-accept-pill]"];
     expect(declared(accept, "height")).toBe("48px");
     expect(declared(accept, "min-width")).toBe("44px");
-    expect(declared(accept, "border-radius")).toBe("2px");
     expect(declared(pill, "height")).toBe("40px");
+  });
+
+  it("keeps the fine-pointer action row single-line while the accept control shows", () => {
+    const rules = topLevelRules();
+    expect(
+      declaredIn(
+        rules,
+        ["[data-promptbox-action-row]:has([data-prompt-suggestion-accept])"],
+        "flex-wrap",
+      ),
+    ).toBe("nowrap");
+    expect(
+      declaredIn(
+        rules,
+        [
+          "[data-promptbox-action-row]:has([data-prompt-suggestion-accept])",
+          "[data-promptbox-expanded-only][data-promptbox-standard-actions]",
+        ],
+        "flex-wrap",
+      ),
+    ).toBe("nowrap");
+    expect(
+      declaredIn(
+        rules,
+        [
+          "[data-promptbox-action-row]:has([data-prompt-suggestion-accept])",
+          "button[data-t3-model-picker-trigger]",
+        ],
+        "min-width",
+      ),
+    ).toBe("48px");
+    expect(declaredIn(rules, ["[data-prompt-suggestion-accept]"], "height")).toBe("28px");
   });
 });
