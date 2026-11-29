@@ -37,6 +37,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -556,7 +557,7 @@ function stop(state: State): void {
   }
 }
 
-function syncSource(src: string): string[] {
+export function syncSource(src: string, checkout = CHECKOUT): string[] {
   mkdirSync(src, { recursive: true });
   const result = run("rsync", [
     "-a",
@@ -564,9 +565,11 @@ function syncSource(src: string): string[] {
     "--itemize-changes",
     // A plugin's own build output is rebuilt by the test server. Vendored and
     // dependency `dist` directories are source and must be copied.
-    "--exclude=/plugins/*/dist/",
-    "--exclude=/packages/*/dist/",
-    "--exclude=node_modules/",
+    // Omit trailing slashes on `dist` and `node_modules` so symlinks are
+    // excluded alongside directories.
+    "--exclude=/plugins/*/dist",
+    "--exclude=/packages/*/dist",
+    "--exclude=node_modules",
     "--exclude=/.git",
     "--exclude=/.claude/",
     "--exclude=/.scratch/",
@@ -575,11 +578,41 @@ function syncSource(src: string): string[] {
     "--exclude=*.tsbuildinfo",
     "--exclude=/*.png",
     "--exclude=/*.pid",
-    `${CHECKOUT}/`,
+    `${checkout}/`,
     `${src}/`,
   ]);
   if (!result.ok) throw new Error(`rsync failed: ${result.stderr}`);
   return changedPaths(result.stdout);
+}
+
+/**
+ * Throws if any `node_modules` entry under `src` is a symlink.
+ * A symlinked `node_modules` would let `bun install` rewrite workspace links
+ * outside the test instance's source copy.
+ */
+export function assertNoNodeModulesSymlinks(src: string): void {
+  if (!existsSync(src)) return;
+  const walk = (folder: string) => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (entry.name === "node_modules") {
+        if (entry.isSymbolicLink()) {
+          let target = "";
+          try {
+            target = ` -> ${readlinkSync(path)}`;
+          } catch {
+            // Best-effort target display for the error message.
+          }
+          throw new Error(
+            `refusing to install dependencies: ${path} is a symlink${target}; remove it so bun install cannot mutate another checkout`,
+          );
+        }
+        continue;
+      }
+      if (entry.isDirectory()) walk(path);
+    }
+  };
+  walk(src);
 }
 
 function installDependencies(src: string, changed: string[]): void {
@@ -786,8 +819,10 @@ async function up(name: string, hours: number, launchIfStopped: boolean): Promis
     writeState(state);
   }
   assertSeparate(state, live.settings.hostDaemonPort);
-  const changed = syncSource(dirs(name).src);
-  installDependencies(dirs(name).src, changed);
+  const src = dirs(name).src;
+  const changed = syncSource(src);
+  assertNoNodeModulesSymlinks(src);
+  installDependencies(src, changed);
   if (!runningPid(state) || !(await healthy(state))) {
     if (!launchIfStopped) throw new Error(`instance ${name} is not running; run \`up\``);
     stop(state);
