@@ -168,6 +168,10 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
   // The range asked for, until the lines on screen (clamped to the file and the line cap) replace it.
   const asked = to !== null ? `L${from}–${to}` : requestedFrom !== null ? `L${from}+` : null;
   const label = asked === null ? path : `${path} ${asked}`;
+  const sharePayload = useMemo(
+    () => (shown.status === "ready" ? { title: label, text: shown.code } : null),
+    [shown, label],
+  );
   let range = asked;
   /** How many lines the viewer draws, for the height it holds while loading; null while unknown. */
   let lines: number | null = null;
@@ -227,7 +231,7 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
               <ShareActionButton
                 label={`Share ${label}`}
                 tooltip="Share code"
-                payload={{ title: label, text: shown.code }}
+                payload={sharePayload}
               />
               <CopyButton code={shown.code} />
             </>

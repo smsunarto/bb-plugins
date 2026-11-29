@@ -1,15 +1,14 @@
-import { useContext, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useId, useRef, useState, type ReactNode } from "react";
 import { sameCaption, sourceCaption } from "../../core/source";
 import type { UiNode } from "../../core/types";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icon";
 import { Separator } from "@/components/ui/separator";
 import { Tabs as TabsRoot, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { fitSharePayload } from "@/lib/native-shell";
 import { cn } from "@/lib/utils";
 import { RenderNode, RenderNodes } from "../render";
-import { CardDepthContext } from "../runtime";
-import { CardShareContext, ShareActionButton, useCanShare, usePageThreadShareUrl } from "../share";
+import { CardDepthContext, useUiRuntime } from "../runtime";
+import { CardShareButton, CardShareContext, useCanShare } from "../share";
 import { finiteNumber, list, nodes, optionalText, text, type Props } from "../values";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
 import { SourceLine } from "./source";
@@ -37,16 +36,14 @@ function CardTitle({ title, nested }: { title: string | null; nested: boolean })
  */
 export function Card({ props }: { props: Props }) {
   const depth = useContext(CardDepthContext);
+  const { threadId } = useUiRuntime();
   const rise = useEntrance<HTMLElement>(FRAME);
   const { outer, inner } = useSmoothHeight<HTMLElement, HTMLDivElement>();
   const available = useCanShare();
-  const threadUrl = usePageThreadShareUrl();
   const title = optionalText(props.title);
   const hasTitle = title !== null && title !== "";
-  const sharePayload = useMemo(
-    () => (depth === 0 && hasTitle && available && threadUrl ? fitSharePayload({ title, url: threadUrl }) : null),
-    [depth, hasTitle, available, title, threadUrl],
-  );
+  const canShareCard = depth === 0 && hasTitle && available && threadId !== null;
+  const [cardShares, setCardShares] = useState(canShareCard);
   const childNodes = nodes(props.children);
   const children = <RenderNodes nodes={childNodes} />;
   if (depth > 0) {
@@ -76,17 +73,14 @@ export function Card({ props }: { props: Props }) {
           {hasTitle ? (
             <div className="flex min-w-0 items-start justify-between gap-2">
               <CardTitle title={title} nested={false} />
-              {sharePayload !== null ? (
-                <ShareActionButton
-                  label={`Share ${title}`}
-                  tooltip="Share"
-                  payload={sharePayload}
-                  className="shrink-0"
-                />
-              ) : null}
+              <CardShareButton
+                title={title}
+                enabled={canShareCard}
+                onShareableChange={setCardShares}
+              />
             </div>
           ) : null}
-          <CardShareContext value={sharePayload !== null}>{children}</CardShareContext>
+          <CardShareContext value={canShareCard && cardShares}>{children}</CardShareContext>
         </div>
       </section>
     </CardDepthContext>

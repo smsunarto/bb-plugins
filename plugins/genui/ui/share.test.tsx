@@ -14,6 +14,7 @@ declare const jsdom: { window: Window & typeof globalThis };
 const mockPageContext = vi.hoisted(() => ({
   threadId: "thr_parent" as string | null,
   projectId: "proj_1" as string | null,
+  sidebarReadCount: 0,
   threads: [
     {
       id: "thr_parent",
@@ -37,11 +38,14 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
     threadId: mockPageContext.threadId,
     projectId: mockPageContext.projectId,
   }),
-  experimental_useSidebarThreads: () => ({
-    status: "ready",
-    threads: mockPageContext.threads,
-    projects: [],
-  }),
+  experimental_useSidebarThreads: () => {
+    mockPageContext.sidebarReadCount += 1;
+    return {
+      status: "ready",
+      threads: mockPageContext.threads,
+      projects: [],
+    };
+  },
   useComposers: () => [],
   useSdk: () => ({ threads: { send: vi.fn() } }),
   useBbNavigate: () => ({ openUrl: vi.fn(() => true) }),
@@ -115,6 +119,7 @@ beforeEach(() => {
   localStorage.clear();
   mockPageContext.threadId = "thr_parent";
   mockPageContext.projectId = "proj_1";
+  mockPageContext.sidebarReadCount = 0;
   mockPageContext.threads = [
     {
       id: "thr_parent",
@@ -302,6 +307,8 @@ describe("genui sharing", () => {
     );
 
     expect(container.querySelector("h3")).toBeNull();
+    // Untitled cards do not subscribe to the sidebar thread list.
+    expect(mockPageContext.sidebarReadCount).toBe(0);
     const buttons = screen.getAllByRole("button", { name: /Share/ });
     expect(buttons).toHaveLength(1);
     expect(buttons[0]!.getAttribute("aria-label")).toBe("Share code");

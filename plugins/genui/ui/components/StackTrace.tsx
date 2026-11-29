@@ -268,6 +268,7 @@ function Section({
 function Header({ trace, title }: { trace: Trace; title: string | null }) {
   const fade = useEntrance<HTMLDivElement>(FADE);
   const { run } = useUiRuntime();
+  const sharePayload = useMemo(() => ({ title: title ?? "Stack trace", text: trace.raw }), [title, trace.raw]);
   const causes = trace.sections.filter((s) => s.relation === "cause" || s.relation === "context").length;
   const members = trace.sections.filter((s) => s.relation === "member").length;
   const facts = [
@@ -288,7 +289,7 @@ function Header({ trace, title }: { trace: Trace; title: string | null }) {
         <ShareActionButton
           label="Share the trace"
           tooltip="Share trace"
-          payload={{ title: title ?? "Stack trace", text: trace.raw }}
+          payload={sharePayload}
         />
         <IconButton label="Copy the trace" onClick={() => void run([{ kind: "action", type: "copy", text: trace.raw }])}>
           <Icon name="Copy" className="size-3.5" />

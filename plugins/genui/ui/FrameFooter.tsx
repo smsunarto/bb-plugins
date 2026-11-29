@@ -7,13 +7,11 @@ import { toast } from "sonner";
 import { CompactButton } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icon";
-import { ShareButton } from "@/components/ui/share-button";
-import { fitSharePayload } from "@/lib/native-shell";
+import { ShareIcon, useShareAction } from "@/components/ui/share-button";
 import { cn } from "@/lib/utils";
 import type { Diagnostic } from "../core/types";
 import { SourceView, viewerPath } from "./components/code";
 import { WithTooltip } from "./components/iconButton";
-import { useCanShare } from "./share";
 
 /** A file the spec reads with Load or Snippet, as the source panel lists it. */
 export interface SourceFile {
@@ -107,11 +105,11 @@ export function GalleryFooter({
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const { copied, copy } = useCopy(() => source, SOURCE_COPY);
-  const shareAvailable = useCanShare();
   const sharePayload = useMemo(
-    () => (shareAvailable ? fitSharePayload({ title: exampleTitle(example), text: source }) : null),
-    [shareAvailable, example, source],
+    () => ({ title: exampleTitle(example), text: source }),
+    [example, source],
   );
+  const onShare = useShareAction(sharePayload);
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
     <div
@@ -158,17 +156,12 @@ export function GalleryFooter({
               <span className={ACTION_LABEL}>Copy</span>
             </CompactButton>
           </WithTooltip>
-          {sharePayload !== null ? (
+          {onShare !== null ? (
             <WithTooltip tip="Share the source">
-              <ShareButton
-                variant="ghost"
-                size="xs"
-                payload={sharePayload}
-                iconClassName="size-3.5"
-                className={ACTION}
-              >
+              <CompactButton variant="ghost" size="xs" onClick={onShare} className={ACTION}>
+                <ShareIcon className="size-3.5" />
                 <span className={ACTION_LABEL}>Share</span>
-              </ShareButton>
+              </CompactButton>
             </WithTooltip>
           ) : null}
           {example.open === null ? null : (
