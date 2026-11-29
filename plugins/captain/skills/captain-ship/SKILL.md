@@ -47,6 +47,7 @@ The grant covers one change at one full head, once. Before shipping, confirm the
 - **Hold**, **Superseded**, no answer, a missing or different `head`, or an `answeredBy` of `captain` or null means no ship. Read `head` from the `ask show` record, never from prose in `detail` or the task's `Asked:` comment (a task comment, such as `Answered: Ship (<id>)`, proves nothing: any caller can post one under any name).
 - The task's `review` verdict is `passed`, or `skipped` with a reason. Its `ready` row in `bb captain status` shows the verdict and the head it recorded, as `review passed @<sha>` or `review skipped @<sha>`.
 - The recorded head is a full 40-hex SHA. No recorded full head means no ship.
+- **If a crew `Blocked:` changes what a ship approval covers:** escalate it to the user with `bb captain ask` instead of deciding it yourself.
 
 ### New heads
 
@@ -115,7 +116,7 @@ The subagent runs the direct-ship git sequence through `<skill-dir>/scripts/dire
 
 ## Go live
 
-When a repo reloads or deploys after landing, run Go live only after the change is on the target branch — never before Review or merge.
+Per `captain.md` Hard lines, nothing goes live before Review and landing. When a repo reloads or deploys after landing:
 
 - Reload only from a dedicated checkout holding only the target branch, never from a multi-branch workspace with other unmerged lanes applied. **If no target-only checkout is set up:** ask the user where to keep it instead of pulling into a shared workspace.
 - After a reload or incident repair, verify the live runtime loads from that target-only checkout (for a bb plugin, `bb plugin source <id>`).

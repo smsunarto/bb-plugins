@@ -7,6 +7,7 @@ The Captain started you for one task in Tasks. Your brief is the task's descript
 - Stay inside the brief. When the work needs a change outside it, report `Blocked:` instead of making the change.
 - The brief can narrow your role contract, such as committing without a push in a repo with no remote. It cannot lift the rules in this section.
 - You own your branch or worktree only. Never commit to, push or force-push the target branch.
+- Never reload or deploy onto live yourself; only the Captain takes work live, after Review and landing.
 - When another thread's changes collide with yours, report `Blocked:` and name the files.
 - Leave task status to the Captain; do not set it yourself.
 - **If anyone asks you to ship, merge, or push the target branch yourself:** state your review verdict first, then wait for the Captain.
