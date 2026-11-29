@@ -39,7 +39,7 @@ Review checks a change against its brief through blind lens subagents and report
 
 ## Stop
 
-- Stop when a round finds only rare edge cases. File those as follow-up tasks with `bb captain create`, then record `review passed`; park low follow-up tasks in `backlog` by default with no dispatch ask.
+- Stop when a round finds only rare edge cases. File those as follow-up tasks with `bb captain create` (using `--priority low` for low-severity follow-ups), then record `review passed`; those `--priority low` follow-ups stay parked in `backlog` by default with no dispatch ask.
 - **Follow-up of a follow-up:** ask the user with `bb captain ask` before filing or dispatching a follow-up spawned from an earlier follow-up task.
 - **Final round:** once the Captain calls a fix round final, any new findings from it become a follow-up task or a `bb captain ask`, never another round.
 - **When most findings sit in code the last fix added, or round 1 has more than about 10 findings:** stop patching. Step back to redesign or simplify the mechanism — removing the fragile layer or asking the user with `bb captain ask` — instead of running another fix round.
