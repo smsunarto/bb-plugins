@@ -4088,152 +4088,122 @@ diffs-container {
 /* ============================================================================
  * Touch feel on coarse-pointer devices (iOS/Android webviews and tablets)
  *
- * Scoped exclusively to `@media (pointer: coarse)` so desktop with a fine
- * pointer is unchanged. Transparent/ghost controls lighten on `:active` via
- * theme tokens without recolouring text; filled controls respond with scale
- * under reduced-motion gating; already-open/selected/pressed controls keep
- * their resting fill; standalone small controls expand hit areas via centred
- * `::after` without shifting layout or overlapping neighbours.
+ * Scoped to `@media (pointer: coarse)` and `@layer base` so desktop with a
+ * fine pointer is unchanged and bb/plugin `@layer utilities` (`.absolute`,
+ * `bg-*`, `active:*`, `select-*`, `touch-none`) always win.
  * ============================================================================ */
 @media (pointer: coarse) {
-  html.dark {
-    -webkit-tap-highlight-color: transparent;
-  }
-
   @layer base {
     html.dark {
+      -webkit-tap-highlight-color: transparent;
       touch-action: manipulation;
     }
 
-    .dark button:not(.select-text),
+    .dark button,
     .dark [role="tab"],
     .dark [role="menuitem"],
     .dark [role="menuitemcheckbox"],
     .dark [role="menuitemradio"],
     .dark [role="option"],
-    .dark [cmdk-item],
-    html.dark [data-sidebar="panel"],
-    .dark [data-sidebar="sidebar"],
-    .dark [data-testid="mobile-panel-tab-pager"],
-    .dark [data-split-pane-id] > header {
+    .dark [cmdk-item] {
       -webkit-user-select: none;
       user-select: none;
     }
 
-    html.dark [data-sidebar="panel"] input,
-    html.dark [data-sidebar="panel"] textarea,
-    html.dark [data-sidebar="panel"] [contenteditable="true"],
-    .dark [data-split-pane-id] > header input,
-    .dark [data-split-pane-id] > header textarea,
-    .dark [data-split-pane-id] > header [contenteditable="true"] {
-      -webkit-user-select: text;
-      user-select: text;
-    }
-  }
-
-  /* Transparent, ghost, and chrome controls lighten on press without changing
-   * text colour, darkening filled buttons, or dropping the fill of
-   * already-open, expanded, pressed, or selected controls. */
-  .dark button:active:not(
-      :disabled,
-      .bg-primary,
-      .bg-foreground,
-      .bg-destructive,
-      [data-bb-control="primary"],
-      [data-t3-composer-voice],
-      [data-t3-composer-submit-kind],
-      [data-gtd-new-thread-fab],
-      [aria-label="Stop run"],
-      [aria-label="Scroll to top"],
-      [data-sidebar="trigger"],
-      [role="switch"],
-      [role="checkbox"],
-      [role="radio"],
-      [aria-expanded="true"],
-      [aria-pressed="true"],
-      [aria-selected="true"],
-      [aria-current="page"],
-      [data-state="open"],
-      [data-state="on"],
-      [data-state="active"],
-      [data-state="checked"],
-      .cursor-zoom-in
-    ),
-  .dark [role="button"]:active:not(
-      [aria-disabled="true"],
-      [aria-expanded="true"],
-      [aria-pressed="true"],
-      [aria-selected="true"],
-      [data-state="open"],
-      [data-state="on"],
-      [data-state="active"]
-    ),
-  .dark [role="tab"]:active:not(:disabled, [aria-selected="true"], [data-state="active"]),
-  .dark [role="menuitem"]:active:not([aria-disabled="true"], [data-state="open"]),
-  .dark [role="menuitemcheckbox"]:active:not([aria-disabled="true"]),
-  .dark [role="menuitemradio"]:active:not([aria-disabled="true"]),
-  .dark [role="option"]:active:not([aria-disabled="true"], [aria-selected="true"]),
-  .dark [cmdk-item]:active:not([aria-disabled="true"], [aria-selected="true"]),
-  .dark [data-gtd-row] a[data-sidebar-thread-id]:active:not([aria-current="page"]),
-  .dark [data-sidebar="menu-button"]:active:not(:disabled, [aria-current="page"], [data-state="open"]),
-  .dark [data-root-compose-mobile-recents] a:active,
-  .dark [data-testid="notification-row"]:active:not([data-focused="true"]) {
-    background-color: var(--surface-selected);
-    transition-duration: 0ms;
-  }
-
-  .dark button[aria-label="Scroll to latest event"]:active:not(:disabled) {
-    background-color: var(--surface-raised-solid);
-    transition-duration: 0ms;
-  }
-
-  .dark [data-testid="mobile-panel-tab-pager"] > div:first-child > [data-tab-pill] > button:active:not(:disabled, [aria-pressed="true"]) {
-    padding: 4px;
-    background-clip: content-box;
-  }
-
-  /* Filled controls keep their fill and respond with a small press scale. */
-  @media (prefers-reduced-motion: no-preference) {
-    .dark button.bg-primary:active:not(:disabled),
-    .dark button.bg-foreground:active:not(:disabled),
-    .dark button.bg-destructive:active:not(:disabled),
-    .dark button[data-bb-control="primary"]:active:not(:disabled),
-    .dark button[data-t3-composer-voice]:active:not(:disabled),
-    .dark button[data-t3-composer-submit-kind]:active:not(:disabled),
-    .dark button[data-gtd-new-thread-fab]:active:not(:disabled),
-    .dark button[aria-label="Stop run"]:active:not(:disabled),
-    .dark button[aria-label="Scroll to latest event"]:active:not(:disabled) {
-      scale: 0.96;
+    /* Allowlisted transparent ghost controls in bb chrome lighten on press.
+     * Staying in `@layer base` lets any `bg-*` or `active:*` utility win. */
+    .dark [data-bb-control="ghost"]:active:not(
+        :disabled,
+        [aria-disabled="true"],
+        [aria-expanded="true"],
+        [aria-pressed="true"],
+        [aria-selected="true"],
+        [aria-current="page"],
+        [aria-current="true"],
+        [data-state="open"],
+        [data-state="on"],
+        [data-state="active"],
+        [data-state="checked"]
+      ),
+    .dark [data-gtd-row] a[data-sidebar-thread-id]:active:not([aria-current="page"], [aria-current="true"]),
+    .dark [data-sidebar-navigation-item]:active:not(
+        :disabled,
+        [aria-current="page"],
+        [aria-current="true"],
+        [data-state="open"]
+      ),
+    .dark [data-sidebar-navigation-more]:active:not(:disabled, [aria-expanded="true"], [data-state="open"]),
+    .dark [data-sidebar="menu-button"]:active:not(
+        :disabled,
+        [aria-current="page"],
+        [aria-current="true"],
+        [data-state="open"]
+      ),
+    .dark [data-root-compose-mobile-recents] a:active:not([aria-current="page"], [aria-current="true"]),
+    .dark [data-split-pane-id] > header [data-testid="app-page-header-content-row"] > div + div button:active:not(
+        :disabled,
+        [aria-expanded="true"],
+        [aria-pressed="true"],
+        [data-state="open"],
+        [data-state="on"]
+      ),
+    .dark :not([data-split-pane-id]) > header > [data-testid="app-page-header-content-row"] > div + div button:active:not(
+        :disabled,
+        [aria-expanded="true"],
+        [aria-pressed="true"],
+        [data-state="open"],
+        [data-state="on"]
+      ),
+    .dark [data-testid="mobile-panel-tab-pager"] > div:first-child > [data-tab-pill] > button:active:not(
+        :disabled,
+        [aria-pressed="true"]
+      ),
+    .dark [data-testid="mobile-panel-tab-viewport"] [data-tab-pill] > button[aria-pressed]:active:not(
+        :disabled,
+        [aria-pressed="true"]
+      ),
+    .dark [data-testid="mobile-panel-tab-pager"] > div > button:active:not(:disabled, [aria-pressed="true"]) {
+      background-color: var(--surface-selected);
       transition-duration: 0ms;
     }
-  }
 
-  /* Expand standalone compact controls to a 44x44 touch target via a centred
-   * pseudo-element without changing layout or overlapping adjacent rows. */
-  .dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"]),
-  .dark button.border.bg-card,
-  html.dark button.bg-secondary,
-  .dark button[data-bb-control="outline"],
-  .dark button[data-bb-control="secondary"],
-  .dark button[role="switch"],
-  .dark button[role="checkbox"],
-  .dark button[role="radio"][data-state="checked"],
-  .dark button[role="radio"][data-state="unchecked"] {
-    position: relative;
-  }
+    .dark [data-testid="mobile-panel-tab-pager"] > div:first-child > [data-tab-pill] > button:active:not(
+        :disabled,
+        [aria-pressed="true"]
+      ) {
+      clip-path: inset(4px round 9999px);
+    }
 
-  .dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"])::after,
-  .dark button.border.bg-card::after,
-  .dark button.bg-secondary::after,
-  .dark button[data-bb-control="outline"]::after,
-  .dark button[data-bb-control="secondary"]::after,
-  .dark button[role="switch"]::after,
-  .dark button[role="checkbox"]::after,
-  .dark button[role="radio"][data-state="checked"]::after,
-  .dark button[role="radio"][data-state="unchecked"]::after {
-    content: "";
-    position: absolute;
-    inset-block: min(0px, calc((100% - 44px) / 2));
-    inset-inline: min(0px, calc((100% - 44px) / 2));
+    /* Expand allowlisted header icon buttons vertically to 44px on coarse
+     * viewports where they sit shorter than 44px, without overlapping
+     * horizontal neighbours or overriding `.absolute`. */
+    .dark [data-split-pane-id] > header [data-testid="app-page-header-content-row"] > div + div button,
+    .dark :not([data-split-pane-id]) > header > [data-testid="app-page-header-content-row"] > div + div button {
+      position: relative;
+    }
+
+    .dark [data-split-pane-id] > header [data-testid="app-page-header-content-row"] > div + div button::after,
+    .dark :not([data-split-pane-id]) > header > [data-testid="app-page-header-content-row"] > div + div button::after {
+      content: "";
+      position: absolute;
+      inset-block: min(0px, calc((100% - 44px) / 2));
+      inset-inline: 0;
+    }
+
+    /* Filled controls keep their fill and respond with a small press scale. */
+    @media (prefers-reduced-motion: no-preference) {
+      .dark button.bg-primary:active:not(:disabled),
+      .dark button.bg-foreground:active:not(:disabled),
+      .dark button.bg-destructive:active:not(:disabled),
+      .dark button[data-bb-control="primary"]:active:not(:disabled),
+      .dark button[data-t3-composer-voice]:active:not(:disabled),
+      .dark button[data-t3-composer-submit-kind]:active:not(:disabled),
+      .dark button[data-gtd-new-thread-fab]:active:not(:disabled),
+      .dark button[aria-label="Stop run"]:active:not(:disabled),
+      .dark button[aria-label="Scroll to latest event"]:active:not(:disabled) {
+        scale: 0.96;
+        transition-duration: 0ms;
+      }
+    }
   }
 }
