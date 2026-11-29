@@ -62,6 +62,7 @@ These stay Vimium's own keys rather than bb commands:
 - `Escape` then `;` cycles Normal → Fast → Ultrafast → Normal, skipping speeds the model does not offer.
 - `Escape` then `a` opens Agentation feedback mode when its sidebar footer button is available. `Escape` alone exits feedback mode.
 - These sequences work from the composer too. Press the key within 1.5 seconds of Escape; an unrelated key, click, or window blur cancels the prefix. bb has no two-key sequence bindings, so they stay here.
+- An open modal dialog, such as Kitchen Sink's image annotator or bb's lightbox, keeps Escape and the next key for itself, so no sequence starts while it is open. A composer inside the modal, such as Source Control's Fix dialog, still takes `Escape` then `a`. `m`, `r`, and `;` wait for the modal to close, because they change the page's composer behind it.
 
 In hint mode `[`, `]`, `e`, `j`, `k`, and `a` keep their hint meanings below.
 

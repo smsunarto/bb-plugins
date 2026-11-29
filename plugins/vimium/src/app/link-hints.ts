@@ -40,7 +40,7 @@ import {
   threadIdFromPath,
   type DirectShortcut,
 } from "./direct-shortcuts.ts";
-import { runProviderShortcut } from "./provider-shortcuts.ts";
+import { runProviderShortcut, type ProviderShortcut } from "./provider-shortcuts.ts";
 import { createScroller } from "./scroller.ts";
 import { mountArchiveUndo } from "./archive-undo.ts";
 import {
@@ -226,6 +226,10 @@ const CLICKABLE_SELECTORS = [
 ] as const;
 const CANDIDATE_SELECTOR = [...CLICKABLE_SELECTORS, "[tabindex]"].join(", ");
 const NON_TABINDEX_SELECTOR = CLICKABLE_SELECTORS.join(", ");
+// bb core's test for an open modal (AppCommandProvider): bb keeps some closed panels mounted
+// as inert aria-modal dialogs, such as the compact sidebar and panel shelf below 768px.
+const OPEN_MODAL_SELECTOR =
+  '[aria-modal="true"]:not([inert]):not([inert] *):not([data-state="closed"])';
 
 // Hint-free regions. The conversation timeline rerenders and auto-scrolls
 // while an agent streams, so its hints would be stale the moment they drew,
@@ -543,6 +547,28 @@ function nativePickerPopups(): HTMLElement[] {
       return popup && popup.getAttribute("data-state") !== "closed" ? [popup] : [];
     }),
   );
+}
+
+const modalOpen = (): boolean => document.querySelector(OPEN_MODAL_SELECTOR) !== null;
+
+/**
+ * Whether Escape is for something over the composer rather than the start of a sequence: an
+ * open native picker, or an open modal dialog (a plugin's editor, bb's lightbox), whose Escape
+ * steps back inside it and whose next letter is its own shortcut. A composer inside the modal
+ * (source-control's Fix dialog) still takes the sequence; one behind it does not.
+ */
+function escapeBelongsElsewhere(target: Element | null): boolean {
+  const modalOwnsKeys =
+    modalOpen() && target?.closest(COMPOSER_SELECTOR)?.closest(OPEN_MODAL_SELECTOR) == null;
+  return modalOwnsKeys || nativePickerPopups().length > 0;
+}
+
+/**
+ * Runs a provider shortcut from an Escape sequence. It changes the page's composer, which an open
+ * modal covers, so it waits for the modal to close.
+ */
+function runPageShortcut(action: ProviderShortcut): boolean {
+  return !modalOpen() && runProviderShortcut(action);
 }
 
 function modelTriggers(): HTMLElement[] {
@@ -929,7 +955,7 @@ export function mountLinkHints(context: PluginContentScriptContext): PluginConte
       !event.altKey &&
       !event.repeat &&
       // Last: this scans the document, and every other key fails a test above.
-      nativePickerPopups().length === 0
+      !escapeBelongsElsewhere(target)
     ) {
       escapePrefixUntil = Date.now() + 1500;
     } else if (!["Shift", "Control", "Meta", "Alt"].includes(event.key)) {
@@ -953,7 +979,7 @@ export function mountLinkHints(context: PluginContentScriptContext): PluginConte
         !event.metaKey &&
         !event.altKey &&
         !event.repeat &&
-        (action === "agentation" ? openAgentation() : runProviderShortcut(action))
+        (action === "agentation" ? openAgentation() : runPageShortcut(action))
       ) {
         sequenceKey = event.key;
         exitIfActive();

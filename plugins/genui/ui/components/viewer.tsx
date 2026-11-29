@@ -30,7 +30,8 @@ import { cn } from "@/lib/utils";
 import type { Size } from "../../core/compare";
 import { usePaneBounds } from "../paneBounds";
 import { useUiRuntime } from "../runtime";
-import { IconButton, type IconButtonProps } from "./iconButton";
+import { Button } from "@/components/ui/button";
+import { IconButton, WithTooltip, type IconButtonProps } from "./iconButton";
 import { EASE_OUT_EXPO, reducedMotion, useMotionScope } from "./motion";
 import {
   clampView,
@@ -119,7 +120,9 @@ export const NO_BB_SWIPE = { "data-no-sidebar-swipe": "", "data-no-secondary-pan
  */
 export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions): PanZoom {
   const latest = useRef(options);
-  latest.current = options;
+  useLayoutEffect(() => {
+    latest.current = options;
+  });
   const view = useRef<View>(FIT_VIEW);
   const [zoomed, setZoomed] = useState(false);
 
@@ -364,7 +367,7 @@ export const ViewerButton = forwardRef<HTMLButtonElement, IconButtonProps & { to
     <IconButton
       ref={ref}
       tooltipLayer={VIEWER_TOOLTIP_LAYER}
-      className={cn("size-10 rounded-full [&_[data-icon-root]]:size-5 [&_svg]:size-5", TONES[tone].button, className)}
+      className={cn("size-10 rounded-full pointer-coarse:size-11 [&_[data-icon-root]]:size-5 [&_svg]:size-5", TONES[tone].button, className)}
       {...props}
     />
   );
@@ -407,8 +410,9 @@ export function ZoomPane({
   const { redraw } = zoom;
 
   useLayoutEffect(() => {
+    // Nothing to place until both are known; a new picture places it afresh.
+    if (pane === null || content === null) return;
     redraw();
-    if (pane === null) return;
     const observer = new ResizeObserver(redraw);
     observer.observe(pane);
     return () => observer.disconnect();
@@ -418,6 +422,7 @@ export function ZoomPane({
     <div
       ref={setPane}
       data-genui-viewer-pane=""
+      role="presentation"
       onClick={(event) => {
         if (event.target === event.currentTarget) onBackdropTap();
       }}
@@ -431,10 +436,9 @@ export function ZoomPane({
       >
         {children}
       </div>
-      <div
-        role="group"
+      <fieldset
         aria-label="Zoom"
-        className={cn("absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full p-1 backdrop-blur-md", TONES[tone].bar)}
+        className={cn("absolute bottom-3 left-1/2 m-0 flex min-w-0 border-0 -translate-x-1/2 items-center gap-1 rounded-full p-1 backdrop-blur-md", TONES[tone].bar)}
       >
         <ViewerButton tone={tone} label="Zoom out" tooltip="Zoom out (−)" disabled={!zoom.zoomed} onClick={() => zoom.zoomBy(1 / ZOOM_STEP)} className={ZOOM_BUTTON}>
           <Icon name="ZoomOut" aria-hidden />
@@ -445,7 +449,7 @@ export function ZoomPane({
         <ViewerButton tone={tone} label="Reset zoom" tooltip="Fit (0)" disabled={!zoom.zoomed} onClick={zoom.reset} className={ZOOM_BUTTON}>
           <Icon name="RotateCcw" aria-hidden />
         </ViewerButton>
-      </div>
+      </fieldset>
     </div>
   );
 }
@@ -501,7 +505,7 @@ export function FullScreen({
 }) {
   const pluginId = experimental_usePluginId();
   const motion = useMotionScope();
-  const dialog = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   // Stays where the view was opened from, so the view finds the pane around it.
   const anchor = useRef<HTMLSpanElement>(null);
@@ -525,6 +529,17 @@ export function FullScreen({
       root.style.overflow = overflow;
     };
   }, []);
+
+  // A tap on the shell itself (not its bar, picture or controls) closes it.
+  useEffect(() => {
+    const shell = dialog.current;
+    if (shell === null) return;
+    const onShellClick = (event: MouseEvent) => {
+      if (event.target === shell) onClose();
+    };
+    shell.addEventListener("click", onShellClick);
+    return () => shell.removeEventListener("click", onShellClick);
+  }, [onClose]);
 
   const keyDown = (event: KeyboardEvent) => {
     onKeyDown?.(event);
@@ -557,6 +572,7 @@ export function FullScreen({
       data-bb-plugin-root=""
       data-bb-portaled-overlay=""
       data-bb-image-preview-ignore=""
+      role="presentation"
       style={{ pointerEvents: "auto" }}
       onClick={stop}
       onDoubleClick={stop}
@@ -566,19 +582,17 @@ export function FullScreen({
       onMouseDown={stop}
     >
       {bounds === null ? null : <div aria-hidden className={cn("fixed inset-0 bg-black/40", VIEWER_LAYER)} onClick={onClose} />}
-      <div
+      {/* Shown with `open`, not showModal(): the page's own focus trap and Escape stay in charge. */}
+      <dialog
         ref={dialog}
-        role="dialog"
+        open
         aria-modal="true"
         aria-label={label}
         data-genui-viewer=""
         // Focusable, so a press on the picture keeps focus (and Escape, arrows) in here.
         tabIndex={-1}
         onKeyDown={keyDown}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) onClose();
-        }}
-        className={cn("fixed inset-0 flex select-none flex-col overscroll-none outline-none", VIEWER_LAYER, TONES[tone].shell)}
+        className={cn("fixed inset-0 m-0 flex h-auto max-h-none w-auto max-w-none select-none flex-col overscroll-none border-0 p-0 text-inherit outline-none", VIEWER_LAYER, TONES[tone].shell)}
         style={bounds === null ? undefined : { ...bounds, right: "auto", bottom: "auto" }}
       >
         <div className="flex shrink-0 items-center justify-between gap-3 px-3 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))]">
@@ -592,7 +606,7 @@ export function FullScreen({
         </div>
         {children}
         {footer}
-      </div>
+      </dialog>
     </div>,
     document.body,
   );
@@ -606,6 +620,24 @@ export function FullScreen({
 
 /** Horizontal travel that turns a swipe into the next or previous picture. */
 const SWIPE_PX = 48;
+
+/**
+ * The window events kitchen-sink's image annotator answers. It keeps the same
+ * two names in `plugins/kitchen-sink/src/app/image-annotator/bridge.ts`;
+ * change both together.
+ */
+export const ANNOTATE_EVENT = "bb-plugins:annotate-image";
+export const ANNOTATE_PROBE_EVENT = "bb-plugins:annotate-image:probe";
+
+/** Whether an annotator is listening: it cancels the probe. */
+export function canAnnotate(view: Window = window): boolean {
+  return !view.dispatchEvent(new Event(ANNOTATE_PROBE_EVENT, { cancelable: true }));
+}
+
+/** Ask the annotator to open a picture. */
+export function requestAnnotation(src: string, alt: string, view: Window = window): void {
+  view.dispatchEvent(new CustomEvent(ANNOTATE_EVENT, { cancelable: true, detail: { src, alt } }));
+}
 
 /**
  * Pictures full screen: the picture fitted, zoomed and panned, its caption
@@ -632,6 +664,8 @@ export function ImageViewer({
   const size = natural?.url === item.url ? natural.size : null;
   const text = item.caption ?? (item.alt || null);
   const button = "absolute top-1/2 z-10 -translate-y-1/2 max-sm:hidden";
+  // Asked once per viewer: kitchen-sink's annotator answers while it is enabled.
+  const [annotatable] = useState(canAnnotate);
 
   return (
     <FullScreen
@@ -639,18 +673,38 @@ export function ImageViewer({
       tone="photo"
       status={many ? `${index + 1} / ${items.length}` : null}
       actions={
-        path === undefined || openFile === null ? null : (
-          <ViewerButton
-            tone="photo"
-            label={`Open ${path}`}
-            onClick={async () => {
-              if (await openFile(path)) onClose();
-              else toast.error(`Couldn't open ${path}`);
-            }}
-          >
-            <Icon name="FileText" />
-          </ViewerButton>
-        )
+        <>
+          {annotatable ? (
+            <WithTooltip tip="Annotate and send to the thread" layer={VIEWER_TOOLTIP_LAYER}>
+              <Button
+                type="button"
+                variant="ghost"
+                className={cn("h-10 gap-1.5 rounded-full px-3.5 text-sm font-medium pointer-coarse:h-11 [&_svg]:size-4", TONES.photo.button)}
+                onClick={() => {
+                  const { url, alt } = item;
+                  onClose();
+                  // After the viewer has gone, so its focus trap doesn't pull focus back from the annotator.
+                  requestAnimationFrame(() => requestAnnotation(url, alt));
+                }}
+              >
+                <Icon name="Edit" />
+                Annotate
+              </Button>
+            </WithTooltip>
+          ) : null}
+          {path === undefined || openFile === null ? null : (
+            <ViewerButton
+              tone="photo"
+              label={`Open ${path}`}
+              onClick={async () => {
+                if (await openFile(path)) onClose();
+                else toast.error(`Couldn't open ${path}`);
+              }}
+            >
+              <Icon name="FileText" />
+            </ViewerButton>
+          )}
+        </>
       }
       onClose={onClose}
       onKeyDown={(event) => {
@@ -756,7 +810,9 @@ export function ViewerGroup({ children }: { children: ReactNode }) {
   const items = [...pictures].sort(([a], [b]) => a - b).map(([, picture]) => picture);
   const { open, viewer } = useViewer(items);
   const latest = useRef({ items, open });
-  latest.current = { items, open };
+  useLayoutEffect(() => {
+    latest.current = { items, open };
+  });
   const group = useMemo<Group>(
     () => ({
       show: (order, picture) =>
