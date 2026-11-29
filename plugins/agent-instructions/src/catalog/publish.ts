@@ -14,6 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { settlesWithin } from "../shared/deadline.ts";
 import { treeSha } from "./tree.ts";
 
 /**
@@ -44,8 +45,10 @@ export type PublishSource = {
   /** Non-null when publishing must be refused (for example, an incomplete or failed migration). */
   publishBlocked?(): string | null;
   publishable(): { name: string; treeSha: string }[];
+  /** Reads a skill's files; stops reading, by throwing, once `signal` aborts. */
   skillFiles(
     name: string,
+    signal?: AbortSignal,
   ):
     | { path: string; executable: boolean; bytes: Uint8Array }[]
     | Promise<{ path: string; executable: boolean; bytes: Uint8Array }[]>;
@@ -74,6 +77,8 @@ type Outcome = "linked" | "relinked" | "unlinked" | "unchanged" | "conflict" | "
 type SourceFile = Awaited<ReturnType<PublishSource["skillFiles"]>>[number];
 
 const TRASH = "trash";
+/** The plugin's own folder under bb's data dir; it also keys the publish chain. */
+const pluginFolder = (dataDir: string, pluginId: string) => join(dataDir, "plugins", pluginId);
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const isMissing = (error: unknown) => errorCode(error) === "ENOENT";
 const sha256 = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -184,13 +189,22 @@ async function ensureTree(
   } catch (error) {
     if (!isMissing(error)) throw error;
   }
-  const contents = verifiedFiles(path, await files());
+  let contents: SourceFile[];
+  try {
+    contents = verifiedFiles(path, await files());
+  } catch (error) {
+    // A read that gave up because of the abort is a stop, not a failed skill.
+    checkpoint(signal);
+    throw error;
+  }
+  // Reading a large skill takes a while; don't start writing it after a stop.
+  checkpoint(signal);
   const staged = join(staging, stagingName("tree"));
   const folders = new Set<string>();
   await mkdir(staging, { recursive: true });
   await mkdir(staged);
   for (const file of contents) {
-    // A skill can hold hundreds of files, and bb waits for dispose with no deadline.
+    // A skill can hold hundreds of files; dispose waits for this run.
     checkpoint(signal);
     const target = join(staged, file.path);
     for (let dir = dirname(target); dir !== staged; dir = dirname(dir)) folders.add(dir);
@@ -316,7 +330,7 @@ export async function publish(
   checkpoint(signal);
   const blocked = source.publishBlocked?.();
   if (blocked) throw new Error(`Publishing blocked: ${blocked}`);
-  const own = join(dataDir, "plugins", pluginId);
+  const own = pluginFolder(dataDir, pluginId);
   const skillsDir = join(dataDir, "skills");
   const agentsMd = join(dataDir, "AGENTS.md");
   const trees = join(own, "skill-trees");
@@ -408,7 +422,12 @@ async function publishSkill(
 ) {
   try {
     if (want && entry.kind !== "foreign")
-      await ensureTree(want, () => where.source.skillFiles(name), where.staging, where.signal);
+      await ensureTree(
+        want,
+        () => where.source.skillFiles(name, where.signal),
+        where.staging,
+        where.signal,
+      );
     checkpoint(where.signal);
     record(report, name, await reconcile(join(where.skillsDir, name), entry, want, where.staging));
   } catch (error) {
@@ -430,6 +449,10 @@ function record(report: PublishReport, name: string, outcome: Outcome) {
  * the old one, and imports a fresh copy of this module to do it, so the chain
  * lives on `globalThis` rather than in module scope. Keep the value a bare
  * `Map<folder, Promise>`: other versions of this plugin read the same key.
+ *
+ * Instances from before this chain existed are not on it, so the first reload
+ * onto this version can still overlap them once; collect's ENOENT/ENOTEMPTY
+ * tolerance and the next publish cover that.
  */
 const PUBLISH_CHAINS = Symbol.for("bb-plugins.agent-instructions.publish-chains");
 type PublishChains = Map<string, Promise<unknown>>;
@@ -441,23 +464,32 @@ function publishChains(): PublishChains {
 
 const ignore = () => undefined;
 
-/** Runs `task` after every publish already queued on `folder`, by any instance. */
-function enqueue<T>(folder: string, task: () => Promise<T>): Promise<T> {
+/**
+ * Runs `task` after every publish already queued on `folder`, by any instance.
+ * The next task waits until this one settles or `released` resolves, so a run
+ * stuck past its instance's stop deadline holds up no other instance.
+ */
+function enqueue(folder: string, task: () => Promise<void>, released: Promise<void>): void {
   const chains = publishChains();
-  const next = (chains.get(folder) ?? Promise.resolve()).then(task);
-  const tail = next.then(ignore, ignore);
+  const done = (chains.get(folder) ?? Promise.resolve()).then(task).then(ignore, ignore);
+  const tail = Promise.race([done, released]);
   chains.set(folder, tail);
   void tail.then(() => {
     if (chains.get(folder) === tail) chains.delete(folder);
     return undefined;
   });
-  return next;
 }
 
-/** Resolves once every publish queued so far on this data dir, by any instance, has settled. */
+/**
+ * Test seam: resolves once every publish queued so far on this data dir, by
+ * any instance, has settled or been released by its instance's stop.
+ */
 export async function publishesSettled(dataDir: string, pluginId: string): Promise<void> {
-  await publishChains().get(join(dataDir, "plugins", pluginId));
+  await publishChains().get(pluginFolder(dataDir, pluginId));
 }
+
+/** How long `stop()` waits for a run in progress before it lets go of it. */
+export const STOP_DEADLINE_MS = 3_000;
 
 /**
  * Runs publishes one at a time, each reading the catalog as it is when it
@@ -465,37 +497,72 @@ export async function publishesSettled(dataDir: string, pluginId: string): Promi
  * reload's boot publish starts only after the old instance's run has ended,
  * and its snapshot, the newest, lands last.
  */
-export function openPublisher(bb: Pick<BbPluginApi, "server" | "pluginId">, source: PublishSource) {
-  const folder = join(bb.server.experimental_dataDir, "plugins", bb.pluginId);
+export function openPublisher(
+  bb: Pick<BbPluginApi, "server" | "pluginId" | "log">,
+  source: PublishSource,
+) {
+  const dataDir = bb.server.experimental_dataDir;
+  const folder = pluginFolder(dataDir, bb.pluginId);
   const stopping = new AbortController();
-  // This instance's runs only: waiting on the shared chain would make the old
-  // instance's dispose wait for the new instance's boot publish.
-  let mine: Promise<unknown> = Promise.resolve();
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  // Callers of runs still waiting for their turn, which stop rejects at once.
+  const waiting = new Set<(error: Error) => void>();
+  // The run in progress, if any: what it settles to, and how to fail its caller.
+  let current: { settled: Promise<unknown>; abandon: (error: Error) => void } | null = null;
   let last: { at: number; report: PublishReport } | { at: number; error: string } | null = null;
+
   return {
     run(): Promise<PublishReport> {
       if (stopping.signal.aborted) return Promise.reject(new PublishStopped());
-      const next = enqueue(folder, () =>
-        publish(bb.server.experimental_dataDir, bb.pluginId, source, stopping.signal),
-      );
-      mine = next.then(
-        (report) => (last = { at: Date.now(), report }),
-        (error: unknown) => {
-          if (!(error instanceof PublishStopped))
-            last = { at: Date.now(), error: (error as Error).message };
-        },
-      );
-      return next;
+      return new Promise<PublishReport>((resolve, reject) => {
+        waiting.add(reject);
+        enqueue(
+          folder,
+          async () => {
+            if (!waiting.delete(reject) || stopping.signal.aborted) {
+              reject(new PublishStopped());
+              return;
+            }
+            const job = publish(dataDir, bb.pluginId, source, stopping.signal);
+            const settled = job.then(ignore, ignore);
+            current = { settled, abandon: reject };
+            try {
+              const report = await job;
+              last = { at: Date.now(), report };
+              resolve(report);
+            } catch (error) {
+              if (!(error instanceof PublishStopped))
+                last = { at: Date.now(), error: (error as Error).message };
+              reject(error);
+            } finally {
+              if (current?.settled === settled) current = null;
+            }
+          },
+          released,
+        );
+      });
     },
     /** The latest finished publish since this plugin loaded. */
     last: () => last,
     /**
-     * Refuses new runs, stops queued and running ones before their next
-     * user-tier write, and resolves once none of this instance's runs is left.
+     * Refuses new runs and rejects the ones still waiting for their turn. The
+     * run in progress stops before its next user-tier write; this waits for it
+     * up to `deadlineMs`, then fails its caller, logs, and lets the next run
+     * on the chain start without it.
      */
-    async stop(): Promise<void> {
+    async stop(deadlineMs = STOP_DEADLINE_MS): Promise<void> {
       stopping.abort();
-      await mine;
+      for (const reject of waiting) reject(new PublishStopped());
+      waiting.clear();
+      const running = current;
+      if (running !== null && !(await settlesWithin(running.settled, deadlineMs))) {
+        running.abandon(new PublishStopped());
+        bb.log.warn(
+          `publish: a run was still going ${deadlineMs} ms after the plugin began shutting down; letting it go`,
+        );
+      }
+      release();
     },
   };
 }

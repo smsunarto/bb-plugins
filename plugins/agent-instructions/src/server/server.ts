@@ -1,6 +1,7 @@
 import { defineCli, defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { catalogContracts } from "../catalog/contract.ts";
 import { openPublisher, PublishStopped } from "../catalog/publish.ts";
+import { settlesWithin } from "../shared/deadline.ts";
 import { catalogHandlers } from "../catalog/rpc.ts";
 import { documentContracts } from "../documents/model.ts";
 import { documentHandlers } from "../documents/server.ts";
@@ -33,6 +34,9 @@ export const contract = defineRpcContract({
   saveRules: saveRulesContract,
   targets: targetsContract,
 });
+
+/** The longest dispose waits for a running publish and the store's disk work, together. */
+const DISPOSE_DEADLINE_MS = 3_000;
 
 export default async function plugin(bb: BbPluginApi): Promise<void> {
   const store = openSourceStore(bb);
@@ -127,19 +131,23 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }
   });
 
-  // bb awaits this before it drops the instance, on reload, disable, and update.
-  // A publish left running would keep writing the user tier from this
-  // instance's old snapshot after the next instance has published.
+  // bb awaits this before it drops the instance, on reload, disable, and update,
+  // with no deadline of its own. A publish left running would keep writing the
+  // user tier from this instance's old snapshot after the next instance has
+  // published, so dispose stops it, but never waits longer than DISPOSE_DEADLINE_MS.
   bb.onDispose(async () => {
+    const deadline = Date.now() + DISPOSE_DEADLINE_MS;
     if (localSyncTimer) {
       clearTimeout(localSyncTimer);
       localSyncTimer = null;
     }
     unsubChange();
     sync.dispose();
-    await publisher.stop();
+    await publisher.stop(Math.max(0, deadline - Date.now()));
     store.dispose();
-    await store.idle();
+    // A candidate bb discards mid-load is disposed while `store.load()` still holds the store.
+    if (!(await settlesWithin(store.idle(), Math.max(0, deadline - Date.now()))))
+      bb.log.warn("dispose: the source store was still busy at the deadline; letting it go");
   });
 
   await store.load();
