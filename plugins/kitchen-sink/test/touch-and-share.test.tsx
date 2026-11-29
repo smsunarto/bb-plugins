@@ -10,6 +10,7 @@ const { act, fireEvent, render, waitFor } = await import("@testing-library/react
 const { createElement, Fragment } = await import("react");
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { queryClient } = await import("../src/app/query.ts");
+const { RPIV_TODO_CHANNEL } = await import("../src/shared/rpiv-todo.ts");
 const { RowActionButton } = await import("../src/app/thread-details/rows.tsx");
 
 const originalShare = Object.getOwnPropertyDescriptor(navigator, "share");
@@ -410,7 +411,7 @@ describe("kitchen-sink touch UI", () => {
     slot.unmount();
   });
 
-  test("TodoRow stays static on narrow fine pointer and shows disclosure only for truncated rows on coarse pointer", async () => {
+  test("TodoRow stays static on narrow fine pointer and re-measures on content changes and resize on coarse pointer", async () => {
     const app = await loadPluginApp(() => import("../src/app/app.tsx"));
     const banner = app.composerCustomizations.find((entry) => entry.id === "rpiv-todo")
       ?.banners?.[0];
@@ -418,27 +419,31 @@ describe("kitchen-sink touch UI", () => {
 
     const longText = "Verify long todo description wraps cleanly on tap without clipping";
     const shortText = "Short task";
-    const renderBanner = () =>
+    const longActiveForm = "Streaming a very long active status message that overflows one line";
+
+    let currentItems: Array<{
+      id: string;
+      text: string;
+      status: "pending" | "in_progress" | "completed";
+      activeForm?: string;
+    }> = [
+      { id: "1", text: longText, status: "in_progress", activeForm: "Working" },
+      { id: "2", text: shortText, status: "pending" },
+    ];
+
+    const renderBanner = (threadId: string) =>
       renderSlot(
         { id: "todos", component: banner.component } as never,
         {},
         {
           pluginId: "kitchen-sink",
           sdk: { subscribe: () => () => {} },
-          composer: { scope: { kind: "thread", threadId: "thr_todo" }, isRunning: false } as never,
+          composer: { scope: { kind: "thread", threadId }, isRunning: false } as never,
           settings: { values: { expandTodoList: true }, isLoading: false } as never,
           rpc: {
             getRpivTodos: () => ({
               truncated: false,
-              items: [
-                {
-                  id: "1",
-                  text: longText,
-                  status: "in_progress",
-                  activeForm: "Testing mobile touch wrapping",
-                },
-                { id: "2", text: shortText, status: "pending" },
-              ],
+              items: currentItems,
             }),
           } as never,
         },
@@ -446,53 +451,95 @@ describe("kitchen-sink touch UI", () => {
 
     // Narrow desktop (700px) with a mouse: rows remain static with hover titles, no expand buttons.
     setMedia({ compact: true, coarse: false });
-    const fine = renderBanner();
+    const fine = renderBanner("thr_todo_fine");
     await fine.findByText(`#1 ${longText}`);
     expect(fine.queryByRole("button", { name: new RegExp(longText) })).toBeNull();
     expect(fine.queryByRole("button", { name: new RegExp(shortText) })).toBeNull();
     fine.unmount();
 
-    // Coarse pointer: stub ResizeObserver so only the long item reports horizontal truncation.
-    const callbacks = new Set<() => void>();
+    // Controllable ResizeObserver that tracks live targets and can fire after observe().
+    let availableWidth = 180;
+    const observers = new Set<{ cb: () => void; targets: Set<Element> }>();
+    const syncElementMetrics = (el: Element) => {
+      const content = el.textContent ?? "";
+      const textWidth = content.length * 8;
+      Object.defineProperty(el, "clientWidth", { configurable: true, value: availableWidth });
+      Object.defineProperty(el, "scrollWidth", { configurable: true, value: textWidth });
+    };
+    const fireResize = () => {
+      act(() => {
+        for (const entry of observers) {
+          for (const target of entry.targets) {
+            expect(target.isConnected).toBe(true);
+            syncElementMetrics(target);
+          }
+          entry.cb();
+        }
+      });
+    };
+
     globalThis.ResizeObserver = class {
-      private cb: () => void;
+      private entry: { cb: () => void; targets: Set<Element> };
       constructor(cb: ResizeObserverCallback) {
-        this.cb = () => cb([], this as unknown as ResizeObserver);
+        this.entry = {
+          cb: () => cb([], this as unknown as ResizeObserver),
+          targets: new Set(),
+        };
+        observers.add(this.entry);
       }
       observe(target: Element) {
-        const isLong = target.textContent?.includes(longText) ?? false;
-        Object.defineProperty(target, "clientWidth", { configurable: true, value: 180 });
-        Object.defineProperty(target, "scrollWidth", {
-          configurable: true,
-          value: isLong ? 320 : 120,
-        });
-        callbacks.add(this.cb);
-        queueMicrotask(this.cb);
+        this.entry.targets.add(target);
+        syncElementMetrics(target);
+        queueMicrotask(this.entry.cb);
       }
-      unobserve() {}
+      unobserve(target: Element) {
+        this.entry.targets.delete(target);
+      }
       disconnect() {
-        callbacks.delete(this.cb);
+        this.entry.targets.clear();
+        observers.delete(this.entry);
       }
     } as unknown as typeof ResizeObserver;
 
     setMedia({ compact: true, coarse: true });
-    const coarse = renderBanner();
+    const coarse = renderBanner("thr_todo_coarse");
     const longButton = await coarse.findByRole("button", { name: new RegExp(longText) });
-    // Non-truncated item gets no expand button.
-    expect(coarse.queryByRole("button", { name: new RegExp(shortText) })).toBeNull();
-    expect(longButton.getAttribute("aria-expanded")).toBe("false");
+    const shortButton = await coarse.findByRole("button", { name: new RegExp(shortText) });
+
+    // Initial state: truncated row exposes aria-expanded="false"; non-truncated row has no aria-expanded.
+    await waitFor(() => expect(longButton.getAttribute("aria-expanded")).toBe("false"));
+    expect(shortButton.getAttribute("aria-expanded")).toBeNull();
 
     // Pointer down cancels focus theft so a phone keyboard stays in the composer.
     const down = new Event("pointerdown", { bubbles: true, cancelable: true });
     longButton.dispatchEvent(down);
     expect(down.defaultPrevented).toBe(true);
 
-    // Tapping toggles expansion and unwraps the text node.
-    const primarySpan = coarse.getByText(`#1 ${longText}`);
-    const collapsedClasses = primarySpan.className;
+    // Tapping toggles aria-expanded on truncated row and leaves non-truncated row unchanged.
     fireEvent.click(longButton);
     expect(longButton.getAttribute("aria-expanded")).toBe("true");
-    expect(primarySpan.className).not.toBe(collapsedClasses);
+    fireEvent.click(longButton);
+    expect(longButton.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(shortButton);
+    expect(shortButton.getAttribute("aria-expanded")).toBeNull();
+
+    // Content change: #2 gains a long activeForm (pending -> in_progress) and becomes expandable.
+    currentItems = [
+      { id: "1", text: longText, status: "in_progress", activeForm: "Working" },
+      { id: "2", text: shortText, status: "in_progress", activeForm: longActiveForm },
+    ];
+    await act(async () => {
+      await coarse.behavior.emitRealtime(RPIV_TODO_CHANNEL, { threadId: "thr_todo_coarse" });
+    });
+    await coarse.findByText(longActiveForm);
+    fireResize();
+    await waitFor(() => expect(shortButton.getAttribute("aria-expanded")).toBe("false"));
+
+    // Resize: container widens so #1's text fits -> observer fires on live nodes and removes aria-expanded.
+    availableWidth = 800;
+    fireResize();
+    await waitFor(() => expect(longButton.getAttribute("aria-expanded")).toBeNull());
+    await waitFor(() => expect(shortButton.getAttribute("aria-expanded")).toBeNull());
     coarse.unmount();
   });
 });

@@ -283,8 +283,8 @@ function ShareThreadInfoRowContent({ threadId }: ExperimentalThreadInfoProps) {
         variant="plain"
         size="sm"
         iconPosition="end"
-        iconClassName="size-3.5 shrink-0 text-muted-foreground pointer-coarse:size-4"
-        className="h-auto min-w-0 justify-start gap-1.5 border-0 px-0 py-0 text-left text-[length:inherit] font-normal leading-[inherit] text-foreground hover:text-foreground/80 pointer-coarse:min-h-11 pointer-coarse:-my-2.5 pointer-coarse:py-2"
+        iconClassName="size-3.5 shrink-0 text-muted-foreground max-md:pointer-coarse:size-4"
+        className="h-auto min-w-0 justify-start gap-1.5 border-0 px-0 py-0 text-left text-[length:inherit] font-normal leading-[inherit] text-foreground hover:text-foreground/80 max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:-my-2.5 max-md:pointer-coarse:py-2"
       >
         <span className="truncate">Share thread link</span>
       </ShareButton>

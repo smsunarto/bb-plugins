@@ -43,7 +43,7 @@ export function RowActionButton({
 
   return (
     <TooltipProvider delayDuration={200}>
-      <Tooltip open={isCoarse ? false : undefined}>
+      <Tooltip>
         <TooltipTrigger asChild>
           <CompactButton
             variant="ghost"
