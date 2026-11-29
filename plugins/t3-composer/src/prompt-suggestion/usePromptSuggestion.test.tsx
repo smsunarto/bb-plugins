@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
@@ -18,6 +19,7 @@ import {
   promptSuggestionKey,
   promptSuggestionToAccept,
   resetDismissedPromptSuggestionsForTest,
+  shouldQueryPromptSuggestion,
   type PromptSuggestionGate,
 } from "./usePromptSuggestion";
 
@@ -70,6 +72,23 @@ describe("offeredPromptSuggestion and promptSuggestionToAccept", () => {
     ).toBeNull();
   });
 
+  it("gates RPC queries on enabled, idle, non-compact, non-disabled, and non-voice states", () => {
+    const active = {
+      threadId: "thr-1",
+      isRunning: false,
+      isCompactLayout: false,
+      isDisabled: false,
+      isVoiceActive: false,
+    };
+    expect(shouldQueryPromptSuggestion(true, active)).toBe(true);
+    expect(shouldQueryPromptSuggestion(false, active)).toBe(false);
+    expect(shouldQueryPromptSuggestion(true, { ...active, threadId: null })).toBe(false);
+    expect(shouldQueryPromptSuggestion(true, { ...active, isRunning: true })).toBe(false);
+    expect(shouldQueryPromptSuggestion(true, { ...active, isCompactLayout: true })).toBe(false);
+    expect(shouldQueryPromptSuggestion(true, { ...active, isDisabled: true })).toBe(false);
+    expect(shouldQueryPromptSuggestion(true, { ...active, isVoiceActive: true })).toBe(false);
+  });
+
   it("refuses a late accept once the draft has text", () => {
     expect(promptSuggestionToAccept("run the tests", "")).toBe("run the tests");
     expect(promptSuggestionToAccept("run the tests", "a")).toBeNull();
@@ -94,24 +113,10 @@ function setPointerCoarse(coarse: boolean) {
   });
 }
 
-async function mountThreadComposer(options: {
-  enabled: boolean;
-  suggestion?: PromptSuggestion | null;
-  getSuggestion?: () => PromptSuggestion | null;
-  scope?: PluginComposerScope;
-  inputOverrides?: Partial<ExperimentalComposerInput>;
-  pointerCoarse?: boolean;
-  initialText?: string;
-}) {
-  setPointerCoarse(options.pointerCoarse ?? false);
-  const rpcSpy = vi.fn(() => ({
-    suggestion: options.getSuggestion ? options.getSuggestion() : (options.suggestion ?? null),
-  }));
-  const app = await loadPluginApp(() => import("../../app"));
-  const slot = app.composers[0];
-  if (!slot) throw new Error("t3-composer did not register experimental_composer");
-
-  const scope: PluginComposerScope = options.scope ?? { kind: "thread", threadId: "thr-1" };
+function makeComposerRenderer(
+  scope: PluginComposerScope,
+  inputOverrides?: Partial<ExperimentalComposerInput>,
+): ExperimentalComposerRendererApi {
   const input: ExperimentalComposerInput = {
     surface: scope.kind === "new-thread" ? "new-thread" : "thread",
     mentionTriggers: ["@"],
@@ -131,9 +136,9 @@ async function mountThreadComposer(options: {
       modifier: null,
       showModifierInMenu: false,
     },
-    ...options.inputOverrides,
+    ...inputOverrides,
   };
-  const composerRenderer: ExperimentalComposerRendererApi = {
+  return {
     input,
     inputLocked: false,
     focusComposerShortcut: null,
@@ -147,6 +152,31 @@ async function mountThreadComposer(options: {
     showError: vi.fn(),
     attachmentSrc: (path) => path,
   };
+}
+
+async function mountThreadComposer(options: {
+  enabled: boolean;
+  suggestion?: PromptSuggestion | null;
+  getSuggestion?: (input: {
+    threadId: string;
+  }) => PromptSuggestion | null | Promise<PromptSuggestion | null>;
+  scope?: PluginComposerScope;
+  inputOverrides?: Partial<ExperimentalComposerInput>;
+  pointerCoarse?: boolean;
+  initialText?: string;
+}) {
+  setPointerCoarse(options.pointerCoarse ?? false);
+  const rpcSpy = vi.fn(async (rawInput: unknown) => ({
+    suggestion: options.getSuggestion
+      ? await options.getSuggestion(rawInput as { threadId: string })
+      : (options.suggestion ?? null),
+  }));
+  const app = await loadPluginApp(() => import("../../app"));
+  const slot = app.composers[0];
+  if (!slot) throw new Error("t3-composer did not register experimental_composer");
+
+  const scope: PluginComposerScope = options.scope ?? { kind: "thread", threadId: "thr-1" };
+  const composerRenderer = makeComposerRenderer(scope, options.inputOverrides);
 
   const rendered = renderSlot(
     slot,
@@ -163,7 +193,23 @@ async function mountThreadComposer(options: {
     },
   );
 
-  return { rendered, rpcSpy };
+  const setRunning = async (isRunning: boolean) => {
+    (composerRenderer as { input: ExperimentalComposerInput }).input = {
+      ...composerRenderer.input,
+      submission: { ...composerRenderer.input.submission, isRunning },
+    };
+    await act(async () => {
+      rendered.rerender(createElement(slot.component, {}));
+    });
+  };
+
+  return { rendered, rpcSpy, setRunning };
+}
+
+async function waitMacrotask() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
 }
 
 describe("t3-composer prompt suggestion UI", () => {
@@ -175,24 +221,42 @@ describe("t3-composer prompt suggestion UI", () => {
     cleanup();
   });
 
-  it("makes no suggestion RPC request when the setting is off and keeps minmax(0,1fr) grid wrapping", async () => {
-    const { rendered, rpcSpy } = await mountThreadComposer({
-      enabled: false,
+  it("makes no suggestion RPC request when setting is off or composer is disabled", async () => {
+    const off = await mountThreadComposer({ enabled: false, suggestion: sampleSuggestion });
+    await waitFor(() => {
+      expect(off.rendered.container.querySelector(".ProseMirror")).not.toBeNull();
+    });
+    expect(off.rpcSpy).not.toHaveBeenCalled();
+    expect(off.rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+    off.rendered.unmount();
+
+    const disabled = await mountThreadComposer({
+      enabled: true,
       suggestion: sampleSuggestion,
+      inputOverrides: {
+        submission: {
+          isRunning: false,
+          isSubmitting: false,
+          disabled: true,
+          enter: {
+            kind: "send",
+            requiresInput: true,
+            shortcut: { label: "Enter", ariaKeyshortcuts: "Enter" },
+            run: vi.fn(),
+          },
+          modifier: null,
+          showModifierInMenu: false,
+        },
+      },
     });
     await waitFor(() => {
-      expect(rendered.container.querySelector(".ProseMirror")).not.toBeNull();
+      expect(disabled.rendered.container.querySelector(".ProseMirror")).not.toBeNull();
     });
-    expect(rpcSpy).not.toHaveBeenCalled();
-    expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
-
-    const gridWrapper = rendered.container.querySelector(
-      "[data-promptbox-editor-content]",
-    )?.parentElement;
-    expect(gridWrapper?.className).toContain("grid-cols-[minmax(0,1fr)]");
+    await waitMacrotask();
+    expect(disabled.rpcSpy).not.toHaveBeenCalled();
   });
 
-  it("shows ghost text with matching placeholder tokens, accepts on Tab, and leaves editor empty on IME or Shift+Tab", async () => {
+  it("shows ghost text matching app.css placeholder tokens, accepts on Tab, dismisses on accept, and ignores IME/Shift+Tab", async () => {
     const { rendered } = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
@@ -204,11 +268,9 @@ describe("t3-composer prompt suggestion UI", () => {
       return node as HTMLElement;
     });
 
-    expect(overlay.className).toContain("min-w-0");
-    expect(overlay.className).toContain("break-words");
-    expect(overlay.className).toContain("text-subtle-foreground");
-    expect(overlay.className).toContain("font-light");
-    expect(overlay.querySelector("span")?.className).toContain("opacity-70");
+    expect(overlay.className).toContain("text-muted-foreground");
+    expect(overlay.className).toContain("font-normal");
+    expect(overlay.querySelector("span")?.className).toContain("opacity-40");
 
     const editorEl = rendered.container.querySelector(".ProseMirror") as HTMLElement;
 
@@ -219,12 +281,17 @@ describe("t3-composer prompt suggestion UI", () => {
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).not.toBeNull();
     expect(editorEl.textContent).toBe("");
 
-    // Plain Tab accepts the suggestion and hides the overlay.
+    // Plain Tab accepts the suggestion, inserts text, hides overlay, and dismisses the turnKey.
     fireEvent.keyDown(editorEl, { key: "Tab" });
     await waitFor(() => {
       expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
       expect(editorEl.textContent).toBe("run the tests");
     });
+
+    // Clearing the draft must not re-show the already-accepted turnKey.
+    await rendered.setComposerText("");
+    await waitMacrotask();
+    expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
   });
 
   it("inserts an accepted suggestion as literal text rather than parsing HTML", async () => {
@@ -250,11 +317,12 @@ describe("t3-composer prompt suggestion UI", () => {
     expect(editorEl.querySelector("blockquote")).toBeNull();
   });
 
-  it("dismisses on Escape (not during IME) and keeps dismissal after remount RPC settles", async () => {
+  it("dismisses on Escape (not during IME), stays hidden across remount past a macrotask, and shows a new turnKey", async () => {
     const onEscape = vi.fn();
+    let currentSuggestion: PromptSuggestion | null = sampleSuggestion;
     const { rendered } = await mountThreadComposer({
       enabled: true,
-      suggestion: sampleSuggestion,
+      getSuggestion: () => currentSuggestion,
       inputOverrides: { onEscape },
     });
 
@@ -272,17 +340,92 @@ describe("t3-composer prompt suggestion UI", () => {
     });
     expect(onEscape).not.toHaveBeenCalled();
 
-    // Remounting for the same thread & turn must wait for the RPC to resolve before asserting null.
+    // Remounting for the same dismissed turnKey must stay hidden even after RPC + macrotask settle.
     rendered.unmount();
     const second = await mountThreadComposer({
       enabled: true,
-      suggestion: sampleSuggestion,
+      getSuggestion: () => currentSuggestion,
     });
     await waitFor(() => {
       expect(second.rpcSpy).toHaveBeenCalledTimes(1);
     });
-    await Promise.resolve();
+    await waitMacrotask();
     expect(second.rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+
+    // Positive control: a suggestion for a newer turnKey DOES render on the same remounted composer.
+    currentSuggestion = { threadId: "thr-1", turnKey: "7", text: "check the build" };
+    await second.rendered.experimental_invalidateRpc([promptSuggestionTag("thr-1")]);
+    await waitFor(() => {
+      expect(
+        second.rendered.container.querySelector("[data-prompt-suggestion]")?.textContent,
+      ).toContain("check the build");
+    });
+  });
+
+  it("does not flash the previous turn's cached suggestion on running→idle or thread switch while refetching", async () => {
+    let pendingResolve: ((value: PromptSuggestion | null) => void) | null = null;
+    let calls = 0;
+
+    const { rendered, setRunning } = await mountThreadComposer({
+      enabled: true,
+      getSuggestion: ({ threadId }) => {
+        calls += 1;
+        if (calls === 1 && threadId === "thr-1") return sampleSuggestion;
+        if (threadId === "thr-2") return { threadId: "thr-2", turnKey: "2", text: "thread two" };
+        return new Promise((resolve) => {
+          pendingResolve = resolve;
+        });
+      },
+    });
+
+    await waitFor(() => {
+      expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
+        "run the tests",
+      );
+    });
+
+    // Turn starts running -> overlay hides.
+    await setRunning(true);
+    expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+
+    // Turn finishes (running → idle): cached turn-6 suggestion must NOT flash while refetch is in flight.
+    await setRunning(false);
+    expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+    await waitMacrotask();
+    expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+
+    // Once the fresh refetch resolves with a new turnKey, the new suggestion appears.
+    await act(async () => {
+      pendingResolve?.({ threadId: "thr-1", turnKey: "12", text: "commit the change" });
+    });
+    await waitFor(() => {
+      expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
+        "commit the change",
+      );
+    });
+
+    // Switch away to thr-2 and back to thr-1: stale thr-1 suggestion must NOT flash while refetching.
+    await rendered.setComposerScope({ kind: "thread", threadId: "thr-2" });
+    await waitFor(() => {
+      expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
+        "thread two",
+      );
+    });
+
+    pendingResolve = null;
+    await rendered.setComposerScope({ kind: "thread", threadId: "thr-1" });
+    expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+    await waitMacrotask();
+    expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+
+    await act(async () => {
+      pendingResolve?.({ threadId: "thr-1", turnKey: "15", text: "after return" });
+    });
+    await waitFor(() => {
+      expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
+        "after return",
+      );
+    });
   });
 
   it("hides the visible overlay as soon as the user types into the empty composer", async () => {
@@ -304,7 +447,7 @@ describe("t3-composer prompt suggestion UI", () => {
     });
   });
 
-  it("renders a 44x44 tap-to-accept control on touch-only devices without negative clipping margins", async () => {
+  it("renders a 44x44 tap-to-accept control on touch-only devices inside a zero-growth anchor", async () => {
     const { rendered } = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
@@ -321,7 +464,7 @@ describe("t3-composer prompt suggestion UI", () => {
 
     expect(tapButton.className).toContain("min-h-11");
     expect(tapButton.className).toContain("min-w-11");
-    expect(tapButton.className).not.toContain("-my-");
+    expect(tapButton.className).toContain("absolute");
 
     fireEvent.click(tapButton);
     await waitFor(() => {

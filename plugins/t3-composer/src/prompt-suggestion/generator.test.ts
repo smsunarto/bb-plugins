@@ -1,4 +1,13 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -119,11 +128,38 @@ describe("instructions, args, input delimiters, and env allowlist", () => {
     expect(childEnv.BB_SERVER_TOKEN).toBeUndefined();
     expect(childEnv.UNRELATED_SECRET).toBeUndefined();
   });
+
+  it("unwraps a mise shim directly to the real installs/claude binary", async () => {
+    const miseRoot = makeTempDir("t3-composer-mise-");
+    const shimsDir = join(miseRoot, "mise", "shims");
+    const installDir = join(miseRoot, "mise", "installs", "claude", "latest");
+    const binDir = join(miseRoot, "bin");
+    mkdirSync(shimsDir, { recursive: true });
+    mkdirSync(installDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+
+    const fakeMise = join(binDir, "mise");
+    writeFileSync(fakeMise, "#!/bin/sh\nexit 1\n", "utf8");
+    chmodSync(fakeMise, 0o755);
+
+    const realClaude = join(installDir, "claude");
+    writeFileSync(realClaude, "#!/bin/sh\necho ok\n", "utf8");
+    chmodSync(realClaude, 0o755);
+
+    const shimClaude = join(shimsDir, "claude");
+    symlinkSync(fakeMise, shimClaude);
+
+    const resolved = await resolveClaudeExecutable({
+      PATH: `${shimsDir}${delimiter}${binDir}`,
+      HOME: miseRoot,
+    });
+    expect(resolved).toBe(realClaude);
+  });
 });
 
 describe("normalizeSuggestedPrompt and parseClaudeJsonOutput", () => {
-  it("strips surrounding quotes and collapses whitespace", () => {
-    expect(normalizeSuggestedPrompt('  "Run the full test suite\nnow"  ')).toBe(
+  it("strips surrounding quotes, zero-width/bidi controls, and collapses whitespace", () => {
+    expect(normalizeSuggestedPrompt('  "\u200BRun the\u202E full test suite\nnow\uFEFF"  ')).toBe(
       "Run the full test suite now",
     );
   });
@@ -136,13 +172,13 @@ describe("normalizeSuggestedPrompt and parseClaudeJsonOutput", () => {
     expect(normalizeSuggestedPrompt("x".repeat(250))).toBeNull();
   });
 
-  it("parses valid Claude JSON result and reports errors cleanly", () => {
+  it("parses valid Claude JSON result and truncates oversized is_error details", () => {
     expect(parseClaudeJsonOutput(JSON.stringify({ is_error: false, result: "Run tests" }))).toEqual(
       { ok: true, text: "Run tests" },
     );
-    expect(
-      parseClaudeJsonOutput(JSON.stringify({ is_error: true, result: "Not signed in" })),
-    ).toEqual({ ok: false, reason: "Not signed in" });
+    const err = parseClaudeJsonOutput(JSON.stringify({ is_error: true, result: "E".repeat(600) }));
+    expect(err.ok).toBe(false);
+    if (!err.ok) expect(err.reason.length).toBeLessThanOrEqual(300);
     expect(parseClaudeJsonOutput("not-json")).toEqual({
       ok: false,
       reason: "invalid JSON output",
@@ -151,7 +187,7 @@ describe("normalizeSuggestedPrompt and parseClaudeJsonOutput", () => {
 });
 
 describe("createClaudeCliGenerator", () => {
-  it("runs claude in a temporary mkdtemp cwd with an allowlisted env and parses JSON", async () => {
+  it("runs claude in a temporary mkdtemp cwd, caches binary resolution, and parses JSON", async () => {
     const captureDir = makeTempDir("t3-composer-capture-");
     const captureFile = join(captureDir, "captured.txt");
     const { dir, bin } = makeFakeClaude(
@@ -170,21 +206,28 @@ describe("createClaudeCliGenerator", () => {
       ANTHROPIC_BASE_URL: "https://override.invalid",
     };
 
-    expect(resolveClaudeExecutable(env)).toBe(bin);
+    expect(await resolveClaudeExecutable(env)).toBe(bin);
 
-    const generator = createClaudeCliGenerator({ log, env, timeoutMs: 5_000 });
-    const result = await generator.generate(
-      {
-        threadId: "thr-1",
-        turnKey: "6",
-        lastUserMessage: "fix auth.ts",
-        lastAssistantReply: "Fixed auth.ts and unit test passes.",
-      },
-      { signal: new AbortController().signal },
-    );
+    const resolveSpy = vi.fn(async () => bin);
+    const generator = createClaudeCliGenerator({
+      log,
+      env,
+      timeoutMs: 5_000,
+      resolveExecutable: resolveSpy,
+    });
+    const ctx = {
+      threadId: "thr-1",
+      turnKey: "6",
+      lastUserMessage: "fix auth.ts",
+      lastAssistantReply: "Fixed auth.ts and unit test passes.",
+    };
 
-    expect(result.text).toBe("Run the full test suite");
-    expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+    const first = await generator.generate(ctx, { signal: new AbortController().signal });
+    const second = await generator.generate(ctx, { signal: new AbortController().signal });
+
+    expect(first.text).toBe("Run the full test suite");
+    expect(second.text).toBe("Run the full test suite");
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
     expect(log.warn).not.toHaveBeenCalled();
 
     const captured = readFileSync(captureFile, "utf8");
@@ -192,7 +235,6 @@ describe("createClaudeCliGenerator", () => {
     expect(cwdMatch).not.toBeNull();
     const childCwd = cwdMatch![1]!;
     expect(basename(childCwd)).toMatch(/^bb-t3-suggest-/);
-    // Temporary cwd must be removed once the child closes.
     expect(existsSync(childCwd)).toBe(false);
     expect(captured).toContain("CLAUDECODE=\n");
     expect(captured).toContain("BASE_URL=\n");
@@ -239,7 +281,7 @@ describe("createClaudeCliGenerator", () => {
     expect(log.warn).toHaveBeenCalledTimes(1);
   });
 
-  it("escalates to SIGKILL on timeout even when the child traps SIGTERM", async () => {
+  it("escalates to SIGKILL on timeout and resolves result.closed only after the child dies", async () => {
     const stateDir = makeTempDir("t3-composer-sigkill-");
     const pidFile = join(stateDir, "child.pid");
     const cwdFile = join(stateDir, "child.cwd");
@@ -270,20 +312,17 @@ describe("createClaudeCliGenerator", () => {
     );
 
     expect(result.text).toBeNull();
+    expect(result.closed).toBeDefined();
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("timed out"));
 
-    const wrotePid = await waitForCondition(() => existsSync(pidFile), 1_000);
-    expect(wrotePid).toBe(true);
+    await result.closed;
+
     const childPid = Number(readFileSync(pidFile, "utf8").trim());
     expect(Number.isFinite(childPid)).toBe(true);
-
-    // SIGKILL timer must survive finish(null) and actually terminate the hung child.
-    const exited = await waitForCondition(() => !isPidAlive(childPid), 2_000);
-    expect(exited).toBe(true);
+    expect(isPidAlive(childPid)).toBe(false);
 
     const childCwd = readFileSync(cwdFile, "utf8").trim();
-    const cleaned = await waitForCondition(() => !existsSync(childCwd), 1_000);
-    expect(cleaned).toBe(true);
+    expect(existsSync(childCwd)).toBe(false);
   });
 
   it("cancels quietly when the caller signal aborts and still escalates to SIGKILL", async () => {
@@ -323,8 +362,8 @@ describe("createClaudeCliGenerator", () => {
     expect(result.text).toBeNull();
     expect(log.warn).not.toHaveBeenCalled();
 
+    await result.closed;
     const childPid = Number(readFileSync(pidFile, "utf8").trim());
-    const exited = await waitForCondition(() => !isPidAlive(childPid), 2_000);
-    expect(exited).toBe(true);
+    expect(isPidAlive(childPid)).toBe(false);
   });
 });

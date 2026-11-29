@@ -41,12 +41,6 @@ export type TurnInspectionResult =
   | { readonly status: "ineligible" }
   | { readonly status: "need_more" };
 
-export interface ExtractTranscriptOptions {
-  readonly fallbackAssistantText?: string | null;
-  readonly maxUserChars?: number;
-  readonly maxAssistantChars?: number;
-}
-
 export interface FetchPromptSuggestionTurnOptions {
   readonly pageSize?: number;
   readonly maxPages?: number;
@@ -79,12 +73,31 @@ function isDisqualifyingTailEvent(row: PromptSuggestionThreadEventRow): boolean 
   );
 }
 
+function isNonUserTurnRequest(
+  data: Extract<PromptSuggestionThreadEventRow, { type: "client/turn/requested" }>["data"],
+): boolean {
+  if (data.initiator !== "user") return true;
+  if (typeof data.originPluginId === "string" && data.originPluginId.length > 0) return true;
+  if (typeof data.senderThreadId === "string" && data.senderThreadId.length > 0) return true;
+  // BB tags ordinary user turns with `systemMessageKind: "unlabeled"`; only labeled system
+  // notices (or non-user initiators above) mark non-user messages.
+  return data.systemMessageKind !== undefined && data.systemMessageKind !== "unlabeled";
+}
+
 function joinTextBlocks(
-  blocks: readonly { readonly type: string; readonly text?: string }[],
+  blocks: readonly {
+    readonly type: string;
+    readonly text?: string;
+    readonly visibility?: string;
+  }[],
 ): string {
   const parts: string[] = [];
   for (const block of blocks) {
-    if (block.type === "text" && typeof block.text === "string") {
+    if (
+      block.type === "text" &&
+      block.visibility !== "agent-only" &&
+      typeof block.text === "string"
+    ) {
       const trimmed = block.text.trim();
       if (trimmed.length > 0) parts.push(trimmed);
     }
@@ -154,7 +167,7 @@ function findUserRequestAndPriorCompletion(
 ): {
   readonly lastUserMessage: string;
   readonly hasPriorCompletedTurn: boolean;
-  readonly missingLatestUserText: boolean;
+  readonly latestTurnIneligible: boolean;
 } {
   let inLatestTurn = true;
   let lastUserMessage = "";
@@ -164,7 +177,7 @@ function findUserRequestAndPriorCompletion(
     if (row.type === "turn/completed") {
       inLatestTurn = false;
       if (lastUserMessage.length === 0) {
-        return { lastUserMessage: "", hasPriorCompletedTurn, missingLatestUserText: true };
+        return { lastUserMessage: "", hasPriorCompletedTurn, latestTurnIneligible: true };
       }
       if (row.data.status === "completed") {
         hasPriorCompletedTurn = true;
@@ -174,19 +187,22 @@ function findUserRequestAndPriorCompletion(
     }
 
     if (inLatestTurn && lastUserMessage.length === 0 && row.type === "client/turn/requested") {
+      if (isNonUserTurnRequest(row.data)) {
+        return { lastUserMessage: "", hasPriorCompletedTurn: false, latestTurnIneligible: true };
+      }
       lastUserMessage = joinTextBlocks(row.data.input);
     }
   }
 
-  return { lastUserMessage, hasPriorCompletedTurn, missingLatestUserText: false };
+  return { lastUserMessage, hasPriorCompletedTurn, latestTurnIneligible: false };
 }
 
 /**
  * Inspects descending lightweight thread events (`order: "desc"`). Returns:
  * - `ready`: at least 2 completed turns since context clear, latest turn succeeded with no newer
- *   request/error/interruption, and the latest turn has user text.
+ *   request/error/interruption, and the latest turn came from the user with non-empty text.
  * - `ineligible`: definitely cannot suggest (failed/interrupted tail, context clear with <2 turns,
- *   or latest turn has no user text).
+ *   non-user latest request, or latest turn has no user text).
  * - `need_more`: still need older events via `beforeSeq` to confirm a second completed turn or the
  *   latest turn's `client/turn/requested` row.
  */
@@ -204,7 +220,7 @@ export function inspectPromptSuggestionTurn(
   }
 
   const prior = findUserRequestAndPriorCompletion(rows.slice(latest.index + 1));
-  if (prior.missingLatestUserText) return { status: "ineligible" };
+  if (prior.latestTurnIneligible) return { status: "ineligible" };
 
   if (prior.hasPriorCompletedTurn && prior.lastUserMessage.length > 0) {
     return {
@@ -271,18 +287,4 @@ export function buildPromptSuggestionTranscript(
     lastUserMessage: turn.lastUserMessage,
     lastAssistantReply: truncateHeadTail(trimmedAssistant, maxAssistantChars),
   };
-}
-
-/** Pure single-buffer helper used when all descending events and assistant text are already in memory. */
-export function extractPromptSuggestionTranscript(
-  eventsDesc: readonly PromptSuggestionThreadEventRow[],
-  options: ExtractTranscriptOptions = {},
-): PromptSuggestionTranscript | null {
-  const inspection = inspectPromptSuggestionTurn(eventsDesc, {
-    maxUserChars: options.maxUserChars,
-  });
-  if (inspection.status !== "ready") return null;
-  return buildPromptSuggestionTranscript(inspection.turn, options.fallbackAssistantText, {
-    maxAssistantChars: options.maxAssistantChars,
-  });
 }

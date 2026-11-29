@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  extractPromptSuggestionTranscript,
+  buildPromptSuggestionTranscript,
   fetchPromptSuggestionTurn,
+  inspectPromptSuggestionTurn,
   PROMPT_SUGGESTION_EVENT_TYPES,
   truncateHead,
   truncateHeadTail,
@@ -24,7 +25,17 @@ function turnCompleted(seq: number, status: "completed" | "failed" | "interrupte
   } as unknown as PromptSuggestionThreadEventRow;
 }
 
-function turnRequested(seq: number, text: string) {
+function turnRequested(
+  seq: number,
+  text: string,
+  extra: {
+    initiator?: "user" | "agent" | "system";
+    originPluginId?: string;
+    senderThreadId?: string | null;
+    systemMessageKind?: string;
+    input?: readonly Record<string, unknown>[];
+  } = {},
+) {
   return {
     id: `evt-${seq}`,
     seq,
@@ -35,8 +46,12 @@ function turnRequested(seq: number, text: string) {
       type: "client/turn/requested",
       threadId: "thr-1",
       input:
-        text.length > 0 ? [{ type: "text", text }] : [{ type: "image", url: "https://x/a.png" }],
-      initiator: "user",
+        extra.input ??
+        (text.length > 0 ? [{ type: "text", text }] : [{ type: "image", url: "https://x/a.png" }]),
+      initiator: extra.initiator ?? "user",
+      senderThreadId: extra.senderThreadId ?? null,
+      systemMessageKind: extra.systemMessageKind ?? "unlabeled",
+      ...(extra.originPluginId !== undefined ? { originPluginId: extra.originPluginId } : {}),
     },
   } as unknown as PromptSuggestionThreadEventRow;
 }
@@ -89,6 +104,23 @@ function desc(...eventsAsc: PromptSuggestionThreadEventRow[]): PromptSuggestionT
   return [...eventsAsc].sort((a, b) => b.seq - a.seq);
 }
 
+function extractForTest(
+  eventsDesc: readonly PromptSuggestionThreadEventRow[],
+  options: {
+    fallbackAssistantText?: string | null;
+    maxUserChars?: number;
+    maxAssistantChars?: number;
+  } = {},
+) {
+  const inspection = inspectPromptSuggestionTurn(eventsDesc, {
+    maxUserChars: options.maxUserChars,
+  });
+  if (inspection.status !== "ready") return null;
+  return buildPromptSuggestionTranscript(inspection.turn, options.fallbackAssistantText, {
+    maxAssistantChars: options.maxAssistantChars,
+  });
+}
+
 describe("PROMPT_SUGGESTION_EVENT_TYPES", () => {
   it("excludes item/completed so tool-heavy turns do not crowd out turn history", () => {
     expect(PROMPT_SUGGESTION_EVENT_TYPES).not.toContain("item/completed");
@@ -97,12 +129,10 @@ describe("PROMPT_SUGGESTION_EVENT_TYPES", () => {
   });
 });
 
-describe("extractPromptSuggestionTranscript", () => {
+describe("inspectPromptSuggestionTurn and buildPromptSuggestionTranscript", () => {
   it("skips the first completed turn", () => {
     const events = desc(turnRequested(1, "hello"), turnCompleted(2));
-    expect(
-      extractPromptSuggestionTranscript(events, { fallbackAssistantText: "hi there" }),
-    ).toBeNull();
+    expect(extractForTest(events, { fallbackAssistantText: "hi there" })).toBeNull();
   });
 
   it("extracts the last user message and assistant reply on the second+ completed turn", () => {
@@ -113,13 +143,68 @@ describe("extractPromptSuggestionTranscript", () => {
       turnCompleted(4),
     );
     expect(
-      extractPromptSuggestionTranscript(events, {
+      extractForTest(events, {
         fallbackAssistantText: "I fixed the null check in auth.ts and the test passes.",
       }),
     ).toEqual({
       turnKey: "4",
       lastUserMessage: "fix the failing auth test",
       lastAssistantReply: "I fixed the null check in auth.ts and the test passes.",
+    });
+  });
+
+  it("skips latest turns sent by a plugin, another thread, or system message", () => {
+    const pluginTurn = desc(
+      turnRequested(1, "first question"),
+      turnCompleted(2),
+      turnRequested(3, "scheduled plugin prompt", { originPluginId: "automations" }),
+      turnCompleted(4),
+    );
+    expect(inspectPromptSuggestionTurn(pluginTurn)).toEqual({ status: "ineligible" });
+
+    const agentTurn = desc(
+      turnRequested(1, "first question"),
+      turnCompleted(2),
+      turnRequested(3, "message from peer thread", { senderThreadId: "thr-captain" }),
+      turnCompleted(4),
+    );
+    expect(inspectPromptSuggestionTurn(agentTurn)).toEqual({ status: "ineligible" });
+
+    const systemTurn = desc(
+      turnRequested(1, "first question"),
+      turnCompleted(2),
+      turnRequested(3, "child completed notice", { systemMessageKind: "child-completed" }),
+      turnCompleted(4),
+    );
+    expect(inspectPromptSuggestionTurn(systemTurn)).toEqual({ status: "ineligible" });
+
+    const unlabeledSystemTurn = desc(
+      turnRequested(1, "first question"),
+      turnCompleted(2),
+      turnRequested(3, "unlabeled system prompt", {
+        initiator: "system",
+        systemMessageKind: "unlabeled",
+      }),
+      turnCompleted(4),
+    );
+    expect(inspectPromptSuggestionTurn(unlabeledSystemTurn)).toEqual({ status: "ineligible" });
+  });
+
+  it("omits agent-only input blocks from the user message", () => {
+    const events = desc(
+      turnRequested(1, "turn 1"),
+      turnCompleted(2),
+      turnRequested(3, "", {
+        input: [
+          { type: "text", text: "hidden context", visibility: "agent-only" },
+          { type: "text", text: "visible user ask" },
+        ],
+      }),
+      turnCompleted(4),
+    );
+    expect(inspectPromptSuggestionTurn(events)).toEqual({
+      status: "ready",
+      turn: { turnKey: "4", lastUserMessage: "visible user ask" },
     });
   });
 
@@ -131,9 +216,7 @@ describe("extractPromptSuggestionTranscript", () => {
       turnCompleted(4),
     );
     expect(
-      extractPromptSuggestionTranscript(events, {
-        fallbackAssistantText: "Looked at the screenshot.",
-      }),
+      extractForTest(events, { fallbackAssistantText: "Looked at the screenshot." }),
     ).toBeNull();
   });
 
@@ -144,7 +227,7 @@ describe("extractPromptSuggestionTranscript", () => {
       turnRequested(3, "t2"),
       turnCompleted(4, "failed"),
     );
-    expect(extractPromptSuggestionTranscript(failed, { fallbackAssistantText: "x" })).toBeNull();
+    expect(extractForTest(failed, { fallbackAssistantText: "x" })).toBeNull();
 
     const stopped = desc(
       turnRequested(1, "t1"),
@@ -152,7 +235,7 @@ describe("extractPromptSuggestionTranscript", () => {
       turnRequested(3, "t2"),
       turnCompleted(4, "interrupted"),
     );
-    expect(extractPromptSuggestionTranscript(stopped, { fallbackAssistantText: "x" })).toBeNull();
+    expect(extractForTest(stopped, { fallbackAssistantText: "x" })).toBeNull();
 
     const trailingInterrupt = desc(
       turnRequested(1, "t1"),
@@ -161,9 +244,7 @@ describe("extractPromptSuggestionTranscript", () => {
       turnCompleted(4),
       interruptedEvent(5),
     );
-    expect(
-      extractPromptSuggestionTranscript(trailingInterrupt, { fallbackAssistantText: "x" }),
-    ).toBeNull();
+    expect(extractForTest(trailingInterrupt, { fallbackAssistantText: "x" })).toBeNull();
 
     const trailingError = desc(
       turnRequested(1, "t1"),
@@ -172,9 +253,7 @@ describe("extractPromptSuggestionTranscript", () => {
       turnCompleted(4),
       errorEvent(5),
     );
-    expect(
-      extractPromptSuggestionTranscript(trailingError, { fallbackAssistantText: "x" }),
-    ).toBeNull();
+    expect(extractForTest(trailingError, { fallbackAssistantText: "x" })).toBeNull();
   });
 
   it("returns null when a newer turn has already been requested", () => {
@@ -185,7 +264,7 @@ describe("extractPromptSuggestionTranscript", () => {
       turnCompleted(4),
       turnRequested(5, "t3 in flight"),
     );
-    expect(extractPromptSuggestionTranscript(events, { fallbackAssistantText: "a2" })).toBeNull();
+    expect(extractForTest(events, { fallbackAssistantText: "a2" })).toBeNull();
   });
 
   it("resets the turn count after a context clear", () => {
@@ -196,7 +275,7 @@ describe("extractPromptSuggestionTranscript", () => {
       turnRequested(4, "fresh turn 1"),
       turnCompleted(5),
     );
-    expect(extractPromptSuggestionTranscript(events, { fallbackAssistantText: "a" })).toBeNull();
+    expect(extractForTest(events, { fallbackAssistantText: "a" })).toBeNull();
   });
 
   it("truncates oversized user and assistant text to stay bounded", () => {
@@ -208,7 +287,7 @@ describe("extractPromptSuggestionTranscript", () => {
       turnRequested(3, longUser),
       turnCompleted(4),
     );
-    const result = extractPromptSuggestionTranscript(events, {
+    const result = extractForTest(events, {
       fallbackAssistantText: longAssistant,
       maxUserChars: 200,
       maxAssistantChars: 300,
@@ -222,7 +301,6 @@ describe("extractPromptSuggestionTranscript", () => {
 
 describe("fetchPromptSuggestionTurn", () => {
   it("succeeds on turns with >100 tool calls because item/completed is never fetched", async () => {
-    // Sequence gap of 150 represents 150 filtered-out tool item/completed rows between request and completion.
     const allFilteredEvents = desc(
       turnRequested(1, "turn 1"),
       turnCompleted(20),

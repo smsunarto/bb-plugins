@@ -2913,6 +2913,7 @@ export function PromptBoxInternal({
         liveText.length > 0 ? liveText : valueRef.current,
       );
       if (accepted === null) return false;
+      dismissPromptSuggestion();
       if (!currentEditor || currentEditor.isDestroyed) {
         onChangeRef.current(accepted, []);
         return true;
@@ -2925,7 +2926,7 @@ export function PromptBoxInternal({
       if (!isPointerCoarse) scheduleRevealEditorSelection();
       return true;
     },
-    [isPointerCoarse, scheduleRevealEditorSelection],
+    [dismissPromptSuggestion, isPointerCoarse, scheduleRevealEditorSelection],
   );
 
   const handleAcceptOfferedPromptSuggestion = useCallback(() => {

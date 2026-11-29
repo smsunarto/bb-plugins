@@ -40,6 +40,7 @@ function twoTurnEvents(
         threadId,
         input: [{ type: "text", text: "Fix the bug" }],
         initiator: "user",
+        senderThreadId: null,
       },
     },
     {
@@ -61,6 +62,7 @@ function twoTurnEvents(
         threadId,
         input: [{ type: "text", text: "Hi" }],
         initiator: "user",
+        senderThreadId: null,
       },
     },
   ] as unknown as PromptSuggestionThreadEventRow[];
@@ -71,7 +73,7 @@ function oneTurnEvents(threadId: string): PromptSuggestionThreadEventRow[] {
 }
 
 async function flushMicrotasks() {
-  for (let i = 0; i < 12; i += 1) {
+  for (let i = 0; i < 14; i += 1) {
     await Promise.resolve();
   }
 }
@@ -82,7 +84,10 @@ async function setupServer(options: {
   outputByThread?: Record<string, string | null>;
   generator?: PromptSuggestionGenerator;
   maxCacheSize?: number;
+  requestFreshnessMs?: number;
+  now?: () => number;
 }) {
+  const eventsByThread = { ...options.eventsByThread };
   const getThread = vi.fn(async ({ threadId }: { threadId: string }) => {
     return (
       options.threadsById?.[threadId] ??
@@ -107,7 +112,7 @@ async function setupServer(options: {
       beforeSeq?: string;
       limit?: string;
     }) => {
-      const rows = options.eventsByThread?.[threadId] ?? twoTurnEvents(threadId);
+      const rows = eventsByThread[threadId] ?? twoTurnEvents(threadId);
       const filtered = beforeSeq ? rows.filter((row) => row.seq < Number(beforeSeq)) : rows;
       return limit ? filtered.slice(0, Number(limit)) : filtered;
     },
@@ -124,7 +129,7 @@ async function setupServer(options: {
   const generate = vi.fn<PromptSuggestionGenerator["generate"]>(
     options.generator
       ? (ctx, opts) => options.generator!.generate(ctx, opts)
-      : async () => ({ text: "Run the test suite", latencyMs: 12 }),
+      : async () => ({ text: "Run the test suite" }),
   );
 
   const { bb, harness } = createFakePluginHost({ pluginId: "t3-composer", sdk });
@@ -132,18 +137,22 @@ async function setupServer(options: {
   await registerPromptSuggestions(bb, {
     generator: { generate },
     maxCacheSize: options.maxCacheSize,
+    requestFreshnessMs: options.requestFreshnessMs,
+    now: options.now,
   });
-  return { harness, generate, getThread, getOutput, listEvents };
+  return { harness, generate, getThread, getOutput, listEvents, eventsByThread };
 }
 
 describe("registerPromptSuggestions", () => {
-  it("defaults off and performs zero SDK reads or CLI runs when disabled", async () => {
-    const { harness, generate, getThread, listEvents } = await setupServer({});
+  it("defaults off, performs zero SDK reads/runs, and does not retain assistant text while disabled", async () => {
+    const { harness, generate, getThread, getOutput, listEvents } = await setupServer({
+      outputByThread: { "thr-1": "Fresh output from SDK" },
+    });
     const thread = makeThreadResponse({ id: "thr-1", status: "idle", parentThreadId: null });
 
     await harness.behavior.emitThreadEvent("thread.idle", {
       thread,
-      lastAssistantText: "Done with the fix.",
+      lastAssistantText: "Secret text while setting was off",
     });
     await flushMicrotasks();
 
@@ -155,6 +164,17 @@ describe("registerPromptSuggestions", () => {
     expect(getThread).not.toHaveBeenCalled();
     expect(listEvents).not.toHaveBeenCalled();
     expect(generate).not.toHaveBeenCalled();
+
+    // Enabling later must fetch fresh output instead of using text captured while disabled.
+    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" });
+    await flushMicrotasks();
+
+    expect(getOutput).toHaveBeenCalledTimes(1);
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({ lastAssistantReply: "Fresh output from SDK" }),
+      expect.anything(),
+    );
   });
 
   it("never spawns on unviewed thread.idle, and generates on demand when a composer asks", async () => {
@@ -167,7 +187,6 @@ describe("registerPromptSuggestions", () => {
     });
     await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
 
-    // Unviewed threads going idle must NOT spawn any CLI runs.
     for (const id of ["thr-0", "thr-1", "thr-2", "thr-unviewed"]) {
       await harness.behavior.emitThreadEvent("thread.idle", {
         thread: makeThreadResponse({ id, status: "idle", parentThreadId: null }),
@@ -177,10 +196,10 @@ describe("registerPromptSuggestions", () => {
     await flushMicrotasks();
     expect(generate).not.toHaveBeenCalled();
 
-    // Only threads whose composer asks via RPC generate suggestions, across any provider.
     for (const id of ["thr-0", "thr-1", "thr-2"]) {
-      const initial = await harness.behavior.callRpc("promptSuggestion", { threadId: id });
-      expect(initial).toEqual({ suggestion: null });
+      expect(await harness.behavior.callRpc("promptSuggestion", { threadId: id })).toEqual({
+        suggestion: null,
+      });
       await flushMicrotasks();
 
       expect(await harness.behavior.callRpc("promptSuggestion", { threadId: id })).toEqual({
@@ -192,76 +211,100 @@ describe("registerPromptSuggestions", () => {
     }
 
     expect(generate).toHaveBeenCalledTimes(3);
-    // Assistant text came from thread.idle's lastAssistantText, so threads.output was not needed.
     expect(getOutput).not.toHaveBeenCalled();
   });
 
-  it("falls back to threads.output when opening an already-idle thread", async () => {
-    const { harness, generate, getOutput } = await setupServer({
-      outputByThread: { "thr-old": "All checks passed." },
-    });
-    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
-
-    expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-old" })).toEqual({
-      suggestion: null,
-    });
-    await flushMicrotasks();
-
-    expect(getOutput).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thr-old" }));
-    expect(generate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        threadId: "thr-old",
-        lastAssistantReply: "All checks passed.",
-      }),
-      expect.anything(),
-    );
-    expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-old" })).toEqual({
-      suggestion: { threadId: "thr-old", turnKey: "6", text: "Run the test suite" },
-    });
-  });
-
-  it("caps global concurrency at one CLI process at a time across the server", async () => {
-    let activeCount = 0;
-    let maxConcurrent = 0;
+  it("serves the newest request first with a small queue and skips threads not read within 10s", async () => {
+    let clock = 1_000;
+    const spawnedOrder: string[] = [];
     const resolvers: Array<() => void> = [];
 
-    const { harness, generate } = await setupServer({
+    const { harness } = await setupServer({
+      now: () => clock,
+      requestFreshnessMs: 10_000,
       generator: {
         generate: async (ctx) => {
-          activeCount += 1;
-          maxConcurrent = Math.max(maxConcurrent, activeCount);
+          spawnedOrder.push(ctx.threadId);
           await new Promise<void>((resolve) => {
             resolvers.push(resolve);
           });
-          activeCount -= 1;
-          return { text: `Next for ${ctx.threadId}`, latencyMs: 10 };
+          return { text: `Next for ${ctx.threadId}` };
+        },
+      },
+    });
+    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+
+    // Skim thr-0 through thr-9 while thr-0 is running.
+    for (let i = 0; i < 10; i += 1) {
+      clock += 100;
+      await harness.behavior.callRpc("promptSuggestion", { threadId: `thr-${i}` });
+      if (i === 0) await flushMicrotasks();
+    }
+
+    expect(spawnedOrder).toEqual(["thr-0"]);
+
+    // Queue holds only the 2 newest (thr-8, thr-9) and serves newest (thr-9) first.
+    resolvers.shift()?.();
+    await flushMicrotasks();
+    expect(spawnedOrder).toEqual(["thr-0", "thr-9"]);
+
+    // Advance past the 10s freshness window before thr-9 completes: skimmed thr-8 must be skipped.
+    clock += 12_000;
+    resolvers.shift()?.();
+    await flushMicrotasks();
+    expect(spawnedOrder).toEqual(["thr-0", "thr-9"]);
+  });
+
+  it("holds the single-process slot until the aborted child closes, including across clearAll", async () => {
+    const spawned: string[] = [];
+    let releaseFirstClose: (() => void) | null = null;
+    let releaseSecondClose: (() => void) | null = null;
+
+    const { harness } = await setupServer({
+      generator: {
+        generate: async (ctx, { signal }) => {
+          spawned.push(ctx.threadId);
+          const closed = new Promise<void>((resolve) => {
+            if (spawned.length === 1) releaseFirstClose = resolve;
+            else releaseSecondClose = resolve;
+          });
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) resolve();
+            else signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return { text: null, closed };
         },
       },
     });
     await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
 
     await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-a" });
+    await flushMicrotasks();
+    expect(spawned).toEqual(["thr-a"]);
+
+    // Abort thr-a via thread.active and ask for thr-b: thr-b must wait until thr-a's child closes.
+    await harness.behavior.emitThreadEvent("thread.active", {
+      thread: makeThreadResponse({ id: "thr-a", status: "active" }),
+    });
     await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-b" });
     await flushMicrotasks();
+    expect(spawned).toEqual(["thr-a"]);
 
-    expect(generate).toHaveBeenCalledTimes(1);
-    expect(maxConcurrent).toBe(1);
-
-    resolvers.shift()?.();
+    // Now thr-a's child closes -> slot frees -> thr-b starts.
+    releaseFirstClose!();
     await flushMicrotasks();
+    expect(spawned).toEqual(["thr-a", "thr-b"]);
 
-    expect(generate).toHaveBeenCalledTimes(2);
-    expect(maxConcurrent).toBe(1);
-
-    resolvers.shift()?.();
+    // Disable & immediately re-enable while thr-b's child is still shutting down: thr-c must wait.
+    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: false });
+    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-c" });
     await flushMicrotasks();
+    expect(spawned).toEqual(["thr-a", "thr-b"]);
 
-    expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-a" })).toEqual({
-      suggestion: { threadId: "thr-a", turnKey: "6", text: "Next for thr-a" },
-    });
-    expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-b" })).toEqual({
-      suggestion: { threadId: "thr-b", turnKey: "6", text: "Next for thr-b" },
-    });
+    releaseSecondClose!();
+    await flushMicrotasks();
+    expect(spawned).toEqual(["thr-a", "thr-b", "thr-c"]);
   });
 
   it("skips subthreads, plugin/automation threads, queued threads, first turns, and failed/stopped turns", async () => {
@@ -306,56 +349,36 @@ describe("registerPromptSuggestions", () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
-  it("preserves and restores the cached suggestion across a non-turn active→idle cycle (compaction) without re-spawning", async () => {
-    const { harness, generate } = await setupServer({});
+  it("clears cached suggestions and aborts in-flight runs when message.queued fires", async () => {
+    const { harness } = await setupServer({});
     await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
-    const idleThread = makeThreadResponse({ id: "thr-1", status: "idle", parentThreadId: null });
 
-    await harness.behavior.emitThreadEvent("thread.idle", {
-      thread: idleThread,
-      lastAssistantText: "Done with the fix.",
-    });
     await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" });
     await flushMicrotasks();
-    expect(generate).toHaveBeenCalledTimes(1);
     expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" })).toEqual({
       suggestion: { threadId: "thr-1", turnKey: "6", text: "Run the test suite" },
     });
 
-    // Compaction starts: thread becomes active, suggestion hides while active.
-    await harness.behavior.emitThreadEvent("thread.active", {
-      thread: makeThreadResponse({ id: "thr-1", status: "active", parentThreadId: null }),
-    });
-    expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" })).toEqual({
-      suggestion: null,
-    });
-
-    // Compaction finishes: thread returns to idle with the same turnKey (6).
     const invalidationsBefore = harness.inspection.experimental_rpcInvalidations.length;
-    await harness.behavior.emitThreadEvent("thread.idle", {
-      thread: idleThread,
-      lastAssistantText: "Done with the fix.",
+    await harness.behavior.emitThreadEvent("message.queued", {
+      entry: { id: "qm-1", threadId: "thr-1" } as never,
     });
-    // Composer refetches due to invalidation; evaluation confirms turnKey is unchanged.
-    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" });
-    await flushMicrotasks();
 
-    expect(generate).toHaveBeenCalledTimes(1);
     expect(
       harness.inspection.experimental_rpcInvalidations.slice(invalidationsBefore),
     ).toContainEqual([promptSuggestionTag("thr-1")]);
     expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" })).toEqual({
-      suggestion: { threadId: "thr-1", turnKey: "6", text: "Run the test suite" },
+      suggestion: null,
     });
   });
 
-  it("cancels in-flight generation and drops late results when a new turn starts", async () => {
+  it("drops late results from an aborted run even after the thread is idle again", async () => {
     const deferred: {
-      resolve: ((value: { text: string | null; latencyMs: number }) => void) | null;
+      resolve: ((value: { text: string | null }) => void) | null;
       signal: AbortSignal | null;
     } = { resolve: null, signal: null };
 
-    const { harness } = await setupServer({
+    const { harness, eventsByThread } = await setupServer({
       generator: {
         generate(_context: PromptSuggestionContext, { signal }) {
           deferred.signal = signal;
@@ -369,16 +392,23 @@ describe("registerPromptSuggestions", () => {
 
     await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" });
     await flushMicrotasks();
-    expect(deferred.signal).not.toBeNull();
-    expect(deferred.signal!.aborted).toBe(false);
+    expect(deferred.signal?.aborted).toBe(false);
 
     await harness.behavior.emitThreadEvent("thread.active", {
       thread: makeThreadResponse({ id: "thr-1", status: "active", parentThreadId: null }),
     });
-    expect(deferred.signal!.aborted).toBe(true);
+    expect(deferred.signal?.aborted).toBe(true);
 
-    // Late resolution after abort must not populate the cache.
-    deferred.resolve?.({ text: "Stale suggestion", latencyMs: 50 });
+    // Return the thread to idle (no longer in activeThreads) with ineligible history so the
+    // assertion below tests the late-result drop guard rather than the activeThreads guard.
+    eventsByThread["thr-1"] = twoTurnEvents("thr-1", 6, "failed");
+    await harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-1", status: "idle", parentThreadId: null }),
+      lastAssistantText: null,
+    });
+    await flushMicrotasks();
+
+    deferred.resolve?.({ text: "Stale suggestion" });
     await flushMicrotasks();
 
     expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" })).toEqual({
@@ -386,8 +416,73 @@ describe("registerPromptSuggestions", () => {
     });
   });
 
-  it("invalidates all suggestion queries when the setting turns off and bounds the LRU cache", async () => {
-    const { harness } = await setupServer({ maxCacheSize: 2 });
+  it("preserves cached suggestions across compaction and retries if compaction aborted mid-run", async () => {
+    const state: {
+      callCount: number;
+      firstSignal: AbortSignal | null;
+      resolveFirst: ((v: { text: string | null }) => void) | null;
+    } = { callCount: 0, firstSignal: null, resolveFirst: null };
+
+    const { harness, generate } = await setupServer({
+      generator: {
+        generate: async (_ctx, { signal }) => {
+          state.callCount += 1;
+          if (state.callCount === 1) {
+            state.firstSignal = signal;
+            return await new Promise((resolve) => {
+              state.resolveFirst = resolve;
+            });
+          }
+          return { text: "Run the test suite" };
+        },
+      },
+    });
+    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+    const idleThread = makeThreadResponse({ id: "thr-1", status: "idle", parentThreadId: null });
+
+    // Start first run, then interrupt mid-run with compaction (active → idle, same turnKey).
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" });
+    await flushMicrotasks();
+    expect(generate).toHaveBeenCalledTimes(1);
+
+    await harness.behavior.emitThreadEvent("thread.active", {
+      thread: makeThreadResponse({ id: "thr-1", status: "active", parentThreadId: null }),
+    });
+    expect(state.firstSignal?.aborted).toBe(true);
+    state.resolveFirst?.({ text: null });
+    await flushMicrotasks();
+
+    // Returning to idle with the same turnKey retries because the aborted run did not count.
+    await harness.behavior.emitThreadEvent("thread.idle", {
+      thread: idleThread,
+      lastAssistantText: "Done with the fix.",
+    });
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" });
+    await flushMicrotasks();
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" })).toEqual({
+      suggestion: { threadId: "thr-1", turnKey: "6", text: "Run the test suite" },
+    });
+
+    // A second compaction after completion restores the cached suggestion with 0 extra spawns.
+    await harness.behavior.emitThreadEvent("thread.active", {
+      thread: makeThreadResponse({ id: "thr-1", status: "active", parentThreadId: null }),
+    });
+    await harness.behavior.emitThreadEvent("thread.idle", {
+      thread: idleThread,
+      lastAssistantText: "Done with the fix.",
+    });
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" });
+    await flushMicrotasks();
+
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" })).toEqual({
+      suggestion: { threadId: "thr-1", turnKey: "6", text: "Run the test suite" },
+    });
+  });
+
+  it("invalidates all suggestion queries, clears stored assistant text on disable, and bounds LRU", async () => {
+    const { harness, getOutput } = await setupServer({ maxCacheSize: 2 });
     await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
 
     for (const id of ["thr-1", "thr-2", "thr-3"]) {
@@ -399,7 +494,6 @@ describe("registerPromptSuggestions", () => {
       await flushMicrotasks();
     }
 
-    // LRU cap of 2 evicted thr-1 while keeping thr-2 and thr-3.
     expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" })).toEqual({
       suggestion: null,
     });
@@ -410,12 +504,17 @@ describe("registerPromptSuggestions", () => {
     const invalidationCountBeforeOff = harness.inspection.experimental_rpcInvalidations.length;
     await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: false });
 
-    // Explicitly assert the cleared RPC tag invalidation fired on setting-off, not just the RPC guard.
     expect(
       harness.inspection.experimental_rpcInvalidations.slice(invalidationCountBeforeOff),
     ).toContainEqual([PROMPT_SUGGESTIONS_TAG]);
     expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-3" })).toEqual({
       suggestion: null,
     });
+
+    // Re-enabling must call threads.output because stored assistant text was cleared on disable.
+    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-3" });
+    await flushMicrotasks();
+    expect(getOutput).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thr-3" }));
   });
 });

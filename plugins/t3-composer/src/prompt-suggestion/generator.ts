@@ -1,9 +1,10 @@
 import type { ChildProcess } from "node:child_process";
-import { accessSync, constants, mkdtempSync, rmSync, statSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { instructionFiles } from "@bb-plugins/instructions";
 import {
+  experimental_execHostFile,
   experimental_hostToolchain,
   experimental_spawnHostProcess,
 } from "@get-bb/plugin-sdk/process";
@@ -17,7 +18,8 @@ export interface PromptSuggestionContext {
 
 export interface PromptSuggestionResult {
   readonly text: string | null;
-  readonly latencyMs: number;
+  /** Resolves once any spawned child process has actually closed. */
+  readonly closed?: Promise<void>;
 }
 
 /**
@@ -40,7 +42,9 @@ export const DEFAULT_CLAUDE_SUGGESTION_MODEL = "haiku";
 export const DEFAULT_CLAUDE_SUGGESTION_TIMEOUT_MS = 20_000;
 export const DEFAULT_KILL_ESCALATION_MS = 2_000;
 const MAX_SUGGESTION_CHARS = 200;
+const MAX_ERROR_LOG_CHARS = 300;
 const MAX_STDIO_BYTES = 128 * 1024;
+const MISE_WHICH_TIMEOUT_MS = 3_000;
 const CLAUDE_EXECUTABLE_ENV = "BB_CLAUDE_CODE_EXECUTABLE";
 const PROMPT_SUGGESTION_INSTRUCTION_NAME = "prompt-suggestion";
 
@@ -92,6 +96,7 @@ const ALLOWED_CHILD_ENV_KEYS = [
 ] as const;
 
 const DELIMITER_TAG_PATTERN = /<\/?(?:conversation_tail|user_message|assistant_reply)\b[^>]*>/gi;
+const INVISIBLE_BIDI_PATTERN = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export function readPromptSuggestionSystemPrompt(): string {
   return instructions.read(PROMPT_SUGGESTION_INSTRUCTION_NAME);
@@ -128,7 +133,7 @@ export function buildClaudeChildEnv(sourceEnv: NodeJS.ProcessEnv = process.env):
 }
 
 export function normalizeSuggestedPrompt(raw: string): string | null {
-  let text = raw.replace(/\s+/g, " ").trim();
+  let text = raw.replace(INVISIBLE_BIDI_PATTERN, "").replace(/\s+/g, " ").trim();
   if (
     text.length >= 2 &&
     ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
@@ -160,8 +165,9 @@ export function parseClaudeJsonOutput(
   }
   const record = parsed as Record<string, unknown>;
   if (record.is_error === true) {
-    const detail = typeof record.result === "string" ? record.result : "claude returned is_error";
-    return { ok: false, reason: detail };
+    const rawDetail =
+      typeof record.result === "string" ? record.result.trim() : "claude returned is_error";
+    return { ok: false, reason: rawDetail.slice(0, MAX_ERROR_LOG_CHARS) };
   }
   if (typeof record.result !== "string") {
     return { ok: true, text: null };
@@ -178,24 +184,82 @@ function isExecutableFile(candidatePath: string): boolean {
   }
 }
 
-export function resolveClaudeExecutable(env: NodeJS.ProcessEnv = process.env): string | null {
+function safeRealpath(filePath: string): string {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+function isMiseShim(candidatePath: string, realPath: string): boolean {
+  return (
+    basename(realPath) === "mise" ||
+    candidatePath.includes("/mise/shims/") ||
+    candidatePath.includes("\\mise\\shims\\")
+  );
+}
+
+/**
+ * Unwraps a mise shim (which adds ~1.1 s per spawn and sits between SIGKILL and the real binary)
+ * to the underlying `claude` executable. Tries the zero-spawn `installs/claude/latest/claude`
+ * path next to `shims/` first, then falls back to a single `mise which claude` lookup.
+ */
+async function unwrapMiseShim(candidatePath: string, env: NodeJS.ProcessEnv): Promise<string> {
+  const miseDataDir = dirname(dirname(candidatePath));
+  const latestInstall = join(miseDataDir, "installs", "claude", "latest", "claude");
+  if (isExecutableFile(latestInstall)) {
+    const resolvedLatest = safeRealpath(latestInstall);
+    if (isExecutableFile(resolvedLatest)) return resolvedLatest;
+  }
+
+  try {
+    const { stdout } = await experimental_execHostFile("mise", ["which", "claude"], {
+      env,
+      encoding: "utf8",
+      timeout: MISE_WHICH_TIMEOUT_MS,
+    });
+    const firstLine = stdout
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0);
+    if (firstLine && isExecutableFile(firstLine)) {
+      const resolved = safeRealpath(firstLine);
+      if (isExecutableFile(resolved)) return resolved;
+    }
+  } catch {
+    // Fall back to the shim if mise lookup fails.
+  }
+
+  return candidatePath;
+}
+
+export async function resolveClaudeExecutable(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | null> {
   const explicit = env[CLAUDE_EXECUTABLE_ENV]?.trim();
   if (explicit && isExecutableFile(explicit)) {
     return explicit;
   }
 
-  const resolved = experimental_hostToolchain.resolve("claude", {
-    env: buildClaudeChildEnv(env),
-  });
-  if (resolved !== null) return resolved;
+  const childEnv = buildClaudeChildEnv(env);
+  let candidate = experimental_hostToolchain.resolve("claude", { env: childEnv });
 
-  const home = env.HOME?.trim();
-  if (home) {
-    const localClaude = join(home, ".claude", "local", "claude");
-    if (isExecutableFile(localClaude)) return localClaude;
+  if (candidate === null) {
+    const home = env.HOME?.trim();
+    if (home) {
+      const localClaude = join(home, ".claude", "local", "claude");
+      if (isExecutableFile(localClaude)) candidate = localClaude;
+    }
   }
 
-  return null;
+  if (candidate === null) return null;
+
+  const real = safeRealpath(candidate);
+  if (isMiseShim(candidate, real)) {
+    return await unwrapMiseShim(candidate, childEnv);
+  }
+  return isExecutableFile(real) ? real : candidate;
 }
 
 export function buildClaudeCliArgs(
@@ -222,24 +286,13 @@ export function buildClaudeCliArgs(
   ];
 }
 
-export type SpawnProcess = (
-  command: string,
-  args: readonly string[],
-  options: {
-    cwd: string;
-    env: NodeJS.ProcessEnv;
-    stdio: ["pipe", "pipe", "pipe"];
-  },
-) => ChildProcess;
-
 export interface ClaudeCliGeneratorOptions {
   readonly log: PromptSuggestionLogger;
   readonly model?: string;
   readonly timeoutMs?: number;
   readonly killEscalationMs?: number;
   readonly env?: NodeJS.ProcessEnv;
-  readonly resolveExecutable?: (env: NodeJS.ProcessEnv) => string | null;
-  readonly spawnImpl?: SpawnProcess;
+  readonly resolveExecutable?: (env: NodeJS.ProcessEnv) => Promise<string | null> | string | null;
 }
 
 export function createClaudeCliGenerator(
@@ -249,29 +302,31 @@ export function createClaudeCliGenerator(
   const timeoutMs = options.timeoutMs ?? DEFAULT_CLAUDE_SUGGESTION_TIMEOUT_MS;
   const killEscalationMs = options.killEscalationMs ?? DEFAULT_KILL_ESCALATION_MS;
   const resolveBinary = options.resolveExecutable ?? resolveClaudeExecutable;
-  const spawnProcess: SpawnProcess =
-    options.spawnImpl ??
-    ((command, args, spawnOptions) =>
-      experimental_spawnHostProcess(command, args, {
-        cwd: spawnOptions.cwd,
-        env: spawnOptions.env,
-        stdio: spawnOptions.stdio,
-      }));
+  let cachedExecutable: string | null = null;
+
+  const getExecutable = async (sourceEnv: NodeJS.ProcessEnv): Promise<string | null> => {
+    if (cachedExecutable !== null && isExecutableFile(cachedExecutable)) {
+      return cachedExecutable;
+    }
+    const resolved = await resolveBinary(sourceEnv);
+    cachedExecutable = resolved;
+    return resolved;
+  };
 
   return {
     async generate(context, { signal }) {
-      const startedAt = Date.now();
-      const elapsed = () => Date.now() - startedAt;
-
       if (signal.aborted) {
-        return { text: null, latencyMs: elapsed() };
+        return { text: null };
       }
 
       const sourceEnv = options.env ?? process.env;
-      const executable = resolveBinary(sourceEnv);
+      const executable = await getExecutable(sourceEnv);
+      if (signal.aborted) {
+        return { text: null };
+      }
       if (executable === null) {
         options.log.warn("prompt-suggestion: claude CLI not found on PATH");
-        return { text: null, latencyMs: elapsed() };
+        return { text: null };
       }
 
       let systemPrompt: string;
@@ -281,7 +336,7 @@ export function createClaudeCliGenerator(
         options.log.warn(
           `prompt-suggestion: failed to read system prompt instruction: ${error instanceof Error ? error.message : String(error)}`,
         );
-        return { text: null, latencyMs: elapsed() };
+        return { text: null };
       }
 
       let scratchDir: string;
@@ -291,7 +346,7 @@ export function createClaudeCliGenerator(
         options.log.warn(
           `prompt-suggestion: failed to create temporary directory: ${error instanceof Error ? error.message : String(error)}`,
         );
-        return { text: null, latencyMs: elapsed() };
+        return { text: null };
       }
 
       const cleanupScratchDir = () => {
@@ -305,6 +360,17 @@ export function createClaudeCliGenerator(
       const args = buildClaudeCliArgs(model, systemPrompt);
       const promptInput = buildPromptSuggestionInput(context);
       const childEnv = buildClaudeChildEnv(sourceEnv);
+
+      let resolveClosed!: () => void;
+      const closed = new Promise<void>((resolve) => {
+        resolveClosed = resolve;
+      });
+      let closedSignaled = false;
+      const markClosed = () => {
+        if (closedSignaled) return;
+        closedSignaled = true;
+        resolveClosed();
+      };
 
       return await new Promise<PromptSuggestionResult>((resolve) => {
         let settled = false;
@@ -320,14 +386,15 @@ export function createClaudeCliGenerator(
           }
         };
 
-        // Intentionally leaves `killTimer` running until `child` actually closes so a child
-        // trapping SIGTERM still receives SIGKILL after `finish(null)` resolves the caller.
+        // Leaves `killTimer` running until `child` actually closes so a child trapping SIGTERM
+        // still receives SIGKILL after `finish(null)` resolves. Callers wait on `closed` before
+        // releasing the single-process concurrency slot.
         const finish = (text: string | null) => {
           if (settled) return;
           settled = true;
           clearTimeout(timeoutTimer);
           signal.removeEventListener("abort", onAbort);
-          resolve({ text, latencyMs: elapsed() });
+          resolve({ text, closed });
         };
 
         const terminateChild = () => {
@@ -366,15 +433,17 @@ export function createClaudeCliGenerator(
         timeoutTimer.unref?.();
 
         try {
-          child = spawnProcess(executable, args, {
+          child = experimental_spawnHostProcess(executable, args, {
             cwd: scratchDir,
             env: childEnv,
             stdio: ["pipe", "pipe", "pipe"],
           });
         } catch (error) {
           childClosed = true;
+          cachedExecutable = null;
           clearKillTimer();
           cleanupScratchDir();
+          markClosed();
           options.log.warn(
             `prompt-suggestion: failed to spawn claude CLI (thread=${context.threadId}): ${error instanceof Error ? error.message : String(error)}`,
           );
@@ -405,8 +474,12 @@ export function createClaudeCliGenerator(
 
         child.on("error", (error) => {
           childClosed = true;
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            cachedExecutable = null;
+          }
           clearKillTimer();
           cleanupScratchDir();
+          markClosed();
           if (!signal.aborted && !timedOut) {
             options.log.warn(
               `prompt-suggestion: claude CLI process error (thread=${context.threadId}): ${error.message}`,
@@ -419,12 +492,13 @@ export function createClaudeCliGenerator(
           childClosed = true;
           clearKillTimer();
           cleanupScratchDir();
+          markClosed();
           if (signal.aborted || timedOut) {
             finish(null);
             return;
           }
           if (code !== 0) {
-            const detail = stderr.trim().slice(0, 300);
+            const detail = stderr.trim().slice(0, MAX_ERROR_LOG_CHARS);
             options.log.warn(
               `prompt-suggestion: claude CLI exited with code ${code ?? "null"} (thread=${context.threadId})${detail ? `: ${detail}` : ""}`,
             );

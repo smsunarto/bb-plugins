@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { experimental_useRpcQuery as useRpcQuery, useSettings } from "@get-bb/plugin-sdk/app";
 import {
   PROMPT_SUGGESTIONS_SETTING_KEY,
@@ -61,6 +61,28 @@ export interface PromptSuggestionGate {
 }
 
 /**
+ * Returns whether the composer should query the server for a suggestion. Gates on composer states
+ * that can never render a suggestion (compact layout, disabled, voice active, running), while
+ * leaving draft text and dismissal out so clearing a draft or receiving a new turnKey still works.
+ */
+export function shouldQueryPromptSuggestion(
+  enabled: boolean,
+  args: Pick<
+    UsePromptSuggestionArgs,
+    "threadId" | "isRunning" | "isCompactLayout" | "isDisabled" | "isVoiceActive"
+  >,
+): boolean {
+  return (
+    enabled &&
+    args.threadId !== null &&
+    !args.isRunning &&
+    !args.isCompactLayout &&
+    !args.isDisabled &&
+    !args.isVoiceActive
+  );
+}
+
+/**
  * Returns the suggestion only when it belongs to the active thread, has not been dismissed,
  * and the composer is idle, unlocked, and showing its default empty placeholder state.
  */
@@ -113,6 +135,45 @@ export interface UsePromptSuggestionArgs {
   readonly isDisabled: boolean;
 }
 
+/**
+ * Hides cached query.data synchronously on the first frame after running→idle or a thread switch
+ * until a fresh refetch settles, so a previous turn's suggestion never flashes back.
+ */
+function useAwaitingFreshSuggestion(
+  threadId: string | null,
+  isRunning: boolean,
+  queryEnabled: boolean,
+  refetch: () => Promise<void>,
+): boolean {
+  const transitionKey = `${threadId ?? ""}:${isRunning ? "1" : "0"}`;
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const [prev, setPrev] = useState({ threadId, isRunning });
+
+  let awaiting = settledKey !== null && settledKey !== transitionKey;
+  if (prev.threadId !== threadId || prev.isRunning !== isRunning) {
+    const returnedToIdle = prev.isRunning && !isRunning;
+    const switchedThread = prev.threadId !== null && prev.threadId !== threadId;
+    setPrev({ threadId, isRunning });
+    if (returnedToIdle || switchedThread) {
+      setSettledKey("");
+      awaiting = true;
+    }
+  }
+
+  useEffect(() => {
+    if (!queryEnabled || !awaiting) return;
+    let cancelled = false;
+    void refetch().finally(() => {
+      if (!cancelled) setSettledKey(transitionKey);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [awaiting, queryEnabled, refetch, transitionKey]);
+
+  return awaiting;
+}
+
 export function usePromptSuggestion(args: UsePromptSuggestionArgs): {
   readonly suggestion: string | null;
   readonly dismiss: () => void;
@@ -120,7 +181,7 @@ export function usePromptSuggestion(args: UsePromptSuggestionArgs): {
   const settings = useSettings();
   const enabled = settings.values?.[PROMPT_SUGGESTIONS_SETTING_KEY] === true;
   const threadId = args.threadId;
-  const queryEnabled = enabled && threadId !== null && !args.isRunning;
+  const queryEnabled = shouldQueryPromptSuggestion(enabled, args);
 
   const queryInput = useMemo(() => ({ threadId: threadId ?? "" }), [threadId]);
   const query = useRpcQuery({
@@ -130,13 +191,21 @@ export function usePromptSuggestion(args: UsePromptSuggestionArgs): {
     enabled: queryEnabled,
   });
 
+  const awaitingFreshFetch = useAwaitingFreshSuggestion(
+    threadId,
+    args.isRunning,
+    queryEnabled,
+    query.refetch,
+  );
+
   const dismissed = useSyncExternalStore(
     subscribeDismissed,
     readDismissed,
     () => new Set<string>(),
   );
 
-  const candidate = enabled ? (query.data?.suggestion ?? null) : null;
+  const candidate =
+    enabled && !awaitingFreshFetch && !query.isFetching ? (query.data?.suggestion ?? null) : null;
 
   const offered = offeredPromptSuggestion(candidate, {
     enabled,
