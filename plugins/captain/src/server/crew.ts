@@ -1,26 +1,84 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CrewState } from "../contract/rpc.ts";
 import type { CommandDeps } from "./commands/deps.ts";
+import { withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { roleOfPreset, type Role } from "./roles.ts";
+import { parseRole, roleOfPreset, type Role } from "./roles.ts";
 import { NOTICE, type CrewRole, type CrewRule } from "./store.ts";
 import type { CrewRow } from "./tasks-client.ts";
 import { TrackerError, type TrackerTask } from "./tracker.ts";
 
 /**
  * A Captain's crew is bb's children of the Captain thread, nothing more. This
- * module reads them once and joins their Tasks rows and Captain's role record,
- * so every command derives from the same shape.
+ * module reads them once and joins their Tasks rows, Captain's plugin metadata,
+ * and Captain's role record, so every command derives from the same shape.
  */
 
 export type ListedThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
+
+/** Authoritative crew binding stored on the thread itself under Captain's `pluginMetadata.crew`. */
+export type CrewMetadata = {
+  taskId: string;
+  taskKey: string;
+  role: Role;
+  rung: number | null;
+  baseBranch: string | null;
+  /** Set on rate-limit fallback restarts so reconcile/fallback matches the restart thread. */
+  restarts?: string;
+};
+
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+function positiveInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : null;
+}
+
+/** Parse Captain's `pluginMetadata.crew` object, or null when absent or invalid. */
+export function parseCrewMetadata(meta: Record<string, unknown> | undefined): CrewMetadata | null {
+  const raw = meta?.["crew"];
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const taskId = nonEmptyString(record["taskId"]);
+  const taskKey = nonEmptyString(record["taskKey"]);
+  const role = parseRole(record["role"]);
+  if (taskId === null || taskKey === null || role === null) return null;
+  const restarts = nonEmptyString(record["restarts"]);
+  return {
+    taskId,
+    taskKey,
+    role,
+    rung: positiveInt(record["rung"]),
+    baseBranch: nonEmptyString(record["baseBranch"]),
+    ...(restarts === null ? {} : { restarts }),
+  };
+}
+
+/** Build the `pluginMetadata` payload written on crew spawn or adoption. */
+export function crewMetadataPayload(meta: CrewMetadata): { crew: CrewMetadata } {
+  return {
+    crew: {
+      taskId: meta.taskId,
+      taskKey: meta.taskKey,
+      role: meta.role,
+      rung: meta.rung,
+      baseBranch: meta.baseBranch,
+      ...(meta.restarts === undefined ? {} : { restarts: meta.restarts }),
+    },
+  };
+}
 
 export type CrewThread = {
   thread: ListedThread;
   /** Captain's `crew_roles` row, the authoritative role and report-due record. */
   crewRole: CrewRole | null;
-  /** The row's role, else the role the attached preset names. */
+  /** The thread's own `pluginMetadata.crew` binding, when stamped by spawn or adoption. */
+  meta: CrewMetadata | null;
+  /** The row's role, else metadata's role, else the role the attached preset names. */
   role: Role | null;
   /** The thread's task attachments, latest first. */
   rows: CrewRow[];
@@ -33,8 +91,9 @@ export type CrewThread = {
 };
 
 const PAGE = 200;
+const CREW_READ_DEADLINE_MS = 10_000;
 
-/** Every child of the Captain, live or archived, in pages. */
+/** Every child of the Captain, live or archived, in pages, each page with a deadline. */
 export async function listChildren(
   bb: Pick<BbPluginApi, "sdk">,
   captainId: string,
@@ -43,24 +102,58 @@ export async function listChildren(
 ): Promise<ListedThread[]> {
   const threads: ListedThread[] = [];
   for (let offset = 0; ; offset += PAGE) {
-    const page = await bb.sdk.threads.list({
-      parentThreadId: captainId,
-      archived,
-      includeHidden: true,
-      limit: PAGE,
-      offset,
-      ...(signal === undefined ? {} : { signal }),
-    });
+    signal?.throwIfAborted();
+    const page = await withDeadline(
+      (sig) =>
+        bb.sdk.threads.list({
+          parentThreadId: captainId,
+          archived,
+          includeHidden: true,
+          limit: PAGE,
+          offset,
+          signal: sig,
+        }),
+      CREW_READ_DEADLINE_MS,
+      signal,
+    );
     threads.push(...page);
     if (page.length < PAGE) return threads;
   }
 }
 
-/** Join threads with their Tasks rows and role. Threads on no task keep empty `rows`. */
+/** Batch-read Captain's `pluginMetadata.crew` for `threadIds`, chunked at 200 with a deadline. */
+export async function listCrewMetadata(
+  bb: Pick<BbPluginApi, "sdk">,
+  threadIds: readonly string[],
+  signal?: AbortSignal,
+): Promise<Map<string, CrewMetadata>> {
+  const byThread = new Map<string, CrewMetadata>();
+  for (let start = 0; start < threadIds.length; start += PAGE) {
+    signal?.throwIfAborted();
+    const slice = threadIds.slice(start, start + PAGE);
+    const { threads } = await withDeadline(
+      (sig) =>
+        bb.sdk.threads.experimental_listPluginMetadata({
+          threadIds: slice,
+          signal: sig,
+        }),
+      CREW_READ_DEADLINE_MS,
+      signal,
+    );
+    for (const row of threads) {
+      const parsed = parseCrewMetadata(row.metadata);
+      if (parsed !== null) byThread.set(row.threadId, parsed);
+    }
+  }
+  return byThread;
+}
+
+/** Join threads with their Tasks rows, Captain metadata, and role. Threads on no task keep empty `rows`. */
 export function joinCrew(
   deps: Pick<CommandDeps, "store">,
   threads: readonly ListedThread[],
   rows: readonly CrewRow[],
+  metaByThread: ReadonlyMap<string, CrewMetadata> = new Map(),
 ): CrewThread[] {
   const byThread = new Map<string, CrewRow[]>();
   for (const row of rows) {
@@ -73,27 +166,36 @@ export function joinCrew(
       b.attachedAt.localeCompare(a.attachedAt),
     );
     const crewRole = deps.store.crewRole(thread.id);
+    const meta = metaByThread.get(thread.id) ?? null;
     const preset = own[0]?.presetName;
     const due = crewRole?.reportDueSince ?? null;
+    const fallbackRole = deps.store.hasCrewRow(thread.id)
+      ? null
+      : (meta?.role ?? (preset === undefined ? null : roleOfPreset(preset)));
     return {
       thread,
       crewRole,
-      role: crewRole?.role ?? (preset === undefined ? null : roleOfPreset(preset)),
+      meta,
+      role: crewRole?.role ?? fallbackRole,
       rows: own,
       commandSeenAt: due === null ? null : deps.store.noticeSeenAt(NOTICE.command(thread.id, due)),
     };
   });
 }
 
-/** The Captain's live crew: one `threads.list` walk and one `crewSnapshot`. */
+/** The Captain's live crew: one `threads.list` walk, plus `crewSnapshot` and metadata in parallel. */
 export async function readCrew(
   deps: Pick<CommandDeps, "bb" | "store" | "tasks">,
   captainId: string,
   signal?: AbortSignal,
 ): Promise<CrewThread[]> {
   const threads = await listChildren(deps.bb, captainId, false, signal);
-  const rows = await deps.tasks.crewSnapshot(threads.map((thread) => thread.id));
-  return joinCrew(deps, threads, rows);
+  const ids = threads.map((thread) => thread.id);
+  const [rows, metaByThread] = await Promise.all([
+    deps.tasks.crewSnapshot(ids, undefined, signal),
+    listCrewMetadata(deps.bb, ids, signal),
+  ]);
+  return joinCrew(deps, threads, rows, metaByThread);
 }
 
 /** Tasks' live statuses of a thread still at work on its task. */

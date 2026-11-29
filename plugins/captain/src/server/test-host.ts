@@ -997,6 +997,14 @@ export async function captainHost(options: FakeOptions = {}) {
           const number = ++serial;
           const thread = makeFakeSpawnedThread(args, isCrew, number, clock, withListFields);
           threads.set(thread.id, thread);
+          if (args.pluginMetadata !== undefined) {
+            const ownerPlugin =
+              (args as { originPluginId?: string | null }).originPluginId ?? "captain";
+            metadata.set(
+              `${thread.id} ${ownerPlugin}`,
+              structuredClone(args.pluginMetadata as Record<string, unknown>),
+            );
+          }
           if (isCrew) await spawn.onSpawn?.(thread.id);
           if (args.sendAt !== undefined) {
             const waitingOn: { kind: string; pluginId?: string; reason?: string } =
@@ -1102,14 +1110,27 @@ export async function captainHost(options: FakeOptions = {}) {
           threads.set(threadId, next);
           return next as never;
         },
-        updatePluginMetadata: async ({ threadId, pluginId, set = {} }) => {
+        getPluginMetadata: async ({ threadId, pluginId }) => {
+          if (!threads.has(threadId))
+            throw Object.assign(new Error(`thread ${threadId} not found`), { status: 404 });
+          return structuredClone(metadata.get(`${threadId} ${pluginId}`) ?? {}) as never;
+        },
+        experimental_listPluginMetadata: async ({ threadIds, pluginId }) => {
+          const rows = threadIds.flatMap((threadId) => {
+            const entry = metadata.get(`${threadId} ${pluginId}`);
+            return entry === undefined ? [] : [{ threadId, metadata: structuredClone(entry) }];
+          });
+          return { threads: rows } as never;
+        },
+        updatePluginMetadata: async ({ threadId, pluginId, set = {}, remove = [] }) => {
           if (options.metadataDown === true) throw new Error("metadata write refused");
           if (options.metadataDelayMs !== undefined)
             await new Promise((resolve) => setTimeout(resolve, options.metadataDelayMs));
           if (!threads.has(threadId))
             throw Object.assign(new Error(`thread ${threadId} not found`), { status: 404 });
           const key = `${threadId} ${pluginId}`;
-          const next = { ...metadata.get(key), ...set };
+          const next: Record<string, unknown> = { ...metadata.get(key), ...set };
+          for (const field of remove) delete next[field];
           metadata.set(key, next);
           return next as never;
         },

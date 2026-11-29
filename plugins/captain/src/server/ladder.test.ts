@@ -341,9 +341,11 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
         CODEX,
       ],
     });
-    // Rung 1's preset lives on an offline Mac; the pool skips rung 1, so it is never read.
+    // Rung 1's legacy preset lives on an offline Mac (remove Implement so legacy rung 1 applies); the pool skips rung 1, so it is never read.
+    const implementTemplate = presetNamed(host, "Implement");
+    host.tasks.presets = host.tasks.presets.filter((preset) => preset.name !== "Implement");
     host.tasks.presets.push({
-      ...presetNamed(host, "Implement"),
+      ...implementTemplate,
       id: "preset_rung1",
       name: "Captain Implement · 1",
       machineId: "host_mac",
@@ -1348,8 +1350,12 @@ describe("rate-limit fallback", () => {
 
   test("reads only rungs after the failed one: an offline machine on a used rung blocks nothing", async () => {
     const used = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, CODEX] });
+    const implementTemplate = presetNamed(used.host, "Implement");
+    used.host.tasks.presets = used.host.tasks.presets.filter(
+      (preset) => preset.name !== "Implement",
+    );
     used.host.tasks.presets.push({
-      ...presetNamed(used.host, "Implement"),
+      ...implementTemplate,
       id: "preset_rung1",
       name: "Captain Implement · 1",
       machineId: "host_mac",

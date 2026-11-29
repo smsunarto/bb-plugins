@@ -1,6 +1,7 @@
 import type { PluginAgentConfiguration, PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import { PLUGIN_INSTRUCTIONS_MAX_CHARS, type InstructionFiles } from "@bb-plugins/instructions";
 import { join } from "node:path";
+import { parseCrewMetadata } from "./crew.ts";
 import type { Drive } from "./drive.ts";
 import type { Captain, Registry } from "./registry.ts";
 import { METADATA_ROLES, parseRole, type Role } from "./roles.ts";
@@ -44,12 +45,13 @@ export function identify(
   }
   if (parent === null) return { kind: "none" };
   const recorded = deps.store.crewRole(context.thread.id);
-  // A row whose role was retired keeps its thread off a pending dispatch's role.
+  // A row whose role was retired keeps its thread off metadata or a pending dispatch's role.
   const role =
     recorded?.role ??
     (deps.store.hasCrewRow(context.thread.id)
       ? null
-      : deps.registry.pendingRole(parent.threadId, context.thread.id));
+      : (parseCrewMetadata(meta)?.role ??
+        deps.registry.pendingRole(parent.threadId, context.thread.id)));
   return { kind: "crew", captain: parent, role };
 }
 

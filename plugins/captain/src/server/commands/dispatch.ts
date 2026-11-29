@@ -1,6 +1,7 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
 import {
+  crewMetadataPayload,
   crewOnTask,
   isActive,
   readCrew,
@@ -9,6 +10,7 @@ import {
   tasksBlocker,
   type CrewThread,
 } from "../crew.ts";
+import { withDeadline } from "../deadline.ts";
 import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
 import { rungLabel, type LadderRole, type Rung } from "../../contract/ladder.ts";
 import {
@@ -20,14 +22,16 @@ import {
   type RungChoice,
 } from "../ladder.ts";
 import { recordDispatched } from "../owners.ts";
-import { setPushLevel } from "../push.ts";
 import type { Captain } from "../registry.ts";
 import { isDispatchable, parseRole, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
 import { createCheckReader, rungRefusal, type CheckReader } from "../rung-checks.ts";
 import {
   advanceTaskToInProgress,
-  retryPendingAttach,
+  applyPushLevel,
+  findExistingCrewForTask,
+  reconcileCrewMember,
   roleContract,
+  SPAWN_SDK_DEADLINE_MS,
   spawnCrew,
   SpawnError,
 } from "../spawn.ts";
@@ -305,12 +309,6 @@ async function validate(
   const reader = createCheckReader(deps.bb);
   let trackerProjects: Promise<TrackerProject[]> | undefined;
   const listProjects = () => (trackerProjects ??= deps.tracker.listProjects());
-  const hasLivePendingAttach = (taskId: string, role: Role): boolean => {
-    const pending = deps.store.pendingAttachFor(captain.threadId, taskId, role);
-    if (pending === null) return false;
-    const member = crew.find((entry) => entry.thread.id === pending.threadId);
-    return member !== undefined && member.thread.status !== "error";
-  };
   const checkFor = (role: LadderRole, task: TrackerTask) => {
     const bbProjectId =
       captain.repos.find((repo) => task.key.startsWith(`${repo.tasksProjectKey}-`))?.bbProjectId ??
@@ -339,11 +337,10 @@ async function validate(
         continue;
       }
       const unit = requires(entry.task, role, crew, flags.baseBranch);
-      // A live thread (or one pending its Tasks attach) on the task and role reports exists; only a start needs a rung.
+      // A live (or metadata-matched unhandled) thread on the task and role reports exists; only a start needs a rung.
       const starts =
         flags.again ||
-        (crewOnTask(crew, entry.task.key, role).length === 0 &&
-          !hasLivePendingAttach(entry.task.id, role));
+        findExistingCrewForTask(deps, crew, entry.task.id, entry.task.key, role) === undefined;
       if (!starts) {
         units.push(unit);
         continue;
@@ -510,48 +507,6 @@ function failedUnit(unit: Unit, error: unknown, retry: string, notes: string[]) 
   };
 }
 
-async function tryPendingAttach(
-  deps: CommandDeps,
-  captain: Captain,
-  unit: Unit,
-  crew: readonly CrewThread[],
-  flags: Flags,
-  retry: string,
-  notes: string[],
-): Promise<{ item: Item; notes: string[] } | null> {
-  if (flags.again) return null;
-  const pending = deps.store.pendingAttachFor(captain.threadId, unit.task.id, unit.role);
-  if (pending === null) return null;
-  const livePending = crew.find((member) => member.thread.id === pending.threadId);
-  if (livePending === undefined || livePending.thread.status === "error") {
-    deps.store.clearPendingAttach(pending.threadId);
-    return null;
-  }
-  if (flags.dryRun) {
-    return {
-      item: unitItem(unit, "exists", {
-        thread: pending.threadId,
-        detail: "pending Tasks attach",
-      }),
-      notes,
-    };
-  }
-  try {
-    const attached = await retryPendingAttach(
-      deps,
-      captain,
-      pending,
-      unit.task,
-      new Set(crew.map((member) => member.thread.id)),
-    );
-    notes.push(...attached.notes);
-    recordDispatched(deps, captain, unit.task);
-    return { item: unitItem(unit, "exists", { thread: attached.threadId }), notes };
-  } catch (error) {
-    return failedUnit(unit, error, retry, notes);
-  }
-}
-
 function dryRunDetail(
   choice: RungChoice,
   presetName: string,
@@ -569,7 +524,7 @@ function dryRunDetail(
   return `${rungDetail(choice)} · preset ${presetName} · machine ${machine} · branch ${branch}`;
 }
 
-/** Start one unit, retry a pending Tasks attach, or report the live thread that already has it. */
+/** Start one unit, or reconcile/report the existing thread that already has it. */
 async function dispatchUnit(
   deps: CommandDeps,
   plan: Plan,
@@ -580,22 +535,35 @@ async function dispatchUnit(
   const { captain } = plan;
   const notes: string[] = [];
   const retry = `rerun bb captain dispatch ${unit.task.key} --role ${ROLE_SPECS[unit.role].label}`;
-  const [existing] = crewOnTask(crew, unit.task.key, unit.role);
-  if (existing !== undefined && !flags.again) {
+  const existing = flags.again
+    ? undefined
+    : findExistingCrewForTask(deps, crew, unit.task.id, unit.task.key, unit.role);
+  if (existing !== undefined) {
     if (!flags.dryRun) {
-      // The task already has this Captain's thread on it, so it is this Captain's.
-      recordDispatched(deps, captain, unit.task);
-      notes.push(
-        ...(await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt)),
-      );
+      try {
+        if (existing.meta !== null) {
+          notes.push(
+            ...(await reconcileCrewMember(deps, captain, existing, {
+              knownTasks: new Map([[unit.task.id, unit.task]]),
+              listProjects: plan.listProjects,
+            })),
+          );
+        } else {
+          notes.push(
+            ...(await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt)),
+          );
+        }
+        // The task already has this Captain's thread on it, so it is this Captain's.
+        recordDispatched(deps, captain, unit.task);
+      } catch (error) {
+        return failedUnit(unit, error, retry, notes);
+      }
     }
     return { item: unitItem(unit, "exists", { thread: existing.thread.id }), notes };
   }
-  const retried = await tryPendingAttach(deps, captain, unit, crew, flags, retry, notes);
-  if (retried !== null) return retried;
   const choice = unit.choice;
   if (choice === null) {
-    return failedUnit(unit, new Error("previous pending thread is no longer live"), retry, notes);
+    return failedUnit(unit, new Error("previous crew thread is no longer live"), retry, notes);
   }
   const role = unit.role as LadderRole;
   const presetName = rungPresetName(role, choice.rung);
@@ -636,10 +604,10 @@ async function dispatchUnit(
 }
 
 /**
- * Bring a thread found by retry to the state a fresh dispatch leaves: clear
- * any pending-attach marker, preserve its recorded `rung` and `baseBranch`
- * (backfilling `crew_roles` only when absent), advance `backlog`/`todo` to
- * `in_progress`, and ensure its push level is set.
+ * Bring a legacy thread without Captain metadata to the state a fresh dispatch
+ * leaves: preserve its recorded `rung` and `baseBranch` (backfilling
+ * `crew_roles` only when absent), advance `backlog`/`todo` to `in_progress`,
+ * and ensure its push level is set.
  */
 async function converge(
   deps: CommandDeps,
@@ -649,7 +617,6 @@ async function converge(
   createdAt: number,
 ): Promise<string[]> {
   const notes: string[] = [];
-  const hadPendingAttach = deps.store.clearPendingAttach(threadId);
   const existing = deps.store.crewRole(threadId);
   if (existing === null) {
     // A backfilled thread owes a report from its creation, so one that never reports reads as stalled.
@@ -665,9 +632,9 @@ async function converge(
   }
   const statusNote = await advanceTaskToInProgress(deps, captain, unit.task);
   if (statusNote !== null) notes.push(statusNote);
-  if (existing === null || hadPendingAttach) {
-    const warning = await setPushLevel(deps.bb, threadId);
-    if (warning !== null) notes.push(`warning: ${warning}`);
+  if (existing === null) {
+    const warning = await applyPushLevel(deps.bb, threadId);
+    if (warning !== null) notes.push(warning);
   }
   return notes;
 }
@@ -851,6 +818,21 @@ async function adopt(
     });
     return { item, notes: [] };
   }
+  await withDeadline(
+    (sig) =>
+      deps.bb.sdk.threads.updatePluginMetadata({
+        threadId,
+        set: crewMetadataPayload({
+          taskId: unit.task.id,
+          taskKey: unit.task.key,
+          role: unit.role,
+          rung: null,
+          baseBranch: null,
+        }),
+        signal: sig,
+      }),
+    SPAWN_SDK_DEADLINE_MS,
+  );
   recordDispatched(deps, captain, unit.task);
   const prior = deps.store.crewRole(threadId);
   const newCaptain = prior?.captainId !== captain.threadId;
@@ -886,8 +868,8 @@ async function adopt(
       notes.push(`contract not sent: ${(error as Error).message}`);
     }
   }
-  const warning = await setPushLevel(deps.bb, threadId);
-  if (warning !== null) notes.push(warning);
+  const warning = await applyPushLevel(deps.bb, threadId);
+  if (warning !== null) notes.push(warning.replace(/^warning:\s*/u, ""));
   const item = unitItem(unit, "adopted", {
     thread: threadId,
     detail: [`contract ${contract}`, ...notes].join("; "),

@@ -33,6 +33,9 @@ async function planThread(
   const task = host.tasks.tasks.find((entry) => entry.key === key);
   if (task === undefined) throw new Error(`no task ${key}`);
   host.attach(task.id, thread, presetName);
+  host.metadata.set(`${thread} captain`, {
+    crew: { taskId: task.id, taskKey: key, role: "plan", rung: 1, baseBranch: null },
+  });
   const spec = JSON.stringify({ kind: "crew", captain: captainId, drive: null, role: "plan" });
   db().prepare("UPDATE crew_roles SET role = 'plan' WHERE thread_id = ?").run(thread);
   db()

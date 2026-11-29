@@ -3,13 +3,21 @@ import { sinceTag } from "../contract/rpc.ts";
 import { ANSWER_MAX_ATTEMPTS, deliverAnswer } from "./asks.ts";
 import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { joinCrew, listChildren, steer, type ListedThread } from "./crew.ts";
+import {
+  joinCrew,
+  listChildren,
+  listCrewMetadata,
+  steer,
+  type CrewMetadata,
+  type ListedThread,
+} from "./crew.ts";
 import { withDeadline } from "./deadline.ts";
 import { runFallbacks, type FallbackOptions } from "./fallback.ts";
 import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, roleOfPreset } from "./roles.ts";
+import { reconcileCrew } from "./spawn.ts";
 import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./tasks-client.ts";
@@ -194,6 +202,43 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
   };
 }
 
+/** Read Captain metadata for all children and idempotently reconcile any unattached or missing-row crew. */
+async function reconcileCaptainCrew(
+  deps: CheckDeps,
+  captain: Captain,
+  threads: readonly ListedThread[],
+  signal: AbortSignal,
+): Promise<Map<string, CrewMetadata>> {
+  if (threads.length === 0) return new Map();
+  const metaByThread = await listCrewMetadata(
+    deps.bb,
+    threads.map((thread) => thread.id),
+    signal,
+  );
+  signal.throwIfAborted();
+  const withMeta = threads.filter(
+    (thread) =>
+      metaByThread.has(thread.id) &&
+      (!deps.store.hasCrewRow(thread.id) || deps.store.crewRole(thread.id) !== null),
+  );
+  if (withMeta.length === 0) return metaByThread;
+  try {
+    const metaRows = await deps.tasks.crewSnapshot(
+      withMeta.map((thread) => thread.id),
+      undefined,
+      signal,
+    );
+    signal.throwIfAborted();
+    await reconcileCrew(deps, captain, joinCrew(deps, withMeta, metaRows, metaByThread), {
+      signal,
+    });
+  } catch (error) {
+    signal.throwIfAborted();
+    deps.bb.log.warn(`reconcile for ${captain.threadId} skipped: ${(error as Error).message}`);
+  }
+  return metaByThread;
+}
+
 /** One Captain's part of a pass. Any failed read throws, so nothing is written from a partial view. */
 async function checkCaptain(
   deps: CheckDeps,
@@ -215,8 +260,10 @@ async function checkCaptain(
       deps.bb.rpc.experimental_invalidate([sinceTag(captain.threadId)]);
     }
   }
+  const metaByThread = await reconcileCaptainCrew(deps, captain, threads, signal);
+  signal.throwIfAborted();
   try {
-    await runFallbacks(deps, captain, threads, now, signal, fallbackOptions);
+    await runFallbacks(deps, captain, threads, now, signal, fallbackOptions, metaByThread);
   } catch (error) {
     signal.throwIfAborted();
     // A failed fallback read must not cost this pass its stall wakes; the next pass retries it.
@@ -242,7 +289,7 @@ async function checkCaptain(
   recordCommandWaits(deps, threads, now);
 
   const stalls: { key: string; line: string }[] = [];
-  for (const member of joinCrew(deps, threads, rows)) {
+  for (const member of joinCrew(deps, threads, rows, metaByThread)) {
     const due = member.crewRole?.reportDueSince ?? null;
     if (due === null) continue;
     const key = NOTICE.stall(member.thread.id, due);
