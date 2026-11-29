@@ -3531,16 +3531,32 @@ describe("work a card names by checkout", () => {
     expect(world.spawned ?? []).toEqual([]);
   });
 
-  test("a path Change starts no guide, and Review with bb says why it cannot run", async () => {
+  test("a path Change no thread works in starts no guide and says why, until a thread is placed there", async () => {
     const { world, harness } = await namedOnce();
     expect(await harness.behavior.callRpc("openGuide", { key: PATH_KEY })).toMatchObject({
       state: "none",
+      problem: {
+        kind: "unavailable",
+        detail: expect.stringContaining(`No thread works in ${DOTFILES}`),
+      },
     });
     expect(await harness.behavior.callRpc("startReview", { key: PATH_KEY })).toEqual({
       ok: false,
       message: expect.stringContaining(`No thread works in ${DOTFILES}`),
     });
     expect(world.spawned ?? []).toEqual([]);
+    // A thread placed there: the guide no longer says why not, and Review with bb runs there.
+    vi.useRealTimers();
+    world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    const guide = ((await harness.behavior.callRpc("guideForChange", { keys: [PATH_KEY] })) as any)[
+      PATH_KEY
+    ];
+    expect(guide.problem?.kind).not.toBe("unavailable");
+    expect(await harness.behavior.callRpc("startReview", { key: PATH_KEY })).toMatchObject({
+      ok: true,
+    });
+    expect(world.spawned?.[0]?.prompt).toContain(DOTFILES);
   });
 
   test("Ship it from the card names that checkout and hands its card line back", async () => {

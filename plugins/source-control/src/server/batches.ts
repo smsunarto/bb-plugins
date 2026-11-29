@@ -189,8 +189,10 @@ export function createBatches(deps: {
   placementsFor: (key: ChangeKey) => ReturnType<Store["checkouts"]>;
   /** Threads whose branch is this Change's. */
   threadsOnChange: (key: ChangeKey) => string[];
-  /** The checkout a branch named by its path is in; no thread works there. Null for other Changes. */
+  /** The checkout a branch named by its path is in. Null for other Changes. */
   pathPlacement: (key: ChangeKey) => { path: string; hostName: string } | null;
+  /** The path of a path Change no thread works in, so a new thread cannot start there. */
+  withoutThread: (key: ChangeKey) => string | null;
   worktreeHost: WorktreeHost;
   /** The reader's GitHub login on the Change's repository, when known. */
   viewer: (key: ChangeKey) => string | null;
@@ -330,8 +332,8 @@ export function createBatches(deps: {
 
   /** Into the thread, or a new thread in the Change's project; the message is the payload's. */
   const toAgent = (key: ChangeKey, batch: Batch, text: string) => {
-    const path = deps.pathPlacement(key)?.path;
-    // A path Change has no checkout a new thread can start in: retrying cannot help.
+    const path = deps.withoutThread(key);
+    // A path Change no thread works in has no checkout a new thread can start in: retrying cannot help.
     if (path && batch.target.kind !== "thread" && !batch.threadId)
       return Effect.fail<Problem>({ kind: "unavailable", detail: noThreadIn(path) });
     return Effect.tryPromise({

@@ -140,6 +140,18 @@ export function createPathChanges(deps: {
     },
     /** The checkout a path Change a card could reach names; null for any other key. */
     placementOf: (key: ChangeKey): Placement | null => resolve(key)?.placement ?? null,
+    /**
+     * The path of a path Change no thread works in, so no agent can start
+     * there; null for any other key, or once a thread is placed there.
+     */
+    withoutThread(key: ChangeKey): string | null {
+      const placement = resolve(key)?.placement;
+      if (!placement) return null;
+      const placed = store
+        .checkouts()
+        .some((each) => each.hostId === placement.hostId && each.path === placement.path);
+      return placed ? null : placement.path;
+    },
     /** Whether the key is a path Change a card could reach. */
     isPath: (key: ChangeKey) => !!resolve(key)?.placement,
     refresh,

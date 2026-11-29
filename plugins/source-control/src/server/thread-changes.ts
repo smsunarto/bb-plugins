@@ -190,6 +190,9 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   const refreshNow = Effect.fn("refreshThread")(function* (threadId: string) {
     const { where, changed, environment } = yield* placements.settle(threadId);
     if (changed) announce([threadId]);
+    // A thread placed in a checkout: what its other readers offer, such as an agent run, may change.
+    if (changed && where.state === "checkout")
+      checkoutRead(where.placement.hostId, where.placement.path);
     if (where.state === "none") return yield* remembered.read(threadId, environment);
     const { placement } = where;
     // GitHub's answer does not wait for a slow or sleeping host.

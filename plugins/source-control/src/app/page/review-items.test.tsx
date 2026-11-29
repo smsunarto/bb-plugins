@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { pathChangeKey } from "../../core/checkout-work.ts";
+import { noThreadIn, pathChangeKey } from "../../core/checkout-work.ts";
+import { EMPTY_GUIDE_VIEW } from "../../core/guide.ts";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
@@ -387,18 +388,29 @@ test("Review with bb starts a review and says so", async () => {
   expect(await slot.findByText("Review started")).toBeTruthy();
 });
 
-test("on a branch named by its checkout's path, Review with bb is off and says why", async () => {
+test("on a branch named by its checkout's path that no thread works in, Review with bb is off and says why", async () => {
   const key = pathChangeKey({ hostId: "host-a", path: "/work/dotfiles", branch: "scott/local" });
-  const server = reviewServer([]);
-  const slot = render(server.handlers, DETAIL, () => <ReviewPanel subPath={reviewPath({ key })} />);
+  const why = noThreadIn("/work/dotfiles");
+  const slot = render(
+    {
+      ...reviewServer([]).handlers,
+      guideForChange: ({ keys }) =>
+        Object.fromEntries(
+          keys.map((each) => [
+            each,
+            { ...EMPTY_GUIDE_VIEW, problem: { kind: "unavailable" as const, detail: why } },
+          ]),
+        ),
+    },
+    DETAIL,
+    () => <ReviewPanel subPath={reviewPath({ key })} />,
+  );
   const start = (await slot.findByTestId("sc-review-start")) as HTMLButtonElement;
-  expect(start.disabled).toBe(true);
+  await waitFor(() => expect(start.disabled).toBe(true));
   expect(slot.getByTestId("sc-review-run").textContent).toContain(
     "Needs a thread in this checkout",
   );
-  expect(await reasonOf(start)).toBe(
-    "No thread works in /work/dotfiles, so bb can't start an agent there. Open a thread in that checkout.",
-  );
+  expect(await reasonOf(start)).toBe(why);
 });
 
 test("an outdated item whose line this diff does not show is listed at the top of its file", async () => {

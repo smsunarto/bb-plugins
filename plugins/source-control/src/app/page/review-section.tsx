@@ -11,7 +11,6 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { memo, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { describeProblem } from "../../core/change.ts";
-import { noThreadIn, parsePathChangeKey } from "../../core/checkout-work.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   groupItems,
@@ -23,6 +22,7 @@ import {
 } from "../../core/items.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { cx, plural, shortAge } from "../format.ts";
+import { useGuide } from "../guide-data.ts";
 import { useChangeReview, useReviewActions } from "../review-data.ts";
 import {
   countLabel,
@@ -65,9 +65,9 @@ function RunStatus({ changeKey, run }: { changeKey: ChangeKey; run: ReviewRun | 
   const start = useRpcMutation({ contract: sourceControlContract, method: "startReview" });
   const navigate = useBbNavigate();
   const [started, setStarted] = useState<Started>(null);
-  // A branch named by its checkout's path: no thread works there to review it.
-  const path = parsePathChangeKey(changeKey)?.path;
-  const unavailable = path ? noThreadIn(path) : null;
+  // A branch named by its checkout's path that no thread works in: the guide says why no agent can start.
+  const problem = useGuide(changeKey).view?.problem;
+  const unavailable = problem?.kind === "unavailable" ? problem.detail : null;
   const onStart = () => {
     setStarted(null);
     start.mutate({ key: changeKey }).then(

@@ -6,7 +6,7 @@
  * with no checkout anywhere opens the same way as one with three; nothing is
  * read once the page is hidden.
  */
-import { changeTag, hostTag, reviewTag, type ChangeKey } from "../core/ids.ts";
+import { changeTag, guideTag, hostTag, reviewTag, type ChangeKey } from "../core/ids.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import type { Viewer } from "../core/items.ts";
@@ -98,6 +98,7 @@ export function createReview(deps: {
     placementsFor: revision.placementsFor,
     threadsOnChange: deps.threadsOnChange,
     pathPlacement: deps.paths.placementOf,
+    withoutThread: deps.paths.withoutThread,
     worktreeHost: deps.worktreeHost,
     viewer: (key) => viewer(key)?.login ?? null,
     invalidate: deps.invalidate,
@@ -178,7 +179,8 @@ export function createReview(deps: {
       const tags = [
         ...(placement ? [hostTag(hostId)] : []),
         ...listed.map(changeTag),
-        ...named.flatMap((key) => [changeTag(key), reviewTag(key)]),
+        // A path Change's guide says whether a thread works there to write it.
+        ...named.flatMap((key) => [changeTag(key), reviewTag(key), guideTag(key)]),
       ];
       if (tags.length > 0) deps.invalidate(tags);
       for (const key of [...listed, ...named]) items.settleIfBehind(key);

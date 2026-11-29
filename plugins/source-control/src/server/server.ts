@@ -641,7 +641,7 @@ export function createSourceControl(deps: SourceControlDeps) {
       now: deps.now,
       model: guideSettings(bb),
       worktreeHost,
-      pathPlacement: changes.paths.placementOf,
+      withoutThread: changes.paths.withoutThread,
     });
     // Once active: waiting runs start, and running ones a restart left are asked about.
     bb.background.service("guides", {
