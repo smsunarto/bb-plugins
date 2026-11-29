@@ -51,6 +51,8 @@ export interface PullMoveResult {
   state: PullGestureState;
   /** True on the exact move step where the pull crosses the trigger point. */
   crossedTrigger: boolean;
+  /** True when an active pull was aborted mid-drag (e.g. scrollTop moved > 0). */
+  aborted: boolean;
 }
 
 export type PullReleaseResult =
@@ -80,20 +82,21 @@ export function movePull(
   scrollTop: number,
 ): PullMoveResult {
   if (state.kind === "idle" || state.kind === "rejected" || state.kind === "refreshing") {
-    return { state, crossedTrigger: false };
+    return { state, crossedTrigger: false, aborted: false };
   }
 
   if (state.kind === "pending") {
-    if (scrollTop > 0) return { state: { kind: "rejected" }, crossedTrigger: false };
+    if (scrollTop > 0)
+      return { state: { kind: "rejected" }, crossedTrigger: false, aborted: false };
     const dx = x - state.startX;
     const dy = y - state.startY;
     if (Math.hypot(dx, dy) < PULL_START_SLOP_PX) {
-      return { state, crossedTrigger: false };
+      return { state, crossedTrigger: false, aborted: false };
     }
     // Reject upward scrolls and horizontal swipes so native scroll and row
     // swipe actions take over with zero interference.
     if (dy <= 0 || dy <= Math.abs(dx) * PULL_VERTICAL_LOCK_RATIO) {
-      return { state: { kind: "rejected" }, crossedTrigger: false };
+      return { state: { kind: "rejected" }, crossedTrigger: false, aborted: false };
     }
     const startY = state.startY + PULL_START_SLOP_PX;
     const offset = rubberBandPull(y - startY);
@@ -101,12 +104,14 @@ export function movePull(
     return {
       state: { kind: "pulling", startY, offset, armed },
       crossedTrigger: armed,
+      aborted: false,
     };
   }
 
-  // Already pulling: if the user pushes back up to 0, keep tracking smoothly.
+  // Already pulling: if the container scrolls away from 0 mid-pull, abort and
+  // signal the caller to settle cleanly back to 0.
   if (scrollTop > 0) {
-    return { state: { kind: "rejected" }, crossedTrigger: false };
+    return { state: { kind: "idle" }, crossedTrigger: false, aborted: true };
   }
   const offset = rubberBandPull(y - state.startY);
   const armed = state.armed
@@ -115,6 +120,7 @@ export function movePull(
   return {
     state: { ...state, offset, armed },
     crossedTrigger: armed && !state.armed,
+    aborted: false,
   };
 }
 

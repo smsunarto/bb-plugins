@@ -49,6 +49,7 @@ export function useHiddenWorkerActivity(
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
   const refreshRef = useRef<(() => void) | null>(null);
+  const refreshNowRef = useRef<(() => void) | null>(null);
   const previousConnection = useRef(connection);
   const previousRefreshSeq = useRef(refreshSeq);
   const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map());
@@ -118,7 +119,15 @@ export function useHiddenWorkerActivity(
         Math.max(0, Math.min(BURST_DEBOUNCE_MS, burstStartedAt + BURST_MAX_WAIT_MS - now)),
       );
     };
+    const refreshNow = () => {
+      if (inFlight) {
+        dirty = true;
+        return;
+      }
+      void refresh();
+    };
     refreshRef.current = schedule;
+    refreshNowRef.current = refreshNow;
     const unsubscribe = sdk.subscribe({
       event: "thread:changed",
       callback: (event) => {
@@ -131,6 +140,7 @@ export function useHiddenWorkerActivity(
       clearTimeout(timer);
       unsubscribe();
       if (refreshRef.current === schedule) refreshRef.current = null;
+      if (refreshNowRef.current === refreshNow) refreshNowRef.current = null;
     };
   }, [sdk]);
 
@@ -143,7 +153,7 @@ export function useHiddenWorkerActivity(
   useEffect(() => {
     if (refreshSeq === previousRefreshSeq.current) return;
     previousRefreshSeq.current = refreshSeq;
-    refreshRef.current?.();
+    refreshNowRef.current?.();
   }, [refreshSeq]);
 
   return useMemo(

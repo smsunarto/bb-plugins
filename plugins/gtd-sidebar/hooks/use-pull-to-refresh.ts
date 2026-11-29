@@ -4,6 +4,7 @@ import {
   beginPull,
   endPull,
   movePull,
+  PULL_REFRESHING_OFFSET_PX,
   PULL_TRIGGER_PX,
   type PullGestureState,
 } from "../lib/pull-to-refresh";
@@ -13,46 +14,48 @@ const MIN_REFRESH_DWELL_MS = 280;
 /** Matches `.gtd-pull-content` settle transition plus margin. */
 const SETTLE_TRANSITION_MS = 240;
 
-export interface PullToRefreshState {
+export interface PullToRefreshPhase {
   phase: "idle" | "pulling" | "refreshing";
-  offset: number;
   armed: boolean;
-  /** 0..1 progress toward the trigger point while pulling; 1 while refreshing. */
-  progress: number;
   /** True while smoothly snapping back to rest or to the refreshing shelf. */
   animating: boolean;
 }
 
-const IDLE_STATE: PullToRefreshState = {
+const IDLE_PHASE: PullToRefreshPhase = {
   phase: "idle",
-  offset: 0,
   armed: false,
-  progress: 0,
   animating: false,
 };
 
 /**
  * Touch-only rubber-band pull-to-refresh attached to the sidebar scroll
  * container. Never triggers when `scrollTop > 0` or from fine-pointer input.
+ *
+ * Writes per-frame offsets through `onOffsetChange` (DOM refs) and updates
+ * React state only on phase/armed/animating transitions, so dragging never
+ * re-renders the thread list.
  */
 export function usePullToRefresh({
   scrollRef,
   enabled,
   onRefresh,
   onPullStart,
+  onOffsetChange,
 }: {
   scrollRef: RefObject<HTMLElement | null>;
   enabled: boolean;
   onRefresh: () => Promise<void>;
   /** Called when a pull engages so an open swipe row can snap closed. */
   onPullStart?: () => void;
-}): PullToRefreshState {
-  const [view, setView] = useState<PullToRefreshState>(IDLE_STATE);
+  /** Called synchronously whenever the visual pull offset changes (including settle to 0). */
+  onOffsetChange?: (offset: number, progress: number) => void;
+}): PullToRefreshPhase {
+  const [view, setView] = useState<PullToRefreshPhase>(IDLE_PHASE);
   const gestureRef = useRef<PullGestureState>({ kind: "idle" });
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestRef = useRef({ onRefresh, onPullStart });
+  const latestRef = useRef({ onRefresh, onPullStart, onOffsetChange });
   useLayoutEffect(() => {
-    latestRef.current = { onRefresh, onPullStart };
+    latestRef.current = { onRefresh, onPullStart, onOffsetChange };
   });
 
   useEffect(() => {
@@ -67,7 +70,8 @@ export function usePullToRefresh({
     if (!enabled || el === null) {
       gestureRef.current = { kind: "idle" };
       clearSettle();
-      setView(IDLE_STATE);
+      latestRef.current.onOffsetChange?.(0, 0);
+      setView(IDLE_PHASE);
       return;
     }
 
@@ -83,16 +87,28 @@ export function usePullToRefresh({
       }, SETTLE_TRANSITION_MS);
     };
 
+    /** Settles an active pull back to 0 so the list can never stick pulled down. */
+    const abortActivePull = () => {
+      gestureRef.current = { kind: "idle" };
+      latestRef.current.onOffsetChange?.(0, 0);
+      setView({ phase: "idle", armed: false, animating: true });
+      scheduleSettleEnd();
+    };
+
     const onTouchStart = (event: TouchEvent) => {
       if (event.touches.length !== 1) {
-        if (gestureRef.current.kind !== "refreshing") {
+        if (gestureRef.current.kind === "pulling") {
+          abortActivePull();
+        } else if (gestureRef.current.kind !== "refreshing") {
           gestureRef.current = { kind: "rejected" };
         }
         return;
       }
       const target = event.target;
       if (target instanceof Element && target.closest("[data-sidebar-rename-editor]") !== null) {
-        if (gestureRef.current.kind !== "refreshing") {
+        if (gestureRef.current.kind === "pulling") {
+          abortActivePull();
+        } else if (gestureRef.current.kind !== "refreshing") {
           gestureRef.current = { kind: "rejected" };
         }
         return;
@@ -107,34 +123,43 @@ export function usePullToRefresh({
     };
 
     const onTouchMove = (event: TouchEvent) => {
-      if (event.touches.length !== 1) {
-        if (gestureRef.current.kind === "pulling") {
-          gestureRef.current = { kind: "idle" };
-          setView({ ...IDLE_STATE, animating: true });
-          scheduleSettleEnd();
-        }
+      const currentKind = gestureRef.current.kind;
+      // Short-circuit before reading `el.scrollTop` so idle, rejected, and
+      // refreshing moves never trigger layout reads.
+      if (currentKind === "idle" || currentKind === "rejected" || currentKind === "refreshing") {
         return;
       }
-      const previousKind = gestureRef.current.kind;
+      if (event.touches.length !== 1) {
+        if (currentKind === "pulling") abortActivePull();
+        else gestureRef.current = { kind: "rejected" };
+        return;
+      }
+
       const touch = event.touches[0]!;
       const result = movePull(gestureRef.current, touch.clientX, touch.clientY, el.scrollTop);
       gestureRef.current = result.state;
+      if (result.aborted) {
+        abortActivePull();
+        return;
+      }
       if (result.state.kind !== "pulling") return;
 
-      if (previousKind !== "pulling") {
+      if (currentKind !== "pulling") {
         clearSettle();
         latestRef.current.onPullStart?.();
       }
       if (event.cancelable) event.preventDefault();
       if (result.crossedTrigger) haptic("selection");
 
-      setView({
-        phase: "pulling",
-        offset: result.state.offset,
-        armed: result.state.armed,
-        progress: Math.min(1, result.state.offset / PULL_TRIGGER_PX),
-        animating: false,
-      });
+      const progress = Math.min(1, result.state.offset / PULL_TRIGGER_PX);
+      latestRef.current.onOffsetChange?.(result.state.offset, progress);
+
+      const armed = result.state.armed;
+      setView((current) =>
+        current.phase === "pulling" && current.armed === armed && !current.animating
+          ? current
+          : { phase: "pulling", armed, animating: false },
+      );
     };
 
     const finish = (cancelled: boolean) => {
@@ -143,21 +168,18 @@ export function usePullToRefresh({
       if (outcome.kind === "none") return;
 
       if (outcome.kind === "reset") {
-        setView({ ...IDLE_STATE, animating: true });
+        latestRef.current.onOffsetChange?.(0, 0);
+        setView({ phase: "idle", armed: false, animating: true });
         scheduleSettleEnd();
         return;
       }
 
       // Refreshing: hold the spinner open until refetch settles (with minimum dwell).
       const startedAt = performance.now();
-      const refreshingOffset = outcome.state.kind === "refreshing" ? outcome.state.offset : 0;
-      setView({
-        phase: "refreshing",
-        offset: refreshingOffset,
-        armed: true,
-        progress: 1,
-        animating: true,
-      });
+      const refreshingOffset =
+        outcome.state.kind === "refreshing" ? outcome.state.offset : PULL_REFRESHING_OFFSET_PX;
+      latestRef.current.onOffsetChange?.(refreshingOffset, 1);
+      setView({ phase: "refreshing", armed: true, animating: true });
       scheduleSettleEnd();
 
       let refreshPromise: Promise<void>;
@@ -173,7 +195,8 @@ export function usePullToRefresh({
           const complete = () => {
             if (disposed) return;
             gestureRef.current = { kind: "idle" };
-            setView({ ...IDLE_STATE, animating: true });
+            latestRef.current.onOffsetChange?.(0, 0);
+            setView({ phase: "idle", armed: false, animating: true });
             scheduleSettleEnd();
           };
           if (remaining > 0) {
@@ -196,6 +219,8 @@ export function usePullToRefresh({
     return () => {
       disposed = true;
       clearSettle();
+      gestureRef.current = { kind: "idle" };
+      latestRef.current.onOffsetChange?.(0, 0);
       el.removeEventListener("touchstart", onTouchStart);
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("touchend", onTouchEnd);

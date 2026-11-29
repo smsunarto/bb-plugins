@@ -1,11 +1,11 @@
 /**
- * Pure touch-swipe state machine for iOS-Mail-style row actions.
+ * Pure one-side (rightward) touch-swipe state machine for compact thread rows.
  *
- * A touch starts in `pending`, locks either to `vertical` (handing the gesture
- * back to native scroll) or to `horizontal` (owning the row's slide), tracks
- * crossing the full-swipe threshold with release hysteresis so haptic feedback
- * fires once per crossing, and resolves on release to `closed`, `open`, or a
- * full-swipe `trigger`.
+ * All row actions open with a rightward swipe (`offset > 0`), and a full
+ * rightward swipe triggers the primary action (index 0: Archive, or Pin on
+ * long-lived Captains). A leftward drag on a closed row is immediately rejected
+ * without claiming the gesture, so bb's sidebar drawer dismiss always receives
+ * leftward swipes from any resting row.
  */
 
 /** Minimum finger movement before committing to horizontal vs vertical. */
@@ -17,11 +17,8 @@ export const SWIPE_LOCK_DISTANCE_PX = 10;
  */
 export const SWIPE_HORIZONTAL_LOCK_RATIO = 1.2;
 
-/** Width of a single revealed leading action button (Mark read / unread). */
-export const LEADING_ACTION_WIDTH_PX = 76;
-
-/** Width of each trailing action button (Pin / Unpin, Archive). */
-export const TRAILING_ACTION_WIDTH_PX = 72;
+/** Fixed width of each revealed action tile (meets 44px touch-target minimum). */
+export const SWIPE_TILE_WIDTH_PX = 64;
 
 /**
  * Hysteresis below the full-swipe threshold before un-arming, so small finger
@@ -29,61 +26,41 @@ export const TRAILING_ACTION_WIDTH_PX = 72;
  */
 export const FULL_SWIPE_HYSTERESIS_PX = 12;
 
-/** Horizontal release velocity (px/ms) that snaps a short flick open. */
+/** Horizontal release velocity (px/ms) that snaps a short flick open or closed. */
 export const SWIPE_OPEN_VELOCITY_PX_PER_MS = 0.35;
 
 /** Fraction of the reveal width past which a slow drag snaps open. */
 export const SWIPE_OPEN_RATIO = 0.45;
 
-export type SwipeSide = "leading" | "trailing";
-
 export interface SwipeGeometry {
   /** Total width of the row in CSS pixels. */
   rowWidth: number;
-  /** Number of leading actions (0 or 1). */
-  leadingCount: number;
-  /** Number of trailing actions (0, 1, or 2). */
-  trailingCount: number;
+  /** Number of actions in the rightward tray (0..3). */
+  actionCount: number;
 }
 
 export interface SwipeBounds {
-  leadingReveal: number;
-  trailingReveal: number;
-  leadingThreshold: number;
-  trailingThreshold: number;
-  maxLeading: number;
-  maxTrailing: number;
+  revealWidth: number;
+  fullThreshold: number;
+  maxOffset: number;
 }
 
 /**
- * Computes reveal widths, full-swipe thresholds, and drag limits for a row.
- * Thresholds stay clear of the reveal width so a normal half-swipe never
- * accidentally triggers the primary action.
+ * Computes reveal width, full-swipe threshold, and drag limit for a row.
+ * Keeps at least 36px of clearance between reveal width and full-swipe trigger
+ * so a normal half-swipe never accidentally fires the primary action.
  */
-export function computeSwipeBounds({
-  rowWidth,
-  leadingCount,
-  trailingCount,
-}: SwipeGeometry): SwipeBounds {
+export function computeSwipeBounds({ rowWidth, actionCount }: SwipeGeometry): SwipeBounds {
+  if (actionCount <= 0) {
+    return { revealWidth: 0, fullThreshold: Number.POSITIVE_INFINITY, maxOffset: 0 };
+  }
   const safeWidth = Math.max(rowWidth, 240);
-  const leadingReveal = leadingCount * LEADING_ACTION_WIDTH_PX;
-  const trailingReveal = trailingCount * TRAILING_ACTION_WIDTH_PX;
-  const leadingThreshold =
-    leadingCount === 0
-      ? Number.POSITIVE_INFINITY
-      : Math.round(Math.min(Math.max(safeWidth * 0.45, leadingReveal + 56), 184));
-  const trailingThreshold =
-    trailingCount === 0
-      ? Number.POSITIVE_INFINITY
-      : Math.round(Math.min(Math.max(safeWidth * 0.52, trailingReveal + 44), 220));
-  return {
-    leadingReveal,
-    trailingReveal,
-    leadingThreshold,
-    trailingThreshold,
-    maxLeading: leadingCount === 0 ? 0 : Math.min(safeWidth * 0.82, leadingThreshold + 72),
-    maxTrailing: trailingCount === 0 ? 0 : Math.min(safeWidth * 0.82, trailingThreshold + 72),
-  };
+  const revealWidth = actionCount * SWIPE_TILE_WIDTH_PX;
+  const fullThreshold = Math.round(
+    Math.max(revealWidth + 36, Math.min(safeWidth * 0.7, revealWidth + 64)),
+  );
+  const maxOffset = Math.min(safeWidth, Math.max(fullThreshold + 48, Math.round(safeWidth * 0.88)));
+  return { revealWidth, fullThreshold, maxOffset };
 }
 
 /** Smooth rubber-band damping past a soft limit. */
@@ -104,9 +81,8 @@ export type SwipeDragState =
       lastX: number;
       lastTimeMs: number;
     }
-  | {
-      kind: "vertical";
-    }
+  | { kind: "vertical" }
+  | { kind: "rejected" }
   | {
       kind: "horizontal";
       startX: number;
@@ -115,20 +91,21 @@ export type SwipeDragState =
       lastX: number;
       lastTimeMs: number;
       velocityX: number;
-      armedSide: SwipeSide | null;
+      armed: boolean;
+      bounds: SwipeBounds;
     };
 
 export interface SwipeMoveResult {
   state: SwipeDragState;
-  /** True on the exact move step where the swipe crosses a full-swipe threshold. */
+  /** True on the exact move step where the swipe crosses the full-swipe threshold. */
   crossedThreshold: boolean;
 }
 
 export type SwipeReleaseOutcome =
   | { kind: "none" }
   | { kind: "close" }
-  | { kind: "open"; side: SwipeSide; offset: number }
-  | { kind: "trigger"; side: SwipeSide };
+  | { kind: "open"; offset: number }
+  | { kind: "trigger" };
 
 export function beginSwipeDrag(
   x: number,
@@ -147,46 +124,31 @@ export function beginSwipeDrag(
 }
 
 function clampSwipeOffset(rawOffset: number, bounds: SwipeBounds): number {
-  if (rawOffset > 0) {
-    if (bounds.leadingReveal === 0) return 0;
-    return dampBeyond(rawOffset, bounds.leadingThreshold, bounds.maxLeading);
-  }
-  if (rawOffset < 0) {
-    if (bounds.trailingReveal === 0) return 0;
-    return -dampBeyond(-rawOffset, bounds.trailingThreshold, bounds.maxTrailing);
-  }
-  return 0;
+  if (rawOffset <= 0 || bounds.revealWidth === 0) return 0;
+  return dampBeyond(rawOffset, bounds.fullThreshold, bounds.maxOffset);
 }
 
-function nextArmedSide(
-  offset: number,
-  previous: SwipeSide | null,
-  bounds: SwipeBounds,
-): SwipeSide | null {
-  if (offset > 0) {
-    if (previous === "leading") {
-      return offset >= bounds.leadingThreshold - FULL_SWIPE_HYSTERESIS_PX ? "leading" : null;
-    }
-    return offset >= bounds.leadingThreshold ? "leading" : null;
-  }
-  if (offset < 0) {
-    const abs = -offset;
-    if (previous === "trailing") {
-      return abs >= bounds.trailingThreshold - FULL_SWIPE_HYSTERESIS_PX ? "trailing" : null;
-    }
-    return abs >= bounds.trailingThreshold ? "trailing" : null;
-  }
-  return null;
+function nextArmed(offset: number, previous: boolean, bounds: SwipeBounds): boolean {
+  if (bounds.revealWidth === 0) return false;
+  if (previous) return offset >= bounds.fullThreshold - FULL_SWIPE_HYSTERESIS_PX;
+  return offset >= bounds.fullThreshold;
 }
 
+/**
+ * Advances a swipe drag by one pointer sample. `getBounds` is invoked at most
+ * once — at the exact moment a horizontal swipe locks — so vertical scrolls,
+ * rejected leftward drags, and idle moves perform zero layout reads.
+ */
 export function moveSwipeDrag(
   state: SwipeDragState,
   x: number,
   y: number,
   timeMs: number,
-  bounds: SwipeBounds,
+  getBounds: () => SwipeBounds,
 ): SwipeMoveResult {
-  if (state.kind === "vertical") return { state, crossedThreshold: false };
+  if (state.kind === "vertical" || state.kind === "rejected") {
+    return { state, crossedThreshold: false };
+  }
 
   if (state.kind === "pending") {
     const dx = x - state.startX;
@@ -197,11 +159,19 @@ export function moveSwipeDrag(
     if (Math.abs(dx) <= Math.abs(dy) * SWIPE_HORIZONTAL_LOCK_RATIO) {
       return { state: { kind: "vertical" }, crossedThreshold: false };
     }
-    // Lock horizontal. Subtract the lock slop along the drag direction so the
-    // row moves smoothly from 0 instead of jumping by 10px on the first frame.
+    // Never claim a leftward drag on a closed row: bb's sidebar drawer owns it.
+    if (state.startOffset <= 0 && dx < 0) {
+      return { state: { kind: "rejected" }, crossedThreshold: false };
+    }
+    const bounds = getBounds();
+    if (bounds.revealWidth === 0) {
+      return { state: { kind: "rejected" }, crossedThreshold: false };
+    }
+    // Subtract the lock slop along the drag direction so the row glides from 0
+    // instead of jumping by 10px on the first horizontal frame.
     const adjustedStartX = state.startX + Math.sign(dx) * SWIPE_LOCK_DISTANCE_PX;
     const offset = clampSwipeOffset(state.startOffset + (x - adjustedStartX), bounds);
-    const armedSide = nextArmedSide(offset, null, bounds);
+    const armed = nextArmed(offset, false, bounds);
     const elapsed = timeMs - state.lastTimeMs;
     const velocityX = elapsed > 0 ? (x - state.lastX) / elapsed : 0;
     return {
@@ -213,15 +183,15 @@ export function moveSwipeDrag(
         lastX: x,
         lastTimeMs: timeMs,
         velocityX,
-        armedSide,
+        armed,
+        bounds,
       },
-      crossedThreshold: armedSide !== null,
+      crossedThreshold: armed,
     };
   }
 
-  const offset = clampSwipeOffset(state.startOffset + (x - state.startX), bounds);
-  const armedSide = nextArmedSide(offset, state.armedSide, bounds);
-  const crossedThreshold = armedSide !== null && armedSide !== state.armedSide;
+  const offset = clampSwipeOffset(state.startOffset + (x - state.startX), state.bounds);
+  const armed = nextArmed(offset, state.armed, state.bounds);
   const elapsed = timeMs - state.lastTimeMs;
   const velocityX = elapsed > 0 ? (x - state.lastX) / elapsed : state.velocityX;
   return {
@@ -231,35 +201,22 @@ export function moveSwipeDrag(
       lastX: x,
       lastTimeMs: timeMs,
       velocityX,
-      armedSide,
+      armed,
     },
-    crossedThreshold,
+    crossedThreshold: armed && !state.armed,
   };
 }
 
-export function endSwipeDrag(
-  state: SwipeDragState,
-  bounds: SwipeBounds,
-  cancelled = false,
-): SwipeReleaseOutcome {
+export function endSwipeDrag(state: SwipeDragState, cancelled = false): SwipeReleaseOutcome {
   if (state.kind !== "horizontal") return { kind: "none" };
   if (cancelled) return { kind: "close" };
-  if (state.armedSide !== null) {
-    return { kind: "trigger", side: state.armedSide };
-  }
-  const { offset, velocityX } = state;
-  if (offset > 0 && bounds.leadingReveal > 0) {
+  if (state.armed) return { kind: "trigger" };
+  const { offset, velocityX, bounds } = state;
+  if (offset > 0 && bounds.revealWidth > 0) {
     const flickClose = velocityX <= -SWIPE_OPEN_VELOCITY_PX_PER_MS;
     const flickOpen = velocityX >= SWIPE_OPEN_VELOCITY_PX_PER_MS;
-    if (!flickClose && (offset >= bounds.leadingReveal * SWIPE_OPEN_RATIO || flickOpen)) {
-      return { kind: "open", side: "leading", offset: bounds.leadingReveal };
-    }
-  }
-  if (offset < 0 && bounds.trailingReveal > 0) {
-    const flickClose = velocityX >= SWIPE_OPEN_VELOCITY_PX_PER_MS;
-    const flickOpen = velocityX <= -SWIPE_OPEN_VELOCITY_PX_PER_MS;
-    if (!flickClose && (-offset >= bounds.trailingReveal * SWIPE_OPEN_RATIO || flickOpen)) {
-      return { kind: "open", side: "trailing", offset: -bounds.trailingReveal };
+    if (!flickClose && (offset >= bounds.revealWidth * SWIPE_OPEN_RATIO || flickOpen)) {
+      return { kind: "open", offset: bounds.revealWidth };
     }
   }
   return { kind: "close" };

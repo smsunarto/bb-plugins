@@ -24,16 +24,14 @@ import {
 import { toast } from "sonner";
 import { cn } from "../../lib/utils";
 import { onResume } from "../../lib/native-shell";
-import { Icon } from "../hugeicon";
 import { NeedsYouCount, ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
 import { rowActionPlan, type ActiveThreadShelf, type RowCommand } from "./thread-actions";
 import { RowMenuArea, type RowMenuTarget } from "./row-menu";
 import { SwipeRowArea, useCloseOpenSwipeRow } from "./swipe-row";
+import { PullToRefreshSurface } from "./pull-to-refresh";
 import { useCollapsedThreads } from "../../hooks/use-collapsed-threads";
 import { useNamingThreads } from "../../hooks/use-naming-threads";
-import { usePullToRefresh, type PullToRefreshState } from "../../hooks/use-pull-to-refresh";
-import { PULL_REFRESHING_OFFSET_PX } from "../../lib/pull-to-refresh";
 import {
   useSidebarDrag,
   type SidebarDragApi,
@@ -121,7 +119,7 @@ export function ThreadInbox(props: PluginThreadListProps) {
     <CompactViewportOverrideProvider isCompactViewport={props.isCompactViewport}>
       <TooltipProvider>
         <RenameProvider renameThread={renameThread}>
-          <SwipeRowArea>
+          <SwipeRowArea enabled={props.isCompactViewport}>
             <InboxList {...props} />
           </SwipeRowArea>
         </RenameProvider>
@@ -189,7 +187,6 @@ function InboxList({
   const now = useMinuteClock();
   const lifecycle = useLifecycle(sidebarThreads);
   const namingThreads = useNamingThreads();
-  const rpcRefresh = useRpcRefresh();
   // The cut is made against the list's own clock, so a row ages off the shelf
   // while the sidebar sits open rather than on the next unrelated refresh.
   useSettledArchivePaging(sidebar, now);
@@ -236,18 +233,15 @@ function InboxList({
     }
     return ids;
   }, [threads]);
-  const { tree, shelves, foldingThreads, toggleThread, revealFamily, refetchCollapsed } =
-    useInboxTree(threads, lifecycle, searchQuery, captainIds);
-  const refreshSidebarData = useCommittedEvent(async () => {
-    rpcRefresh.refresh();
-    setWorkerRefreshSeq((seq) => seq + 1);
-    await Promise.allSettled([
-      lifecycle.refetch?.() ?? Promise.resolve(),
-      refetchCollapsed(),
-      refetchCaptain(),
-    ]);
-  });
-  useEffect(() => onResume(() => void refreshSidebarData()), [refreshSidebarData]);
+  const { tree, shelves, foldingThreads, toggleThread, revealFamily } = useInboxTree(
+    threads,
+    lifecycle,
+    searchQuery,
+    captainIds,
+  );
+  const refreshSidebarData = useSidebarRefresh(refetchCaptain, () =>
+    setWorkerRefreshSeq((seq) => seq + 1),
+  );
   const captainsAttention = useMemo(
     () => shelves.captains.reduce((sum, row) => sum + (needsYou[row.node.thread.id] ?? 0), 0),
     [shelves.captains, needsYou],
@@ -256,31 +250,13 @@ function InboxList({
   const searching = searchQuery.trim().length > 0;
   const grouped = repositoryGroupsEnabled && shouldGroupByProject(shelves, captainProjectIds);
   const { isGroupCollapsed, toggleGroup } = useCollapsedGroups();
-  // A dropped group draws in its new slot before bb's write lands: the order
-  // the drop predicts stands in for bb's until project-order-changed
-  // republishes `projects`, when the real order replaces it.
-  const [projectOrderOverride, setProjectOrderOverride] = useState<ProjectOrderOverride | null>(
-    null,
+  const { orderedProjectIds, onProjectDrop, moveProject } = useProjectReorder(projectOrder);
+  const groupedShelves = useGroupedShelves(
+    shelves,
+    orderedProjectIds,
+    personalProjectIds,
+    captainProjectIds,
   );
-  const orderedProjectIds = overriddenProjectOrder(projectOrderOverride, projectOrder);
-  const groupedShelves = useMemo(() => {
-    const groupsFor = (shelf: InboxShelf): ProjectGroupRows[] =>
-      groupRowsByProject(
-        shelves[shelf],
-        orderedProjectIds,
-        (projectId) => personalProjectIds.has(projectId),
-        (projectId) => shelf === "captains" || captainProjectIds.has(projectId),
-      );
-    return {
-      pinned: groupsFor("pinned"),
-      captains: groupsFor("captains"),
-      nextAction: groupsFor("nextAction"),
-      waiting: groupsFor("waiting"),
-      slopcop: groupsFor("slopcop"),
-      snoozed: groupsFor("snoozed"),
-      settled: groupsFor("settled"),
-    };
-  }, [shelves, orderedProjectIds, personalProjectIds, captainProjectIds]);
   const { pinned, captains, nextAction, waiting, slopcop } = groupedShelves;
   const { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen } = useShelfWindow(
     groupedShelves,
@@ -288,28 +264,19 @@ function InboxList({
     searching,
     isGroupCollapsed,
   );
-  // The rows the user can see, in the order they see them and tagged with the
-  // shelf they sit under, so settling walks to the visible neighbour in its
-  // own section and never into a folded group or another shelf.
   const visibleActiveRows = useMemo(
     () =>
-      (
+      collectVisibleActiveRows(
         [
           ["pinned", pinned],
           ["captains", captainsOpen ? captains : []],
           ["nextAction", nextAction],
           ["waiting", waitingOpen ? waiting : []],
           ["slopcop", slopcopOpen ? slopcop : []],
-        ] as const
-      ).flatMap(([shelf, groups]) =>
-        groups.flatMap((group) =>
-          grouped &&
-          !group.ungrouped &&
-          !searching &&
-          isGroupCollapsed(groupCollapseKey(shelf, group.projectId))
-            ? []
-            : group.rows.map((row) => ({ shelf, row })),
-        ),
+        ],
+        grouped,
+        searching,
+        isGroupCollapsed,
       ),
     [
       pinned,
@@ -351,7 +318,6 @@ function InboxList({
     () => (newCaptain === null ? [] : repoChoices(projects, captainProjectIds)),
     [newCaptain, projects, captainProjectIds],
   );
-  const sdk = useSdk();
   // One drag context for both payloads (lib/sidebar-drag): a row onto a row
   // nests, a row onto a project header lifts it back out, and a group header
   // onto another group reorders its project. Desktop only: the compact
@@ -366,29 +332,6 @@ function InboxList({
   // guard below keeps that trailing click from folding a group or opening a
   // row the drag was dropped on.
   const lastDragEndAt = useRef(0);
-  const onProjectDrop = useCommittedEvent(
-    ({ projectId, overProjectId, edge }: SidebarProjectDrop) => {
-      const args = projectDropReorderArgs(projectId, overProjectId, edge, orderedProjectIds);
-      if (args === null) return;
-      const optimistic = applyProjectMove(orderedProjectIds, projectId, args);
-      const base = projectOrder;
-      setProjectOrderOverride({ base, order: optimistic });
-      // Settle from bb's canonical order too: it returns its current list for
-      // an unchanged reorder but emits no project-order-changed event. bb
-      // refuses to move the personal project; a group header never sends it,
-      // so a rejection here is the host unreachable or the project gone, and
-      // the shelf keeps bb's last order.
-      const settle = (order: readonly string[] | null) => {
-        setProjectOrderOverride((current) =>
-          settleProjectOrderDrop(current, base, optimistic, order),
-        );
-      };
-      void sdk.projects.reorder({ projectId, ...args }).then(
-        (projects) => settle(projects.map((project) => project.id)),
-        () => settle(null),
-      );
-    },
-  );
   const onAnyDragEnd = useCommittedEvent(() => {
     lastDragEndAt.current = performance.now();
   });
@@ -399,22 +342,6 @@ function InboxList({
   });
   const drag = isCompactViewport ? undefined : sidebarDrag.drag;
   const portalScope = usePortalScopeProps();
-  const moveProject = useCommittedEvent(
-    (projectId: string, direction: "up" | "down", shelfOrder: readonly string[]) => {
-      const args = projectReorderArgs(projectId, direction, shelfOrder, orderedProjectIds);
-      // bb republishes project-order-changed, which refetches the sidebar's
-      // project list; no plugin publish needed.
-      if (args !== null) {
-        void sdk.projects.reorder({ projectId, ...args }).then(
-          () => undefined,
-          (error: unknown) => {
-            toast.error(error instanceof Error ? error.message : "Couldn’t move the project.");
-            return undefined;
-          },
-        );
-      }
-    },
-  );
   const renderRow = (shelf: InboxShelf, row: VisibleInboxRow) => {
     const thread = row.node.thread;
     if (shelf === "snoozed" || shelf === "settled") {
@@ -516,13 +443,7 @@ function InboxList({
           expanded={searching || !isGroupCollapsed(key)}
           onToggle={() => toggleGroup(key)}
           onNewThread={onNewThread}
-          {...projectMoveProps(
-            group.projectId,
-            groupIds,
-            orderedProjectIds,
-            isCompactViewport,
-            moveProject,
-          )}
+          {...projectMoveProps(group.projectId, groupIds, orderedProjectIds, moveProject)}
           isCompactViewport={isCompactViewport}
           shelf={shelf}
           dropAllowed={projectDropAllowed(drag, tree, group.projectId)}
@@ -578,13 +499,6 @@ function InboxList({
   };
   const scrollRef = useRef<HTMLDivElement>(null);
   const closeOpenSwipeRow = useCloseOpenSwipeRow();
-  const pull = usePullToRefresh({
-    scrollRef,
-    enabled: isCompactViewport,
-    onRefresh: refreshSidebarData,
-    onPullStart: closeOpenSwipeRow,
-  });
-  const pullActive = pull.offset > 0 || pull.phase === "refreshing" || pull.animating;
   const focusedRow = useFocusedRow();
   const inboxWindow = useInboxWindow({
     layout: windowLayout,
@@ -621,8 +535,6 @@ function InboxList({
             isCompactViewport={isCompactViewport}
             ref={scrollRef}
             data-gtd-thread-scroll={isCompactViewport ? "compact" : "desktop"}
-            data-gtd-pull-state={isCompactViewport ? pull.phase : undefined}
-            data-gtd-pull-armed={isCompactViewport && pull.armed ? "true" : undefined}
             className={cn(
               "relative min-h-0 flex-1 px-2",
               !isCompactViewport && "overflow-y-auto pb-2",
@@ -631,12 +543,11 @@ function InboxList({
             onBlur={focusedRow.onBlur}
             onScroll={isCompactViewport ? closeOpenSwipeRow : undefined}
           >
-            {isCompactViewport && pullActive ? <PullToRefreshIndicator pull={pull} /> : null}
-            <div
-              data-gtd-pull-content=""
-              data-gtd-pull-animating={pull.animating ? "true" : undefined}
-              className="gtd-pull-content"
-              style={pullActive ? { transform: `translate3d(0, ${pull.offset}px, 0)` } : undefined}
+            <PullToRefreshSurface
+              scrollRef={scrollRef}
+              enabled={isCompactViewport}
+              onRefresh={refreshSidebarData}
+              onPullStart={closeOpenSwipeRow}
             >
               <InboxContent
                 status={status}
@@ -668,7 +579,7 @@ function InboxList({
                   <div ref={observeThreadScrollFade} data-gtd-thread-scroll-end="" />
                 </div>
               ) : null}
-            </div>
+            </PullToRefreshSurface>
           </RowMenuArea>
           {isCompactViewport ? <NewThreadFab onPress={onNewThreadFab} /> : null}
         </div>
@@ -926,9 +837,130 @@ function NestDragGhost({ title }: { title: string }) {
 }
 
 /**
+ * One deduplicated refresh path for pull-to-refresh and app resume:
+ * - `rpcRefresh.refresh()` invalidates gtd-sidebar's own RPC queries once
+ *   (`listLifecycle`, `listCollapsedThreads`, `listNamingThreads`).
+ * - `refetchCaptain()` refreshes Captain's separate plugin scope.
+ * - `refreshWorkers()` refreshes hidden Review/Arena worker counts.
+ *
+ * Note: bb's `experimental_useSidebarThreads` has no client refetch API; its
+ * core thread roster refreshes over bb's own realtime connection.
+ */
+function useSidebarRefresh(
+  refetchCaptain: () => Promise<void>,
+  refreshWorkers: () => void,
+): () => Promise<void> {
+  const rpcRefresh = useRpcRefresh();
+  const refresh = useCommittedEvent(async () => {
+    rpcRefresh.refresh();
+    refreshWorkers();
+    await Promise.allSettled([refetchCaptain()]);
+  });
+  useEffect(() => onResume(() => void refresh()), [refresh]);
+  return refresh;
+}
+
+/**
+ * Optimistic project-order override for drag drops plus the Move up/down
+ * reorder action shared by context menus and touch action sheets.
+ */
+function useProjectReorder(projectOrder: readonly string[]) {
+  const sdk = useSdk();
+  // A dropped group draws in its new slot before bb's write lands: the order
+  // the drop predicts stands in for bb's until project-order-changed
+  // republishes `projects`, when the real order replaces it.
+  const [projectOrderOverride, setProjectOrderOverride] = useState<ProjectOrderOverride | null>(
+    null,
+  );
+  const orderedProjectIds = overriddenProjectOrder(projectOrderOverride, projectOrder);
+  const onProjectDrop = useCommittedEvent(
+    ({ projectId, overProjectId, edge }: SidebarProjectDrop) => {
+      const args = projectDropReorderArgs(projectId, overProjectId, edge, orderedProjectIds);
+      if (args === null) return;
+      const optimistic = applyProjectMove(orderedProjectIds, projectId, args);
+      const base = projectOrder;
+      setProjectOrderOverride({ base, order: optimistic });
+      const settle = (order: readonly string[] | null) => {
+        setProjectOrderOverride((current) =>
+          settleProjectOrderDrop(current, base, optimistic, order),
+        );
+      };
+      void sdk.projects.reorder({ projectId, ...args }).then(
+        (projects) => settle(projects.map((project) => project.id)),
+        () => settle(null),
+      );
+    },
+  );
+  const moveProject = useCommittedEvent(
+    (projectId: string, direction: "up" | "down", shelfOrder: readonly string[]) => {
+      const args = projectReorderArgs(projectId, direction, shelfOrder, orderedProjectIds);
+      if (args !== null) {
+        void sdk.projects.reorder({ projectId, ...args }).then(
+          () => undefined,
+          (error: unknown) => {
+            toast.error(error instanceof Error ? error.message : "Couldn’t move the project.");
+            return undefined;
+          },
+        );
+      }
+    },
+  );
+  return { orderedProjectIds, onProjectDrop, moveProject };
+}
+
+function useGroupedShelves(
+  shelves: Record<InboxShelf, readonly VisibleInboxRow[]>,
+  orderedProjectIds: readonly string[],
+  personalProjectIds: ReadonlySet<string>,
+  captainProjectIds: ReadonlySet<string>,
+) {
+  return useMemo(() => {
+    const groupsFor = (shelf: InboxShelf): ProjectGroupRows[] =>
+      groupRowsByProject(
+        shelves[shelf],
+        orderedProjectIds,
+        (projectId) => personalProjectIds.has(projectId),
+        (projectId) => shelf === "captains" || captainProjectIds.has(projectId),
+      );
+    return {
+      pinned: groupsFor("pinned"),
+      captains: groupsFor("captains"),
+      nextAction: groupsFor("nextAction"),
+      waiting: groupsFor("waiting"),
+      slopcop: groupsFor("slopcop"),
+      snoozed: groupsFor("snoozed"),
+      settled: groupsFor("settled"),
+    };
+  }, [shelves, orderedProjectIds, personalProjectIds, captainProjectIds]);
+}
+
+/**
+ * The rows the user can see, in the order they see them and tagged with the
+ * shelf they sit under, so settling walks to the visible neighbour in its
+ * own section and never into a folded group or another shelf.
+ */
+function collectVisibleActiveRows(
+  entries: readonly (readonly [ActiveThreadShelf, readonly ProjectGroupRows[]])[],
+  grouped: boolean,
+  searching: boolean,
+  isGroupCollapsed: (key: string) => boolean,
+) {
+  return entries.flatMap(([shelf, groups]) =>
+    groups.flatMap((group) =>
+      grouped &&
+      !group.ungrouped &&
+      !searching &&
+      isGroupCollapsed(groupCollapseKey(shelf, group.projectId))
+        ? []
+        : group.rows.map((row) => ({ shelf, row })),
+    ),
+  );
+}
+
+/**
  * The group header's Move up/down handlers, absent where the move cannot run:
- * edge groups and the personal project. On desktop they feed the right-click
- * menu; on compact viewports they feed the header's long-press bottom sheet.
+ * edge groups and the personal project. On fine pointers they feed the
+ * right-click menu; on coarse touch they feed the header's long-press sheet.
  * Visibility is decided from this render's orders; the click itself recomputes
  * against the latest so a stale anchor never writes.
  */
@@ -936,7 +968,6 @@ function projectMoveProps(
   projectId: string,
   shelfOrder: readonly string[],
   projectOrder: readonly string[],
-  _isCompactViewport: boolean,
   moveProject: (projectId: string, direction: "up" | "down", shelfOrder: readonly string[]) => void,
 ): { onMoveUp?: () => void; onMoveDown?: () => void } {
   const props: { onMoveUp?: () => void; onMoveDown?: () => void } = {};
@@ -947,45 +978,6 @@ function projectMoveProps(
     props.onMoveDown = () => moveProject(projectId, "down", shelfOrder);
   }
   return props;
-}
-
-function PullToRefreshIndicator({ pull }: { pull: PullToRefreshState }) {
-  const refreshing = pull.phase === "refreshing";
-  const indicatorY = Math.max(0, (pull.offset - PULL_REFRESHING_OFFSET_PX) / 2);
-  const scale = refreshing ? 1 : 0.85 + pull.progress * 0.15;
-  const rotate = refreshing ? 0 : Math.round(pull.progress * 270);
-  return (
-    <div
-      data-gtd-pull-indicator=""
-      data-gtd-pull-refreshing={refreshing ? "true" : undefined}
-      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- polite live region announcing pull refresh
-      role={refreshing ? "status" : undefined}
-      aria-label={refreshing ? "Refreshing threads" : undefined}
-      aria-hidden={!refreshing || undefined}
-      className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-center"
-      style={{
-        height: `${PULL_REFRESHING_OFFSET_PX}px`,
-        transform: `translate3d(0, ${indicatorY}px, 0)`,
-        opacity: refreshing ? 1 : pull.progress,
-      }}
-    >
-      <span
-        className={cn(
-          "flex size-7 items-center justify-center rounded-full bg-sidebar-accent",
-          refreshing || pull.armed ? "text-foreground" : "text-muted-foreground",
-        )}
-        style={{
-          transform: refreshing ? "scale(1)" : `scale(${scale}) rotate(${rotate}deg)`,
-        }}
-      >
-        <Icon
-          name="Loading"
-          className={cn("size-4", refreshing && "gtd-pull-spinner")}
-          aria-hidden
-        />
-      </span>
-    </div>
-  );
 }
 
 function useRowCommands({
@@ -1177,12 +1169,7 @@ function useInboxTree(
       ),
     ];
   }, [threads]);
-  const {
-    collapsedThreads,
-    foldingThreads,
-    toggleThread,
-    refetch: refetchCollapsed,
-  } = useCollapsedThreads(familyIds);
+  const { collapsedThreads, foldingThreads, toggleThread } = useCollapsedThreads(familyIds);
   // The arrival memory lives for the mount: a row keeps the place it earned
   // when it entered its shelf until the shelf itself changes.
   const [arrivals] = useState(createShelfArrivals);
@@ -1221,7 +1208,7 @@ function useInboxTree(
   const revealFamily = useCommittedEvent((threadId: string) => {
     if (collapsedThreads.has(threadId)) toggleThread(threadId);
   });
-  return { tree, shelves, foldingThreads, toggleThread, revealFamily, refetchCollapsed };
+  return { tree, shelves, foldingThreads, toggleThread, revealFamily };
 }
 
 /**

@@ -56,14 +56,36 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     unobserve() {}
     disconnect() {}
   };
+
+  let coarsePointer = true;
+  const mediaListeners = new Map<string, Set<() => void>>();
+  function setCoarsePointer(next: boolean) {
+    coarsePointer = next;
+    for (const listener of mediaListeners.get("(pointer: coarse)") ?? []) listener();
+  }
   dom.window.matchMedia = (query) => ({
-    matches: query === "(prefers-reduced-motion: reduce)" || query === "(pointer: coarse)",
+    get matches() {
+      if (query === "(prefers-reduced-motion: reduce)") return true;
+      if (query === "(pointer: coarse)") return coarsePointer;
+      return false;
+    },
     media: query,
     onchange: null,
     addListener() {},
     removeListener() {},
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(_type: string, listener: EventListenerOrEventListenerObject) {
+      if (typeof listener !== "function") return;
+      let set = mediaListeners.get(query);
+      if (set === undefined) {
+        set = new Set();
+        mediaListeners.set(query, set);
+      }
+      set.add(listener as () => void);
+    },
+    removeEventListener(_type: string, listener: EventListenerOrEventListenerObject) {
+      if (typeof listener !== "function") return;
+      mediaListeners.get(query)?.delete(listener as () => void);
+    },
     dispatchEvent() {
       return true;
     },
@@ -89,7 +111,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", {
     configurable: true,
     get(this: HTMLElement) {
-      return this.hasAttribute("data-gtd-swipe-row") ? 374 : 390;
+      return this.hasAttribute("data-gtd-swipe-row") ? 320 : 390;
     },
   });
 
@@ -97,7 +119,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     await import("@testing-library/react");
   const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
   installTestPluginRuntime();
-  const { createContext, createElement, useContext } = await import("react");
+  const { createContext, createElement, useCallback, useContext, useMemo } = await import("react");
   const sdk = { ...(await import("@get-bb/plugin-sdk/app")) };
 
   interface HostCalls {
@@ -106,8 +128,9 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     read: Array<[string, boolean]>;
     compose: Array<string | undefined>;
     reorder: Array<{ projectId: string; beforeProjectId?: string; afterProjectId?: string }>;
-    lifecycleRefetch: number;
     rpcRefresh: number;
+    captainRefetch: number;
+    workerListCalls: number;
   }
 
   interface HostState {
@@ -145,7 +168,10 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
           threads: {
             unarchive: async () => ({ ok: true }),
             update: async () => ({ ok: true }),
-            list: async () => [],
+            list: async () => {
+              host.calls.workerListCalls += 1;
+              return [];
+            },
           },
           projects: {
             reorder: async (args: {
@@ -184,6 +210,29 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   }));
   mock.module("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
   mock.module("../hooks/use-naming-threads.ts", () => ({ useNamingThreads: () => new Set() }));
+  const EMPTY_NEEDS_YOU: Readonly<Record<string, number>> = {};
+  mock.module("../hooks/use-captain.ts", () => ({
+    useCaptainRoster: () => {
+      const host = useHost();
+      const available =
+        host.plugins?.some((p) => p.id === "captain" && p.enabled && p.status === "running") ??
+        false;
+      const captainIds = useMemo(
+        () =>
+          new Set(
+            host.sidebar.threads.filter((t) => t.originPluginId === "captain").map((t) => t.id),
+          ),
+        [host.sidebar.threads],
+      );
+      const refetch = useCallback(async () => {
+        host.calls.captainRefetch += 1;
+      }, [host]);
+      return useMemo(
+        () => ({ available, captainIds, needsYou: EMPTY_NEEDS_YOU, refetch }),
+        [available, captainIds, refetch],
+      );
+    },
+  }));
 
   const { ThreadInbox } = await import("../components/inbox/thread-inbox.tsx");
   const { openNewCaptain } = await import("../lib/sidebar-actions-bridge.ts");
@@ -230,8 +279,9 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       read: [],
       compose: [],
       reorder: [],
-      lifecycleRefetch: 0,
       rpcRefresh: 0,
+      captainRefetch: 0,
+      workerListCalls: 0,
     };
     const lifecycle: LifecycleApi = {
       shelfFor: () => "active",
@@ -241,9 +291,6 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       snoozedAtFor: () => null,
       snooze: () => {},
       unsnooze: () => {},
-      refetch: async () => {
-        calls.lifecycleRefetch += 1;
-      },
     };
     return {
       calls,
@@ -374,69 +421,94 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
 
   afterEach(() => {
     cleanup();
+    setCoarsePointer(true);
     delete (window as { bb?: unknown }).bb;
   });
 
-  describe("ThreadInbox swipe actions", () => {
-    it("runs bb--core/read, bb--core/pin, and bb--core/archive from touch swipes with haptic feedback", async () => {
+  describe("ThreadInbox one-side rightward swipe actions", () => {
+    it("opens Archive/Pin/Read on rightward swipe, runs full-swipe Archive, and leaves leftward swipe for bb drawer", async () => {
       const bridge = installFakeBridge();
       const host = makeHost([
-        makeThread("t1", { isUnread: true }),
-        makeThread("t2", { pinnedAt: null }),
-        makeThread("cap-1", { originPluginId: "captain" }),
+        makeThread("t1", { isUnread: true, projectId: "proj-1" }),
+        makeThread("t2", { pinnedAt: null, projectId: "proj-2" }),
+        makeThread("cap-1", { originPluginId: "captain", projectId: "proj-captain" }),
       ]);
       const view = mountInbox(host, true);
 
-      // Leading full swipe on t1 -> Mark read + selection haptic once
+      // Resting row has NO data-no-sidebar-swipe; leftward swipe reaches parent drawer handler untouched
       const row1 = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
       assert.ok(row1);
-      assert.equal(row1.hasAttribute("data-no-sidebar-swipe"), true);
+      assert.equal(row1.hasAttribute("data-no-sidebar-swipe"), false);
+      let drawerReceivedLeftMove = false;
+      const onDrawerMove = (event: Event) => {
+        if (!event.defaultPrevented) drawerReceivedLeftMove = true;
+      };
+      view.container.addEventListener("touchmove", onDrawerMove);
+      act(() => {
+        dispatchTouch(row1, "touchstart", 260, 20);
+        dispatchTouch(row1, "touchmove", 140, 20);
+        dispatchTouch(row1, "touchend", 140, 20);
+      });
+      view.container.removeEventListener("touchmove", onDrawerMove);
+      assert.equal(drawerReceivedLeftMove, true);
+      assert.equal(row1.getAttribute("data-gtd-swipe-state"), "closed");
 
+      // Half rightward swipe on t1 reveals Archive, Pin, and Mark read; tap Mark read -> bb--core/read
       act(() => {
         dispatchTouch(row1, "touchstart", 20, 20);
-        dispatchTouch(row1, "touchmove", 80, 20);
-        dispatchTouch(row1, "touchmove", 220, 20);
-        dispatchTouch(row1, "touchmove", 250, 20);
-        dispatchTouch(row1, "touchend", 250, 20);
+        dispatchTouch(row1, "touchmove", 160, 20);
+        dispatchTouch(row1, "touchend", 160, 20);
       });
-      assert.deepEqual(bridge.posted, [{ type: "haptic", kind: "selection" }]);
+      assert.equal(row1.getAttribute("data-gtd-swipe-state"), "open");
+      assert.deepEqual(bridge.posted, []);
+      fireEvent.click(within(row1).getByRole("button", { name: "Mark read" }));
       await waitFor(() => assert.deepEqual(host.calls.read, [["t1", true]]));
 
-      // Trailing half swipe on t2 -> reveals Pin + Archive, tap Pin -> bb--core/pin
-      bridge.posted.length = 0;
+      // Half rightward swipe on t2 -> tap Pin -> bb--core/pin
       const row2 = view.container.querySelector("[data-gtd-swipe-row='t2']") as HTMLElement;
       act(() => {
-        dispatchTouch(row2, "touchstart", 320, 20);
-        dispatchTouch(row2, "touchmove", 200, 20);
-        dispatchTouch(row2, "touchend", 200, 20);
+        dispatchTouch(row2, "touchstart", 20, 20);
+        dispatchTouch(row2, "touchmove", 160, 20);
+        dispatchTouch(row2, "touchend", 160, 20);
       });
-      assert.equal(row2.getAttribute("data-gtd-swipe-state"), "open-trailing");
-      assert.deepEqual(bridge.posted, []);
       fireEvent.click(within(row2).getByRole("button", { name: "Pin" }));
       await waitFor(() => assert.deepEqual(host.calls.pin, [["t2", true]]));
 
-      // Trailing full swipe on t2 -> selection haptic once + bb--core/archive
+      // Full rightward swipe on t2 -> selection haptic once + bb--core/archive
       act(() => {
-        dispatchTouch(row2, "touchstart", 340, 20);
-        dispatchTouch(row2, "touchmove", 260, 20);
-        dispatchTouch(row2, "touchmove", 100, 20);
-        dispatchTouch(row2, "touchend", 100, 20);
+        dispatchTouch(row2, "touchstart", 20, 20);
+        dispatchTouch(row2, "touchmove", 140, 20);
+        dispatchTouch(row2, "touchmove", 280, 20);
+        dispatchTouch(row2, "touchend", 280, 20);
       });
       assert.deepEqual(bridge.posted, [{ type: "haptic", kind: "selection" }]);
       await waitFor(() => assert.deepEqual(host.calls.archive, ["t2"]));
 
-      // Captain row trailing swipe only offers Pin, never Archive
+      // Captain row rightward swipe only offers Pin and Read/Unread, never Archive
       const capRow = view.container.querySelector("[data-gtd-swipe-row='cap-1']") as HTMLElement;
       act(() => {
-        dispatchTouch(capRow, "touchstart", 320, 20);
-        dispatchTouch(capRow, "touchmove", 240, 20);
-        dispatchTouch(capRow, "touchend", 240, 20);
+        dispatchTouch(capRow, "touchstart", 20, 20);
+        dispatchTouch(capRow, "touchmove", 130, 20);
+        dispatchTouch(capRow, "touchend", 130, 20);
       });
       assert.ok(within(capRow).getByRole("button", { name: "Pin" }));
+      assert.ok(within(capRow).getByRole("button", { name: "Mark unread" }));
       assert.equal(within(capRow).queryByRole("button", { name: "Archive" }), null);
+
+      // Tapping a project header while a row is open closes the row and does not fold the group
+      const betaToggle = view.getByRole("button", { name: /^Beta project/ });
+      assert.equal(betaToggle.getAttribute("aria-expanded"), "true");
+      act(() => {
+        dispatchTouch(betaToggle, "touchstart", 60, 120);
+        dispatchTouch(betaToggle, "touchend", 60, 120);
+        fireEvent.click(betaToggle);
+      });
+      assert.equal(capRow.getAttribute("data-gtd-swipe-state"), "closed");
+      assert.equal(betaToggle.getAttribute("aria-expanded"), "true");
     });
 
     it("leaves desktop fine-pointer rows free of swipe wrappers and data-no-sidebar-swipe", () => {
+      setCoarsePointer(false);
       const host = makeHost([makeThread("t1")]);
       const view = mountInbox(host, false);
       assert.equal(view.container.querySelector("[data-gtd-swipe-row]"), null);
@@ -444,16 +516,23 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     });
   });
 
-  describe("ThreadInbox pull-to-refresh and onResume", () => {
-    it("refetches sidebar data and fires selection haptic on pull-to-refresh at scrollTop 0", async () => {
+  describe("ThreadInbox pull-to-refresh and onResume (deduplicated)", () => {
+    it("refreshes gtd-sidebar RPCs, Captain, and hidden workers once on pull-to-refresh", async () => {
       const bridge = installFakeBridge();
-      const host = makeHost([makeThread("t1")]);
+      const host = makeHost(
+        [makeThread("t1")],
+        [{ id: "captain", enabled: true, status: "running" }],
+      );
       const view = mountInbox(host, true);
       const scroller = view.container.querySelector(
         "[data-gtd-thread-scroll='compact']",
       ) as HTMLElement;
       assert.ok(scroller);
       scroller.scrollTop = 0;
+
+      // Wait for initial mount worker lookup to settle so we count only the refresh delta
+      await waitFor(() => assert.ok(host.calls.workerListCalls > 0));
+      const workersBefore = host.calls.workerListCalls;
 
       act(() => {
         dispatchTouch(scroller, "touchstart", 120, 40);
@@ -468,29 +547,36 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
         dispatchTouch(scroller, "touchend", 120, 220);
       });
       await waitFor(() => {
-        assert.equal(host.calls.lifecycleRefetch, 1);
         assert.equal(host.calls.rpcRefresh, 1);
+        assert.equal(host.calls.captainRefetch, 1);
+        assert.ok(host.calls.workerListCalls > workersBefore);
       });
     });
 
-    it("refetches sidebar data when the native shell bridge emits resume and cleans up on unmount", async () => {
+    it("refreshes once on native shell resume and cleans up on unmount", async () => {
       const bridge = installFakeBridge();
-      const host = makeHost([makeThread("t1")]);
+      const host = makeHost(
+        [makeThread("t1")],
+        [{ id: "captain", enabled: true, status: "running" }],
+      );
       const view = mountInbox(host, true);
       assert.equal(bridge.listenerCount(), 1);
+      await waitFor(() => assert.ok(host.calls.workerListCalls > 0));
+      const workersBefore = host.calls.workerListCalls;
 
       act(() => {
         bridge.emit({ type: "pause" });
       });
-      assert.equal(host.calls.lifecycleRefetch, 0);
       assert.equal(host.calls.rpcRefresh, 0);
+      assert.equal(host.calls.captainRefetch, 0);
 
       act(() => {
         bridge.emit({ type: "resume" });
       });
       await waitFor(() => {
-        assert.equal(host.calls.lifecycleRefetch, 1);
         assert.equal(host.calls.rpcRefresh, 1);
+        assert.equal(host.calls.captainRefetch, 1);
+        assert.ok(host.calls.workerListCalls > workersBefore);
       });
 
       view.unmount();
@@ -498,8 +584,9 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     });
   });
 
-  describe("Hover-only tooltips to touch & ResponsiveOverlay dialogs", () => {
-    it("opens a ResponsiveDrawerShell sheet on long-press of a compact project group header or + button", async () => {
+  describe("Project group actions on coarse touch vs narrow fine pointer", () => {
+    it("opens the kit DropdownMenu bottom sheet on coarse long-press and suppresses the trailing touchend click", async () => {
+      setCoarsePointer(true);
       const bridge = installFakeBridge();
       const host = makeHost([
         makeThread("t1", { projectId: "proj-1" }),
@@ -514,30 +601,56 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       await act(async () => {
         await new Promise((r) => setTimeout(r, IOS_LONG_PRESS_MS + 60));
       });
+      let endEvent!: Event;
       act(() => {
-        dispatchTouch(newThreadBtn, "touchend", 350, 40);
+        endEvent = dispatchTouch(newThreadBtn, "touchend", 350, 40);
       });
+      // Standard touch suppression prevents the browser's synthetic trailing click
+      assert.equal(endEvent.defaultPrevented, true);
 
       const sheet = await screen.findByRole("dialog", { name: "Alpha project actions" });
       assert.equal(sheet.hasAttribute("data-persistent-drawer-content"), true);
       assert.ok(sheet.querySelector("[data-persistent-drawer-handle]"));
 
-      // A synthetic click on the backdrop from lifting the opening long-press
-      // finger (without a fresh pointerdown) must keep the sheet open.
-      const backdrop = document.querySelector("[data-persistent-drawer-backdrop]");
-      assert.ok(backdrop);
-      fireEvent.click(backdrop);
-      assert.equal(sheet.getAttribute("data-state"), "open");
-
-      // Sheet realizes content after two animation frames and offers touch actions
-      const moveDownBtn = await within(sheet).findByRole("button", { name: "Move down" });
-      assert.ok(within(sheet).getByRole("button", { name: "New thread in Alpha" }));
+      // Kit DropdownMenu renders menuitem controls inside the drawer
+      const moveDownItem = await within(sheet).findByRole("menuitem", { name: "Move down" });
+      assert.ok(within(sheet).getByRole("menuitem", { name: "New thread in Alpha" }));
 
       bridge.posted.length = 0;
-      fireEvent.click(moveDownBtn);
+      fireEvent.click(moveDownItem);
       assert.deepEqual(bridge.posted, [{ type: "haptic", kind: "selection" }]);
       assert.equal(host.calls.reorder.length, 1);
       assert.equal(host.calls.reorder[0]!.projectId, "proj-1");
+    });
+
+    it("keeps right-click and Shift+F10 desktop context menu on narrow fine-pointer windows", async () => {
+      setCoarsePointer(false);
+      const host = makeHost([
+        makeThread("t1", { projectId: "proj-1" }),
+        makeThread("t2", { projectId: "proj-2" }),
+      ]);
+      const view = mountInbox(host, true);
+
+      const alphaToggle = view.getByRole("button", { name: /^Alpha project/ });
+
+      // Mouse hold on narrow fine pointer must NOT open the touch sheet
+      fireEvent.mouseDown(alphaToggle, { button: 0, clientX: 60, clientY: 20 });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, IOS_LONG_PRESS_MS + 60));
+      });
+      fireEvent.mouseUp(alphaToggle);
+      assert.equal(screen.queryByRole("dialog", { name: "Alpha project actions" }), null);
+
+      // Right-click opens the desktop context menu
+      fireEvent.contextMenu(alphaToggle, { clientX: 60, clientY: 20 });
+      const moveDown = await screen.findByRole("menuitem", { name: "Move down" });
+      assert.ok(moveDown);
+      fireEvent.keyDown(moveDown, { key: "Escape" });
+
+      // Shift+F10 also opens the desktop context menu
+      fireEvent.keyDown(alphaToggle, { key: "F10", shiftKey: true });
+      const moveDownKbd = await screen.findByRole("menuitem", { name: "Move down" });
+      assert.ok(moveDownKbd);
     });
 
     it("renders NewCaptainDialog as a ResponsiveDrawerShell bottom sheet on compact viewports", async () => {
@@ -547,7 +660,6 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       );
       mountInbox(host, true);
 
-      // Wait for Captain availability read to settle
       await waitFor(() => {
         act(() => openNewCaptain());
         const dialog = screen.getByRole("dialog", { name: "New Captain" });

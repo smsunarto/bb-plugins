@@ -50,7 +50,6 @@ export function useRowMenuState(threadId: string): RowMenuState {
 export const ROW_MENU_ATTRIBUTE = "data-gtd-menu-row";
 
 function rowOf(element: Element): HTMLElement | null {
-  if (element.closest("[data-gtd-swipe-actions]") !== null) return null;
   const row = element.closest<HTMLElement>(`[${ROW_MENU_ATTRIBUTE}]`);
   // A row being renamed keeps its gestures for the editor.
   if (row === null || row.querySelector("[data-sidebar-rename-editor]")) return null;

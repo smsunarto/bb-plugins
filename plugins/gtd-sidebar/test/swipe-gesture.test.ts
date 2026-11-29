@@ -1,21 +1,21 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "bun:test";
-import { createElement } from "react";
+import { createElement, useEffect, useLayoutEffect, useState } from "react";
 import { installDom } from "@bb-plugins/testing";
 import {
   beginSwipeDrag,
   computeSwipeBounds,
   endSwipeDrag,
   FULL_SWIPE_HYSTERESIS_PX,
-  LEADING_ACTION_WIDTH_PX,
   moveSwipeDrag,
   SWIPE_LOCK_DISTANCE_PX,
-  TRAILING_ACTION_WIDTH_PX,
+  SWIPE_TILE_WIDTH_PX,
 } from "../lib/swipe-gesture.ts";
 
 installDom();
 const { act, cleanup, fireEvent, render } = await import("@testing-library/react");
-const { SwipeableThreadRow, SwipeRowArea } = await import("../components/inbox/swipe-row.tsx");
+const { SwipeableThreadRow, SwipeRowArea, useCloseOpenSwipeRow } =
+  await import("../components/inbox/swipe-row.tsx");
 
 afterEach(() => {
   cleanup();
@@ -34,185 +34,301 @@ function installFakeHapticBridge() {
   return posted;
 }
 
-function touchMove(target: Element, clientX: number, clientY: number) {
-  const event = new window.Event("touchmove", { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "touches", {
-    value: [{ clientX, clientY }],
-  });
-  target.dispatchEvent(event);
-  return event;
-}
-
-function touchStart(target: Element, clientX: number, clientY: number) {
+function touchStart(target: Element, touches: Array<{ clientX: number; clientY: number }>) {
   const event = new window.Event("touchstart", { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "touches", {
-    value: [{ clientX, clientY }],
-  });
+  Object.defineProperty(event, "touches", { value: touches });
   target.dispatchEvent(event);
   return event;
 }
 
-function touchEnd(target: Element) {
-  const event = new window.Event("touchend", { bubbles: true, cancelable: true });
+function touchMove(target: Element, touches: Array<{ clientX: number; clientY: number }>) {
+  const event = new window.Event("touchmove", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "touches", { value: touches });
+  target.dispatchEvent(event);
+  return event;
+}
+
+function touchEnd(target: Element, type: "touchend" | "touchcancel" = "touchend") {
+  const event = new window.Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, "touches", { value: [] });
   target.dispatchEvent(event);
   return event;
 }
 
-describe("swipe-gesture state machine", () => {
-  const bounds = computeSwipeBounds({ rowWidth: 374, leadingCount: 1, trailingCount: 2 });
+describe("swipe-gesture state machine (one-side rightward)", () => {
+  const bounds = computeSwipeBounds({ rowWidth: 320, actionCount: 3 });
 
-  it("stays pending below the lock distance and locks vertical on vertical or steep diagonal drags", () => {
+  it("stays pending below lock slop and locks vertical without calling getBounds", () => {
+    let boundReads = 0;
+    const getBounds = () => {
+      boundReads += 1;
+      return bounds;
+    };
     const start = beginSwipeDrag(100, 100, 0, 0);
 
-    // Below lock slop
-    const small = moveSwipeDrag(start, 105, 102, 16, bounds);
+    const small = moveSwipeDrag(start, 105, 102, 16, getBounds);
     assert.equal(small.state.kind, "pending");
     assert.equal(small.crossedThreshold, false);
 
-    // Pure vertical drag
-    const vertical = moveSwipeDrag(start, 102, 124, 32, bounds);
+    const vertical = moveSwipeDrag(start, 102, 124, 32, getBounds);
     assert.equal(vertical.state.kind, "vertical");
-    assert.equal(endSwipeDrag(vertical.state, bounds).kind, "none");
+    assert.equal(endSwipeDrag(vertical.state).kind, "none");
 
-    // 45-degree diagonal still yields to vertical scroll
-    const diagonal = moveSwipeDrag(start, 115, 115, 32, bounds);
+    const diagonal = moveSwipeDrag(start, 115, 115, 32, getBounds);
     assert.equal(diagonal.state.kind, "vertical");
+    assert.equal(boundReads, 0);
   });
 
-  it("locks horizontal when horizontal motion dominates and snaps open past half reveal", () => {
-    let state = beginSwipeDrag(200, 100, 0, 0);
-    const locked = moveSwipeDrag(state, 200 - SWIPE_LOCK_DISTANCE_PX - 2, 101, 16, bounds);
+  it("rejects leftward drags on closed rows without calling getBounds so bb drawer receives them", () => {
+    let boundReads = 0;
+    const getBounds = () => {
+      boundReads += 1;
+      return bounds;
+    };
+    const start = beginSwipeDrag(200, 100, 0, 0);
+    const left = moveSwipeDrag(start, 170, 100, 16, getBounds);
+    assert.equal(left.state.kind, "rejected");
+    assert.equal(left.crossedThreshold, false);
+    assert.equal(endSwipeDrag(left.state).kind, "none");
+    assert.equal(boundReads, 0);
+  });
+
+  it("measures bounds once at rightward lock and snaps open past half reveal", () => {
+    let boundReads = 0;
+    const getBounds = () => {
+      boundReads += 1;
+      return bounds;
+    };
+    let state = beginSwipeDrag(40, 100, 0, 0);
+    const locked = moveSwipeDrag(state, 40 + SWIPE_LOCK_DISTANCE_PX + 2, 101, 16, getBounds);
     assert.equal(locked.state.kind, "horizontal");
+    assert.equal(boundReads, 1);
     state = locked.state;
 
-    // Drag trailing 90px (past 45% of 144px reveal, below 194px full-swipe threshold)
-    const half = moveSwipeDrag(state, 100, 101, 200, bounds);
+    // Drag rightward 120px (past 45% of 192px reveal, below full-swipe threshold)
+    const half = moveSwipeDrag(state, 170, 101, 200, getBounds);
     assert.equal(half.state.kind, "horizontal");
     assert.equal(half.crossedThreshold, false);
-    assert.equal(half.state.armedSide, null);
+    assert.equal(half.state.armed, false);
+    assert.equal(boundReads, 1);
 
-    const release = endSwipeDrag(half.state, bounds);
-    assert.deepEqual(release, {
+    assert.deepEqual(endSwipeDrag(half.state), {
       kind: "open",
-      side: "trailing",
-      offset: -(2 * TRAILING_ACTION_WIDTH_PX),
+      offset: 3 * SWIPE_TILE_WIDTH_PX,
     });
   });
 
-  it("snaps closed on a tiny drag that does not reach the open ratio", () => {
-    let state = beginSwipeDrag(100, 100, 0, 0);
-    state = moveSwipeDrag(state, 120, 100, 300, bounds).state;
-    assert.deepEqual(endSwipeDrag(state, bounds), { kind: "close" });
+  it("snaps closed on a short rightward drag below the open ratio", () => {
+    let state = beginSwipeDrag(40, 100, 0, 0);
+    state = moveSwipeDrag(state, 70, 100, 300, () => bounds).state;
+    assert.deepEqual(endSwipeDrag(state), { kind: "close" });
   });
 
-  it("signals threshold crossing once with release hysteresis and triggers on full swipe", () => {
-    let state = beginSwipeDrag(300, 100, 0, 0);
-    state = moveSwipeDrag(state, 280, 100, 16, bounds).state;
+  it("signals full-swipe threshold once with hysteresis, un-arms past hysteresis, and cancels cleanly", () => {
+    let state = beginSwipeDrag(20, 100, 0, 0);
+    state = moveSwipeDrag(state, 40, 100, 16, () => bounds).state;
 
-    // Cross the trailing full-swipe threshold
     const cross = moveSwipeDrag(
       state,
-      300 - SWIPE_LOCK_DISTANCE_PX - bounds.trailingThreshold - 4,
+      20 + SWIPE_LOCK_DISTANCE_PX + bounds.fullThreshold + 4,
       100,
       32,
-      bounds,
+      () => bounds,
     );
     assert.equal(cross.crossedThreshold, true);
     assert.equal(cross.state.kind, "horizontal");
-    assert.equal(cross.state.armedSide, "trailing");
+    assert.equal(cross.state.armed, true);
 
     // Dragging further stays armed without re-signalling
     const further = moveSwipeDrag(
       cross.state,
-      300 - SWIPE_LOCK_DISTANCE_PX - bounds.trailingThreshold - 30,
+      20 + SWIPE_LOCK_DISTANCE_PX + bounds.fullThreshold + 30,
       100,
       48,
-      bounds,
+      () => bounds,
     );
     assert.equal(further.crossedThreshold, false);
     assert.equal(further.state.kind, "horizontal");
-    assert.equal(further.state.armedSide, "trailing");
+    assert.equal(further.state.armed, true);
 
-    // Small pull-back inside hysteresis stays armed and does not re-buzz
-    const jitter = moveSwipeDrag(
+    // Pull-back inside hysteresis stays armed without re-buzzing
+    const insideHysteresis = moveSwipeDrag(
       further.state,
-      300 - SWIPE_LOCK_DISTANCE_PX - (bounds.trailingThreshold - FULL_SWIPE_HYSTERESIS_PX + 2),
+      20 + SWIPE_LOCK_DISTANCE_PX + (bounds.fullThreshold - FULL_SWIPE_HYSTERESIS_PX + 2),
       100,
       64,
-      bounds,
+      () => bounds,
     );
-    assert.equal(jitter.crossedThreshold, false);
-    assert.equal(jitter.state.kind, "horizontal");
-    assert.equal(jitter.state.armedSide, "trailing");
+    assert.equal(insideHysteresis.crossedThreshold, false);
+    assert.equal(insideHysteresis.state.kind, "horizontal");
+    assert.equal(insideHysteresis.state.armed, true);
 
-    assert.deepEqual(endSwipeDrag(jitter.state, bounds), { kind: "trigger", side: "trailing" });
-    // Cancelled swipe never triggers even when armed
-    assert.deepEqual(endSwipeDrag(jitter.state, bounds, true), { kind: "close" });
+    // Pull-back past hysteresis un-arms cleanly
+    const outsideHysteresis = moveSwipeDrag(
+      insideHysteresis.state,
+      20 + SWIPE_LOCK_DISTANCE_PX + (bounds.fullThreshold - FULL_SWIPE_HYSTERESIS_PX - 6),
+      100,
+      80,
+      () => bounds,
+    );
+    assert.equal(outsideHysteresis.crossedThreshold, false);
+    assert.equal(outsideHysteresis.state.kind, "horizontal");
+    assert.equal(outsideHysteresis.state.armed, false);
+
+    // Re-crossing arms and signals again
+    const recross = moveSwipeDrag(
+      outsideHysteresis.state,
+      20 + SWIPE_LOCK_DISTANCE_PX + bounds.fullThreshold + 4,
+      100,
+      96,
+      () => bounds,
+    );
+    assert.equal(recross.crossedThreshold, true);
+    assert.deepEqual(endSwipeDrag(recross.state), { kind: "trigger" });
+    assert.deepEqual(endSwipeDrag(recross.state, true), { kind: "close" });
   });
 
-  it("supports leading swipe for read/unread and single-action trailing swipe for Captains", () => {
-    const captainBounds = computeSwipeBounds({ rowWidth: 374, leadingCount: 1, trailingCount: 1 });
-    assert.equal(captainBounds.leadingReveal, LEADING_ACTION_WIDTH_PX);
-    assert.equal(captainBounds.trailingReveal, TRAILING_ACTION_WIDTH_PX);
-
-    let state = beginSwipeDrag(20, 100, 0, 0);
-    const cross = moveSwipeDrag(
-      state,
-      20 + SWIPE_LOCK_DISTANCE_PX + captainBounds.leadingThreshold + 6,
-      100,
-      50,
-      captainBounds,
-    );
-    assert.equal(cross.crossedThreshold, true);
-    assert.deepEqual(endSwipeDrag(cross.state, captainBounds), {
-      kind: "trigger",
-      side: "leading",
-    });
+  it("supports 2-action Captain rows with Pin as primary", () => {
+    const captainBounds = computeSwipeBounds({ rowWidth: 320, actionCount: 2 });
+    assert.equal(captainBounds.revealWidth, 2 * SWIPE_TILE_WIDTH_PX);
+    assert.ok(captainBounds.fullThreshold >= captainBounds.revealWidth + 36);
   });
 });
 
 describe("SwipeableThreadRow component", () => {
-  it("reveals actions on half-swipe, fires selection haptic once on full swipe, and ignores fine pointers", () => {
+  function sampleActions(calls: string[]) {
+    return [
+      {
+        id: "archive",
+        label: "Archive",
+        ariaLabel: "Archive",
+        icon: "Archive" as const,
+        tone: "destructive" as const,
+        onAction: () => calls.push("archive"),
+      },
+      {
+        id: "pin",
+        label: "Pin",
+        ariaLabel: "Pin",
+        icon: "Pin" as const,
+        tone: "primary" as const,
+        onAction: () => calls.push("pin"),
+      },
+      {
+        id: "read",
+        label: "Read",
+        ariaLabel: "Mark read",
+        icon: "MailOpen" as const,
+        tone: "info" as const,
+        onAction: () => calls.push("read"),
+      },
+    ];
+  }
+
+  it("never claims leftward drags on closed rows so bb's drawer handler receives them untouched", () => {
+    const calls: string[] = [];
+    const drawerMoves: Array<{ defaultPrevented: boolean; hasNoSwipeAttr: boolean }> = [];
+
+    const view = render(
+      createElement(
+        "div",
+        { "data-testid": "drawer-host" },
+        createElement(
+          SwipeRowArea,
+          { enabled: true },
+          createElement(
+            SwipeableThreadRow,
+            { threadId: "t1", actions: sampleActions(calls) },
+            createElement("a", { href: "#" }, "Thread one"),
+          ),
+        ),
+      ),
+    );
+
+    const drawerHost = view.getByTestId("drawer-host");
+    drawerHost.addEventListener("touchmove", (event) => {
+      const target = event.target as Element;
+      drawerMoves.push({
+        defaultPrevented: event.defaultPrevented,
+        hasNoSwipeAttr: target.closest("[data-no-sidebar-swipe]") !== null,
+      });
+    });
+
+    const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+    assert.ok(row);
+    // Closed row must NOT carry data-no-sidebar-swipe
+    assert.equal(row.hasAttribute("data-no-sidebar-swipe"), false);
+    Object.defineProperty(row, "clientWidth", { value: 320, configurable: true });
+
+    let move1!: Event;
+    let move2!: Event;
+    act(() => {
+      touchStart(row, [{ clientX: 280, clientY: 20 }]);
+      move1 = touchMove(row, [{ clientX: 240, clientY: 20 }]);
+      move2 = touchMove(row, [{ clientX: 160, clientY: 20 }]);
+      touchEnd(row);
+    });
+
+    assert.equal(move1.defaultPrevented, false);
+    assert.equal(move2.defaultPrevented, false);
+    assert.equal(drawerMoves.length, 2);
+    assert.deepEqual(drawerMoves, [
+      { defaultPrevented: false, hasNoSwipeAttr: false },
+      { defaultPrevented: false, hasNoSwipeAttr: false },
+    ]);
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+    assert.deepEqual(calls, []);
+  });
+
+  it("leaves vertical touchmoves untouched without defaultPrevented or clientWidth reads", () => {
+    const calls: string[] = [];
+    const view = render(
+      createElement(
+        SwipeRowArea,
+        { enabled: true },
+        createElement(
+          SwipeableThreadRow,
+          { threadId: "t1", actions: sampleActions(calls) },
+          createElement("div", null, "Thread one"),
+        ),
+      ),
+    );
+    const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+    let widthReads = 0;
+    Object.defineProperty(row, "clientWidth", {
+      configurable: true,
+      get() {
+        widthReads += 1;
+        return 320;
+      },
+    });
+
+    let move1!: Event;
+    let move2!: Event;
+    act(() => {
+      touchStart(row, [{ clientX: 100, clientY: 40 }]);
+      move1 = touchMove(row, [{ clientX: 102, clientY: 80 }]);
+      move2 = touchMove(row, [{ clientX: 103, clientY: 160 }]);
+      touchEnd(row);
+    });
+
+    assert.equal(move1.defaultPrevented, false);
+    assert.equal(move2.defaultPrevented, false);
+    assert.equal(widthReads, 0);
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+  });
+
+  it("opens all three actions on half rightward swipe and triggers primary Archive on full rightward swipe", () => {
     const posted = installFakeHapticBridge();
     const calls: string[] = [];
 
     const view = render(
       createElement(
         SwipeRowArea,
-        null,
+        { enabled: true },
         createElement(
           SwipeableThreadRow,
-          {
-            threadId: "t1",
-            enabled: true,
-            leadingAction: {
-              id: "read",
-              label: "Read",
-              ariaLabel: "Mark read",
-              icon: "MailOpen",
-              tone: "primary",
-              onAction: () => calls.push("read"),
-            },
-            trailingActions: [
-              {
-                id: "pin",
-                label: "Pin",
-                ariaLabel: "Pin",
-                icon: "Pin",
-                tone: "primary",
-                onAction: () => calls.push("pin"),
-              },
-              {
-                id: "archive",
-                label: "Archive",
-                ariaLabel: "Archive",
-                icon: "Archive",
-                tone: "destructive",
-                onAction: () => calls.push("archive"),
-              },
-            ],
-          },
+          { threadId: "t1", actions: sampleActions(calls) },
           createElement(
             "a",
             {
@@ -229,64 +345,200 @@ describe("SwipeableThreadRow component", () => {
     );
 
     const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
-    assert.ok(row);
-    assert.equal(row.hasAttribute("data-no-sidebar-swipe"), true);
-    Object.defineProperty(row, "clientWidth", { value: 374, configurable: true });
+    Object.defineProperty(row, "clientWidth", { value: 320, configurable: true });
 
-    // Fine pointer drag does nothing
-    fireEvent.mouseDown(row, { clientX: 300, clientY: 20 });
-    fireEvent.mouseMove(row, { clientX: 100, clientY: 20 });
-    fireEvent.mouseUp(row);
-    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
-    assert.deepEqual(calls, []);
-
-    // Half-swipe trailing reveals Pin and Archive buttons
+    // Half rightward swipe reveals Archive, Pin, Read
     let moveEvt!: Event;
     act(() => {
-      touchStart(row, 300, 20);
-      moveEvt = touchMove(row, 180, 20);
+      touchStart(row, [{ clientX: 20, clientY: 20 }]);
+      moveEvt = touchMove(row, [{ clientX: 160, clientY: 20 }]);
       touchEnd(row);
     });
     assert.equal(moveEvt.defaultPrevented, true);
-    assert.equal(row.getAttribute("data-gtd-swipe-state"), "open-trailing");
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
+    assert.equal(row.hasAttribute("data-no-sidebar-swipe"), true);
     assert.deepEqual(posted, []);
 
-    const pinButton = view.getByRole("button", { name: "Pin" });
-    assert.ok(view.getByRole("button", { name: "Archive" }));
-    fireEvent.click(pinButton);
-    assert.deepEqual(calls, ["pin"]);
+    // Trailing synthetic click synthesized right after touchend must be swallowed
+    // without navigating OR closing the newly opened row.
+    const anchor = row.querySelector("a")!;
+    fireEvent.click(anchor);
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
+    assert.deepEqual(calls, []);
 
-    // Full swipe trailing fires selection haptic once and runs primary action (Archive)
+    assert.ok(view.getByRole("button", { name: "Archive" }));
+    assert.ok(view.getByRole("button", { name: "Mark read" }));
+    const pinBtn = view.getByRole("button", { name: "Pin" });
+    fireEvent.click(pinBtn);
+    assert.deepEqual(calls, ["pin"]);
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+    assert.equal(row.hasAttribute("data-no-sidebar-swipe"), false);
+
+    // Full rightward swipe fires selection haptic once and runs primary (Archive)
     act(() => {
-      touchStart(row, 320, 20);
-      touchMove(row, 260, 20);
-      touchMove(row, 90, 20);
-      touchMove(row, 60, 20);
+      touchStart(row, [{ clientX: 20, clientY: 20 }]);
+      touchMove(row, [{ clientX: 120, clientY: 20 }]);
+      touchMove(row, [{ clientX: 270, clientY: 20 }]);
+      touchMove(row, [{ clientX: 295, clientY: 20 }]);
       touchEnd(row);
     });
     assert.deepEqual(posted, [{ type: "haptic", kind: "selection" }]);
     assert.deepEqual(calls, ["pin", "archive"]);
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
   });
 
-  it("renders children directly without data-no-sidebar-swipe when disabled (desktop)", () => {
+  it("settles cleanly on every exit path: vertical scroll on open row, second finger, and touchcancel", () => {
+    const calls: string[] = [];
+    let closeAll!: () => void;
+    function CloseGrabber() {
+      const close = useCloseOpenSwipeRow();
+      useLayoutEffect(() => {
+        closeAll = close;
+      }, [close]);
+      return null;
+    }
+
     const view = render(
       createElement(
         SwipeRowArea,
-        null,
+        { enabled: true },
+        createElement(CloseGrabber),
         createElement(
           SwipeableThreadRow,
-          {
-            threadId: "t1",
-            enabled: false,
-            leadingAction: null,
-            trailingActions: [],
-          },
-          createElement("div", { "data-testid": "inner" }, "Desktop row"),
+          { threadId: "t1", actions: sampleActions(calls) },
+          createElement("div", null, "Thread one"),
         ),
       ),
     );
-    assert.equal(view.container.querySelector("[data-gtd-swipe-row]"), null);
-    assert.equal(view.container.querySelector("[data-no-sidebar-swipe]"), null);
-    assert.ok(view.getByTestId("inner"));
+    const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+    const content = view.container.querySelector("[data-gtd-swipe-content]") as HTMLElement;
+    Object.defineProperty(row, "clientWidth", { value: 320, configurable: true });
+
+    // Exit path 1 (Bug 1 repro): open row, touch same row, scroll vertically + closeAll, release
+    act(() => {
+      touchStart(row, [{ clientX: 20, clientY: 20 }]);
+      touchMove(row, [{ clientX: 160, clientY: 20 }]);
+      touchEnd(row);
+    });
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
+
+    act(() => {
+      touchStart(row, [{ clientX: 180, clientY: 20 }]);
+      touchMove(row, [{ clientX: 180, clientY: 60 }]);
+      closeAll();
+      touchEnd(row);
+    });
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+    assert.equal(content.style.transform, "translate3d(0px, 0, 0)");
+
+    // Exit path 2 (Bug 2 repro): drag 60px rightward, second finger lands on touchstart, lift both
+    act(() => {
+      touchStart(row, [{ clientX: 20, clientY: 20 }]);
+      touchMove(row, [{ clientX: 90, clientY: 20 }]);
+      touchStart(row, [
+        { clientX: 90, clientY: 20 },
+        { clientX: 140, clientY: 20 },
+      ]);
+      touchEnd(row);
+    });
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+    assert.equal(content.style.transform, "translate3d(0px, 0, 0)");
+
+    // Exit path 3: drag rightward then touchcancel
+    act(() => {
+      touchStart(row, [{ clientX: 20, clientY: 20 }]);
+      touchMove(row, [{ clientX: 110, clientY: 20 }]);
+      touchEnd(row, "touchcancel");
+    });
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+    assert.equal(content.style.transform, "translate3d(0px, 0, 0)");
+  });
+
+  it("closes an open row and swallows taps anywhere outside its action tiles", () => {
+    const calls: string[] = [];
+    let externalClicks = 0;
+
+    const view = render(
+      createElement(
+        "div",
+        null,
+        createElement(
+          "button",
+          {
+            type: "button",
+            onClick: () => {
+              externalClicks += 1;
+            },
+          },
+          "Other header",
+        ),
+        createElement(
+          SwipeRowArea,
+          { enabled: true },
+          createElement(
+            SwipeableThreadRow,
+            { threadId: "t1", actions: sampleActions(calls) },
+            createElement("div", null, "Thread one"),
+          ),
+        ),
+      ),
+    );
+
+    const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+    const header = view.getByRole("button", { name: "Other header" });
+    Object.defineProperty(row, "clientWidth", { value: 320, configurable: true });
+
+    // Open row A
+    act(() => {
+      touchStart(row, [{ clientX: 20, clientY: 20 }]);
+      touchMove(row, [{ clientX: 160, clientY: 20 }]);
+      touchEnd(row);
+    });
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
+
+    // Touch tap on external header closes row A and swallows the click
+    act(() => {
+      touchStart(header, [{ clientX: 50, clientY: 5 }]);
+      touchEnd(header);
+      fireEvent.click(header);
+    });
+    assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+    assert.equal(externalClicks, 0);
+  });
+
+  it("never remounts children when disabled toggles (long-press / inline rename)", () => {
+    let mounts = 0;
+    function Child() {
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      return createElement("div", null, "Row body");
+    }
+
+    let setDisabled!: (v: boolean) => void;
+    function Harness() {
+      const [disabled, update] = useState(false);
+      useLayoutEffect(() => {
+        setDisabled = update;
+      }, []);
+      return createElement(
+        SwipeRowArea,
+        { enabled: true },
+        createElement(
+          SwipeableThreadRow,
+          { threadId: "t1", disabled, actions: sampleActions([]) },
+          createElement(Child),
+        ),
+      );
+    }
+
+    render(createElement(Harness));
+    assert.equal(mounts, 1);
+
+    act(() => setDisabled(true));
+    act(() => setDisabled(false));
+    act(() => setDisabled(true));
+    act(() => setDisabled(false));
+    assert.equal(mounts, 1);
   });
 });

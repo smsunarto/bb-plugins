@@ -153,7 +153,13 @@ export function useIosLongPress<Target>(
           if (event.touches.length !== 1 || touch === undefined) end();
           else move(touch.clientX, touch.clientY);
         },
-        onTouchEnd: release,
+        onTouchEnd: (event: TouchEvent<HTMLElement>) => {
+          // Suppress the browser's synthetic trailing click after a long-press
+          // already opened a menu or sheet, so lifting the finger never clicks
+          // through onto a newly mounted overlay backdrop or underlying row.
+          if (fired.current && event.cancelable) event.preventDefault();
+          release();
+        },
         onTouchCancel: release,
         onMouseMove: (event: MouseEvent<HTMLElement>) => move(event.clientX, event.clientY),
         onMouseUp: release,

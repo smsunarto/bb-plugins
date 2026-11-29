@@ -65,8 +65,6 @@ export interface LifecycleApi {
   snooze(threadId: string, snoozedUntil: number): void;
   /** Wakes the family on the click; a failed write parks it again. */
   unsnooze(threadId: string): void;
-  /** Forces a fresh lifecycle read (pull-to-refresh and app resume). */
-  refetch?: () => Promise<void>;
 }
 
 /**
@@ -89,7 +87,7 @@ export interface LifecycleApi {
  * record.
  */
 export function useLifecycle(threads: readonly PluginSidebarThread[]): LifecycleApi {
-  const { data, isLoading, refetch } = useRpcQuery({
+  const { data, isLoading } = useRpcQuery({
     contract: gtdSidebarRpcContract,
     method: "listLifecycle",
     input: LIFECYCLE_READ,
@@ -212,7 +210,6 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
       wakeAtFor: (thread) => drawn.get(thread.id)?.snoozedUntil ?? null,
       snoozedAtFor: (thread) => drawn.get(thread.id)?.snoozedAt ?? null,
       unsnooze: (threadId) => wake(threadId, { kind: "wake" }),
-      refetch,
       // A snooze fires on pointerdown and folds the row into a closed shelf,
       // so the toast is what tells the user where it went. One id per thread:
       // a second snooze replaces the toast instead of stacking another, and a
@@ -248,5 +245,5 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
         });
       },
     };
-  }, [drawn, now, refetch, shelvesReady, write]);
+  }, [drawn, now, shelvesReady, write]);
 }

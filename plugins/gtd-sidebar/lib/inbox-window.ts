@@ -197,10 +197,7 @@ export function estimateInboxItemSize(item: InboxWindowItem, isCompactViewport: 
       return isCompactViewport ? 40 : 24;
     case "group":
       return (isCompactViewport ? 40 : 32) + gap;
-    case "row": {
-      const slim = item.shelf === "snoozed" || item.shelf === "settled";
-      if (isCompactViewport) return (slim ? 44 : 40) + gap;
-      return 32 + gap;
-    }
+    case "row":
+      return (isCompactViewport ? 44 : 32) + gap;
   }
 }

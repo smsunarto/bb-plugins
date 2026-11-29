@@ -5,6 +5,7 @@ import {
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { Icon } from "../hugeicon";
+import { usePointerCoarse } from "../ui/hooks/use-pointer-coarse";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "../../lib/utils";
 import { openMenuFromKeyboard } from "./menu-surface";
@@ -316,6 +317,7 @@ function RestoreButton({
   action: ThreadAction;
   isCompactViewport: boolean;
 }) {
+  const isCoarsePointer = usePointerCoarse();
   const button = (
     <button
       type="button"
@@ -336,9 +338,8 @@ function RestoreButton({
       <Icon name={action.icon} className={isCompactViewport ? "size-4" : "size-3.5"} />
     </button>
   );
-  // On compact viewports, omit the hover-only tooltip; long-pressing the row
-  // opens the existing ThreadActionSheet with the action's full label.
-  if (isCompactViewport) return button;
+  // On coarse touch screens, omit the hover-only tooltip; fine pointers keep it.
+  if (isCompactViewport && isCoarsePointer) return button;
   return (
     <Tooltip>
       <TooltipTrigger asChild>{button}</TooltipTrigger>

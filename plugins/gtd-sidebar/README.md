@@ -235,14 +235,25 @@ the task has not changed.
 - Rename a thread in place: choose Rename, or double-click its title. Enter saves,
   Escape cancels, and a failed save keeps your text for another try.
   Moving to a section also unpins the thread, as in bb's normal sidebar.
-- On a phone, hold a row for half a second (iOS's own long-press timing) for the same
+- On a phone, swipe a thread row **rightward** to reveal **Archive**, **Pin / Unpin**, and
+  **Read / Unread** (full rightward swipe runs the primary action: Archive, or Pin / Unpin on
+  long-lived Captains). Leftward swipes on closed rows are never claimed so bb's sidebar drawer
+  can be swiped closed from any row.
+- Pull down at the top of the compact thread list — or return to the foreground — to refresh
+  GTD Sidebar's own queries (snooze/lifecycle state, thread folds, naming indicators, Captain
+  roster/attention counts, and hidden worker activity). bb's `experimental_useSidebarThreads`
+  hook exposes no client refetch API, so bb's core thread roster continues to sync over bb's
+  own realtime connection rather than a full pull refetch.
+- On a phone, hold a row for a moment (iOS's Fast Haptic Touch timing) for the full action
   menu, drawn as an iOS-style frosted sheet beside the lifted row: below a row in the
-  top half of the screen, above one in the bottom half. A choice list, such as
-  notification levels, opens in place with Back. In bb's mobile app (iOS and Android),
-  long-pressing a row plays a light impact haptic, and menu-item taps play a selection
-  haptic when enabled in settings. Haptics run only inside bb's mobile app (no iOS Safari
-  switch overlay or Android browser `navigator.vibrate` fallback). On a tablet the same
-  hold opens the desktop menu.
+  top half of the screen, above one in the bottom half. Hold a project group header on a coarse
+  touch screen for its bottom sheet (**New thread**, **Move up**, **Move down**); right-click
+  and `Shift+F10` keep the desktop context menu on fine pointers, including narrow desktop
+  windows. A choice list, such as notification levels, opens in place with Back. In bb's mobile
+  app (iOS and Android), long-pressing a row plays a light impact haptic, and swipe threshold
+  crossings, pull-to-refresh arming, and menu-item taps play a selection haptic when enabled in
+  settings. Haptics run only inside bb's mobile app (no iOS Safari switch overlay or Android
+  browser `navigator.vibrate` fallback). On a tablet the same hold opens the desktop menu.
 - Drag a card to a split pane, or Cmd/Ctrl-click to open one.
 - Drag a card onto another to nest it, or onto a project header to un-nest it.
 - Drag a project group header onto another group to reorder the project in bb.

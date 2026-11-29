@@ -475,7 +475,7 @@
   color: var(--muted-foreground);
   cursor: pointer;
 }
-/* Touch: the full 40px row height and a 32px column, a finger-sized target.
+/* Touch: the full 44px row height and a 32px column, a finger-sized target.
    thread-card.tsx mirrors the width when it pads the row's content. */
 .gtd-disclosure.gtd-disclosure-touch {
   /* 4px in, so the 16px glyph sits 12px from the row edge and 12px from the title. */
@@ -483,7 +483,7 @@
     var(--gtd-group-indent, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px) + 4px
   );
   width: 32px;
-  height: 40px;
+  height: 44px;
 }
 .gtd-disclosure:focus {
   outline: none;
@@ -706,14 +706,35 @@
   font-size: 0;
 }
 
-/* Touch swipe actions on compact thread rows (swipe-row.tsx). */
+/* Touch swipe actions on compact thread rows (swipe-row.tsx).
+   Tile fills bind theme roles directly instead of `.bg-primary` so Monokai's
+   `.dark button.bg-primary` control override never washes out action tiles. */
 .gtd-swipe-content-active {
   background: var(--sidebar);
-  border-radius: 12px;
 }
 
-.gtd-swipe-content[data-gtd-swipe-animating="true"] {
+.gtd-swipe-content[data-gtd-swipe-animating="true"],
+.gtd-swipe-tray[data-gtd-swipe-animating="true"] {
   transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.gtd-swipe-tray {
+  transition: opacity 140ms ease-out;
+}
+
+.gtd-swipe-tile-destructive {
+  background-color: var(--destructive);
+  color: var(--destructive-foreground);
+}
+
+.gtd-swipe-tile-primary {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.gtd-swipe-tile-info {
+  background-color: var(--info, var(--primary));
+  color: var(--primary-foreground);
 }
 
 /* Rubber-band pull-to-refresh at the top of the compact thread list. */
@@ -721,23 +742,11 @@
   transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-@keyframes gtd-pull-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.gtd-pull-spinner {
-  animation: gtd-pull-spin 700ms linear infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .gtd-swipe-content[data-gtd-swipe-animating="true"],
+  .gtd-swipe-tray[data-gtd-swipe-animating="true"],
+  .gtd-swipe-tray,
   .gtd-pull-content[data-gtd-pull-animating="true"] {
     transition: none;
-  }
-
-  .gtd-pull-spinner {
-    animation: none;
   }
 }

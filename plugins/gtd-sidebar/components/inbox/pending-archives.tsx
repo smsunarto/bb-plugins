@@ -42,9 +42,6 @@ export function usePendingThreadActions() {
   return { archive, runAction, runners };
 }
 
-/** Backwards-compatible alias kept for call sites that only archive. */
-export const usePendingArchives = usePendingThreadActions;
-
 function ThreadActionRunner({
   request,
   onDone,
