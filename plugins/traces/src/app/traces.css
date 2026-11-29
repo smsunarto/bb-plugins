@@ -26,9 +26,6 @@
   container-type: inline-size;
   container-name: traces;
 }
-.tr-app * {
-  box-sizing: border-box;
-}
 .tr-session-list:focus-visible,
 .tr-timeline:focus-visible,
 .tr-inspector:focus-visible {

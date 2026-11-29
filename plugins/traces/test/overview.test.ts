@@ -52,3 +52,54 @@ test("a thread on a live machine keeps its trace context", async () => {
     },
   });
 });
+
+test("host RPC methods forward payloads to the targeted host without hostId", async () => {
+  const statusResponse = {
+    schemaVersion: 1 as const,
+    providers: [],
+    roots: [],
+    sessions: 0,
+    events: 0,
+    scanning: false,
+    lastScanAt: null,
+    lastError: null,
+    revision: 0,
+  };
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "traces",
+    experimental_callHostRpc: ({ method }) => {
+      if (method === "sessions") {
+        return { schemaVersion: 1, items: [], nextCursor: null, revision: 0 };
+      }
+      return statusResponse;
+    },
+  });
+  await plugin(bb);
+  try {
+    assert.deepEqual(await harness.callRpc("status", { hostId: "host_a" }), statusResponse);
+    assert.deepEqual(
+      await harness.callRpc("scan", { hostId: "host_b", verify: true }),
+      statusResponse,
+    );
+    assert.deepEqual(await harness.callRpc("sessions", { hostId: "host_c", limit: 10 }), {
+      schemaVersion: 1,
+      items: [],
+      nextCursor: null,
+      revision: 0,
+    });
+    assert.deepEqual(
+      harness.experimental_hostRpcCalls.map(({ method, input, hostId }) => ({
+        method,
+        input,
+        hostId,
+      })),
+      [
+        { method: "status", input: {}, hostId: "host_a" },
+        { method: "scan", input: { verify: true }, hostId: "host_b" },
+        { method: "sessions", input: { limit: 10 }, hostId: "host_c" },
+      ],
+    );
+  } finally {
+    await harness.lifecycle.dispose();
+  }
+});
