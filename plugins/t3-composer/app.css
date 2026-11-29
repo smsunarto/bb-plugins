@@ -822,9 +822,7 @@
 }
 
 /* The theme also styles BB's native composer. This renderer owns its editor
-   geometry, including when the theme is injected after the plugin sheet.
-   On phones the cap also fits the measured room (src/phone-editor-room.ts) less a
-   reserve (below), so a long draft scrolls inside before it hides the last message. */
+   geometry, including when the theme is injected after the plugin sheet. */
 [data-follow-up-composer]
   [data-t3-composer][data-promptbox]:not([data-promptbox-compact])
   [data-promptbox-input-region]
@@ -832,11 +830,7 @@
   min-height: 48px !important;
   max-height: min(
     calc(var(--bb-shell-height, 100dvh) * 0.5),
-    var(--composer-editor-available-height, 100dvh),
-    calc(
-      var(--t3-composer-editor-room, var(--bb-shell-height, 100dvh)) -
-        var(--t3-composer-editor-room-reserve, 0px)
-    )
+    var(--composer-editor-available-height, 100dvh)
   ) !important;
 }
 
@@ -894,6 +888,17 @@
     min-height: calc(
       var(--t3-composer-editor-min-lines, 1) * var(--t3-composer-editor-line-height) + 8px
     ) !important;
+  }
+
+  /* The editable area fills those lines, so a long-press anywhere in the empty box
+     lands on it and opens the system Paste menu. */
+  [data-t3-composer][data-promptbox]:not([data-promptbox-compact]) [data-promptbox-editor-content],
+  [data-t3-composer][data-promptbox]:not([data-promptbox-compact])
+    [data-promptbox-editor-content]
+    .ProseMirror {
+    min-height: calc(
+      var(--t3-composer-editor-min-lines, 1) * var(--t3-composer-editor-line-height)
+    );
   }
 
   [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu],
@@ -954,13 +959,26 @@
 }
 
 /* Phones open the editor two lines tall, as T3 Code's composer does
-   (min-h-[calc(2lh+8px)]). The thread editor stops growing where a line of the last
-   message still shows: the reserve is BB's floating thread header (3rem), the last
-   message's action row and the gap below it (3.25rem), and one line of its text. */
+   (min-h-[calc(2lh+8px)]), and the thread editor grows to 40% of the visible height
+   (above the keyboard) before it scrolls. The doubled [data-t3-composer] outranks
+   bb Monokai's one-line rule for unfocused narrow composers, which would otherwise pin
+   the editor to 48px whenever the theme sheet loads after this one. */
 @media (pointer: coarse) and (max-width: 767px) {
   [data-t3-composer][data-promptbox] {
     --t3-composer-editor-min-lines: 2;
-    --t3-composer-editor-room-reserve: calc(6.25rem + var(--t3-composer-editor-line-height));
+  }
+
+  [data-follow-up-composer]
+    [data-t3-composer][data-t3-composer][data-promptbox]:not([data-promptbox-compact])
+    [data-promptbox-input-region]
+    [data-promptbox-editor-scroll] {
+    min-height: calc(
+      var(--t3-composer-editor-min-lines) * var(--t3-composer-editor-line-height) + 8px
+    ) !important;
+    max-height: min(
+      calc(var(--bb-shell-height, 100dvh) * 0.4),
+      var(--composer-editor-available-height, 100dvh)
+    ) !important;
   }
 }
 
