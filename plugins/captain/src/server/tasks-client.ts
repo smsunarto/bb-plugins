@@ -284,17 +284,53 @@ export function createTasksClient(
       return (await openTasksPage(projectId, limit, undefined, search)).tasks;
     },
     openTasksPage,
-    /** The threads attached to one task, with their live status. */
-    async taskThreads(taskId: string): Promise<{ threadId: string; liveStatus: string }[]> {
+    /** The threads attached to one task, with their live status and preset name when present. */
+    async taskThreads(
+      taskId: string,
+    ): Promise<{ threadId: string; liveStatus: string; presetName?: string }[]> {
       return (
         await call(
           "listTaskThreads",
           { taskId },
           z.object({
-            taskThreads: z.array(z.object({ threadId: z.string(), liveStatus: z.string() })),
+            taskThreads: z.array(
+              z.object({
+                threadId: z.string(),
+                liveStatus: z.string(),
+                presetName: z.string().optional(),
+              }),
+            ),
           }),
         )
       ).taskThreads;
+    },
+    /** Pull requests associated with a task's threads; throws when Tasks is unavailable. */
+    async listTaskPullRequests(taskId: string): Promise<{
+      pullRequests: {
+        url: string;
+        number: number;
+        title: string;
+        state: "open" | "draft" | "merged" | "closed";
+        threadIds: string[];
+      }[];
+      unavailableThreadIds: string[];
+    }> {
+      return await call(
+        "listTaskPullRequests",
+        { taskId },
+        z.object({
+          pullRequests: z.array(
+            z.object({
+              url: z.string(),
+              number: z.number().int().positive(),
+              title: z.string(),
+              state: z.enum(["open", "draft", "merged", "closed"]),
+              threadIds: z.array(z.string()).default([]),
+            }),
+          ),
+          unavailableThreadIds: z.array(z.string()).default([]),
+        }),
+      );
     },
     async createTask(input: {
       projectId: string;

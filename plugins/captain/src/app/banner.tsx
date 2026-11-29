@@ -36,7 +36,10 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
+import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
+import { HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
+export { TAP };
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Badge } from "./components/ui/badge.tsx";
 import { Button, CompactButton } from "./components/ui/button.tsx";
@@ -44,6 +47,7 @@ import { Icon } from "./components/ui/icon.tsx";
 import { Input } from "./components/ui/input.tsx";
 import { cn } from "./lib/utils.ts";
 import { useOverviewOnOpen } from "./overview-default.ts";
+import { ShipAskBody } from "./ship-ask.tsx";
 
 const NO_INPUT = {};
 type ItemUi = { key: string | null; other: string | null; error: string | null; planOpen: boolean };
@@ -53,13 +57,10 @@ const NO_ITEMS: QueueItem[] = [];
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
 const TICK_MS = 30_000;
 const FAR = Number.MAX_SAFE_INTEGER;
-/** Every control a phone user taps gets a 44px target. */
-export const TAP = "pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 const MOBILE_ANSWER =
   "max-sm:h-auto max-sm:px-2 max-sm:py-2 max-sm:leading-4 max-sm:whitespace-normal";
 const ANSWER_ROW =
   "col-start-2 flex min-w-0 items-start gap-1.5 max-sm:col-span-2 max-sm:col-start-1";
-const HORIZONTAL_SCROLL = "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 export const CAPTAIN_OVERVIEW_TAB = {
   id: "overview",
   context: { kind: "thread" },
@@ -91,7 +92,14 @@ function OverviewOnOpen({ threadId, isCaptain }: { threadId: string; isCaptain: 
   return isCaptain === false ? null : <span ref={anchor} hidden data-captain-overview-anchor="" />;
 }
 
-export type Action = { label: string; run: () => void; primary?: boolean; recommended?: boolean };
+export type Action = {
+  label: string;
+  run: () => void;
+  primary?: boolean;
+  recommended?: boolean;
+  /** Hover tooltip describing what the action does and its shortcut when applicable. */
+  tooltip?: string;
+};
 
 function Banner({ captainId }: { captainId: string }) {
   const input = useMemo(() => ({ captainId }), [captainId]);
@@ -153,6 +161,87 @@ function QueueStatus({ id, label, degraded }: { id: string; label: string; degra
   );
 }
 
+function useShipAskReview(captainId: string, item: QueueItem | undefined) {
+  const shipAskId = item?.kind === "ask" && item.askKind === "ship" ? item.id : null;
+  const input = useMemo(() => ({ captainId, askId: shipAskId ?? "a0" }), [captainId, shipAskId]);
+  const review = useRpcQuery({
+    contract: captainContract,
+    method: "shipReview",
+    input,
+    enabled: shipAskId !== null,
+  });
+  const preview = review.data?.summary ?? (item?.kind === "ask" ? item.ship : null);
+  const errorReason = review.error?.message ?? review.data?.unavailableReason ?? null;
+  const caution = shipAskId !== null && isShipCaution(preview, errorReason);
+  return { review, caution };
+}
+
+function QueueBody({
+  captainId,
+  id,
+  item,
+  kind,
+  detail,
+  plan,
+  planOpen,
+  shipReview,
+  shipCaution,
+  disabled,
+  onOpenPlan,
+  onToggleGone,
+  onAnswer,
+}: {
+  captainId: string;
+  id: string;
+  item: QueueItem;
+  kind: BannerKind;
+  detail: string | null | undefined;
+  plan: string | false | null | undefined;
+  planOpen: boolean;
+  shipReview: ReturnType<typeof useShipAskReview>["review"];
+  shipCaution: boolean;
+  disabled: boolean;
+  onOpenPlan: () => void;
+  onToggleGone: () => void;
+  onAnswer: (askId: string, choice: string) => void;
+}) {
+  if (kind === "ship" && item.kind === "ask") {
+    return (
+      <ShipAskBody
+        key={item.key}
+        captainId={captainId}
+        item={item}
+        review={shipReview}
+        caution={shipCaution}
+        disabled={disabled}
+        onAnswer={(choice) => onAnswer(item.id, choice)}
+      />
+    );
+  }
+  if (!detail) return null;
+  return (
+    <div className="col-start-2 min-w-0">
+      {plan ? (
+        <div
+          key={item.key}
+          id={`${id}-plan`}
+          className={cn(
+            DETAIL_BOX,
+            planOpen ? "max-h-[12lh] overflow-y-auto" : "max-h-[6.5lh] overflow-hidden",
+          )}
+          onScroll={(event) => {
+            if (!planOpen) revealFocusedDetail(event.currentTarget, onOpenPlan);
+          }}
+        >
+          <Markdown content={detail} className={DETAIL_TEXT} />
+        </div>
+      ) : (
+        <Detail key={item.key} content={detail} onToggleGone={onToggleGone} />
+      )}
+    </div>
+  );
+}
+
 function Queue({
   captainId,
   items,
@@ -196,10 +285,11 @@ function Queue({
       node.focus();
     }
   }, []);
+  const { review: shipReview, caution: shipCaution } = useShipAskReview(captainId, item);
   const actions =
     item === undefined || sending || pending
       ? []
-      : itemActions(item, { answer, navigate, sdk, fail });
+      : itemActions(item, { answer, navigate, sdk, fail, shipCaution });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabs = tabs.length > 1 || kind !== "plan" || laterCount > 0;
   const detail = item?.kind === "blocked" ? null : item?.detail;
@@ -227,6 +317,7 @@ function Queue({
     toggleGone.current = true;
   }, [root]);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (!event.currentTarget.contains(event.target as Node)) return;
     if (!keyboardFocus.current || other !== null) return;
     const swallow = toggleGone.current && event.key === "Enter";
     toggleGone.current = false;
@@ -256,6 +347,7 @@ function Queue({
     "data-bb-plugin": "captain",
     "data-bb-plugin-scope-captain": "",
     onFocus: (event: FocusEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.target as Node)) return;
       keyboardFocus.current = event.target.matches(":focus-visible");
     },
     onPointerDownCapture: () => {
@@ -320,28 +412,21 @@ function Queue({
           className="mt-px size-3.5 shrink-0 text-warning-text"
         />
         <Heading item={item} asksError={asksError} crewError={crewError} />
-        {detail ? (
-          <div className="col-start-2 min-w-0">
-            {plan ? (
-              <div
-                key={item.key}
-                id={`${id}-plan`}
-                className={cn(
-                  DETAIL_BOX,
-                  planOpen ? "max-h-[12lh] overflow-y-auto" : "max-h-[6.5lh] overflow-hidden",
-                )}
-                onScroll={(event) => {
-                  if (!planOpen)
-                    revealFocusedDetail(event.currentTarget, () => patchUi({ planOpen: true }));
-                }}
-              >
-                <Markdown content={detail} className={DETAIL_TEXT} />
-              </div>
-            ) : (
-              <Detail key={item.key} content={detail} onToggleGone={onToggleGone} />
-            )}
-          </div>
-        ) : null}
+        <QueueBody
+          captainId={captainId}
+          id={id}
+          item={item}
+          kind={kind}
+          detail={detail}
+          plan={plan}
+          planOpen={planOpen}
+          shipReview={shipReview}
+          shipCaution={shipCaution}
+          disabled={sending || pending}
+          onOpenPlan={() => patchUi({ planOpen: true })}
+          onToggleGone={onToggleGone}
+          onAnswer={(askId, choice) => void answer(askId, choice)}
+        />
         {editing ? (
           <div
             key={item.key}
@@ -449,17 +534,23 @@ function AnswerRow({
     );
   }
   const showOther = item.kind === "ask" && kind !== "ship";
+  const compactShipRow = kind === "ship";
   return (
     <div
       data-captain-answer-row=""
-      className={cn(ANSWER_ROW, "max-sm:flex-wrap max-sm:justify-end")}
+      className={cn(
+        ANSWER_ROW,
+        compactShipRow ? "flex-nowrap items-center" : "max-sm:flex-wrap max-sm:justify-end",
+      )}
     >
       {actions.length > 0 || plan ? (
         <div
           data-captain-answers=""
           className={cn(
             HORIZONTAL_SCROLL,
-            "-m-0.5 flex min-w-0 items-center gap-1.5 p-0.5 max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:overflow-visible max-sm:p-0",
+            compactShipRow
+              ? "-m-0.5 flex shrink-0 items-center gap-1.5 p-0.5"
+              : "-m-0.5 flex min-w-0 items-center gap-1.5 p-0.5 max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:overflow-visible max-sm:p-0",
           )}
         >
           {actions.map((action, index) => (
@@ -483,15 +574,20 @@ function AnswerRow({
       ) : null}
       <CompactButton
         type="button"
-        size="icon-sm"
+        size="sm"
         variant="outline"
-        className={cn(TAP, surface.bannerHover, "text-muted-foreground hover:text-foreground")}
-        aria-label="Later"
+        className={cn(
+          TAP,
+          surface.bannerHover,
+          "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
+        )}
         aria-keyshortcuts="L"
-        aria-description="Hide for an hour"
+        aria-description="Hide for an hour without answering"
+        title="Remind me later — hide for an hour without answering (L)"
         onClick={later}
       >
-        <Icon name="Clock" aria-hidden className="size-3.5!" />
+        <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
+        <span>Remind me later</span>
       </CompactButton>
       {showOther ? (
         <CompactButton
@@ -641,6 +737,7 @@ function shortcut(
 ): (() => void) | undefined {
   if (event.metaKey || event.ctrlKey || event.altKey) return undefined;
   const target = event.target as HTMLElement;
+  if (!event.currentTarget.contains(target)) return undefined;
   if (document.activeElement !== target) return undefined;
   if (target.matches("input, textarea, select, [contenteditable]")) return undefined;
   const key = event.key.toLowerCase();
@@ -684,9 +781,10 @@ function bannerKind(item: QueueItem): BannerKind {
 function tabTitle(item: QueueItem): string {
   const text = title(item);
   if (item.kind === "ask" && item.askKind === "ship" && item.task !== null) {
-    const prefix = `Merge ${item.task}: `;
-    if (text.startsWith(prefix)) return text.slice(prefix.length);
-    const pr = /^Merge PR #\d+\s+·\s+(.+)$/u.exec(text);
+    const escapedTask = item.task.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const taskPrefixRe = new RegExp(`^(?:Ship|Merge) ${escapedTask}: `, "u");
+    if (taskPrefixRe.test(text)) return text.replace(taskPrefixRe, "");
+    const pr = /^(?:Ship|Merge) PR #\d+\s+·\s+(.+)$/u.exec(text);
     if (pr?.[1]) return pr[1];
   }
   return text;
@@ -850,6 +948,7 @@ export function ActionButton({
         className,
       )}
       aria-keyshortcuts={shortcuts && index < 9 ? String(index + 1) : undefined}
+      {...(bannerKind && action.tooltip !== undefined ? { title: action.tooltip } : {})}
       onClick={action.run}
     >
       {bannerKind && action.recommended ? (
@@ -1045,17 +1144,47 @@ export function itemActions(
     navigate: ReturnType<typeof useBbNavigate>;
     sdk: ReturnType<typeof useSdk>;
     fail: (error: unknown) => void;
+    shipCaution?: boolean;
   },
 ): Action[] {
   switch (item.kind) {
     case "ask":
-      return item.options.map((option, index) => ({
-        label: option,
-        run: () => ctx.answer(item.id, option),
-        primary: index === 0,
-        // A Captain lists its recommendation first.
-        recommended: index === 0,
-      }));
+      return item.options.map((option, index) => {
+        const keyHint = index < 9 ? ` (${index + 1})` : "";
+        if (item.askKind === "ship" && isShipApproval(option)) {
+          const caution = ctx.shipCaution ?? isShipCaution(item.ship);
+          const shipHint =
+            item.ship?.path === "direct" || item.shipPath === "direct"
+              ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
+              : item.ship?.pr != null
+                ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
+                : "ship this reviewed head";
+          return {
+            label: SHIP_ANSWER,
+            run: () => ctx.answer(item.id, SHIP_ANSWER),
+            primary: index === 0 && !caution,
+            recommended: index === 0 && !caution,
+            tooltip: `Ship — ${shipHint}${keyHint}`,
+          };
+        }
+        if (item.askKind === "ship" && option === HOLD_ANSWER) {
+          return {
+            label: "Don’t ship",
+            run: () => ctx.answer(item.id, option),
+            primary: index === 0,
+            recommended: index === 0,
+            tooltip: `Don’t ship — keep open without shipping${keyHint}`,
+          };
+        }
+        return {
+          label: option,
+          run: () => ctx.answer(item.id, option),
+          primary: index === 0,
+          // A Captain lists its recommendation first.
+          recommended: index === 0,
+          tooltip: `${option}${keyHint}`,
+        };
+      });
     case "blocked":
       return [
         { label: "Open thread", primary: true, run: () => ctx.navigate.toThread(item.threadId) },

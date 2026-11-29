@@ -985,7 +985,7 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
     },
     {
       name: "captain-later",
-      locator: page.locator('[data-card-kind="captain-ask"] button[aria-label="Later"]').first(),
+      locator: page.locator('[data-card-kind="captain-ask"] button[aria-keyshortcuts="L"]').first(),
       bordered: true,
     },
     {

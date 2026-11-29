@@ -66,7 +66,10 @@ describe("Captain storage migration histories", () => {
   const askHead = "ALTER TABLE asks ADD COLUMN head TEXT";
   const askVerdict =
     "ALTER TABLE asks ADD COLUMN verdict TEXT CHECK (verdict IN ('passed', 'skipped'))";
-  const askBackfill = MIGRATIONS.at(-1) ?? "";
+  const askBackfill = MIGRATIONS[firstDivergentSlot + 6] ?? "";
+  const askShipData = "ALTER TABLE asks ADD COLUMN ship_data TEXT";
+  const askShipPath =
+    "ALTER TABLE asks ADD COLUMN ship_path TEXT CHECK (ship_path IN ('pr', 'direct'))";
   const mainOrder = [
     answerer,
     routineRunId,
@@ -75,6 +78,8 @@ describe("Captain storage migration histories", () => {
     askHead,
     askVerdict,
     askBackfill,
+    askShipData,
+    askShipPath,
   ];
   // Live: the routines branch ran at 21-22 before answered_by merged, which took 23.
   const liveOrder = [
@@ -85,12 +90,20 @@ describe("Captain storage migration histories", () => {
     askHead,
     askVerdict,
     askBackfill,
+    askShipData,
+    askShipPath,
   ];
 
-  test("ask head, verdict and backfill are the last migrations, after task_owners", () => {
+  test("ask head, verdict, backfill, ship_data and ship_path are the last migrations, after task_owners", () => {
     expect(taskOwners).toMatch(/^CREATE TABLE task_owners \(/u);
     expect(askBackfill).toMatch(/^UPDATE asks\b/u);
-    expect(MIGRATIONS.slice(-3)).toEqual([askHead, askVerdict, askBackfill]);
+    expect(MIGRATIONS.slice(-5)).toEqual([
+      askHead,
+      askVerdict,
+      askBackfill,
+      askShipData,
+      askShipPath,
+    ]);
     expect(MIGRATIONS.length).toBe(firstDivergentSlot + mainOrder.length);
   });
 
@@ -178,9 +191,10 @@ describe("Captain storage migration histories", () => {
         kind: "ship",
         head,
         verdict: "passed",
-        text: "Merge BBP-2",
+        shipPath: "pr",
+        text: "Ship BBP-2",
         detail: "",
-        options: ["Merge", "Hold"],
+        options: ["Ship", "Hold"],
         askedAt: 4,
       });
       expect(store.answerAsk(ask.id, "Yes", "captain", 5)).toBe(true);
@@ -222,17 +236,17 @@ describe("Captain storage migration histories", () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
     onTestFinished(() => harness.lifecycle.dispose());
     const db = bb.storage.database();
-    // Migrate up to `task_owners`, right before the head/verdict/backfill migrations.
-    bb.storage.migrate(db, MIGRATIONS.slice(0, -3));
+    // Migrate up to `task_owners`, right before the head/verdict/backfill/ship migrations.
+    bb.storage.migrate(db, MIGRATIONS.slice(0, -5));
 
     const lower = "a".repeat(40);
     const skippedSha = "b".repeat(40);
     const upper = "AB".repeat(20);
     const insert = db.prepare(
       `INSERT INTO asks (id, captain_id, task_key, kind, text, detail, asked_at, answer, answered_by)
-       VALUES (?, 'thr_captain', 'BBP-1', ?, 'Merge BBP-1', ?, 1, NULL, NULL)`,
+       VALUES (?, 'thr_captain', 'BBP-1', ?, 'Ship BBP-1', ?, 1, NULL, NULL)`,
     );
-    insert.run("a1", "ship", `Review passed at ${lower}. Merge lets the Captain ship it.`);
+    insert.run("a1", "ship", `Review passed at ${lower}. Ship lets the Captain ship it.`);
     insert.run("a2", "ship", `Review skipped at ${skippedSha}. Docs only.`);
     insert.run("a3", "ship", `Review passed at ${upper}. Direct ship to main.`);
     insert.run("a4", "ship", "Review passed at 97408a317. Short sha.");
@@ -263,9 +277,10 @@ test("answerAsk records answer and optional delivery atomically only while unans
     kind: "ship",
     head: "a".repeat(40),
     verdict: "passed",
-    text: "Merge BBP-1",
+    shipPath: "pr",
+    text: "Ship BBP-1",
     detail: "Review passed.",
-    options: ["Merge", "Hold"],
+    options: ["Ship", "Hold"],
     askedAt: 1,
   });
   const answered = store.openAsk({
@@ -274,9 +289,10 @@ test("answerAsk records answer and optional delivery atomically only while unans
     kind: "ship",
     head: "b".repeat(40),
     verdict: "passed",
-    text: "Merge BBP-1",
+    shipPath: "direct",
+    text: "Ship BBP-1",
     detail: "Review passed.",
-    options: ["Merge", "Hold"],
+    options: ["Ship", "Hold"],
     askedAt: 2,
   });
 
@@ -288,12 +304,12 @@ test("answerAsk records answer and optional delivery atomically only while unans
     answerDeliveredAt: 10,
   });
 
-  expect(store.answerAsk(answered.id, "Merge", "user", 20)).toBe(true);
+  expect(store.answerAsk(answered.id, "Ship", "user", 20)).toBe(true);
   expect(store.answerAsk(answered.id, "Superseded", "captain", 30, { delivered: true })).toBe(
     false,
   );
   expect(store.ask(answered.id)).toMatchObject({
-    answer: "Merge",
+    answer: "Ship",
     answeredBy: "user",
     answeredAt: 20,
     answerDeliveredAt: null,

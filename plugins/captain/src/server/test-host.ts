@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll } from "vitest";
 import type { z } from "zod";
+import { EMPTY_CHECKS, type ShipDataProvider } from "./ship-data.ts";
 import { start, type StartOptions } from "./server.ts";
 
 export const SERVER_HOST = "host_server";
@@ -128,7 +129,62 @@ export type FakeOptions = {
   tasksPollMs?: number;
   /** Override the bb server's time zone for default routines. */
   defaultTimezone?: string;
+  /** Override GitHub/git ship-data reads; defaults to an offline stub that never calls `gh`. */
+  shipData?: ShipDataProvider;
 };
+
+/** Offline test default so unit tests never shell out to live GitHub. */
+function noopShipDataProvider(
+  pullRequests: Map<
+    string,
+    {
+      url: string;
+      number: number;
+      title: string;
+      state: "open" | "draft" | "merged" | "closed";
+      threadIds: string[];
+    }[]
+  >,
+): ShipDataProvider {
+  return {
+    readRepoInfo: async (repo) => ({
+      nameWithOwner: repo,
+      isFork: false,
+      parent: null,
+      defaultBranch: "main",
+    }),
+    readPullRequest: async (_repo, prNumber) => {
+      for (const list of pullRequests.values()) {
+        const hit = list.find((pr) => pr.number === prNumber);
+        if (hit !== undefined) {
+          return {
+            number: hit.number,
+            title: hit.title,
+            url: hit.url,
+            state: hit.state,
+            baseBranch: "main",
+            headSha: null,
+          };
+        }
+      }
+      return null;
+    },
+    findPullRequestForHead: async () => null,
+    readCompare: async (_repo, _baseRef, head) => ({
+      mergeBase: "0".repeat(40),
+      commits: [{ sha: head, subject: "stub commit" }],
+      commitsTruncated: false,
+      files: [],
+      filesTruncated: false,
+      totalAdditions: 0,
+      totalDeletions: 0,
+      patches: new Map(),
+    }),
+    readFilePatch: async () => null,
+    readChecks: async () => EMPTY_CHECKS,
+    readBranchHead: async () => null,
+  };
+}
 
 /** One provider as bb's `providers.list` reports it, in the fields Captain reads. */
 export type FakeProvider = {
@@ -376,6 +432,18 @@ export async function captainHost(options: FakeOptions = {}) {
     calls: [] as { method: string; input: unknown }[],
     tasks: [] as FakeTask[],
     taskThreads: [] as FakeTaskThread[],
+    pullRequests: new Map<
+      string,
+      {
+        url: string;
+        number: number;
+        title: string;
+        state: "open" | "draft" | "merged" | "closed";
+        threadIds: string[];
+      }[]
+    >(),
+    unavailablePullRequestThreads: new Map<string, string[]>(),
+    listTaskPullRequestsFails: false,
     comments: [] as FakeComment[],
     fieldDefinitions: new Map<string, string[]>(),
     delegateMode: "ok" as DelegateMode,
@@ -637,40 +705,16 @@ export async function captainHost(options: FakeOptions = {}) {
           tasks.tasks.find((entry) => entry.formerKeys?.includes(key) === true);
         return { task: task === undefined ? null : snapshotTask(task) };
       }
-      case "listTasks": {
-        if (input["cursor"] !== undefined && tasks.staleTaskPages > 0) {
-          tasks.staleTaskPages -= 1;
-          throw Object.assign(
-            new Error(
-              "HTTP 500: task-list data changed after this cursor was issued; restart pagination without --cursor",
-            ),
-            { code: "handler_error" },
-          );
-        }
-        const project = tasks.projects.find((entry) => entry.id === input["projectId"]);
-        const statuses = input["statuses"] as string[] | undefined;
-        const search = input["search"] as string | undefined;
-        const matching = tasks.tasks
-          .filter((task) => project !== undefined && task.key.startsWith(`${project.prefix}-`))
-          .filter((task) => statuses === undefined || statuses.includes(task.status))
-          .filter(
-            (task) =>
-              search === undefined || `${task.title}\n${task.description ?? ""}`.includes(search),
-          );
-        // The cursor is the next page's offset, as opaque to Captain as Tasks' own.
-        const start = Number(input["cursor"] ?? 0);
-        const end = start + Number(input["limit"] ?? 100);
-        return {
-          tasks: matching.slice(start, end).map(snapshotTask),
-          nextCursor: end < matching.length ? String(end) : null,
-        };
-      }
+      case "listTasks":
+        return listFakeTasks(tasks, input, snapshotTask);
       case "listTaskThreads":
         return {
           taskThreads: tasks.taskThreads
             .filter((row) => row.taskId === input["taskId"])
-            .map(({ threadId, liveStatus }) => ({ threadId, liveStatus })),
+            .map(({ threadId, liveStatus, presetName }) => ({ threadId, liveStatus, presetName })),
         };
+      case "listTaskPullRequests":
+        return listFakeTaskPullRequests(tasks, String(input["taskId"]));
       case "createTask": {
         const project = tasks.projects.find((entry) => entry.id === input["projectId"]);
         if (project === undefined) return { ok: false, error: { message: "project not found" } };
@@ -790,7 +834,19 @@ export async function captainHost(options: FakeOptions = {}) {
       }
       case "listComments":
         return {
-          comments: tasks.comments.filter((comment) => comment.taskId === input["taskId"]),
+          comments: tasks.comments
+            .filter((comment) => comment.taskId === input["taskId"])
+            .map((comment) =>
+              Object.assign({}, comment, {
+                source:
+                  typeof comment.source === "object" && comment.source !== null
+                    ? comment.source
+                    : {
+                        ...(comment.source === undefined ? {} : { kind: comment.source }),
+                        ...(comment.threadId === undefined ? {} : { threadId: comment.threadId }),
+                      },
+              }),
+            ),
         };
       default:
         throw new Error(`unexpected Tasks method ${method}`);
@@ -1143,6 +1199,7 @@ export async function captainHost(options: FakeOptions = {}) {
     ...(options.fallbackCheck === undefined ? {} : { fallbackCheck: options.fallbackCheck }),
     driveScanMs: options.driveScanMs ?? 40,
     tasksPollMs: options.tasksPollMs ?? 40,
+    shipData: options.shipData ?? noopShipDataProvider(tasks.pullRequests),
   };
   let server = await start(host.bb, startOptions);
   await server.ready;
@@ -1296,6 +1353,58 @@ export async function captainHost(options: FakeOptions = {}) {
 }
 
 export type CaptainHost = Awaited<ReturnType<typeof captainHost>>;
+
+function listFakeTasks<
+  P extends { id: string; prefix: string },
+  T extends { key: string; status: string; title: string; description?: string | null },
+  S,
+>(
+  tasks: { staleTaskPages: number; projects: P[]; tasks: T[] },
+  input: Record<string, unknown>,
+  snapshotTask: (task: T) => S,
+) {
+  if (input["cursor"] !== undefined && tasks.staleTaskPages > 0) {
+    tasks.staleTaskPages -= 1;
+    throw Object.assign(
+      new Error(
+        "HTTP 500: task-list data changed after this cursor was issued; restart pagination without --cursor",
+      ),
+      { code: "handler_error" },
+    );
+  }
+  const project = tasks.projects.find((entry) => entry.id === input["projectId"]);
+  const statuses = input["statuses"] as string[] | undefined;
+  const search = input["search"] as string | undefined;
+  const matching = tasks.tasks
+    .filter((task) => project !== undefined && task.key.startsWith(`${project.prefix}-`))
+    .filter((task) => statuses === undefined || statuses.includes(task.status))
+    .filter(
+      (task) => search === undefined || `${task.title}\n${task.description ?? ""}`.includes(search),
+    );
+  const start = Number(input["cursor"] ?? 0);
+  const end = start + Number(input["limit"] ?? 100);
+  return {
+    tasks: matching.slice(start, end).map(snapshotTask),
+    nextCursor: end < matching.length ? String(end) : null,
+  };
+}
+
+function listFakeTaskPullRequests<T>(
+  tasks: {
+    listTaskPullRequestsFails: boolean;
+    pullRequests: Map<string, T[]>;
+    unavailablePullRequestThreads: Map<string, string[]>;
+  },
+  taskId: string,
+) {
+  if (tasks.listTaskPullRequestsFails) {
+    throw new Error("listTaskPullRequests failed");
+  }
+  return {
+    pullRequests: tasks.pullRequests.get(taskId) ?? [],
+    unavailableThreadIds: tasks.unavailablePullRequestThreads.get(taskId) ?? [],
+  };
+}
 
 /** Run `bb captain new` and return the new Captain's thread id. */
 export async function newCaptain(

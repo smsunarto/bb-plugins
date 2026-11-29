@@ -47,7 +47,7 @@ Run `bb captain --help` for every option. Every command takes `--json`.
 - A crew thread is the child of a Captain in bb. Crew may run `drive read`, `drive write` and `ask show`, and nothing else that acts for a Captain.
 - Other threads, neither a Captain nor its crew, are refused by every command that acts for a Captain, `drive read` and `drive write` included. They may still run `ask show` and `bb captain new`. Crew may not run `new`, nor may any thread ever dispatched as crew.
 - `ask resolve` takes the user's terminal, the banner, or the ask's own Captain thread. The Captain may answer its own decision, access or improve asks, and may rerun any answer to retry its send. Only the user gives a ship ask its first answer.
-- Each ask records who answered it, `user` or `captain`, and each ship ask records its full 40-hex `head` and review `verdict`; `ask show` prints them. A superseded ship ask reads `captain`; asks answered before this was kept read `unknown`. `captain-ship` ships only on a Merge whose record says `user` and whose `head` is the full 40-hex reviewed head.
+- Each ask records who answered it, `user` or `captain`, and each ship ask records its full 40-hex `head`, review `verdict`, and classified `shipPath` (`pr` or `direct`); `ask show` prints them. A superseded ship ask reads `captain`; asks answered before this was kept read `unknown`. `captain-ship` ships only on a Ship (or legacy pre-rename approval) whose record says `user` and whose `head` is the full 40-hex reviewed head.
 - A review verdict supersedes the task's open ship asks from every Captain, not only the one recording it. Another Captain whose ask closes is sent its `Superseded` answer, as a resolved ask is.
 - Crew read the whole Drive and write only under `crew/`. `CAPTAIN.md`, `CREW.md`, `NOTES.md`, `skills/` and every other path are the Captain's. The check uses the real path, so a symlink cannot point a crew write elsewhere.
 
@@ -108,12 +108,12 @@ Captains started before this were titled "<name> Captain". On plugin start each 
 
 `configure` gives each thread its text from `instructions/`, which Agent Instructions → Plugin prompts can edit:
 
-| Thread                                                | Gets                                                                                                                                              |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A Captain, by its metadata                            | `captain.md`, its Drive's skills index and `CAPTAIN.md`; the `captain-brief`, `captain-review-loop`, `captain-routines` and `captain-ship` skills |
-| A child of a Captain                                  | `crew.md`, its role's contract, the Drive's `CREW.md` and `repos/<KEY>.md`; Review also gets the `captain-review-lenses` skill                    |
-| A Merge or Dream thread, by `pluginMetadata { role }` | `crew.md` and `CREW.md`                                                                                                                           |
-| Anything else                                         | Nothing                                                                                                                                           |
+| Thread                                               | Gets                                                                                                                                              |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A Captain, by its metadata                           | `captain.md`, its Drive's skills index and `CAPTAIN.md`; the `captain-brief`, `captain-review-loop`, `captain-routines` and `captain-ship` skills |
+| A child of a Captain                                 | `crew.md`, its role's contract, the Drive's `CREW.md` and `repos/<KEY>.md`; Review also gets the `captain-review-lenses` skill                    |
+| A Ship or Dream thread, by `pluginMetadata { role }` | `crew.md` and `CREW.md`                                                                                                                           |
+| Anything else                                        | Nothing                                                                                                                                           |
 
 The output stays within bb's 32,768-character limit. Only Drive text is ever cut, and the cut ends with a marker.
 

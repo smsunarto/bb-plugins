@@ -115,7 +115,7 @@ describe("configure", () => {
     expect(resolved.instructions).toContain("# Role: Review");
   });
 
-  test("a Merge thread's metadata role wins over any other role record", async () => {
+  test("a Ship (or legacy merge) thread's metadata role wins over any other role record", async () => {
     const { host, captainId } = await withCaptain();
     driveFile(host, captainId, "CREW.md", "Never force-push.");
     host.server.store.putCrewRole({

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { captainIconSchema, type CaptainIcon, type IconChoice } from "../contract/icon.ts";
 import { ASK_KINDS, type AskKind } from "../contract/queue.ts";
+import type { ShipPath } from "../contract/ship.ts";
 import {
   ROUTINE_RUNS_KEPT,
   ROUTINES_PER_CAPTAIN,
@@ -233,6 +234,10 @@ export const MIGRATIONS: readonly string[] = [
        AND substr(detail, 59, 1) = '.'
        AND ltrim(substr(detail, 19, 40), '0123456789abcdefABCDEF') = '')
    )`,
+  // Captured ship-ask review snapshot (JSON `ShipSummary` pinned to `head`)
+  // and classified ship path (`pr` or `direct`).
+  "ALTER TABLE asks ADD COLUMN ship_data TEXT",
+  "ALTER TABLE asks ADD COLUMN ship_path TEXT CHECK (ship_path IN ('pr', 'direct'))",
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);
@@ -374,6 +379,10 @@ export type Ask = {
   head: string | null;
   /** Review verdict a ship ask covers; null for other kinds and older rows. */
   verdict: ShipVerdict | null;
+  /** Recorded ship path (`pr` or `direct`); null for other kinds and older rows. */
+  shipPath: ShipPath | null;
+  /** Captured JSON snapshot of ship review work at `head`; null for other kinds or older rows. */
+  shipData: string | null;
   text: string;
   detail: string;
   /** Rendered as buttons; the first is recommended. */
@@ -399,6 +408,8 @@ type AskRecord = {
   kind: AskKind;
   head: string | null;
   verdict: ShipVerdict | null;
+  ship_path: ShipPath | null;
+  ship_data: string | null;
   text: string;
   detail: string;
   options: string | null;
@@ -621,6 +632,8 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     kind: row.kind,
     head: row.head,
     verdict: row.verdict,
+    shipPath: row.ship_path,
+    shipData: row.ship_data,
     text: row.text,
     detail: row.detail,
     options: row.options === null ? [] : (JSON.parse(row.options) as string[]),
@@ -892,6 +905,17 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         .all(captainId)
         .map(toAsk);
     },
+    /** Open or undelivered asks for one Captain, oldest first (filtered in SQL). */
+    pendingAsksOf(captainId: string): Ask[] {
+      return db
+        .prepare<[string], AskRecord>(
+          `SELECT * FROM asks
+           WHERE captain_id = ? AND (answer IS NULL OR answer_delivered_at IS NULL)
+           ORDER BY asked_at, rowid`,
+        )
+        .all(captainId)
+        .map(toAsk);
+    },
     /** Every Captain's open asks on one task, oldest first. */
     openAsksOnTask(taskKey: string): Ask[] {
       return db
@@ -916,8 +940,11 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         .get(captainId, kind, taskKey, text);
       return row === undefined ? null : toAsk(row);
     },
-    /** The open ship ask for this task, head and review verdict, regardless of title changes. */
-    findOpenShipAsk(
+    /**
+     * An open or already-approved ship ask for this task, head and review verdict,
+     * regardless of title changes, so an approved head never gets a second ship ask.
+     */
+    findShipAskForHead(
       captainId: string,
       taskKey: string,
       head: string,
@@ -927,7 +954,8 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         .prepare<[string, string, string, ShipVerdict], AskRecord>(
           `SELECT * FROM asks
            WHERE captain_id = ? AND kind = 'ship' AND task_key = ? AND head = ? AND verdict = ?
-             AND answer IS NULL ORDER BY rowid LIMIT 1`,
+             AND (answer IS NULL OR answer IN ('Ship', 'Merge'))
+           ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
         )
         .get(captainId, taskKey, head, verdict);
       return row === undefined ? null : toAsk(row);
@@ -939,6 +967,8 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         | "id"
         | "head"
         | "verdict"
+        | "shipPath"
+        | "shipData"
         | "answer"
         | "answeredAt"
         | "answeredBy"
@@ -947,7 +977,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         | "nextDeliveryAt"
         | keyof Defer
       > &
-        Partial<Pick<Ask, "head" | "verdict">>,
+        Partial<Pick<Ask, "head" | "verdict" | "shipPath" | "shipData">>,
     ): Ask {
       return db.transaction(() => {
         const { last } = db
@@ -957,8 +987,8 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
           .get() ?? { last: null };
         const id = `a${(last ?? 0) + 1}`;
         db.prepare(
-          `INSERT INTO asks (id, captain_id, task_key, kind, head, verdict, text, detail, options, asked_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO asks (id, captain_id, task_key, kind, head, verdict, ship_path, ship_data, text, detail, options, asked_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           id,
           ask.captainId,
@@ -966,6 +996,8 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
           ask.kind,
           ask.head ?? null,
           ask.verdict ?? null,
+          ask.shipPath ?? null,
+          ask.shipData ?? null,
           ask.text,
           ask.detail,
           ask.options.length === 0 ? null : JSON.stringify(ask.options),
@@ -973,6 +1005,13 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         );
         return toAsk(selectAsk.get(id) as AskRecord);
       })();
+    },
+    /** Persist a captured ship-review snapshot for a ship ask if none is stored yet. */
+    setAskShipData(id: string, shipData: string): void {
+      db.prepare("UPDATE asks SET ship_data = ? WHERE id = ? AND ship_data IS NULL").run(
+        shipData,
+        id,
+      );
     },
     /**
      * Record an answer and who gave it once; returns true only when this call

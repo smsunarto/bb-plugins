@@ -1,7 +1,8 @@
 import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
+import { isShipApproval } from "../contract/ship.ts";
 import { captainHost, newCaptain, type CaptainHost, type FakeOptions } from "./test-host.ts";
 
 const run = (host: CaptainHost, argv: string[], threadId?: string) =>
@@ -25,8 +26,29 @@ const delegates = (host: CaptainHost) =>
 async function crewHost(options: FakeOptions = {}) {
   const host = await captainHost(options);
   const captainId = await newCaptain(host);
-  host.addTask("BBPLUGINS-1", { title: "Render PR images" });
-  host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
+  const task1 = host.addTask("BBPLUGINS-1", { title: "Render PR images" });
+  const task2 = host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
+  const reposDir = join(host.storageRoot, captainId, "repos");
+  mkdirSync(reposDir, { recursive: true });
+  writeFileSync(join(reposDir, "BBPLUGINS.md"), "Repo: get-bb/bb-plugins\n");
+  host.tasks.pullRequests.set(task1.id, [
+    {
+      url: "https://github.com/get-bb/bb-plugins/pull/42",
+      number: 42,
+      title: "Render PR images",
+      state: "open",
+      threadIds: [],
+    },
+  ]);
+  host.tasks.pullRequests.set(task2.id, [
+    {
+      url: "https://github.com/get-bb/bb-plugins/pull/43",
+      number: 43,
+      title: "Fix the sidebar",
+      state: "open",
+      threadIds: [],
+    },
+  ]);
   host.pushes.length = 0;
   const as = (argv: string[]) => run(host, argv, captainId);
   return { host, captainId, as };
@@ -152,12 +174,12 @@ describe("bb captain dispatch", () => {
     const { host, as } = await crewHost();
 
     const both = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement,Review"]);
-    const merge = await as(["dispatch", "BBPLUGINS-1", "--role", "Merge"]);
+    const ship = await as(["dispatch", "BBPLUGINS-1", "--role", "Ship"]);
 
     expect(both.exitCode).toBe(1);
     expect(both.stderr).toContain("dispatch --role Implement first, then --role Review");
-    expect(merge.exitCode).toBe(1);
-    expect(merge.stderr).toContain("Merge is not started through dispatch");
+    expect(ship.exitCode).toBe(1);
+    expect(ship.stderr).toContain("Ship is not started through dispatch");
     expect(delegates(host)).toHaveLength(0);
   });
 
@@ -602,20 +624,21 @@ describe("bb captain verdict", () => {
       state: "open",
       kind: "ship",
       task: "BBPLUGINS-1",
-      text: "Merge BBPLUGINS-1: Render PR images",
-      options: ["Merge", "Hold"],
+      shipPath: "pr",
+      text: "Ship BBPLUGINS-1: Render PR images",
+      options: ["Ship", "Hold"],
     });
     // The refused call wrote nothing; the second wrote one field.
     expect(host.tasks.calls.filter((call) => call.method === "setField")).toHaveLength(1);
     expect(host.tasks.comments[0]?.body).toMatch(
-      /^Asked: Merge BBPLUGINS-1: Render PR images \(a1\)/u,
+      /^Asked: Ship BBPLUGINS-1: Render PR images \(a1\)/u,
     );
-    expect(host.tasks.comments[0]?.body).toContain("fast-forward the target branch");
+    expect(host.tasks.comments[0]?.body).toContain("Ships PR #42 into main.");
     expect(host.pushes).toEqual([
       {
         method: "notifications.send",
         input: {
-          title: "Merge BBPLUGINS-1: Render PR images",
+          title: "Ship BBPLUGINS-1: Render PR images",
           body: "Plugins Captain · BBPLUGINS-1 · ship",
           threadId: captainId,
         },
@@ -632,18 +655,18 @@ describe("bb captain verdict", () => {
     const kept = host.server.store.ask("a1");
 
     await as(["verdict", "BBPLUGINS-1", "review", "findings", "--head", first]);
-    const merge = await as(["ask", "resolve", "a1", "--answer", "Merge"]);
+    const shipAnswer = await as(["ask", "resolve", "a1", "--answer", "Ship"]);
     await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", second, "--ship"]);
     await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", "B".repeat(40)]);
 
     expect(kept?.answer).toBeNull();
     expect(host.server.store.ask("a1")).toMatchObject({ answer: "Superseded" });
     expect(host.server.store.ask("a1")?.answerDeliveredAt).not.toBeNull();
-    expect(merge.exitCode).toBe(1);
-    expect(merge.stderr).toContain('a1 was already answered "Superseded"');
+    expect(shipAnswer.exitCode).toBe(1);
+    expect(shipAnswer.stderr).toContain('a1 was already answered "Superseded"');
     expect(host.server.store.ask("a2")?.answer).toBeNull();
     expect(host.tasks.comments.map((comment) => comment.body)).toContain(
-      `Superseded: a1 does not match the recorded review findings at ${first}; a Merge on it grants nothing.`,
+      `Superseded: a1 does not match the recorded review findings at ${first}; a Ship on it grants nothing.`,
     );
     // The Captain hears of no superseded answer.
     expect(
@@ -723,7 +746,7 @@ describe("bb captain verdict", () => {
     });
     expect(host.tasks.comments.map((comment) => comment.body)).toEqual([
       expect.stringContaining(`Review passed at ${first}.`),
-      `Superseded: a1 does not match the recorded review passed at ${second}; a Merge on it grants nothing.`,
+      `Superseded: a1 does not match the recorded review passed at ${second}; a Ship on it grants nothing.`,
       expect.stringContaining(`Review passed at ${second}.`),
     ]);
   });
@@ -890,9 +913,9 @@ describe("bb captain verdict", () => {
       captainId,
       taskKey: "BBPLUGINS-1",
       kind: "ship",
-      text: "Merge BBPLUGINS-1: Render PR images",
-      detail: `Review passed at ${head}. Merge lets the Captain ship it.`,
-      options: ["Merge", "Hold"],
+      text: "Ship BBPLUGINS-1: Render PR images",
+      detail: `Review passed at ${head}. Ship lets the Captain ship it.`,
+      options: ["Ship", "Hold"],
       askedAt: 500,
     });
 
@@ -910,35 +933,35 @@ describe("bb captain verdict", () => {
     const statusJson = await as(["status", "--json"]);
     // Also exercise undelivered and past-cap health status rows for a ship ask.
     host.sendFails.add(captainId);
-    await run(host, ["ask", "resolve", "a2", "--answer", "Merge"]);
+    await run(host, ["ask", "resolve", "a2", "--answer", "Ship"]);
     const undeliveredStatus = await as(["status"]);
     for (let attempt = 1; attempt < 6; attempt += 1) {
-      await run(host, ["ask", "resolve", "a2", "--answer", "Merge"]);
+      await run(host, ["ask", "resolve", "a2", "--answer", "Ship"]);
     }
     const healthStatus = await as(["status"]);
     host.sendFails.delete(captainId);
-    const resolved = await run(host, ["ask", "resolve", "a2", "--answer", "Merge", "--json"]);
+    const resolved = await run(host, ["ask", "resolve", "a2", "--answer", "Ship", "--json"]);
 
     // Null-head a1 was superseded even though its prose detail named `head`.
     expect(host.server.store.ask("a1")).toMatchObject({ head: null, answer: "Superseded" });
     expect(json(opened.stdout).results[1]).toMatchObject({ id: "a2", head, verdict: "passed" });
     expect(statusText.stdout).toContain(
-      `a2  ask  BBPLUGINS-1  Merge BBPLUGINS-1: Render PR images @${head}`,
+      `a2  ask  BBPLUGINS-1  Ship BBPLUGINS-1: Render PR images @${head}`,
     );
     expect(undeliveredStatus.stdout).toContain(
-      `a2  undelivered  BBPLUGINS-1  answer "Merge" not delivered · Merge BBPLUGINS-1: Render PR images @${head}`,
+      `a2  undelivered  BBPLUGINS-1  answer "Ship" not delivered · Ship BBPLUGINS-1: Render PR images @${head}`,
     );
     expect(healthStatus.stdout).toContain(
-      `a2  health  answer "Merge" not delivered after 6 sends @${head}; retry: bb captain ask resolve a2 --answer "Merge"`,
+      `a2  health  answer "Ship" not delivered after 6 sends @${head}; retry: bb captain ask resolve a2 --answer "Ship"`,
     );
     const askStatusRow = (
       JSON.parse(statusJson.stdout) as { rows: { id: string; head: string | null }[] }
     ).rows.find((row) => row.id === "a2");
     expect(askStatusRow).toMatchObject({ id: "a2", head });
-    expect(json(resolved.stdout).results[0]).toMatchObject({ id: "a2", head, answer: "Merge" });
+    expect(json(resolved.stdout).results[0]).toMatchObject({ id: "a2", head, answer: "Ship" });
     expect(host.sent.at(-1)).toMatchObject({
       threadId: captainId,
-      text: `[captain] a2 answered "Merge" · BBPLUGINS-1 Merge BBPLUGINS-1: Render PR images @${head}`,
+      text: `[captain] a2 answered "Ship" · BBPLUGINS-1 Ship BBPLUGINS-1: Render PR images @${head}`,
     });
   });
 
@@ -954,18 +977,18 @@ describe("bb captain verdict", () => {
       kind: "ship",
       head: first,
       verdict: "passed",
-      text: "Merge BBPLUGINS-1: old title",
+      text: "Ship BBPLUGINS-1: old title",
       detail: `Review passed at ${first}.`,
-      options: ["Merge", "Hold"],
+      options: ["Ship", "Hold"],
       askedAt: 2_000,
     });
-    // While superseding a1 awaits createComment, the user answers a2 Merge (with send failing so delivery stays null).
+    // While superseding a1 awaits createComment, the user answers a2 Ship (with send failing so delivery stays null).
     host.sendFails.add(captainId);
     let raced = false;
     host.tasks.onComment = async (body) => {
       if (!raced && body.startsWith("Superseded: a1")) {
         raced = true;
-        await run(host, ["ask", "resolve", "a2", "--answer", "Merge"]);
+        await run(host, ["ask", "resolve", "a2", "--answer", "Ship"]);
       }
     };
 
@@ -978,9 +1001,9 @@ describe("bb captain verdict", () => {
       answeredBy: "captain",
     });
     expect(host.server.store.ask("a1")?.answerDeliveredAt).not.toBeNull();
-    // a2 kept the user's Merge, stayed undelivered for retry, and got no Superseded comment.
+    // a2 kept the user's Ship, stayed undelivered for retry, and got no Superseded comment.
     expect(host.server.store.ask("a2")).toMatchObject({
-      answer: "Merge",
+      answer: "Ship",
       answeredBy: "user",
       answerDeliveredAt: null,
     });
@@ -989,7 +1012,7 @@ describe("bb captain verdict", () => {
         .filter((comment) => comment.body.startsWith("Superseded:"))
         .map((c) => c.body),
     ).toEqual([
-      `Superseded: a1 does not match the recorded review findings at ${second}; a Merge on it grants nothing.`,
+      `Superseded: a1 does not match the recorded review findings at ${second}; a Ship on it grants nothing.`,
     ]);
   });
 });
@@ -1077,7 +1100,7 @@ describe("bb captain ask", () => {
 
     const result = await as([
       "ask",
-      "Merge BBPLUGINS-2",
+      "Ship BBPLUGINS-2",
       "--kind",
       "ship",
       "--task",
@@ -1387,7 +1410,7 @@ describe("bb captain ask", () => {
   });
 });
 
-describe("the Merge gate: only the Captain or the user acts for a Captain", () => {
+describe("the Ship gate: only the Captain or the user acts for a Captain", () => {
   const head = "a".repeat(40);
   const verdictArgs = ["verdict", "BBPLUGINS-1", "review", "passed", "--head", head, "--ship"];
   const askArgs = [
@@ -1506,6 +1529,9 @@ describe("the Merge gate: only the Captain or the user acts for a Captain", () =
     const { host, captainId, as } = await crewHost();
     await as(verdictArgs);
     const shadow = await newCaptain(host, ["--name", "Shadow", "--repo", "bb-plugins"]);
+    const shadowRepos = join(host.storageRoot, shadow, "repos");
+    mkdirSync(shadowRepos, { recursive: true });
+    writeFileSync(join(shadowRepos, "BBPLUGINS.md"), "Repo: get-bb/bb-plugins\n");
     const second = "b".repeat(40);
 
     const result = await run(
@@ -1527,7 +1553,7 @@ describe("the Merge gate: only the Captain or the user acts for a Captain", () =
         .map((comment) => [comment.body, comment.authorName, comment.threadId]),
     ).toEqual([
       [
-        `Superseded: a1, the Plugins Captain's ship ask, does not match the recorded review passed at ${second}; a Merge on it grants nothing.`,
+        `Superseded: a1, the Plugins Captain's ship ask, does not match the recorded review passed at ${second}; a Ship on it grants nothing.`,
         "Shadow Captain",
         shadow,
       ],
@@ -1600,34 +1626,84 @@ describe("the Merge gate: only the Captain or the user acts for a Captain", () =
     const { host, captainId, as } = await crewHost();
     await as(verdictArgs);
 
-    const byCaptain = await as(["ask", "resolve", "a1", "--answer", "Merge"]);
+    const byCaptain = await as(["ask", "resolve", "a1", "--answer", "Ship"]);
     expect(byCaptain.exitCode).toBe(1);
-    expect(byCaptain.stderr).toContain("only the user answers Merge or Hold");
+    expect(byCaptain.stderr).toContain("only the user answers Ship or Hold");
     expect(host.server.store.ask("a1")?.answer).toBeNull();
 
     host.sendFails.add(captainId);
-    const byUser = await run(host, ["ask", "resolve", "a1", "--answer", "Merge"]);
+    const byUser = await run(host, ["ask", "resolve", "a1", "--answer", "Ship"]);
     host.sendFails.delete(captainId);
     // The Captain may rerun the same answer to retry its send; that keeps the user as its source.
-    const retried = await as(["ask", "resolve", "a1", "--answer", "Merge"]);
+    const retried = await as(["ask", "resolve", "a1", "--answer", "Ship"]);
     const shown = await as(["ask", "show", "a1", "--json"]);
 
     expect(byUser.exitCode).toBe(0);
     expect(retried.exitCode).toBe(0);
-    expect(host.server.store.ask("a1")).toMatchObject({ answer: "Merge", answeredBy: "user" });
+    expect(host.server.store.ask("a1")).toMatchObject({ answer: "Ship", answeredBy: "user" });
     expect(json(shown.stdout).results[0]).toMatchObject({
       id: "a1",
       kind: "ship",
       task: "BBPLUGINS-1",
       head,
       verdict: "passed",
-      answer: "Merge",
+      shipPath: "pr",
+      answer: "Ship",
       answeredBy: "user",
       detail: expect.stringContaining(`Review passed at ${head}.`),
     });
     expect((await as(["ask", "show", "a1"])).stdout).toBe(
-      `a1  answered  ship  BBPLUGINS-1  @${head}  Merge  by user\n`,
+      `a1  answered  ship  BBPLUGINS-1  @${head}  Ship  by user\n`,
     );
+  });
+
+  test("compatibility: a legacy pre-rename Merge answer on an old ship ask is accepted as equal to Ship and dedupes reruns", async () => {
+    const { host, captainId, as } = await crewHost();
+    const oldAsk = host.server.store.openAsk({
+      captainId,
+      taskKey: "BBPLUGINS-1",
+      kind: "ship",
+      head,
+      verdict: "passed",
+      text: "Ship BBPLUGINS-1: Render PR images",
+      detail: `Review passed at ${head}.`,
+      options: ["Merge", "Hold"],
+      askedAt: 100,
+    });
+    expect(host.server.store.answerAsk(oldAsk.id, "Merge", "user", 200)).toBe(true);
+    expect(isShipApproval(host.server.store.ask(oldAsk.id)?.answer)).toBe(true);
+    expect(isShipApproval("Ship")).toBe(true);
+    expect(isShipApproval("Hold")).toBe(false);
+
+    // Retrying delivery with --answer Ship succeeds against a pre-rename Merge record.
+    const retried = await as(["ask", "resolve", oldAsk.id, "--answer", "Ship"]);
+    expect(retried.exitCode).toBe(0);
+    expect(host.server.store.ask(oldAsk.id)?.answerDeliveredAt).not.toBeNull();
+
+    // Rerunning verdict --ship for the already-approved head dedupes and opens no second ask.
+    const rerun = await as([...verdictArgs, "--json"]);
+    expect(rerun.exitCode).toBe(0);
+    expect(json(rerun.stdout).results[1]).toMatchObject({ id: oldAsk.id, state: "exists" });
+    expect(host.server.store.asksOf(captainId)).toHaveLength(1);
+  });
+
+  test("verdict --ship dedupes an already-answered Ship ask for the same head", async () => {
+    const { host, captainId, as } = await crewHost();
+    const first = await as([...verdictArgs, "--json"]);
+    expect(first.exitCode).toBe(0);
+    const askId = String(json(first.stdout).results[1]?.["id"]);
+
+    const answered = await run(host, ["ask", "resolve", askId, "--answer", "Ship"]);
+    expect(answered.exitCode).toBe(0);
+
+    const again = await as([...verdictArgs, "--json"]);
+    expect(again.exitCode).toBe(0);
+    expect(json(again.stdout).results[1]).toMatchObject({
+      id: askId,
+      state: "exists",
+      answer: "Ship",
+    });
+    expect(host.server.store.asksOf(captainId)).toHaveLength(1);
   });
 
   test("the banner answers as the user; another plugin cannot answer", async () => {
@@ -1637,13 +1713,13 @@ describe("the Merge gate: only the Captain or the user acts for a Captain", () =
     await expect(
       host.harness.behavior.callRpc(
         "resolveAsk",
-        { askId: "a1", answer: "Merge" },
+        { askId: "a1", answer: "Ship" },
         { experimental_caller: { kind: "plugin", pluginId: "other" } },
       ),
     ).rejects.toThrow("only the user answers an ask");
     expect(host.server.store.ask("a1")?.answer).toBeNull();
 
-    await host.harness.behavior.callRpc("resolveAsk", { askId: "a1", answer: "Merge" });
+    await host.harness.behavior.callRpc("resolveAsk", { askId: "a1", answer: "Ship" });
     expect(host.server.store.ask("a1")?.answeredBy).toBe("user");
   });
 

@@ -185,6 +185,31 @@ export function registerRpc(
     }),
     // An image refusal's message names why, such as its size; settings shows it as is.
     setIcon: ({ captainId, icon }) => setCaptainIcon(deps, captainId, icon),
+    shipReview: async ({ captainId, askId }) => {
+      live(captainId);
+      const captain = deps.registry.get(captainId);
+      if (captain === null) throw new Error(`${captainId} is not a live Captain`);
+      const ask = deps.store.ask(askId);
+      if (ask === null || ask.captainId !== captainId) {
+        return { summary: null, unavailableReason: `no ask ${askId} on ${captainId}` };
+      }
+      return deps.ship.review(deps, captain, ask);
+    },
+    shipDiff: async ({ captainId, askId, path }) => {
+      live(captainId);
+      const captain = deps.registry.get(captainId);
+      if (captain === null) throw new Error(`${captainId} is not a live Captain`);
+      const ask = deps.store.ask(askId);
+      if (ask === null || ask.captainId !== captainId) {
+        return {
+          head: null,
+          files: [],
+          truncated: false,
+          unavailableReason: `no ask ${askId} on ${captainId}`,
+        };
+      }
+      return deps.ship.diff(deps, captain, ask, path);
+    },
   });
 
   const captainOf = (read: object) => captainOfRead(deps.registry, read);

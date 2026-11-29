@@ -14,6 +14,7 @@ import {
   type CrewRosterMember,
   type CrewState,
 } from "../contract/rpc.ts";
+import { toShipPreview } from "../contract/ship.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
@@ -24,6 +25,7 @@ import {
   type ListedThread,
 } from "./crew.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
+import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import { NOTICE, type Ask } from "./store.ts";
 import { TasksError, type CrewRow } from "./tasks-client.ts";
@@ -121,8 +123,7 @@ export function askItems(
   captainId: string,
 ): (AskItem | HealthItem)[] {
   return deps.store
-    .asksOf(captainId)
-    .filter((ask) => ask.answer === null || ask.answerDeliveredAt === null)
+    .pendingAsksOf(captainId)
     .map((ask) =>
       ask.answer !== null && ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS
         ? answerHealth(deps, ask, ask.answer)
@@ -131,6 +132,8 @@ export function askItems(
 }
 
 function askItem(ask: Ask): AskItem {
+  const shipSummary = ask.kind === "ship" ? parseStoredShipSummary(ask.shipData, ask.head) : null;
+  const ship = shipSummary === null ? null : toShipPreview(shipSummary);
   return {
     kind: "ask",
     key: `ask:${ask.id}`,
@@ -142,6 +145,10 @@ function askItem(ask: Ask): AskItem {
     task: ask.taskKey,
     since: ask.askedAt,
     answer: ask.answer,
+    ...(ask.head === null ? {} : { head: ask.head }),
+    ...(ask.verdict === null ? {} : { verdict: ask.verdict }),
+    ...(ask.shipPath === null ? {} : { shipPath: ask.shipPath }),
+    ...(ship === null ? {} : { ship }),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,
   };
