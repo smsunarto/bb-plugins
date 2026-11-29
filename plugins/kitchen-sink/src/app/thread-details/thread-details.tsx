@@ -283,8 +283,10 @@ function ShareThreadInfoRowContent({ threadId }: ExperimentalThreadInfoProps) {
         variant="plain"
         size="sm"
         iconPosition="end"
-        iconClassName="size-3.5 shrink-0 text-muted-foreground max-md:pointer-coarse:size-4"
-        className="h-auto min-w-0 justify-start gap-1.5 border-0 px-0 py-0 text-left text-[length:inherit] font-normal leading-[inherit] text-foreground hover:text-foreground/80 max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:-my-2.5 max-md:pointer-coarse:py-2"
+        iconClassName="shrink-0 text-muted-foreground"
+        // The Button sizes its glyph by descendant rule, which beats a class on the
+        // glyph: size it from here, at the 12px of the panel's other row icons.
+        className="h-auto min-w-0 justify-start gap-1.5 border-0 px-0 py-0 text-left text-[length:inherit] font-normal leading-[inherit] text-foreground hover:text-foreground/80 [&_svg]:size-3 max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:-my-2.5 max-md:pointer-coarse:py-2 max-md:pointer-coarse:[&_svg]:size-4"
       >
         <span className="truncate">Share thread link</span>
       </ShareButton>

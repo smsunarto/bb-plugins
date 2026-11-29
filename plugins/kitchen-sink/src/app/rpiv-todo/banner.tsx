@@ -39,8 +39,9 @@ function StatusGlyph({ status }: { status: TodoItem["status"] }) {
     return <CheckIcon className="rpiv-todo-icon text-muted-foreground" />;
   }
   if (status === "in_progress") {
-    // The card's ink is foreground, which the in-progress row's text also uses.
-    return <Spinner className="mt-0.5" />;
+    // The card's ink is foreground, which the in-progress row's text also uses. It takes
+    // the other glyphs' size and no margin, so it sits where they do in a row.
+    return <Spinner className="rpiv-todo-icon" />;
   }
   return <SquareIcon className="rpiv-todo-icon text-muted-foreground" />;
 }
