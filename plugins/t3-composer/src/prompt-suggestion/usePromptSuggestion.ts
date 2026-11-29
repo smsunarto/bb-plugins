@@ -136,21 +136,23 @@ export interface UsePromptSuggestionArgs {
 }
 
 /**
- * Single transition gate: hides cached `query.data` synchronously on `running → idle` or a thread
- * switch until one fresh read completes, without cancelling an already in-flight TanStack fetch
- * and without blinking an already-visible suggestion during unrelated background refetches.
+ * Single transition gate: hides cached `query.data` synchronously on mount, `running → idle`, or
+ * a thread switch until one fresh read completes, without cancelling an already in-flight TanStack
+ * fetch and without blinking an already-visible suggestion during unrelated background refetches.
  */
-function useAwaitingFreshSuggestion(
+export function useAwaitingFreshSuggestion(
   threadId: string | null,
   isRunning: boolean,
   queryEnabled: boolean,
   isFetching: boolean,
   refetch: () => Promise<void>,
 ): boolean {
+  // Start unsettled on mount: BB remounts the composer per thread (`key={thread.id}`), so cached
+  // data from an earlier turn must stay hidden until the first read completes.
   const [transition, setTransition] = useState({
     threadId,
     isRunning,
-    id: 0,
+    id: 1,
     settledId: 0,
   });
   const observedFetchIdRef = useRef(0);

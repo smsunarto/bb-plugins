@@ -62,4 +62,13 @@ describe("the action row on touch screens", () => {
   it("keeps the row on one line", () => {
     expect(declared(["[data-t3-composer-controls]"], "flex-wrap")).toBe("nowrap");
   });
+
+  it("gives the prompt-suggestion Use button a 44x48+ target matching the touch row height", () => {
+    const accept = ["[data-prompt-suggestion-accept]"];
+    const pill = ["[data-prompt-suggestion-accept-pill]"];
+    expect(declared(accept, "height")).toBe("48px");
+    expect(declared(accept, "min-width")).toBe("44px");
+    expect(declared(accept, "border-radius")).toBe("2px");
+    expect(declared(pill, "height")).toBe("40px");
+  });
 });

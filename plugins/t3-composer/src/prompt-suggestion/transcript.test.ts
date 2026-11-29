@@ -231,6 +231,97 @@ describe("inspectPromptSuggestionTurn and buildPromptSuggestionTranscript", () =
       turnCompleted(6),
     );
     expect(inspectPromptSuggestionTurn(retriedAgentTurn)).toEqual({ status: "ineligible" });
+
+    // Retry row with only agent-only blocks (as BB sends on auto-retry) falls back to the
+    // originating user request's visible text.
+    const retriedAgentOnlyBlocks = desc(
+      turnRequested(1, "turn 1"),
+      turnCompleted(2),
+      turnRequested(3, "original visible user prompt", {
+        requestId: "req-user-ao",
+        initiator: "user",
+      }),
+      turnCompleted(4, "failed"),
+      turnRequested(5, "", {
+        requestId: "req-retry-ao",
+        retryOfRequestId: "req-user-ao",
+        initiator: "system",
+        senderThreadId: null,
+        input: [{ type: "text", text: "Please continue.", visibility: "agent-only" }],
+      }),
+      turnCompleted(6),
+    );
+    expect(inspectPromptSuggestionTurn(retriedAgentOnlyBlocks)).toEqual({
+      status: "ready",
+      turn: { turnKey: "6", lastUserMessage: "original visible user prompt" },
+    });
+
+    // A non-BB retry row carrying a foreign plugin origin must not inherit the user's authorship.
+    const foreignRetry = desc(
+      turnRequested(1, "turn 1"),
+      turnCompleted(2),
+      turnRequested(3, "user turn", { requestId: "req-user-f", initiator: "user" }),
+      turnCompleted(4, "failed"),
+      turnRequested(5, "plugin retry", {
+        requestId: "req-retry-f",
+        retryOfRequestId: "req-user-f",
+        initiator: "system",
+        originPluginId: "automations",
+      }),
+      turnCompleted(6),
+    );
+    expect(inspectPromptSuggestionTurn(foreignRetry)).toEqual({ status: "ineligible" });
+  });
+
+  it("falls back to an earlier user request in the same turn after an image-only user steer, while rejecting steered agent tells", async () => {
+    const imageSteerSamePage = desc(
+      turnRequested(1, "turn 1"),
+      turnCompleted(2),
+      turnRequested(3, "inspect the failing modal"),
+      turnRequested(4, ""),
+      turnCompleted(5),
+    );
+    expect(inspectPromptSuggestionTurn(imageSteerSamePage)).toEqual({
+      status: "ready",
+      turn: { turnKey: "5", lastUserMessage: "inspect the failing modal" },
+    });
+
+    // Multi-page image-only steer: page 1 has only the steer and turn/completed; page 2 has the text.
+    const listEvents = vi.fn(
+      async ({ beforeSeq, limit }: { beforeSeq?: string; limit: string }) => {
+        const filtered = beforeSeq
+          ? imageSteerSamePage.filter((row) => row.seq < Number(beforeSeq))
+          : imageSteerSamePage;
+        return filtered.slice(0, Number(limit));
+      },
+    );
+    expect(await fetchPromptSuggestionTurn(listEvents, "thr-1", { pageSize: 2 })).toEqual({
+      turnKey: "5",
+      lastUserMessage: "inspect the failing modal",
+    });
+    expect(listEvents.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    // An agent tell steered into a user turn still disqualifies the turn.
+    const agentSteer = desc(
+      turnRequested(1, "turn 1"),
+      turnCompleted(2),
+      turnRequested(3, "fix it"),
+      turnRequested(4, "child done", { initiator: "agent", senderThreadId: "thr-child" }),
+      turnCompleted(5),
+    );
+    expect(inspectPromptSuggestionTurn(agentSteer)).toEqual({ status: "ineligible" });
+  });
+
+  it("requires a prior completed turn (a failed first turn does not count toward the 2-turn gate)", async () => {
+    const failedFirstThenCompleted = desc(
+      turnRequested(1, "turn 1"),
+      turnCompleted(2, "failed"),
+      turnRequested(3, "turn 2"),
+      turnCompleted(4, "completed"),
+    );
+    expect(inspectPromptSuggestionTurn(failedFirstThenCompleted)).toEqual({ status: "need_more" });
+    const listEvents = vi.fn(async () => failedFirstThenCompleted);
+    expect(await fetchPromptSuggestionTurn(listEvents, "thr-1")).toBeNull();
   });
 
   it("omits agent-only input blocks from the user message", () => {

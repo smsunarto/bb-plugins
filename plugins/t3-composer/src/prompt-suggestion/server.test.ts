@@ -508,17 +508,13 @@ describe("registerPromptSuggestions", () => {
     });
   });
 
-  it("caps aborted retries at one retry per turnKey across repeated active→idle cycles", async () => {
-    const resolvers: Array<() => void> = [];
-    const { harness, generate } = await setupServer({
+  it("caps aborted retries at one retry per turnKey and resets the retry budget on a new turnKey", async () => {
+    const { harness, generate, eventsByThread } = await setupServer({
       generator: {
         generate: async (_ctx, { signal }) => {
           await new Promise<void>((resolve) => {
             if (signal.aborted) resolve();
-            else {
-              signal.addEventListener("abort", () => resolve(), { once: true });
-              resolvers.push(resolve);
-            }
+            else signal.addEventListener("abort", () => resolve(), { once: true });
           });
           return { text: null };
         },
@@ -532,7 +528,7 @@ describe("registerPromptSuggestions", () => {
       parentThreadId: null,
     });
 
-    for (let cycle = 0; cycle < 5; cycle += 1) {
+    const runAbortedCycle = async () => {
       await harness.behavior.emitThreadEvent("thread.idle", {
         thread: idleThread,
         lastAssistantText: "Done with the fix.",
@@ -541,10 +537,53 @@ describe("registerPromptSuggestions", () => {
       await flushMicrotasks();
       await harness.behavior.emitThreadEvent("thread.active", { thread: activeThread });
       await flushMicrotasks();
-    }
+    };
 
-    // Initial attempt + 1 retry = 2 runs max, even across 5 abort cycles on the same turnKey.
+    for (let cycle = 0; cycle < 4; cycle += 1) {
+      await runAbortedCycle();
+    }
+    // Initial attempt + 1 retry = 2 runs max on turnKey "6".
     expect(generate).toHaveBeenCalledTimes(2);
+
+    // Advancing to a new turnKey resets the aborted-retry counter (allowing initial + 1 retry).
+    eventsByThread["thr-1"] = twoTurnEvents("thr-1", 10);
+    for (let cycle = 0; cycle < 4; cycle += 1) {
+      await runAbortedCycle();
+    }
+    expect(generate).toHaveBeenCalledTimes(4);
+  });
+
+  it("invalidates a thread's tag when it is evicted from the bounded pending queue", async () => {
+    let releaseFirst!: () => void;
+    const { harness } = await setupServer({
+      generator: {
+        generate: async (ctx) => {
+          if (ctx.threadId === "thr-a") {
+            await new Promise<void>((resolve) => {
+              releaseFirst = resolve;
+            });
+          }
+          return { text: `Next for ${ctx.threadId}` };
+        },
+      },
+    });
+    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-a" });
+    await flushMicrotasks();
+
+    const invalidationsBefore = harness.inspection.experimental_rpcInvalidations.length;
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-b" });
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-c" });
+    // Queue cap is 2: queueing thr-d evicts thr-b and invalidates its tag.
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-d" });
+
+    expect(
+      harness.inspection.experimental_rpcInvalidations.slice(invalidationsBefore),
+    ).toContainEqual([promptSuggestionTag("thr-b")]);
+
+    releaseFirst();
+    await flushMicrotasks();
   });
 
   it("invalidates all suggestion queries, clears stored assistant text on disable, and bounds LRU", async () => {

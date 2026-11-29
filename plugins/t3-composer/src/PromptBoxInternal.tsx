@@ -82,6 +82,7 @@ import {
   promptSuggestionToAccept,
   usePromptSuggestion,
 } from "./prompt-suggestion/usePromptSuggestion";
+import { PromptSuggestionAcceptButton } from "./prompt-suggestion/PromptSuggestionOverlay";
 import { areDraftsEqual, isDraftEmpty } from "./composer-draft";
 import {
   commandMentionTarget,
@@ -3331,8 +3332,6 @@ export function PromptBoxInternal({
               layout={surface === "new-thread" ? "root-compose" : "thread"}
               resolveMentionLink={mentionResolveLink}
               promptSuggestion={offeredPromptSuggestion}
-              isPointerCoarse={isPointerCoarse}
-              onAcceptPromptSuggestion={handleAcceptOfferedPromptSuggestion}
             />
           </div>
 
@@ -3449,6 +3448,12 @@ export function PromptBoxInternal({
                     />
                   </span>
                   {compactBeforeSend}
+                  {!showCompactLayout && offeredPromptSuggestion !== null ? (
+                    <PromptSuggestionAcceptButton
+                      isPointerCoarse={isPointerCoarse}
+                      onAccept={handleAcceptOfferedPromptSuggestion}
+                    />
+                  ) : null}
                   {!showCompactLayout || showCompactVoiceAction ? (
                     <>
                       {voice && !showVoiceActionGroup && (!showVoiceAsPrimaryAction || showStop) ? (

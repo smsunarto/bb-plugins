@@ -251,7 +251,10 @@ class PromptSuggestionController {
     if (existingIndex !== -1) this.pendingQueue.splice(existingIndex, 1);
     this.pendingQueue.push(threadId);
     while (this.pendingQueue.length > MAX_PENDING_QUEUE) {
-      this.pendingQueue.shift();
+      const evicted = this.pendingQueue.shift();
+      if (evicted !== undefined) {
+        this.invalidateThread(evicted);
+      }
     }
     this.drainQueue();
   }

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -23,6 +24,7 @@ import {
   promptSuggestionToAccept,
   resetDismissedPromptSuggestionsForTest,
   shouldQueryPromptSuggestion,
+  useAwaitingFreshSuggestion,
   type PromptSuggestionGate,
 } from "./usePromptSuggestion";
 
@@ -503,48 +505,234 @@ describe("t3-composer prompt suggestion UI", () => {
     });
   });
 
-  it("hides the visible overlay as soon as the user types into the empty composer", async () => {
+  it("hides both the ghost text and action-row accept button as soon as the user types", async () => {
     const { rendered } = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
     });
 
-    await waitFor(() => {
-      expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
-        "run the tests",
-      );
+    const overlay = await waitFor(() => {
+      const node = rendered.container.querySelector("[data-prompt-suggestion]");
+      expect(node?.textContent).toContain("run the tests");
+      return node as HTMLElement;
     });
+    // The accept control lives in the action row, never inside the editor ghost overlay.
+    expect(overlay.querySelector("button")).toBeNull();
+    const actionRow = rendered.container.querySelector("[data-promptbox-action-row]");
+    const tabButton = actionRow?.querySelector('[data-prompt-suggestion-accept="tab"]');
+    expect(tabButton?.textContent).toBe("⇥ Tab");
 
     await rendered.setComposerText("h");
 
     await waitFor(() => {
       expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+      expect(rendered.container.querySelector("[data-prompt-suggestion-accept]")).toBeNull();
     });
   });
 
-  it("renders a 44x44 tap-to-accept control on touch-only devices inside a zero-growth anchor", async () => {
+  it("renders the 44x44 Use button in the action row on coarse pointers and accepts on tap", async () => {
     const { rendered } = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
       pointerCoarse: true,
     });
 
+    const actionRow = rendered.container.querySelector("[data-promptbox-action-row]");
     const tapButton = await waitFor(() => {
-      const btn = rendered.container.querySelector(
+      const btn = actionRow?.querySelector(
         '[data-prompt-suggestion-accept="tap"]',
       ) as HTMLButtonElement | null;
       expect(btn).not.toBeNull();
       return btn!;
     });
 
+    expect(rendered.container.querySelector("[data-prompt-suggestion] button")).toBeNull();
+    expect(tapButton.textContent).toBe("Use");
     expect(tapButton.className).toContain("min-h-11");
     expect(tapButton.className).toContain("min-w-11");
-    expect(tapButton.className).toContain("absolute");
 
     fireEvent.click(tapButton);
     await waitFor(() => {
       expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+      expect(rendered.container.querySelector("[data-prompt-suggestion-accept]")).toBeNull();
       expect(rendered.container.querySelector(".ProseMirror")?.textContent).toBe("run the tests");
+    });
+  });
+
+  it("does not flash cached suggestion data after a keyed remount (with or without prior invalidation)", async () => {
+    for (const variant of ["no-invalidate", "invalidate-while-unmounted"] as const) {
+      resetDismissedPromptSuggestionsForTest();
+      let respond: () => Promise<PromptSuggestion | null> = async () => sampleSuggestion;
+      const app = await loadPluginApp(() => import("../../app"));
+      const slot = app.composers[0]!;
+      const scope: PluginComposerScope = { kind: "thread", threadId: "thr-1" };
+      const composerRenderer = makeComposerRenderer(scope);
+      const rpcSpy = vi.fn(async () => ({ suggestion: await respond() }));
+
+      const rendered = renderSlot(
+        slot,
+        {},
+        {
+          settings: { [PROMPT_SUGGESTIONS_SETTING_KEY]: true },
+          composer: { scope, text: "" },
+          composerRenderer,
+          rpc: {
+            starredModels: () => ({ models: [] }),
+            inlinePrompts: () => ({ names: [] }),
+            promptSuggestion: rpcSpy,
+          },
+        },
+      );
+
+      await waitFor(() => {
+        expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
+          "run the tests",
+        );
+      });
+
+      // Turn starts running, then user switches away so the composer subtree unmounts.
+      (composerRenderer as { input: ExperimentalComposerInput }).input = {
+        ...composerRenderer.input,
+        submission: { ...composerRenderer.input.submission, isRunning: true },
+      };
+      await act(async () => {
+        rendered.rerender(createElement(slot.component, {}));
+      });
+      await act(async () => {
+        rendered.rerender(createElement("div", {}));
+      });
+
+      // Turn finishes while unmounted; next read resolves slowly with null.
+      let release!: () => void;
+      respond = () =>
+        new Promise((resolve) => {
+          release = () => resolve(null);
+        });
+      if (variant === "invalidate-while-unmounted") {
+        await rendered.experimental_invalidateRpc([promptSuggestionTag("thr-1")]);
+      }
+      (composerRenderer as { input: ExperimentalComposerInput }).input = {
+        ...composerRenderer.input,
+        submission: { ...composerRenderer.input.submission, isRunning: false },
+      };
+
+      const callsBefore = rpcSpy.mock.calls.length;
+      await act(async () => {
+        rendered.rerender(createElement(slot.component, { key: `remount-${variant}` }));
+      });
+      await waitMacrotask();
+
+      expect(rpcSpy.mock.calls.length - callsBefore).toBe(1);
+      expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+      expect(rendered.container.querySelector("[data-prompt-suggestion-accept]")).toBeNull();
+
+      await act(async () => {
+        release();
+      });
+      await waitFor(() => {
+        expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+      });
+      rendered.unmount();
+    }
+  });
+
+  it("forces a fresh read via explicit refetch when TanStack Query staleTime keeps cached data fresh", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 2_000 } },
+    });
+    let callIndex = 0;
+    let releaseFetch: ((value: PromptSuggestion | null) => void) | null = null;
+    const queryFn = vi.fn(async () => {
+      callIndex += 1;
+      if (callIndex === 1) return sampleSuggestion;
+      return await new Promise<PromptSuggestion | null>((resolve) => {
+        releaseFetch = resolve;
+      });
+    });
+
+    function Probe({ threadId, isRunning }: { threadId: string; isRunning: boolean }) {
+      const enabled = !isRunning;
+      const query = useQuery({
+        queryKey: ["promptSuggestion", threadId],
+        queryFn,
+        enabled,
+      });
+      const awaiting = useAwaitingFreshSuggestion(
+        threadId,
+        isRunning,
+        enabled,
+        query.isFetching,
+        async () => {
+          await query.refetch();
+        },
+      );
+      const visible = !awaiting && !isRunning ? (query.data?.text ?? "") : "";
+      return createElement("div", { "data-probe": "" }, visible);
+    }
+
+    const rendered = render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(Probe, { key: "m1", threadId: "thr-1", isRunning: false }),
+      ),
+    );
+    const text = () => rendered.container.querySelector("[data-probe]")?.textContent ?? "";
+
+    await waitFor(() => {
+      expect(text()).toBe("run the tests");
+    });
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    // 1. Quick running -> idle transition within staleTime: TanStack considers the cached entry
+    // fresh (isFetching stays false), so the explicit refetch() branch must fire once and keep
+    // stale data hidden until it lands.
+    rendered.rerender(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(Probe, { key: "m1", threadId: "thr-1", isRunning: true }),
+      ),
+    );
+    rendered.rerender(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(Probe, { key: "m1", threadId: "thr-1", isRunning: false }),
+      ),
+    );
+    await waitMacrotask();
+
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(text()).toBe("");
+
+    await act(async () => {
+      releaseFetch?.({ threadId: "thr-1", turnKey: "14", text: "fresh after staleTime" });
+    });
+    await waitFor(() => {
+      expect(text()).toBe("fresh after staleTime");
+    });
+
+    // 2. Keyed remount within staleTime: warm cache is fresh on mount, so the explicit refetch()
+    // branch must fire once and prevent any flash of the previous turn's cached text.
+    releaseFetch = null;
+    rendered.rerender(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(Probe, { key: "m2", threadId: "thr-1", isRunning: false }),
+      ),
+    );
+    await waitMacrotask();
+
+    expect(queryFn).toHaveBeenCalledTimes(3);
+    expect(text()).toBe("");
+
+    await act(async () => {
+      releaseFetch?.({ threadId: "thr-1", turnKey: "15", text: "fresh after keyed remount" });
+    });
+    await waitFor(() => {
+      expect(text()).toBe("fresh after keyed remount");
     });
   });
 

@@ -165,21 +165,30 @@ function findLatestCompletedTurn(
   return { status: "need_more" };
 }
 
+function isBbRetryRequest(data: ClientTurnRequestedData): boolean {
+  if (typeof data.retryOfRequestId !== "string" || data.retryOfRequestId.length === 0) {
+    return false;
+  }
+  if (typeof data.originPluginId === "string" && data.originPluginId.length > 0) return false;
+  if (typeof data.senderThreadId === "string" && data.senderThreadId.length > 0) return false;
+  return data.systemMessageKind === undefined || data.systemMessageKind === "unlabeled";
+}
+
 /**
  * Walks `retryOfRequestId` back to the originating turn request so BB auto-retries (which carry
  * `initiator: "system"` and `senderThreadId: null`) inherit the true author: retried user turns
  * stay eligible while retried agent/plugin/system turns stay excluded.
  */
 function resolveOriginatingRequest(
-  latestRequest: ClientTurnRequestedData,
+  request: ClientTurnRequestedData,
   requestsById: ReadonlyMap<string, ClientTurnRequestedData>,
 ):
   | { readonly status: "resolved"; readonly root: ClientTurnRequestedData }
   | { readonly status: "missing_parent" } {
-  let current = latestRequest;
+  let current = request;
   const visited = new Set<string>([current.requestId]);
-  while (typeof current.retryOfRequestId === "string" && current.retryOfRequestId.length > 0) {
-    const parent = requestsById.get(current.retryOfRequestId);
+  while (isBbRetryRequest(current)) {
+    const parent = requestsById.get(current.retryOfRequestId!);
     if (!parent) return { status: "missing_parent" };
     if (visited.has(parent.requestId)) break;
     visited.add(parent.requestId);
@@ -189,13 +198,14 @@ function resolveOriginatingRequest(
 }
 
 function scanPriorEvents(olderEvents: readonly PromptSuggestionThreadEventRow[]): {
-  readonly latestRequest: ClientTurnRequestedData | null;
+  readonly latestTurnRequests: readonly ClientTurnRequestedData[];
   readonly requestsById: Map<string, ClientTurnRequestedData>;
   readonly hasPriorCompletedTurn: boolean;
+  readonly inLatestTurn: boolean;
   readonly crossedWithoutRequest: boolean;
 } {
   let inLatestTurn = true;
-  let latestRequest: ClientTurnRequestedData | null = null;
+  const latestTurnRequests: ClientTurnRequestedData[] = [];
   let hasPriorCompletedTurn = false;
   let crossedWithoutRequest = false;
   const requestsById = new Map<string, ClientTurnRequestedData>();
@@ -205,14 +215,14 @@ function scanPriorEvents(olderEvents: readonly PromptSuggestionThreadEventRow[])
       if (typeof row.data.requestId === "string" && row.data.requestId.length > 0) {
         requestsById.set(row.data.requestId, row.data);
       }
-      if (inLatestTurn && latestRequest === null) {
-        latestRequest = row.data;
+      if (inLatestTurn) {
+        latestTurnRequests.push(row.data);
       }
       continue;
     }
 
     if (row.type === "turn/completed") {
-      if (inLatestTurn && latestRequest === null) {
+      if (inLatestTurn && latestTurnRequests.length === 0) {
         crossedWithoutRequest = true;
       }
       inLatestTurn = false;
@@ -222,7 +232,43 @@ function scanPriorEvents(olderEvents: readonly PromptSuggestionThreadEventRow[])
     }
   }
 
-  return { latestRequest, requestsById, hasPriorCompletedTurn, crossedWithoutRequest };
+  return {
+    latestTurnRequests,
+    requestsById,
+    hasPriorCompletedTurn,
+    inLatestTurn,
+    crossedWithoutRequest,
+  };
+}
+
+function resolveLatestTurnUserText(
+  latestTurnRequests: readonly ClientTurnRequestedData[],
+  requestsById: ReadonlyMap<string, ClientTurnRequestedData>,
+):
+  | { readonly status: "found"; readonly text: string }
+  | { readonly status: "empty" }
+  | { readonly status: "ineligible" }
+  | { readonly status: "missing_parent" } {
+  const newestRequest = latestTurnRequests[0];
+  if (!newestRequest) return { status: "empty" };
+
+  const newestOrigin = resolveOriginatingRequest(newestRequest, requestsById);
+  if (newestOrigin.status === "missing_parent") return { status: "missing_parent" };
+  if (isNonUserTurnRequest(newestOrigin.root)) return { status: "ineligible" };
+
+  const newestText = joinTextBlocks(newestRequest.input) || joinTextBlocks(newestOrigin.root.input);
+  if (newestText.length > 0) return { status: "found", text: newestText };
+
+  // Image-only user steer: fall back to the newest earlier user request in the same turn with text.
+  for (let index = 1; index < latestTurnRequests.length; index += 1) {
+    const candidate = latestTurnRequests[index]!;
+    const origin = resolveOriginatingRequest(candidate, requestsById);
+    if (origin.status === "missing_parent") return { status: "missing_parent" };
+    if (isNonUserTurnRequest(origin.root)) continue;
+    const candidateText = joinTextBlocks(candidate.input) || joinTextBlocks(origin.root.input);
+    if (candidateText.length > 0) return { status: "found", text: candidateText };
+  }
+  return { status: "empty" };
 }
 
 /**
@@ -250,21 +296,21 @@ export function inspectPromptSuggestionTurn(
 
   const prior = scanPriorEvents(rows.slice(latest.index + 1));
   if (prior.crossedWithoutRequest) return { status: "ineligible" };
-  if (prior.latestRequest === null) return unresolved;
+  if (prior.latestTurnRequests.length === 0) return unresolved;
 
-  const origin = resolveOriginatingRequest(prior.latestRequest, prior.requestsById);
-  if (origin.status === "missing_parent") return unresolved;
-  if (isNonUserTurnRequest(origin.root)) return { status: "ineligible" };
-
-  const text = joinTextBlocks(prior.latestRequest.input) || joinTextBlocks(origin.root.input);
-  if (text.length === 0) return { status: "ineligible" };
+  const userText = resolveLatestTurnUserText(prior.latestTurnRequests, prior.requestsById);
+  if (userText.status === "missing_parent") return unresolved;
+  if (userText.status === "ineligible") return { status: "ineligible" };
+  if (userText.status === "empty") {
+    return prior.inLatestTurn ? unresolved : { status: "ineligible" };
+  }
   if (!prior.hasPriorCompletedTurn) return unresolved;
 
   return {
     status: "ready",
     turn: {
       turnKey: String(latest.seq),
-      lastUserMessage: truncateHead(text, maxUserChars),
+      lastUserMessage: truncateHead(userText.text, maxUserChars),
     },
   };
 }

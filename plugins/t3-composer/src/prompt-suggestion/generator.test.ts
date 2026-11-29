@@ -204,13 +204,49 @@ describe("instructions, args, input delimiters, and env allowlist", () => {
     const resolved = await resolveClaudeExecutable({ PATH: linkDir, HOME: root });
     expect(resolved).toBe(symlinkBin);
   });
+
+  it("preserves symlinked ancestor directories (such as macOS /var -> /private/var) for plain and mise binaries", async () => {
+    const outer = makeTempDir("t3-composer-symlink-parent-");
+    const realBase = join(outer, "real-base");
+    const linkBase = join(outer, "link-base");
+    const plainBinDir = join(realBase, "bin");
+    const miseShimsDir = join(realBase, "mise", "shims");
+    const miseInstallDir = join(realBase, "mise", "installs", "claude", "latest");
+    mkdirSync(plainBinDir, { recursive: true });
+    mkdirSync(miseShimsDir, { recursive: true });
+    mkdirSync(miseInstallDir, { recursive: true });
+    symlinkSync(realBase, linkBase);
+
+    const plainReal = join(plainBinDir, "claude");
+    writeFileSync(plainReal, "#!/bin/sh\necho ok\n", "utf8");
+    chmodSync(plainReal, 0o755);
+
+    const fakeMise = join(plainBinDir, "mise");
+    writeFileSync(fakeMise, "#!/bin/sh\nexit 1\n", "utf8");
+    chmodSync(fakeMise, 0o755);
+
+    const miseClaudeReal = join(miseInstallDir, "claude");
+    writeFileSync(miseClaudeReal, "#!/bin/sh\necho ok\n", "utf8");
+    chmodSync(miseClaudeReal, 0o755);
+    symlinkSync(fakeMise, join(miseShimsDir, "claude"));
+
+    expect(await resolveClaudeExecutable({ PATH: join(linkBase, "bin"), HOME: linkBase })).toBe(
+      join(linkBase, "bin", "claude"),
+    );
+    expect(
+      await resolveClaudeExecutable({
+        PATH: `${join(linkBase, "mise", "shims")}${delimiter}${join(linkBase, "bin")}`,
+        HOME: linkBase,
+      }),
+    ).toBe(join(linkBase, "mise", "installs", "claude", "latest", "claude"));
+  });
 });
 
 describe("normalizeSuggestedPrompt and parseClaudeJsonOutput", () => {
-  it("strips surrounding quotes, zero-width/bidi controls, and collapses whitespace", () => {
-    expect(normalizeSuggestedPrompt('  "\u200BRun the\u202E full test suite\nnow\uFEFF"  ')).toBe(
-      "Run the full test suite now",
-    );
+  it("strips C0/DEL/C1 controls, invisible bidi/tag characters, and quotes while preserving joined emoji and VS16", () => {
+    const raw =
+      '  "\u0007\u200BRun\u007F the\u0085\u009B\u202E full\u061C test\u{E0001} suite 👨‍👩‍👧 ❤️\nnow\uFEFF"  ';
+    expect(normalizeSuggestedPrompt(raw)).toBe("Run the full test suite 👨‍👩‍👧 ❤️ now");
   });
 
   it("drops empty, meta-refusal, delegated-echo, and overly long outputs", () => {

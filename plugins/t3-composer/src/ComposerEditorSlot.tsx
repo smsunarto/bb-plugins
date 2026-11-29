@@ -32,8 +32,6 @@ export function ComposerEditorSlot({
   layout,
   resolveMentionLink,
   promptSuggestion = null,
-  isPointerCoarse = false,
-  onAcceptPromptSuggestion,
 }: {
   editor: Editor | null;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
@@ -43,8 +41,6 @@ export function ComposerEditorSlot({
   layout: ComposerEditorLayout;
   resolveMentionLink: PromptMentionLinkResolver | undefined;
   promptSuggestion?: string | null;
-  isPointerCoarse?: boolean;
-  onAcceptPromptSuggestion?: () => void;
 }) {
   return (
     <div
@@ -96,12 +92,8 @@ export function ComposerEditorSlot({
               "[&_.ProseMirror_p.is-editor-empty:first-child::before]:opacity-70",
             )}
           />
-          {promptSuggestion !== null && onAcceptPromptSuggestion ? (
-            <PromptSuggestionOverlay
-              suggestion={promptSuggestion}
-              isPointerCoarse={isPointerCoarse}
-              onAccept={onAcceptPromptSuggestion}
-            />
+          {promptSuggestion !== null ? (
+            <PromptSuggestionOverlay suggestion={promptSuggestion} />
           ) : null}
         </div>
       </PromptMentionLinkContext.Provider>
