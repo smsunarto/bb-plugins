@@ -1,9 +1,13 @@
 import * as React from "react";
 
 import { canShare, fitSharePayload, share, type SharePayload } from "../../lib/native-shell";
-import { cn } from "../../lib/utils";
 import { Button, type ButtonProps } from "./button";
 
+/**
+ * Share glyph matching BB's Hugeicons stroke-rounded icon set (exact paths from
+ * Hugeicons `Share03Icon`, strokeWidth 1.5, viewBox 0 0 24 24) because BB's
+ * host `Icon` component has no built-in Share glyph yet.
+ */
 export function ShareIcon({ className }: { className?: string }) {
   return (
     <svg
@@ -24,8 +28,21 @@ export function ShareIcon({ className }: { className?: string }) {
   );
 }
 
+/**
+ * Resolve a share handler once per mount and fit `payload` once. Returns `null`
+ * when sharing is unavailable or `payload` has neither text nor an http(s) URL.
+ */
+export function useShareAction(payload: SharePayload | null | undefined): (() => void) | null {
+  const available = React.useMemo(() => canShare(), []);
+  const fitted = React.useMemo(
+    () => (available && payload ? fitSharePayload(payload) : null),
+    [available, payload],
+  );
+  return React.useMemo(() => (fitted === null ? null : () => void share(fitted)), [fitted]);
+}
+
 export interface ShareButtonProps extends Omit<ButtonProps, "asChild"> {
-  /** Payload to share; fitted to bridge limits before rendering. Omitted or empty payloads hide the button. */
+  /** Payload to share; fitted to bridge limits once before rendering. Omitted or empty payloads hide the button. */
   payload: SharePayload | null | undefined;
   /** Accessible name for an icon-only Share button (when `children` is omitted). */
   label?: string;
@@ -52,12 +69,8 @@ export const ShareButton = React.forwardRef<HTMLButtonElement, ShareButtonProps>
     },
     ref,
   ) {
-    const available = React.useMemo(() => canShare(), []);
-    const fitted = React.useMemo(
-      () => (available && payload ? fitSharePayload(payload) : null),
-      [available, payload],
-    );
-    if (fitted === null) return null;
+    const onShare = useShareAction(payload);
+    if (onShare === null) return null;
 
     const resolvedSize = size ?? (children === undefined ? "icon" : "sm");
     return (
@@ -67,10 +80,10 @@ export const ShareButton = React.forwardRef<HTMLButtonElement, ShareButtonProps>
         variant={variant}
         size={resolvedSize}
         aria-label={children === undefined ? (props["aria-label"] ?? label) : props["aria-label"]}
-        className={cn(className)}
+        className={className}
         onClick={(event) => {
           onClick?.(event);
-          if (!event.defaultPrevented) void share(fitted);
+          if (!event.defaultPrevented) onShare();
         }}
         {...props}
       >

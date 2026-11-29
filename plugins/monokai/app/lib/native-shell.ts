@@ -193,42 +193,16 @@ export function hasCapability(capability: NativeCapability): boolean {
   return bridge !== null && bridgeHasCapability(bridge, capability);
 }
 
-let cachedShareEnv:
-  | {
-      bridge: NativeBridge | null;
-      capabilities: unknown;
-      capabilitiesLength: number;
-      request: unknown;
-      webShare: unknown;
-      result: boolean;
-    }
-  | undefined;
-
 /**
  * Whether sharing is available in the current environment — either through
  * the mobile shell bridge's `share` capability (with `request`) or the Web
- * Share API. Cached for the current bridge/navigator state so render paths
- * do not allocate on every call.
+ * Share API.
  */
 export function canShare(): boolean {
-  const bridge = readBridge();
-  const capabilities = bridge?.capabilities;
-  const capabilitiesLength = Array.isArray(capabilities) ? capabilities.length : -1;
-  const request = bridge?.request;
-  const webShare = typeof navigator !== "undefined" ? navigator.share : undefined;
-  if (
-    cachedShareEnv !== undefined &&
-    cachedShareEnv.bridge === bridge &&
-    cachedShareEnv.capabilities === capabilities &&
-    cachedShareEnv.capabilitiesLength === capabilitiesLength &&
-    cachedShareEnv.request === request &&
-    cachedShareEnv.webShare === webShare
-  ) {
-    return cachedShareEnv.result;
-  }
-  const result = hasBridgeShare(bridge) || typeof webShare === "function";
-  cachedShareEnv = { bridge, capabilities, capabilitiesLength, request, webShare, result };
-  return result;
+  return (
+    hasBridgeShare(readBridge()) ||
+    (typeof navigator !== "undefined" && typeof navigator.share === "function")
+  );
 }
 
 /**

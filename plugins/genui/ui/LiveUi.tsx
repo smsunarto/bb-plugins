@@ -21,7 +21,6 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { RenderNodes } from "./render";
 import { useReservedHeight } from "./reservedHeight";
 import { AnswersContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
-import { PageThreadShareProvider } from "./share";
 import { openableLink } from "./components/action-logic";
 import { HintProvider } from "./components/inputs";
 import { EntranceContext, newStreamCadence, trackStream, useMotionScope } from "./components/motion";
@@ -276,23 +275,21 @@ export function LiveUi({
   const preview = answers.target === "gallery" ? answersText([...answers.staged.values()]) : null;
   return (
     <UiRuntimeContext value={runtime}>
-      <PageThreadShareProvider>
-        <AnswersContext value={answers}>
-          <EntranceContext value={entrance}>
-            <HintProvider>
-              <Frame source={source} diagnostics={[...compileDiagnostics, ...diagnostics]} files={files} gallery={gallery}>
-                {/* Holds the height this block last settled at while what it reads arrives (reservedHeight.ts). */}
-                <div ref={blockRoot} onClickCapture={notePress} onKeyDownCapture={notePress} style={minHeight === undefined ? undefined : { minHeight }}>
-                  <div ref={content} className="flex flex-col gap-3">
-                    {tree}
-                  </div>
+      <AnswersContext value={answers}>
+        <EntranceContext value={entrance}>
+          <HintProvider>
+            <Frame source={source} diagnostics={[...compileDiagnostics, ...diagnostics]} files={files} gallery={gallery}>
+              {/* Holds the height this block last settled at while what it reads arrives (reservedHeight.ts). */}
+              <div ref={blockRoot} onClickCapture={notePress} onKeyDownCapture={notePress} style={minHeight === undefined ? undefined : { minHeight }}>
+                <div ref={content} className="flex flex-col gap-3">
+                  {tree}
                 </div>
-                {preview === null ? null : <AnswersPreview text={preview} />}
-              </Frame>
-            </HintProvider>
-          </EntranceContext>
-        </AnswersContext>
-      </PageThreadShareProvider>
+              </div>
+              {preview === null ? null : <AnswersPreview text={preview} />}
+            </Frame>
+          </HintProvider>
+        </EntranceContext>
+      </AnswersContext>
     </UiRuntimeContext>
   );
 }
