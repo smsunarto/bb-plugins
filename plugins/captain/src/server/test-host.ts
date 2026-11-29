@@ -127,7 +127,35 @@ export type FakeOptions = {
 };
 
 /** One provider as bb's `providers.list` reports it, in the fields Captain reads. */
-export type FakeProvider = { id: string; available: boolean; permissionModes: string[] };
+export type FakeProvider = {
+  id: string;
+  available: boolean;
+  permissionModes: string[];
+  reportsHealth?: boolean;
+};
+
+/** One provider as bb's `providers.catalog` reports it, in the fields Captain reads. */
+export type FakeProviderCatalogEntry = {
+  id: string;
+  enabled: boolean;
+  pluginEnabled: boolean;
+  pluginName: string;
+};
+
+/** One provider readiness row as bb's `system.providerStates` reports it. */
+export type FakeProviderState = {
+  providerId: string;
+  status:
+    | "ready"
+    | "unauthenticated"
+    | "expired"
+    | "not_installed"
+    | "unsupported_version"
+    | "unknown";
+  loginCommand?: string | null;
+  localLoginCommand?: string | null;
+  statusMessage?: string | null;
+};
 
 /** Claude Code and Codex take every permission mode; ACP agents such as Antigravity take no `auto`. */
 function defaultProviders(): FakeProvider[] {
@@ -137,6 +165,21 @@ function defaultProviders(): FakeProvider[] {
     { id: "codex", available: true, permissionModes: all },
     { id: "acp-antigravity", available: true, permissionModes: ["accept-edits", "full"] },
   ];
+}
+
+function defaultProviderCatalog(): FakeProviderCatalogEntry[] {
+  return [
+    { id: "claude-code", enabled: true, pluginEnabled: true, pluginName: "Claude Code provider" },
+    { id: "codex", enabled: true, pluginEnabled: true, pluginName: "Codex provider" },
+    { id: "acp-antigravity", enabled: true, pluginEnabled: true, pluginName: "Antigravity (ACP)" },
+  ];
+}
+
+function defaultProviderStates(): FakeProviderState[] {
+  return defaultProviders().map((provider) => ({
+    providerId: provider.id,
+    status: "ready",
+  }));
 }
 
 /** The Account Pooler's `status.get` fields Captain reads; null when the pool is not loaded. */
@@ -371,8 +414,26 @@ export async function captainHost(options: FakeOptions = {}) {
     byHost: Record<string, FakeProvider[] | null>;
     reads: (string | undefined)[];
   } = { value: defaultProviders(), byHost: {}, reads: [] };
+  /**
+   * bb's server-wide provider catalog as `providers.catalog` serves it; null makes the read fail.
+   */
+  const providerCatalog: {
+    value: FakeProviderCatalogEntry[] | null;
+    reads: number;
+  } = { value: defaultProviderCatalog(), reads: 0 };
+  /**
+   * bb's per-machine provider readiness as `system.providerStates` serves it:
+   * `byHost` when it names the machine, else `value`; null makes the read fail.
+   */
+  const providerStates: {
+    value: FakeProviderState[] | null;
+    byHost: Record<string, FakeProviderState[] | null>;
+    reads: { hostId: string | undefined; providerId: string | undefined }[];
+  } = { value: defaultProviderStates(), byHost: {}, reads: [] };
   /** Each bb project's source machines, as `projects.get` serves them; every project lives on the server by default. */
   const projectSources = new Map<string, { hostId: string; isDefault: boolean }[]>();
+  /** Each bb project's kind, as `projects.get` serves it; `"standard"` by default. */
+  const projectKinds = new Map<string, "standard" | "personal">();
   /** Machines `hosts.list` reports as connected. */
   const connectedHosts = new Set<string>([SERVER_HOST]);
   /** bb reads that fail while listed: `hosts.list`, `projects.get`. */
@@ -734,8 +795,63 @@ export async function captainHost(options: FakeOptions = {}) {
     dataDir: root,
     agentSkillIds: manifestSkillIds(),
     sdk: {
-      system: { config: async () => ({ primaryHostId: SERVER_HOST }) as never },
+      system: {
+        config: async () => ({ primaryHostId: SERVER_HOST }) as never,
+        providerStates: async (args) => {
+          const hostId = args?.hostId;
+          const providerId = args?.providerId;
+          providerStates.reads.push({ hostId, providerId });
+          const list =
+            hostId !== undefined && Object.hasOwn(providerStates.byHost, hostId)
+              ? (providerStates.byHost[hostId] ?? null)
+              : providerStates.value;
+          if (list === null) throw new Error("provider states unavailable");
+          const disabled = new Set(
+            (providerCatalog.value ?? [])
+              .filter((entry) => !entry.enabled || !entry.pluginEnabled)
+              .map((entry) => entry.id),
+          );
+          const filtered = list.filter(
+            (entry) =>
+              !disabled.has(entry.providerId) &&
+              (providerId === undefined || entry.providerId === providerId),
+          );
+          return {
+            providers: filtered.map((entry) => ({
+              providerId: entry.providerId,
+              displayName: entry.providerId,
+              status: entry.status,
+              statusMessage: entry.statusMessage ?? null,
+              accountEmail: entry.status === "ready" ? "user@example.com" : null,
+              planLabel: null,
+              installedVersion: entry.status === "not_installed" ? null : "1.0.0",
+              minimumSupportedVersion: null,
+              canInstall: false,
+              canUpdate: false,
+              loginCommand: entry.loginCommand ?? null,
+              localLoginCommand: entry.localLoginCommand ?? null,
+              internal_DO_NOT_USE_guidedSignIn: false,
+              internal_DO_NOT_USE_setupGuidePlanLabel: null,
+            })),
+          } as never;
+        },
+      },
       providers: {
+        catalog: async () => {
+          providerCatalog.reads += 1;
+          if (providerCatalog.value === null) throw new Error("provider catalog unavailable");
+          return providerCatalog.value.map((entry) => ({
+            id: entry.id,
+            displayName: entry.id,
+            pluginId: entry.id,
+            pluginName: entry.pluginName,
+            pluginEnabled: entry.pluginEnabled,
+            enabled: entry.enabled,
+            available: entry.enabled && entry.pluginEnabled,
+            logoUrl: null,
+            info: null,
+          })) as never;
+        },
         list: async (args) => {
           const hostId = args?.hostId;
           providerList.reads.push(hostId);
@@ -744,11 +860,23 @@ export async function captainHost(options: FakeOptions = {}) {
               ? (providerList.byHost[hostId] ?? null)
               : providerList.value;
           if (list === null) throw new Error("provider list unavailable");
-          return list.map((provider) => ({
-            id: provider.id,
-            available: provider.available,
-            capabilities: { permissionModes: provider.permissionModes },
-          })) as never;
+          const disabled = new Set(
+            (providerCatalog.value ?? [])
+              .filter((entry) => !entry.enabled || !entry.pluginEnabled)
+              .map((entry) => entry.id),
+          );
+          return list
+            .filter((provider) => !disabled.has(provider.id))
+            .map((provider) => ({
+              id: provider.id,
+              available: provider.available,
+              capabilities: { permissionModes: provider.permissionModes },
+              maintenance: {
+                health: provider.reportsHealth ?? true,
+                installation: true,
+                usage: true,
+              },
+            })) as never;
         },
         models: async () => {
           providerModels.calls += 1;
@@ -784,7 +912,7 @@ export async function captainHost(options: FakeOptions = {}) {
           return {
             id: projectId,
             name: projectId,
-            kind: "standard",
+            kind: projectKinds.get(projectId) ?? "standard",
             sources: projectSources.get(projectId) ?? [{ hostId: SERVER_HOST, isDefault: true }],
           } as never;
         },
@@ -1102,7 +1230,10 @@ export async function captainHost(options: FakeOptions = {}) {
     threadLists,
     providerModels,
     providerList,
+    providerCatalog,
+    providerStates,
     projectSources,
+    projectKinds,
     connectedHosts,
     sdkFailing,
     sdkReads,

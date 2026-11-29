@@ -116,6 +116,43 @@ function dropProvider(host: CaptainHost, id: string, hostId?: string) {
   else host.providerList.byHost[hostId] = list;
 }
 
+/** Disable a provider in bb's server-wide catalog (Settings -> Providers or its plugin). */
+function disableProvider(host: CaptainHost, id: string, mode: "provider" | "plugin" = "provider") {
+  const entry = host.providerCatalog.value?.find((provider) => provider.id === id);
+  if (entry === undefined) throw new Error(`no catalog entry ${id}`);
+  if (mode === "provider") entry.enabled = false;
+  else entry.pluginEnabled = false;
+}
+
+/** Set a provider's readiness/auth state on one machine or on every machine. */
+function setProviderState(
+  host: CaptainHost,
+  providerId: string,
+  patch: Partial<{
+    status:
+      | "ready"
+      | "unauthenticated"
+      | "expired"
+      | "not_installed"
+      | "unsupported_version"
+      | "unknown";
+    loginCommand: string | null;
+    localLoginCommand: string | null;
+    statusMessage: string | null;
+  }>,
+  hostId?: string,
+) {
+  const base =
+    hostId !== undefined && Object.hasOwn(host.providerStates.byHost, hostId)
+      ? (host.providerStates.byHost[hostId] ?? [])
+      : (host.providerStates.value ?? []).map((entry) => ({ ...entry }));
+  const next = base.map((entry) =>
+    entry.providerId === providerId ? { ...entry, ...patch } : entry,
+  );
+  if (hostId === undefined) host.providerStates.value = next;
+  else host.providerStates.byHost[hostId] = next;
+}
+
 describe("rungs on a provider the pool does not route, such as Antigravity", () => {
   test("dispatch starts an ACP rung when the pooled rungs are out, through its own preset", async () => {
     const { host, as } = await ladderHost(NONE_READY);
@@ -372,6 +409,206 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
       providerId: "acp-antigravity",
       permissionMode: "full",
     });
+  });
+
+  test("dispatch skips a disabled provider (Settings -> Providers or plugin) and refuses --rung on it", async () => {
+    const { host, as } = await ladderHost();
+    host.pool.status = { routing: {}, accounts: [] };
+    await host.harness.behavior.callRpc("setLadder", {
+      role: "implement",
+      rungs: [ANTIGRAVITY, CODEX],
+    });
+    disableProvider(host, "acp-antigravity", "provider");
+
+    const dryRun = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--dry-run"]);
+    expect(dryRun.exitCode).toBe(0);
+    expect(dryRun.stdout).toContain(
+      `rung 2 codex gpt-6-astra high; skipped rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled on ${SERVER_HOST}`,
+    );
+
+    const started = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    expect(started.exitCode).toBe(0);
+    expect(json(started.stdout).results[0]).toMatchObject({
+      state: "started",
+      rung: 2,
+      providerId: "codex",
+      skipped: [
+        `rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled on ${SERVER_HOST}`,
+      ],
+    });
+
+    const forced = await as([
+      "dispatch",
+      "BBPLUGINS-1",
+      "--role",
+      "Implement",
+      "--rung",
+      "1",
+      "--again",
+      "--json",
+    ]);
+    expect(forced.exitCode).toBe(1);
+    expect(json(forced.stdout).results[0]?.["blockers"]).toEqual([
+      {
+        reason: `rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled on ${SERVER_HOST}`,
+        fix: "enable acp-antigravity in Settings → Providers, or use another rung",
+      },
+    ]);
+
+    // A disabled provider is also skipped on a personal project whose spawn machine is unknown.
+    host.projectKinds.set("proj_plugins", "personal");
+    const implement = presetNamed(host, "Implement");
+    if (implement !== undefined) implement.environmentKind = "project-default";
+    const personal = await as([
+      "dispatch",
+      "BBPLUGINS-1",
+      "--role",
+      "Implement",
+      "--again",
+      "--dry-run",
+    ]);
+    expect(personal.exitCode).toBe(0);
+    expect(personal.stdout).toContain(
+      "rung 2 codex gpt-6-astra high; skipped rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled",
+    );
+
+    // Disabling the supplying plugin skips the provider as disabled too.
+    host.projectKinds.set("proj_plugins", "standard");
+    if (implement !== undefined) implement.environmentKind = "new-worktree";
+    const entry = host.providerCatalog.value?.find((p) => p.id === "acp-antigravity");
+    if (entry !== undefined) {
+      entry.enabled = true;
+      entry.pluginEnabled = false;
+    }
+    const pluginDisabled = await as([
+      "dispatch",
+      "BBPLUGINS-1",
+      "--role",
+      "Implement",
+      "--rung",
+      "1",
+      "--again",
+      "--json",
+    ]);
+    expect(pluginDisabled.exitCode).toBe(1);
+    expect(json(pluginDisabled.stdout).results[0]?.["blockers"]).toEqual([
+      {
+        reason: `rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled on ${SERVER_HOST}`,
+        fix: "enable acp-antigravity (plugin Antigravity (ACP)) in Settings → Providers, or use another rung",
+      },
+    ]);
+  });
+
+  test("dispatch skips a signed-out or expired provider on the target host even when providers.list says available", async () => {
+    const { host, as } = await ladderHost();
+    host.pool.status = { routing: {}, accounts: [] };
+    await host.harness.behavior.callRpc("setLadder", {
+      role: "implement",
+      rungs: [ANTIGRAVITY, CODEX],
+    });
+    // Real bb's providers.list keeps available: true when a provider is unauthenticated on a host.
+    setProviderState(host, "acp-antigravity", {
+      status: "unauthenticated",
+      loginCommand: "agy acp --login",
+    });
+
+    const dryRun = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--dry-run"]);
+    expect(dryRun.exitCode).toBe(0);
+    expect(dryRun.stdout).toContain(
+      `rung 2 codex gpt-6-astra high; skipped rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not signed in on ${SERVER_HOST}`,
+    );
+
+    const started = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    expect(started.exitCode).toBe(0);
+    expect(json(started.stdout).results[0]).toMatchObject({
+      state: "started",
+      rung: 2,
+      providerId: "codex",
+      skipped: [
+        `rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not signed in on ${SERVER_HOST}`,
+      ],
+    });
+
+    const forced = await as([
+      "dispatch",
+      "BBPLUGINS-1",
+      "--role",
+      "Implement",
+      "--rung",
+      "1",
+      "--again",
+      "--json",
+    ]);
+    expect(forced.exitCode).toBe(1);
+    expect(json(forced.stdout).results[0]?.["blockers"]).toEqual([
+      {
+        reason: `rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not signed in on ${SERVER_HOST}`,
+        fix: `sign in to acp-antigravity on ${SERVER_HOST} (run \`agy acp --login\`), or use another rung`,
+      },
+    ]);
+
+    // An expired session is also skipped as not signed in, checked on the target host.
+    host.connectedHosts.add("host_mac");
+    host.projectSources.set("proj_plugins", [{ hostId: "host_mac", isDefault: true }]);
+    setProviderState(host, "acp-antigravity", { status: "ready" });
+    setProviderState(
+      host,
+      "acp-antigravity",
+      { status: "expired", loginCommand: "agy acp --login" },
+      "host_mac",
+    );
+    const expired = await as([
+      "dispatch",
+      "BBPLUGINS-1",
+      "--role",
+      "Implement",
+      "--again",
+      "--dry-run",
+    ]);
+    expect(expired.exitCode).toBe(0);
+    expect(expired.stdout).toContain(
+      "rung 2 codex gpt-6-astra high; skipped rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not signed in on host_mac (session expired)",
+    );
+  });
+
+  test("when every rung is ineligible (disabled, not signed in, not connected, or pool), dispatch starts nothing and refuses with each rung's reason", async () => {
+    const { host, as } = await ladderHost(CLAUDE_CAPPED);
+    const opus = { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" };
+    await host.harness.behavior.callRpc("setLadder", {
+      role: "implement",
+      rungs: [ANTIGRAVITY, CODEX, opus],
+    });
+    disableProvider(host, "acp-antigravity");
+    setProviderState(host, "codex", { status: "unauthenticated", loginCommand: "codex login" });
+
+    // 1. All rungs refused by bb or pool (pool skipped rung 3 -> fix offers --rung <n>).
+    const withPool = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    expect(withPool.exitCode).toBe(1);
+    expect(json(withPool.stdout).results[0]?.["blockers"]).toEqual([
+      {
+        reason: `no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled on ${SERVER_HOST}; rung 2 codex gpt-6-astra high: codex is not signed in on ${SERVER_HOST}; rung 3 claude-code claude-opus-5-5 high: no ready claude account with opus left`,
+        fix: "bb captain dispatch BBPLUGINS-1 --role Implement --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset",
+      },
+    ]);
+    expect(delegates(host)).toEqual([]);
+
+    // 2. Every rung refused by bb (disabled, not signed in, not connected -> no --rung hint).
+    host.pool.status = { routing: {}, accounts: [] };
+    host.tasks.presets.push({
+      ...presetNamed(host, "Implement"),
+      id: "preset_rung3",
+      name: "Captain Implement · 3",
+      machineId: "host_mac",
+    } as never);
+    const allBb = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    expect(allBb.exitCode).toBe(1);
+    expect(json(allBb.stdout).results[0]?.["blockers"]).toEqual([
+      {
+        reason: `no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled on ${SERVER_HOST}; rung 2 codex gpt-6-astra high: codex is not signed in on ${SERVER_HOST}; rung 3 claude-code claude-opus-5-5 high: host_mac is not connected`,
+        fix: "fix what each rung names, or add a rung in Captain settings",
+      },
+    ]);
+    expect(delegates(host)).toEqual([]);
   });
 });
 
@@ -753,6 +990,31 @@ describe("rate-limit fallback", () => {
     dropProvider(missing.host, "acp-antigravity");
     await missing.host.server.check.pass();
     expect(restartedRung(missing.host)).toBe(3);
+  });
+
+  test("never restarts onto a disabled or signed-out provider, skipping to the next eligible rung", async () => {
+    const disabled = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, ANTIGRAVITY, CODEX] });
+    disableProvider(disabled.host, "acp-antigravity");
+    await disabled.host.server.check.pass();
+    expect(restartedRung(disabled.host)).toBe(3);
+    expect(toCaptain(disabled.host, disabled.captainId).map((message) => message.text)).toEqual([
+      expect.stringContaining(
+        `Skipped rung 2 acp-antigravity gemini-4-neon high: acp-antigravity is disabled on ${SERVER_HOST}.`,
+      ),
+    ]);
+
+    const signedOut = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, ANTIGRAVITY, CODEX] });
+    setProviderState(signedOut.host, "acp-antigravity", {
+      status: "unauthenticated",
+      loginCommand: "agy acp --login",
+    });
+    await signedOut.host.server.check.pass();
+    expect(restartedRung(signedOut.host)).toBe(3);
+    expect(toCaptain(signedOut.host, signedOut.captainId).map((message) => message.text)).toEqual([
+      expect.stringContaining(
+        `Skipped rung 2 acp-antigravity gemini-4-neon high: acp-antigravity is not signed in on ${SERVER_HOST}.`,
+      ),
+    ]);
   });
 
   test("opens nothing while presets or a provider list are unread, then picks the right rung on a later pass", async () => {
