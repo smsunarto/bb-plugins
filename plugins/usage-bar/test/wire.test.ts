@@ -8,6 +8,8 @@ import { accountListSchema, type MenuSnapshot, poolProviders } from "../src/serv
 import type { Source } from "../src/server/lib/sources.ts";
 import { createAntigravityReader } from "../src/server/lib/antigravity.ts";
 import antigravityUsage from "./fixtures/antigravity-usage.json";
+import liveAntigravity from "./fixtures/antigravity-usage-live.json";
+import livePool from "./fixtures/pool-accounts.json";
 
 const NOW = Date.parse("2026-10-01T05:00:00Z");
 const NO_FAMILIES = { fable: null, sonnet: null, opus: null, haiku: null, other: null };
@@ -44,6 +46,73 @@ async function decode(snapshot: MenuSnapshot) {
   });
   return { status, stderr };
 }
+
+/** Each provider's menu bar title and tooltip as the helper draws them at `at`. */
+async function menuBar(snapshot: MenuSnapshot, at: number) {
+  const { binary } = await buildHelper(AbortSignal.timeout(110_000));
+  const { status, stdout, stderr } = spawnSync(binary, ["--menu-bar", String(at)], {
+    input: `${JSON.stringify({ type: "snapshot", ...snapshot })}\n`,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  return JSON.parse(stdout) as { id: string; title: string; tooltip: string }[];
+}
+
+/** The live pool and agy readings recorded 2026-11-29, identities redacted. */
+async function liveSnapshot() {
+  const state = createMenuState(new AbortController().signal, () => {});
+  state.setSource({
+    kind: "pool",
+    providers: poolProviders(accountListSchema.parse(livePool)),
+    extras: () => async () => NO_EXTRAS,
+  });
+  state.setAntigravity(
+    await createAntigravityReader(
+      async () => ({ status: "ok", body: liveAntigravity }),
+      undefined,
+      undefined,
+      async () => null,
+    )(new AbortController().signal, true),
+  );
+  return state.snapshot();
+}
+const LIVE_AT = Date.parse("2026-11-29T23:33:00Z");
+
+test.skipIf(process.platform !== "darwin")(
+  "each menu bar item shows its provider's smallest-scope limit and names it",
+  async () => {
+    expect(await menuBar(await liveSnapshot(), LIVE_AT)).toEqual([
+      {
+        id: "codex",
+        title: "43%",
+        tooltip:
+          "Codex · codex1@example.com\nWeekly 43% left\nNo session reading, so this shows the next-shortest limit",
+      },
+      { id: "claude", title: "91%", tooltip: "Claude · claude3@example.com\nWeekly 91% left" },
+      // Gemini weekly has 9% left, but the session is the smallest scope.
+      {
+        id: "antigravity",
+        title: "61%",
+        tooltip: "Antigravity · Antigravity CLI\nGemini session 61% left",
+      },
+    ]);
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "a passed session reset reads full, so the lower of the two sessions changes",
+  async () => {
+    const texts = await menuBar(await liveSnapshot(), Date.parse("2026-11-30T04:00:00Z"));
+    expect(texts.find((text) => text.id === "antigravity")).toEqual({
+      id: "antigravity",
+      title: "100%",
+      tooltip: expect.stringMatching(/session 100% left$/),
+    });
+  },
+  120_000,
+);
 
 test.skipIf(process.platform !== "darwin")(
   "the helper decodes a pool snapshot with every extra",

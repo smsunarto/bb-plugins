@@ -43,8 +43,29 @@ struct Account: Decodable {
     let extraUsage: ExtraUsage?
     let resetNotice: String?
     let webResetCredits: WebResetCredits?
+    let menuBar: MenuBarPick
 
     var disabled: Bool { status == "disabled" }
+
+    /// The menu bar's smallest-scope limit and its tooltip name: the lowest percent left
+    /// among the windows the server picked (src/server/lib/smallest-scope.ts).
+    func menuBarWindow(at now: Date) -> (label: String, window: UsageWindow)? {
+        menuBar.windows
+            .compactMap { pick -> (label: String, window: UsageWindow)? in
+                windows.indices.contains(pick.index) ? (label: pick.label, window: windows[pick.index]) : nil
+            }
+            .min { $0.window.remaining(at: now) < $1.window.remaining(at: now) }
+    }
+}
+
+struct MenuBarPick: Decodable {
+    struct Candidate: Decodable {
+        let index: Int
+        let label: String
+    }
+
+    let windows: [Candidate]
+    let fallback: String?
 }
 
 struct WebResetCredits: Decodable {
@@ -86,13 +107,6 @@ struct UsageWindow: Decodable {
     let group: String?
 
     var resetDate: Date? { date(resetAt) }
-
-    /// Full name for menu bar tooltips and accessibility (e.g. "Claude/GPT weekly").
-    var tooltipLabel: String {
-        guard let group, !group.isEmpty else { return label }
-        let suffix = windowMinutes != nil ? label.prefix(1).lowercased() + label.dropFirst() : label
-        return "\(group) \(suffix)"
-    }
 
     /// The pool keeps a window's last reading until its next read, so a window whose
     /// reset has passed is shown as the fresh window it now is.
@@ -653,6 +667,28 @@ final class MenuRowHost: NSHostingView<AnyView> {
     }
 }
 
+/// A provider's menu bar title, tooltip, and accessibility label. `--menu-bar` prints them for tests.
+struct MenuBarText {
+    let title: String
+    let tooltip: String
+    let accessibilityLabel: String
+    let stale: Bool
+
+    init(provider: Provider?, providerId: String, now: Date) {
+        let account = provider?.accounts.first { $0.current } ?? provider?.accounts.first
+        let shown = account?.menuBarWindow(at: now)
+        let title = shown.map { Format.percent($0.window.remaining(at: now)) } ?? "–"
+        let stale = provider?.error != nil || account?.error != nil
+        let name = provider?.name ?? providerId
+        let detail = shown.map { "\($0.label) \(title) left" } ?? "No usage reading"
+        let fallback = [shown == nil ? nil : account?.menuBar.fallback].compactMap { $0 }
+        self.title = title
+        self.stale = stale
+        tooltip = ([account.map { "\(name) · \($0.identity)" } ?? name, detail] + fallback).joined(separator: "\n")
+        accessibilityLabel = ([name, detail] + fallback + (stale ? ["not up to date"] : [])).joined(separator: ", ")
+    }
+}
+
 final class ProviderItem: NSObject, NSMenuDelegate {
     let providerId: String
     let statusItem: NSStatusItem
@@ -681,29 +717,17 @@ final class ProviderItem: NSObject, NSMenuDelegate {
 
     func remove() { NSStatusBar.system.removeStatusItem(statusItem) }
 
-    /// The current account's lowest percent left across its shared limits, like CodexBar's
-    /// most-constrained metric: one number has to carry the limit that binds first. A
-    /// per-model limit only diverts that model's requests, so it counts only when the
-    /// account reports nothing else.
+    /// The current account's smallest-scope limit: the shortest window the provider has,
+    /// which the server picks per account (src/server/lib/smallest-scope.ts).
     func render() {
         guard let button = statusItem.button else { return }
-        let now = store.now
-        let provider = store.provider(providerId)
-        let account = provider?.accounts.first { $0.current } ?? provider?.accounts.first
-        let windows = account?.windows ?? []
-        let shared = windows.filter { $0.model == nil }
-        let window = (shared.isEmpty ? windows : shared).min { $0.remaining(at: now) < $1.remaining(at: now) }
-        let title = window.map { Format.percent($0.remaining(at: now)) } ?? "–"
+        let text = MenuBarText(provider: store.provider(providerId), providerId: providerId, now: store.now)
         button.attributedTitle = NSAttributedString(
-            string: title,
+            string: text.title,
             attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)])
-        let stale = provider?.error != nil || account?.error != nil
-        button.appearsDisabled = stale
-        let name = provider?.name ?? providerId
-        let detail = window.map { "\($0.tooltipLabel) \(title) left" } ?? "No usage reading"
-        button.toolTip = [account.map { "\(name) · \($0.identity)" } ?? name, detail]
-            .joined(separator: "\n")
-        button.setAccessibilityLabel("\(name), \(detail)\(stale ? ", not up to date" : "")")
+        button.appearsDisabled = text.stale
+        button.toolTip = text.tooltip
+        button.setAccessibilityLabel(text.accessibilityLabel)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -876,14 +900,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum UsageBarApp {
     static func main() {
         guard CommandLine.arguments.count > 1 else {
-            FileHandle.standardError.write(Data("usage: UsageBar <native-dir> | UsageBar --check-snapshot\n".utf8))
+            FileHandle.standardError.write(Data("usage: UsageBar <native-dir> | UsageBar --check-snapshot | UsageBar --menu-bar <epoch-ms>\n".utf8))
             exit(64)
         }
         // test/wire.test.ts: decode each stdin line as the app would, and fail on the first mismatch.
-        if CommandLine.arguments[1] == "--check-snapshot" {
+        // `--menu-bar <epoch-ms>` also prints each provider's menu bar text at that time as JSON.
+        if CommandLine.arguments[1] == "--check-snapshot" || CommandLine.arguments[1] == "--menu-bar" {
+            let at = CommandLine.arguments.count > 2 ? Double(CommandLine.arguments[2]).flatMap { date($0) } : nil
             while let line = readLine() {
                 do {
-                    _ = try JSONDecoder().decode(Snapshot.self, from: Data(line.utf8))
+                    let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(line.utf8))
+                    guard CommandLine.arguments[1] == "--menu-bar" else { continue }
+                    let texts = snapshot.providers.map { provider in
+                        let text = MenuBarText(provider: provider, providerId: provider.id, now: at ?? Date())
+                        return ["id": provider.id, "title": text.title, "tooltip": text.tooltip]
+                    }
+                    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: texts) + Data("\n".utf8))
                 } catch {
                     FileHandle.standardError.write(Data("\(error)\n".utf8))
                     exit(1)
