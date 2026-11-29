@@ -4091,8 +4091,7 @@ diffs-container {
  * Touch feel on coarse-pointer devices (iOS/Android webviews and tablets)
  *
  * Scoped to `@media (pointer: coarse)` and `@layer base` so desktop with a
- * fine pointer is unchanged and bb/plugin `@layer utilities` (`.absolute`,
- * `bg-*`, `active:*`, `select-*`, `touch-none`) always win.
+ * fine pointer is unchanged and bb/plugin `@layer utilities` always win.
  * ============================================================================ */
 @media (pointer: coarse) {
   @layer base {
@@ -4103,106 +4102,16 @@ diffs-container {
 
     .dark button,
     .dark [role="tab"],
-    .dark [role="menuitem"],
-    .dark [role="menuitemcheckbox"],
-    .dark [role="menuitemradio"],
-    .dark [role="option"],
-    .dark [cmdk-item] {
+    .dark [role="menuitem"] {
       -webkit-user-select: none;
       user-select: none;
     }
 
-    /* Allowlisted transparent ghost controls in bb chrome lighten on press.
-     * Staying in `@layer base` lets any `bg-*` or `active:*` utility win. */
-    .dark [data-bb-control="ghost"]:active:not(
-        :disabled,
-        [aria-disabled="true"],
-        [aria-expanded="true"],
-        [aria-pressed="true"],
-        [aria-selected="true"],
-        [aria-current="page"],
-        [aria-current="true"],
-        [data-state="open"],
-        [data-state="on"],
-        [data-state="active"],
-        [data-state="checked"]
-      ),
-    .dark [data-gtd-row] a[data-sidebar-thread-id]:active:not([aria-current="page"], [aria-current="true"]),
-    .dark [data-sidebar-navigation-item]:active:not(
-        :disabled,
-        [aria-current="page"],
-        [aria-current="true"],
-        [data-state="open"]
-      ),
-    .dark [data-sidebar-navigation-more]:active:not(:disabled, [aria-expanded="true"], [data-state="open"]),
-    .dark [data-sidebar="menu-button"]:active:not(
-        :disabled,
-        [aria-current="page"],
-        [aria-current="true"],
-        [data-state="open"]
-      ),
-    .dark [data-root-compose-mobile-recents] a:active:not([aria-current="page"], [aria-current="true"]),
-    .dark [data-split-pane-id] > header [data-testid="app-page-header-content-row"] > div + div button:active:not(
-        :disabled,
-        [aria-expanded="true"],
-        [aria-pressed="true"],
-        [data-state="open"],
-        [data-state="on"]
-      ),
-    .dark :not([data-split-pane-id]) > header > [data-testid="app-page-header-content-row"] > div + div button:active:not(
-        :disabled,
-        [aria-expanded="true"],
-        [aria-pressed="true"],
-        [data-state="open"],
-        [data-state="on"]
-      ),
-    .dark [data-testid="mobile-panel-tab-pager"] > div:first-child > [data-tab-pill] > button:active:not(
-        :disabled,
-        [aria-pressed="true"]
-      ),
-    .dark [data-testid="mobile-panel-tab-viewport"] [data-tab-pill] > button[aria-pressed]:active:not(
-        :disabled,
-        [aria-pressed="true"]
-      ),
-    .dark [data-testid="mobile-panel-tab-pager"] > div > button:active:not(:disabled, [aria-pressed="true"]) {
-      background-color: var(--surface-selected);
-      transition-duration: 0ms;
-    }
-
-    .dark [data-testid="mobile-panel-tab-pager"] > div:first-child > [data-tab-pill] > button:active:not(
-        :disabled,
-        [aria-pressed="true"]
-      ) {
-      clip-path: inset(4px round 9999px);
-    }
-
-    /* Expand allowlisted header icon buttons vertically to 44px on coarse
-     * viewports where they sit shorter than 44px, without overlapping
-     * horizontal neighbours or overriding `.absolute`. */
-    .dark [data-split-pane-id] > header [data-testid="app-page-header-content-row"] > div + div button,
-    .dark :not([data-split-pane-id]) > header > [data-testid="app-page-header-content-row"] > div + div button {
-      position: relative;
-    }
-
-    .dark [data-split-pane-id] > header [data-testid="app-page-header-content-row"] > div + div button::after,
-    .dark :not([data-split-pane-id]) > header > [data-testid="app-page-header-content-row"] > div + div button::after {
-      content: "";
-      position: absolute;
-      inset-block: min(0px, calc((100% - 44px) / 2));
-      inset-inline: 0;
-    }
-
-    /* Filled controls keep their fill and respond with a small press scale. */
+    /* Filled composer submit, primary voice, and stop discs respond with a small press scale. */
     @media (prefers-reduced-motion: no-preference) {
-      .dark button.bg-primary:active:not(:disabled),
-      .dark button.bg-foreground:active:not(:disabled),
-      .dark button.bg-destructive:active:not(:disabled),
-      .dark button[data-bb-control="primary"]:active:not(:disabled),
-      .dark button[data-t3-composer-voice]:active:not(:disabled),
       .dark button[data-t3-composer-submit-kind]:active:not(:disabled),
-      .dark button[data-gtd-new-thread-fab]:active:not(:disabled),
-      .dark button[aria-label="Stop run"]:active:not(:disabled),
-      .dark button[aria-label="Scroll to latest event"]:active:not(:disabled) {
+      .dark button[data-t3-composer-voice].bg-foreground:active:not(:disabled),
+      .dark button[data-t3-composer-stop]:active:not(:disabled) {
         scale: 0.96;
         transition-duration: 0ms;
       }
