@@ -799,6 +799,92 @@ describe("timeline-based message resolution", () => {
     expect(resolveShipAskMessageFromTimeline(recoveredTimeline, ask)).toBe(35);
   });
 
+  test("resolves to the presenting message when a completed turn contains a failed tool call (both flat and collapse display)", () => {
+    const ask = { id: "a1", taskKey: "BBP-185", askedAt: 1_000 };
+
+    // Flat completed-turn display: failed command work row inside the presenting turn
+    // must NOT mark the turn failed or let a later routine turn steal the jump target.
+    const flatWithFailedTool: TimelineSnapshotLike = {
+      rows: [
+        assistantRow("turn_1", {
+          seq: 10,
+          createdAt: 1_020,
+          text: "Mid-turn note about BBP-185 before command",
+        }),
+        workRow("turn_1", {
+          seq: 11,
+          createdAt: 1_040,
+          workKind: "command",
+          status: "error",
+        }),
+        assistantRow("turn_1", {
+          seq: 12,
+          createdAt: 1_080,
+          text: "Ready to ship BBP-185 (PR #305).",
+        }),
+        // Later unrelated routine turn naming BBP-185 must never become the jump target.
+        workRow("turn_2", {
+          seq: 20,
+          createdAt: 5_000,
+          workKind: "command",
+          status: "completed",
+        }),
+        assistantRow("turn_2", {
+          seq: 21,
+          createdAt: 5_050,
+          text: "Routine check: BBP-185 still open.",
+        }),
+      ],
+    };
+    expect(resolveShipAskMessageFromTimeline(flatWithFailedTool, ask)).toBe(12);
+
+    // Collapse display: completed turn summary containing a failed tool call (and even
+    // an ungrouped top-level failed work row) still resolves to the presenting message.
+    const collapseWithFailedTool: TimelineSnapshotLike = {
+      rows: [
+        turnRow("turn_1", {
+          status: "completed",
+          seqStart: 10,
+          seqEnd: 13,
+          startedAt: 950,
+          completedAt: 1_100,
+          children: [
+            workRow("turn_1", {
+              seq: 11,
+              createdAt: 1_030,
+              workKind: "command",
+              status: "error",
+            }),
+          ],
+        }),
+        workRow("turn_1", {
+          seq: 12,
+          createdAt: 1_050,
+          workKind: "command",
+          status: "error",
+        }),
+        assistantRow("turn_1", {
+          seq: 14,
+          createdAt: 1_090,
+          text: "Ready to ship BBP-185 (PR #305).",
+        }),
+        turnRow("turn_2", {
+          status: "completed",
+          seqStart: 20,
+          seqEnd: 21,
+          startedAt: 5_000,
+          completedAt: 5_100,
+        }),
+        assistantRow("turn_2", {
+          seq: 22,
+          createdAt: 5_090,
+          text: "Routine check: BBP-185 still open.",
+        }),
+      ],
+    };
+    expect(resolveShipAskMessageFromTimeline(collapseWithFailedTool, ask)).toBe(14);
+  });
+
   test("marks asks as MESSAGE_SEQ_NONE when the first completed turn omits task/ask or when the ask predates the timeline window", () => {
     const ask = { id: "a1", taskKey: "BBP-185", askedAt: 1_000 };
 

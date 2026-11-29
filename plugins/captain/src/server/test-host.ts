@@ -405,6 +405,24 @@ afterAll(async () => {
   }
 });
 
+async function waitForGate(gate: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+  if (signal === undefined) {
+    await gate;
+    return;
+  }
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason ?? new Error("aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    await Promise.race([gate, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export function deferred() {
   let resolve = () => {};
   const promise = new Promise<void>((done) => {
@@ -1161,18 +1179,7 @@ export async function captainHost(options: FakeOptions = {}) {
           timelineCalls.push({ threadId, includeNestedRows, signal });
           timelineHold.onCall?.();
           if (timelineHold.gate !== null) {
-            await new Promise<void>((resolve, reject) => {
-              if (signal?.aborted) {
-                reject(signal.reason ?? new Error("aborted"));
-                return;
-              }
-              const onAbort = () => reject(signal?.reason ?? new Error("aborted"));
-              signal?.addEventListener("abort", onAbort, { once: true });
-              void timelineHold.gate?.then(() => {
-                signal?.removeEventListener("abort", onAbort);
-                resolve();
-              });
-            });
+            await waitForGate(timelineHold.gate, signal);
           }
           const entry = timelines.get(threadId);
           return {

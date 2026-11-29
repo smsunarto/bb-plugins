@@ -181,7 +181,9 @@ function applyRowToTurn(group: TurnAccumulator, row: TimelineRowLike): void {
   }
   if (row.kind === "work") {
     group.hasAgentActivity = true;
-    if (record.status !== "completed") group.status = nonCompletedStatus(record.status);
+    // Only turn and system rows decide turn failure/interruption; a work row
+    // marks the turn pending only while it is still running.
+    if (record.status === "pending" && group.status === "completed") group.status = "pending";
     // Any non-suppressed work row after an assistant message means the earlier
     // flat-mode message was mid-turn narration, not the turn's terminal reply.
     group.terminalMessage = null;
