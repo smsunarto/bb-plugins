@@ -428,6 +428,17 @@ async function assertInlineOther(banner: Locator, mobile: boolean, screenshot?: 
   }
 }
 
+async function assertUniformTabHeights(tabs: Locator) {
+  const heights = await tabs.evaluateAll((nodes) =>
+    nodes.map((node) => Math.round(node.getBoundingClientRect().height)),
+  );
+  const first = heights[0] ?? 0;
+  assert.ok(
+    heights.length === 5 && first >= 44 && heights.every((height) => height === first),
+    `expected 5 uniform >=44px tab heights, got ${JSON.stringify(heights)}`,
+  );
+}
+
 async function assertMobileQueue(banner: Locator, screenshot?: string) {
   const strip = banner.getByRole("tablist");
   const tabs = strip.getByRole("tab");
@@ -448,14 +459,7 @@ async function assertMobileQueue(banner: Locator, screenshot?: string) {
   assert.ok(
     await banner.getByRole("tabpanel").getByText(longAskTitle, { exact: true }).isVisible(),
   );
-  const tabHeights = await tabs.evaluateAll((nodes) =>
-    nodes.map((node) => Math.round(node.getBoundingClientRect().height)),
-  );
-  assert.ok(
-    tabHeights.length === 5 &&
-      tabHeights.every((height) => height >= 44 && height === tabHeights[0]),
-    `expected 5 uniform >=44px tab heights, got ${JSON.stringify(tabHeights)}`,
-  );
+  await assertUniformTabHeights(tabs);
   assert.ok(
     await strip.evaluate((node) => node.scrollWidth > node.clientWidth),
     "only the tab strip scrolls horizontally",

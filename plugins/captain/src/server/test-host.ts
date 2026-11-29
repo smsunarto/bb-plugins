@@ -705,50 +705,16 @@ export async function captainHost(options: FakeOptions = {}) {
           tasks.tasks.find((entry) => entry.formerKeys?.includes(key) === true);
         return { task: task === undefined ? null : snapshotTask(task) };
       }
-      case "listTasks": {
-        if (input["cursor"] !== undefined && tasks.staleTaskPages > 0) {
-          tasks.staleTaskPages -= 1;
-          throw Object.assign(
-            new Error(
-              "HTTP 500: task-list data changed after this cursor was issued; restart pagination without --cursor",
-            ),
-            { code: "handler_error" },
-          );
-        }
-        const project = tasks.projects.find((entry) => entry.id === input["projectId"]);
-        const statuses = input["statuses"] as string[] | undefined;
-        const search = input["search"] as string | undefined;
-        const matching = tasks.tasks
-          .filter((task) => project !== undefined && task.key.startsWith(`${project.prefix}-`))
-          .filter((task) => statuses === undefined || statuses.includes(task.status))
-          .filter(
-            (task) =>
-              search === undefined || `${task.title}\n${task.description ?? ""}`.includes(search),
-          );
-        // The cursor is the next page's offset, as opaque to Captain as Tasks' own.
-        const start = Number(input["cursor"] ?? 0);
-        const end = start + Number(input["limit"] ?? 100);
-        return {
-          tasks: matching.slice(start, end).map(snapshotTask),
-          nextCursor: end < matching.length ? String(end) : null,
-        };
-      }
+      case "listTasks":
+        return listFakeTasks(tasks, input, snapshotTask);
       case "listTaskThreads":
         return {
           taskThreads: tasks.taskThreads
             .filter((row) => row.taskId === input["taskId"])
             .map(({ threadId, liveStatus, presetName }) => ({ threadId, liveStatus, presetName })),
         };
-      case "listTaskPullRequests": {
-        if (tasks.listTaskPullRequestsFails) {
-          throw new Error("listTaskPullRequests failed");
-        }
-        const taskId = String(input["taskId"]);
-        return {
-          pullRequests: tasks.pullRequests.get(taskId) ?? [],
-          unavailableThreadIds: tasks.unavailablePullRequestThreads.get(taskId) ?? [],
-        };
-      }
+      case "listTaskPullRequests":
+        return listFakeTaskPullRequests(tasks, String(input["taskId"]));
       case "createTask": {
         const project = tasks.projects.find((entry) => entry.id === input["projectId"]);
         if (project === undefined) return { ok: false, error: { message: "project not found" } };
@@ -1387,6 +1353,58 @@ export async function captainHost(options: FakeOptions = {}) {
 }
 
 export type CaptainHost = Awaited<ReturnType<typeof captainHost>>;
+
+function listFakeTasks<
+  P extends { id: string; prefix: string },
+  T extends { key: string; status: string; title: string; description?: string | null },
+  S,
+>(
+  tasks: { staleTaskPages: number; projects: P[]; tasks: T[] },
+  input: Record<string, unknown>,
+  snapshotTask: (task: T) => S,
+) {
+  if (input["cursor"] !== undefined && tasks.staleTaskPages > 0) {
+    tasks.staleTaskPages -= 1;
+    throw Object.assign(
+      new Error(
+        "HTTP 500: task-list data changed after this cursor was issued; restart pagination without --cursor",
+      ),
+      { code: "handler_error" },
+    );
+  }
+  const project = tasks.projects.find((entry) => entry.id === input["projectId"]);
+  const statuses = input["statuses"] as string[] | undefined;
+  const search = input["search"] as string | undefined;
+  const matching = tasks.tasks
+    .filter((task) => project !== undefined && task.key.startsWith(`${project.prefix}-`))
+    .filter((task) => statuses === undefined || statuses.includes(task.status))
+    .filter(
+      (task) => search === undefined || `${task.title}\n${task.description ?? ""}`.includes(search),
+    );
+  const start = Number(input["cursor"] ?? 0);
+  const end = start + Number(input["limit"] ?? 100);
+  return {
+    tasks: matching.slice(start, end).map(snapshotTask),
+    nextCursor: end < matching.length ? String(end) : null,
+  };
+}
+
+function listFakeTaskPullRequests<T>(
+  tasks: {
+    listTaskPullRequestsFails: boolean;
+    pullRequests: Map<string, T[]>;
+    unavailablePullRequestThreads: Map<string, string[]>;
+  },
+  taskId: string,
+) {
+  if (tasks.listTaskPullRequestsFails) {
+    throw new Error("listTaskPullRequests failed");
+  }
+  return {
+    pullRequests: tasks.pullRequests.get(taskId) ?? [],
+    unavailableThreadIds: tasks.unavailablePullRequestThreads.get(taskId) ?? [],
+  };
+}
 
 /** Run `bb captain new` and return the new Captain's thread id. */
 export async function newCaptain(

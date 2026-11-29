@@ -55,9 +55,9 @@ const GH_MAX_BUFFER = 16 * 1024 * 1024;
 const SAFE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const SAFE_REF_RE = /^(?!-)(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*\/\/)[A-Za-z0-9._/-]{1,200}$/u;
 
-/** Direct-ship repo rules mirroring `skills/captain-ship/SKILL.md`. */
-const DIRECT_SHIP_OWNERS = new Set(["smsunarto"]);
-const DIRECT_SHIP_REPOS = new Set(["argus-labs/game-studio"]);
+/** Direct-ship repo rules verified against `skills/captain-ship/SKILL.md` in `ship-data.test.ts`. */
+export const DIRECT_SHIP_OWNERS = new Set(["smsunarto"]);
+export const DIRECT_SHIP_REPOS = new Set(["argus-labs/game-studio"]);
 
 export type ShipRepoInfo = {
   nameWithOwner: string;
@@ -87,6 +87,7 @@ export type ShipClassification =
       targetBranch: string;
       pr: ShipPullRequest;
       crewBranch: string | null;
+      reviewThreadIds: ReadonlySet<string>;
     }
   | {
       ok: true;
@@ -94,7 +95,8 @@ export type ShipClassification =
       repo: string;
       targetBranch: string;
       pr: null;
-      crewBranch: string | null;
+      crewBranch: string;
+      reviewThreadIds: ReadonlySet<string>;
     }
   | {
       ok: false;
@@ -210,16 +212,17 @@ export function parseBriefRemoteLine(description: string | null | undefined): st
   return parseBriefFieldLine(description, "Remote");
 }
 
+/** Canonical `Remote:` values that authorize direct ship. */
+const CANONICAL_DIRECT_SHIP_RE = /^`?direct[- ]ship`?\.?$/iu;
+
 /**
- * Whether the brief's `Remote:` line affirms `direct ship`.
- * Rejects prose elsewhere, fenced blocks, and negated forms (`no direct ship`,
- * `not direct ship`, `never direct ship`, `don't direct ship`, `without direct ship`).
+ * Whether the brief's `Remote:` line is the canonical `direct ship` value.
+ * Rejects prose elsewhere, fenced blocks, trailing negations, and free-form text.
  */
 export function briefRemoteSaysDirectShip(description: string | null | undefined): boolean {
   const remoteLine = parseBriefRemoteLine(description);
   if (remoteLine === null) return false;
-  if (/\b(?:no|not|never|don['’]t|without)\s+direct[- ]ship\b/iu.test(remoteLine)) return false;
-  return /^(?:yes\s*[:,;—-]\s*|use\s+)?direct[- ]ship\b/iu.test(remoteLine);
+  return CANONICAL_DIRECT_SHIP_RE.test(remoteLine.trim());
 }
 
 /** Extracts the branch token from a `Target branch: <name>` line in a task brief. */
@@ -272,22 +275,36 @@ export function extractShipNote(detail: string, verdict: ShipVerdict | null): st
  * Counts completed review rounds on a task from Review crew `Final:` comments
  * and Captain `Verdict: review (findings|passed)` comments; returns 0 for
  * `skipped`, or null when no round markers exist.
+ *
+ * Pass `pendingPassedHead` when capturing a snapshot inside `verdict review passed --ship`
+ * before the current `Verdict: review passed at <head>` comment is posted so that
+ * verdict-only round counts include the current passing round.
  */
 export function countReviewRounds(
   verdict: ShipVerdict | null,
   reviewThreadIds: ReadonlySet<string>,
   comments: readonly { body: string; kind: string; threadId: string | null }[],
+  pendingPassedHead?: string | null,
 ): number | null {
   if (verdict === "skipped") return 0;
   let finalComments = 0;
   let verdictComments = 0;
+  const passedHeadPrefix =
+    pendingPassedHead != null
+      ? new RegExp(`^Verdict:\\s*review\\s+passed\\s+at\\s+${pendingPassedHead}\\b`, "iu")
+      : null;
+  let hasPassedForHead = false;
   for (const comment of comments) {
     const trimmed = comment.body.trimStart();
     if (comment.threadId !== null && reviewThreadIds.has(comment.threadId)) {
       if (/^Final:/iu.test(trimmed)) finalComments += 1;
     } else if (/^Verdict:\s*review\s+(?:findings|passed)\b/iu.test(trimmed)) {
       verdictComments += 1;
+      if (passedHeadPrefix?.test(trimmed)) hasPassedForHead = true;
     }
+  }
+  if (verdict === "passed" && passedHeadPrefix !== null && !hasPassedForHead) {
+    verdictComments += 1;
   }
   const rounds = Math.max(finalComments, verdictComments);
   return rounds > 0 ? rounds : null;
@@ -806,7 +823,7 @@ async function readDriveRepoLines(
   return { repoPath, lines: parseRepoLinesFromDrive(repoDoc) };
 }
 
-/** Reads the task's Implement branch and Review thread ids via `crew.ts` (`threads.list`). */
+/** Reads the task's Implement branch and Review thread ids via `crew.ts` (`threads.list`). Propagates errors. */
 async function readTaskCrewInfo(
   deps: Pick<CommandDeps, "bb" | "store" | "tasks">,
   captainId: string,
@@ -816,7 +833,7 @@ async function readTaskCrewInfo(
   implementBaseBranch: string | null;
   reviewThreadIds: Set<string>;
 }> {
-  const crew: CrewThread[] = await readCrew(deps, captainId).catch(() => []);
+  const crew: CrewThread[] = await readCrew(deps, captainId);
   const liveImpl = crewOnTask(crew, taskKey, "implement", { includeErrored: true })[0];
   const anyImpl =
     liveImpl ??
@@ -824,22 +841,7 @@ async function readTaskCrewInfo(
       (member) =>
         member.role === "implement" && member.rows.some((row) => row.task.key === taskKey),
     );
-  let crewBranch = anyImpl?.thread.environmentBranchName ?? null;
-  if (crewBranch === null && anyImpl?.thread.environmentId != null) {
-    const envApi = (
-      deps.bb.sdk as {
-        experimental_environments?: {
-          get?: (input: { environmentId: string }) => Promise<{ branchName?: string | null }>;
-        };
-      }
-    ).experimental_environments;
-    if (envApi?.get !== undefined) {
-      const env = await envApi
-        .get({ environmentId: anyImpl.thread.environmentId })
-        .catch(() => null);
-      crewBranch = env?.branchName ?? null;
-    }
-  }
+  const crewBranch = anyImpl?.thread.environmentBranchName ?? null;
   const reviewThreadIds = new Set<string>();
   for (const member of crew) {
     if (member.role === "review" && member.rows.some((row) => row.task.key === taskKey)) {
@@ -931,6 +933,7 @@ function pickDirectOrPrPath(input: {
   briefDirect: boolean;
   fallbackTarget: string | null;
   crewBranch: string | null;
+  reviewThreadIds: ReadonlySet<string>;
   openPrs: readonly ShipPullRequest[];
 }): ShipClassification {
   const repoAllowsDirect = isDirectShipRepo(input.repoInfo);
@@ -941,6 +944,12 @@ function pickDirectOrPrPath(input: {
         `add "Target branch: <branch>" to ${input.taskKey}'s brief`,
       );
     }
+    if (input.crewBranch === null) {
+      return failBlockers(
+        `cannot classify ship path: direct ship for ${input.taskKey} has no Implement crew branch`,
+        `ensure ${input.taskKey}'s Implement thread is on a pushed branch and retry`,
+      );
+    }
     return {
       ok: true,
       path: "direct",
@@ -948,6 +957,7 @@ function pickDirectOrPrPath(input: {
       targetBranch: input.fallbackTarget,
       pr: null,
       crewBranch: input.crewBranch,
+      reviewThreadIds: input.reviewThreadIds,
     };
   }
   if (input.openPrs.length === 0) {
@@ -979,6 +989,7 @@ function pickDirectOrPrPath(input: {
     targetBranch: chosen.baseBranch || input.fallbackTarget || "main",
     pr: chosen,
     crewBranch: input.crewBranch,
+    reviewThreadIds: input.reviewThreadIds,
   };
 }
 
@@ -989,6 +1000,7 @@ export type ShipService = ReturnType<typeof createShipService>;
 export function createShipService(provider: ShipDataProvider) {
   const patchCache = createByteBoundedPatchCache(PATCH_CACHE_MAX_BYTES);
   const reviewCache = new Map<string, { at: number; result: ShipReviewResult }>();
+  const lastLiveChecks = new Map<string, { checks: ShipChecks; capturedAt: number | null }>();
   const inFlightReview = new Map<string, Promise<ShipReviewResult>>();
 
   function pruneReviewCache(now: number): void {
@@ -1000,12 +1012,20 @@ export function createShipService(provider: ShipDataProvider) {
       if (oldest === undefined) break;
       reviewCache.delete(oldest);
     }
+    while (lastLiveChecks.size > REVIEW_CACHE_MAX) {
+      const oldest = lastLiveChecks.keys().next().value;
+      if (oldest === undefined) break;
+      lastLiveChecks.delete(oldest);
+    }
   }
 
   function evictAsk(askId: string): void {
     const prefix = `${askId}:`;
     for (const key of reviewCache.keys()) {
       if (key.startsWith(prefix)) reviewCache.delete(key);
+    }
+    for (const key of lastLiveChecks.keys()) {
+      if (key.startsWith(prefix)) lastLiveChecks.delete(key);
     }
   }
 
@@ -1082,7 +1102,15 @@ export function createShipService(provider: ShipDataProvider) {
       }
     }
 
-    const crewInfo = await readTaskCrewInfo(deps, captain.threadId, input.task.key);
+    let crewInfo: Awaited<ReturnType<typeof readTaskCrewInfo>>;
+    try {
+      crewInfo = await readTaskCrewInfo(deps, captain.threadId, input.task.key);
+    } catch (error) {
+      return failBlockers(
+        `cannot classify ship path: could not read crew threads for ${input.task.key} (${(error as Error).message})`,
+        "retry once Tasks and bb threads are reachable",
+      );
+    }
     const fallbackTarget =
       parseBriefTargetBranch(input.task.description) ??
       crewInfo.implementBaseBranch ??
@@ -1096,22 +1124,19 @@ export function createShipService(provider: ShipDataProvider) {
       briefDirect: briefRemoteSaysDirectShip(input.task.description),
       fallbackTarget,
       crewBranch: crewInfo.crewBranch,
+      reviewThreadIds: crewInfo.reviewThreadIds,
       openPrs,
     });
   }
 
   async function verifyDirectBranchPushed(
     repo: string,
-    targetBranch: string,
-    crewBranch: string | null,
+    crewBranch: string,
     head: string,
     signal: AbortSignal,
   ): Promise<
     { ok: true; headMoved: ShipHeadMoved | null } | Extract<ShipClassification, { ok: false }>
   > {
-    if (crewBranch === null || crewBranch === targetBranch) {
-      return { ok: true, headMoved: null };
-    }
     let remoteHead: string | null;
     try {
       remoteHead = await provider.readBranchHead(repo, crewBranch, signal);
@@ -1136,13 +1161,11 @@ export function createShipService(provider: ShipDataProvider) {
 
   async function captureSnapshot(
     deps: ShipDeps,
-    captain: Pick<Captain, "threadId">,
     input: {
       task: TasksTask;
       head: string;
       verdict: ShipVerdict;
       classified: Extract<ShipClassification, { ok: true }>;
-      detail: string;
     },
     signal: AbortSignal,
   ): Promise<{ ok: true; summary: ShipSummary } | Extract<ShipClassification, { ok: false }>> {
@@ -1152,7 +1175,6 @@ export function createShipService(provider: ShipDataProvider) {
     if (classified.path === "direct") {
       const pushed = await verifyDirectBranchPushed(
         classified.repo,
-        classified.targetBranch,
         classified.crewBranch,
         head,
         signal,
@@ -1177,13 +1199,12 @@ export function createShipService(provider: ShipDataProvider) {
       );
     }
 
-    const [checksResult, comments, crewInfo] = await Promise.all([
+    const [checksResult, comments] = await Promise.all([
       provider.readChecks(classified.repo, head, signal).then(
         (checks) => ({ checks, capturedAt: deps.now() as number | null }),
         () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
       ),
       deps.tasks.listComments(input.task.id).catch(() => []),
-      readTaskCrewInfo(deps, captain.threadId, input.task.key),
     ]);
 
     return {
@@ -1197,8 +1218,8 @@ export function createShipService(provider: ShipDataProvider) {
         crewBranch: classified.crewBranch,
         pr: classified.pr,
         verdict: input.verdict,
-        reviewRounds: countReviewRounds(input.verdict, crewInfo.reviewThreadIds, comments),
-        note: extractShipNote(input.detail, input.verdict),
+        reviewRounds: countReviewRounds(input.verdict, classified.reviewThreadIds, comments, head),
+        note: null,
         commits: compare.commits,
         commitsTruncated: compare.commitsTruncated,
         files: compare.files,
@@ -1215,7 +1236,26 @@ export function createShipService(provider: ShipDataProvider) {
     };
   }
 
-  /** One-time backfill for legacy ship rows opened before `ship_data` existed. */
+  async function resolveLegacyTarget(
+    repo: string,
+    ask: Ask,
+    signal: AbortSignal,
+  ): Promise<{ pr: ShipPullRequest | null; targetBranch: string } | null> {
+    const isDirect = ask.shipPath === "direct";
+    const prNumber = isDirect ? null : parsePrNumberFromText(ask.detail);
+    if (!isDirect && prNumber !== null) {
+      try {
+        const pr = await provider.readPullRequest(repo, prNumber, signal);
+        return pr === null ? null : { pr, targetBranch: pr.baseBranch };
+      } catch {
+        return null;
+      }
+    }
+    const targetBranch = parseTargetBranchFromText(ask.detail);
+    return targetBranch === null ? null : { pr: null, targetBranch };
+  }
+
+  /** One-time backfill for legacy ship rows opened before `ship_data` existed. Stores nothing on transient failures or unknown target branch. */
   async function backfillLegacySnapshot(
     deps: ShipDeps,
     captain: Pick<Captain, "threadId">,
@@ -1228,30 +1268,30 @@ export function createShipService(provider: ShipDataProvider) {
     const repo = lines.length === 1 ? (lines[0] ?? null) : null;
     if (repo === null) return null;
 
-    const isDirect = ask.shipPath === "direct";
-    const prNumber = isDirect ? null : parsePrNumberFromText(ask.detail);
-    let pr: ShipPullRequest | null = null;
-    let targetBranch = parseTargetBranchFromText(ask.detail) ?? "main";
-    if (!isDirect && prNumber !== null) {
-      pr = await provider.readPullRequest(repo, prNumber, signal).catch(() => null);
-      if (pr !== null) targetBranch = pr.baseBranch;
+    const resolved = await resolveLegacyTarget(repo, ask, signal);
+    if (resolved === null) return null;
+
+    const crewInfo = await readTaskCrewInfo(deps, captain.threadId, ask.taskKey).catch(() => null);
+    if (crewInfo === null || (ask.shipPath === "direct" && crewInfo.crewBranch === null)) {
+      return null;
     }
 
-    const compare = await provider.readCompare(repo, targetBranch, head, signal).catch(() => null);
+    const compare = await provider
+      .readCompare(repo, resolved.targetBranch, head, signal)
+      .catch(() => null);
     if (compare === null) return null;
     const checks = await provider.readChecks(repo, head, signal).catch(() => UNAVAILABLE_CHECKS);
-    const crewInfo = await readTaskCrewInfo(deps, captain.threadId, ask.taskKey);
     const summary: ShipSummary = {
-      path: ask.shipPath ?? (pr !== null ? "pr" : null),
+      path: ask.shipPath ?? (resolved.pr !== null ? "pr" : null),
       head,
       mergeBase: compare.mergeBase,
-      targetBranch,
+      targetBranch: resolved.targetBranch,
       repo,
       crewBranch: crewInfo.crewBranch,
-      pr,
+      pr: resolved.pr,
       verdict: ask.verdict,
       reviewRounds: null,
-      note: extractShipNote(ask.detail, ask.verdict),
+      note: null,
       commits: compare.commits,
       commitsTruncated: compare.commitsTruncated,
       files: compare.files,
@@ -1271,6 +1311,7 @@ export function createShipService(provider: ShipDataProvider) {
 
   /** Refreshes ONLY live head-moved status and CI checks against the immutable snapshot. */
   async function refreshFromSnapshot(
+    cacheKey: string,
     snapshot: ShipSummary,
     now: number,
     signal: AbortSignal,
@@ -1283,14 +1324,26 @@ export function createShipService(provider: ShipDataProvider) {
         () => ({ ok: false as const }),
       ),
     ]);
-    const checks = checksUpdate.ok ? checksUpdate.checks : snapshot.checks;
-    const checksCapturedAt = checksUpdate.ok ? now : snapshot.checksCapturedAt;
-    const checksStale = !checksUpdate.ok && snapshot.checks.status !== "unavailable";
+    if (checksUpdate.ok) {
+      lastLiveChecks.set(cacheKey, { checks: checksUpdate.checks, capturedAt: now });
+      return {
+        ...snapshot,
+        headMoved: headMoved ?? snapshot.headMoved,
+        checks: checksUpdate.checks,
+        checksCapturedAt: now,
+        checksStale: false,
+      };
+    }
+    const previous = lastLiveChecks.get(cacheKey);
+    const fallbackChecks = previous?.checks ?? snapshot.checks;
+    const fallbackCapturedAt =
+      previous !== undefined ? previous.capturedAt : snapshot.checksCapturedAt;
+    const checksStale = fallbackChecks.status !== "unavailable";
     return {
       ...snapshot,
       headMoved: headMoved ?? snapshot.headMoved,
-      checks,
-      checksCapturedAt,
+      checks: fallbackChecks,
+      checksCapturedAt: fallbackCapturedAt,
       checksStale,
     };
   }
@@ -1346,13 +1399,11 @@ export function createShipService(provider: ShipDataProvider) {
       );
       const captured = await captureSnapshot(
         deps,
-        captain,
         {
           task: input.task,
           head: input.head,
           verdict: input.verdict,
           classified,
-          detail,
         },
         signal,
       );
@@ -1390,7 +1441,7 @@ export function createShipService(provider: ShipDataProvider) {
         if (stored === null) {
           return { summary: null, unavailableReason: "ship snapshot unavailable for this ask" };
         }
-        const summary = await refreshFromSnapshot(stored, deps.now(), signal);
+        const summary = await refreshFromSnapshot(cacheKey, stored, deps.now(), signal);
         const result: ShipReviewResult = {
           summary,
           unavailableReason: summary.unavailableReason,
@@ -1398,10 +1449,24 @@ export function createShipService(provider: ShipDataProvider) {
         reviewCache.set(cacheKey, { at: deps.now(), result });
         return result;
       })()
-        .catch((error: unknown): ShipReviewResult => ({
-          summary: parseStoredShipSummary(ask.shipData, ask.head),
-          unavailableReason: (error as Error).message,
-        }))
+        .catch((error: unknown): ShipReviewResult => {
+          const fallback = parseStoredShipSummary(ask.shipData, ask.head);
+          const previous = lastLiveChecks.get(cacheKey);
+          const staleSummary =
+            fallback === null
+              ? null
+              : {
+                  ...fallback,
+                  checks: previous?.checks ?? fallback.checks,
+                  checksCapturedAt:
+                    previous !== undefined ? previous.capturedAt : fallback.checksCapturedAt,
+                  checksStale: (previous?.checks ?? fallback.checks).status !== "unavailable",
+                };
+          return {
+            summary: staleSummary,
+            unavailableReason: (error as Error).message,
+          };
+        })
         .finally(() => {
           inFlightReview.delete(cacheKey);
         });

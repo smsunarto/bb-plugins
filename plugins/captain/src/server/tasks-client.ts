@@ -304,7 +304,7 @@ export function createTasksClient(
         )
       ).taskThreads;
     },
-    /** Pull requests associated with a task's threads; returns empty when unsupported or unavailable. */
+    /** Pull requests associated with a task's threads; throws when Tasks is unavailable. */
     async listTaskPullRequests(taskId: string): Promise<{
       pullRequests: {
         url: string;

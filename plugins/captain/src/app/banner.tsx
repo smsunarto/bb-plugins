@@ -38,6 +38,8 @@ import {
 import { captainContract } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
+import { HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
+export { TAP };
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Badge } from "./components/ui/badge.tsx";
 import { Button, CompactButton } from "./components/ui/button.tsx";
@@ -55,14 +57,10 @@ const NO_ITEMS: QueueItem[] = [];
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
 const TICK_MS = 30_000;
 const FAR = Number.MAX_SAFE_INTEGER;
-/** Every control a phone user taps gets a 44px target. */
-export const TAP = "pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 const MOBILE_ANSWER =
   "max-sm:h-auto max-sm:px-2 max-sm:py-2 max-sm:leading-4 max-sm:whitespace-normal";
 const ANSWER_ROW =
   "col-start-2 flex min-w-0 items-start gap-1.5 max-sm:col-span-2 max-sm:col-start-1";
-export const HORIZONTAL_SCROLL =
-  "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 export const CAPTAIN_OVERVIEW_TAB = {
   id: "overview",
   context: { kind: "thread" },
@@ -163,6 +161,87 @@ function QueueStatus({ id, label, degraded }: { id: string; label: string; degra
   );
 }
 
+function useShipAskReview(captainId: string, item: QueueItem | undefined) {
+  const shipAskId = item?.kind === "ask" && item.askKind === "ship" ? item.id : null;
+  const input = useMemo(() => ({ captainId, askId: shipAskId ?? "a0" }), [captainId, shipAskId]);
+  const review = useRpcQuery({
+    contract: captainContract,
+    method: "shipReview",
+    input,
+    enabled: shipAskId !== null,
+  });
+  const preview = review.data?.summary ?? (item?.kind === "ask" ? item.ship : null);
+  const errorReason = review.error?.message ?? review.data?.unavailableReason ?? null;
+  const caution = shipAskId !== null && isShipCaution(preview, errorReason);
+  return { review, caution };
+}
+
+function QueueBody({
+  captainId,
+  id,
+  item,
+  kind,
+  detail,
+  plan,
+  planOpen,
+  shipReview,
+  shipCaution,
+  disabled,
+  onOpenPlan,
+  onToggleGone,
+  onAnswer,
+}: {
+  captainId: string;
+  id: string;
+  item: QueueItem;
+  kind: BannerKind;
+  detail: string | null | undefined;
+  plan: string | false | null | undefined;
+  planOpen: boolean;
+  shipReview: ReturnType<typeof useShipAskReview>["review"];
+  shipCaution: boolean;
+  disabled: boolean;
+  onOpenPlan: () => void;
+  onToggleGone: () => void;
+  onAnswer: (askId: string, choice: string) => void;
+}) {
+  if (kind === "ship" && item.kind === "ask") {
+    return (
+      <ShipAskBody
+        key={item.key}
+        captainId={captainId}
+        item={item}
+        review={shipReview}
+        caution={shipCaution}
+        disabled={disabled}
+        onAnswer={(choice) => onAnswer(item.id, choice)}
+      />
+    );
+  }
+  if (!detail) return null;
+  return (
+    <div className="col-start-2 min-w-0">
+      {plan ? (
+        <div
+          key={item.key}
+          id={`${id}-plan`}
+          className={cn(
+            DETAIL_BOX,
+            planOpen ? "max-h-[12lh] overflow-y-auto" : "max-h-[6.5lh] overflow-hidden",
+          )}
+          onScroll={(event) => {
+            if (!planOpen) revealFocusedDetail(event.currentTarget, onOpenPlan);
+          }}
+        >
+          <Markdown content={detail} className={DETAIL_TEXT} />
+        </div>
+      ) : (
+        <Detail key={item.key} content={detail} onToggleGone={onToggleGone} />
+      )}
+    </div>
+  );
+}
+
 function Queue({
   captainId,
   items,
@@ -206,23 +285,7 @@ function Queue({
       node.focus();
     }
   }, []);
-  const shipAskId = item?.kind === "ask" && item.askKind === "ship" ? item.id : null;
-  const shipReviewInput = useMemo(
-    () => ({ captainId, askId: shipAskId ?? "a0" }),
-    [captainId, shipAskId],
-  );
-  const shipReview = useRpcQuery({
-    contract: captainContract,
-    method: "shipReview",
-    input: shipReviewInput,
-    enabled: shipAskId !== null,
-  });
-  const shipCaution =
-    shipAskId !== null &&
-    isShipCaution(
-      shipReview.data?.summary ?? (item?.kind === "ask" ? item.ship : null),
-      shipReview.error?.message ?? shipReview.data?.unavailableReason ?? null,
-    );
+  const { review: shipReview, caution: shipCaution } = useShipAskReview(captainId, item);
   const actions =
     item === undefined || sending || pending
       ? []
@@ -349,38 +412,21 @@ function Queue({
           className="mt-px size-3.5 shrink-0 text-warning-text"
         />
         <Heading item={item} asksError={asksError} crewError={crewError} />
-        {kind === "ship" && item.kind === "ask" ? (
-          <ShipAskBody
-            key={item.key}
-            captainId={captainId}
-            item={item}
-            review={shipReview}
-            caution={shipCaution}
-            disabled={sending || pending}
-            onAnswer={(choice) => void answer(item.id, choice)}
-          />
-        ) : detail ? (
-          <div className="col-start-2 min-w-0">
-            {plan ? (
-              <div
-                key={item.key}
-                id={`${id}-plan`}
-                className={cn(
-                  DETAIL_BOX,
-                  planOpen ? "max-h-[12lh] overflow-y-auto" : "max-h-[6.5lh] overflow-hidden",
-                )}
-                onScroll={(event) => {
-                  if (!planOpen)
-                    revealFocusedDetail(event.currentTarget, () => patchUi({ planOpen: true }));
-                }}
-              >
-                <Markdown content={detail} className={DETAIL_TEXT} />
-              </div>
-            ) : (
-              <Detail key={item.key} content={detail} onToggleGone={onToggleGone} />
-            )}
-          </div>
-        ) : null}
+        <QueueBody
+          captainId={captainId}
+          id={id}
+          item={item}
+          kind={kind}
+          detail={detail}
+          plan={plan}
+          planOpen={planOpen}
+          shipReview={shipReview}
+          shipCaution={shipCaution}
+          disabled={sending || pending}
+          onOpenPlan={() => patchUi({ planOpen: true })}
+          onToggleGone={onToggleGone}
+          onAnswer={(askId, choice) => void answer(askId, choice)}
+        />
         {editing ? (
           <div
             key={item.key}

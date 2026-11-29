@@ -386,14 +386,29 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   expect(shipIdx).toBeGreaterThan(-1);
   expect(dontShipIdx).toBeGreaterThan(shipIdx);
 
-  // H1: keyboard shortcuts (1, 2, L, S) fired inside the portalled diff dialog must NOT answer or snooze.
+  // M4: Commits tab in the dialog shows commits (accessible from phones too).
+  fireEvent.click(slot.getByRole("tab", { name: "Commits (1)" }));
+  const commitsPanel = await slot.findByTestId("ship-dialog-commits");
+  expect(commitsPanel.textContent).toContain("fix(captain): address direct-ship follow-ups");
+
+  // H1 / M6: keyboard shortcuts (1, 2, L, S) fired inside the portalled diff dialog must NOT answer or snooze.
+  // Await async RPC settling so this test fails if the portal containment guard is removed.
   const closeBtn = slot.getAllByRole("button", { name: /^Close$/ })[0]!;
   act(() => closeBtn.focus());
   for (const key of ["1", "2", "l", "s"]) {
     fireEvent.keyDown(closeBtn, { key });
   }
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  });
   expect(of("resolveAsk")).toEqual([]);
   expect(of("defer")).toEqual([]);
+
+  // L3: closing the dialog returns focus inside the banner (never drops focus to document.body).
+  fireEvent.click(closeBtn);
+  await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
+  expect(document.activeElement).not.toBe(document.body);
+  expect(card.contains(document.activeElement)).toBe(true);
 });
 
 /**
@@ -1063,6 +1078,93 @@ test("ship ask labels stale snapshot checks and demotes Ship when head moved", a
   // Head moved demotes Ship from primary/recommended.
   expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
   expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
+});
+
+test("M7/L2/M3: shipReview error marks preview checks stale with visible reason, reserves skeleton rows, and hides free-text note", async () => {
+  const head = "2".repeat(40);
+  const summary: ShipSummary = {
+    path: "direct",
+    head,
+    mergeBase: "1".repeat(40),
+    targetBranch: "main",
+    repo: "smsunarto/bb-plugins",
+    crewBranch: "crew/m7",
+    pr: null,
+    verdict: "passed",
+    reviewRounds: 1,
+    note: "Ships PR #999 into main.",
+    commits: [
+      { sha: head, subject: "feat: first" },
+      { sha: "3".repeat(40), subject: "feat: second" },
+    ],
+    commitsTruncated: false,
+    files: [
+      {
+        path: "src/a.ts",
+        previousPath: null,
+        status: "modified",
+        additions: 5,
+        deletions: 1,
+        binary: false,
+      },
+      {
+        path: "src/b.ts",
+        previousPath: null,
+        status: "added",
+        additions: 10,
+        deletions: 0,
+        binary: false,
+      },
+    ],
+    filesTruncated: false,
+    totalAdditions: 15,
+    totalDeletions: 1,
+    checks: {
+      status: "passed",
+      passed: 6,
+      pending: 0,
+      failed: 0,
+      total: 6,
+      items: [{ name: "Test", state: "passed", url: null }],
+    },
+    checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
+    checksStale: false,
+    headMoved: null,
+    unavailableReason: null,
+    diffAvailable: true,
+  };
+  const shipItem: QueueItem = {
+    ...decision,
+    askKind: "ship",
+    options: ["Ship", "Hold"],
+    head,
+    verdict: "passed",
+    shipPath: "direct",
+    ship: toShipPreview(summary),
+  };
+  let rejectGate!: (error: Error) => void;
+  const pending = new Promise<never>((_resolve, reject) => {
+    rejectGate = reject;
+  });
+  const { slot } = render(CAPTAIN, [shipItem], {
+    shipReview: () => pending,
+  });
+  // L2: while shipReview is pending, DesktopWorkListSkeleton reserves commit & file rows.
+  const skeleton = await slot.findByTestId("ship-worklist-skeleton");
+  expect(skeleton.querySelectorAll("li")).toHaveLength(4);
+
+  // M7: when shipReview rejects, Ship is demoted, checks badge turns stale, Retry & reason are visible.
+  rejectGate(new Error("gh auth expired"));
+  const reason = await slot.findByTestId("ship-error-reason");
+  expect(reason.textContent).toContain("gh auth expired");
+  const checksBadge = slot.getByTestId("ship-checks-badge");
+  expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
+  expect(checksBadge.textContent).toContain("stale");
+  expect(slot.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
+  expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
+  // M3: free-text note naming PR #999 never renders on the direct banner.
+  expect(slot.getByTestId("captain-ship-ask").textContent).not.toContain("PR #999");
 });
 
 test("a Plan decision opens its full detail from the action row", async () => {

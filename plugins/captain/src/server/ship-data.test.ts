@@ -1,10 +1,12 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import type { ShipChecks, ShipPullRequest } from "../contract/ship.ts";
+import { isShipCaution, type ShipChecks, type ShipPullRequest } from "../contract/ship.ts";
 import {
   briefRemoteSaysDirectShip,
   countReviewRounds,
+  DIRECT_SHIP_OWNERS,
+  DIRECT_SHIP_REPOS,
   EMPTY_CHECKS,
   extractShipNote,
   isDirectShipRepo,
@@ -26,6 +28,29 @@ import { captainHost, newCaptain } from "./test-host.ts";
 
 function runCli(host: Awaited<ReturnType<typeof captainHost>>, args: string[], threadId: string) {
   return host.harness.behavior.runCli(args, { threadId });
+}
+
+function attachImplement(
+  host: Awaited<ReturnType<typeof captainHost>>,
+  captainId: string,
+  taskId: string,
+  threadId: string,
+  branch: string,
+) {
+  host.addThread({ id: threadId, parentThreadId: captainId, environmentBranchName: branch });
+  host.attach(taskId, threadId, "Captain Implement · 1");
+  host.server.store.putCrewRole({
+    threadId,
+    captainId,
+    role: "implement",
+    reportDueSince: null,
+    contractSent: true,
+    baseBranch: "main",
+  });
+}
+
+function expectTasksUntouched(host: Awaited<ReturnType<typeof captainHost>>) {
+  expect(host.tasks.calls.filter((call) => call.method === "setField")).toHaveLength(0);
 }
 
 function writeRepoFile(
@@ -102,7 +127,7 @@ describe("ship-data pure parsers & validators", () => {
     expect(parseTargetBranchFromText("Ships directly to main, no PR.")).toBe("main");
   });
 
-  test("classifies direct-ship repos and affirmative-only brief Remote: lines", () => {
+  test("classifies direct-ship repos and canonical brief Remote: lines, staying synced with captain-ship skill", () => {
     expect(isDirectShipRepo({ nameWithOwner: "smsunarto/bb-plugins", isFork: false })).toBe(true);
     expect(isDirectShipRepo({ nameWithOwner: "SMSUNARTO/tools", isFork: false })).toBe(true);
     expect(isDirectShipRepo({ nameWithOwner: "smsunarto/bb", isFork: true })).toBe(false);
@@ -111,10 +136,27 @@ describe("ship-data pure parsers & validators", () => {
     expect(isDirectShipRepo({ nameWithOwner: "argus-labs/game-studio", isFork: true })).toBe(false);
     expect(isDirectShipRepo({ nameWithOwner: "get-bb/bb-plugins", isFork: false })).toBe(false);
 
+    // L6: guard against drift between DIRECT_SHIP_OWNERS / DIRECT_SHIP_REPOS and skills/captain-ship/SKILL.md.
+    const skillText = readFileSync(
+      new URL("../../skills/captain-ship/SKILL.md", import.meta.url),
+      "utf8",
+    );
+    const directSection = skillText.split("## Direct-ship repos")[1]?.split("## ")[0] ?? "";
+    for (const owner of DIRECT_SHIP_OWNERS) {
+      expect(directSection.toLowerCase()).toContain(`\`${owner}\``);
+    }
+    for (const repo of DIRECT_SHIP_REPOS) {
+      expect(directSection.toLowerCase()).toContain(`\`${repo}\``);
+    }
+
+    // L1: accept only canonical direct-ship values; reject trailing negations & free-form text.
     expect(briefRemoteSaysDirectShip("Target branch: main\nRemote: direct ship\n")).toBe(true);
-    expect(briefRemoteSaysDirectShip("Remote: yes: direct ship to main\n")).toBe(true);
-    expect(briefRemoteSaysDirectShip("Remote: direct-ship\n")).toBe(true);
-    // Negated forms, prose, and fenced blocks must NEVER match.
+    expect(briefRemoteSaysDirectShip("Remote: `direct ship`\n")).toBe(true);
+    expect(briefRemoteSaysDirectShip("Remote: direct-ship.\n")).toBe(true);
+    expect(briefRemoteSaysDirectShip("Remote: yes: direct ship to main\n")).toBe(false);
+    expect(briefRemoteSaysDirectShip("Remote: direct ship not allowed\n")).toBe(false);
+    expect(briefRemoteSaysDirectShip("Remote: direct-ship is forbidden here\n")).toBe(false);
+    expect(briefRemoteSaysDirectShip("Remote: direct ship? no, open a PR\n")).toBe(false);
     expect(briefRemoteSaysDirectShip("Remote: no direct ship\n")).toBe(false);
     expect(briefRemoteSaysDirectShip("Remote: not direct ship, open a PR\n")).toBe(false);
     expect(briefRemoteSaysDirectShip("Remote: never direct ship\n")).toBe(false);
@@ -419,15 +461,30 @@ describe("snapshot-only shipReview and shipDiff", () => {
     expect(review.summary.checksStale).toBe(false);
     expect(review.summary.files.map((f) => f.path)).toEqual(["plugins/captain/src/a.ts"]);
 
-    // When live checks fail after TTL expires, snapshot checks are kept and labeled stale.
+    // M2: When live checks error after TTL expires, keep the last live result ("failed") labeled stale
+    // instead of reverting to capture-time "passed", and isShipCaution treats checksStale as caution.
     checksFail = true;
     host.setNow(host.now() + 20_000);
     const staleReview = (await host.callRpc("shipReview", { captainId, askId: "a1" })) as {
-      summary: { checks: ShipChecks; checksStale: boolean; checksCapturedAt: number | null };
+      summary: {
+        checks: ShipChecks;
+        checksStale: boolean;
+        checksCapturedAt: number | null;
+        headMoved: { currentHead: string; source: string } | null;
+        unavailableReason: string | null;
+      };
     };
-    expect(staleReview.summary.checks.status).toBe("passed");
+    expect(staleReview.summary.checks.status).toBe("failed");
     expect(staleReview.summary.checksStale).toBe(true);
     expect(staleReview.summary.checksCapturedAt).not.toBeNull();
+    expect(
+      isShipCaution({
+        checks: { status: "passed", passed: 2, pending: 0, failed: 0, total: 2, items: [] },
+        checksStale: true,
+        headMoved: null,
+        unavailableReason: null,
+      }),
+    ).toBe(true);
 
     // shipDiff compares mergeBase..head (not main..head) and populates the byte-bounded patch cache.
     const diff = (await host.callRpc("shipDiff", {
@@ -616,14 +673,16 @@ describe("fail-closed verdict --ship classification", () => {
       const host = await captainHost({
         shipData: makeProvider({
           repoInfo: { nameWithOwner: repo, isFork: false, parent: null, defaultBranch: "main" },
+          readBranchHead: async () => head,
         }),
       });
       const captainId = await newCaptain(host);
       writeRepoFile(host, captainId, "BBPLUGINS", `Repo: ${repo}\n`);
-      host.addTask("BBPLUGINS-11", {
+      const task = host.addTask("BBPLUGINS-11", {
         title: "Direct path task",
         description: "Target branch: main\nRemote: direct ship\n",
       });
+      attachImplement(host, captainId, task.id, "thr_impl_direct_ok", "crew/direct-ok");
       const res = await runCli(
         host,
         [
@@ -645,7 +704,177 @@ describe("fail-closed verdict --ship classification", () => {
         options: ["Ship", "Hold"],
       });
       expect(host.server.store.ask("a1")?.detail, repo).toContain("Ships directly to main, no PR.");
+      // M3: free-text --reason must never surface as summary.note on the ship banner.
+      const snapshot = JSON.parse(host.server.store.ask("a1")!.shipData!) as {
+        note: string | null;
+      };
+      expect(snapshot.note, repo).toBeNull();
     }
+
+    // L6: direct-ship repo WITH an open PR classifies as PR (not direct).
+    {
+      const openPr: ShipPullRequest = {
+        number: 301,
+        title: "Open PR on personal repo",
+        url: "https://github.com/smsunarto/bb-plugins/pull/301",
+        state: "open",
+        baseBranch: "main",
+        headSha: head,
+      };
+      const host = await captainHost({
+        shipData: makeProvider({
+          repoInfo: {
+            nameWithOwner: "smsunarto/bb-plugins",
+            isFork: false,
+            parent: null,
+            defaultBranch: "main",
+          },
+          readPullRequest: async (_r, n) => (n === 301 ? openPr : null),
+        }),
+      });
+      const captainId = await newCaptain(host);
+      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
+      const task = host.addTask("BBPLUGINS-12", {
+        title: "Personal repo with PR",
+        description: "Target branch: main\nRemote: direct ship\n",
+      });
+      host.tasks.pullRequests.set(task.id, [
+        { url: openPr.url, number: 301, title: openPr.title, state: "open", threadIds: [] },
+      ]);
+      const res = await runCli(
+        host,
+        ["verdict", "BBPLUGINS-12", "review", "passed", "--head", head, "--ship"],
+        captainId,
+      );
+      expect(res.exitCode).toBe(0);
+      expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
+      expect(host.server.store.ask("a1")?.detail).toContain("Ships PR #301 into main.");
+    }
+  });
+
+  test("L4: reviewRounds includes the current verdict --ship call when counting from verdict comments", async () => {
+    const head = "d".repeat(40);
+    const host = await captainHost({
+      shipData: makeProvider({ readBranchHead: async () => head }),
+    });
+    const captainId = await newCaptain(host);
+    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
+    const task = host.addTask("BBPLUGINS-15", {
+      title: "Two-round verdict task",
+      description: "Target branch: main\nRemote: direct ship\n",
+    });
+    attachImplement(host, captainId, task.id, "thr_impl_r2", "crew/r2");
+
+    const r1 = await runCli(
+      host,
+      ["verdict", "BBPLUGINS-15", "review", "findings", "--reason", "fix edge case"],
+      captainId,
+    );
+    expect(r1.exitCode).toBe(0);
+    const r2 = await runCli(
+      host,
+      [
+        "verdict",
+        "BBPLUGINS-15",
+        "review",
+        "passed",
+        "--head",
+        head,
+        "--ship",
+        "--reason",
+        "clean",
+      ],
+      captainId,
+    );
+    expect(r2.exitCode).toBe(0);
+    const stored = JSON.parse(host.server.store.ask("a1")!.shipData!) as {
+      reviewRounds: number | null;
+    };
+    expect(stored.reviewRounds).toBe(2);
+  });
+
+  test("M5: legacy backfill returns unavailable on transient PR error or unknown branch without permanently storing bad data", async () => {
+    const head = "f".repeat(40);
+    let prShouldFail = true;
+    const pr285: ShipPullRequest = {
+      number: 285,
+      title: "Legacy PR",
+      url: "https://github.com/smsunarto/bb-plugins/pull/285",
+      state: "open",
+      baseBranch: "release",
+      headSha: head,
+    };
+    const host = await captainHost({
+      shipData: makeProvider({
+        readPullRequest: async (_repo, num) => {
+          if (prShouldFail) throw new Error("gh temporary 503");
+          return num === 285 ? pr285 : null;
+        },
+      }),
+    });
+    const captainId = await newCaptain(host);
+    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
+    host.addTask("BBPLUGINS-50", { title: "Legacy PR task" });
+    host.addTask("BBPLUGINS-51", { title: "Legacy unknown branch task" });
+
+    // Legacy row with ["Merge", "Hold"], no ship_data, naming PR #285 into release.
+    const legacyPrAsk = host.server.store.openAsk({
+      captainId,
+      kind: "ship",
+      taskKey: "BBPLUGINS-50",
+      head,
+      verdict: "passed",
+      shipPath: null,
+      shipData: null,
+      text: "Merge BBPLUGINS-50: Legacy PR task",
+      detail: `Review passed at ${head}. Merges PR #285 into release.`,
+      options: ["Merge", "Hold"],
+      askedAt: host.now(),
+    });
+
+    // 1. Transient readPullRequest error -> unavailable, stores NOTHING.
+    const first = (await host.callRpc("shipReview", {
+      captainId,
+      askId: legacyPrAsk.id,
+    })) as { summary: unknown; unavailableReason: string | null };
+    expect(first.summary).toBeNull();
+    expect(first.unavailableReason).toBeTruthy();
+    expect(host.server.store.ask(legacyPrAsk.id)?.shipData).toBeNull();
+
+    // 2. Recover gh and advance past TTL -> backfill succeeds and pins PR #285 + release.
+    prShouldFail = false;
+    host.setNow(host.now() + 20_000);
+    const recovered = (await host.callRpc("shipReview", {
+      captainId,
+      askId: legacyPrAsk.id,
+    })) as {
+      summary: { path: string | null; targetBranch: string; pr: { number: number } | null };
+    };
+    expect(recovered.summary.path).toBe("pr");
+    expect(recovered.summary.targetBranch).toBe("release");
+    expect(recovered.summary.pr?.number).toBe(285);
+    expect(host.server.store.ask(legacyPrAsk.id)?.shipData).not.toBeNull();
+
+    // 3. Legacy row whose detail names no PR and no target branch -> unavailable, does NOT guess "main".
+    const legacyUnknownAsk = host.server.store.openAsk({
+      captainId,
+      kind: "ship",
+      taskKey: "BBPLUGINS-51",
+      head,
+      verdict: "passed",
+      shipPath: null,
+      shipData: null,
+      text: "Merge BBPLUGINS-51: Legacy unknown branch",
+      detail: `Review passed at ${head}.`,
+      options: ["Merge", "Hold"],
+      askedAt: host.now(),
+    });
+    const unknownRes = (await host.callRpc("shipReview", {
+      captainId,
+      askId: legacyUnknownAsk.id,
+    })) as { summary: unknown; unavailableReason: string | null };
+    expect(unknownRes.summary).toBeNull();
+    expect(host.server.store.ask(legacyUnknownAsk.id)?.shipData).toBeNull();
   });
 
   test("fork owned by smsunarto ships by PR to parent and refuses without an open PR", async () => {
@@ -715,6 +944,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("could not read pull requests");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+      expectTasksUntouched(host);
     }
 
     // 2. unavailableThreadIds non-empty
@@ -732,6 +962,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("pull request lookup unavailable for thr_asleep01");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+      expectTasksUntouched(host);
     }
 
     // 3. findPullRequestForHead throws
@@ -754,6 +985,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("gh pr list on smsunarto/bb-plugins failed");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+      expectTasksUntouched(host);
     }
 
     // 4. Attached PR belongs to a different repo than prRepo
@@ -779,6 +1011,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("belongs to other/repo, not smsunarto/bb-plugins");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+      expectTasksUntouched(host);
     }
 
     // 5. gh pr view fails on an attached PR -> refuses (never trusts Tasks PR)
@@ -810,12 +1043,14 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("gh pr view #12 on smsunarto/bb-plugins failed");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+      expectTasksUntouched(host);
     }
 
     // 6. Snapshot capture (readCompare) fails -> refuses cleanly
     {
       const host = await captainHost({
         shipData: makeProvider({
+          readBranchHead: async () => head,
           readCompare: async () => {
             throw new Error("404 commit not found on remote");
           },
@@ -823,7 +1058,8 @@ describe("fail-closed verdict --ship classification", () => {
       });
       const captainId = await newCaptain(host);
       writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      host.addTask("BBPLUGINS-35", { description: "Remote: direct ship\n" });
+      const task = host.addTask("BBPLUGINS-35", { description: "Remote: direct ship\n" });
+      attachImplement(host, captainId, task.id, "thr_impl_cmp_fail", "crew/cmp-fail");
       const res = await runCli(
         host,
         ["verdict", "BBPLUGINS-35", "review", "passed", "--head", head, "--ship"],
@@ -832,25 +1068,69 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("cannot capture ship snapshot");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+      expectTasksUntouched(host);
     }
 
-    // 7. Negated Remote: no direct ship refuses without open PR
+    // 7. M1: direct ship refuses when crewSnapshot fails or no Implement branch exists
     {
-      const host = await captainHost({ shipData: makeProvider() });
+      const host = await captainHost({
+        shipData: makeProvider({ readBranchHead: async () => head }),
+      });
       const captainId = await newCaptain(host);
       writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      host.addTask("BBPLUGINS-36", { description: "Remote: no direct ship\n" });
+      const task = host.addTask("BBPLUGINS-351", { description: "Remote: direct ship\n" });
+      attachImplement(host, captainId, task.id, "thr_impl_m1", "crew/x");
+      host.tasks.failing.add("crewSnapshot");
       const res = await runCli(
         host,
-        ["verdict", "BBPLUGINS-36", "review", "passed", "--head", head, "--ship"],
+        ["verdict", "BBPLUGINS-351", "review", "passed", "--head", head, "--ship"],
         captainId,
       );
       expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain('brief Remote: line does not affirm "direct ship"');
+      expect(res.stderr).toContain("could not read crew threads");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+      expectTasksUntouched(host);
+    }
+    {
+      const host = await captainHost({
+        shipData: makeProvider({ readBranchHead: async () => head }),
+      });
+      const captainId = await newCaptain(host);
+      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
+      host.addTask("BBPLUGINS-352", { description: "Remote: direct ship\n" });
+      const res = await runCli(
+        host,
+        ["verdict", "BBPLUGINS-352", "review", "passed", "--head", head, "--ship"],
+        captainId,
+      );
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain("has no Implement crew branch");
+      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+      expectTasksUntouched(host);
     }
 
-    // 8. Missing repos/<KEY>.md & multiple Repo: lines & gh repo view error
+    // 8. Negated or trailing-negation Remote: lines refuse without open PR
+    for (const [key, remote] of [
+      ["BBPLUGINS-36", "Remote: no direct ship\n"],
+      ["BBPLUGINS-361", "Remote: direct ship not allowed\n"],
+      ["BBPLUGINS-362", "Remote: direct ship? no, open a PR\n"],
+    ] as const) {
+      const host = await captainHost({ shipData: makeProvider() });
+      const captainId = await newCaptain(host);
+      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
+      host.addTask(key, { description: remote });
+      const res = await runCli(
+        host,
+        ["verdict", key, "review", "passed", "--head", head, "--ship"],
+        captainId,
+      );
+      expect(res.exitCode, key).toBe(1);
+      expect(res.stderr, key).toContain('brief Remote: line does not affirm "direct ship"');
+      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+      expectTasksUntouched(host);
+    }
+
+    // 9. Missing repos/<KEY>.md & multiple Repo: lines & gh repo view error
     for (const [key, content, repoInfo, expectedErr] of [
       ["BBPLUGINS-37", null, undefined, "has no Repo: <owner>/<repo> line"],
       ["BBPLUGINS-38", "Repo: smsunarto/a\nRepo: smsunarto/b\n", undefined, "has 2 Repo: lines"],
@@ -870,6 +1150,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode, key).toBe(1);
       expect(res.stderr, key).toContain(expectedErr);
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+      expectTasksUntouched(host);
     }
   });
 });

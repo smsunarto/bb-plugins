@@ -167,15 +167,21 @@ export function toShipPreview(summary: ShipSummary): ShipPreview {
   };
 }
 
-/** Whether Ship should be demoted from primary/recommended due to failed checks, moved head, or missing data. */
+/** Whether Ship should be demoted from primary/recommended due to failed/stale checks, moved head, or missing data. */
 export function isShipCaution(
-  ship: Pick<ShipPreview, "checks" | "headMoved" | "unavailableReason"> | null | undefined,
+  ship:
+    | Pick<ShipPreview, "checks" | "checksStale" | "headMoved" | "unavailableReason">
+    | null
+    | undefined,
   extraError?: string | null,
 ): boolean {
   if (extraError != null && extraError !== "") return true;
   if (ship == null) return false;
   return (
-    ship.checks.status === "failed" || ship.headMoved !== null || ship.unavailableReason !== null
+    ship.checks.status === "failed" ||
+    ship.checksStale ||
+    ship.headMoved !== null ||
+    ship.unavailableReason !== null
   );
 }
 

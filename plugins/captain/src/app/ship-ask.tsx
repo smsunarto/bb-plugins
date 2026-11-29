@@ -11,7 +11,7 @@ import {
   UrlLink,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
@@ -19,6 +19,7 @@ import {
   HOLD_ANSWER,
   SHIP_ANSWER,
   type ShipChecks,
+  type ShipCommit,
   type ShipFile,
   type ShipFilePatch,
   type ShipFileStatus,
@@ -27,7 +28,7 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { HORIZONTAL_SCROLL, TAP } from "./banner.tsx";
+import { HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Badge, type BadgeProps } from "./components/ui/badge.tsx";
 import { Button, CompactButton } from "./components/ui/button.tsx";
@@ -56,7 +57,18 @@ const FILE_STATUS_META: Readonly<
   copied: { letter: "C", label: "Copied", tone: "text-muted-foreground" },
 };
 
-type DiffTarget = { kind: "all" } | { kind: "file"; path: string };
+type DiffTarget = { kind: "all" } | { kind: "commits" } | { kind: "file"; path: string };
+
+function pickFocusReturnTarget(
+  trigger: HTMLElement | null,
+  desktopViewDiff: HTMLButtonElement | null,
+  mobileViewDiff: HTMLButtonElement | null,
+): HTMLElement | null {
+  if (trigger?.isConnected && trigger !== document.body) return trigger;
+  if (desktopViewDiff?.isConnected && desktopViewDiff.offsetParent !== null) return desktopViewDiff;
+  if (mobileViewDiff?.isConnected && mobileViewDiff.offsetParent !== null) return mobileViewDiff;
+  return desktopViewDiff ?? mobileViewDiff;
+}
 
 export type ShipReviewQueryState = {
   data: ShipReviewResult | undefined;
@@ -83,6 +95,31 @@ export function ShipAskBody({
   const [showAllCommits, setShowAllCommits] = useState(false);
   const [showAllFiles, setShowAllFiles] = useState(false);
   const [diffTarget, setDiffTarget] = useState<DiffTarget | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const desktopViewDiffRef = useRef<HTMLButtonElement | null>(null);
+  const mobileViewDiffRef = useRef<HTMLButtonElement | null>(null);
+  const wasDialogOpenRef = useRef(false);
+
+  const selectDiff = (next: DiffTarget | null) => {
+    if (next !== null && diffTarget === null && document.activeElement instanceof HTMLElement) {
+      returnFocusRef.current = document.activeElement;
+    }
+    setDiffTarget(next);
+  };
+
+  useEffect(() => {
+    const isOpen = diffTarget !== null;
+    if (wasDialogOpenRef.current && !isOpen) {
+      const target = pickFocusReturnTarget(
+        returnFocusRef.current,
+        desktopViewDiffRef.current,
+        mobileViewDiffRef.current,
+      );
+      returnFocusRef.current = null;
+      target?.focus();
+    }
+    wasDialogOpenRef.current = isOpen;
+  }, [diffTarget]);
 
   const summary = review.data?.summary ?? null;
   const preview = summary ?? item.ship ?? null;
@@ -112,9 +149,11 @@ export function ShipAskBody({
           showAllCommits={showAllCommits}
           showAllFiles={showAllFiles}
           diffTarget={diffTarget}
+          desktopViewDiffRef={desktopViewDiffRef}
+          mobileViewDiffRef={mobileViewDiffRef}
           onToggleCommits={() => setShowAllCommits((value) => !value)}
           onToggleFiles={() => setShowAllFiles((value) => !value)}
-          onSelectDiff={setDiffTarget}
+          onSelectDiff={selectDiff}
           onRetry={() => void review.refetch()}
           onAnswer={onAnswer}
           disabled={disabled}
@@ -140,6 +179,8 @@ function ShipAskLoaded({
   showAllCommits,
   showAllFiles,
   diffTarget,
+  desktopViewDiffRef,
+  mobileViewDiffRef,
   onToggleCommits,
   onToggleFiles,
   onSelectDiff,
@@ -156,6 +197,8 @@ function ShipAskLoaded({
   showAllCommits: boolean;
   showAllFiles: boolean;
   diffTarget: DiffTarget | null;
+  desktopViewDiffRef: RefObject<HTMLButtonElement | null>;
+  mobileViewDiffRef: RefObject<HTMLButtonElement | null>;
   onToggleCommits: () => void;
   onToggleFiles: () => void;
   onSelectDiff: (target: DiffTarget | null) => void;
@@ -183,9 +226,6 @@ function ShipAskLoaded({
       {preview.headMoved !== null ? (
         <HeadMovedAlert moved={preview.headMoved} head={preview.head} hasFiles={fileCount > 0} />
       ) : null}
-      {summary?.note != null ? (
-        <p className="m-0 text-xs leading-snug text-muted-foreground">{summary.note}</p>
-      ) : null}
       {hasChanges ? (
         <>
           <CompactMobileSummaryBar
@@ -196,20 +236,23 @@ function ShipAskLoaded({
             totalAdditions={preview.totalAdditions}
             totalDeletions={preview.totalDeletions}
             diffAvailable={preview.diffAvailable}
+            viewDiffRef={mobileViewDiffRef}
             onOpenAll={() => onSelectDiff({ kind: "all" })}
+            onOpenCommits={() => onSelectDiff({ kind: "commits" })}
           />
           {summary !== null ? (
             <DesktopWorkList
               summary={summary}
               showAllCommits={showAllCommits}
               showAllFiles={showAllFiles}
+              viewDiffRef={desktopViewDiffRef}
               onToggleCommits={onToggleCommits}
               onToggleFiles={onToggleFiles}
               onOpenAll={() => onSelectDiff({ kind: "all" })}
               onOpenFile={(path) => onSelectDiff({ kind: "file", path })}
             />
           ) : (
-            <DesktopPreviewBar
+            <DesktopWorkListSkeleton
               commitCount={commitCount}
               commitsTruncated={preview.commitsTruncated}
               fileCount={fileCount}
@@ -217,6 +260,7 @@ function ShipAskLoaded({
               totalAdditions={preview.totalAdditions}
               totalDeletions={preview.totalDeletions}
               diffAvailable={preview.diffAvailable}
+              viewDiffRef={desktopViewDiffRef}
               onOpenAll={() => onSelectDiff({ kind: "all" })}
             />
           )}
@@ -280,7 +324,7 @@ function HeadMovedAlert({
   );
 }
 
-/** Compact single-row summary shown on phones (`max-sm`) so commits/files stay behind View diff. */
+/** Compact single-row summary shown on phones (`max-sm`) so commits/files open inside the dialog. */
 function CompactMobileSummaryBar({
   commitCount,
   commitsTruncated,
@@ -289,7 +333,9 @@ function CompactMobileSummaryBar({
   totalAdditions,
   totalDeletions,
   diffAvailable,
+  viewDiffRef,
   onOpenAll,
+  onOpenCommits,
 }: {
   commitCount: number;
   commitsTruncated: boolean;
@@ -298,7 +344,9 @@ function CompactMobileSummaryBar({
   totalAdditions: number;
   totalDeletions: number;
   diffAvailable: boolean;
+  viewDiffRef: RefObject<HTMLButtonElement | null>;
   onOpenAll: () => void;
+  onOpenCommits: () => void;
 }) {
   return (
     <div
@@ -310,10 +358,17 @@ function CompactMobileSummaryBar({
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
         {commitCount > 0 ? (
-          <span className="text-muted-foreground">
+          <CompactButton
+            type="button"
+            size="xs"
+            variant="ghost"
+            tone="muted"
+            className={cn(TAP, surface.bannerHover, "-ml-1.5 h-5 px-1.5 text-2xs font-normal")}
+            onClick={onOpenCommits}
+          >
             {commitCount}
             {commitsTruncated ? "+" : ""} {commitCount === 1 ? "commit" : "commits"}
-          </span>
+          </CompactButton>
         ) : null}
         <span className="font-medium text-muted-foreground">
           {fileCount}
@@ -322,13 +377,14 @@ function CompactMobileSummaryBar({
         <span className="font-mono text-success">+{totalAdditions}</span>
         <span className="font-mono text-destructive">−{totalDeletions}</span>
       </div>
-      {diffAvailable ? (
+      {diffAvailable || commitCount > 0 ? (
         <CompactButton
+          ref={viewDiffRef}
           type="button"
           size="xs"
           variant="outline"
           className={cn(TAP, surface.bannerHover, "shrink-0 gap-1 px-2 text-2xs")}
-          onClick={onOpenAll}
+          onClick={diffAvailable ? onOpenAll : onOpenCommits}
         >
           <Icon name="FileDiff" aria-hidden className="size-3!" />
           <span>View diff</span>
@@ -338,8 +394,11 @@ function CompactMobileSummaryBar({
   );
 }
 
-/** Desktop summary bar shown immediately from `ShipPreview` before `shipReview` returns files. */
-function DesktopPreviewBar({
+/**
+ * Desktop work-list placeholder shown immediately from `ShipPreview` before `shipReview` resolves.
+ * Reserves the exact commit and file row count so hydrating `DesktopWorkList` causes no layout jump.
+ */
+function DesktopWorkListSkeleton({
   commitCount,
   commitsTruncated,
   fileCount,
@@ -347,6 +406,7 @@ function DesktopPreviewBar({
   totalAdditions,
   totalDeletions,
   diffAvailable,
+  viewDiffRef,
   onOpenAll,
 }: {
   commitCount: number;
@@ -356,41 +416,85 @@ function DesktopPreviewBar({
   totalAdditions: number;
   totalDeletions: number;
   diffAvailable: boolean;
+  viewDiffRef: RefObject<HTMLButtonElement | null>;
   onOpenAll: () => void;
 }) {
+  const commitRows = Math.min(commitCount, COMMITS_PREVIEW);
+  const fileRows = Math.min(fileCount, FILES_PREVIEW);
   return (
     <div
       className={cn(
         surface.edge,
-        "flex items-center justify-between gap-2 rounded-md bg-background px-2.5 py-1.5 text-2xs tabular-nums max-sm:hidden",
+        "flex min-w-0 flex-col overflow-hidden rounded-md bg-background max-sm:hidden",
       )}
+      data-testid="ship-worklist-skeleton"
+      aria-busy="true"
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="text-muted-foreground">
-          {commitCount}
-          {commitsTruncated ? "+" : ""} {commitCount === 1 ? "commit" : "commits"}
-        </span>
-        <span aria-hidden className="text-muted-foreground">
-          ·
-        </span>
-        <span className="font-medium text-muted-foreground">
-          {fileCount}
-          {filesTruncated ? "+" : ""} {fileCount === 1 ? "file" : "files"}
-        </span>
-        <span className="font-mono text-success">+{totalAdditions}</span>
-        <span className="font-mono text-destructive">−{totalDeletions}</span>
-      </div>
-      {diffAvailable ? (
-        <CompactButton
-          type="button"
-          size="xs"
-          variant="outline"
-          className={cn(TAP, surface.bannerHover, "h-5 gap-1 px-1.5 text-2xs")}
-          onClick={onOpenAll}
-        >
-          <Icon name="FileDiff" aria-hidden className="size-3!" />
-          <span>View diff</span>
-        </CompactButton>
+      {commitRows > 0 ? (
+        <div className="flex min-w-0 flex-col px-2.5 py-1.5">
+          <div className="mb-1 flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
+            <span>
+              {commitCount}
+              {commitsTruncated ? "+" : ""} {commitCount === 1 ? "commit" : "commits"}
+            </span>
+            {commitCount > COMMITS_PREVIEW ? <span aria-hidden className="h-5" /> : null}
+          </div>
+          <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+            {Array.from({ length: commitRows }, (_, index) => (
+              <li
+                key={`c-${index}`}
+                className="flex min-w-0 items-baseline gap-2 text-xs leading-snug"
+              >
+                <span className="w-12 shrink-0 animate-pulse rounded bg-muted font-mono text-2xs">
+                  &nbsp;
+                </span>
+                <span className="min-w-0 flex-1 animate-pulse rounded bg-muted">&nbsp;</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {fileRows > 0 ? (
+        <div className={cn(commitRows > 0 && surface.divider, "flex min-w-0 flex-col")}>
+          <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1.5">
+            <div className="flex min-w-0 items-center gap-2 text-2xs tabular-nums">
+              <span className="font-medium text-muted-foreground">
+                {fileCount}
+                {filesTruncated ? "+" : ""} {fileCount === 1 ? "file" : "files"}
+              </span>
+              <span className="font-mono text-success">+{totalAdditions}</span>
+              <span className="font-mono text-destructive">−{totalDeletions}</span>
+            </div>
+            {diffAvailable ? (
+              <CompactButton
+                ref={viewDiffRef}
+                type="button"
+                size="xs"
+                variant="outline"
+                className={cn(TAP, surface.bannerHover, "h-5 gap-1 px-1.5 text-2xs")}
+                onClick={onOpenAll}
+              >
+                <Icon name="FileDiff" aria-hidden className="size-3!" />
+                <span>View diff</span>
+              </CompactButton>
+            ) : null}
+          </div>
+          <ul className="m-0 flex max-h-44 list-none flex-col overflow-y-auto p-0">
+            {Array.from({ length: fileRows }, (_, index) => (
+              <li key={`f-${index}`} className={cn("min-w-0", index > 0 && surface.divider)}>
+                <div className="flex min-w-0 items-center gap-2 px-2.5 py-1 text-xs">
+                  <span className="w-3 shrink-0 animate-pulse rounded bg-muted text-2xs">
+                    &nbsp;
+                  </span>
+                  <span className="min-w-0 flex-1 animate-pulse rounded bg-muted">&nbsp;</span>
+                  <span className="w-12 shrink-0 animate-pulse rounded bg-muted text-2xs">
+                    &nbsp;
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
     </div>
   );
@@ -400,6 +504,7 @@ function DesktopWorkList({
   summary,
   showAllCommits,
   showAllFiles,
+  viewDiffRef,
   onToggleCommits,
   onToggleFiles,
   onOpenAll,
@@ -408,6 +513,7 @@ function DesktopWorkList({
   summary: ShipSummary;
   showAllCommits: boolean;
   showAllFiles: boolean;
+  viewDiffRef: RefObject<HTMLButtonElement | null>;
   onToggleCommits: () => void;
   onToggleFiles: () => void;
   onOpenAll: () => void;
@@ -437,6 +543,7 @@ function DesktopWorkList({
           hasCommitsAbove={summary.commits.length > 0}
           expanded={showAllFiles}
           diffAvailable={summary.diffAvailable}
+          viewDiffRef={viewDiffRef}
           onToggleExpanded={onToggleFiles}
           onOpenAll={onOpenAll}
           onOpenFile={onOpenFile}
@@ -539,8 +646,9 @@ function VerificationStrip({
   onRetry: () => void;
 }) {
   const verdictBadge = formatVerdict(summary.verdict, summary.reviewRounds);
-  const checkBadge = formatChecks(summary.checks, summary.checksStale, summary.checksCapturedAt);
-  const showUnavailableReason = summary.checks.status === "unavailable" && errorMessage !== null;
+  const effectiveStale = summary.checksStale || errorMessage !== null;
+  const checkBadge = formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt);
+  const showRetry = summary.checks.status === "unavailable" || effectiveStale;
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid="ship-verification-strip">
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -557,12 +665,12 @@ function VerificationStrip({
           title={checkBadge.tooltip}
           data-testid="ship-checks-badge"
           data-check-status={summary.checks.status}
-          data-check-stale={summary.checksStale ? "true" : undefined}
+          data-check-stale={effectiveStale ? "true" : undefined}
         >
           <Icon name={checkBadge.icon} aria-hidden className="size-3 shrink-0" />
           <span>{checkBadge.label}</span>
         </Badge>
-        {summary.checks.status === "unavailable" || summary.checksStale ? (
+        {showRetry ? (
           <CompactButton
             type="button"
             size="xs"
@@ -575,8 +683,10 @@ function VerificationStrip({
           </CompactButton>
         ) : null}
       </div>
-      {showUnavailableReason ? (
-        <p className="m-0 text-2xs leading-snug text-muted-foreground">{errorMessage}</p>
+      {errorMessage !== null ? (
+        <p className="m-0 text-2xs leading-snug text-warning-text" data-testid="ship-error-reason">
+          {errorMessage}
+        </p>
       ) : null}
     </div>
   );
@@ -755,6 +865,7 @@ function FilesSection({
   hasCommitsAbove,
   expanded,
   diffAvailable,
+  viewDiffRef,
   onToggleExpanded,
   onOpenAll,
   onOpenFile,
@@ -766,6 +877,7 @@ function FilesSection({
   hasCommitsAbove: boolean;
   expanded: boolean;
   diffAvailable: boolean;
+  viewDiffRef: RefObject<HTMLButtonElement | null>;
   onToggleExpanded: () => void;
   onOpenAll: () => void;
   onOpenFile: (path: string) => void;
@@ -800,6 +912,7 @@ function FilesSection({
           ) : null}
           {diffAvailable ? (
             <CompactButton
+              ref={viewDiffRef}
               type="button"
               size="xs"
               variant="outline"
@@ -957,6 +1070,81 @@ function UnavailableRow({
   );
 }
 
+function previewCounts(
+  summary: ShipSummary | null,
+  preview: ShipSummary | ShipPreview,
+): { commitCount: number; fileCount: number } {
+  const commitCount =
+    summary !== null
+      ? summary.commits.length
+      : "commits" in preview
+        ? preview.commits.length
+        : preview.commitCount;
+  const fileCount =
+    summary !== null
+      ? summary.files.length
+      : "files" in preview
+        ? preview.files.length
+        : preview.fileCount;
+  return { commitCount, fileCount };
+}
+
+function diffHeading(preview: ShipSummary | ShipPreview, showPr: boolean): string {
+  if (showPr && preview.pr !== null) {
+    return `Ships PR #${preview.pr.number} into ${preview.targetBranch} · ${preview.pr.title}`;
+  }
+  return preview.path === "direct"
+    ? `Ships directly to ${preview.targetBranch}, no PR`
+    : `Target ${preview.targetBranch}`;
+}
+
+function DiffDialogHeader({
+  preview,
+  showPr,
+  commitCount,
+  fileCount,
+}: {
+  preview: ShipSummary | ShipPreview;
+  showPr: boolean;
+  commitCount: number;
+  fileCount: number;
+}) {
+  return (
+    <DialogHeader className="shrink-0 gap-1.5 border-b border-border px-4 py-3 pr-10">
+      <DialogTitle className="truncate text-sm font-medium">
+        {diffHeading(preview, showPr)}
+      </DialogTitle>
+      <DialogDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        <span className="font-mono">
+          {preview.targetBranch} ← {shortSha(preview.head)}
+        </span>
+        {commitCount > 0 ? (
+          <>
+            <span aria-hidden>·</span>
+            <span className="tabular-nums">
+              {commitCount} {commitCount === 1 ? "commit" : "commits"}
+            </span>
+          </>
+        ) : null}
+        <span aria-hidden>·</span>
+        <span className="tabular-nums">
+          {fileCount} {fileCount === 1 ? "file" : "files"}
+        </span>
+        <span className="font-mono text-success">+{preview.totalAdditions}</span>
+        <span className="font-mono text-destructive">−{preview.totalDeletions}</span>
+      </DialogDescription>
+      {preview.headMoved !== null ? (
+        <HeadMovedAlert
+          moved={preview.headMoved}
+          head={preview.head}
+          hasFiles={fileCount > 0}
+          inDialog
+        />
+      ) : null}
+    </DialogHeader>
+  );
+}
+
 function ShipDiffDialog({
   captainId,
   askId,
@@ -982,61 +1170,56 @@ function ShipDiffDialog({
 }) {
   const path = target.kind === "file" ? target.path : null;
   const input = useMemo(() => ({ captainId, askId, path }), [captainId, askId, path]);
-  const diff = useRpcQuery({ contract: captainContract, method: "shipDiff", input });
+  const diff = useRpcQuery({
+    contract: captainContract,
+    method: "shipDiff",
+    input,
+    enabled: target.kind !== "commits",
+  });
 
   const showPr = preview.path !== "direct" && preview.pr !== null;
-  const heading = showPr
-    ? `Ships PR #${preview.pr!.number} into ${preview.targetBranch} · ${preview.pr!.title}`
-    : preview.path === "direct"
-      ? `Ships directly to ${preview.targetBranch}, no PR`
-      : `Target ${preview.targetBranch}`;
+  const commits = summary?.commits ?? [];
   const files = summary?.files ?? [];
-  const fileCount =
-    summary !== null
-      ? summary.files.length
-      : "files" in preview
-        ? preview.files.length
-        : preview.fileCount;
+  const { commitCount, fileCount } = previewCounts(summary, preview);
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         className="flex h-[min(85vh,52rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(64rem,calc(100%-3rem))]"
         data-testid="captain-ship-diff-dialog"
+        onCloseAutoFocus={(event) => event.preventDefault()}
       >
-        <DialogHeader className="shrink-0 gap-1.5 border-b border-border px-4 py-3 pr-10">
-          <DialogTitle className="truncate text-sm font-medium">{heading}</DialogTitle>
-          <DialogDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-            <span className="font-mono">
-              {preview.targetBranch} ← {shortSha(preview.head)}
-            </span>
-            <span aria-hidden>·</span>
-            <span className="tabular-nums">
-              {fileCount} {fileCount === 1 ? "file" : "files"}
-            </span>
-            <span className="font-mono text-success">+{preview.totalAdditions}</span>
-            <span className="font-mono text-destructive">−{preview.totalDeletions}</span>
-          </DialogDescription>
-          {preview.headMoved !== null ? (
-            <HeadMovedAlert
-              moved={preview.headMoved}
-              head={preview.head}
-              hasFiles={fileCount > 0}
-              inDialog
-            />
-          ) : null}
-        </DialogHeader>
+        <DiffDialogHeader
+          preview={preview}
+          showPr={showPr}
+          commitCount={commitCount}
+          fileCount={fileCount}
+        />
 
-        {files.length > 1 ? (
-          <DiffFileTabs files={files} target={target} onSelectTarget={onSelectTarget} />
+        {files.length > 1 || commitCount > 0 ? (
+          <DiffFileTabs
+            files={files}
+            fileCount={fileCount}
+            commitCount={commitCount}
+            diffAvailable={preview.diffAvailable}
+            target={target}
+            onSelectTarget={onSelectTarget}
+          />
         ) : null}
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto bg-background p-4">
-          <DiffDialogBody
-            diff={diff}
-            isAllFiles={target.kind === "all"}
-            onSelectFile={(filePath) => onSelectTarget({ kind: "file", path: filePath })}
-          />
+          {target.kind === "commits" ? (
+            <DiffCommitsList
+              commits={summary !== null ? commits : null}
+              truncated={preview.commitsTruncated}
+            />
+          ) : (
+            <DiffDialogBody
+              diff={diff}
+              isAllFiles={target.kind === "all"}
+              onSelectFile={(filePath) => onSelectTarget({ kind: "file", path: filePath })}
+            />
+          )}
         </div>
 
         <DiffDialogFooter
@@ -1053,10 +1236,16 @@ function ShipDiffDialog({
 
 function DiffFileTabs({
   files,
+  fileCount,
+  commitCount,
+  diffAvailable,
   target,
   onSelectTarget,
 }: {
   files: readonly ShipFile[];
+  fileCount: number;
+  commitCount: number;
+  diffAvailable: boolean;
   target: DiffTarget;
   onSelectTarget: (next: DiffTarget) => void;
 }) {
@@ -1067,41 +1256,112 @@ function DiffFileTabs({
         "flex shrink-0 items-center gap-1 border-b border-border bg-muted/30 px-4 py-1.5",
       )}
       role="tablist"
-      aria-label="Diff files"
+      aria-label="Diff views"
     >
-      <CompactButton
-        type="button"
-        role="tab"
-        size="xs"
-        variant={target.kind === "all" ? "default" : "ghost"}
-        tone={target.kind === "all" ? "default" : "muted"}
-        aria-selected={target.kind === "all"}
-        className={cn(TAP, "shrink-0")}
-        onClick={() => onSelectTarget({ kind: "all" })}
-      >
-        All files ({files.length})
-      </CompactButton>
-      {files.map((file) => {
-        const active = target.kind === "file" && target.path === file.path;
-        const { name } = splitFilePath(file.path);
-        return (
-          <CompactButton
-            key={file.path}
-            type="button"
-            role="tab"
-            size="xs"
-            variant={active ? "default" : "ghost"}
-            tone={active ? "default" : "muted"}
-            aria-selected={active}
-            title={file.path}
-            className={cn(TAP, "max-w-52 shrink-0 font-mono")}
-            onClick={() => onSelectTarget({ kind: "file", path: file.path })}
-          >
-            <span className="truncate">{name}</span>
-          </CompactButton>
-        );
-      })}
+      {diffAvailable && fileCount > 0 ? (
+        <CompactButton
+          type="button"
+          role="tab"
+          size="xs"
+          variant={target.kind === "all" ? "default" : "ghost"}
+          tone={target.kind === "all" ? "default" : "muted"}
+          aria-selected={target.kind === "all"}
+          className={cn(TAP, "shrink-0")}
+          onClick={() => onSelectTarget({ kind: "all" })}
+        >
+          All files ({fileCount})
+        </CompactButton>
+      ) : null}
+      {commitCount > 0 ? (
+        <CompactButton
+          type="button"
+          role="tab"
+          size="xs"
+          variant={target.kind === "commits" ? "default" : "ghost"}
+          tone={target.kind === "commits" ? "default" : "muted"}
+          aria-selected={target.kind === "commits"}
+          className={cn(TAP, "shrink-0")}
+          onClick={() => onSelectTarget({ kind: "commits" })}
+        >
+          Commits ({commitCount})
+        </CompactButton>
+      ) : null}
+      {diffAvailable
+        ? files.map((file) => {
+            const active = target.kind === "file" && target.path === file.path;
+            const { name } = splitFilePath(file.path);
+            return (
+              <CompactButton
+                key={file.path}
+                type="button"
+                role="tab"
+                size="xs"
+                variant={active ? "default" : "ghost"}
+                tone={active ? "default" : "muted"}
+                aria-selected={active}
+                title={file.path}
+                className={cn(TAP, "max-w-52 shrink-0 font-mono")}
+                onClick={() => onSelectTarget({ kind: "file", path: file.path })}
+              >
+                <span className="truncate">{name}</span>
+              </CompactButton>
+            );
+          })
+        : null}
     </div>
+  );
+}
+
+function DiffCommitsList({
+  commits,
+  truncated,
+}: {
+  commits: readonly ShipCommit[] | null;
+  truncated: boolean;
+}) {
+  if (commits === null) {
+    return (
+      <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading commits">
+        <div className="h-5 w-48 animate-pulse rounded bg-muted" />
+        <div className="h-5 w-72 animate-pulse rounded bg-muted" />
+      </div>
+    );
+  }
+  if (commits.length === 0) {
+    return (
+      <p className="m-0 text-xs text-muted-foreground">No commits recorded in this snapshot.</p>
+    );
+  }
+  return (
+    <section
+      className={cn(surface.edge, "flex shrink-0 flex-col overflow-hidden rounded-md bg-popover")}
+      data-testid="ship-dialog-commits"
+    >
+      <ul className="m-0 flex list-none flex-col p-0">
+        {commits.map((commit, index) => (
+          <li
+            key={commit.sha}
+            className={cn(
+              "flex min-w-0 items-baseline gap-2.5 px-3 py-2 text-xs leading-snug",
+              index > 0 && surface.divider,
+            )}
+          >
+            <code
+              className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
+              title={commit.sha}
+            >
+              {shortSha(commit.sha)}
+            </code>
+            <span className="min-w-0 flex-1 wrap-anywhere text-foreground">{commit.subject}</span>
+          </li>
+        ))}
+      </ul>
+      {truncated ? (
+        <p className={cn(surface.divider, "m-0 px-3 py-1.5 text-2xs text-muted-foreground")}>
+          Showing the snapshot’s first {commits.length} commits.
+        </p>
+      ) : null}
+    </section>
   );
 }
 

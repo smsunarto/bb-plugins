@@ -960,22 +960,6 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         .get(captainId, taskKey, head, verdict);
       return row === undefined ? null : toAsk(row);
     },
-    /** The open ship ask for this task, head and review verdict, regardless of title changes. */
-    findOpenShipAsk(
-      captainId: string,
-      taskKey: string,
-      head: string,
-      verdict: ShipVerdict,
-    ): Ask | null {
-      const row = db
-        .prepare<[string, string, string, ShipVerdict], AskRecord>(
-          `SELECT * FROM asks
-           WHERE captain_id = ? AND kind = 'ship' AND task_key = ? AND head = ? AND verdict = ?
-             AND answer IS NULL ORDER BY rowid LIMIT 1`,
-        )
-        .get(captainId, taskKey, head, verdict);
-      return row === undefined ? null : toAsk(row);
-    },
     /** Insert an ask under the next short id, `a1`, `a2`, …. */
     openAsk(
       ask: Omit<
