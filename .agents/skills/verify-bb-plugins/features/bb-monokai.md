@@ -28,7 +28,7 @@ Each line names the state it needs: none, project, thread, diff, terminal, edito
 - `monokai-phone-toggle` draws the 44px sidebar-toggle circle on a phone thread header. (narrow, thread)
 - `monokai-panel-depth` slides the phone thread aside under a scrim that closes the right panel on a tap. (narrow, thread)
 - `monokai-panel-tab-glide` slides the tab pager's highlight between same-size tabs on a pointer switch. (narrow, thread)
-- `monokai-panel-tab-haptics` plays a selection haptic as the pager's active tab changes. (unreachable: bb's iOS app only)
+- `monokai-panel-tab-haptics` plays a selection haptic as the pager's active tab changes. (unreachable: bb's mobile app only)
 - `monokai-plugin-page-inset` runs phone plugin pages under the home indicator. (narrow; not registered by the current build, see Gotchas)
 - `monokai-archive-toast` restyles archive confirmations as a single-row `Archived` card with Undo. (thread, consumed)
 - `monokai-shell-layout` reshapes bb's shell beyond colour: the inset page and sidebar motion, scroll-edge fades, the phone drawer's depth, drawer-style menus on a phone, toast layout, and agent markdown and code blocks. <!-- unverified: added from a source audit, not driven -->
@@ -131,7 +131,7 @@ Preconditions:
 - A 390px viewport is narrow but not coarse. Check 44px touch targets, swipes, and the bezel with `scripts/phone-shot.ts`, and sub-pixel hairlines with `scripts/webkit-shot.ts`.
 - The phone scrim's centre is off-screen, so agent-browser `click` refuses it. Press its visible left strip with `mouse move`/`down`/`up`.
 - The tab glide lives about 200ms and needs two same-size tabs and a real pointer event. Install the recorder before the click; a screenshot afterwards shows only the landed state. Each run of the recorder `eval` adds another observer that pushes into the same `window.__glide`, so a second install on the same page reports one entry per observer. Reload the page or expect that count.
-- Panel tab haptics play only in bb's iOS app. A `window.bb.native` stub proves only the plugin's call; label it as a mock.
+- Panel tab haptics play only in bb's mobile app. A `window.bb.native` stub proves only the plugin's call; label it as a mock.
 - `data-monokai-plugin-page` is styled by the theme and covered by a unit test, but the current `app.ts` does not register its content script, so the attribute never appears. Report it as a gap, not a failed drive.
 - The plugin's homepage section is meant to be invisible. An empty `New thread screen marker` heading in a snapshot is hidden by CSS, not a bug.
 - Judge the clear's picker per painted frame, not per mutation. A MutationObserver sees the options a moment before the tag lands in the plugin's next animation frame, which is still before paint.
