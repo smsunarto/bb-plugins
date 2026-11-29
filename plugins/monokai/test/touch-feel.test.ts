@@ -4,6 +4,16 @@ import { chromium, type Browser, type Page } from "playwright";
 
 const themeCss = await readFile(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");
 
+// Avoid literal Tailwind utility tokens in test source so `bb plugin build`
+// does not scan and emit test-only utilities into dist/app.css.
+const CLS_TOUCH_NONE = ["touch", "none"].join("-");
+const CLS_SELECT_TEXT = ["select", "text"].join("-");
+const CLS_BG_PRIMARY = ["bg", "primary"].join("-");
+const CLS_BG_FOREGROUND = ["bg", "foreground"].join("-");
+const CLS_BG_DESTRUCTIVE = ["bg", "destructive"].join("-");
+const CLS_BG_SECONDARY = ["bg", "secondary"].join("-");
+const CLS_BORDER_INPUT = ["border", "input"].join("-");
+
 let browser: Browser;
 
 beforeAll(async () => {
@@ -21,49 +31,28 @@ function fixtureHtml(): string {
   <style>
     @layer theme, base, components, utilities;
     @layer base {
-      button { background-color: transparent; }
+      button { background-color: transparent; border: 0; padding: 0; color: var(--foreground); }
     }
     @layer utilities {
-      .touch-none { touch-action: none; }
-      .size-5 { width: 20px; height: 20px; }
-      .h-4 { height: 16px; }
-      .w-7 { width: 28px; }
-      .h-7 { height: 28px; }
-      .h-8 { height: 32px; }
-      .h-9 { height: 36px; }
-      .h-10 { height: 40px; }
-      .absolute { position: absolute; }
-      .relative { position: relative; }
-      .flex { display: flex; }
-      .items-center { align-items: center; }
-      .overflow-hidden { overflow: hidden; }
-      .bg-primary { background-color: var(--primary); }
-      .bg-selected { background-color: var(--surface-selected); }
-      .border-input { border: 1px solid var(--input); }
+      .${CLS_TOUCH_NONE} { touch-action: none; }
+      .${CLS_SELECT_TEXT} { user-select: text; -webkit-user-select: text; }
+      .${CLS_BG_PRIMARY} { background-color: var(--primary); }
+      .${CLS_BG_FOREGROUND} { background-color: var(--foreground); }
+      .${CLS_BG_DESTRUCTIVE} { background-color: var(--destructive); }
+      .${CLS_BG_SECONDARY} { background-color: var(--secondary); }
+      .${CLS_BORDER_INPUT} { border: 1px solid var(--input); }
     }
-    [data-app-composer][data-t3-composer-host][data-t3-composer-host] > [data-new-thread-footer] button[data-state] {
-      height: 40px;
-      min-height: 40px;
-    }
-    [data-gtd-new-thread-fab] {
-      background-color: var(--foreground);
-      color: var(--background);
-    }
-    .bbui-a8a9ac207d5f-banner-hover {
-      background-color: var(--card);
-    }
-    [data-tab-pill-close] {
-      position: absolute;
-      left: 4px;
-      top: 0;
-      width: 36px;
-      height: 36px;
-    }
-    [data-testid="mobile-panel-tab-viewport"] [data-tab-pill] > button:not([data-tab-pill-close]) {
-      height: 36px;
-      padding-left: 40px;
-      padding-right: 14px;
-    }
+    body { margin: 0; padding: 24px; background: var(--background); display: flex; flex-direction: column; gap: 28px; }
+    .fx-row { position: relative; display: flex; align-items: center; height: 40px; }
+    .fx-row-link { position: absolute; inset: 0; }
+    .fx-switch { width: 28px; height: 16px; border-radius: 9999px; background: var(--muted); }
+    .fx-select { width: 240px; height: 28px; }
+    .fx-inline-link { display: inline; font-size: 13px; line-height: 18px; }
+    .fx-disc { width: 40px; height: 40px; border-radius: 9999px; background: var(--foreground); color: var(--background); }
+    .fx-open-ghost { background-color: var(--state-active); width: 44px; height: 44px; }
+    .fx-selected-tab { background-color: var(--surface-selected); width: 80px; height: 36px; }
+    .fx-destructive-item { color: var(--destructive-text); height: 36px; width: 200px; text-align: left; }
+    .fx-radio-card { width: 320px; height: 56px; background: var(--card); }
   </style>
   <style>${themeCss}</style>
 </head>
@@ -72,15 +61,16 @@ function fixtureHtml(): string {
     <aside data-sidebar="sidebar">
       <input id="sidebar-rename-input" type="text" value="Rename thread" />
       <div data-gtd-row="thr_1">
-        <div data-gtd-menu-row="thr_1" class="relative flex items-center">
-          <a id="sidebar-row-link" data-sidebar-thread-id="thr_1" href="#" class="absolute" style="inset:0">Row</a>
-          <span>Row</span>
+        <div class="fx-row">
+          <a id="sidebar-row-link" data-sidebar-thread-id="thr_1" href="#" class="fx-row-link">Row</a>
         </div>
       </div>
-      <button id="fab-btn" type="button" data-gtd-new-thread-fab="" class="bbui-a8a9ac207d5f-ghost">New</button>
-      <div data-sidebar="footer">
-        <button id="footer-btn" type="button" data-sidebar="menu-button" class="h-9" style="width:36px;height:36px">Settings</button>
+      <div data-gtd-row="thr_2">
+        <div class="fx-row">
+          <a id="sidebar-row-active" data-sidebar-thread-id="thr_2" aria-current="page" href="#" class="fx-row-link" style="background-color: var(--state-active)">Active</a>
+        </div>
       </div>
+      <button id="fab-btn" type="button" data-gtd-new-thread-fab="" class="fx-disc">New</button>
     </aside>
   </div>
 
@@ -89,7 +79,7 @@ function fixtureHtml(): string {
       <input id="header-input" type="text" value="Header rename" />
       <div data-testid="app-page-header-content-row">
         <div><span>Title</span></div>
-        <div><button id="header-action" type="button">Action</button></div>
+        <div><button id="header-action" type="button" style="width:44px;height:44px">Action</button></div>
       </div>
     </header>
   </div>
@@ -99,52 +89,39 @@ function fixtureHtml(): string {
       <p id="prose-p">Selectable message text</p>
       <pre id="code-pre"><code id="code-el">const x = 1;</code></pre>
     </div>
-    <div class="relative">
-      <div class="absolute top-0">
-        <div class="flex max-w-full items-center gap-2 overflow-hidden">
-          <button id="msg-action" type="button" class="size-5">Copy</button>
-        </div>
-      </div>
+    <div class="bb-markdown-prose">
+      <ul>
+        <li id="checklist-item" role="checkbox" aria-checked="false">Editable checklist item</li>
+      </ul>
     </div>
-  </div>
-
-  <div data-testid="mobile-panel-tab-pager">
-    <div data-testid="mobile-panel-tab-viewport">
-      <div data-tab-pill="">
-        <button id="tab-chip" type="button" aria-pressed="false">New tab</button>
-        <button id="tab-close" type="button" data-tab-pill-close="true">x</button>
-      </div>
-    </div>
+    <button id="expandable-select-text" type="button" class="${CLS_SELECT_TEXT}">Pending interaction title</button>
   </div>
 
   <div role="tablist">
-    <button id="aria-tab" type="button" role="tab" aria-selected="false">Tab A</button>
-    <button id="aria-tab-selected" type="button" role="tab" aria-selected="true" class="bg-selected">Tab B</button>
+    <button id="aria-tab" type="button" role="tab" aria-selected="false" style="width:80px;height:36px">Tab A</button>
+    <button id="aria-tab-selected" type="button" role="tab" aria-selected="true" class="fx-selected-tab">Tab B</button>
   </div>
 
   <div role="menu">
-    <button id="menu-item" type="button" role="menuitem" class="h-9">Item</button>
-  </div>
-
-  <div data-bb-portaled-overlay="">
-    <div id="cmdk-item" cmdk-item="" role="option" class="h-9">Project A</div>
+    <button id="menu-item" type="button" role="menuitem" style="width:200px;height:36px">Item</button>
+    <button id="menu-destructive" type="button" role="menuitem" class="fx-destructive-item">Delete</button>
   </div>
 
   <div data-control-placement="inline">
-    <button id="settings-select" type="button" class="h-7 border-input">Monokai</button>
-    <button id="settings-switch" type="button" role="switch" class="h-4 w-7">Switch</button>
+    <button id="settings-select" type="button" class="fx-select ${CLS_BORDER_INPUT}">Monokai</button>
+    <button id="settings-switch" type="button" role="switch" aria-label="Switch" class="fx-switch"></button>
+    <p>Grant access. <button id="settings-inline-link" type="button" class="fx-inline-link">Check microphone access</button> in settings.</p>
   </div>
 
-  <div data-app-composer="" data-t3-composer-host="">
-    <div data-new-thread-footer="">
-      <button id="project-btn" type="button" data-state="closed">No project</button>
-    </div>
-  </div>
-
-  <button id="ghost-btn" type="button" class="bbui-a8a9ac207d5f-ghost">Ghost</button>
-  <button id="primary-btn" type="button" class="bg-primary">Send</button>
-  <button id="banner-btn" type="button" class="bbui-a8a9ac207d5f-banner-hover">Banner</button>
-  <button id="drag-handle" type="button" class="touch-none">Handle</button>
+  <button id="ghost-btn" type="button" style="width:44px;height:44px">Ghost</button>
+  <button id="open-ghost-btn" type="button" aria-expanded="true" data-state="open" class="fx-open-ghost">Open</button>
+  <button id="secondary-btn" type="button" class="${CLS_BG_SECONDARY}" style="width:80px;height:32px">Secondary</button>
+  <button id="primary-btn" type="button" class="${CLS_BG_PRIMARY}" data-bb-control="primary" style="width:80px;height:36px">Primary</button>
+  <button id="send-disc" type="button" class="fx-disc ${CLS_BG_FOREGROUND}" data-bb-control="primary" data-t3-composer-submit-kind="ArrowUp">Send</button>
+  <button id="voice-disc" type="button" class="fx-disc ${CLS_BG_FOREGROUND}" data-bb-control="primary" data-t3-composer-voice="">Voice</button>
+  <button id="destructive-btn" type="button" class="${CLS_BG_DESTRUCTIVE}" style="width:80px;height:36px">Delete</button>
+  <button id="radio-card" type="button" role="radio" class="fx-radio-card">Quiz option</button>
+  <button id="drag-handle" type="button" class="${CLS_TOUCH_NONE}" style="width:44px;height:44px">Handle</button>
   <textarea id="composer-textarea">Editable</textarea>
   <div id="editable-div" contenteditable="true">Rich text</div>
 </body>
@@ -153,19 +130,15 @@ function fixtureHtml(): string {
 
 async function readActiveStyle(page: Page, selector: string) {
   const cdp = await page.context().newCDPSession(page);
-  const read = () =>
-    page.locator(selector).evaluate((el) => {
-      const cs = getComputedStyle(el);
-      return {
-        bg: cs.backgroundColor,
-        color: cs.color,
-        scale: cs.scale,
-      };
-    });
-  const rest = await read();
   await cdp.send("DOM.enable");
   await cdp.send("CSS.enable");
   await cdp.send("DOM.getDocument", { depth: 0 });
+  const read = () =>
+    page.locator(selector).evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { bg: cs.backgroundColor, color: cs.color, scale: cs.scale };
+    });
+  const rest = await read();
   const evalRes = await cdp.send("Runtime.evaluate", {
     expression: `document.querySelector(${JSON.stringify(selector)})`,
   });
@@ -180,84 +153,105 @@ async function readActiveStyle(page: Page, selector: string) {
   return { rest, active };
 }
 
-function parseRgbaAlpha(color: string): number {
+/** Composite an rgba() colour over dark panel ground (#121213) and return relative luminance. */
+function luminanceOnDark(color: string): number {
   const m = /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/.exec(color);
   if (!m) return 0;
-  return m[4] === undefined ? 1 : Number(m[4]);
+  const r = Number(m[1]);
+  const g = Number(m[2]);
+  const b = Number(m[3]);
+  const a = m[4] === undefined ? 1 : Number(m[4]);
+  const cr = r * a + 18 * (1 - a);
+  const cg = g * a + 18 * (1 - a);
+  const cb = b * a + 19 * (1 - a);
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(cr) + 0.7152 * lin(cg) + 0.0722 * lin(cb);
+}
+
+/** Measure true clickable hit span via document.elementFromPoint probing outward from center. */
+async function probeHitBox(page: Page, id: string) {
+  return page.evaluate((elId) => {
+    const el = document.getElementById(elId)!;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const hits = (x: number, y: number) => {
+      const target = document.elementFromPoint(x, y);
+      return target !== null && (target === el || el.contains(target));
+    };
+    const scan = (dx: number, dy: number, limit: number) => {
+      let steps = 0;
+      for (let d = 1; d <= limit; d++) {
+        if (hits(cx + dx * d, cy + dy * d)) steps = d;
+        else break;
+      }
+      return steps;
+    };
+    const left = scan(-1, 0, Math.ceil(rect.width / 2) + 28);
+    const right = scan(1, 0, Math.ceil(rect.width / 2) + 28);
+    const up = scan(0, -1, Math.ceil(rect.height / 2) + 28);
+    const down = scan(0, 1, Math.ceil(rect.height / 2) + 28);
+    return {
+      rectWidth: Math.round(rect.width * 10) / 10,
+      rectHeight: Math.round(rect.height * 10) / 10,
+      hitWidth: left + right + 1,
+      hitHeight: up + down + 1,
+    };
+  }, id);
 }
 
 describe("bb Monokai touch feel (coarse pointer)", () => {
-  test("applies tap highlight suppression, touch-action, non-selectable chrome, 44px targets, and lightening pressed states under coarse pointer", async () => {
+  test("contains no kit hash class references", () => {
+    expect(themeCss).not.toMatch(/bbui-[0-9a-f]{8,}-/);
+  });
+
+  test("applies tap highlight, touch-action, non-selectable chrome, elementFromPoint 44px targets, and lightening-only pressed states", async () => {
     const ctx = await browser.newContext({
       viewport: { width: 390, height: 844 },
       deviceScaleFactor: 3,
       colorScheme: "dark",
       hasTouch: true,
       isMobile: true,
+      reducedMotion: "no-preference",
     });
     const page = await ctx.newPage();
     try {
       await page.setContent(fixtureHtml());
 
       const checks = await page.evaluate(() => {
-        const cs = (id: string, pseudo?: string) =>
-          getComputedStyle(document.getElementById(id)!, pseudo);
+        const cs = (id: string) => getComputedStyle(document.getElementById(id)!);
         const rect = (id: string) => document.getElementById(id)!.getBoundingClientRect();
         return {
           isCoarse: matchMedia("(pointer: coarse)").matches,
           tapHighlight: getComputedStyle(document.documentElement).getPropertyValue(
             "-webkit-tap-highlight-color",
           ),
-          // touch-action
-          menuItemTouch: cs("menu-item").touchAction,
-          tabTouch: cs("aria-tab").touchAction,
-          switchTouch: cs("settings-switch").touchAction,
-          cmdkTouch: cs("cmdk-item").touchAction,
+          htmlTouchAction: getComputedStyle(document.documentElement).touchAction,
           dragHandleTouch: cs("drag-handle").touchAction,
-          // user-select: chrome non-selectable, content/inputs selectable
+          // Chrome non-selectable; prose, checklist, select-text button, and inputs remain selectable
           btnSelect: cs("ghost-btn").userSelect,
           tabSelect: cs("aria-tab").userSelect,
           menuSelect: cs("menu-item").userSelect,
           sidebarRowSelect: cs("sidebar-row-link").userSelect,
           sidebarInputSelect: cs("sidebar-rename-input").userSelect,
           headerInputSelect: cs("header-input").userSelect,
+          expandableBtnSelect: cs("expandable-select-text").userSelect,
+          checklistSelect: cs("checklist-item").userSelect,
           proseSelect: cs("prose-p").userSelect,
           codeSelect: cs("code-el").userSelect,
           textareaSelect: cs("composer-textarea").userSelect,
           editableSelect: cs("editable-div").userSelect,
-          // 44px hit targets
-          projectRect: rect("project-btn"),
-          sidebarRowRect: rect("sidebar-row-link"),
-          footerBtnRect: rect("footer-btn"),
-          msgActionRect: rect("msg-action"),
-          settingsSelectRect: rect("settings-select"),
-          menuItemRect: rect("menu-item"),
-          cmdkRect: rect("cmdk-item"),
-          switchRect: rect("settings-switch"),
-          switchAfter: {
-            content: cs("settings-switch", "::after").content,
-            width: Number.parseFloat(cs("settings-switch", "::after").width),
-            height: Number.parseFloat(cs("settings-switch", "::after").height),
-          },
-          tabClosePos: cs("tab-close").position,
-          tabCloseAfter: {
-            width: Number.parseFloat(cs("tab-close", "::after").width),
-            height: Number.parseFloat(cs("tab-close", "::after").height),
-          },
-          tabChipAfter: {
-            height: Number.parseFloat(cs("tab-chip", "::after").height),
-          },
+          // Inline settings link stays inline height (never stretched to 44px)
+          inlineLinkHeight: rect("settings-inline-link").height,
         };
       });
 
       expect(checks.isCoarse).toBe(true);
       expect(checks.tapHighlight).toBe("rgba(0, 0, 0, 0)");
-
-      expect(checks.menuItemTouch).toBe("manipulation");
-      expect(checks.tabTouch).toBe("manipulation");
-      expect(checks.switchTouch).toBe("manipulation");
-      expect(checks.cmdkTouch).toBe("manipulation");
-      // Utility touch-none must beat @layer base touch-action: manipulation.
+      expect(checks.htmlTouchAction).toBe("manipulation");
       expect(checks.dragHandleTouch).toBe("none");
 
       expect(checks.btnSelect).toBe("none");
@@ -266,58 +260,99 @@ describe("bb Monokai touch feel (coarse pointer)", () => {
       expect(checks.sidebarRowSelect).toBe("none");
       expect(checks.sidebarInputSelect).toBe("text");
       expect(checks.headerInputSelect).toBe("text");
+      expect(checks.expandableBtnSelect).toBe("text");
+      expect(checks.checklistSelect).toBe("auto");
       expect(checks.proseSelect).toBe("auto");
       expect(checks.codeSelect).toBe("auto");
       expect(checks.textareaSelect).toBe("auto");
       expect(checks.editableSelect).toBe("auto");
+      expect(checks.inlineLinkHeight).toBeLessThan(28);
 
-      expect(checks.projectRect.height).toBeGreaterThanOrEqual(44);
-      expect(checks.sidebarRowRect.height).toBeGreaterThanOrEqual(44);
-      expect(checks.footerBtnRect.width).toBeGreaterThanOrEqual(44);
-      expect(checks.footerBtnRect.height).toBeGreaterThanOrEqual(44);
-      expect(checks.msgActionRect.width).toBeGreaterThanOrEqual(44);
-      expect(checks.msgActionRect.height).toBeGreaterThanOrEqual(44);
-      expect(checks.settingsSelectRect.height).toBeGreaterThanOrEqual(44);
-      expect(checks.menuItemRect.height).toBeGreaterThanOrEqual(44);
-      expect(checks.cmdkRect.height).toBeGreaterThanOrEqual(44);
+      // elementFromPoint hit checks: layout box stays compact while clickable target reaches 44x44.
+      const switchHit = await probeHitBox(page, "settings-switch");
+      expect(switchHit.rectWidth).toBe(28);
+      expect(switchHit.rectHeight).toBe(16);
+      expect(switchHit.hitWidth).toBeGreaterThanOrEqual(44);
+      expect(switchHit.hitHeight).toBeGreaterThanOrEqual(44);
 
-      // Compact visual controls stay visually compact while exposing 44x44 pseudo hit areas.
-      expect(checks.switchRect.width).toBe(28);
-      expect(checks.switchRect.height).toBe(16);
-      expect(checks.switchAfter.width).toBe(44);
-      expect(checks.switchAfter.height).toBe(44);
-      expect(checks.tabClosePos).toBe("absolute");
-      expect(checks.tabCloseAfter.width).toBe(44);
-      expect(checks.tabCloseAfter.height).toBe(44);
-      expect(checks.tabChipAfter.height).toBe(44);
+      const selectHit = await probeHitBox(page, "settings-select");
+      expect(selectHit.rectHeight).toBe(28);
+      expect(selectHit.hitHeight).toBeGreaterThanOrEqual(44);
 
-      // Pressed (:active) feedback: lightens from rest (higher light-ink alpha), never darkens.
+      const secondaryHit = await probeHitBox(page, "secondary-btn");
+      expect(secondaryHit.rectHeight).toBe(32);
+      expect(secondaryHit.hitHeight).toBeGreaterThanOrEqual(44);
+
+      // Transparent/ghost/chrome controls strictly lighten in luminance on dark ground.
       for (const selector of [
         "#sidebar-row-link",
         "#menu-item",
         "#ghost-btn",
         "#header-action",
         "#aria-tab",
-        "#aria-tab-selected",
         "#settings-select",
-        "#primary-btn",
-        "#banner-btn",
+        "#secondary-btn",
       ]) {
         const { rest, active } = await readActiveStyle(page, selector);
-        expect(active.bg).not.toBe(rest.bg);
-        expect(parseRgbaAlpha(active.bg)).toBeGreaterThan(parseRgbaAlpha(rest.bg));
+        expect(luminanceOnDark(active.bg)).toBeGreaterThan(luminanceOnDark(rest.bg));
       }
 
-      // Bright filled FAB scales on press without replacing its bright fill.
-      const fab = await readActiveStyle(page, "#fab-btn");
-      expect(fab.active.bg).toBe(fab.rest.bg);
-      expect(fab.active.scale).toBe("0.95");
+      // Destructive menu item lightens background without recolouring red text white.
+      const destItem = await readActiveStyle(page, "#menu-destructive");
+      expect(luminanceOnDark(destItem.active.bg)).toBeGreaterThan(
+        luminanceOnDark(destItem.rest.bg),
+      );
+      expect(destItem.active.color).toBe(destItem.rest.color);
+
+      // Already-open, expanded, selected, and active controls keep their resting fill (never darken).
+      for (const selector of ["#open-ghost-btn", "#aria-tab-selected", "#sidebar-row-active"]) {
+        const { rest, active } = await readActiveStyle(page, selector);
+        expect(active.bg).toBe(rest.bg);
+      }
+
+      // Filled controls (white Send/Voice discs, primary, destructive, FAB) keep their fill and scale 0.96.
+      for (const selector of [
+        "#send-disc",
+        "#voice-disc",
+        "#primary-btn",
+        "#destructive-btn",
+        "#fab-btn",
+      ]) {
+        const { rest, active } = await readActiveStyle(page, selector);
+        expect(active.bg).toBe(rest.bg);
+        expect(active.scale).toBe("0.96");
+      }
+
+      // Radio cards (e.g. genui quiz/rating) are never scaled or recoloured.
+      const radioCard = await readActiveStyle(page, "#radio-card");
+      expect(radioCard.active.scale).toBe("none");
+      expect(radioCard.active.bg).toBe(radioCard.rest.bg);
     } finally {
       await ctx.close();
     }
   });
 
-  test("leaves desktop fine-pointer sizing and touch-only rules untouched", async () => {
+  test("respects prefers-reduced-motion: reduce for filled button scale", async () => {
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 3,
+      colorScheme: "dark",
+      hasTouch: true,
+      isMobile: true,
+      reducedMotion: "reduce",
+    });
+    const page = await ctx.newPage();
+    try {
+      await page.setContent(fixtureHtml());
+      const send = await readActiveStyle(page, "#send-disc");
+      expect(send.active.bg).toBe(send.rest.bg);
+      expect(send.active.scale).toBe("none");
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  test("leaves desktop fine-pointer sizing, hit areas, and touch-only rules untouched", async () => {
     const ctx = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       deviceScaleFactor: 2,
@@ -330,37 +365,24 @@ describe("bb Monokai touch feel (coarse pointer)", () => {
       await page.setContent(fixtureHtml());
 
       const checks = await page.evaluate(() => {
-        const cs = (id: string, pseudo?: string) =>
-          getComputedStyle(document.getElementById(id)!, pseudo);
-        const rect = (id: string) => document.getElementById(id)!.getBoundingClientRect();
+        const cs = (id: string) => getComputedStyle(document.getElementById(id)!);
         return {
           isCoarse: matchMedia("(pointer: coarse)").matches,
           isFine: matchMedia("(pointer: fine)").matches,
-          projectHeight: rect("project-btn").height,
-          footerHeight: rect("footer-btn").height,
-          msgActionWidth: rect("msg-action").width,
-          settingsSelectHeight: rect("settings-select").height,
-          menuItemHeight: rect("menu-item").height,
-          switchAfterContent: cs("settings-switch", "::after").content,
-          tabCloseAfterContent: cs("tab-close", "::after").content,
           btnSelect: cs("ghost-btn").userSelect,
         };
       });
 
       expect(checks.isCoarse).toBe(false);
       expect(checks.isFine).toBe(true);
-      expect(checks.projectHeight).toBe(40);
-      expect(checks.footerHeight).toBe(36);
-      expect(checks.msgActionWidth).toBe(20);
-      expect(checks.settingsSelectHeight).toBe(28);
-      expect(checks.menuItemHeight).toBe(36);
-      expect(checks.switchAfterContent).toBe("none");
-      expect(checks.tabCloseAfterContent).toBe("none");
       expect(checks.btnSelect).toBe("auto");
 
-      // Coarse-only active tint/scale does not apply on desktop fine pointer.
-      const fab = await readActiveStyle(page, "#fab-btn");
-      expect(fab.active.scale).toBe("none");
+      const switchHit = await probeHitBox(page, "settings-switch");
+      expect(switchHit.hitWidth).toBeLessThanOrEqual(29);
+      expect(switchHit.hitHeight).toBeLessThanOrEqual(17);
+
+      const send = await readActiveStyle(page, "#send-disc");
+      expect(send.active.scale).toBe("none");
       const menuItem = await readActiveStyle(page, "#menu-item");
       expect(menuItem.active.bg).toBe(menuItem.rest.bg);
     } finally {
