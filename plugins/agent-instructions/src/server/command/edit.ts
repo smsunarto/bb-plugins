@@ -51,48 +51,29 @@ export function editCommands(ctx: AgentInstructionsContext, handlers: Handlers) 
     },
   } as const;
 
-  async function newText(
-    options: { file?: string | undefined; content?: string | undefined; host?: string | undefined },
-    context: PluginCliContext,
-  ) {
-    if ((options.file === undefined) === (options.content === undefined))
-      throw new PluginCliError("Pass the new text with exactly one of --file or --content", {
-        code: "invalid",
-      });
-    if (options.content !== undefined) return options.content;
-    const file = posix.resolve(context.cwd ?? "/", options.file ?? "");
-    const env = await callerEnvironment(ctx.bb, context.threadId);
-    const threadHost = env?.hostId;
-    if (context.threadId && options.host && options.host !== threadHost) {
-      throw new PluginCliError("Cannot override --host to another host from inside a bb thread", {
-        code: "forbidden_host",
-      });
-    }
-    const hostId = threadHost ?? options.host;
-    if (!hostId)
-      throw new PluginCliError("--file needs --host outside a bb thread", { code: "no_host" });
-
-    let rootPath: string;
-    if (context.threadId) {
-      // Confine thread `--file` reads to the thread's workspace or this host's editable instructions root.
-      const trustedRoots: string[] = [];
-      if (env?.path) trustedRoots.push(posix.resolve(env.path));
-      const editable = await ctx.sync.editablePathForHost(hostId).catch(() => null);
-      if (editable?.path) trustedRoots.push(posix.resolve(editable.path));
-      const matched = trustedRoots.find(
-        (root) => file === root || file.startsWith(root.endsWith("/") ? root : `${root}/`),
+  async function resolveTrustedRoot(
+    file: string,
+    hostId: string,
+    envPath: string | undefined,
+  ): Promise<string> {
+    // Confine thread `--file` reads to the thread's workspace or this host's editable instructions root.
+    const trustedRoots: string[] = [];
+    if (envPath) trustedRoots.push(posix.resolve(envPath));
+    const editable = await ctx.sync.editablePathForHost(hostId).catch(() => null);
+    if (editable?.path) trustedRoots.push(posix.resolve(editable.path));
+    const matched = trustedRoots.find(
+      (root) => file === root || file.startsWith(root.endsWith("/") ? root : `${root}/`),
+    );
+    if (!matched) {
+      throw new PluginCliError(
+        `${file} is outside this thread's workspace and editable instructions folder`,
+        { code: "forbidden_path" },
       );
-      if (!matched) {
-        throw new PluginCliError(
-          `${file} is outside this thread's workspace and editable instructions folder`,
-          { code: "forbidden_path" },
-        );
-      }
-      rootPath = matched;
-    } else {
-      rootPath = posix.dirname(file);
     }
+    return matched;
+  }
 
+  async function readHostUtf8File(hostId: string, file: string, rootPath: string): Promise<string> {
     let read;
     try {
       read = await ctx.bb.sdk.files.read({
@@ -116,6 +97,33 @@ export function editCommands(ctx: AgentInstructionsContext, handlers: Handlers) 
       });
     }
     return read.content;
+  }
+
+  async function newText(
+    options: { file?: string | undefined; content?: string | undefined; host?: string | undefined },
+    context: PluginCliContext,
+  ) {
+    if ((options.file === undefined) === (options.content === undefined))
+      throw new PluginCliError("Pass the new text with exactly one of --file or --content", {
+        code: "invalid",
+      });
+    if (options.content !== undefined) return options.content;
+    const file = posix.resolve(context.cwd ?? "/", options.file ?? "");
+    const env = await callerEnvironment(ctx.bb, context.threadId);
+    const threadHost = env?.hostId;
+    if (context.threadId && options.host && options.host !== threadHost) {
+      throw new PluginCliError("Cannot override --host to another host from inside a bb thread", {
+        code: "forbidden_host",
+      });
+    }
+    const hostId = threadHost ?? options.host;
+    if (!hostId)
+      throw new PluginCliError("--file needs --host outside a bb thread", { code: "no_host" });
+
+    const rootPath = context.threadId
+      ? await resolveTrustedRoot(file, hostId, env?.path)
+      : posix.dirname(file);
+    return readHostUtf8File(hostId, file, rootPath);
   }
 
   async function skill(name: string) {

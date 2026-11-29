@@ -1,27 +1,31 @@
-import type { BbPluginApi, ExperimentalHostClient } from "@get-bb/plugin-sdk";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import type { hostContract, hostSignals } from "../host-contract.ts";
 import type { SourceStore } from "../source/store.ts";
 import {
-  conflictPathFor,
   conflictTimestamp,
-  deleteSyncFileAndPrune,
-  MAX_SYNC_FILE_BYTES,
-  MAX_SYNC_FILES,
-  MAX_SYNC_TOTAL_BYTES,
-  readSyncFile,
-  sameDigest,
   sameManifest,
   sanitizeSlug,
-  sha256Bytes,
   throwIfAborted,
-  WRITE_BATCH_BYTES,
   writeJsonAtomic,
-  writeSyncFileAtomic,
   type SyncManifest,
+  type WalkResult,
 } from "./paths.ts";
-import { isExcludedSyncPath, planSync } from "./reconcile.ts";
+import { planSync, type SyncPlan } from "./reconcile.ts";
+import {
+  applyServerPulls,
+  assertPullBudget,
+  buildPushWriteSpecs,
+  classifyServerPulls,
+  computeNextBase,
+  fetchHostFiles,
+  hostCallOptions,
+  HostSlotSemaphore,
+  projectPullBudget,
+  pushToHost,
+  type FetchedHostFile,
+  type HostClient,
+} from "./transfer.ts";
 
 export type HostSyncStatus = {
   hostId: string;
@@ -37,19 +41,570 @@ type PersistedSyncState = {
   files: SyncManifest;
 };
 
-type HostClient = ExperimentalHostClient<typeof hostContract, typeof hostSignals>;
-
-const HOST_CALL_TIMEOUT_MS = 30_000;
 const PERIODIC_RECONCILE_MS = 5 * 60_000;
 const WORKER_EXIT_BASE_DELAY_MS = 1_000;
 const WORKER_EXIT_MAX_DELAY_MS = 60_000;
 const MAX_CAS_RETRIES = 2;
-const MAX_DELETE_BATCH = 200;
-const MAX_WRITE_BATCH = 200;
 const MAX_CONCURRENT_HOSTS = 4;
 
 function isSafeHostId(hostId: string): boolean {
   return /^[a-zA-Z0-9._-]+$/.test(hostId);
+}
+
+function stateFilePath(syncStateDir: string, hostId: string): string {
+  if (!isSafeHostId(hostId)) throw new Error(`Invalid host id: ${JSON.stringify(hostId)}`);
+  return join(syncStateDir, `${hostId}.json`);
+}
+
+async function readBaseManifest(syncStateDir: string, hostId: string): Promise<SyncManifest> {
+  try {
+    const parsed = JSON.parse(
+      await readFile(stateFilePath(syncStateDir, hostId), "utf8"),
+    ) as PersistedSyncState;
+    if (parsed && parsed.version === 1 && parsed.files && typeof parsed.files === "object") {
+      return Object.assign(Object.create(null) as SyncManifest, parsed.files);
+    }
+  } catch {
+    // Cold start: empty base manifest.
+  }
+  return Object.create(null) as SyncManifest;
+}
+
+async function writeBaseManifest(
+  syncStateDir: string,
+  tmpDir: string,
+  hostId: string,
+  files: SyncManifest,
+): Promise<void> {
+  const payload: PersistedSyncState = { version: 1, syncedAt: Date.now(), files };
+  await writeJsonAtomic(stateFilePath(syncStateDir, hostId), tmpDir, payload, { pretty: true });
+}
+
+class MirrorSyncManager {
+  private readonly bb: BbPluginApi;
+  private readonly store: SourceStore;
+  private readonly host: HostClient;
+  private readonly workerExitBaseDelayMs: number;
+  private readonly syncStateDir: string;
+  private readonly hostSlots = new HostSlotSemaphore(MAX_CONCURRENT_HOSTS);
+
+  private primaryHostId: string | null | undefined;
+  private started = false;
+  private disposed = false;
+  private serviceSignal: AbortSignal | undefined;
+  private inFlightReload: Promise<void> | null = null;
+
+  private readonly mirrorDirs = new Map<string, string>();
+  private readonly hostNames = new Map<string, string>();
+  private readonly hostStatus = new Map<string, HostSyncStatus>();
+  private readonly inFlight = new Set<string>();
+  private readonly pendingAgain = new Set<string>();
+  private readonly pendingWatch = new Set<string>();
+  private readonly hostPromises = new Map<string, Promise<void>>();
+  private readonly workerExitAttempts = new Map<string, number>();
+  private readonly workerExitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(args: {
+    bb: BbPluginApi;
+    store: SourceStore;
+    host: HostClient;
+    workerExitBaseDelayMs?: number;
+  }) {
+    this.bb = args.bb;
+    this.store = args.store;
+    this.host = args.host;
+    this.workerExitBaseDelayMs = args.workerExitBaseDelayMs ?? WORKER_EXIT_BASE_DELAY_MS;
+    this.syncStateDir = join(args.store.pluginDir, "sync-state");
+    this.registerLifecycle();
+  }
+
+  private registerLifecycle(): void {
+    // Register lifecycle background service (host RPC calls cannot run before the factory finishes).
+    this.bb.background.service("mirror-sync", {
+      start: (signal) => this.runService(signal),
+    });
+
+    this.bb.events.on("experimental_host.deleted", ({ host: deletedHost }) => {
+      void this.removeBase(deletedHost.id);
+    });
+  }
+
+  private clearWorkerExitTimer(hostId: string): void {
+    const timer = this.workerExitTimers.get(hostId);
+    if (timer) {
+      clearTimeout(timer);
+      this.workerExitTimers.delete(hostId);
+    }
+  }
+
+  private clearAllWorkerExitTimers(): void {
+    for (const timer of this.workerExitTimers.values()) clearTimeout(timer);
+    this.workerExitTimers.clear();
+  }
+
+  // Coalesce concurrent server disk reloads and skip them when the source watcher confirms disk is clean.
+  private async ensureFreshServerState(force: boolean): Promise<void> {
+    if (!force && this.store.isDiskClean()) return;
+    if (!this.inFlightReload) {
+      this.inFlightReload = this.store
+        .reloadFromDisk("disk")
+        .then(() => undefined)
+        .finally(() => {
+          this.inFlightReload = null;
+        });
+    }
+    await this.inFlightReload;
+  }
+
+  private async removeBase(hostId: string): Promise<void> {
+    if (!isSafeHostId(hostId)) return;
+    await unlink(stateFilePath(this.syncStateDir, hostId)).catch(() => undefined);
+    this.mirrorDirs.delete(hostId);
+    this.hostNames.delete(hostId);
+    this.hostStatus.delete(hostId);
+    this.workerExitAttempts.delete(hostId);
+    this.clearWorkerExitTimer(hostId);
+  }
+
+  private async resolvePrimaryHostId(): Promise<string | null> {
+    if (this.primaryHostId !== undefined) return this.primaryHostId;
+    try {
+      const cfg = await this.bb.sdk.system.config();
+      this.primaryHostId = cfg.primaryHostId ?? null;
+      return this.primaryHostId;
+    } catch {
+      // Do not permanently cache null on a transient failure; retry on next call.
+      return null;
+    }
+  }
+
+  private async refreshHostNames(): Promise<void> {
+    const hosts = await this.bb.sdk.hosts.list().catch(() => []);
+    for (const h of hosts) this.hostNames.set(h.id, h.name);
+  }
+
+  private logSnapshotWarnings(hostId: string, snapshot: WalkResult): void {
+    if (snapshot.symlinks.length > 0) {
+      this.bb.log.warn(
+        `sync(${hostId}): ignored symlinks in mirror: ${snapshot.symlinks.slice(0, 5).join(", ")}`,
+      );
+    }
+    if (snapshot.tooLarge.length > 0) {
+      this.bb.log.warn(
+        `sync(${hostId}): ignored oversized files in mirror: ${snapshot.tooLarge.slice(0, 5).join(", ")}`,
+      );
+    }
+  }
+
+  private async applyPullsLocked(args: {
+    hostId: string;
+    hostSlug: string;
+    serverBefore: SyncManifest;
+    snapshotManifest: SyncManifest;
+    plan: SyncPlan;
+    fetched: ReadonlyMap<string, FetchedHostFile>;
+  }): Promise<{ serverAfterPull: SyncManifest; extraConflictPushes: string[] }> {
+    const { hostId, hostSlug, serverBefore, snapshotManifest, plan, fetched } = args;
+    const extraConflictPushes: string[] = [];
+    const serverAfterPull = await this.store.withLock(async () => {
+      await this.store.reloadUnlocked("disk");
+      const currentServer = this.store.manifest();
+      const classified = classifyServerPulls(currentServer, serverBefore, plan, fetched);
+      assertPullBudget(hostId, projectPullBudget(currentServer, classified));
+
+      const applied = await applyServerPulls({
+        sourceDir: this.store.sourceDir,
+        tmpDir: this.store.tmpDir,
+        hostId,
+        hostSlug,
+        currentServer,
+        snapshotManifest,
+        classified,
+        log: this.bb.log,
+      });
+      extraConflictPushes.push(...applied.extraConflictPushes);
+      plan.pushWrites.push(...applied.racePushWrites);
+      plan.pushDeletes.push(...applied.racePushDeletes);
+
+      if (applied.serverMutated) {
+        await this.store.reloadUnlocked("sync", hostId);
+      }
+      return this.store.manifest();
+    });
+    return { serverAfterPull, extraConflictPushes };
+  }
+
+  private async fetchHostSnapshot(hostId: string, ensureWatchFirst: boolean, signal?: AbortSignal) {
+    const snapshot = await this.host.call(
+      ensureWatchFirst ? "mirrorEnsureWatch" : "mirrorSnapshot",
+      null,
+      hostCallOptions(hostId, signal),
+    );
+    this.mirrorDirs.set(hostId, snapshot.mirrorDir);
+    this.logSnapshotWarnings(hostId, snapshot);
+    // Abort safely on truncated host walk so omitted files can never be treated as deletes.
+    if (snapshot.truncated) {
+      throw new Error(
+        `Mirror on ${hostId} exceeded the sync file/size budget; refusing partial reconcile to protect source files`,
+      );
+    }
+    return snapshot;
+  }
+
+  private async pushPlanToHost(args: {
+    hostId: string;
+    plan: SyncPlan;
+    extraConflictPushes: readonly string[];
+    snapshotManifest: SyncManifest;
+    signal?: AbortSignal;
+  }) {
+    const { hostId, plan, extraConflictPushes, snapshotManifest, signal } = args;
+    const writeSpecs = buildPushWriteSpecs(plan.pushWrites, extraConflictPushes, snapshotManifest);
+    const deletes = plan.pushDeletes.map((d) => ({
+      path: d.path,
+      expectedSha256: d.expectedHostSha256,
+    }));
+    if (writeSpecs.length === 0 && deletes.length === 0) {
+      return {
+        applied: new Set<string>(),
+        conflicts: new Set<string>(),
+        manifest: snapshotManifest,
+      };
+    }
+    return pushToHost({
+      host: this.host,
+      hostId,
+      sourceDir: this.store.sourceDir,
+      writeSpecs,
+      deletes,
+      signal,
+    });
+  }
+
+  /** Performs one full 3-way reconcile pass with `hostId`. */
+  private async reconcileOnce(
+    hostId: string,
+    ensureWatchFirst: boolean,
+    attempt: number,
+    signal?: AbortSignal,
+    skipDiskReload = false,
+  ): Promise<void> {
+    if (this.disposed) return;
+    throwIfAborted(signal);
+    const blocked = this.store.migrationBlocked();
+    if (blocked) throw new Error(`Mirror sync blocked: ${blocked}`);
+    if ((await this.resolvePrimaryHostId()) === hostId) return;
+
+    const snapshot = await this.fetchHostSnapshot(hostId, ensureWatchFirst, signal);
+
+    // Snapshot server state and base manifest (skip disk walk when the source watcher confirms disk is clean).
+    if (!skipDiskReload) await this.ensureFreshServerState(false);
+    throwIfAborted(signal);
+    const serverWalk = this.store.lastWalk();
+    if (serverWalk.truncated) {
+      throw new Error(
+        `Server source folder exceeded the sync file/size budget; refusing partial reconcile`,
+      );
+    }
+
+    const serverBefore = this.store.manifest();
+    const base = await readBaseManifest(this.syncStateDir, hostId);
+    const hostSlug = sanitizeSlug(this.hostNames.get(hostId) ?? hostId);
+    const excludedHostPaths = [...snapshot.symlinks, ...snapshot.tooLarge];
+    const excludedServerPaths = [...serverWalk.symlinks, ...serverWalk.tooLarge];
+
+    const plan = planSync({
+      server: serverBefore,
+      host: snapshot.manifest,
+      base,
+      hostSlug,
+      timestamp: conflictTimestamp(),
+      excludedHostPaths,
+      excludedServerPaths,
+    });
+
+    const pathsToRead = [...plan.pullWrites, ...plan.conflicts.map((c) => c.path)];
+    const fetched =
+      pathsToRead.length > 0
+        ? await fetchHostFiles({
+            host: this.host,
+            hostId,
+            paths: pathsToRead,
+            expectedDigests: snapshot.manifest,
+            log: this.bb.log,
+            signal,
+          })
+        : new Map<string, FetchedHostFile>();
+
+    // Only acquire the server source lock when there are actual pulls or conflicts to write/delete.
+    const hasServerPulls =
+      plan.pullDeletes.length > 0 || plan.pullWrites.length > 0 || plan.conflicts.length > 0;
+    const { serverAfterPull, extraConflictPushes } = hasServerPulls
+      ? await this.applyPullsLocked({
+          hostId,
+          hostSlug,
+          serverBefore,
+          snapshotManifest: snapshot.manifest,
+          plan,
+          fetched,
+        })
+      : { serverAfterPull: serverBefore, extraConflictPushes: [] };
+
+    const pushed = await this.pushPlanToHost({
+      hostId,
+      plan,
+      extraConflictPushes,
+      snapshotManifest: snapshot.manifest,
+      signal,
+    });
+
+    const nextBase = computeNextBase({
+      serverAfterPull,
+      hostFinal: pushed.manifest ?? snapshot.manifest,
+      base,
+      pushConflicts: pushed.conflicts,
+      excludedHostPaths,
+      excludedServerPaths,
+    });
+    if (!sameManifest(nextBase, base)) {
+      await writeBaseManifest(this.syncStateDir, this.store.tmpDir, hostId, nextBase);
+    }
+
+    // If the host raced with our push (CAS refusal), run one more reconcile to resolve cleanly.
+    if (pushed.conflicts.size > 0 && attempt < MAX_CAS_RETRIES) {
+      await this.reconcileOnce(hostId, false, attempt + 1, signal, false);
+      return;
+    }
+
+    this.recordHostSuccess(hostId);
+  }
+
+  private recordHostSuccess(hostId: string): void {
+    this.workerExitAttempts.delete(hostId);
+    this.clearWorkerExitTimer(hostId);
+    this.hostStatus.set(hostId, {
+      hostId,
+      hostName: this.hostNames.get(hostId) ?? hostId,
+      mirrorDir: this.mirrorDirs.get(hostId) ?? null,
+      lastSyncedAt: Date.now(),
+      lastError: null,
+    });
+  }
+
+  private recordHostError(hostId: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this.hostStatus.set(hostId, {
+      hostId,
+      hostName: this.hostNames.get(hostId) ?? hostId,
+      mirrorDir: this.mirrorDirs.get(hostId) ?? null,
+      lastSyncedAt: this.hostStatus.get(hostId)?.lastSyncedAt ?? null,
+      lastError: message,
+    });
+    this.bb.log.warn(`mirror sync for ${hostId} failed: ${message}`);
+  }
+
+  /** Serializes reconciles per host: at most 1 active + 1 coalesced rerun, preserving ensureWatchFirst. */
+  syncHost(
+    hostId: string,
+    ensureWatchFirst = false,
+    options: { signal?: AbortSignal; skipDiskReload?: boolean } = {},
+  ): Promise<void> {
+    const effectiveSignal = options.signal ?? this.serviceSignal;
+    if (this.disposed || effectiveSignal?.aborted) return Promise.resolve();
+    if (this.inFlight.has(hostId)) {
+      this.pendingAgain.add(hostId);
+      if (ensureWatchFirst) this.pendingWatch.add(hostId);
+      return this.hostPromises.get(hostId) ?? Promise.resolve();
+    }
+    this.inFlight.add(hostId);
+    const run = this.runHostLoop(
+      hostId,
+      ensureWatchFirst,
+      options.skipDiskReload ?? false,
+      effectiveSignal,
+    ).finally(() => {
+      this.inFlight.delete(hostId);
+      this.hostPromises.delete(hostId);
+    });
+    this.hostPromises.set(hostId, run);
+    return run;
+  }
+
+  private async runHostLoop(
+    hostId: string,
+    initialWatch: boolean,
+    initialSkipDiskReload: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let needWatch = initialWatch;
+    let skipDiskReload = initialSkipDiskReload;
+    let shouldRun = !this.disposed && !signal?.aborted;
+    while (shouldRun) {
+      this.pendingAgain.delete(hostId);
+      if (this.pendingWatch.delete(hostId)) needWatch = true;
+      try {
+        await this.hostSlots.run(
+          () => this.reconcileOnce(hostId, needWatch, 0, signal, skipDiskReload),
+          signal,
+        );
+        needWatch = false;
+        skipDiskReload = false;
+      } catch (error) {
+        if (this.disposed || signal?.aborted) break;
+        this.recordHostError(hostId, error);
+      }
+      shouldRun =
+        !this.disposed &&
+        !signal?.aborted &&
+        (this.pendingAgain.has(hostId) || this.pendingWatch.has(hostId));
+    }
+  }
+
+  async syncAllConnected(
+    options: {
+      excludeHostId?: string;
+      ensureWatch?: boolean;
+      signal?: AbortSignal;
+    } = {},
+  ): Promise<void> {
+    const effectiveSignal = options.signal ?? this.serviceSignal;
+    if (
+      this.disposed ||
+      !this.started ||
+      effectiveSignal?.aborted ||
+      this.store.migrationBlocked() !== null
+    ) {
+      return;
+    }
+    const primary = await this.resolvePrimaryHostId();
+    const hosts = await this.bb.sdk.hosts.list().catch(() => []);
+    for (const h of hosts) {
+      this.hostNames.set(h.id, h.name);
+      if (h.id === primary || h.id === options.excludeHostId) continue;
+      if (h.status !== "connected" || h.lifecycle.phase !== "active") continue;
+      void this.syncHost(h.id, options.ensureWatch ?? false, { signal: effectiveSignal });
+    }
+  }
+
+  /** Awaits sync across connected non-primary hosts (or one specific host when `targetHostId` is set). */
+  async syncNowAll(targetHostId?: string): Promise<HostSyncStatus[]> {
+    const blocked = this.store.migrationBlocked();
+    if (blocked) throw new Error(`Mirror sync blocked: ${blocked}`);
+    const primary = await this.resolvePrimaryHostId();
+    const hosts = await this.bb.sdk.hosts.list().catch(() => []);
+    const targets = hosts.filter(
+      (h) =>
+        h.id !== primary &&
+        h.status === "connected" &&
+        h.lifecycle.phase === "active" &&
+        (targetHostId === undefined || h.id === targetHostId),
+    );
+    for (const h of targets) this.hostNames.set(h.id, h.name);
+    if (targets.length > 0) await this.ensureFreshServerState(true);
+    await Promise.all(targets.map((h) => this.syncHost(h.id, true, { skipDiskReload: true })));
+    return targets.map(
+      (h) =>
+        this.hostStatus.get(h.id) ?? {
+          hostId: h.id,
+          hostName: h.name,
+          mirrorDir: this.mirrorDirs.get(h.id) ?? null,
+          lastSyncedAt: null,
+          lastError: null,
+        },
+    );
+  }
+
+  /** Resolves the editable instruction folder path on `hostId` (server source or host mirror). */
+  async editablePathForHost(hostId: string | undefined): Promise<{
+    hostId: string | null;
+    path: string;
+    role: "server" | "mirror";
+  }> {
+    const primary = await this.resolvePrimaryHostId();
+    if (!hostId || hostId === primary) {
+      return { hostId: hostId ?? primary, path: this.store.sourceDir, role: "server" };
+    }
+    let mirrorDir = this.mirrorDirs.get(hostId);
+    if (!mirrorDir) {
+      const info = await this.host.call(
+        "mirrorInfo",
+        null,
+        hostCallOptions(hostId, this.serviceSignal),
+      );
+      mirrorDir = info.mirrorDir;
+      this.mirrorDirs.set(hostId, mirrorDir);
+    }
+    return { hostId, path: mirrorDir, role: "mirror" };
+  }
+
+  private async handleWorkerExit(hostId: string, signal: AbortSignal): Promise<void> {
+    if (this.disposed || signal.aborted || this.workerExitTimers.has(hostId)) return;
+    if ((await this.resolvePrimaryHostId()) === hostId) return;
+    const hosts = await this.bb.sdk.hosts.list().catch(() => []);
+    const target = hosts.find((h) => h.id === hostId);
+    if (!target || target.status !== "connected" || target.lifecycle.phase !== "active") return;
+    if (this.disposed || signal.aborted || this.workerExitTimers.has(hostId)) return;
+
+    const attempt = this.workerExitAttempts.get(hostId) ?? 0;
+    this.workerExitAttempts.set(hostId, attempt + 1);
+    const delayMs = Math.min(
+      WORKER_EXIT_MAX_DELAY_MS,
+      this.workerExitBaseDelayMs * 2 ** Math.min(attempt, 10),
+    );
+    const retryTimer = setTimeout(() => {
+      this.workerExitTimers.delete(hostId);
+      if (this.disposed || signal.aborted) return;
+      void this.syncHost(hostId, true, { signal });
+    }, delayMs);
+    retryTimer.unref?.();
+    this.workerExitTimers.set(hostId, retryTimer);
+  }
+
+  private async runService(signal: AbortSignal): Promise<void> {
+    this.disposed = false;
+    this.started = true;
+    this.serviceSignal = signal;
+    await this.syncAllConnected({ ensureWatch: true, signal });
+
+    const unsubHosts = this.bb.sdk.subscribe({
+      event: "host:changed",
+      callback: (event) => {
+        if (event.id && event.changes.includes("host-connected")) {
+          this.workerExitAttempts.delete(event.id);
+          this.clearWorkerExitTimer(event.id);
+          void this.refreshHostNames().then(() => this.syncHost(event.id!, true, { signal }));
+        }
+      },
+    });
+    const unsubSignals = this.host.experimental_onSignal("mirrorChanged", ({ hostId }) => {
+      void this.syncHost(hostId, false, { signal });
+    });
+    const unsubExits = this.host.experimental_onWorkerExit(({ hostId }) => {
+      if (this.disposed || signal.aborted || this.workerExitTimers.has(hostId)) return;
+      void this.handleWorkerExit(hostId, signal);
+    });
+    const timer = setInterval(() => {
+      void this.syncAllConnected({ ensureWatch: false, signal });
+    }, PERIODIC_RECONCILE_MS);
+    timer.unref?.();
+
+    if (!signal.aborted) {
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+    }
+    this.disposed = true;
+    clearInterval(timer);
+    this.clearAllWorkerExitTimers();
+    unsubHosts();
+    unsubSignals();
+    unsubExits();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearAllWorkerExitTimers();
+  }
 }
 
 /**
@@ -65,770 +620,13 @@ export function openSyncManager(args: {
   host: HostClient;
   workerExitBaseDelayMs?: number;
 }) {
-  const { bb, store, host } = args;
-  const workerExitBaseDelayMs = args.workerExitBaseDelayMs ?? WORKER_EXIT_BASE_DELAY_MS;
-  const syncStateDir = join(store.pluginDir, "sync-state");
-
-  let primaryHostId: string | null | undefined;
-  let started = false;
-  let disposed = false;
-  let serviceSignal: AbortSignal | undefined;
-
-  const mirrorDirs = new Map<string, string>();
-  const hostNames = new Map<string, string>();
-  const hostStatus = new Map<string, HostSyncStatus>();
-  const inFlight = new Set<string>();
-  const pendingAgain = new Set<string>();
-  const pendingWatch = new Set<string>();
-  const hostPromises = new Map<string, Promise<void>>();
-  const workerExitAttempts = new Map<string, number>();
-  const workerExitTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-  function clearWorkerExitTimer(hostId: string): void {
-    const timer = workerExitTimers.get(hostId);
-    if (timer) {
-      clearTimeout(timer);
-      workerExitTimers.delete(hostId);
-    }
-  }
-
-  function clearAllWorkerExitTimers(): void {
-    for (const timer of workerExitTimers.values()) clearTimeout(timer);
-    workerExitTimers.clear();
-  }
-
-  function hostCallOptions(hostId: string, signal?: AbortSignal) {
-    return {
-      hostId,
-      timeoutMs: HOST_CALL_TIMEOUT_MS,
-      ...(signal ? { signal } : {}),
-    };
-  }
-
-  // Coalesce concurrent server disk reloads and skip them when the source watcher confirms disk is clean.
-  let inFlightReload: Promise<void> | null = null;
-  async function ensureFreshServerState(force: boolean): Promise<void> {
-    if (!force && store.isDiskClean()) return;
-    if (!inFlightReload) {
-      inFlightReload = store
-        .reloadFromDisk("disk")
-        .then(() => undefined)
-        .finally(() => {
-          inFlightReload = null;
-        });
-    }
-    await inFlightReload;
-  }
-
-  // Bounded semaphore across distinct hosts to keep peak memory and I/O bounded.
-  let activeSlots = 0;
-  const slotWaiters: Array<() => void> = [];
-  async function withHostSlot<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    throwIfAborted(signal);
-    if (activeSlots >= MAX_CONCURRENT_HOSTS) {
-      await new Promise<void>((resolve, reject) => {
-        const wake = () => {
-          signal?.removeEventListener("abort", onAbort);
-          resolve();
-        };
-        const onAbort = () => {
-          const idx = slotWaiters.indexOf(wake);
-          if (idx >= 0) slotWaiters.splice(idx, 1);
-          try {
-            throwIfAborted(signal);
-          } catch (error) {
-            reject(error);
-          }
-        };
-        if (signal) signal.addEventListener("abort", onAbort, { once: true });
-        slotWaiters.push(wake);
-      });
-    }
-    activeSlots++;
-    try {
-      throwIfAborted(signal);
-      return await task();
-    } finally {
-      activeSlots--;
-      const next = slotWaiters.shift();
-      if (next) next();
-    }
-  }
-
-  function stateFileFor(hostId: string): string {
-    if (!isSafeHostId(hostId)) throw new Error(`Invalid host id: ${JSON.stringify(hostId)}`);
-    return join(syncStateDir, `${hostId}.json`);
-  }
-
-  async function readBase(hostId: string): Promise<SyncManifest> {
-    try {
-      const parsed = JSON.parse(await readFile(stateFileFor(hostId), "utf8")) as PersistedSyncState;
-      if (parsed && parsed.version === 1 && parsed.files && typeof parsed.files === "object") {
-        return Object.assign(Object.create(null) as SyncManifest, parsed.files);
-      }
-    } catch {
-      // Cold start: empty base manifest.
-    }
-    return Object.create(null) as SyncManifest;
-  }
-
-  async function writeBase(hostId: string, files: SyncManifest): Promise<void> {
-    const payload: PersistedSyncState = { version: 1, syncedAt: Date.now(), files };
-    await writeJsonAtomic(stateFileFor(hostId), store.tmpDir, payload, { pretty: true });
-  }
-
-  async function removeBase(hostId: string): Promise<void> {
-    if (!isSafeHostId(hostId)) return;
-    await unlink(stateFileFor(hostId)).catch(() => undefined);
-    mirrorDirs.delete(hostId);
-    hostNames.delete(hostId);
-    hostStatus.delete(hostId);
-    workerExitAttempts.delete(hostId);
-    clearWorkerExitTimer(hostId);
-  }
-
-  async function resolvePrimaryHostId(): Promise<string | null> {
-    if (primaryHostId !== undefined) return primaryHostId;
-    try {
-      const cfg = await bb.sdk.system.config();
-      primaryHostId = cfg.primaryHostId ?? null;
-      return primaryHostId;
-    } catch {
-      // Do not permanently cache null on a transient failure; retry on next call.
-      return null;
-    }
-  }
-
-  async function refreshHostNames(): Promise<void> {
-    const hosts = await bb.sdk.hosts.list().catch(() => []);
-    for (const h of hosts) hostNames.set(h.id, h.name);
-  }
-
-  /**
-   * Reads `paths` from `hostId` in bounded batches below the 8 MiB RPC output limit.
-   * Enforces per-file `MAX_SYNC_FILE_BYTES`, cumulative `MAX_SYNC_TOTAL_BYTES`, and
-   * verifies each file's sha256 against the snapshot manifest so a racing/malicious host
-   * cannot exhaust server RAM.
-   */
-  async function fetchHostFiles(
-    hostId: string,
-    paths: readonly string[],
-    expectedDigests: SyncManifest,
-    signal?: AbortSignal,
-  ): Promise<Map<string, { bytes: Buffer; executable: boolean; sha256: string }>> {
-    const result = new Map<string, { bytes: Buffer; executable: boolean; sha256: string }>();
-    let remaining = [...paths];
-    let totalFetchedBytes = 0;
-    while (remaining.length > 0) {
-      throwIfAborted(signal);
-      const batch = remaining.slice(0, MAX_WRITE_BATCH);
-      const batchSet = new Set(batch);
-      const response = await host.call(
-        "mirrorReadFiles",
-        { paths: batch },
-        hostCallOptions(hostId, signal),
-      );
-      const handled = new Set<string>();
-      for (const missingPath of response.missing) {
-        if (batchSet.has(missingPath)) handled.add(missingPath);
-      }
-      for (const file of response.files) {
-        if (!batchSet.has(file.path)) continue;
-        handled.add(file.path);
-        const bytes = Buffer.from(file.base64, "base64");
-        if (bytes.length > MAX_SYNC_FILE_BYTES) {
-          bb.log.warn(`sync(${hostId}): ${file.path} exceeds MAX_SYNC_FILE_BYTES; skipping`);
-          continue;
-        }
-        if (sha256Bytes(bytes) !== file.sha256) {
-          bb.log.warn(`sync(${hostId}): sha256 mismatch on ${file.path}; skipping`);
-          continue;
-        }
-        const expected = Object.hasOwn(expectedDigests, file.path)
-          ? expectedDigests[file.path]
-          : undefined;
-        if (!expected || expected.sha256 !== file.sha256) {
-          bb.log.warn(
-            `sync(${hostId}): ${file.path} changed since snapshot; skipping until next reconcile`,
-          );
-          continue;
-        }
-        totalFetchedBytes += bytes.length;
-        if (totalFetchedBytes > MAX_SYNC_TOTAL_BYTES) {
-          throw new Error(
-            `Mirror pull from ${hostId} exceeded ${MAX_SYNC_TOTAL_BYTES}-byte total sync budget`,
-          );
-        }
-        result.set(file.path, { bytes, executable: file.executable, sha256: file.sha256 });
-      }
-      const nextRemaining = remaining.filter((p) => !handled.has(p));
-      if (nextRemaining.length >= remaining.length) break;
-      remaining = nextRemaining;
-    }
-    return result;
-  }
-
-  /**
-   * Sends push deletes (chunked <= 200) BEFORE push writes (streamed per batch <= WRITE_BATCH_BYTES)
-   * with per-file CAS, requesting a final mirror manifest walk only on the last batch.
-   */
-  async function pushToHost(
-    hostId: string,
-    writeSpecs: { path: string; expectedSha256: string | null }[],
-    deletes: { path: string; expectedSha256: string }[],
-    signal?: AbortSignal,
-  ): Promise<{ applied: Set<string>; conflicts: Set<string>; manifest: SyncManifest | null }> {
-    const applied = new Set<string>();
-    const conflicts = new Set<string>();
-    let latestManifest: SyncManifest | null = null;
-
-    // 1. Build delete batches (always sent BEFORE writes so file<->dir swaps never hit ENOTDIR/EISDIR).
-    const deleteBatches: (typeof deletes)[] = [];
-    for (let i = 0; i < deletes.length; i += MAX_DELETE_BATCH) {
-      deleteBatches.push(deletes.slice(i, i + MAX_DELETE_BATCH));
-    }
-
-    // 2. Read write payloads lazily in bounded batches so we never pin an entire tree in RAM.
-    const hasWrites = writeSpecs.length > 0;
-    for (let i = 0; i < deleteBatches.length; i++) {
-      throwIfAborted(signal);
-      const isLast = !hasWrites && i === deleteBatches.length - 1;
-      const res = await host.call(
-        "mirrorApplyOps",
-        {
-          writes: [],
-          deletes: deleteBatches[i]!,
-          includeManifest: isLast,
-        },
-        hostCallOptions(hostId, signal),
-      );
-      for (const p of res.applied) applied.add(p);
-      for (const p of res.conflicts) conflicts.add(p);
-      if (res.manifest) latestManifest = res.manifest;
-    }
-
-    if (hasWrites) {
-      let current: {
-        path: string;
-        executable: boolean;
-        base64: string;
-        expectedSha256: string | null;
-      }[] = [];
-      let currentBytes = 0;
-
-      const flushWrites = async (includeManifest: boolean) => {
-        if (current.length === 0 && !includeManifest) return;
-        throwIfAborted(signal);
-        const res = await host.call(
-          "mirrorApplyOps",
-          {
-            writes: current,
-            deletes: [],
-            includeManifest,
-          },
-          hostCallOptions(hostId, signal),
-        );
-        for (const p of res.applied) applied.add(p);
-        for (const p of res.conflicts) conflicts.add(p);
-        if (res.manifest) latestManifest = res.manifest;
-        current = [];
-        currentBytes = 0;
-      };
-
-      for (const spec of writeSpecs) {
-        throwIfAborted(signal);
-        const read = await readSyncFile(store.sourceDir, spec.path);
-        if (!read) continue;
-        if (
-          current.length > 0 &&
-          (currentBytes + read.bytes.length > WRITE_BATCH_BYTES ||
-            current.length >= MAX_WRITE_BATCH)
-        ) {
-          await flushWrites(false);
-        }
-        current.push({
-          path: spec.path,
-          executable: read.executable,
-          base64: read.bytes.toString("base64"),
-          expectedSha256: spec.expectedSha256,
-        });
-        currentBytes += read.bytes.length;
-      }
-      if (current.length > 0 || latestManifest === null) {
-        await flushWrites(true);
-      }
-    }
-
-    return { applied, conflicts, manifest: latestManifest };
-  }
-
-  /** Performs one full 3-way reconcile pass with `hostId`. */
-  async function reconcileOnce(
-    hostId: string,
-    ensureWatchFirst: boolean,
-    attempt: number,
-    signal?: AbortSignal,
-    skipDiskReload = false,
-  ): Promise<void> {
-    if (disposed) return;
-    throwIfAborted(signal);
-    const blocked = store.migrationBlocked();
-    if (blocked) {
-      throw new Error(`Mirror sync blocked: ${blocked}`);
-    }
-    if ((await resolvePrimaryHostId()) === hostId) return;
-
-    const snapshot = await host.call(
-      ensureWatchFirst ? "mirrorEnsureWatch" : "mirrorSnapshot",
-      null,
-      hostCallOptions(hostId, signal),
-    );
-    mirrorDirs.set(hostId, snapshot.mirrorDir);
-    if (snapshot.symlinks.length > 0)
-      bb.log.warn(
-        `sync(${hostId}): ignored symlinks in mirror: ${snapshot.symlinks.slice(0, 5).join(", ")}`,
-      );
-    if (snapshot.tooLarge.length > 0)
-      bb.log.warn(
-        `sync(${hostId}): ignored oversized files in mirror: ${snapshot.tooLarge.slice(0, 5).join(", ")}`,
-      );
-
-    // Abort safely on truncated host walk so omitted files can never be treated as deletes.
-    if (snapshot.truncated) {
-      throw new Error(
-        `Mirror on ${hostId} exceeded the sync file/size budget; refusing partial reconcile to protect source files`,
-      );
-    }
-
-    // Snapshot server state and base manifest (skip disk walk when the source watcher confirms disk is clean).
-    if (!skipDiskReload) {
-      await ensureFreshServerState(false);
-    }
-    throwIfAborted(signal);
-    const serverWalk = store.lastWalk();
-    if (serverWalk.truncated) {
-      throw new Error(
-        `Server source folder exceeded the sync file/size budget; refusing partial reconcile`,
-      );
-    }
-    const serverBefore = store.manifest();
-    const base = await readBase(hostId);
-    const hostSlug = sanitizeSlug(hostNames.get(hostId) ?? hostId);
-    const ts = conflictTimestamp();
-
-    const excludedHostPaths = [...snapshot.symlinks, ...snapshot.tooLarge];
-    const excludedServerPaths = [...serverWalk.symlinks, ...serverWalk.tooLarge];
-
-    const plan = planSync({
-      server: serverBefore,
-      host: snapshot.manifest,
-      base,
-      hostSlug,
-      timestamp: ts,
-      excludedHostPaths,
-      excludedServerPaths,
-    });
-
-    const pathsToRead = [...plan.pullWrites, ...plan.conflicts.map((c) => c.path)];
-    const fetched =
-      pathsToRead.length > 0
-        ? await fetchHostFiles(hostId, pathsToRead, snapshot.manifest, signal)
-        : new Map();
-
-    // Only acquire the server source lock when there are actual pulls or conflicts to write/delete.
-    const extraConflictPushes: string[] = [];
-    let serverAfterPull: SyncManifest = serverBefore;
-
-    if (plan.pullDeletes.length > 0 || plan.pullWrites.length > 0 || plan.conflicts.length > 0) {
-      let serverMutated = false;
-      serverAfterPull = await store.withLock(async () => {
-        await store.reloadUnlocked("disk");
-        const currentServer = store.manifest();
-
-        // Project post-pull file count and total bytes BEFORE mutating sourceDir so merging
-        // server + mirror can never push server source/ past MAX_SYNC_FILES or MAX_SYNC_TOTAL_BYTES.
-        let projectedCount = 0;
-        let projectedBytes = 0;
-        for (const key of Object.keys(currentServer)) {
-          projectedCount++;
-          projectedBytes += currentServer[key]!.size;
-        }
-        const deletedSet = new Set<string>();
-        for (const path of plan.pullDeletes) {
-          if (
-            Object.hasOwn(currentServer, path) &&
-            sameDigest(currentServer[path], serverBefore[path])
-          ) {
-            projectedCount--;
-            projectedBytes -= currentServer[path]!.size;
-            deletedSet.add(path);
-          }
-        }
-        for (const path of plan.pullWrites) {
-          const file = fetched.get(path);
-          if (!file) continue;
-          const existsNow = Object.hasOwn(currentServer, path) && !deletedSet.has(path);
-          if (!sameDigest(currentServer[path], serverBefore[path])) {
-            // Late server race writes a new conflict copy without replacing `path`.
-            projectedCount++;
-            projectedBytes += file.bytes.length;
-          } else if (existsNow) {
-            projectedBytes += file.bytes.length - currentServer[path]!.size;
-          } else {
-            projectedCount++;
-            projectedBytes += file.bytes.length;
-          }
-        }
-        for (const conflict of plan.conflicts) {
-          const file = fetched.get(conflict.path);
-          if (!file) continue;
-          projectedCount++;
-          projectedBytes += file.bytes.length;
-        }
-        if (projectedCount > MAX_SYNC_FILES || projectedBytes > MAX_SYNC_TOTAL_BYTES) {
-          throw new Error(
-            `Pull from ${hostId} would exceed server sync budget (${projectedCount}/${MAX_SYNC_FILES} files, ${projectedBytes}/${MAX_SYNC_TOTAL_BYTES} bytes); aborting without modifying server source/`,
-          );
-        }
-
-        // Execute pullDeletes BEFORE pullWrites so file<->directory replacements succeed cleanly.
-        for (const path of plan.pullDeletes) {
-          if (!sameDigest(currentServer[path], serverBefore[path])) continue;
-          if (await deleteSyncFileAndPrune(store.sourceDir, path)) serverMutated = true;
-        }
-
-        for (const path of plan.pullWrites) {
-          const file = fetched.get(path);
-          if (!file) continue;
-          // Re-check server did not diverge while we fetched over the network.
-          if (!sameDigest(currentServer[path], serverBefore[path])) {
-            const dest = conflictPathFor(path, hostSlug, conflictTimestamp());
-            await writeSyncFileAtomic(
-              store.sourceDir,
-              store.tmpDir,
-              dest,
-              file.bytes,
-              file.executable,
-            );
-            extraConflictPushes.push(dest);
-            if (currentServer[path]) {
-              plan.pushWrites.push({
-                path,
-                expectedHostSha256: snapshot.manifest[path]?.sha256 ?? null,
-              });
-            } else if (snapshot.manifest[path]) {
-              plan.pushDeletes.push({ path, expectedHostSha256: snapshot.manifest[path]!.sha256 });
-            }
-            serverMutated = true;
-            bb.log.warn(`sync(${hostId}): conflict on ${path}; saved host copy to ${dest}`);
-            continue;
-          }
-          await writeSyncFileAtomic(
-            store.sourceDir,
-            store.tmpDir,
-            path,
-            file.bytes,
-            file.executable,
-          );
-          serverMutated = true;
-        }
-
-        for (const conflict of plan.conflicts) {
-          const file = fetched.get(conflict.path);
-          if (!file) continue;
-          await writeSyncFileAtomic(
-            store.sourceDir,
-            store.tmpDir,
-            conflict.conflictPath,
-            file.bytes,
-            file.executable,
-          );
-          extraConflictPushes.push(conflict.conflictPath);
-          serverMutated = true;
-          bb.log.warn(
-            `sync(${hostId}): conflict (${conflict.kind}) on ${conflict.path}; saved host copy to ${conflict.conflictPath}`,
-          );
-        }
-
-        if (serverMutated) {
-          await store.reloadUnlocked("sync", hostId);
-        }
-        return store.manifest();
-      });
-    }
-
-    // Build push specs (bytes read lazily per batch inside pushToHost).
-    const pushWriteSpecs: { path: string; expectedSha256: string | null }[] = [];
-    const seenPush = new Set<string>();
-    for (const op of plan.pushWrites) {
-      seenPush.add(op.path);
-      pushWriteSpecs.push({ path: op.path, expectedSha256: op.expectedHostSha256 });
-    }
-    for (const conflictPath of extraConflictPushes) {
-      if (seenPush.has(conflictPath)) continue;
-      seenPush.add(conflictPath);
-      pushWriteSpecs.push({
-        path: conflictPath,
-        expectedSha256: snapshot.manifest[conflictPath]?.sha256 ?? null,
-      });
-    }
-
-    const pushDeleteList = plan.pushDeletes.map((d) => ({
-      path: d.path,
-      expectedSha256: d.expectedHostSha256,
-    }));
-
-    const pushed =
-      pushWriteSpecs.length > 0 || pushDeleteList.length > 0
-        ? await pushToHost(hostId, pushWriteSpecs, pushDeleteList, signal)
-        : { applied: new Set<string>(), conflicts: new Set<string>(), manifest: snapshot.manifest };
-
-    // Compute the new base manifest: only advance paths that actually converged,
-    // and never drop excluded (symlink/oversized) entries from base.
-    const hostFinal = pushed.manifest ?? snapshot.manifest;
-    const nextBase: SyncManifest = Object.create(null) as SyncManifest;
-    const allKeys = new Set<string>([
-      ...Object.keys(serverAfterPull),
-      ...Object.keys(hostFinal),
-      ...Object.keys(base),
-    ]);
-    for (const key of allKeys) {
-      if (
-        pushed.conflicts.has(key) ||
-        isExcludedSyncPath(key, excludedHostPaths) ||
-        isExcludedSyncPath(key, excludedServerPaths)
-      ) {
-        if (Object.hasOwn(base, key)) nextBase[key] = base[key]!;
-        continue;
-      }
-      const s = Object.hasOwn(serverAfterPull, key) ? serverAfterPull[key] : undefined;
-      const h = Object.hasOwn(hostFinal, key) ? hostFinal[key] : undefined;
-      if (sameDigest(s, h)) {
-        if (s) nextBase[key] = s;
-      } else if (Object.hasOwn(base, key)) {
-        nextBase[key] = base[key]!;
-      }
-    }
-    if (!sameManifest(nextBase, base)) {
-      await writeBase(hostId, nextBase);
-    }
-
-    // If the host raced with our push (CAS refusal), run one more reconcile to resolve cleanly.
-    if (pushed.conflicts.size > 0 && attempt < MAX_CAS_RETRIES) {
-      await reconcileOnce(hostId, false, attempt + 1, signal, false);
-      return;
-    }
-
-    workerExitAttempts.delete(hostId);
-    clearWorkerExitTimer(hostId);
-    hostStatus.set(hostId, {
-      hostId,
-      hostName: hostNames.get(hostId) ?? hostId,
-      mirrorDir: mirrorDirs.get(hostId) ?? null,
-      lastSyncedAt: Date.now(),
-      lastError: null,
-    });
-  }
-
-  /** Serializes reconciles per host: at most 1 active + 1 coalesced rerun, preserving ensureWatchFirst. */
-  function syncHost(
-    hostId: string,
-    ensureWatchFirst = false,
-    options: { signal?: AbortSignal; skipDiskReload?: boolean } = {},
-  ): Promise<void> {
-    const effectiveSignal = options.signal ?? serviceSignal;
-    if (disposed || effectiveSignal?.aborted) return Promise.resolve();
-    if (inFlight.has(hostId)) {
-      pendingAgain.add(hostId);
-      if (ensureWatchFirst) pendingWatch.add(hostId);
-      return hostPromises.get(hostId) ?? Promise.resolve();
-    }
-    inFlight.add(hostId);
-    const run = (async () => {
-      let needWatch = ensureWatchFirst;
-      let skipDiskReload = options.skipDiskReload ?? false;
-      while (!disposed && !effectiveSignal?.aborted) {
-        pendingAgain.delete(hostId);
-        if (pendingWatch.delete(hostId)) needWatch = true;
-        try {
-          await withHostSlot(
-            () => reconcileOnce(hostId, needWatch, 0, effectiveSignal, skipDiskReload),
-            effectiveSignal,
-          );
-          needWatch = false;
-          skipDiskReload = false;
-        } catch (error) {
-          if (disposed || effectiveSignal?.aborted) break;
-          const message = error instanceof Error ? error.message : String(error);
-          hostStatus.set(hostId, {
-            hostId,
-            hostName: hostNames.get(hostId) ?? hostId,
-            mirrorDir: mirrorDirs.get(hostId) ?? null,
-            lastSyncedAt: hostStatus.get(hostId)?.lastSyncedAt ?? null,
-            lastError: message,
-          });
-          bb.log.warn(`mirror sync for ${hostId} failed: ${message}`);
-        }
-        if (!pendingAgain.has(hostId) && !pendingWatch.has(hostId)) break;
-      }
-    })().finally(() => {
-      inFlight.delete(hostId);
-      hostPromises.delete(hostId);
-    });
-    hostPromises.set(hostId, run);
-    return run;
-  }
-
-  async function syncAllConnected(
-    options: {
-      excludeHostId?: string;
-      ensureWatch?: boolean;
-      signal?: AbortSignal;
-    } = {},
-  ): Promise<void> {
-    const effectiveSignal = options.signal ?? serviceSignal;
-    if (disposed || !started || effectiveSignal?.aborted || store.migrationBlocked() !== null)
-      return;
-    const primary = await resolvePrimaryHostId();
-    const hosts = await bb.sdk.hosts.list().catch(() => []);
-    for (const h of hosts) {
-      hostNames.set(h.id, h.name);
-      if (h.id === primary || h.id === options.excludeHostId) continue;
-      if (h.status !== "connected" || h.lifecycle.phase !== "active") continue;
-      void syncHost(h.id, options.ensureWatch ?? false, { signal: effectiveSignal });
-    }
-  }
-
-  /** Awaits sync across connected non-primary hosts (or one specific host when `targetHostId` is set). */
-  async function syncNowAll(targetHostId?: string): Promise<HostSyncStatus[]> {
-    const blocked = store.migrationBlocked();
-    if (blocked) {
-      throw new Error(`Mirror sync blocked: ${blocked}`);
-    }
-    const primary = await resolvePrimaryHostId();
-    const hosts = await bb.sdk.hosts.list().catch(() => []);
-    const targets = hosts.filter(
-      (h) =>
-        h.id !== primary &&
-        h.status === "connected" &&
-        h.lifecycle.phase === "active" &&
-        (targetHostId === undefined || h.id === targetHostId),
-    );
-    for (const h of targets) hostNames.set(h.id, h.name);
-    if (targets.length > 0) {
-      await ensureFreshServerState(true);
-    }
-    await Promise.all(targets.map((h) => syncHost(h.id, true, { skipDiskReload: true })));
-    return targets.map(
-      (h) =>
-        hostStatus.get(h.id) ?? {
-          hostId: h.id,
-          hostName: h.name,
-          mirrorDir: mirrorDirs.get(h.id) ?? null,
-          lastSyncedAt: null,
-          lastError: null,
-        },
-    );
-  }
-
-  /** Resolves the editable instruction folder path on `hostId` (server source or host mirror). */
-  async function editablePathForHost(hostId: string | undefined): Promise<{
-    hostId: string | null;
-    path: string;
-    role: "server" | "mirror";
-  }> {
-    const primary = await resolvePrimaryHostId();
-    if (!hostId || hostId === primary) {
-      return { hostId: hostId ?? primary, path: store.sourceDir, role: "server" };
-    }
-    let mirrorDir = mirrorDirs.get(hostId);
-    if (!mirrorDir) {
-      const info = await host.call("mirrorInfo", null, hostCallOptions(hostId, serviceSignal));
-      mirrorDir = info.mirrorDir;
-      mirrorDirs.set(hostId, mirrorDir);
-    }
-    return { hostId, path: mirrorDir, role: "mirror" };
-  }
-
-  // Register lifecycle background service (host RPC calls cannot run before the factory finishes).
-  bb.background.service("mirror-sync", {
-    async start(signal) {
-      disposed = false;
-      started = true;
-      serviceSignal = signal;
-      await syncAllConnected({ ensureWatch: true, signal });
-
-      const unsubHosts = bb.sdk.subscribe({
-        event: "host:changed",
-        callback: (event) => {
-          if (event.id && event.changes.includes("host-connected")) {
-            workerExitAttempts.delete(event.id);
-            clearWorkerExitTimer(event.id);
-            void refreshHostNames().then(() => syncHost(event.id!, true, { signal }));
-          }
-        },
-      });
-      const unsubSignals = host.experimental_onSignal("mirrorChanged", ({ hostId }) => {
-        void syncHost(hostId, false, { signal });
-      });
-      const unsubExits = host.experimental_onWorkerExit(({ hostId }) => {
-        if (disposed || signal.aborted || workerExitTimers.has(hostId)) return;
-        void (async () => {
-          if (disposed || signal.aborted || workerExitTimers.has(hostId)) return;
-          if ((await resolvePrimaryHostId()) === hostId) return;
-          const hosts = await bb.sdk.hosts.list().catch(() => []);
-          const target = hosts.find((h) => h.id === hostId);
-          if (!target || target.status !== "connected" || target.lifecycle.phase !== "active") {
-            return;
-          }
-          if (disposed || signal.aborted || workerExitTimers.has(hostId)) return;
-          const attempt = workerExitAttempts.get(hostId) ?? 0;
-          workerExitAttempts.set(hostId, attempt + 1);
-          const delayMs = Math.min(
-            WORKER_EXIT_MAX_DELAY_MS,
-            workerExitBaseDelayMs * 2 ** Math.min(attempt, 10),
-          );
-          const retryTimer = setTimeout(() => {
-            workerExitTimers.delete(hostId);
-            if (disposed || signal.aborted) return;
-            void syncHost(hostId, true, { signal });
-          }, delayMs);
-          retryTimer.unref?.();
-          workerExitTimers.set(hostId, retryTimer);
-        })();
-      });
-      const timer = setInterval(() => {
-        void syncAllConnected({ ensureWatch: false, signal });
-      }, PERIODIC_RECONCILE_MS);
-      timer.unref?.();
-
-      if (!signal.aborted) {
-        await new Promise<void>((resolve) =>
-          signal.addEventListener("abort", () => resolve(), { once: true }),
-        );
-      }
-      disposed = true;
-      clearInterval(timer);
-      clearAllWorkerExitTimers();
-      unsubHosts();
-      unsubSignals();
-      unsubExits();
-    },
-  });
-
-  bb.events.on("experimental_host.deleted", ({ host: deletedHost }) => {
-    void removeBase(deletedHost.id);
-  });
-
+  const manager = new MirrorSyncManager(args);
   return {
-    syncHost,
-    syncAllConnected,
-    syncNowAll,
-    editablePathForHost,
-    dispose(): void {
-      disposed = true;
-      clearAllWorkerExitTimers();
-    },
+    syncHost: manager.syncHost.bind(manager),
+    syncAllConnected: manager.syncAllConnected.bind(manager),
+    syncNowAll: manager.syncNowAll.bind(manager),
+    editablePathForHost: manager.editablePathForHost.bind(manager),
+    dispose: manager.dispose.bind(manager),
   };
 }
 

@@ -153,17 +153,89 @@ const TreeRow = memo(function TreeRow({
   );
 });
 
-export function DocumentTree({
-  paths,
-  selectedPath,
-  filtering,
-  onOpen,
-}: {
-  paths: string[];
-  selectedPath: string;
-  filtering: boolean;
-  onOpen: (path: string) => void;
-}) {
+function findRowElement(container: HTMLElement | null, path: string): HTMLElement | null {
+  const escaped =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(path)
+      : path.replace(/([\\"])/g, "\\$1");
+  return container?.querySelector<HTMLElement>(`[data-item-path="${escaped}"]`) ?? null;
+}
+
+function resolveFocusTarget(
+  rows: readonly Row[],
+  focused: string | null,
+  selection: string,
+): string | null {
+  const isVisible = (path: string | null) =>
+    path !== null && rows.some((r) => r.node.path === path);
+  if (isVisible(focused)) return focused;
+  if (isVisible(selection)) return selection;
+  return rows[0]?.node.path ?? null;
+}
+
+type TreeKeyAction =
+  | { kind: "none" }
+  | { kind: "toggle"; path: string }
+  | { kind: "focus"; path?: string };
+
+function resolveTreeKeyAction(
+  key: string,
+  rows: readonly Row[],
+  index: number,
+  closed: ReadonlySet<string>,
+): TreeKeyAction {
+  const row = rows[index];
+  if (!row) return { kind: "none" };
+  switch (key) {
+    case "ArrowDown":
+      return { kind: "focus", path: rows[index + 1]?.node.path };
+    case "ArrowUp":
+      return { kind: "focus", path: rows[index - 1]?.node.path };
+    case "Home":
+      return { kind: "focus", path: rows[0]?.node.path };
+    case "End":
+      return { kind: "focus", path: rows.at(-1)?.node.path };
+    case "ArrowRight":
+      if (row.node.kind !== "folder") return { kind: "none" };
+      if (closed.has(row.node.path)) return { kind: "toggle", path: row.node.path };
+      return {
+        kind: "focus",
+        path: rows[index + 1]?.parent === row.node.path ? rows[index + 1]!.node.path : undefined,
+      };
+    case "ArrowLeft":
+      if (row.node.kind === "folder" && !closed.has(row.node.path)) {
+        return { kind: "toggle", path: row.node.path };
+      }
+      return { kind: "focus", path: row.parent ?? undefined };
+    default:
+      return { kind: "none" };
+  }
+}
+
+type SearchFolderState = { key: string; closed: ReadonlySet<string> };
+
+function openSearchAncestors(
+  previous: SearchFolderState,
+  pathsKey: string,
+  selectedPath: string,
+): SearchFolderState {
+  return previous.key === pathsKey
+    ? { key: pathsKey, closed: withAncestorsOpen(previous.closed, selectedPath) }
+    : previous;
+}
+
+function toggleSearchFolderState(
+  previous: SearchFolderState,
+  pathsKey: string,
+  path: string,
+): SearchFolderState {
+  return {
+    key: pathsKey,
+    closed: toggled(previous.key === pathsKey ? previous.closed : EMPTY, path),
+  };
+}
+
+function useDocumentTreeState(paths: string[], selectedPath: string, filtering: boolean) {
   const tree = useMemo(() => buildTree(paths), [paths]);
   const listed = useMemo(() => new Set(paths), [paths]);
   const pathsKey = useMemo(() => JSON.stringify(paths), [paths]);
@@ -171,10 +243,7 @@ export function DocumentTree({
   // The reader's folders. Search opens every matching folder temporarily, with its own toggles
   // that reset when the results change; clearing the search restores the reader's tree.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(EMPTY);
-  const [search, setSearch] = useState<{ key: string; closed: ReadonlySet<string> }>({
-    key: "",
-    closed: EMPTY,
-  });
+  const [search, setSearch] = useState<SearchFolderState>({ key: "", closed: EMPTY });
   const searchClosed = search.key === pathsKey ? search.closed : EMPTY;
   const closed = filtering ? searchClosed : collapsed;
 
@@ -190,44 +259,52 @@ export function DocumentTree({
     setBrowse({ route: selectedPath, path: selectedPath });
     // A file opened from search remains revealed when the base tree is restored.
     setCollapsed((previous) => withAncestorsOpen(previous, selectedPath));
-    if (filtering)
-      setSearch((previous) =>
-        previous.key === pathsKey
-          ? { key: pathsKey, closed: withAncestorsOpen(previous.closed, selectedPath) }
-          : previous,
-      );
+    if (filtering) setSearch((previous) => openSearchAncestors(previous, pathsKey, selectedPath));
   } else if (reveal.route !== selectedPath) {
     setReveal({ route: selectedPath, pending: true, seq: reveal.seq });
   }
 
   const selection = browse.route === selectedPath ? browse.path : selectedPath;
 
+  const toggleFolder = useCallback(
+    (path: string) => {
+      if (filtering) setSearch((previous) => toggleSearchFolderState(previous, pathsKey, path));
+      else setCollapsed((previous) => toggled(previous, path));
+    },
+    [filtering, pathsKey],
+  );
+
+  return { tree, closed, selection, reveal, setBrowse, toggleFolder };
+}
+
+export function DocumentTree({
+  paths,
+  selectedPath,
+  filtering,
+  onOpen,
+}: {
+  paths: string[];
+  selectedPath: string;
+  filtering: boolean;
+  onOpen: (path: string) => void;
+}) {
+  const { tree, closed, selection, reveal, setBrowse, toggleFolder } = useDocumentTreeState(
+    paths,
+    selectedPath,
+    filtering,
+  );
+
   const rows = useMemo(() => visibleRows(tree, closed), [tree, closed]);
   const [focused, setFocused] = useState<string | null>(null);
-  const focusTarget = useMemo(() => {
-    const visible = (path: string | null) =>
-      path !== null && rows.some((r) => r.node.path === path);
-    if (visible(focused)) return focused;
-    if (visible(selection)) return selection;
-    return rows[0]?.node.path ?? null;
-  }, [focused, rows, selection]);
+  const focusTarget = useMemo(
+    () => resolveFocusTarget(rows, focused, selection),
+    [focused, rows, selection],
+  );
 
   const onOpenRef = useRef(onOpen);
   useLayoutEffect(() => {
     onOpenRef.current = onOpen;
   });
-
-  const toggleFolder = useCallback(
-    (path: string) => {
-      if (filtering)
-        setSearch((previous) => ({
-          key: pathsKey,
-          closed: toggled(previous.key === pathsKey ? previous.closed : EMPTY, path),
-        }));
-      else setCollapsed((previous) => toggled(previous, path));
-    },
-    [filtering, pathsKey],
-  );
 
   const activate = useCallback(
     (node: TreeNode) => {
@@ -236,60 +313,27 @@ export function DocumentTree({
       if (node.kind === "folder") toggleFolder(node.path);
       else onOpenRef.current(node.path);
     },
-    [selectedPath, toggleFolder],
+    [selectedPath, setBrowse, toggleFolder],
   );
 
   const list = useRef<HTMLDivElement>(null);
-  const findRow = (path: string) => {
-    const escaped =
-      typeof CSS !== "undefined" && typeof CSS.escape === "function"
-        ? CSS.escape(path)
-        : path.replace(/([\\"])/g, "\\$1");
-    return list.current?.querySelector<HTMLElement>(`[data-item-path="${escaped}"]`) ?? null;
-  };
-  const focusRow = (path: string) => {
-    setFocused(path);
-    findRow(path)?.focus({ preventScroll: false });
-  };
 
   useEffect(() => {
     if (reveal.seq === 0) return;
-    findRow(reveal.route)?.scrollIntoView?.({ block: "nearest" });
+    findRowElement(list.current, reveal.route)?.scrollIntoView?.({ block: "nearest" });
   }, [reveal.route, reveal.seq]);
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     const index = rows.findIndex((row) => row.node.path === focusTarget);
-    const row = rows[index];
-    if (!row) return;
-    let next: string | undefined;
-    switch (event.key) {
-      case "ArrowDown":
-        next = rows[index + 1]?.node.path;
-        break;
-      case "ArrowUp":
-        next = rows[index - 1]?.node.path;
-        break;
-      case "Home":
-        next = rows[0]?.node.path;
-        break;
-      case "End":
-        next = rows.at(-1)?.node.path;
-        break;
-      case "ArrowRight":
-        if (row.node.kind !== "folder") return;
-        if (closed.has(row.node.path)) toggleFolder(row.node.path);
-        else
-          next = rows[index + 1]?.parent === row.node.path ? rows[index + 1]!.node.path : undefined;
-        break;
-      case "ArrowLeft":
-        if (row.node.kind === "folder" && !closed.has(row.node.path)) toggleFolder(row.node.path);
-        else next = row.parent ?? undefined;
-        break;
-      default:
-        return;
-    }
+    const action = resolveTreeKeyAction(event.key, rows, index, closed);
+    if (action.kind === "none") return;
     event.preventDefault();
-    if (next) focusRow(next);
+    if (action.kind === "toggle") {
+      toggleFolder(action.path);
+    } else if (action.path) {
+      setFocused(action.path);
+      findRowElement(list.current, action.path)?.focus({ preventScroll: false });
+    }
   }
 
   return (

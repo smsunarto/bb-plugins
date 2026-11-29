@@ -124,6 +124,51 @@ export function serializeDocFile(doc: {
   return formatWithFrontmatter(meta, doc.body);
 }
 
+type RuleFrontmatter = {
+  name?: string;
+  enabled?: boolean;
+  order?: number;
+  when?: Conditions;
+};
+
+function parseRuleFrontmatter(id: string, yamlText: string): RuleFrontmatter | { error: string } {
+  let data: unknown;
+  try {
+    data = parseYaml(yamlText);
+  } catch (error) {
+    return {
+      error: `Rule ${id}.md has invalid YAML frontmatter: ${(error as Error).message.split("\n")[0]}`,
+    };
+  }
+  if (data === null || data === undefined) return {};
+  if (typeof data !== "object" || Array.isArray(data)) {
+    return { error: `Rule ${id}.md frontmatter must be a YAML mapping` };
+  }
+  const checked = ruleFrontmatterSchema.safeParse(data);
+  if (!checked.success) {
+    const issue = checked.error.issues[0];
+    return {
+      error: `Rule ${id}.md frontmatter error (${issue?.path.join(".") || "root"}): ${issue?.message ?? "invalid"}`,
+    };
+  }
+  const { name, enabled, order, when } = checked.data;
+  return {
+    ...(name !== undefined ? { name } : {}),
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(order !== undefined ? { order } : {}),
+    ...(when !== undefined
+      ? {
+          when: {
+            hosts: when.hosts ?? [],
+            providers: when.providers ?? [],
+            models: when.models ?? [],
+            projects: when.projects ?? [],
+          },
+        }
+      : {}),
+  };
+}
+
 /**
  * Parses `rules/<id>.md`.
  * Supports optional YAML frontmatter (`name`, `enabled`, `order`, `when`).
@@ -132,59 +177,29 @@ export function serializeDocFile(doc: {
 export function parseRuleFile(id: string, raw: string): ParsedRule | { error: string } {
   if (!ITEM_ID_PATTERN.test(id)) return { error: `Invalid rule file id ${JSON.stringify(id)}` };
   const match = FRONTMATTER.exec(raw);
-  let name: string = id;
-  let enabled = true;
-  let order: number | undefined;
-  let when: Conditions = { ...ANYWHERE };
-  let instructions = raw;
+  const meta = match ? parseRuleFrontmatter(id, match[1]!) : {};
+  if ("error" in meta) return meta;
 
-  if (match) {
-    let data: unknown;
-    try {
-      data = parseYaml(match[1]!);
-    } catch (error) {
-      return {
-        error: `Rule ${id}.md has invalid YAML frontmatter: ${(error as Error).message.split("\n")[0]}`,
-      };
-    }
-    if (data !== null && data !== undefined) {
-      if (typeof data !== "object" || Array.isArray(data))
-        return { error: `Rule ${id}.md frontmatter must be a YAML mapping` };
-      const checked = ruleFrontmatterSchema.safeParse(data);
-      if (!checked.success) {
-        const issue = checked.error.issues[0];
-        return {
-          error: `Rule ${id}.md frontmatter error (${issue?.path.join(".") || "root"}): ${issue?.message ?? "invalid"}`,
-        };
-      }
-      if (checked.data.name !== undefined) name = checked.data.name;
-      if (checked.data.enabled !== undefined) enabled = checked.data.enabled;
-      order = checked.data.order;
-      if (checked.data.when !== undefined) {
-        when = {
-          hosts: checked.data.when.hosts ?? [],
-          providers: checked.data.when.providers ?? [],
-          models: checked.data.when.models ?? [],
-          projects: checked.data.when.projects ?? [],
-        };
-      }
-    }
-    instructions = bodyAfterFrontmatter(raw.slice(match[0].length));
-  }
-
+  const instructions = match ? bodyAfterFrontmatter(raw.slice(match[0].length)) : raw;
   if (instructions.length > MAX_INSTRUCTIONS_LENGTH) {
     return {
       error: `Rule ${id}.md body is ${instructions.length} characters; max is ${MAX_INSTRUCTIONS_LENGTH}`,
     };
   }
-  const validated = ruleSchema.safeParse({ id, name, enabled, instructions, when });
+  const validated = ruleSchema.safeParse({
+    id,
+    name: meta.name ?? id,
+    enabled: meta.enabled ?? true,
+    instructions,
+    when: meta.when ?? { ...ANYWHERE },
+  });
   if (!validated.success) {
     const issue = validated.error.issues[0];
     return {
       error: `Rule ${id}.md is invalid (${issue?.path.join(".") || "rule"}): ${issue?.message ?? "invalid"}`,
     };
   }
-  return { rule: validated.data, order };
+  return { rule: validated.data, order: meta.order };
 }
 
 /** Serializes a scoped rule into `rules/<rule.id>.md`. */

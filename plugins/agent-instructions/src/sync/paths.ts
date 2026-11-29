@@ -366,6 +366,226 @@ async function readRegularFileNoFollow(
   }
 }
 
+type FileProbe =
+  | { kind: "skip" }
+  | { kind: "symlink"; rel: string }
+  | { kind: "tooLarge"; rel: string }
+  | { kind: "ok"; rel: string; digest: FileDigest; cacheEntry?: WalkStatCacheEntry };
+
+type WalkState = {
+  manifest: SyncManifest;
+  symlinks: string[];
+  tooLarge: string[];
+  statCache: WalkStatCache | undefined;
+  seenCacheKeys: Set<string> | null;
+  signal: AbortSignal | undefined;
+  concurrency: number;
+  count: number;
+  totalBytes: number;
+  truncated: boolean;
+};
+
+async function probeSyncFile(
+  abs: string,
+  rel: string,
+  statCache: WalkStatCache | undefined,
+  signal: AbortSignal | undefined,
+): Promise<FileProbe> {
+  throwIfAborted(signal);
+  let st;
+  try {
+    st = await lstat(abs);
+  } catch (error) {
+    if (isMissingOrNotDir(error)) return { kind: "skip" };
+    throw error;
+  }
+  if (st.isSymbolicLink()) return { kind: "symlink", rel };
+  if (!st.isFile()) return { kind: "skip" };
+  if (st.size > MAX_SYNC_FILE_BYTES) return { kind: "tooLarge", rel };
+
+  const cached = statCache?.get(rel);
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.size === st.size &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs &&
+    cached.mode === st.mode
+  ) {
+    return { kind: "ok", rel, digest: cached.digest };
+  }
+
+  let read;
+  try {
+    read = await readRegularFileNoFollow(abs, rel, signal);
+  } catch (error) {
+    if (error instanceof SymlinkRefusedError) return { kind: "symlink", rel };
+    if (error instanceof FileTooLargeError) return { kind: "tooLarge", rel };
+    throw error;
+  }
+  if (read === null) return { kind: "skip" };
+  const digest: FileDigest = {
+    sha256: read.sha256,
+    executable: read.executable,
+    size: read.bytes.length,
+  };
+  return {
+    kind: "ok",
+    rel,
+    digest,
+    ...(statCache
+      ? {
+          cacheEntry: {
+            ino: st.ino,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            ctimeMs: st.ctimeMs,
+            mode: st.mode,
+            digest,
+          },
+        }
+      : {}),
+  };
+}
+
+function partitionWalkEntries(
+  absDir: string,
+  relPrefix: string,
+  entries: readonly {
+    name: string;
+    isSymbolicLink(): boolean;
+    isDirectory(): boolean;
+    isFile(): boolean;
+  }[],
+  symlinks: string[],
+): {
+  subDirs: Array<{ abs: string; rel: string }>;
+  fileEntries: Array<{ abs: string; rel: string }>;
+} {
+  const subDirs: Array<{ abs: string; rel: string }> = [];
+  const fileEntries: Array<{ abs: string; rel: string }> = [];
+  for (const entry of entries) {
+    if (isIgnoredEntryName(entry.name)) continue;
+    const rel = `${relPrefix}/${entry.name}`;
+    const abs = join(absDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      symlinks.push(rel);
+      continue;
+    }
+    if (entry.isDirectory()) {
+      if (Buffer.byteLength(rel, "utf8") < MAX_SYNC_PATH_BYTES) {
+        subDirs.push({ abs, rel });
+      }
+      continue;
+    }
+    if (entry.isFile() && isSafeSyncPath(rel)) {
+      fileEntries.push({ abs, rel });
+    }
+  }
+  return { subDirs, fileEntries };
+}
+
+function recordProbedOutcomes(
+  state: WalkState,
+  probed: readonly (FileProbe | undefined)[],
+): boolean {
+  for (const outcome of probed) {
+    if (!outcome || outcome.kind === "skip") continue;
+    if (outcome.kind === "symlink") {
+      state.symlinks.push(outcome.rel);
+      continue;
+    }
+    if (outcome.kind === "tooLarge") {
+      state.tooLarge.push(outcome.rel);
+      continue;
+    }
+    if (
+      state.count >= MAX_SYNC_FILES ||
+      state.totalBytes + outcome.digest.size > MAX_SYNC_TOTAL_BYTES
+    ) {
+      state.truncated = true;
+      return false;
+    }
+    state.manifest[outcome.rel] = outcome.digest;
+    if (state.statCache) {
+      if (outcome.cacheEntry) state.statCache.set(outcome.rel, outcome.cacheEntry);
+      state.seenCacheKeys?.add(outcome.rel);
+    }
+    state.count++;
+    state.totalBytes += outcome.digest.size;
+  }
+  return true;
+}
+
+async function walkSyncDirectory(
+  state: WalkState,
+  absDir: string,
+  relPrefix: string,
+): Promise<void> {
+  throwIfAborted(state.signal);
+  if (state.truncated) return;
+  if (Buffer.byteLength(relPrefix, "utf8") >= MAX_SYNC_PATH_BYTES) return;
+  let entries;
+  try {
+    entries = await readdir(absDir, { withFileTypes: true });
+  } catch (error) {
+    if (isMissingOrNotDir(error)) return;
+    throw error;
+  }
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+  const { subDirs, fileEntries } = partitionWalkEntries(absDir, relPrefix, entries, state.symlinks);
+  const chunkSize = state.concurrency * 4;
+  for (let offset = 0; offset < fileEntries.length; offset += chunkSize) {
+    throwIfAborted(state.signal);
+    if (state.truncated) return;
+    const chunk = fileEntries.slice(offset, offset + chunkSize);
+    const probed = Array.from<FileProbe | undefined>({ length: chunk.length });
+    await runWithConcurrency(
+      chunk,
+      state.concurrency,
+      async (item, idx) => {
+        probed[idx] = await probeSyncFile(item.abs, item.rel, state.statCache, state.signal);
+      },
+      state.signal,
+    );
+    if (!recordProbedOutcomes(state, probed)) return;
+  }
+
+  for (const subDir of subDirs) {
+    throwIfAborted(state.signal);
+    if (state.truncated) return;
+    await walkSyncDirectory(state, subDir.abs, subDir.rel);
+  }
+}
+
+async function walkTopRoot(state: WalkState, realRoot: string, top: SyncRoot): Promise<void> {
+  const absTop = join(realRoot, top);
+  let st;
+  try {
+    st = await lstat(absTop);
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
+  if (st.isSymbolicLink()) {
+    state.symlinks.push(top);
+    return;
+  }
+  if (st.isDirectory()) await walkSyncDirectory(state, absTop, top);
+}
+
+function pruneWalkStatCache(
+  statCache: WalkStatCache | undefined,
+  seenCacheKeys: ReadonlySet<string> | null,
+  truncated: boolean,
+): void {
+  if (!statCache || !seenCacheKeys || truncated) return;
+  for (const key of statCache.keys()) {
+    if (!seenCacheKeys.has(key)) statCache.delete(key);
+  }
+}
+
 /**
  * Walks `root` across the synced folders without following symlinks.
  * Supports an optional per-path stat cache to avoid re-hashing unchanged files,
@@ -380,13 +600,18 @@ export async function walkSyncTree(
   const concurrency = Math.max(1, options.concurrency ?? DEFAULT_SYNC_IO_CONCURRENCY);
   throwIfAborted(signal);
 
-  const manifest: SyncManifest = Object.create(null) as SyncManifest;
-  const symlinks: string[] = [];
-  const tooLarge: string[] = [];
-  const seenCacheKeys = statCache ? new Set<string>() : null;
-  let count = 0;
-  let totalBytes = 0;
-  let truncated = false;
+  const state: WalkState = {
+    manifest: Object.create(null) as SyncManifest,
+    symlinks: [],
+    tooLarge: [],
+    statCache,
+    seenCacheKeys: statCache ? new Set<string>() : null,
+    signal,
+    concurrency,
+    count: 0,
+    totalBytes: 0,
+    truncated: false,
+  };
 
   let realRoot: string;
   try {
@@ -394,179 +619,30 @@ export async function walkSyncTree(
   } catch (error) {
     if (isMissing(error)) {
       statCache?.clear();
-      return { manifest, symlinks, tooLarge, truncated };
+      return {
+        manifest: state.manifest,
+        symlinks: state.symlinks,
+        tooLarge: state.tooLarge,
+        truncated: false,
+      };
     }
     throw error;
   }
 
-  type FileProbe =
-    | { kind: "skip" }
-    | { kind: "symlink"; rel: string }
-    | { kind: "tooLarge"; rel: string }
-    | { kind: "ok"; rel: string; digest: FileDigest; cacheEntry?: WalkStatCacheEntry };
-
-  async function probeFile(abs: string, rel: string): Promise<FileProbe> {
-    throwIfAborted(signal);
-    let st;
-    try {
-      st = await lstat(abs);
-    } catch (error) {
-      if (isMissingOrNotDir(error)) return { kind: "skip" };
-      throw error;
-    }
-    if (st.isSymbolicLink()) return { kind: "symlink", rel };
-    if (!st.isFile()) return { kind: "skip" };
-    if (st.size > MAX_SYNC_FILE_BYTES) return { kind: "tooLarge", rel };
-
-    const cached = statCache?.get(rel);
-    if (
-      cached &&
-      cached.ino === st.ino &&
-      cached.size === st.size &&
-      cached.mtimeMs === st.mtimeMs &&
-      cached.ctimeMs === st.ctimeMs &&
-      cached.mode === st.mode
-    ) {
-      return { kind: "ok", rel, digest: cached.digest };
-    }
-
-    let read;
-    try {
-      read = await readRegularFileNoFollow(abs, rel, signal);
-    } catch (error) {
-      if (error instanceof SymlinkRefusedError) return { kind: "symlink", rel };
-      if (error instanceof FileTooLargeError) return { kind: "tooLarge", rel };
-      throw error;
-    }
-    if (read === null) return { kind: "skip" };
-    const digest: FileDigest = {
-      sha256: read.sha256,
-      executable: read.executable,
-      size: read.bytes.length,
-    };
-    return {
-      kind: "ok",
-      rel,
-      digest,
-      ...(statCache
-        ? {
-            cacheEntry: {
-              ino: st.ino,
-              size: st.size,
-              mtimeMs: st.mtimeMs,
-              ctimeMs: st.ctimeMs,
-              mode: st.mode,
-              digest,
-            },
-          }
-        : {}),
-    };
-  }
-
-  async function walk(absDir: string, relPrefix: string): Promise<void> {
-    throwIfAborted(signal);
-    if (truncated) return;
-    if (Buffer.byteLength(relPrefix, "utf8") >= MAX_SYNC_PATH_BYTES) return;
-    let entries;
-    try {
-      entries = await readdir(absDir, { withFileTypes: true });
-    } catch (error) {
-      if (isMissingOrNotDir(error)) return;
-      throw error;
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-
-    const subDirs: Array<{ abs: string; rel: string }> = [];
-    const fileEntries: Array<{ abs: string; rel: string }> = [];
-    for (const entry of entries) {
-      if (isIgnoredEntryName(entry.name)) continue;
-      const rel = `${relPrefix}/${entry.name}`;
-      const abs = join(absDir, entry.name);
-      if (entry.isSymbolicLink()) {
-        symlinks.push(rel);
-        continue;
-      }
-      if (entry.isDirectory()) {
-        if (Buffer.byteLength(rel, "utf8") < MAX_SYNC_PATH_BYTES) {
-          subDirs.push({ abs, rel });
-        }
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      if (!isSafeSyncPath(rel)) continue;
-      fileEntries.push({ abs, rel });
-    }
-
-    const chunkSize = concurrency * 4;
-    for (let offset = 0; offset < fileEntries.length; offset += chunkSize) {
-      throwIfAborted(signal);
-      if (truncated) return;
-      const chunk = fileEntries.slice(offset, offset + chunkSize);
-      const probed = Array.from<FileProbe | undefined>({ length: chunk.length });
-      await runWithConcurrency(
-        chunk,
-        concurrency,
-        async (item, idx) => {
-          probed[idx] = await probeFile(item.abs, item.rel);
-        },
-        signal,
-      );
-      for (const outcome of probed) {
-        if (!outcome || outcome.kind === "skip") continue;
-        if (outcome.kind === "symlink") {
-          symlinks.push(outcome.rel);
-          continue;
-        }
-        if (outcome.kind === "tooLarge") {
-          tooLarge.push(outcome.rel);
-          continue;
-        }
-        if (count >= MAX_SYNC_FILES || totalBytes + outcome.digest.size > MAX_SYNC_TOTAL_BYTES) {
-          truncated = true;
-          return;
-        }
-        manifest[outcome.rel] = outcome.digest;
-        if (statCache) {
-          if (outcome.cacheEntry) statCache.set(outcome.rel, outcome.cacheEntry);
-          seenCacheKeys?.add(outcome.rel);
-        }
-        count++;
-        totalBytes += outcome.digest.size;
-      }
-    }
-
-    for (const subDir of subDirs) {
-      throwIfAborted(signal);
-      if (truncated) return;
-      await walk(subDir.abs, subDir.rel);
-    }
-  }
-
   for (const top of SYNC_ROOTS) {
     throwIfAborted(signal);
-    if (truncated) break;
-    const absTop = join(realRoot, top);
-    let st;
-    try {
-      st = await lstat(absTop);
-    } catch (error) {
-      if (isMissing(error)) continue;
-      throw error;
-    }
-    if (st.isSymbolicLink()) {
-      symlinks.push(top);
-      continue;
-    }
-    if (st.isDirectory()) await walk(absTop, top);
+    if (state.truncated) break;
+    await walkTopRoot(state, realRoot, top);
   }
 
-  if (statCache && seenCacheKeys && !truncated) {
-    for (const key of statCache.keys()) {
-      if (!seenCacheKeys.has(key)) statCache.delete(key);
-    }
-  }
+  pruneWalkStatCache(statCache, state.seenCacheKeys, state.truncated);
 
-  return { manifest, symlinks, tooLarge, truncated };
+  return {
+    manifest: state.manifest,
+    symlinks: state.symlinks,
+    tooLarge: state.tooLarge,
+    truncated: state.truncated,
+  };
 }
 
 /** Reads one synced file safely without following symlinks. Returns null when missing. */

@@ -57,6 +57,28 @@ export function resetSourceLiveUpdatesForTest(): void {
  * Ref-counted so desktop's mounted page + sidebar share one handler, and filtered by
  * revision so unchanged slices and client-known revisions do not trigger redundant refetches.
  */
+function parseSourceChangedEvent(payload: unknown): {
+  rev: number | null;
+  rulesRev: number | null;
+} {
+  if (!payload || typeof payload !== "object") return { rev: null, rulesRev: null };
+  const event = payload as { revision?: unknown; rulesRevision?: unknown };
+  return {
+    rev: typeof event.revision === "number" ? event.revision : null,
+    rulesRev: typeof event.rulesRevision === "number" ? event.rulesRevision : null,
+  };
+}
+
+function hasRevisionMoved(
+  nextRev: number | null,
+  lastRev: number | null,
+  cachedRev: number | null,
+): boolean {
+  if (nextRev === null) return true;
+  if (nextRev === lastRev) return false;
+  return cachedRev === null || nextRev > cachedRev;
+}
+
 function useSourceLiveUpdates() {
   const owner = useRef<symbol | null>(null);
   if (owner.current === null) owner.current = Symbol("sourceChanged");
@@ -74,24 +96,14 @@ function useSourceLiveUpdates() {
     if (liveUpdateOwners.size > 0 && liveUpdateOwners.values().next().value !== owner.current) {
       return;
     }
-    const event =
-      payload && typeof payload === "object"
-        ? (payload as { revision?: unknown; rulesRevision?: unknown })
-        : null;
-    const rev = typeof event?.revision === "number" ? event.revision : null;
-    const rulesRev = typeof event?.rulesRevision === "number" ? event.rulesRevision : null;
-
+    const { rev, rulesRev } = parseSourceChangedEvent(payload);
     const cachedCatalogRev =
       queryClient.getQueryData<CatalogListing>(queryKey("catalog"))?.revision ?? null;
     const cachedRulesRev =
       queryClient.getQueryData<RulesState>(queryKey("rules"))?.revision ?? null;
 
-    const catalogMoved =
-      rev === null ||
-      (rev !== lastCatalogRevision && (cachedCatalogRev === null || rev > cachedCatalogRev));
-    const rulesMoved =
-      rulesRev === null ||
-      (rulesRev !== lastRulesRevision && (cachedRulesRev === null || rulesRev > cachedRulesRev));
+    const catalogMoved = hasRevisionMoved(rev, lastCatalogRevision, cachedCatalogRev);
+    const rulesMoved = hasRevisionMoved(rulesRev, lastRulesRevision, cachedRulesRev);
 
     if (rev !== null) lastCatalogRevision = rev;
     if (rulesRev !== null) lastRulesRevision = rulesRev;

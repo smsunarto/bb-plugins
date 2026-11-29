@@ -52,6 +52,52 @@ export function isExcludedSyncPath(path: string, excluded: readonly string[] | u
   return false;
 }
 
+function planSinglePath(
+  path: string,
+  s: FileDigest | undefined,
+  h: FileDigest | undefined,
+  b: FileDigest | undefined,
+  hostSlug: string,
+  timestamp: string,
+  plan: SyncPlan,
+): void {
+  // 1. Already converged.
+  if (sameDigest(s, h)) return;
+
+  // 2. Only the server changed (host still matches base).
+  if (sameDigest(h, b)) {
+    if (s !== undefined) plan.pushWrites.push({ path, expectedHostSha256: h?.sha256 ?? null });
+    else if (h !== undefined) plan.pushDeletes.push({ path, expectedHostSha256: h.sha256 });
+    return;
+  }
+
+  // 3. Only the host changed (server still matches base).
+  if (sameDigest(s, b)) {
+    if (h !== undefined) plan.pullWrites.push(path);
+    else if (s !== undefined) plan.pullDeletes.push(path);
+    return;
+  }
+
+  // 4. Both sides changed differently since base.
+  if (s !== undefined && h === undefined) {
+    // Server modified while host deleted: restore server's modified version on host.
+    plan.pushWrites.push({ path, expectedHostSha256: null });
+    plan.restoredOnHost.push(path);
+    return;
+  }
+
+  // Host has new/modified bytes (`h !== undefined`) that disagree with server (`s`).
+  // Preserve host's bytes as a conflict copy and converge `path` to server's state.
+  const conflictPath = conflictPathFor(path, hostSlug, timestamp);
+  if (s !== undefined) {
+    plan.conflicts.push({ path, conflictPath, kind: "modify-modify" });
+    plan.pushWrites.push({ path, expectedHostSha256: h!.sha256 });
+  } else {
+    plan.conflicts.push({ path, conflictPath, kind: "server-delete-host-modify" });
+    plan.pushDeletes.push({ path, expectedHostSha256: h!.sha256 });
+  }
+}
+
 /**
  * Pure 3-way reconciliation between `server` (S), `host` (H), and their last
  * agreed snapshot `base` (B). Never silently loses a concurrent edit: when both
@@ -80,12 +126,14 @@ export function planSync(args: {
   ]);
   const sorted = [...allPaths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
-  const pullWrites: string[] = [];
-  const pullDeletes: string[] = [];
-  const pushWrites: PushWrite[] = [];
-  const pushDeletes: PushDelete[] = [];
-  const conflicts: SyncConflict[] = [];
-  const restoredOnHost: string[] = [];
+  const plan: SyncPlan = {
+    pullWrites: [],
+    pullDeletes: [],
+    pushWrites: [],
+    pushDeletes: [],
+    conflicts: [],
+    restoredOnHost: [],
+  };
 
   for (const path of sorted) {
     if (
@@ -94,47 +142,16 @@ export function planSync(args: {
     ) {
       continue;
     }
-
-    const s = ownDigest(server, path);
-    const h = ownDigest(host, path);
-    const b = ownDigest(base, path);
-
-    // 1. Already converged.
-    if (sameDigest(s, h)) continue;
-
-    // 2. Only the server changed (host still matches base).
-    if (sameDigest(h, b)) {
-      if (s !== undefined) pushWrites.push({ path, expectedHostSha256: h?.sha256 ?? null });
-      else if (h !== undefined) pushDeletes.push({ path, expectedHostSha256: h.sha256 });
-      continue;
-    }
-
-    // 3. Only the host changed (server still matches base).
-    if (sameDigest(s, b)) {
-      if (h !== undefined) pullWrites.push(path);
-      else if (s !== undefined) pullDeletes.push(path);
-      continue;
-    }
-
-    // 4. Both sides changed differently since base.
-    if (s !== undefined && h === undefined) {
-      // Server modified while host deleted: restore server's modified version on host.
-      pushWrites.push({ path, expectedHostSha256: null });
-      restoredOnHost.push(path);
-      continue;
-    }
-
-    // Host has new/modified bytes (`h !== undefined`) that disagree with server (`s`).
-    // Preserve host's bytes as a conflict copy and converge `path` to server's state.
-    const conflictPath = conflictPathFor(path, hostSlug, timestamp);
-    if (s !== undefined) {
-      conflicts.push({ path, conflictPath, kind: "modify-modify" });
-      pushWrites.push({ path, expectedHostSha256: h!.sha256 });
-    } else {
-      conflicts.push({ path, conflictPath, kind: "server-delete-host-modify" });
-      pushDeletes.push({ path, expectedHostSha256: h!.sha256 });
-    }
+    planSinglePath(
+      path,
+      ownDigest(server, path),
+      ownDigest(host, path),
+      ownDigest(base, path),
+      hostSlug,
+      timestamp,
+      plan,
+    );
   }
 
-  return { pullWrites, pullDeletes, pushWrites, pushDeletes, conflicts, restoredOnHost };
+  return plan;
 }

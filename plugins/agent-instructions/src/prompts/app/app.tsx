@@ -404,6 +404,50 @@ function Footer(props: { chars: number; over: boolean; loaded: FileContent }) {
   );
 }
 
+function FileEditorField(props: {
+  path: string;
+  value: string;
+  readOnly: boolean;
+  onChange: (text: string) => void;
+  onSave: () => void;
+}) {
+  const { path, value, readOnly, onChange, onSave } = props;
+  const handleKeyDown = (event: {
+    metaKey: boolean;
+    ctrlKey: boolean;
+    key: string;
+    preventDefault: () => void;
+  }) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+      event.preventDefault();
+      onSave();
+    }
+  };
+  if (/\.(md|markdown)$/i.test(path)) {
+    return (
+      <MarkdownEditor
+        className="pe-textarea"
+        aria-label={path}
+        readOnly={readOnly}
+        value={value}
+        onChange={onChange}
+        onKeyDown={handleKeyDown}
+      />
+    );
+  }
+  return (
+    <Textarea
+      className="pe-textarea"
+      aria-label={path}
+      spellCheck={false}
+      readOnly={readOnly}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={handleKeyDown}
+    />
+  );
+}
+
 function FileEditor(props: {
   plugin: Plugin;
   file: AgentFile;
@@ -451,6 +495,12 @@ function FileEditor(props: {
     if (!changed || readOnly !== null || save.isPending) return;
     save.mutate({ ...ref, previous: original, content: value });
   };
+  const updateText = (text: string) => {
+    onDraft((current) => {
+      const base = current?.base ?? loaded.data.content;
+      return text === base ? undefined : { base, text };
+    });
+  };
 
   return (
     <div className="pe-editor">
@@ -489,47 +539,13 @@ function FileEditor(props: {
         result={save.data ?? null}
         moved={moved ? file.path : null}
       />
-      {/\.(md|markdown)$/i.test(file.path) ? (
-        <MarkdownEditor
-          className="pe-textarea"
-          aria-label={file.path}
-          readOnly={readOnly !== null}
-          value={value}
-          onChange={(text) => {
-            onDraft((current) => {
-              const base = current?.base ?? loaded.data.content;
-              return text === base ? undefined : { base, text };
-            });
-          }}
-          onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-              event.preventDefault();
-              submit();
-            }
-          }}
-        />
-      ) : (
-        <Textarea
-          className="pe-textarea"
-          aria-label={file.path}
-          spellCheck={false}
-          readOnly={readOnly !== null}
-          value={value}
-          onChange={(event) => {
-            const text = event.target.value;
-            onDraft((current) => {
-              const base = current?.base ?? loaded.data.content;
-              return text === base ? undefined : { base, text };
-            });
-          }}
-          onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-              event.preventDefault();
-              submit();
-            }
-          }}
-        />
-      )}
+      <FileEditorField
+        path={file.path}
+        value={value}
+        readOnly={readOnly !== null}
+        onChange={updateText}
+        onSave={submit}
+      />
       <Footer chars={chars} over={over} loaded={loaded.data} />
     </div>
   );

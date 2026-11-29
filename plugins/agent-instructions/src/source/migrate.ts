@@ -255,6 +255,149 @@ export function parseLegacyRules(
   throw new Error("Unreadable legacy rules payload");
 }
 
+type PlanBuilder = {
+  errors: string[];
+  warnings: string[];
+  addFile: (relPath: string, bytes: Uint8Array, executable: boolean) => boolean;
+};
+
+type VerificationEntry = { bytes: Uint8Array; executable: boolean; sha256: string };
+type EntryReader = (relPath: string) => Promise<VerificationEntry | null>;
+
+function planMigratedDocs(docs: LegacyData["docs"], builder: PlanBuilder): MigrationPlan["docs"] {
+  const usedDocIds = new Set<string>();
+  const plannedDocs: MigrationPlan["docs"] = [];
+  docs.forEach((doc, index) => {
+    const id = allocateUniqueId(doc.id, usedDocIds, "doc");
+    if (!ITEM_ID_PATTERN.test(id)) {
+      builder.errors.push(`Sanitized doc id ${JSON.stringify(id)} fails ITEM_ID_PATTERN`);
+      return;
+    }
+    const cleanName = doc.name.trim().slice(0, 80).trim() || id;
+    if (cleanName !== doc.name) {
+      builder.warnings.push(
+        `Normalized legacy doc ${JSON.stringify(doc.id)} name from ${JSON.stringify(doc.name)} to ${JSON.stringify(cleanName)}`,
+      );
+    }
+    const relPath = `instructions/${id}.md`;
+    const serialized = serializeDocFile({
+      id,
+      name: cleanName,
+      enabled: doc.enabled,
+      order: index,
+      body: doc.body,
+      hasFrontmatter: true,
+    });
+    const bytes = Buffer.from(serialized, "utf8");
+    if (editableText(bytes) === null) {
+      builder.errors.push(`Doc ${doc.id} contains non-editable binary/NUL bytes`);
+      return;
+    }
+    const roundTrip = parseDocFile(id, serialized);
+    if (
+      roundTrip.name !== cleanName ||
+      roundTrip.enabled !== doc.enabled ||
+      roundTrip.order !== index ||
+      roundTrip.body !== doc.body
+    ) {
+      builder.errors.push(`Doc ${doc.id} failed lossless round-trip check`);
+    }
+    builder.addFile(relPath, bytes, false);
+    plannedDocs.push({ legacyId: doc.id, id, relPath, name: cleanName, enabled: doc.enabled });
+  });
+  return plannedDocs;
+}
+
+function planMigratedRules(
+  rules: LegacyData["rules"],
+  builder: PlanBuilder,
+): MigrationPlan["rules"] {
+  const usedRuleIds = new Set<string>();
+  const plannedRules: MigrationPlan["rules"] = [];
+  rules.forEach((rule, index) => {
+    let id = rule.id;
+    if (!ITEM_ID_PATTERN.test(id) || usedRuleIds.has(id.toLowerCase())) {
+      id = allocateUniqueId(rule.id, usedRuleIds, "rule");
+      builder.warnings.push(
+        `Normalized legacy rule id ${JSON.stringify(rule.id)} to ${JSON.stringify(id)}`,
+      );
+    } else {
+      usedRuleIds.add(id.toLowerCase());
+    }
+    const normalizedRule: Rule = id === rule.id ? rule : { ...rule, id };
+    const relPath = `rules/${id}.md`;
+    const serialized = serializeRuleFile(normalizedRule, index);
+    const bytes = Buffer.from(serialized, "utf8");
+    if (editableText(bytes) === null) {
+      builder.errors.push(`Rule ${rule.id} contains non-editable binary/NUL bytes`);
+      return;
+    }
+    const roundTrip = parseRuleFile(id, serialized);
+    if ("error" in roundTrip) {
+      builder.errors.push(`Rule ${rule.id} failed round-trip parse: ${roundTrip.error}`);
+    } else if (
+      JSON.stringify(roundTrip.rule) !== JSON.stringify(normalizedRule) ||
+      roundTrip.order !== index
+    ) {
+      builder.errors.push(`Rule ${rule.id} failed lossless round-trip equality`);
+    }
+    builder.addFile(relPath, bytes, false);
+    plannedRules.push({
+      legacyId: rule.id,
+      id,
+      relPath,
+      name: normalizedRule.name,
+      enabled: normalizedRule.enabled,
+    });
+  });
+  return plannedRules;
+}
+
+function planMigratedSkills(
+  skills: LegacyData["skills"],
+  builder: PlanBuilder,
+): MigrationPlan["skills"] {
+  const plannedSkills: MigrationPlan["skills"] = [];
+  for (const skill of skills) {
+    const includedPaths: string[] = [];
+    const includedForHash: { path: string; executable: boolean; sha256: string }[] = [];
+    for (const file of skill.files) {
+      const segments = file.path.split("/");
+      if (file.path === ".disabled" || segments.some(isIgnoredEntryName)) {
+        builder.warnings.push(
+          `Skipped legacy skill file skills/${skill.name}/${file.path} (ignored or reserved filename)`,
+        );
+        continue;
+      }
+      const actualSha = sha256Bytes(file.bytes);
+      if (actualSha !== file.sha256) {
+        builder.errors.push(`Skill ${skill.name}/${file.path} stored sha256 disagrees with bytes`);
+      }
+      if (builder.addFile(`skills/${skill.name}/${file.path}`, file.bytes, file.executable)) {
+        includedPaths.push(file.path);
+        includedForHash.push({
+          path: file.path,
+          executable: file.executable,
+          sha256: actualSha,
+        });
+      }
+    }
+    if (!skill.enabled) {
+      builder.addFile(`skills/${skill.name}/.disabled`, new Uint8Array(), false);
+    }
+    plannedSkills.push({
+      name: skill.name,
+      enabled: skill.enabled,
+      fileCount: includedPaths.length,
+      treeSha: skill.treeSha,
+      expectedTreeSha:
+        includedPaths.length === skill.files.length ? skill.treeSha : treeSha(includedForHash),
+      includedPaths,
+    });
+  }
+  return plannedSkills;
+}
+
 /**
  * Plans the lossless export of legacy docs, skills, and rules into plain files.
  * Verifies in-memory round-trip parsing of every doc and rule before anything touches disk.
@@ -264,10 +407,6 @@ export function planMigration(data: LegacyData): MigrationPlan {
   const warnings: string[] = [];
   const files: PlannedFile[] = [];
   const usedPaths = new Set<string>();
-  const usedDocIds = new Set<string>();
-  const plannedDocs: MigrationPlan["docs"] = [];
-  const plannedRules: MigrationPlan["rules"] = [];
-  const plannedSkills: MigrationPlan["skills"] = [];
 
   const addFile = (relPath: string, bytes: Uint8Array, executable: boolean): boolean => {
     if (!isSafeSyncPath(relPath)) {
@@ -288,123 +427,10 @@ export function planMigration(data: LegacyData): MigrationPlan {
     return true;
   };
 
-  // 1. Global instruction docs
-  data.docs.forEach((doc, index) => {
-    const id = allocateUniqueId(doc.id, usedDocIds, "doc");
-    if (!ITEM_ID_PATTERN.test(id)) {
-      errors.push(`Sanitized doc id ${JSON.stringify(id)} fails ITEM_ID_PATTERN`);
-      return;
-    }
-    const cleanName = doc.name.trim().slice(0, 80).trim() || id;
-    if (cleanName !== doc.name) {
-      warnings.push(
-        `Normalized legacy doc ${JSON.stringify(doc.id)} name from ${JSON.stringify(doc.name)} to ${JSON.stringify(cleanName)}`,
-      );
-    }
-    const relPath = `instructions/${id}.md`;
-    const serialized = serializeDocFile({
-      id,
-      name: cleanName,
-      enabled: doc.enabled,
-      order: index,
-      body: doc.body,
-      hasFrontmatter: true,
-    });
-    const bytes = Buffer.from(serialized, "utf8");
-    if (editableText(bytes) === null) {
-      errors.push(`Doc ${doc.id} contains non-editable binary/NUL bytes`);
-      return;
-    }
-    const roundTrip = parseDocFile(id, serialized);
-    if (
-      roundTrip.name !== cleanName ||
-      roundTrip.enabled !== doc.enabled ||
-      roundTrip.order !== index ||
-      roundTrip.body !== doc.body
-    ) {
-      errors.push(`Doc ${doc.id} failed lossless round-trip check`);
-    }
-    addFile(relPath, bytes, false);
-    plannedDocs.push({ legacyId: doc.id, id, relPath, name: cleanName, enabled: doc.enabled });
-  });
-
-  // 2. Scoped rules
-  const usedRuleIds = new Set<string>();
-  data.rules.forEach((rule, index) => {
-    let id = rule.id;
-    if (!ITEM_ID_PATTERN.test(id) || usedRuleIds.has(id.toLowerCase())) {
-      id = allocateUniqueId(rule.id, usedRuleIds, "rule");
-      warnings.push(
-        `Normalized legacy rule id ${JSON.stringify(rule.id)} to ${JSON.stringify(id)}`,
-      );
-    } else {
-      usedRuleIds.add(id.toLowerCase());
-    }
-    const normalizedRule: Rule = id === rule.id ? rule : { ...rule, id };
-    const relPath = `rules/${id}.md`;
-    const serialized = serializeRuleFile(normalizedRule, index);
-    const bytes = Buffer.from(serialized, "utf8");
-    if (editableText(bytes) === null) {
-      errors.push(`Rule ${rule.id} contains non-editable binary/NUL bytes`);
-      return;
-    }
-    const roundTrip = parseRuleFile(id, serialized);
-    if ("error" in roundTrip) {
-      errors.push(`Rule ${rule.id} failed round-trip parse: ${roundTrip.error}`);
-    } else if (
-      JSON.stringify(roundTrip.rule) !== JSON.stringify(normalizedRule) ||
-      roundTrip.order !== index
-    ) {
-      errors.push(`Rule ${rule.id} failed lossless round-trip equality`);
-    }
-    addFile(relPath, bytes, false);
-    plannedRules.push({
-      legacyId: rule.id,
-      id,
-      relPath,
-      name: normalizedRule.name,
-      enabled: normalizedRule.enabled,
-    });
-  });
-
-  // 3. Skills (raw bytes preserved verbatim; sync-ignored junk & reserved `.disabled` files skipped with warning)
-  for (const skill of data.skills) {
-    const includedPaths: string[] = [];
-    const includedForHash: { path: string; executable: boolean; sha256: string }[] = [];
-    for (const file of skill.files) {
-      const segments = file.path.split("/");
-      if (file.path === ".disabled" || segments.some(isIgnoredEntryName)) {
-        warnings.push(
-          `Skipped legacy skill file skills/${skill.name}/${file.path} (ignored or reserved filename)`,
-        );
-        continue;
-      }
-      const actualSha = sha256Bytes(file.bytes);
-      if (actualSha !== file.sha256) {
-        errors.push(`Skill ${skill.name}/${file.path} stored sha256 disagrees with bytes`);
-      }
-      if (addFile(`skills/${skill.name}/${file.path}`, file.bytes, file.executable)) {
-        includedPaths.push(file.path);
-        includedForHash.push({
-          path: file.path,
-          executable: file.executable,
-          sha256: actualSha,
-        });
-      }
-    }
-    if (!skill.enabled) {
-      addFile(`skills/${skill.name}/.disabled`, new Uint8Array(), false);
-    }
-    plannedSkills.push({
-      name: skill.name,
-      enabled: skill.enabled,
-      fileCount: includedPaths.length,
-      treeSha: skill.treeSha,
-      expectedTreeSha:
-        includedPaths.length === skill.files.length ? skill.treeSha : treeSha(includedForHash),
-      includedPaths,
-    });
-  }
+  const builder: PlanBuilder = { errors, warnings, addFile };
+  const plannedDocs = planMigratedDocs(data.docs, builder);
+  const plannedRules = planMigratedRules(data.rules, builder);
+  const plannedSkills = planMigratedSkills(data.skills, builder);
 
   if (files.length > MAX_SYNC_FILES) {
     errors.push(
@@ -431,31 +457,12 @@ export function planMigration(data: LegacyData): MigrationPlan {
   };
 }
 
-/** Verifies an in-memory plan (for dry-run) or the files written on disk (for apply). */
-export async function verifyMigration(
+async function verifyMigratedDocs(
   data: LegacyData,
   plan: MigrationPlan,
-  targetDir: string | null,
-): Promise<MigrationVerification> {
-  const mismatches: string[] = [];
-  const plannedByPath = new Map(plan.files.map((f) => [f.relPath, f]));
-
-  async function readEntry(
-    relPath: string,
-  ): Promise<{ bytes: Uint8Array; executable: boolean; sha256: string } | null> {
-    if (targetDir === null) {
-      const planned = plannedByPath.get(relPath);
-      return planned
-        ? { bytes: planned.bytes, executable: planned.executable, sha256: planned.sha256 }
-        : null;
-    }
-    const onDisk = await readSyncFile(targetDir, relPath);
-    return onDisk
-      ? { bytes: onDisk.bytes, executable: onDisk.executable, sha256: onDisk.sha256 }
-      : null;
-  }
-
-  // Verify docs
+  readEntry: EntryReader,
+  mismatches: string[],
+): Promise<boolean> {
   const parsedDocs: { body: string; enabled: boolean; order: number | undefined; id: string }[] =
     [];
   for (let i = 0; i < data.docs.length; i++) {
@@ -486,24 +493,35 @@ export async function verifyMigration(
       enabled: parsed.enabled,
       order: parsed.order,
     });
-    if (parsed.name !== planned.name)
+    if (parsed.name !== planned.name) {
       mismatches.push(`Doc ${legacy.id} name mismatch: ${parsed.name} !== ${planned.name}`);
+    }
     if (parsed.enabled !== legacy.enabled) mismatches.push(`Doc ${legacy.id} enabled mismatch`);
-    if (parsed.order !== i)
+    if (parsed.order !== i) {
       mismatches.push(`Doc ${legacy.id} order mismatch: ${parsed.order} !== ${i}`);
-    if (parsed.body !== legacy.body)
+    }
+    if (parsed.body !== legacy.body) {
       mismatches.push(`Doc ${legacy.id} body mismatch (bytes differ)`);
+    }
   }
   parsedDocs.sort(compareOrdered);
   const actualAgents = globalText(parsedDocs);
   const actualAgentsSha = actualAgents === null ? null : sha256Bytes(actualAgents);
   const agentsMdMatched = actualAgentsSha === plan.expectedAgentsMdSha256;
-  if (!agentsMdMatched)
+  if (!agentsMdMatched) {
     mismatches.push(
       `Published AGENTS.md sha256 mismatch: ${actualAgentsSha} !== ${plan.expectedAgentsMdSha256}`,
     );
+  }
+  return agentsMdMatched;
+}
 
-  // Verify rules
+async function verifyMigratedRules(
+  data: LegacyData,
+  plan: MigrationPlan,
+  readEntry: EntryReader,
+  mismatches: string[],
+): Promise<void> {
   const parsedRules: { id: string; order: number | undefined; rule: Rule }[] = [];
   for (let i = 0; i < data.rules.length; i++) {
     const legacy = data.rules[i]!;
@@ -532,72 +550,126 @@ export async function verifyMigration(
   parsedRules.sort(compareOrdered);
   if (parsedRules.length !== data.rules.length) {
     mismatches.push(`Rule count mismatch: ${parsedRules.length} !== ${data.rules.length}`);
-  } else {
-    for (let i = 0; i < data.rules.length; i++) {
-      const planned = plan.rules[i]!;
-      const expectedRule: Rule =
-        planned.id === data.rules[i]!.id ? data.rules[i]! : { ...data.rules[i]!, id: planned.id };
-      if (JSON.stringify(parsedRules[i]!.rule) !== JSON.stringify(expectedRule)) {
-        mismatches.push(`Rule ${expectedRule.id} at index ${i} differs after export`);
-      }
+    return;
+  }
+  for (let i = 0; i < data.rules.length; i++) {
+    const planned = plan.rules[i]!;
+    const expectedRule: Rule =
+      planned.id === data.rules[i]!.id ? data.rules[i]! : { ...data.rules[i]!, id: planned.id };
+    if (JSON.stringify(parsedRules[i]!.rule) !== JSON.stringify(expectedRule)) {
+      mismatches.push(`Rule ${expectedRule.id} at index ${i} differs after export`);
     }
   }
+}
 
-  // Verify skills byte-for-byte
+async function verifySingleMigratedSkill(
+  skill: LegacyData["skills"][number],
+  plannedSkill: MigrationPlan["skills"][number] | undefined,
+  readEntry: EntryReader,
+  mismatches: string[],
+): Promise<number> {
+  let filesChecked = 0;
+  const includedSet = new Set(plannedSkill?.includedPaths ?? skill.files.map((f) => f.path));
+  const hashed: { path: string; executable: boolean; sha256: string }[] = [];
+  for (const file of skill.files) {
+    if (!includedSet.has(file.path)) continue;
+    const relPath = `skills/${skill.name}/${file.path}`;
+    const entry = await readEntry(relPath);
+    if (!entry) {
+      mismatches.push(`Missing exported skill file ${relPath}`);
+      continue;
+    }
+    if (entry.sha256 !== file.sha256 || !Buffer.from(entry.bytes).equals(Buffer.from(file.bytes))) {
+      mismatches.push(`Skill file ${relPath} bytes mismatch`);
+    }
+    if (entry.executable !== file.executable) {
+      mismatches.push(`Skill file ${relPath} executable bit mismatch`);
+    }
+    hashed.push({ path: file.path, executable: entry.executable, sha256: entry.sha256 });
+    filesChecked++;
+  }
+  const actualTreeSha = treeSha(hashed);
+  const expectedTreeSha = plannedSkill?.expectedTreeSha ?? skill.treeSha;
+  if (actualTreeSha !== expectedTreeSha) {
+    mismatches.push(
+      `Skill ${skill.name} treeSha mismatch: ${actualTreeSha} !== ${expectedTreeSha}`,
+    );
+  }
+  const disabledEntry = await readEntry(`skills/${skill.name}/.disabled`);
+  if (skill.enabled && disabledEntry !== null) {
+    mismatches.push(`Enabled skill ${skill.name} unexpectedly has .disabled`);
+  }
+  if (!skill.enabled && disabledEntry === null) {
+    mismatches.push(`Disabled skill ${skill.name} missing .disabled marker`);
+  }
+  return filesChecked;
+}
+
+async function verifyMigratedSkills(
+  data: LegacyData,
+  plan: MigrationPlan,
+  readEntry: EntryReader,
+  mismatches: string[],
+): Promise<number> {
   let skillFilesChecked = 0;
   for (let sIdx = 0; sIdx < data.skills.length; sIdx++) {
-    const skill = data.skills[sIdx]!;
-    const plannedSkill = plan.skills[sIdx];
-    const includedSet = new Set(plannedSkill?.includedPaths ?? skill.files.map((f) => f.path));
-    const hashed: { path: string; executable: boolean; sha256: string }[] = [];
-    for (const file of skill.files) {
-      if (!includedSet.has(file.path)) continue;
-      const relPath = `skills/${skill.name}/${file.path}`;
-      const entry = await readEntry(relPath);
-      if (!entry) {
-        mismatches.push(`Missing exported skill file ${relPath}`);
-        continue;
-      }
-      if (
-        entry.sha256 !== file.sha256 ||
-        !Buffer.from(entry.bytes).equals(Buffer.from(file.bytes))
-      ) {
-        mismatches.push(`Skill file ${relPath} bytes mismatch`);
-      }
-      if (entry.executable !== file.executable) {
-        mismatches.push(`Skill file ${relPath} executable bit mismatch`);
-      }
-      hashed.push({ path: file.path, executable: entry.executable, sha256: entry.sha256 });
-      skillFilesChecked++;
-    }
-    const actualTreeSha = treeSha(hashed);
-    const expectedTreeSha = plannedSkill?.expectedTreeSha ?? skill.treeSha;
-    if (actualTreeSha !== expectedTreeSha) {
-      mismatches.push(
-        `Skill ${skill.name} treeSha mismatch: ${actualTreeSha} !== ${expectedTreeSha}`,
-      );
-    }
-    const disabledEntry = await readEntry(`skills/${skill.name}/.disabled`);
-    if (skill.enabled && disabledEntry !== null)
-      mismatches.push(`Enabled skill ${skill.name} unexpectedly has .disabled`);
-    if (!skill.enabled && disabledEntry === null)
-      mismatches.push(`Disabled skill ${skill.name} missing .disabled marker`);
+    skillFilesChecked += await verifySingleMigratedSkill(
+      data.skills[sIdx]!,
+      plan.skills[sIdx],
+      readEntry,
+      mismatches,
+    );
   }
+  return skillFilesChecked;
+}
 
-  // When verified on disk, ensure no unexpected extra files were written.
+async function verifyMigratedDiskTree(
+  targetDir: string,
+  plan: MigrationPlan,
+  plannedByPath: ReadonlyMap<string, PlannedFile>,
+  mismatches: string[],
+): Promise<void> {
+  const walked = await walkSyncTree(targetDir);
+  if (walked.truncated) mismatches.push("Exported tree hit sync truncation cap");
+  const actualPaths = Object.keys(walked.manifest).sort();
+  const expectedPaths = plan.files.map((f) => f.relPath).sort();
+  for (const p of actualPaths) {
+    if (!plannedByPath.has(p)) mismatches.push(`Unexpected extra file on disk: ${p}`);
+  }
+  if (actualPaths.length !== expectedPaths.length) {
+    mismatches.push(
+      `Total file count mismatch: ${actualPaths.length} on disk !== ${expectedPaths.length} planned`,
+    );
+  }
+}
+
+/** Verifies an in-memory plan (for dry-run) or the files written on disk (for apply). */
+export async function verifyMigration(
+  data: LegacyData,
+  plan: MigrationPlan,
+  targetDir: string | null,
+): Promise<MigrationVerification> {
+  const mismatches: string[] = [];
+  const plannedByPath = new Map(plan.files.map((f) => [f.relPath, f]));
+
+  const readEntry: EntryReader = async (relPath) => {
+    if (targetDir === null) {
+      const planned = plannedByPath.get(relPath);
+      return planned
+        ? { bytes: planned.bytes, executable: planned.executable, sha256: planned.sha256 }
+        : null;
+    }
+    const onDisk = await readSyncFile(targetDir, relPath);
+    return onDisk
+      ? { bytes: onDisk.bytes, executable: onDisk.executable, sha256: onDisk.sha256 }
+      : null;
+  };
+
+  const agentsMdMatched = await verifyMigratedDocs(data, plan, readEntry, mismatches);
+  await verifyMigratedRules(data, plan, readEntry, mismatches);
+  const skillFilesChecked = await verifyMigratedSkills(data, plan, readEntry, mismatches);
   if (targetDir !== null) {
-    const walked = await walkSyncTree(targetDir);
-    if (walked.truncated) mismatches.push("Exported tree hit sync truncation cap");
-    const actualPaths = Object.keys(walked.manifest).sort();
-    const expectedPaths = plan.files.map((f) => f.relPath).sort();
-    for (const p of actualPaths) {
-      if (!plannedByPath.has(p)) mismatches.push(`Unexpected extra file on disk: ${p}`);
-    }
-    if (actualPaths.length !== expectedPaths.length) {
-      mismatches.push(
-        `Total file count mismatch: ${actualPaths.length} on disk !== ${expectedPaths.length} planned`,
-      );
-    }
+    await verifyMigratedDiskTree(targetDir, plan, plannedByPath, mismatches);
   }
 
   return {
