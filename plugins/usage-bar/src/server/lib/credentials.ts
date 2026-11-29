@@ -27,7 +27,7 @@ async function readJson(path: string): Promise<unknown> {
   }
 }
 
-function jwtPayload(token: string | null | undefined): Record<string, unknown> {
+export function jwtPayload(token: string | null | undefined): Record<string, unknown> {
   try {
     const payload = token?.split(".")[1];
     return payload

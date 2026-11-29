@@ -529,8 +529,8 @@ struct AccountCard: View {
                         .fontWeight(.semibold)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Spacer(minLength: 8)
                     if let plan = account.plan {
+                        Spacer(minLength: 8)
                         Text(plan).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
                     }
                 }
@@ -540,8 +540,8 @@ struct AccountCard: View {
                         .foregroundStyle(isError ? Color(nsColor: .systemRed) : .secondary)
                         .lineLimit(isError ? 4 : 1)
                         .help(isError ? account.error ?? "" : "")
-                    Spacer(minLength: 8)
                     if let routing {
+                        Spacer(minLength: 8)
                         Text(routing.0)
                             .font(.footnote)
                             .fontWeight(.semibold)

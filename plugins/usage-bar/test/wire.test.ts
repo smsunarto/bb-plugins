@@ -114,11 +114,12 @@ test.skipIf(process.platform !== "darwin")(
     const state = createMenuState(new AbortController().signal, () => {});
     state.setSource(source);
     state.setAntigravity(
-      await createAntigravityReader(async () => ({
-        status: "ok",
-        body: antigravityUsage,
-        identity: { email: "scott@example.com", plan: null },
-      }))(new AbortController().signal, true),
+      await createAntigravityReader(
+        async () => ({ status: "ok", body: antigravityUsage }),
+        undefined,
+        undefined,
+        async () => "scott@example.com",
+      )(new AbortController().signal, true),
     );
     await state.refresh(true);
     const antigravity = state.snapshot().providers.at(-1);
