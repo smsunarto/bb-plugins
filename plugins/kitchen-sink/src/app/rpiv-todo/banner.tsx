@@ -17,7 +17,7 @@ import {
   type TodoSnapshot,
 } from "../../shared/rpiv-todo.ts";
 import { surface } from "@bb-plugins/ui/surface";
-import { Button } from "../components/ui/button.tsx";
+import { Button, buttonVariants } from "../components/ui/button.tsx";
 import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
 import { Item } from "../components/ui/item.tsx";
 import { Spinner } from "../components/ui/spinner.tsx";
@@ -58,13 +58,10 @@ function useScrollHint(listEl: HTMLUListElement | null, enabled: boolean) {
 
   useEffect(() => {
     if (!listEl || !enabled || typeof ResizeObserver === "undefined") return;
-    const frame = requestAnimationFrame(sync);
+    // A new observer reports the list's size once, which measures it on mount.
     const observer = new ResizeObserver(sync);
     observer.observe(listEl);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
+    return () => observer.disconnect();
   }, [listEl, enabled, sync]);
 
   return { canScrollDown: enabled && canScrollDown, sync };
@@ -80,68 +77,78 @@ function CoarseTodoRow({ item, onExpandChange }: { item: TodoItem; onExpandChang
   const contentKey = `${item.status}\0${item.text}\0${current ?? ""}`;
 
   useEffect(() => {
-    if (expanded || contentKey === "") return;
-    const measure = () => {
+    if (expanded || typeof ResizeObserver === "undefined") return;
+    // A new observer reports each target once. The text spans remount on a content change
+    // (keyed below), so a rename re-measures even when no size changes.
+    const observer = new ResizeObserver(() => {
       setTruncated(
         (primaryEl !== null && primaryEl.scrollWidth > primaryEl.clientWidth + 1) ||
           (secondaryEl !== null && secondaryEl.scrollWidth > secondaryEl.clientWidth + 1),
       );
-    };
-    const frame = requestAnimationFrame(measure);
-    if (typeof ResizeObserver === "undefined") return () => cancelAnimationFrame(frame);
-    const observer = new ResizeObserver(measure);
+    });
     if (primaryEl) observer.observe(primaryEl);
     if (secondaryEl) observer.observe(secondaryEl);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [expanded, primaryEl, secondaryEl, contentKey]);
+    return () => observer.disconnect();
+  }, [expanded, primaryEl, secondaryEl]);
 
   const canToggle = truncated || expanded;
   const wrapClass = expanded ? "whitespace-normal break-words" : "truncate";
+  // One geometry for both forms, so a row that starts or stops truncating keeps its place.
+  const rowClass = `h-auto min-h-11 w-full min-w-0 justify-start gap-2 rounded-sm border-0 px-0 py-1 text-left text-xs font-normal ${
+    expanded ? "items-start whitespace-normal" : "items-center"
+  }`;
+  const content = (
+    <>
+      <StatusGlyph status={item.status} />
+      <span
+        key={contentKey}
+        className={`min-w-0 flex-1 text-left text-xs ${active ? "text-foreground" : "text-muted-foreground"}`}
+      >
+        <span ref={setPrimaryEl} className={`block ${wrapClass}`}>
+          #{item.id} {item.text}
+        </span>
+        {current ? (
+          <span ref={setSecondaryEl} className={`mt-1 block text-muted-foreground ${wrapClass}`}>
+            {current}
+          </span>
+        ) : null}
+      </span>
+      {canToggle ? (
+        <ChevronDownIcon
+          className={`rpiv-todo-icon rpiv-todo-chevron shrink-0 text-muted-foreground${
+            expanded ? " rpiv-todo-chevron-open mt-0.5" : ""
+          }`}
+        />
+      ) : null}
+    </>
+  );
   return (
     <Item asChild size="inline" className="min-w-0 gap-0 py-0">
       <li>
-        <Button
-          type="button"
-          variant="plain"
-          size="sm"
-          aria-expanded={canToggle ? expanded : undefined}
-          {...KEEP_COMPOSER_FOCUS}
-          onClick={() => {
-            if (!canToggle) return;
-            setExpanded((open) => !open);
-            if (onExpandChange) requestAnimationFrame(onExpandChange);
-          }}
-          className={`h-auto min-h-11 w-full min-w-0 justify-start gap-2 rounded-sm border-0 px-0 py-1 text-left text-xs font-normal ${
-            expanded ? "items-start whitespace-normal" : "items-center"
-          } ${canToggle ? "cursor-pointer" : "cursor-default"}`}
-        >
-          <StatusGlyph status={item.status} />
-          <span
-            className={`min-w-0 flex-1 text-left text-xs ${active ? "text-foreground" : "text-muted-foreground"}`}
+        {canToggle ? (
+          <Button
+            type="button"
+            variant="plain"
+            size="sm"
+            aria-expanded={expanded}
+            {...KEEP_COMPOSER_FOCUS}
+            onClick={() => {
+              setExpanded((open) => !open);
+              if (onExpandChange) requestAnimationFrame(onExpandChange);
+            }}
+            className={`${rowClass} cursor-pointer`}
           >
-            <span ref={setPrimaryEl} className={`block ${wrapClass}`}>
-              #{item.id} {item.text}
-            </span>
-            {current ? (
-              <span
-                ref={setSecondaryEl}
-                className={`mt-1 block text-muted-foreground ${wrapClass}`}
-              >
-                {current}
-              </span>
-            ) : null}
-          </span>
-          {canToggle ? (
-            <ChevronDownIcon
-              className={`rpiv-todo-icon rpiv-todo-chevron shrink-0 text-muted-foreground${
-                expanded ? " rpiv-todo-chevron-open mt-0.5" : ""
-              }`}
-            />
-          ) : null}
-        </Button>
+            {content}
+          </Button>
+        ) : (
+          // A row that fits has nothing to reveal, so it is not a control.
+          <div
+            {...KEEP_COMPOSER_FOCUS}
+            className={`${buttonVariants({ variant: "plain", size: "sm" })} ${rowClass} cursor-default`}
+          >
+            {content}
+          </div>
+        )}
       </li>
     </Item>
   );

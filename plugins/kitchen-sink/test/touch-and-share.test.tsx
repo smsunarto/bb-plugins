@@ -411,7 +411,7 @@ describe("kitchen-sink touch UI", () => {
     slot.unmount();
   });
 
-  test("TodoRow stays static on narrow fine pointer and re-measures on content changes and resize on coarse pointer", async () => {
+  test("TodoRow stays static on narrow fine pointer; on coarse pointer only truncated rows are buttons, re-measured on content changes and resize", async () => {
     const app = await loadPluginApp(() => import("../src/app/app.tsx"));
     const banner = app.composerCustomizations.find((entry) => entry.id === "rpiv-todo")
       ?.banners?.[0];
@@ -507,25 +507,29 @@ describe("kitchen-sink touch UI", () => {
 
     setMedia({ compact: true, coarse: true });
     const coarse = renderBanner("thr_todo_coarse");
-    const longButton = await coarse.findByRole("button", { name: new RegExp(longText) });
-    const shortButton = await coarse.findByRole("button", { name: new RegExp(shortText) });
+    const rowControl = (label: string) => coarse.getByText(label).closest("li")!.firstElementChild!;
+    const toggle = (text: string) => coarse.queryByRole("button", { name: new RegExp(text) });
 
-    // Initial state: truncated row exposes aria-expanded="false"; non-truncated row has no aria-expanded.
-    await waitFor(() => expect(longButton.getAttribute("aria-expanded")).toBe("false"));
-    expect(shortButton.getAttribute("aria-expanded")).toBeNull();
+    // Only the truncated row is a button; the row that fits is not a control or a tab stop.
+    await waitFor(() => expect(toggle(longText)?.getAttribute("aria-expanded")).toBe("false"));
+    const shortRow = rowControl(`#2 ${shortText}`);
+    expect(toggle(shortText)).toBeNull();
+    expect(shortRow.tagName).toBe("DIV");
+    expect(shortRow.hasAttribute("tabindex")).toBe(false);
+    expect(shortRow.hasAttribute("aria-expanded")).toBe(false);
 
-    // Pointer down cancels focus theft so a phone keyboard stays in the composer.
-    const down = new Event("pointerdown", { bubbles: true, cancelable: true });
-    longButton.dispatchEvent(down);
-    expect(down.defaultPrevented).toBe(true);
+    // Pointer down on either row cancels focus theft so a phone keyboard stays in the composer.
+    for (const row of [toggle(longText)!, shortRow]) {
+      const down = new Event("pointerdown", { bubbles: true, cancelable: true });
+      row.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(true);
+    }
 
-    // Tapping toggles aria-expanded on truncated row and leaves non-truncated row unchanged.
-    fireEvent.click(longButton);
-    expect(longButton.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(longButton);
-    expect(longButton.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(shortButton);
-    expect(shortButton.getAttribute("aria-expanded")).toBeNull();
+    // Tapping toggles aria-expanded on the truncated row.
+    fireEvent.click(toggle(longText)!);
+    expect(toggle(longText)!.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(toggle(longText)!);
+    expect(toggle(longText)!.getAttribute("aria-expanded")).toBe("false");
 
     // Content change 1: #2 becomes in_progress with a short activeForm (mounts secondaryEl, still fits).
     currentItems = [
@@ -536,15 +540,12 @@ describe("kitchen-sink touch UI", () => {
       await coarse.behavior.emitRealtime(RPIV_TODO_CHANNEL, { threadId: "thr_todo_coarse" });
     });
     await coarse.findByText("Step 1");
-    // Drain the mount-triggered measure rAF before renaming so step 2 proves contentKey re-measures.
     await act(async () => {
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      );
+      await Promise.resolve();
     });
-    expect(shortButton.getAttribute("aria-expanded")).toBeNull();
+    expect(toggle(shortText)).toBeNull();
 
-    // Content change 2: rename activeForm under the same id (no DOM node swap, NO fireResize()) -> re-measures via contentKey.
+    // Content change 2: rename activeForm under the same id (no resize) -> re-measures via contentKey.
     currentItems = [
       { id: "1", text: longText, status: "in_progress", activeForm: "Working" },
       { id: "2", text: shortText, status: "in_progress", activeForm: longActiveForm },
@@ -553,13 +554,13 @@ describe("kitchen-sink touch UI", () => {
       await coarse.behavior.emitRealtime(RPIV_TODO_CHANNEL, { threadId: "thr_todo_coarse" });
     });
     await coarse.findByText(longActiveForm);
-    await waitFor(() => expect(shortButton.getAttribute("aria-expanded")).toBe("false"));
+    await waitFor(() => expect(toggle(shortText)?.getAttribute("aria-expanded")).toBe("false"));
 
-    // Resize: container widens so #1's and #2's text fit -> observer fires on live nodes and removes aria-expanded.
+    // Resize: the container widens so both rows fit -> the observer fires and neither row stays a button.
     availableWidth = 800;
     fireResize();
-    await waitFor(() => expect(longButton.getAttribute("aria-expanded")).toBeNull());
-    await waitFor(() => expect(shortButton.getAttribute("aria-expanded")).toBeNull());
+    await waitFor(() => expect(toggle(longText)).toBeNull());
+    await waitFor(() => expect(toggle(shortText)).toBeNull());
     coarse.unmount();
   });
 });
