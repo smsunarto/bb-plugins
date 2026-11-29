@@ -214,6 +214,53 @@
   background: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
+/* Accept hint beside Send while a ghost prompt suggestion is shown. The outer
+   button stays rectangular for corner hit-testing; the inner span paints the pill. */
+[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept] {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept]:hover {
+  background-color: transparent;
+}
+
+[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept-pill] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 8px;
+  border: var(--t3-composer-ring-width) solid var(--t3-composer-hairline);
+  border-radius: 9999px;
+  background-color: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    background-color 150ms,
+    color 150ms;
+}
+
+[data-t3-composer][data-promptbox]
+  [data-prompt-suggestion-accept]:hover
+  [data-prompt-suggestion-accept-pill] {
+  background-color: var(--state-hover);
+  color: var(--foreground);
+}
+
 [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu] svg {
   width: 18px;
   height: 18px;
@@ -675,6 +722,38 @@
   }
 }
 
+/* While the prompt-suggestion accept control shows, keep the fine-pointer action
+   row on one line and let the model label truncate so the composer never changes height. */
+[data-t3-composer][data-promptbox]
+  [data-promptbox-action-row]:has([data-prompt-suggestion-accept]) {
+  flex-wrap: nowrap;
+}
+
+[data-t3-composer][data-promptbox]
+  [data-promptbox-action-row]:has([data-prompt-suggestion-accept])
+  > [data-promptbox-expanded-only][data-promptbox-standard-actions] {
+  flex-wrap: nowrap;
+}
+
+[data-t3-composer][data-promptbox]
+  [data-promptbox-action-row]:has([data-prompt-suggestion-accept])
+  [data-t3-composer-controls]
+  button[data-t3-model-picker-trigger] {
+  min-width: 48px;
+  flex-shrink: 1;
+}
+
+[data-t3-composer][data-promptbox]
+  [data-promptbox-action-row]:has([data-prompt-suggestion-accept])
+  [data-t3-composer-controls]
+  button[data-t3-traits-trigger],
+[data-t3-composer][data-promptbox]
+  [data-promptbox-action-row]:has([data-prompt-suggestion-accept])
+  [data-t3-permission]
+  button {
+  flex-shrink: 0;
+}
+
 /* On the narrowest phones the name alone identifies the model. */
 @container t3-composer (max-width: 330px) {
   [data-t3-composer][data-promptbox] [data-t3-model-picker-trigger] > span > [aria-hidden="true"] {
@@ -884,6 +963,32 @@
     border-top: 4px solid transparent;
     border-bottom: 4px solid transparent;
     background-clip: padding-box;
+  }
+
+  [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept] {
+    height: 48px;
+    min-height: 48px;
+    max-height: 48px;
+    min-width: 44px;
+    padding: 4px 2px;
+    border: 0;
+    border-radius: 2px;
+    background: transparent;
+  }
+
+  [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept-pill] {
+    height: 40px;
+    min-width: 40px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 9999px;
+    background-color: var(--state-hover);
+    box-shadow: inset 0 0 0 var(--t3-composer-ring-width) var(--t3-composer-hairline);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
   }
 
   [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu],

@@ -4,6 +4,8 @@ Composer implementation and vendored UI: BB, copyright (c) 2026 Michael Yong, MI
 
 Composer styling and send artwork adapted from T3 Code at f6a9315d19284422e2f2718e487c16acda4ba24e (`ComposerSurface.tsx`, `ComposerControl.tsx`, `ChatComposer.tsx`, `ComposerPrimaryActions.tsx`).
 
+Prompt suggestion hook, prompt copy, and composer ghost-text interaction adapted from T3 Code at fa02e0d78135e4b06892ac35f62213f0e592aac7 (`usePromptSuggestion.ts`, `usePromptSuggestion.test.ts`, `composerCommandKey.ts`, `ChatComposer.tsx`, `ComposerPromptEditorTiptap.tsx`, `CodexAdapterV2.ts`).
+
 MIT License
 
 Copyright (c) 2026 T3 Tools Inc.
