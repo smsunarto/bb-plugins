@@ -149,14 +149,18 @@ describe("ship-data pure parsers & validators", () => {
       expect(directSection.toLowerCase()).toContain(`\`${repo}\``);
     }
 
-    // L1: accept only canonical direct-ship values; reject trailing negations & free-form text.
+    // H1 / L1: accept bare direct ship and captain-brief template tails; reject trailing negations & free-form text.
     expect(briefRemoteSaysDirectShip("Target branch: main\nRemote: direct ship\n")).toBe(true);
     expect(briefRemoteSaysDirectShip("Remote: `direct ship`\n")).toBe(true);
     expect(briefRemoteSaysDirectShip("Remote: direct-ship.\n")).toBe(true);
+    expect(briefRemoteSaysDirectShip("Remote: direct ship: push the branch; no PR.\n")).toBe(true);
+    expect(briefRemoteSaysDirectShip("Remote: direct ship; no PR\n")).toBe(true);
+    expect(briefRemoteSaysDirectShip("Remote: direct ship (bug fix).\n")).toBe(true);
     expect(briefRemoteSaysDirectShip("Remote: yes: direct ship to main\n")).toBe(false);
     expect(briefRemoteSaysDirectShip("Remote: direct ship not allowed\n")).toBe(false);
     expect(briefRemoteSaysDirectShip("Remote: direct-ship is forbidden here\n")).toBe(false);
     expect(briefRemoteSaysDirectShip("Remote: direct ship? no, open a PR\n")).toBe(false);
+    expect(briefRemoteSaysDirectShip("Remote: direct ship: not allowed\n")).toBe(false);
     expect(briefRemoteSaysDirectShip("Remote: no direct ship\n")).toBe(false);
     expect(briefRemoteSaysDirectShip("Remote: not direct ship, open a PR\n")).toBe(false);
     expect(briefRemoteSaysDirectShip("Remote: never direct ship\n")).toBe(false);
@@ -680,7 +684,7 @@ describe("fail-closed verdict --ship classification", () => {
       writeRepoFile(host, captainId, "BBPLUGINS", `Repo: ${repo}\n`);
       const task = host.addTask("BBPLUGINS-11", {
         title: "Direct path task",
-        description: "Target branch: main\nRemote: direct ship\n",
+        description: "Target branch: main\nRemote: direct ship: push the branch; no PR.\n",
       });
       attachImplement(host, captainId, task.id, "thr_impl_direct_ok", "crew/direct-ok");
       const res = await runCli(
@@ -793,9 +797,10 @@ describe("fail-closed verdict --ship classification", () => {
     expect(stored.reviewRounds).toBe(2);
   });
 
-  test("M5: legacy backfill returns unavailable on transient PR error or unknown branch without permanently storing bad data", async () => {
+  test("M5/L3: legacy backfill returns unavailable on transient PR error without permanently storing bad data, and caches unavailable for TTL", async () => {
     const head = "f".repeat(40);
     let prShouldFail = true;
+    let prReadCalls = 0;
     const pr285: ShipPullRequest = {
       number: 285,
       title: "Legacy PR",
@@ -807,6 +812,7 @@ describe("fail-closed verdict --ship classification", () => {
     const host = await captainHost({
       shipData: makeProvider({
         readPullRequest: async (_repo, num) => {
+          prReadCalls += 1;
           if (prShouldFail) throw new Error("gh temporary 503");
           return num === 285 ? pr285 : null;
         },
@@ -832,7 +838,7 @@ describe("fail-closed verdict --ship classification", () => {
       askedAt: host.now(),
     });
 
-    // 1. Transient readPullRequest error -> unavailable, stores NOTHING.
+    // 1. Transient readPullRequest error -> unavailable, stores NOTHING, cached for TTL across review & diff.
     const first = (await host.callRpc("shipReview", {
       captainId,
       askId: legacyPrAsk.id,
@@ -840,6 +846,18 @@ describe("fail-closed verdict --ship classification", () => {
     expect(first.summary).toBeNull();
     expect(first.unavailableReason).toBeTruthy();
     expect(host.server.store.ask(legacyPrAsk.id)?.shipData).toBeNull();
+
+    // L3: 2 more shipReview calls + 1 shipDiff at the same clock must hit the TTL cache (still 1 PR read total).
+    await host.callRpc("shipReview", { captainId, askId: legacyPrAsk.id });
+    await host.callRpc("shipReview", { captainId, askId: legacyPrAsk.id });
+    const diffRes = (await host.callRpc("shipDiff", {
+      captainId,
+      askId: legacyPrAsk.id,
+      path: null,
+    })) as { files: unknown[]; unavailableReason: string | null };
+    expect(diffRes.files).toEqual([]);
+    expect(diffRes.unavailableReason).toBeTruthy();
+    expect(prReadCalls).toBe(1);
 
     // 2. Recover gh and advance past TTL -> backfill succeeds and pins PR #285 + release.
     prShouldFail = false;
@@ -850,6 +868,8 @@ describe("fail-closed verdict --ship classification", () => {
     })) as {
       summary: { path: string | null; targetBranch: string; pr: { number: number } | null };
     };
+    // 1 (initial failed backfill) + 1 (recovered backfill) + 1 (live head-moved refresh).
+    expect(prReadCalls).toBe(3);
     expect(recovered.summary.path).toBe("pr");
     expect(recovered.summary.targetBranch).toBe("release");
     expect(recovered.summary.pr?.number).toBe(285);

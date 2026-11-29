@@ -206,19 +206,9 @@ function ShipAskLoaded({
   onAnswer?: (answer: typeof SHIP_ANSWER | typeof HOLD_ANSWER) => void;
   disabled?: boolean;
 }) {
-  const commitCount =
-    summary !== null
-      ? summary.commits.length
-      : "commits" in preview
-        ? preview.commits.length
-        : preview.commitCount;
-  const fileCount =
-    summary !== null
-      ? summary.files.length
-      : "files" in preview
-        ? preview.files.length
-        : preview.fileCount;
+  const { commitCount, fileCount } = previewCounts(summary, preview);
   const hasChanges = commitCount > 0 || fileCount > 0;
+  const openAll = () => onSelectDiff({ kind: "all" });
   return (
     <>
       <ShipHeaderLine summary={preview} />
@@ -237,33 +227,24 @@ function ShipAskLoaded({
             totalDeletions={preview.totalDeletions}
             diffAvailable={preview.diffAvailable}
             viewDiffRef={mobileViewDiffRef}
-            onOpenAll={() => onSelectDiff({ kind: "all" })}
+            onOpenAll={openAll}
             onOpenCommits={() => onSelectDiff({ kind: "commits" })}
           />
-          {summary !== null ? (
-            <DesktopWorkList
-              summary={summary}
-              showAllCommits={showAllCommits}
-              showAllFiles={showAllFiles}
-              viewDiffRef={desktopViewDiffRef}
-              onToggleCommits={onToggleCommits}
-              onToggleFiles={onToggleFiles}
-              onOpenAll={() => onSelectDiff({ kind: "all" })}
-              onOpenFile={(path) => onSelectDiff({ kind: "file", path })}
-            />
-          ) : (
-            <DesktopWorkListSkeleton
-              commitCount={commitCount}
-              commitsTruncated={preview.commitsTruncated}
-              fileCount={fileCount}
-              filesTruncated={preview.filesTruncated}
-              totalAdditions={preview.totalAdditions}
-              totalDeletions={preview.totalDeletions}
-              diffAvailable={preview.diffAvailable}
-              viewDiffRef={desktopViewDiffRef}
-              onOpenAll={() => onSelectDiff({ kind: "all" })}
-            />
-          )}
+          <DesktopWorkArea
+            preview={preview}
+            summary={summary}
+            commitCount={commitCount}
+            fileCount={fileCount}
+            errorMessage={errorMessage}
+            showAllCommits={showAllCommits}
+            showAllFiles={showAllFiles}
+            viewDiffRef={desktopViewDiffRef}
+            onToggleCommits={onToggleCommits}
+            onToggleFiles={onToggleFiles}
+            onOpenAll={openAll}
+            onOpenFile={(path) => onSelectDiff({ kind: "file", path })}
+            onRetry={onRetry}
+          />
         </>
       ) : errorMessage !== null ? (
         <UnavailableRow message={errorMessage} detail={item.detail} onRetry={onRetry} />
@@ -279,15 +260,92 @@ function ShipAskLoaded({
           askId={item.id}
           summary={summary}
           preview={preview}
+          errorMessage={errorMessage}
           caution={caution}
           target={diffTarget}
           onSelectTarget={onSelectDiff}
           onClose={() => onSelectDiff(null)}
+          onRetry={onRetry}
           onAnswer={onAnswer}
           disabled={disabled}
         />
       ) : null}
     </>
+  );
+}
+
+function DesktopWorkArea({
+  preview,
+  summary,
+  commitCount,
+  fileCount,
+  errorMessage,
+  showAllCommits,
+  showAllFiles,
+  viewDiffRef,
+  onToggleCommits,
+  onToggleFiles,
+  onOpenAll,
+  onOpenFile,
+  onRetry,
+}: {
+  preview: ShipSummary | ShipPreview;
+  summary: ShipSummary | null;
+  commitCount: number;
+  fileCount: number;
+  errorMessage: string | null;
+  showAllCommits: boolean;
+  showAllFiles: boolean;
+  viewDiffRef: RefObject<HTMLButtonElement | null>;
+  onToggleCommits: () => void;
+  onToggleFiles: () => void;
+  onOpenAll: () => void;
+  onOpenFile: (path: string) => void;
+  onRetry: () => void;
+}) {
+  if (summary !== null) {
+    return (
+      <DesktopWorkList
+        summary={summary}
+        showAllCommits={showAllCommits}
+        showAllFiles={showAllFiles}
+        viewDiffRef={viewDiffRef}
+        onToggleCommits={onToggleCommits}
+        onToggleFiles={onToggleFiles}
+        onOpenAll={onOpenAll}
+        onOpenFile={onOpenFile}
+      />
+    );
+  }
+  if (errorMessage !== null) {
+    return (
+      <DesktopWorkListError
+        commitCount={commitCount}
+        commitsTruncated={preview.commitsTruncated}
+        fileCount={fileCount}
+        filesTruncated={preview.filesTruncated}
+        totalAdditions={preview.totalAdditions}
+        totalDeletions={preview.totalDeletions}
+        diffAvailable={preview.diffAvailable}
+        errorMessage={errorMessage}
+        viewDiffRef={viewDiffRef}
+        onOpenAll={onOpenAll}
+        onRetry={onRetry}
+      />
+    );
+  }
+  return (
+    <DesktopWorkListSkeleton
+      commitCount={commitCount}
+      commitsTruncated={preview.commitsTruncated}
+      fileCount={fileCount}
+      filesTruncated={preview.filesTruncated}
+      totalAdditions={preview.totalAdditions}
+      totalDeletions={preview.totalDeletions}
+      diffAvailable={preview.diffAvailable}
+      viewDiffRef={viewDiffRef}
+      onOpenAll={onOpenAll}
+    />
   );
 }
 
@@ -390,6 +448,91 @@ function CompactMobileSummaryBar({
           <span>View diff</span>
         </CompactButton>
       ) : null}
+    </div>
+  );
+}
+
+/** Desktop work-list error panel shown when `shipReview` fails while a preview exists (never stays on a skeleton). */
+function DesktopWorkListError({
+  commitCount,
+  commitsTruncated,
+  fileCount,
+  filesTruncated,
+  totalAdditions,
+  totalDeletions,
+  diffAvailable,
+  errorMessage,
+  viewDiffRef,
+  onOpenAll,
+  onRetry,
+}: {
+  commitCount: number;
+  commitsTruncated: boolean;
+  fileCount: number;
+  filesTruncated: boolean;
+  totalAdditions: number;
+  totalDeletions: number;
+  diffAvailable: boolean;
+  errorMessage: string;
+  viewDiffRef: RefObject<HTMLButtonElement | null>;
+  onOpenAll: () => void;
+  onRetry: () => void;
+}) {
+  return (
+    <div
+      className={cn(
+        surface.edge,
+        "flex min-w-0 flex-col overflow-hidden rounded-md bg-background max-sm:hidden",
+      )}
+      data-testid="ship-worklist-error"
+    >
+      <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-2xs tabular-nums">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="text-muted-foreground">
+            {commitCount}
+            {commitsTruncated ? "+" : ""} {commitCount === 1 ? "commit" : "commits"}
+          </span>
+          <span aria-hidden className="text-muted-foreground">
+            ·
+          </span>
+          <span className="font-medium text-muted-foreground">
+            {fileCount}
+            {filesTruncated ? "+" : ""} {fileCount === 1 ? "file" : "files"}
+          </span>
+          <span className="font-mono text-success">+{totalAdditions}</span>
+          <span className="font-mono text-destructive">−{totalDeletions}</span>
+        </div>
+        {diffAvailable ? (
+          <CompactButton
+            ref={viewDiffRef}
+            type="button"
+            size="xs"
+            variant="outline"
+            className={cn(TAP, surface.bannerHover, "h-5 gap-1 px-1.5 text-2xs")}
+            onClick={onOpenAll}
+          >
+            <Icon name="FileDiff" aria-hidden className="size-3!" />
+            <span>View diff</span>
+          </CompactButton>
+        ) : null}
+      </div>
+      <div
+        className={cn(
+          surface.divider,
+          "flex items-center justify-between gap-2 px-2.5 py-2 text-xs text-muted-foreground",
+        )}
+      >
+        <span className="min-w-0 truncate">Couldn’t load commits and files: {errorMessage}</span>
+        <CompactButton
+          type="button"
+          size="xs"
+          variant="outline"
+          className={cn(TAP, surface.bannerHover, "h-5 shrink-0 px-1.5 text-2xs")}
+          onClick={onRetry}
+        >
+          Retry
+        </CompactButton>
+      </div>
     </div>
   );
 }
@@ -734,7 +877,7 @@ function formatChecks(
       ? undefined
       : checks.items.map((item) => `${item.name}: ${item.state}`).join("\n");
   const base = baseChecksBadge(checks, details);
-  if (!stale || checks.status === "unavailable" || checks.status === "none") return base;
+  if (!stale || checks.status === "unavailable") return base;
   const stamp = capturedAt === null ? "stale" : `stale · ${formatTime(capturedAt)}`;
   return {
     variant: checks.status === "failed" ? "danger" : "outline",
@@ -1150,10 +1293,12 @@ function ShipDiffDialog({
   askId,
   summary,
   preview,
+  errorMessage,
   caution,
   target,
   onSelectTarget,
   onClose,
+  onRetry,
   onAnswer,
   disabled,
 }: {
@@ -1161,10 +1306,12 @@ function ShipDiffDialog({
   askId: string;
   summary: ShipSummary | null;
   preview: ShipSummary | ShipPreview;
+  errorMessage: string | null;
   caution: boolean;
   target: DiffTarget;
   onSelectTarget: (next: DiffTarget) => void;
   onClose: () => void;
+  onRetry: () => void;
   onAnswer?: (answer: typeof SHIP_ANSWER | typeof HOLD_ANSWER) => void;
   disabled?: boolean;
 }) {
@@ -1212,6 +1359,8 @@ function ShipDiffDialog({
             <DiffCommitsList
               commits={summary !== null ? commits : null}
               truncated={preview.commitsTruncated}
+              errorMessage={errorMessage}
+              onRetry={onRetry}
             />
           ) : (
             <DiffDialogBody
@@ -1315,11 +1464,27 @@ function DiffFileTabs({
 function DiffCommitsList({
   commits,
   truncated,
+  errorMessage,
+  onRetry,
 }: {
   commits: readonly ShipCommit[] | null;
   truncated: boolean;
+  errorMessage: string | null;
+  onRetry: () => void;
 }) {
   if (commits === null) {
+    if (errorMessage !== null) {
+      return (
+        <Alert variant="destructive" role="alert" data-testid="ship-dialog-commits-error">
+          <AlertDescription className="flex items-center justify-between gap-2">
+            <span>Couldn’t load commits: {errorMessage}</span>
+            <Button size="sm" variant="outline" className={TAP} onClick={onRetry}>
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      );
+    }
     return (
       <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading commits">
         <div className="h-5 w-48 animate-pulse rounded bg-muted" />

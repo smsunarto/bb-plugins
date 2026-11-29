@@ -212,17 +212,26 @@ export function parseBriefRemoteLine(description: string | null | undefined): st
   return parseBriefFieldLine(description, "Remote");
 }
 
-/** Canonical `Remote:` values that authorize direct ship. */
-const CANONICAL_DIRECT_SHIP_RE = /^`?direct[- ]ship`?\.?$/iu;
+/**
+ * Matches `direct ship` (or `direct-ship`, optionally backticked) followed by
+ * end of line or a template delimiter (`:`, `;`, `.`, `(`), rejecting bare
+ * trailing words such as `direct ship not allowed` or `? no`.
+ */
+const DIRECT_SHIP_LINE_RE = /^`?direct[- ]ship`?(?:$|[.;:]|\s*\()/iu;
+const DIRECT_SHIP_TAIL_NEGATION_RE =
+  /\b(?:not\s+allowed|forbidden|disabled|disallowed|prohibited|do\s+not|don['’]t|never|open\s+a\s+pr)\b/iu;
 
 /**
- * Whether the brief's `Remote:` line is the canonical `direct ship` value.
- * Rejects prose elsewhere, fenced blocks, trailing negations, and free-form text.
+ * Whether the brief's `Remote:` line authorizes direct ship (bare `direct ship`
+ * or the captain-brief template `direct ship: push the branch; no PR`).
+ * Rejects prose elsewhere, fenced blocks, and trailing negations.
  */
 export function briefRemoteSaysDirectShip(description: string | null | undefined): boolean {
   const remoteLine = parseBriefRemoteLine(description);
   if (remoteLine === null) return false;
-  return CANONICAL_DIRECT_SHIP_RE.test(remoteLine.trim());
+  const trimmed = remoteLine.trim();
+  if (!DIRECT_SHIP_LINE_RE.test(trimmed)) return false;
+  return !DIRECT_SHIP_TAIL_NEGATION_RE.test(trimmed);
 }
 
 /** Extracts the branch token from a `Target branch: <name>` line in a task brief. */
@@ -1425,7 +1434,7 @@ export function createShipService(provider: ShipDataProvider) {
       }
       const now = deps.now();
       pruneReviewCache(now);
-      const cacheKey = `${ask.id}:${ask.head}`;
+      const cacheKey = `${ask.id}:${ask.head.toLowerCase()}`;
       const cached = reviewCache.get(cacheKey);
       if (cached !== undefined && now - cached.at < REVIEW_TTL_MS) {
         return cached.result;
@@ -1439,7 +1448,12 @@ export function createShipService(provider: ShipDataProvider) {
           parseStoredShipSummary(ask.shipData, ask.head) ??
           (await backfillLegacySnapshot(deps, captain, ask, signal));
         if (stored === null) {
-          return { summary: null, unavailableReason: "ship snapshot unavailable for this ask" };
+          const unavailable: ShipReviewResult = {
+            summary: null,
+            unavailableReason: "ship snapshot unavailable for this ask",
+          };
+          reviewCache.set(cacheKey, { at: deps.now(), result: unavailable });
+          return unavailable;
         }
         const summary = await refreshFromSnapshot(cacheKey, stored, deps.now(), signal);
         const result: ShipReviewResult = {
@@ -1490,10 +1504,28 @@ export function createShipService(provider: ShipDataProvider) {
         };
       }
       const head = ask.head.toLowerCase();
+      const now = deps.now();
+      pruneReviewCache(now);
+      const cacheKey = `${ask.id}:${head}`;
+      const cached = reviewCache.get(cacheKey);
       const signal = AbortSignal.timeout(LIVE_DEADLINE_MS);
-      const snapshot =
-        parseStoredShipSummary(ask.shipData, head) ??
-        (await backfillLegacySnapshot(deps, captain, ask, signal));
+      let snapshot = parseStoredShipSummary(ask.shipData, head);
+      if (snapshot === null) {
+        if (cached !== undefined && now - cached.at < REVIEW_TTL_MS) {
+          snapshot = cached.result.summary;
+        } else {
+          snapshot = await backfillLegacySnapshot(deps, captain, ask, signal);
+          if (snapshot === null) {
+            reviewCache.set(cacheKey, {
+              at: deps.now(),
+              result: {
+                summary: null,
+                unavailableReason: "ship snapshot unavailable for this ask",
+              },
+            });
+          }
+        }
+      }
       if (snapshot === null) {
         return {
           head,

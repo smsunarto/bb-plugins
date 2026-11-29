@@ -1153,18 +1153,83 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
   const skeleton = await slot.findByTestId("ship-worklist-skeleton");
   expect(skeleton.querySelectorAll("li")).toHaveLength(4);
 
-  // M7: when shipReview rejects, Ship is demoted, checks badge turns stale, Retry & reason are visible.
+  // M7 / r3 L1: when shipReview rejects, Ship is demoted, checks badge turns stale, Retry & reason are visible,
+  // and the work list + dialog Commits tab show an error with Retry instead of pulsing skeletons.
   rejectGate(new Error("gh auth expired"));
   const reason = await slot.findByTestId("ship-error-reason");
   expect(reason.textContent).toContain("gh auth expired");
+  expect(slot.queryByTestId("ship-worklist-skeleton")).toBeNull();
+  const worklistErr = slot.getByTestId("ship-worklist-error");
+  expect(worklistErr.textContent).toContain("gh auth expired");
   const checksBadge = slot.getByTestId("ship-checks-badge");
   expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
   expect(checksBadge.textContent).toContain("stale");
-  expect(slot.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(slot.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
   expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
   expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
   // M3: free-text note naming PR #999 never renders on the direct banner.
   expect(slot.getByTestId("captain-ship-ask").textContent).not.toContain("PR #999");
+
+  // r3 L1: opening the Commits tab when shipReview failed shows an error with Retry (not "Loading commits").
+  fireEvent.click(slot.getByRole("button", { name: "2 commits" }));
+  const commitsErr = await slot.findByTestId("ship-dialog-commits-error");
+  expect(commitsErr.textContent).toContain("gh auth expired");
+  expect(slot.queryByLabelText("Loading commits")).toBeNull();
+});
+
+test("r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retry alongside demoted Ship", async () => {
+  const head = "4".repeat(40);
+  const summary: ShipSummary = {
+    path: "direct",
+    head,
+    mergeBase: "3".repeat(40),
+    targetBranch: "main",
+    repo: "smsunarto/bb-plugins",
+    crewBranch: "crew/no-ci",
+    pr: null,
+    verdict: "passed",
+    reviewRounds: 1,
+    note: null,
+    commits: [{ sha: head, subject: "chore: no-ci repo change" }],
+    commitsTruncated: false,
+    files: [
+      {
+        path: "src/no-ci.ts",
+        previousPath: null,
+        status: "modified",
+        additions: 3,
+        deletions: 1,
+        binary: false,
+      },
+    ],
+    filesTruncated: false,
+    totalAdditions: 3,
+    totalDeletions: 1,
+    checks: { status: "none", passed: 0, pending: 0, failed: 0, total: 0, items: [] },
+    checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
+    checksStale: true,
+    headMoved: null,
+    unavailableReason: null,
+    diffAvailable: true,
+  };
+  const shipItem: QueueItem = {
+    ...decision,
+    askKind: "ship",
+    options: ["Ship", "Hold"],
+    head,
+    verdict: "passed",
+    shipPath: "direct",
+    ship: toShipPreview(summary),
+  };
+  const { slot } = render(CAPTAIN, [shipItem], {
+    shipReview: () => ({ summary, unavailableReason: null }),
+  });
+  await slot.findByText("chore: no-ci repo change");
+  const checksBadge = slot.getByTestId("ship-checks-badge");
+  expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
+  expect(checksBadge.textContent).toContain("No CI checks (stale");
+  expect(slot.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
 });
 
 test("a Plan decision opens its full detail from the action row", async () => {
