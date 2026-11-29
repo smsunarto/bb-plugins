@@ -316,28 +316,32 @@ function RestoreButton({
   action: ThreadAction;
   isCompactViewport: boolean;
 }) {
+  const button = (
+    <button
+      type="button"
+      aria-label={action.label}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        action.execute();
+      }}
+      className={cn(
+        "pointer-events-auto rounded text-muted-foreground hover:text-foreground",
+        isCompactViewport
+          ? "relative z-[1] flex size-11 shrink-0 items-center justify-center hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          : "gtd-restore-button absolute -right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center opacity-0 focus-visible:opacity-100 group-hover/slim:opacity-100",
+      )}
+    >
+      <Icon name={action.icon} className={isCompactViewport ? "size-4" : "size-3.5"} />
+    </button>
+  );
+  // On compact viewports, omit the hover-only tooltip; long-pressing the row
+  // opens the existing ThreadActionSheet with the action's full label.
+  if (isCompactViewport) return button;
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={action.label}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            action.execute();
-          }}
-          className={cn(
-            "pointer-events-auto rounded text-muted-foreground hover:text-foreground",
-            isCompactViewport
-              ? "relative z-[1] flex size-10 shrink-0 items-center justify-center hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              : "gtd-restore-button absolute -right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center opacity-0 focus-visible:opacity-100 group-hover/slim:opacity-100",
-          )}
-        >
-          <Icon name={action.icon} className={isCompactViewport ? "size-4" : "size-3.5"} />
-        </button>
-      </TooltipTrigger>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
       <TooltipContent>{action.label}</TooltipContent>
     </Tooltip>
   );

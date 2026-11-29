@@ -44,11 +44,13 @@ function runningByOwner(lists: readonly WorkerList[]): Map<string, number> {
  */
 export function useHiddenWorkerActivity(
   threads: readonly PluginSidebarThread[],
+  refreshSeq = 0,
 ): readonly PluginSidebarThread[] {
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
   const refreshRef = useRef<(() => void) | null>(null);
   const previousConnection = useRef(connection);
+  const previousRefreshSeq = useRef(refreshSeq);
   const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map());
 
   // oxlint-disable-next-line react-doctor/effect-needs-cleanup -- Cleanup aborts the lookup, clears the nested retry timer, and unsubscribes; covered by the unmount test.
@@ -137,6 +139,12 @@ export function useHiddenWorkerActivity(
     previousConnection.current = connection;
     if (previous !== "connected" && connection === "connected") refreshRef.current?.();
   }, [connection]);
+
+  useEffect(() => {
+    if (refreshSeq === previousRefreshSeq.current) return;
+    previousRefreshSeq.current = refreshSeq;
+    refreshRef.current?.();
+  }, [refreshSeq]);
 
   return useMemo(
     () =>

@@ -10,7 +10,9 @@ export type RowCommand =
   | { kind: "open"; threadId: string; split: boolean }
   | { kind: "settle"; threadId: string }
   | { kind: "snooze"; threadId: string; until: number }
-  | { kind: "restore"; threadId: string; shelf: "snoozed" | "settled" };
+  | { kind: "restore"; threadId: string; shelf: "snoozed" | "settled" }
+  | { kind: "toggle-read"; threadId: string }
+  | { kind: "toggle-pin"; threadId: string };
 
 export type DispatchRowCommand = (command: RowCommand) => void;
 

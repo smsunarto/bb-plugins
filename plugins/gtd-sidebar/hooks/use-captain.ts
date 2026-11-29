@@ -168,6 +168,8 @@ export interface CaptainRoster {
   captainIds: ReadonlySet<string>;
   /** Each listed Captain's Needs you count, by thread id; empty when unavailable. */
   needsYou: Readonly<Record<string, number>>;
+  /** Forces a fresh Captain roster and Needs-you read when Captain is serving. */
+  refetch(): Promise<void>;
 }
 
 /**
@@ -226,5 +228,19 @@ export function useCaptainRoster(threads: readonly PluginSidebarThread[]): Capta
   });
   const needsYou = (available && counts.data) || NO_COUNTS;
 
-  return useMemo(() => ({ available, captainIds, needsYou }), [available, captainIds, needsYou]);
+  const refetchCaptains = captains.refetch;
+  const refetchCounts = counts.refetch;
+  const hasNeedsYouKeys = keys.length > 0;
+  const refetch = useCallback(async () => {
+    if (!available) return;
+    await Promise.allSettled([
+      refetchCaptains(),
+      hasNeedsYouKeys ? refetchCounts() : Promise.resolve(),
+    ]);
+  }, [available, hasNeedsYouKeys, refetchCaptains, refetchCounts]);
+
+  return useMemo(
+    () => ({ available, captainIds, needsYou, refetch }),
+    [available, captainIds, needsYou, refetch],
+  );
 }

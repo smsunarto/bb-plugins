@@ -27,6 +27,7 @@ export interface CollapsedThreadsApi {
    */
   foldingThreads: ReadonlySet<string>;
   toggleThread(threadId: string): void;
+  refetch(): Promise<void>;
 }
 
 /**
@@ -56,7 +57,7 @@ export function useCollapsedThreads(
     () => ({ familyIds: familyKey ? familyKey.split("\u0000") : [...NO_FAMILIES] }),
     [familyKey],
   );
-  const { data, error, isFetching } = useRpcQuery({
+  const { data, error, isFetching, refetch } = useRpcQuery({
     contract: gtdSidebarRpcContract,
     method: "listCollapsedThreads",
     input,
@@ -131,5 +132,5 @@ export function useCollapsedThreads(
     mutate({ threadId, collapsed }).then(answered, answered);
   });
   const foldingThreads = useMemo(() => new Set(intents.keys()), [intents]);
-  return { collapsedThreads, foldingThreads, toggleThread };
+  return { collapsedThreads, foldingThreads, toggleThread, refetch };
 }

@@ -185,10 +185,20 @@ export function NewCaptainForm({
         </Alert>
       )}
       <DialogFooter>
-        <Button type="button" variant="ghost" onClick={onCancel}>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={onCancel}
+          className="max-md:pointer-coarse:min-h-11"
+        >
           Cancel
         </Button>
-        <Button type="submit" disabled={start.isPending} aria-busy={start.isPending || undefined}>
+        <Button
+          type="submit"
+          disabled={start.isPending}
+          aria-busy={start.isPending || undefined}
+          className="max-md:pointer-coarse:min-h-11"
+        >
           {start.isPending ? "Starting…" : "Start Captain"}
         </Button>
       </DialogFooter>

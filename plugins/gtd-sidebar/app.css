@@ -440,8 +440,8 @@
   position: static;
   transform: none;
   flex: 0 0 auto;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   border-radius: 12px;
   opacity: 1;
 }
@@ -704,4 +704,40 @@
   border: 0;
   background: var(--info, var(--ring));
   font-size: 0;
+}
+
+/* Touch swipe actions on compact thread rows (swipe-row.tsx). */
+.gtd-swipe-content-active {
+  background: var(--sidebar);
+  border-radius: 12px;
+}
+
+.gtd-swipe-content[data-gtd-swipe-animating="true"] {
+  transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Rubber-band pull-to-refresh at the top of the compact thread list. */
+.gtd-pull-content[data-gtd-pull-animating="true"] {
+  transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@keyframes gtd-pull-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.gtd-pull-spinner {
+  animation: gtd-pull-spin 700ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gtd-swipe-content[data-gtd-swipe-animating="true"],
+  .gtd-pull-content[data-gtd-pull-animating="true"] {
+    transition: none;
+  }
+
+  .gtd-pull-spinner {
+    animation: none;
+  }
 }

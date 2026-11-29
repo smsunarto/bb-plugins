@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { DndContext, DragOverlay } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import {
+  experimental_useRpcRefresh as useRpcRefresh,
   experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
   useSdk,
@@ -22,12 +23,17 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { cn } from "../../lib/utils";
+import { onResume } from "../../lib/native-shell";
+import { Icon } from "../hugeicon";
 import { NeedsYouCount, ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
 import { rowActionPlan, type ActiveThreadShelf, type RowCommand } from "./thread-actions";
 import { RowMenuArea, type RowMenuTarget } from "./row-menu";
+import { SwipeRowArea, useCloseOpenSwipeRow } from "./swipe-row";
 import { useCollapsedThreads } from "../../hooks/use-collapsed-threads";
 import { useNamingThreads } from "../../hooks/use-naming-threads";
+import { usePullToRefresh, type PullToRefreshState } from "../../hooks/use-pull-to-refresh";
+import { PULL_REFRESHING_OFFSET_PX } from "../../lib/pull-to-refresh";
 import {
   useSidebarDrag,
   type SidebarDragApi,
@@ -39,8 +45,12 @@ import { useHiddenWorkerActivity } from "../../hooks/use-hidden-worker-activity"
 import { useSettledArchivePaging, useUnsettle } from "../../hooks/use-settled-threads";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { forgetSidebarActions, publishSidebarActions } from "../../lib/sidebar-actions-bridge";
-import { toThreadActionTarget } from "../../lib/thread-action-target";
-import { usePendingArchives } from "./pending-archives";
+import {
+  PIN_ACTION_KEY,
+  READ_ACTION_KEY,
+  toThreadActionTarget,
+} from "../../lib/thread-action-target";
+import { usePendingThreadActions } from "./pending-archives";
 import { archiveAsksFirst, nextThreadIdAfterSettle } from "../../lib/inbox";
 import {
   buildInboxTree,
@@ -111,7 +121,9 @@ export function ThreadInbox(props: PluginThreadListProps) {
     <CompactViewportOverrideProvider isCompactViewport={props.isCompactViewport}>
       <TooltipProvider>
         <RenameProvider renameThread={renameThread}>
-          <InboxList {...props} />
+          <SwipeRowArea>
+            <InboxList {...props} />
+          </SwipeRowArea>
         </RenameProvider>
       </TooltipProvider>
     </CompactViewportOverrideProvider>
@@ -170,10 +182,14 @@ function InboxList({
 }: PluginThreadListProps) {
   const sidebar = useSidebarThreads({ experimental_lifecycles: SIDEBAR_LIFECYCLES });
   const { status, projects } = sidebar;
-  const sidebarThreads = useStableThreads(useHiddenWorkerActivity(sidebar.threads));
+  const [workerRefreshSeq, setWorkerRefreshSeq] = useState(0);
+  const sidebarThreads = useStableThreads(
+    useHiddenWorkerActivity(sidebar.threads, workerRefreshSeq),
+  );
   const now = useMinuteClock();
   const lifecycle = useLifecycle(sidebarThreads);
   const namingThreads = useNamingThreads();
+  const rpcRefresh = useRpcRefresh();
   // The cut is made against the list's own clock, so a row ages off the shelf
   // while the sidebar sits open rather than on the next unrelated refresh.
   useSettledArchivePaging(sidebar, now);
@@ -205,7 +221,12 @@ function InboxList({
   );
   // Captain's shelf depends only on Captain-origin threads (unioned with
   // `captains` RPC ids once answered), independent of plugin availability.
-  const { available: captainAvailable, captainIds, needsYou } = useCaptainRoster(threads);
+  const {
+    available: captainAvailable,
+    captainIds,
+    needsYou,
+    refetch: refetchCaptain,
+  } = useCaptainRoster(threads);
   // Any project holding a Captain-origin root thread draws flat on every shelf
   // (Settled included) and is excluded from New Captain repo choices.
   const captainProjectIds = useMemo(() => {
@@ -215,12 +236,18 @@ function InboxList({
     }
     return ids;
   }, [threads]);
-  const { tree, shelves, foldingThreads, toggleThread, revealFamily } = useInboxTree(
-    threads,
-    lifecycle,
-    searchQuery,
-    captainIds,
-  );
+  const { tree, shelves, foldingThreads, toggleThread, revealFamily, refetchCollapsed } =
+    useInboxTree(threads, lifecycle, searchQuery, captainIds);
+  const refreshSidebarData = useCommittedEvent(async () => {
+    rpcRefresh.refresh();
+    setWorkerRefreshSeq((seq) => seq + 1);
+    await Promise.allSettled([
+      lifecycle.refetch?.() ?? Promise.resolve(),
+      refetchCollapsed(),
+      refetchCaptain(),
+    ]);
+  });
+  useEffect(() => onResume(() => void refreshSidebarData()), [refreshSidebarData]);
   const captainsAttention = useMemo(
     () => shelves.captains.reduce((sum, row) => sum + (needsYou[row.node.thread.id] ?? 0), 0),
     [shelves.captains, needsYou],
@@ -517,7 +544,7 @@ function InboxList({
   // moves itself through the sortable's transform instead.
   const dragSource = sidebarDrag.drag.source;
   const dragGhostTitle = dragSource?.kind === "thread" ? titleFor(dragSource.threadId) : null;
-  const pendingArchives = usePendingArchives();
+  const pendingActions = usePendingThreadActions();
   const command = useRowCommands({
     activeThreadId,
     onNavigate,
@@ -525,7 +552,8 @@ function InboxList({
     unsettle,
     visibleActiveRows,
     threads: sidebar.threads,
-    archive: pendingArchives.archive,
+    archive: pendingActions.archive,
+    runAction: pendingActions.runAction,
     openNewCaptain: onNewCaptain,
   });
   // The shared menu asks for its row as the list has it now, so an open menu
@@ -549,6 +577,14 @@ function InboxList({
     return null;
   };
   const scrollRef = useRef<HTMLDivElement>(null);
+  const closeOpenSwipeRow = useCloseOpenSwipeRow();
+  const pull = usePullToRefresh({
+    scrollRef,
+    enabled: isCompactViewport,
+    onRefresh: refreshSidebarData,
+    onPullStart: closeOpenSwipeRow,
+  });
+  const pullActive = pull.offset > 0 || pull.phase === "refreshing" || pull.animating;
   const focusedRow = useFocusedRow();
   const inboxWindow = useInboxWindow({
     layout: windowLayout,
@@ -567,7 +603,7 @@ function InboxList({
       settingsLoading={settingsLoading}
       knownMachines={sidebar.experimental_hosts}
     >
-      {pendingArchives.runners}
+      {pendingActions.runners}
       <DndContext {...sidebarDrag.contextProps}>
         <div
           data-gtd-sidebar-thread-list=""
@@ -585,38 +621,54 @@ function InboxList({
             isCompactViewport={isCompactViewport}
             ref={scrollRef}
             data-gtd-thread-scroll={isCompactViewport ? "compact" : "desktop"}
-            className={cn("min-h-0 flex-1 px-2", !isCompactViewport && "overflow-y-auto pb-2")}
+            data-gtd-pull-state={isCompactViewport ? pull.phase : undefined}
+            data-gtd-pull-armed={isCompactViewport && pull.armed ? "true" : undefined}
+            className={cn(
+              "relative min-h-0 flex-1 px-2",
+              !isCompactViewport && "overflow-y-auto pb-2",
+            )}
             onFocus={focusedRow.onFocus}
             onBlur={focusedRow.onBlur}
+            onScroll={isCompactViewport ? closeOpenSwipeRow : undefined}
           >
-            <InboxContent
-              status={status}
-              ready={lifecycle.shelvesReady && sidebar.experimental_archived?.status !== "loading"}
-              count={shelvedTotal}
-              searchQuery={searchQuery}
+            {isCompactViewport && pullActive ? <PullToRefreshIndicator pull={pull} /> : null}
+            <div
+              data-gtd-pull-content=""
+              data-gtd-pull-animating={pull.animating ? "true" : undefined}
+              className="gtd-pull-content"
+              style={pullActive ? { transform: `translate3d(0, ${pull.offset}px, 0)` } : undefined}
             >
-              {shelfViews.map(({ shelf, label, fold }) =>
-                groupedShelves[shelf].length > 0 ? (
-                  <Shelf
-                    key={label}
-                    label={label}
-                    count={shelves[shelf].length}
-                    attention={shelf === "captains" ? captainsAttention : 0}
-                    isCompactViewport={isCompactViewport}
-                    fold={fold}
-                    measureRef={inboxWindow.measureRef}
-                    measureIndex={windowLayout.headerIndex.get(shelfKey(shelf))}
-                  >
-                    {renderGroups(shelf, groupedShelves[shelf])}
-                  </Shelf>
-                ) : null,
-              )}
-            </InboxContent>
-            {isCompactViewport ? (
-              <div data-gtd-thread-scroll-clearance="" aria-hidden>
-                <div ref={observeThreadScrollFade} data-gtd-thread-scroll-end="" />
-              </div>
-            ) : null}
+              <InboxContent
+                status={status}
+                ready={
+                  lifecycle.shelvesReady && sidebar.experimental_archived?.status !== "loading"
+                }
+                count={shelvedTotal}
+                searchQuery={searchQuery}
+              >
+                {shelfViews.map(({ shelf, label, fold }) =>
+                  groupedShelves[shelf].length > 0 ? (
+                    <Shelf
+                      key={label}
+                      label={label}
+                      count={shelves[shelf].length}
+                      attention={shelf === "captains" ? captainsAttention : 0}
+                      isCompactViewport={isCompactViewport}
+                      fold={fold}
+                      measureRef={inboxWindow.measureRef}
+                      measureIndex={windowLayout.headerIndex.get(shelfKey(shelf))}
+                    >
+                      {renderGroups(shelf, groupedShelves[shelf])}
+                    </Shelf>
+                  ) : null,
+                )}
+              </InboxContent>
+              {isCompactViewport ? (
+                <div data-gtd-thread-scroll-clearance="" aria-hidden>
+                  <div ref={observeThreadScrollFade} data-gtd-thread-scroll-end="" />
+                </div>
+              ) : null}
+            </div>
           </RowMenuArea>
           {isCompactViewport ? <NewThreadFab onPress={onNewThreadFab} /> : null}
         </div>
@@ -875,7 +927,8 @@ function NestDragGhost({ title }: { title: string }) {
 
 /**
  * The group header's Move up/down handlers, absent where the move cannot run:
- * edge groups, the personal project, and compact viewports (no right click).
+ * edge groups and the personal project. On desktop they feed the right-click
+ * menu; on compact viewports they feed the header's long-press bottom sheet.
  * Visibility is decided from this render's orders; the click itself recomputes
  * against the latest so a stale anchor never writes.
  */
@@ -883,10 +936,9 @@ function projectMoveProps(
   projectId: string,
   shelfOrder: readonly string[],
   projectOrder: readonly string[],
-  isCompactViewport: boolean,
+  _isCompactViewport: boolean,
   moveProject: (projectId: string, direction: "up" | "down", shelfOrder: readonly string[]) => void,
 ): { onMoveUp?: () => void; onMoveDown?: () => void } {
-  if (isCompactViewport) return {};
   const props: { onMoveUp?: () => void; onMoveDown?: () => void } = {};
   if (projectReorderArgs(projectId, "up", shelfOrder, projectOrder) !== null) {
     props.onMoveUp = () => moveProject(projectId, "up", shelfOrder);
@@ -897,6 +949,45 @@ function projectMoveProps(
   return props;
 }
 
+function PullToRefreshIndicator({ pull }: { pull: PullToRefreshState }) {
+  const refreshing = pull.phase === "refreshing";
+  const indicatorY = Math.max(0, (pull.offset - PULL_REFRESHING_OFFSET_PX) / 2);
+  const scale = refreshing ? 1 : 0.85 + pull.progress * 0.15;
+  const rotate = refreshing ? 0 : Math.round(pull.progress * 270);
+  return (
+    <div
+      data-gtd-pull-indicator=""
+      data-gtd-pull-refreshing={refreshing ? "true" : undefined}
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- polite live region announcing pull refresh
+      role={refreshing ? "status" : undefined}
+      aria-label={refreshing ? "Refreshing threads" : undefined}
+      aria-hidden={!refreshing || undefined}
+      className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-center"
+      style={{
+        height: `${PULL_REFRESHING_OFFSET_PX}px`,
+        transform: `translate3d(0, ${indicatorY}px, 0)`,
+        opacity: refreshing ? 1 : pull.progress,
+      }}
+    >
+      <span
+        className={cn(
+          "flex size-7 items-center justify-center rounded-full bg-sidebar-accent",
+          refreshing || pull.armed ? "text-foreground" : "text-muted-foreground",
+        )}
+        style={{
+          transform: refreshing ? "scale(1)" : `scale(${scale}) rotate(${rotate}deg)`,
+        }}
+      >
+        <Icon
+          name="Loading"
+          className={cn("size-4", refreshing && "gtd-pull-spinner")}
+          aria-hidden
+        />
+      </span>
+    </div>
+  );
+}
+
 function useRowCommands({
   activeThreadId,
   onNavigate,
@@ -905,6 +996,7 @@ function useRowCommands({
   visibleActiveRows,
   threads,
   archive,
+  runAction,
   openNewCaptain,
 }: {
   activeThreadId: PluginThreadListProps["activeThreadId"];
@@ -918,6 +1010,8 @@ function useRowCommands({
   threads: readonly PluginSidebarThread[];
   /** bb's own Archive for one thread, confirmation included. */
   archive: (thread: PluginThreadActionTarget) => void;
+  /** Runs any bb thread-action registry entry (pin, read, archive) for a row. */
+  runAction: (thread: PluginThreadActionTarget, actionKey: string) => void;
   openNewCaptain: () => void;
 }) {
   const navigate = useBbNavigate();
@@ -1029,10 +1123,27 @@ function useRowCommands({
       case "restore":
         if (command.shelf === "snoozed") lifecycle.unsnooze(command.threadId);
         else unsettle(command.threadId);
+        return;
+      case "toggle-read":
+        runActionIfPresent(threads, command.threadId, READ_ACTION_KEY, runAction);
+        return;
+      case "toggle-pin":
+        runActionIfPresent(threads, command.threadId, PIN_ACTION_KEY, runAction);
+        return;
     }
   });
 
   return command;
+}
+
+function runActionIfPresent(
+  threads: readonly PluginSidebarThread[],
+  threadId: string,
+  actionKey: string,
+  runAction: (thread: PluginThreadActionTarget, key: string) => void,
+): void {
+  const thread = threads.find((entry) => entry.id === threadId);
+  if (thread !== undefined) runAction(toThreadActionTarget(thread), actionKey);
 }
 
 /**
@@ -1066,7 +1177,12 @@ function useInboxTree(
       ),
     ];
   }, [threads]);
-  const { collapsedThreads, foldingThreads, toggleThread } = useCollapsedThreads(familyIds);
+  const {
+    collapsedThreads,
+    foldingThreads,
+    toggleThread,
+    refetch: refetchCollapsed,
+  } = useCollapsedThreads(familyIds);
   // The arrival memory lives for the mount: a row keeps the place it earned
   // when it entered its shelf until the shelf itself changes.
   const [arrivals] = useState(createShelfArrivals);
@@ -1105,7 +1221,7 @@ function useInboxTree(
   const revealFamily = useCommittedEvent((threadId: string) => {
     if (collapsedThreads.has(threadId)) toggleThread(threadId);
   });
-  return { tree, shelves, foldingThreads, toggleThread, revealFamily };
+  return { tree, shelves, foldingThreads, toggleThread, revealFamily, refetchCollapsed };
 }
 
 /**

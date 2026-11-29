@@ -1,5 +1,12 @@
 import { SlidingDisclosure } from "./sliding-disclosure";
-import { useCallback, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
@@ -8,9 +15,12 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "../ui/context-menu";
+import { ResponsiveDrawerShell } from "../ui/responsive-overlay";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Icon, type IconName } from "../hugeicon";
 import { cn } from "../../lib/utils";
+import { haptic } from "../../lib/native-shell";
+import { useIosLongPress } from "../../hooks/use-ios-long-press";
 import { FadingText } from "./thread-details";
 import { MenuSurface, openMenuFromKeyboard } from "./menu-surface";
 import { useNestProjectHeader } from "../../hooks/use-nest-drag";
@@ -82,6 +92,19 @@ export function ProjectGroup({
   const [newFocusVisible, setNewFocusVisible] = useState(false);
   // Keyboard focus on the toggle shows the fold chevron, as hovering does.
   const [toggleFocusVisible, setToggleFocusVisible] = useState(false);
+  const [touchSheetOpen, setTouchSheetOpen] = useState(false);
+  const [touchPressed, setTouchPressed] = useState(false);
+  const longPress = useIosLongPress<HTMLElement>(
+    () => {
+      setTouchSheetOpen(true);
+    },
+    {
+      enabled: isCompactViewport,
+      resolve: (element) => element.closest<HTMLElement>(".gtd-project-group-header"),
+      mouse: true,
+      onPressChange: (target) => setTouchPressed(target !== null),
+    },
+  );
   const showChevron = hovered || toggleFocusVisible;
   const count = attention > 0 ? `${attention} / ${families}` : `${families}`;
   const header = (
@@ -91,6 +114,7 @@ export function ProjectGroup({
       className={cn(
         "gtd-project-group-header group/pg",
         isCompactViewport && "gtd-project-group-header-touch",
+        isCompactViewport && touchPressed && "bg-sidebar-accent",
       )}
       data-drop-target={drop.isOver ? "true" : undefined}
       data-new-focus-visible={newFocusVisible}
@@ -103,6 +127,7 @@ export function ProjectGroup({
       // context menu's Move up/down, and a bubbled Space on the toggle must
       // stay a toggle.
       onPointerDown={(event) => sortable?.listeners?.onPointerDown?.(event)}
+      {...longPress}
     >
       <button
         type="button"
@@ -110,7 +135,9 @@ export function ProjectGroup({
         onFocus={(event) => setToggleFocusVisible(event.currentTarget.matches(":focus-visible"))}
         onBlur={() => setToggleFocusVisible(false)}
         onKeyDown={(event) => {
-          if (onMoveUp !== undefined || onMoveDown !== undefined) openMenuFromKeyboard(event);
+          if (!isCompactViewport && (onMoveUp !== undefined || onMoveDown !== undefined)) {
+            openMenuFromKeyboard(event);
+          }
         }}
         aria-expanded={expanded}
         aria-label={`${name} project${expanded ? "" : `, ${spokenCount(families, attention)}`}`}
@@ -140,6 +167,7 @@ export function ProjectGroup({
         label={`New thread in ${name}`}
         icon="Plus"
         className="gtd-project-group-new"
+        isCompactViewport={isCompactViewport}
         onClick={() => onNewThread(projectId)}
         onFocusVisibleChange={setNewFocusVisible}
       />
@@ -153,7 +181,7 @@ export function ProjectGroup({
       data-dragging={sortable?.isDragging || undefined}
       style={sortableStyle(sortable)}
     >
-      {onMoveUp === undefined && onMoveDown === undefined ? (
+      {isCompactViewport || (onMoveUp === undefined && onMoveDown === undefined) ? (
         header
       ) : (
         <ContextMenu>
@@ -176,10 +204,116 @@ export function ProjectGroup({
           </MenuSurface>
         </ContextMenu>
       )}
+      {isCompactViewport ? (
+        <ProjectGroupActionSheet
+          name={name}
+          open={touchSheetOpen}
+          onOpenChange={setTouchSheetOpen}
+          onNewThread={() => onNewThread(projectId)}
+          onMoveUp={onMoveUp}
+          onMoveDown={onMoveDown}
+        />
+      ) : null}
       <SlidingDisclosure open={expanded}>
         <ul className="gtd-project-group-rows flex flex-col">{children}</ul>
       </SlidingDisclosure>
     </div>
+  );
+}
+
+/**
+ * Touch replacement for the header's hover-only New thread tooltip and
+ * desktop right-click Move up/down menu.
+ */
+function ProjectGroupActionSheet({
+  name,
+  open,
+  onOpenChange,
+  onNewThread,
+  onMoveUp,
+  onMoveDown,
+}: {
+  name: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onNewThread: () => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+}) {
+  // The sheet opens from a long-press while the finger is still down. Lifting
+  // that finger synthesizes a `click` on the newly mounted backdrop without a
+  // preceding `pointerdown`. Ignore dismissal requests from the shell until a
+  // fresh pointerdown or keydown arrives after open.
+  const canDismissRef = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      canDismissRef.current = false;
+      return;
+    }
+    canDismissRef.current = false;
+    const allow = () => {
+      canDismissRef.current = true;
+    };
+    window.addEventListener("pointerdown", allow, true);
+    window.addEventListener("keydown", allow, true);
+    return () => {
+      window.removeEventListener("pointerdown", allow, true);
+      window.removeEventListener("keydown", allow, true);
+    };
+  }, [open]);
+
+  const handleShellOpenChange = (next: boolean) => {
+    if (!next && !canDismissRef.current) return;
+    onOpenChange(next);
+  };
+
+  const run = (action: () => void) => () => {
+    haptic("selection");
+    onOpenChange(false);
+    action();
+  };
+  return (
+    <ResponsiveDrawerShell
+      open={open}
+      onOpenChange={handleShellOpenChange}
+      srLabel={`${name} project actions`}
+    >
+      <div className="flex flex-col gap-1 px-2 pb-4 pt-1">
+        <div className="px-3 pb-1 text-xs font-medium text-muted-foreground">{name}</div>
+        <button
+          type="button"
+          onClick={run(onNewThread)}
+          className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-left text-sm text-foreground active:bg-state-active"
+        >
+          <Icon name="Plus" className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="truncate">New thread in {name}</span>
+        </button>
+        {onMoveUp === undefined ? null : (
+          <button
+            type="button"
+            onClick={run(onMoveUp)}
+            className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-left text-sm text-foreground active:bg-state-active"
+          >
+            <Icon name="ChevronUp" className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <span className="truncate">Move up</span>
+          </button>
+        )}
+        {onMoveDown === undefined ? null : (
+          <button
+            type="button"
+            onClick={run(onMoveDown)}
+            className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-left text-sm text-foreground active:bg-state-active"
+          >
+            <Icon
+              name="ChevronDown"
+              className="size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+            <span className="truncate">Move down</span>
+          </button>
+        )}
+      </div>
+    </ResponsiveDrawerShell>
   );
 }
 
@@ -192,35 +326,40 @@ function spokenCount(families: number, attention: number) {
 
 /**
  * The header's start button (New thread), reporting keyboard focus so the
- * header can hide its count.
+ * header can hide its count. On compact viewports, omits the hover-only
+ * tooltip; long-pressing the header or button opens the touch action sheet.
  */
 function HeaderButton({
   label,
   icon,
   className,
+  isCompactViewport,
   onClick,
   onFocusVisibleChange,
 }: {
   label: string;
   icon: IconName;
   className: string;
+  isCompactViewport: boolean;
   onClick: () => void;
   onFocusVisibleChange: (focusVisible: boolean) => void;
 }) {
+  const button = (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onClick}
+      onFocus={(event) => onFocusVisibleChange(event.currentTarget.matches(":focus-visible"))}
+      onBlur={() => onFocusVisibleChange(false)}
+      className={className}
+    >
+      <Icon name={icon} className="size-3" />
+    </button>
+  );
+  if (isCompactViewport) return button;
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={label}
-          onClick={onClick}
-          onFocus={(event) => onFocusVisibleChange(event.currentTarget.matches(":focus-visible"))}
-          onBlur={() => onFocusVisibleChange(false)}
-          className={className}
-        >
-          <Icon name={icon} className="size-3" />
-        </button>
-      </TooltipTrigger>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
   );

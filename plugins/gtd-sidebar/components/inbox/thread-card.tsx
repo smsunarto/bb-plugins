@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useId,
+  useMemo,
   type KeyboardEvent,
   type PointerEvent,
   type CSSProperties,
@@ -21,6 +22,7 @@ import { openMenuFromKeyboard } from "./menu-surface";
 import { useThreadRename, type ThreadRename } from "./inline-rename";
 import { LIST_HOVER_TRANSITION } from "./row-motion";
 import { ROW_MENU_ATTRIBUTE, useRowMenuState, type RowMenuState } from "./row-menu";
+import { SwipeableThreadRow, type SwipeAction } from "./swipe-row";
 import {
   findThreadAction,
   rowActionPlan,
@@ -195,87 +197,135 @@ const ThreadCardBody = memo(function ThreadCardBody({
     </>
   );
   const metadata = <RowMetadata thread={thread} hidden={rename.isEditing} />;
+  const swipeEnabled = isCompactViewport && !rename.isEditing && menuState !== "open";
+  const threadIsUnread = thread.isUnread;
+  const threadIsPinned = thread.pinnedAt !== null;
+  const canArchive = !isLongLivedThread(thread);
+  const leadingSwipeAction = useMemo<SwipeAction | null>(
+    () =>
+      swipeEnabled
+        ? {
+            id: "read",
+            label: threadIsUnread ? "Read" : "Unread",
+            ariaLabel: threadIsUnread ? "Mark read" : "Mark unread",
+            icon: threadIsUnread ? "MailOpen" : "Mail",
+            tone: "primary",
+            onAction: () => command({ kind: "toggle-read", threadId: thread.id }),
+          }
+        : null,
+    [swipeEnabled, threadIsUnread, command, thread.id],
+  );
+  const trailingSwipeActions = useMemo<readonly SwipeAction[]>(() => {
+    if (!swipeEnabled) return [];
+    const pinAction: SwipeAction = {
+      id: "pin",
+      label: threadIsPinned ? "Unpin" : "Pin",
+      ariaLabel: threadIsPinned ? "Unpin" : "Pin",
+      icon: threadIsPinned ? "PinOff" : "Pin",
+      tone: "primary",
+      onAction: () => command({ kind: "toggle-pin", threadId: thread.id }),
+    };
+    if (!canArchive) return [pinAction];
+    return [
+      pinAction,
+      {
+        id: "archive",
+        label: "Archive",
+        ariaLabel: "Archive",
+        icon: "Archive",
+        tone: "destructive",
+        onAction: () => command({ kind: "settle", threadId: thread.id }),
+      },
+    ];
+  }, [swipeEnabled, threadIsPinned, canArchive, command, thread.id]);
 
   return (
-    <div
-      ref={setNestRef}
-      {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
-      data-sidebar-rename-row=""
-      data-sidebar-thread-active={isActive ? "true" : undefined}
-      data-sidebar-thread-focused={isFocusedInSplit}
-      data-action-count={!isCompactViewport && showActions ? 2 : 0}
-      data-dragging={nestIsDragging ? "true" : undefined}
-      data-drop-target={nestIsOver ? "true" : undefined}
-      {...presentation}
+    <SwipeableThreadRow
+      threadId={thread.id}
+      enabled={swipeEnabled}
+      leadingAction={leadingSwipeAction}
+      trailingActions={trailingSwipeActions}
     >
-      <ThreadHierarchy
-        threadId={thread.id}
-        title={titleText}
-        depth={depth}
-        childCount={childCount}
-        expanded={expanded}
-        guides={guides}
-        lastChild={lastChild}
-        mobile={isCompactViewport}
-        toggleThread={toggleThread}
-      />
-      <ThreadRowLink
-        shortcut={shortcut}
-        threadId={thread.id}
-        title={titleText}
-        describedBy={describedBy}
-        isActive={isActive}
-        mobile={isCompactViewport}
-        parentId={parentId}
-        childCount={childCount}
-        expanded={expanded}
-        toggleThread={toggleThread}
-        onSplitPointerDown={onSplitPointerDown}
-        onNestPointerDown={onNestPointerDown}
-        onNestKeyDown={onNestKeyDown}
-        nestActive={drag?.source?.kind === "thread"}
-        rename={rename}
-        command={command}
-      />
-      {isUnread ? (
-        <span id={unreadId} className="sr-only">
-          {thread.isUnread ? "Unread response" : "Unread response in subthreads"}
-        </span>
-      ) : null}
       <div
-        className={cn(
-          "pointer-events-none relative flex items-center gap-1",
-          isCompactViewport ? "h-10" : "gtd-summary h-8",
-        )}
+        ref={setNestRef}
+        {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
+        data-sidebar-rename-row=""
+        data-sidebar-thread-active={isActive ? "true" : undefined}
+        data-sidebar-thread-focused={isFocusedInSplit}
+        data-action-count={!isCompactViewport && showActions ? 2 : 0}
+        data-dragging={nestIsDragging ? "true" : undefined}
+        data-drop-target={nestIsOver ? "true" : undefined}
+        {...presentation}
       >
-        {isCompactViewport ? (
-          <MobileThreadSummary
-            title={title}
-            metadata={metadata}
-            thread={statusThread}
-            isUnread={isUnread}
-            shortcut={shortcut}
-            activity={thread.activity}
-            needsYou={needsYou}
-            statusId={statusId}
-          />
-        ) : (
-          <DesktopThreadSummary
-            title={title}
-            metadata={metadata}
-            thread={statusThread}
-            isUnread={isUnread}
-            shortcut={shortcut}
-            plan={rowActionPlan("active", thread.id, canPark, command)}
-            showActions={showActions}
-            canPark={canPark}
-            activity={thread.activity}
-            needsYou={needsYou}
-            statusId={statusId}
-          />
-        )}
+        <ThreadHierarchy
+          threadId={thread.id}
+          title={titleText}
+          depth={depth}
+          childCount={childCount}
+          expanded={expanded}
+          guides={guides}
+          lastChild={lastChild}
+          mobile={isCompactViewport}
+          toggleThread={toggleThread}
+        />
+        <ThreadRowLink
+          shortcut={shortcut}
+          threadId={thread.id}
+          title={titleText}
+          describedBy={describedBy}
+          isActive={isActive}
+          mobile={isCompactViewport}
+          parentId={parentId}
+          childCount={childCount}
+          expanded={expanded}
+          toggleThread={toggleThread}
+          onSplitPointerDown={onSplitPointerDown}
+          onNestPointerDown={onNestPointerDown}
+          onNestKeyDown={onNestKeyDown}
+          nestActive={drag?.source?.kind === "thread"}
+          rename={rename}
+          command={command}
+        />
+        {isUnread ? (
+          <span id={unreadId} className="sr-only">
+            {thread.isUnread ? "Unread response" : "Unread response in subthreads"}
+          </span>
+        ) : null}
+        <div
+          className={cn(
+            "pointer-events-none relative flex items-center gap-1",
+            isCompactViewport ? "h-10" : "gtd-summary h-8",
+          )}
+        >
+          {isCompactViewport ? (
+            <MobileThreadSummary
+              title={title}
+              metadata={metadata}
+              thread={statusThread}
+              isUnread={isUnread}
+              shortcut={shortcut}
+              activity={thread.activity}
+              needsYou={needsYou}
+              statusId={statusId}
+            />
+          ) : (
+            <DesktopThreadSummary
+              title={title}
+              metadata={metadata}
+              thread={statusThread}
+              isUnread={isUnread}
+              shortcut={shortcut}
+              plan={rowActionPlan("active", thread.id, canPark, command)}
+              showActions={showActions}
+              canPark={canPark}
+              activity={thread.activity}
+              needsYou={needsYou}
+              statusId={statusId}
+            />
+          )}
+        </div>
       </div>
-    </div>
+    </SwipeableThreadRow>
   );
 });
 
