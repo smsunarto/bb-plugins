@@ -118,7 +118,7 @@ The subagent runs the direct-ship git sequence through `<skill-dir>/scripts/dire
 
 Per `captain.md` Hard lines, nothing goes live before Review and landing. When a repo reloads or deploys after landing:
 
-- Reload from the `Live checkout: <path>` named in `repos/<KEY>.md` only when no other unmerged applied lane there touches the plugin's directory (check with `but status` and the applied lanes' changed paths). Never reload from a multi-branch workspace when another unmerged applied lane touches that directory — reload from a dedicated target-only checkout instead, or stop and report. **If no safe live or target-only checkout is set up:** ask the user where to keep it and record `Live checkout: <path>` in `repos/<KEY>.md`.
+- Reload from the `Live checkout: <path>` named in `repos/<KEY>.md` only when no other unmerged applied lane there touches any path the reload builds from (such as the plugin directory or any `packages/*` it imports) and nothing uncommitted is there (check with `but status` and the applied lanes' changed paths). Never reload from a multi-branch workspace when another unmerged applied lane or uncommitted change touches those paths — reload from a dedicated target-only checkout instead, or stop and report. **If no safe live or target-only checkout is set up:** ask the user where to keep it and record `Live checkout: <path>` in `repos/<KEY>.md`.
 - After a reload or incident repair, verify the live runtime loads from that checkout (for a bb plugin, `bb plugin source <id>`).
 
 ## Finish
