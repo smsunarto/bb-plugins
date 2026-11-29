@@ -401,6 +401,10 @@ test("#9: plugin startup handles corrupt KV, whitespace doc name, and .DS_Store/
 
   // Must boot cleanly without throwing!
   await plugin(bb);
+  // Boot starts a publish it does not await, and it can lock a read-only skill
+  // tree after cleanup's `chmod -R u+w`, so `rm` fails with EACCES. Publishes
+  // run in order, so a queued one returns only after the boot publish is done.
+  cleanup.push(() => harness.behavior.runCli(["publish"]));
   const catalog = await harness.behavior.runCli(["catalog", "--json"]);
   expect(catalog.exitCode).toBe(0);
 });
