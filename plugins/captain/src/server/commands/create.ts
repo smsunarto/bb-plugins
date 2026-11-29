@@ -215,6 +215,7 @@ export function claimCommand(deps: CommandDeps) {
           });
           return { id: task.key, ok: true, state: "claimed", detail: oneLine(task.title) };
         });
+        // Each claimed task owes a read of its earlier verdicts, which the next Overview read or check makes.
         deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
         return render(items, json);
       });

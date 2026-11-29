@@ -57,9 +57,9 @@ export function statusCommand(deps: CommandDeps) {
           ...archived.map((thread) => thread.id),
           ...deps.store.crewRolesOf(captain.threadId).map((crew) => crew.threadId),
         ]);
-        // Steps 2 and 3 in parallel: one crewSnapshot, interactions only for blocked crew.
+        // Steps 2 and 3 in parallel: one crew read, interactions only for blocked crew.
         const [rows, interactions] = await Promise.all([
-          tasksOrRefuse(() => deps.tasks.crewSnapshot([...ids])),
+          tasksOrRefuse(() => deps.issues.read([...ids])),
           readInteractions(
             deps,
             live.filter((thread) => thread.hasPendingInteraction).map((thread) => thread.id),

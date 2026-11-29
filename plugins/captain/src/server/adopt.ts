@@ -24,7 +24,7 @@ async function liveTasks(
   const live = new Map<string, Map<string, string>>();
   if (threadIds.length === 0) return live;
   try {
-    for (const row of await deps.tasks.crewSnapshot(threadIds)) {
+    for (const row of await deps.issues.read(threadIds)) {
       if (!LIVE_STATUSES.has(row.liveStatus)) continue;
       const tasks = live.get(row.threadId) ?? new Map();
       live.set(row.threadId, tasks.set(row.task.id, row.task.key));

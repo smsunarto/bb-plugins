@@ -2,6 +2,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import type { Drive } from "../drive.ts";
 import type { Fields } from "../fields.ts";
+import type { Issues } from "../issues.ts";
 import type { Registry } from "../registry.ts";
 import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
@@ -17,8 +18,10 @@ export type CommandDeps = {
   drive: Drive;
   /** Tracker CRUD seam (projects, tasks, status, verdict fields, comments, PR links). */
   tracker: TrackerBackend;
-  /** Crew-runtime RPCs still on scott-tasks until Phase 1 tasks 2-3 move them into Captain. */
+  /** Crew-runtime RPCs still on scott-tasks: presets, attachments and the crew sync's snapshot. */
   tasks: TasksCrewRuntime;
+  /** Captain's crew bindings, verdicts and reports, synced from Tasks on each crew read. */
+  issues: Issues;
   /** Captain's owned verdict fields in Tasks, defined once a call succeeds. */
   fields: Fields;
   files: InstructionFiles;

@@ -20,7 +20,7 @@ import { ROLE_SPECS, roleOfPreset } from "./roles.ts";
 import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
 import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
-import type { CrewRow } from "./tasks-client.ts";
+import type { CrewRow } from "./issues.ts";
 import { recordCrewTasks } from "./owners.ts";
 
 /**
@@ -31,8 +31,8 @@ import { recordCrewTasks } from "./owners.ts";
  * sends the once-only pushes. Every once-only effect is claimed in `notices`
  * before it is sent, so a reload or two overlapping passes send it at most once.
  *
- * Per Captain a pass costs one `threads.list` of its children, plus one
- * `crewSnapshot` over only the idle children and those with no role row; no
+ * Per Captain a pass costs one `threads.list` of its children, plus one crew
+ * read (`issues.ts`) over only the idle children and those with no role row; no
  * interactions, archived children or PR reads. A failed crew thread adds the
  * reads `fallback.ts` needs to judge and restart it, once per failure.
  *
@@ -64,7 +64,7 @@ const SEND_DEADLINE_MS = 20_000;
 
 export type CheckDeps = Pick<
   CommandDeps,
-  "bb" | "store" | "registry" | "tracker" | "tasks" | "files" | "now" | "taskGuard"
+  "bb" | "store" | "registry" | "tracker" | "tasks" | "issues" | "files" | "now" | "taskGuard"
 >;
 
 export type PassResult = {
@@ -149,10 +149,20 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     signal?.throwIfAborted();
     await retryAnswers(deps, signal);
     signal?.throwIfAborted();
+    // Verdict copies Tasks missed, then the text of reports carried from Tasks; a few per pass.
+    await deps.issues.mirrorPending(signal);
+    signal?.throwIfAborted();
+    // Owned tasks' verdicts from before Captain kept them, read once per task.
+    await deps.issues.carryPending();
+    signal?.throwIfAborted();
+    await deps.issues.fillFirstLines(signal);
+    signal?.throwIfAborted();
     const busy =
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
-      deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0;
+      deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0 ||
+      deps.issues.owesMirrors() ||
+      deps.issues.owesCarries();
     return { busy, skipped };
   }
 
@@ -231,7 +241,7 @@ async function readCaptainMetadata(
   }
 }
 
-/** Read at most one crewSnapshot for the pass; throws only when stall/backfill needs it or signal aborts. */
+/** Read the crew rows at most once for the pass; throws only when stall/backfill needs them or signal aborts. */
 async function readPassSnapshot(
   deps: CheckDeps,
   captainId: string,
@@ -241,7 +251,7 @@ async function readPassSnapshot(
 ): Promise<CrewRow[] | null> {
   if (snapshotIds.length === 0) return [];
   try {
-    return await deps.tasks.crewSnapshot(snapshotIds, undefined, signal);
+    return await deps.issues.read(snapshotIds, undefined, signal);
   } catch (error) {
     if (signal.aborted || requiredForStalls) throw error;
     deps.bb.log.warn(`crew snapshot for ${captainId} skipped: ${(error as Error).message}`);
@@ -313,7 +323,7 @@ async function checkCaptain(
   const snapshotIds = needsFallback
     ? threads.map((thread) => thread.id)
     : [...new Set([...needRows, ...neverAttached].map((thread) => thread.id))];
-  // At most one crewSnapshot per pass, shared across fallbacks, stalls, backfill, and reconcile.
+  // At most one crew read per pass, shared across fallbacks, stalls, backfill, and reconcile.
   const sharedRows = await readPassSnapshot(
     deps,
     captain.threadId,

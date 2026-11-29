@@ -16,6 +16,7 @@ import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
 import { NOTICE, type Repo } from "./store.ts";
 import { TasksError } from "./tasks-client.ts";
+import type { CrewRow } from "./issues.ts";
 import type { TrackerAttachment, TrackerComment, TrackerProject, TrackerTask } from "./tracker.ts";
 import { truncateToWidth } from "./width.ts";
 
@@ -32,7 +33,7 @@ export type TaskGuard = ReturnType<typeof createTaskGuard>;
 
 type SpawnDeps = Pick<
   CommandDeps,
-  "bb" | "store" | "registry" | "tracker" | "tasks" | "files" | "now"
+  "bb" | "store" | "registry" | "tracker" | "tasks" | "issues" | "files" | "now"
 >;
 
 export type SpawnEnvironment = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0]["environment"];
@@ -529,31 +530,54 @@ export async function applyPushLevel(
   }
 }
 
+/** Who a crew attach binds, as `issue_threads` records it. */
+export type CrewBinding = { captainId: string; role: Role; rung: number | null };
+
 /**
- * Attach one known thread to `task` in Tasks. When the attach call times out,
- * check ONLY that exact thread id via `crewSnapshot([threadId])` to see whether
- * Tasks already committed the attachment before timing out.
+ * Attach one known thread to `task` in Tasks, then bind it in Captain's
+ * `issue_threads`. When the attach call times out, read ONLY that exact
+ * thread's crew rows to see whether Tasks already committed the attachment
+ * before timing out; that read binds it.
  */
-async function attachKnownThread(
-  deps: Pick<SpawnDeps, "tasks">,
+export async function attachKnownThread(
+  deps: Pick<SpawnDeps, "tasks" | "issues" | "now">,
   task: Pick<TrackerTask, "id" | "key">,
   threadId: string,
   presetName: string,
+  binding: CrewBinding,
   signal?: AbortSignal,
 ): Promise<string[]> {
+  const bind = () => {
+    const at = deps.now();
+    deps.issues.bind({
+      threadId,
+      taskId: task.id,
+      taskKey: task.key,
+      captainId: binding.captainId,
+      role: binding.role,
+      rung: binding.rung,
+      presetName,
+      liveStatus: null,
+      source: "dispatch",
+      attachedAt: at,
+      updatedAt: at,
+    });
+  };
   try {
     await deps.tasks.attachThread({ taskId: task.id, threadId, presetName }, signal);
+    bind();
     return [];
   } catch (error) {
     if (signal?.aborted) throw error;
     if (!(error instanceof TasksError) || !error.timedOut) throw error;
-    const rows = await deps.tasks
-      .crewSnapshot([threadId], undefined, signal)
+    const rows = await deps.issues
+      .read([threadId], undefined, signal)
       .catch((snapshotError: unknown) => {
         if (signal?.aborted) throw snapshotError;
         return null;
       });
     if (rows !== null && rows.some((row) => row.task.id === task.id)) {
+      bind();
       return [`${task.key}: Tasks did not answer in time; found its new thread ${threadId}`];
     }
     throw new TasksError(`${error.message}, and no new thread is on ${task.key} yet`, {
@@ -653,14 +677,29 @@ async function reconcileAttachedMember(
   repo: Repo,
   member: CrewThread,
   meta: CrewMetadata,
-  taskForStatus: Pick<TrackerTask, "id" | "key" | "status" | "projectId">,
+  attached: { row: CrewRow; task: Pick<TrackerTask, "id" | "key" | "status" | "projectId"> },
   projects: readonly TrackerProject[],
   rulesInCrewMd: number,
   signal?: AbortSignal,
 ): Promise<string[]> {
+  const { row, task: taskForStatus } = attached;
   verifyOwnedProject(repo, taskForStatus, projects);
   const notes: string[] = [];
   const wroteRole = recordReconciledRole(deps, captain, member.thread, meta, rulesInCrewMd, signal);
+  // Tasks already holds the attachment; Captain's binding names who it is for.
+  deps.issues.bind({
+    threadId: member.thread.id,
+    taskId: row.task.id,
+    taskKey: row.task.key,
+    captainId: captain.threadId,
+    role: meta.role,
+    rung: meta.rung,
+    presetName: row.presetName,
+    liveStatus: row.liveStatus,
+    source: "dispatch",
+    attachedAt: Date.parse(row.attachedAt) || deps.now(),
+    updatedAt: deps.now(),
+  });
   const statusNote = await advanceTaskToInProgress(deps, captain, taskForStatus, signal);
   if (statusNote !== null) notes.push(statusNote);
   if (wroteRole) {
@@ -707,7 +746,7 @@ export async function reconcileCrewMember(
       repo,
       member,
       meta,
-      taskForStatus,
+      { row: attachedRow, task: taskForStatus },
       projects,
       rulesInCrewMd,
       signal,
@@ -730,7 +769,14 @@ export async function reconcileCrewMember(
     meta.rung === null
       ? ROLE_SPECS[meta.role].label
       : rungPresetName(meta.role as LadderRole, meta.rung);
-  const notes = await attachKnownThread(deps, task, member.thread.id, presetName, signal);
+  const notes = await attachKnownThread(
+    deps,
+    task,
+    member.thread.id,
+    presetName,
+    { captainId: captain.threadId, role: meta.role, rung: meta.rung },
+    signal,
+  );
   recordReconciledRole(deps, captain, member.thread, meta, rulesInCrewMd, signal);
   const statusNote = await advanceTaskToInProgress(deps, captain, task, signal);
   if (statusNote !== null) notes.push(statusNote);
@@ -926,7 +972,14 @@ export async function spawnCrew(
     deps.store.markRulesSeen(thread.id, rulesInCrewMd);
 
     const presetName = rungPresetName(start.role, start.rung);
-    const notes = await attachKnownThread(deps, context.task, thread.id, presetName, signal);
+    const notes = await attachKnownThread(
+      deps,
+      context.task,
+      thread.id,
+      presetName,
+      { captainId: captain.threadId, role: start.role, rung: start.rung },
+      signal,
+    );
     signal?.throwIfAborted();
     deps.store.markCrewAttached(thread.id, deps.now());
     const statusNote = await advanceTaskToInProgress(deps, captain, context.task, signal);

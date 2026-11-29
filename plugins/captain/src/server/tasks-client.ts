@@ -134,9 +134,9 @@ export function isStaleTasksCursor(error: unknown): boolean {
 export type TasksClient = ReturnType<typeof createTasksClient>;
 
 /**
- * Crew-runtime RPCs still owned by `scott-tasks` until Phase 1 task 3 moves
- * thread attachments and crew snapshots into Captain. Tracker CRUD lives
- * behind `TrackerBackend` in `tracker.ts`.
+ * Crew-runtime RPCs still owned by `scott-tasks`. Attachments are mirrored in
+ * Captain's `issue_threads`; `crewSnapshot` is read only by `issues.ts`.
+ * Tracker CRUD lives behind `TrackerBackend` in `tracker.ts`.
  */
 export type TasksCrewRuntime = Pick<
   TasksClient,
@@ -427,7 +427,10 @@ export function createTasksClient(
      * A task's comments. `kind` is Tasks' source kind (user, agent or system)
      * and `threadId` the thread that wrote an agent comment, else null.
      */
-    async listComments(taskId: string): Promise<
+    async listComments(
+      taskId: string,
+      signal?: AbortSignal,
+    ): Promise<
       {
         id: string;
         body: string;
@@ -457,6 +460,7 @@ export function createTasksClient(
             }),
           ),
         }),
+        signal,
       );
       return comments.map((comment) => ({
         id: comment.id,

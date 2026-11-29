@@ -28,7 +28,8 @@ import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import { NOTICE, visibleMessageSeq, type Ask } from "./store.ts";
-import { TasksError, type CrewRow } from "./tasks-client.ts";
+import type { CrewRow } from "./issues.ts";
+import { TrackerError } from "./tracker.ts";
 
 /**
  * The Needs you banner's reads and writes. What counts as needing the user is
@@ -36,7 +37,7 @@ import { TasksError, type CrewRow } from "./tasks-client.ts";
  * attempts for answers. Order is the app's, in `contract/queue.ts`.
  */
 
-export type QueueDeps = Pick<CommandDeps, "bb" | "store" | "registry" | "tasks" | "now">;
+export type QueueDeps = Pick<CommandDeps, "bb" | "store" | "registry" | "issues" | "now">;
 
 /** bb's own reads for the banner; a hung read must not hold the card. */
 export const READ_DEADLINE_MS = 8_000;
@@ -60,17 +61,17 @@ export type CrewSnapshot = {
  * thread with no rows.
  */
 export function readCrewSnapshot(
-  deps: Pick<QueueDeps, "bb" | "tasks">,
+  deps: Pick<QueueDeps, "bb" | "issues">,
   captainId: string,
 ): CrewSnapshot {
   const threads = listChildren(deps.bb, captainId, false, AbortSignal.timeout(READ_DEADLINE_MS));
   const read = threads.then((listed) =>
     listed.length === 0
       ? { rows: [] as CrewRow[], error: null }
-      : deps.tasks.crewSnapshot(listed.map((thread) => thread.id)).then(
+      : deps.issues.read(listed.map((thread) => thread.id)).then(
           (rows) => ({ rows, error: null }),
           (error: unknown) => {
-            if (!(error instanceof TasksError)) throw error;
+            if (!(error instanceof TrackerError)) throw error;
             deps.bb.log.warn(`crew read without Tasks: ${error.message}`);
             return { rows: [] as CrewRow[], error: error.message };
           },
@@ -92,7 +93,7 @@ export function readCrewSnapshot(
  * read in flight, so a call after a change never gets the read from before it.
  * The Tasks poll can keep its own recovery probe shareable through an invalidation.
  */
-export function createCrewReads(deps: Pick<QueueDeps, "bb" | "tasks">) {
+export function createCrewReads(deps: Pick<QueueDeps, "bb" | "issues">) {
   const inFlight = new Map<string, CrewSnapshot>();
   return {
     read(captainId: string): CrewSnapshot {
@@ -267,7 +268,7 @@ const ROSTER_STATE_RANK: Readonly<Record<CrewState, number>> = {
  * members still render with their thread title, role and live state.
  */
 export async function crewRoster(
-  deps: Pick<QueueDeps, "bb" | "store" | "registry" | "tasks">,
+  deps: Pick<QueueDeps, "bb" | "store" | "registry" | "issues">,
   captainId: string,
   readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
 ): Promise<CrewRoster> {
@@ -330,8 +331,8 @@ export type SinceYouLeft = {
 /**
  * Transitions after the stored last-seen time: a task whose status became
  * `done`, a task whose review verdict became passed or skipped, and a crew
- * thread first seen failed. One `crewSnapshot` over every thread this Captain
- * ever ran, so archived crew still count.
+ * thread first seen failed. One crew read of what changed since then, over
+ * every thread this Captain ever ran, so archived crew still count.
  */
 export async function sinceYouLeft(deps: QueueDeps, captainId: string): Promise<SinceYouLeft> {
   const cutoff = deps.store.lastSeen(captainId);
@@ -339,7 +340,7 @@ export async function sinceYouLeft(deps: QueueDeps, captainId: string): Promise<
   if (cutoff === null) return empty;
   const ids = deps.store.crewRolesOf(captainId).map((crew) => crew.threadId);
   if (ids.length === 0) return empty;
-  const rows = await deps.tasks.crewSnapshot(ids, new Date(cutoff).toISOString());
+  const rows = await deps.issues.read(ids, new Date(cutoff).toISOString());
   const done = new Map<string, ChangeRef>();
   const ready = new Map<string, ChangeRef>();
   for (const row of rows) {

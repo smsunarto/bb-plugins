@@ -67,6 +67,10 @@ async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
       source: "created",
       at: 0,
     });
+    // A verdict lives in Captain's `issue_verdicts` too, as `bb captain verdict` writes it.
+    for (const [field, verdict] of task.fields) {
+      host.server.store.putVerdict({ taskId: task.id, taskKey: key, field, ...verdict }, 0);
+    }
     return task;
   };
   return { host, captainId, as, rpc, tasks, drive, driveDir, invalidations, own };

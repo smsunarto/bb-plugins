@@ -1,6 +1,8 @@
 import { crewTag } from "../contract/rpc.ts";
 import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
+import type { Issues } from "./issues.ts";
+import { DETACHED } from "./store.ts";
 import { readProjectTasks } from "./overview.ts";
 import type { Captain } from "./registry.ts";
 import type { TaskOwnerSource } from "./store.ts";
@@ -52,7 +54,8 @@ const BRIEF_HEADER = /^You are a crew thread for the (.+) Captain\.?$/u;
  */
 const FOLLOW_UP = /(?:^|\b[Ff]rom\s+(?:the\s+)?)([A-Z][A-Z0-9]*-\d+)\b/u;
 
-const firstLine = (text: string): string =>
+/** A text's first non-blank line, trimmed; empty when it has none. */
+export const firstLine = (text: string): string =>
   text
     .split("\n")
     .map((line) => line.trim())
@@ -257,7 +260,10 @@ const COMMENT_READS = 4;
 export const BACKFILL_RETRY_MS = 30_000;
 const BACKFILL_RETRY_MAX_MS = 10 * 60_000;
 
-export type BackfillDeps = Pick<CommandDeps, "bb" | "store" | "tracker" | "tasks" | "now">;
+export type BackfillDeps = Pick<CommandDeps, "bb" | "store" | "tracker" | "now"> & {
+  /** Carries crew bindings before they are read; each owner recorded owes its task's verdicts to `issues`. */
+  issues?: Pick<Issues, "carryCrew">;
+};
 
 export type BackfillResult = {
   /** Every project was read and every comment read answered: the backfill is marked done. */
@@ -313,13 +319,17 @@ export async function backfillOwners(
       crewOf.set(threadId, captain.threadId);
     }
   }
-  const rows = await deps.tasks.crewSnapshot([...crewOf.keys()]);
-  const dispatched = rows.flatMap((row) => {
-    const captainId = crewOf.get(row.threadId);
-    return captainId === undefined
-      ? []
-      : [{ captainId, taskId: row.task.id, taskKey: row.task.key }];
-  });
+  // Captain's own bindings, with every Tasks attachment of these threads carried in first.
+  await deps.issues?.carryCrew([...crewOf.keys()]);
+  const dispatched = deps.store
+    .issueThreadsOf([...crewOf.keys()])
+    .filter((binding) => binding.liveStatus !== DETACHED)
+    .flatMap((binding) => {
+      const captainId = crewOf.get(binding.threadId);
+      return captainId === undefined
+        ? []
+        : [{ captainId, taskId: binding.taskId, taskKey: binding.taskKey }];
+    });
   record(dispatched.map((row) => ({ ...row, rule: "dispatched" as const })));
   const deadlineMs = options.titleDeadlineMs ?? TITLE_DEADLINE_MS;
   const titles = await Promise.all(

@@ -1309,6 +1309,7 @@ export async function captainHost(options: FakeOptions = {}) {
   await server.fieldsReady;
   await server.audienceReady;
   await server.defaultsReady;
+  await server.issuesReady;
   await server.ownersReady;
 
   /**
@@ -1331,9 +1332,14 @@ export async function captainHost(options: FakeOptions = {}) {
   }
   /** Every `bb.log` line of the current plugin instance. */
   const logs = () => current.harness.inspection.logEntries;
+  /** RPC tags the current plugin instance invalidated, the reloaded one's after `reload`. */
+  const rpcInvalidations = () => current.harness.inspection.experimental_rpcInvalidations;
   /** Call an RPC on the current plugin instance, the reloaded one after `reload`. */
   const callRpc = (method: string, input: unknown) =>
     current.harness.behavior.callRpc(method, input);
+  /** Run a CLI command on the current plugin instance, the reloaded one after `reload`. */
+  const runCli = (argv: string[], options: { threadId?: string } = {}) =>
+    current.harness.behavior.runCli(argv, options);
 
   /** Add a thread to the fake bb, such as a crew child of a Captain. */
   function addThread(overrides: Partial<Thread> & { id: string }): Thread {
@@ -1403,6 +1409,7 @@ export async function captainHost(options: FakeOptions = {}) {
       return server;
     },
     reload,
+    rpcInvalidations,
     tasks,
     spawn,
     pushes,
@@ -1445,6 +1452,7 @@ export async function captainHost(options: FakeOptions = {}) {
     released,
     logs,
     callRpc,
+    runCli,
     addThread,
     updateThread,
     addTask,
