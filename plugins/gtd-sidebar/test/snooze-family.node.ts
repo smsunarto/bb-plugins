@@ -122,6 +122,11 @@ describe("family snooze RPC", () => {
     const threads = [
       makeThreadResponse({ id: "captain", parentThreadId: null, originPluginId: "captain" }),
       makeThreadResponse({ id: "crew", parentThreadId: "captain", originPluginId: "scott-tasks" }),
+      makeThreadResponse({
+        id: "captain-crew",
+        parentThreadId: "captain",
+        originPluginId: "captain",
+      }),
       makeThreadResponse({ id: "plain", parentThreadId: null }),
     ];
     let originReadable = true;
@@ -159,7 +164,7 @@ describe("family snooze RPC", () => {
       assert.equal(unreadable.ok, false);
       assert.deepEqual(unreadable.rows, []);
       originReadable = true;
-      // Crew is not a Captain thread and snoozes as before.
+      // Crew (both scott-tasks and captain-origin children) are not root Captains and snooze normally.
       const crew = (await harness.behavior.callRpc("snooze", {
         threadId: "crew",
         snoozedUntil,
@@ -169,6 +174,15 @@ describe("family snooze RPC", () => {
         crew.rows.map((row) => row.threadId),
         ["crew"],
       );
+      const captainCrew = (await harness.behavior.callRpc("snooze", {
+        threadId: "captain-crew",
+        snoozedUntil,
+      })) as { ok: boolean; rows: ThreadLifecycleRow[] };
+      assert.equal(captainCrew.ok, true);
+      assert.deepEqual(captainCrew.rows.map((row) => row.threadId).sort(), [
+        "captain-crew",
+        "crew",
+      ]);
       // The Captain's own row, as a build before this rule stored it.
       bb.storage
         .database()
@@ -179,7 +193,11 @@ describe("family snooze RPC", () => {
       const before = (await harness.behavior.callRpc("listLifecycle", {})) as {
         rows: ThreadLifecycleRow[];
       };
-      assert.deepEqual(before.rows.map((row) => row.threadId).sort(), ["captain", "crew"]);
+      assert.deepEqual(before.rows.map((row) => row.threadId).sort(), [
+        "captain",
+        "captain-crew",
+        "crew",
+      ]);
       assert.deepEqual(await harness.behavior.callRpc("unsnooze", { threadId: "captain" }), {
         ok: true,
         rows: [],

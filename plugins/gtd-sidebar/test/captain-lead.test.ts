@@ -50,9 +50,25 @@ if (process.env.GTD_CAPTAIN_LEAD_TEST_CHILD !== "1") {
   afterEach(() => cleanup());
 
   const REMOTE = { id: "remote-host", name: "Remote computer" };
-  type Row = Pick<PluginSidebarThread, "id" | "host" | "originPluginId">;
-  const captain = (id: string): Row => ({ id, host: REMOTE, originPluginId: "captain" });
-  const plain = (id: string): Row => ({ id, host: REMOTE, originPluginId: null });
+  type Row = Pick<PluginSidebarThread, "id" | "host" | "originPluginId" | "parentThreadId">;
+  const captain = (id: string): Row => ({
+    id,
+    host: REMOTE,
+    originPluginId: "captain",
+    parentThreadId: null,
+  });
+  const crew = (id: string, parentThreadId: string): Row => ({
+    id,
+    host: REMOTE,
+    originPluginId: "captain",
+    parentThreadId,
+  });
+  const plain = (id: string): Row => ({
+    id,
+    host: REMOTE,
+    originPluginId: null,
+    parentThreadId: null,
+  });
 
   function Rows({ rows }: { rows: readonly Row[] }) {
     return createElement(
@@ -103,7 +119,14 @@ if (process.env.GTD_CAPTAIN_LEAD_TEST_CHILD !== "1") {
         thr_old: null,
       };
       const view = mount(
-        [captain("thr_a"), captain("thr_b"), captain("thr_c"), captain("thr_old"), plain("thr_x")],
+        [
+          captain("thr_a"),
+          captain("thr_b"),
+          captain("thr_c"),
+          captain("thr_old"),
+          crew("thr_crew", "thr_a"),
+          plain("thr_x"),
+        ],
         (key) => icons[key] ?? null,
       );
       await waitFor(() => assert.equal(view.lead("thr_a")?.dataset.captainIcon, "image"));
@@ -114,8 +137,10 @@ if (process.env.GTD_CAPTAIN_LEAD_TEST_CHILD !== "1") {
       assert.ok(view.lead("thr_c")?.querySelector('[data-icon="captain/captain"]'));
       assert.equal(view.lead("thr_a")?.getAttribute("aria-label"), "Captain, on Remote computer");
       assert.ok(view.globe("thr_old"));
+      assert.ok(view.globe("thr_crew"));
+      assert.equal(view.lead("thr_crew")?.dataset.captainIcon, undefined);
       assert.ok(view.globe("thr_x"));
-      // Only Captain-started rows ask, in one read.
+      // Only root Captain-started rows ask, in one read — never Captain-origin crew children.
       assert.deepEqual(view.reads, [["thr_a", "thr_b", "thr_c", "thr_old"]]);
     });
 

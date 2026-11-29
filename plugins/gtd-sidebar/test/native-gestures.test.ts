@@ -227,6 +227,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   }));
   mock.module("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
   mock.module("../hooks/use-naming-threads.ts", () => ({ useNamingThreads: () => new Set() }));
+  const { isLongLivedThread } = await import("../lib/long-lived.ts");
   const EMPTY_NEEDS_YOU: Readonly<Record<string, number>> = {};
   mock.module("../hooks/use-captain.ts", () => ({
     useCaptainRoster: () => {
@@ -235,10 +236,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
         host.plugins?.some((p) => p.id === "captain" && p.enabled && p.status === "running") ??
         false;
       const captainIds = useMemo(
-        () =>
-          new Set(
-            host.sidebar.threads.filter((t) => t.originPluginId === "captain").map((t) => t.id),
-          ),
+        () => new Set(host.sidebar.threads.filter(isLongLivedThread).map((t) => t.id)),
         [host.sidebar.threads],
       );
       const refetch = useCallback(async () => {
@@ -522,6 +520,38 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       });
       assert.equal(capRow.getAttribute("data-gtd-swipe-state"), "closed");
       assert.equal(betaToggle.getAttribute("aria-expanded"), "true");
+    });
+
+    it("nests a Captain-origin crew child under its Captain and keeps Archive on rightward swipe", () => {
+      const host = makeHost([
+        makeThread("cap-1", { originPluginId: "captain", projectId: "proj-captain" }),
+        makeThread("cap-crew", {
+          originPluginId: "captain",
+          parentThreadId: "cap-1",
+          projectId: "proj-1",
+        }),
+      ]);
+      const view = mountInbox(host, true);
+      const capRow = view.container.querySelector("[data-gtd-swipe-row='cap-1']") as HTMLElement;
+      assert.ok(capRow);
+      assert.equal(view.container.querySelector("[data-gtd-swipe-row='cap-crew']"), null);
+
+      fireEvent.click(
+        within(capRow).getByRole("button", { name: "Expand children of Thread cap-1" }),
+      );
+      const crewRow = view.container.querySelector(
+        "[data-gtd-swipe-row='cap-crew']",
+      ) as HTMLElement;
+      assert.ok(crewRow);
+
+      act(() => {
+        dispatchTouch(crewRow, "touchstart", 20, 20);
+        dispatchTouch(crewRow, "touchmove", 130, 20);
+        dispatchTouch(crewRow, "touchend", 130, 20);
+      });
+      assert.ok(within(crewRow).getByRole("button", { name: "Archive" }));
+      assert.ok(within(crewRow).getByRole("button", { name: "Pin" }));
+      assert.ok(within(crewRow).getByRole("button", { name: "Mark unread" }));
     });
 
     it("leaves desktop fine-pointer rows free of swipe wrappers and data-no-sidebar-swipe", () => {

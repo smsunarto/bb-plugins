@@ -257,8 +257,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   const { CapyNavigation } = await import("../components/nav/capy-navigation.tsx");
   const { HeaderSettle } = await import("../components/header/header-settle.tsx");
   const { useCommittedEvent } = await import("../hooks/use-committed-event.ts");
-  const { openNewCaptain: triggerNewCaptain, settleThread } =
-    await import("../lib/sidebar-actions-bridge.ts");
+  const {
+    canSettleThread,
+    openNewCaptain: triggerNewCaptain,
+    settleThread,
+  } = await import("../lib/sidebar-actions-bridge.ts");
   const { TOUCH_PRESS_FEEDBACK_MS } = await import("../hooks/use-ios-long-press.ts");
 
   interface EventProbeProps {
@@ -830,16 +833,23 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
     it("does not show an unread subthread dot on a collapsed Captain whose crew is unread", () => {
       const captain = thread("captain", { originPluginId: "captain", isUnread: false });
-      const crew = thread("crew", {
+      const scottTasksCrew = thread("crew", {
         parentThreadId: "captain",
         originPluginId: "scott-tasks",
         isUnread: true,
       });
-      const view = mount(hostState([captain, crew]));
+      const captainOriginCrew = thread("captain-crew", {
+        parentThreadId: "captain",
+        originPluginId: "captain",
+        isUnread: true,
+      });
+      const view = mount(hostState([captain, scottTasksCrew, captainOriginCrew]));
       fireEvent.click(rowButton(view.slot, "captain", "Collapse children of captain"));
       const container = row(view.slot, "captain").parentElement!;
       assert.equal(statusGlyph(container, "unread-success"), null);
       assert.equal(description(view.slot, "captain").includes("Unread response"), false);
+      // Both crew rows collapsed under the Captain rather than surfacing as separate roots.
+      assert.deepEqual(rowIds(view.slot), ["captain"]);
     });
     it("draws another plugin's row status in place of the age, under bb's precedence", () => {
       const threeDaysAgo = Date.now() - 3 * 86_400_000 - 3_600_000;
@@ -1676,9 +1686,13 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(screen.queryByRole("menuitem", { name: "Snooze until tomorrow" }), null);
     });
 
-    it("draws no hover Snooze or Settle on a Captain row, and both on others", () => {
+    it("draws no hover Snooze or Settle on a Captain row, and both on others including Captain-origin crew", () => {
       const view = mount(
-        hostState([thread("captain", { originPluginId: "captain" }), thread("crew")]),
+        hostState([
+          thread("captain", { originPluginId: "captain" }),
+          thread("captain-crew", { parentThreadId: "captain", originPluginId: "captain" }),
+          thread("crew"),
+        ]),
       );
       const card = (id: string) => row(view.slot, id).parentElement!;
       const hoverActions = (id: string) =>
@@ -1687,15 +1701,21 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         );
       assert.deepEqual(hoverActions("crew"), ["Snooze until tomorrow", "Settle"]);
       assert.equal(card("crew").getAttribute("data-action-count"), "2");
+      assert.deepEqual(hoverActions("captain-crew"), ["Snooze until tomorrow", "Settle"]);
+      assert.equal(card("captain-crew").getAttribute("data-action-count"), "2");
       assert.deepEqual(hoverActions("captain"), []);
       assert.equal(card("captain").querySelector(".gtd-trailing-actions"), null);
       // No count, so app.css reserves no hover padding for absent buttons.
       assert.equal(card("captain").getAttribute("data-action-count"), "0");
     });
 
-    it("lists a Captain's Settle and Snooze in its menu, disabled with the reason", async () => {
+    it("lists a Captain's Settle and Snooze in its menu, disabled with the reason, while Captain-origin crew keeps them enabled", async () => {
       const view = mount(
-        hostState([thread("captain", { originPluginId: "captain" }), thread("crew")]),
+        hostState([
+          thread("captain", { originPluginId: "captain" }),
+          thread("captain-crew", { parentThreadId: "captain", originPluginId: "captain" }),
+          thread("crew"),
+        ]),
       );
       const parkItems = async (id: string) => {
         fireEvent.contextMenu(row(view.slot, id));
@@ -1717,6 +1737,10 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(await parkItems("captain"), [
         { disabled: true, text: "SettleCaptain threads stay open" },
         { disabled: true, text: "Snooze until tomorrowCaptain threads stay open" },
+      ]);
+      assert.deepEqual(await parkItems("captain-crew"), [
+        { disabled: false, text: "Settle" },
+        { disabled: false, text: "Snooze until tomorrow" },
       ]);
       assert.deepEqual(await parkItems("crew"), [
         { disabled: false, text: "Settle" },
@@ -2103,11 +2127,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   });
 
   describe("phone header New thread", () => {
-    function Header({ host }: { host: HostState }) {
+    function Header({ host, threadId = "a" }: { host: HostState; threadId?: string }) {
       return createElement(
         HostContext.Provider,
         { value: host },
-        createElement(HeaderSettle, { threadId: "a", projectId: "one", isCompactViewport: true }),
+        createElement(HeaderSettle, { threadId, projectId: "one", isCompactViewport: true }),
       );
     }
 
@@ -2119,6 +2143,21 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(host.actions.openNewThread.mock.calls[0], [
         { projectId: "one", focusPrompt: true },
       ]);
+    });
+
+    it("hides Settle for a root Captain and shows it for a Captain-origin crew child", async () => {
+      const host = hostState([
+        thread("captain", { originPluginId: "captain" }),
+        thread("captain-crew", { parentThreadId: "captain", originPluginId: "captain" }),
+      ]);
+      const captainSlot = renderSlot({ component: Header }, { host, threadId: "captain" });
+      await act(async () => {});
+      assert.equal(captainSlot.queryByRole("button", { name: "Settle" }), null);
+      cleanup();
+
+      const crewSlot = renderSlot({ component: Header }, { host, threadId: "captain-crew" });
+      await act(async () => {});
+      assert.ok(crewSlot.getByRole("button", { name: "Settle" }));
     });
   });
 
@@ -3341,6 +3380,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           title: "Nested crew task",
           projectId: "one",
           parentThreadId: "thr_c1",
+          originPluginId: "captain",
           indicator: "runtime",
         }),
         thread("thr_plain_one", { title: "Plain one", projectId: "one" }),
@@ -3379,6 +3419,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         ),
         ["thr_c1", "thr_crew_child", "thr_c2"],
       );
+      // Captain-origin crew child nests under thr_c1 and can be settled; root Captain cannot.
+      assert.equal(canSettleThread("thr_c1"), false);
+      assert.equal(canSettleThread("thr_crew_child"), true);
       assert.equal(captainsRegion.querySelectorAll(".gtd-project-group").length, 0);
       assert.ok(captainsRegion.querySelector("ul.gtd-project-group-rows"));
       // Code projects without Captains stay grouped, while the Captains project draws flat

@@ -227,7 +227,7 @@ function InboxList({
   const captainProjectIds = useMemo(() => {
     const ids = new Set<string>();
     for (const thread of threads) {
-      if (isLongLivedThread(thread) && thread.parentThreadId === null) ids.add(thread.projectId);
+      if (isLongLivedThread(thread)) ids.add(thread.projectId);
     }
     return ids;
   }, [threads]);

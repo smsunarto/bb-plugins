@@ -43,11 +43,24 @@ import { Item } from "./components/ui/item.tsx";
 const ARCHIVE_KEYS = ["bb--core/archive"];
 
 /**
- * Origin plugins whose threads stay open, as gtd-sidebar's lib/long-lived
- * lists them: the card offers no Settle there.
+ * Origin plugins whose root threads stay open, as gtd-sidebar's lib/long-lived
+ * lists them: the card offers no Settle there. Child threads with the same
+ * origin (such as Captain crew) are not long-lived and keep Settle.
  */
 const LONG_LIVED_ORIGIN_PLUGIN_IDS: ReadonlySet<string> = new Set(["captain"]);
 const LONG_LIVED_REASON = "Captain threads stay open";
+
+export function isLongLivedThread(thread: {
+  originPluginId?: string | null;
+  parentThreadId?: string | null;
+}): boolean {
+  const origin = thread.originPluginId;
+  return (
+    origin != null &&
+    LONG_LIVED_ORIGIN_PLUGIN_IDS.has(origin) &&
+    (thread.parentThreadId ?? null) === null
+  );
+}
 const PR_ICONS = { merged: "GitMerge", open: "GitPullRequest", closed: "GitPullRequestClosed" };
 const POLL_MS = 60_000;
 
@@ -284,17 +297,12 @@ function SettleButton({ threadId }: { threadId: string }) {
       live = false;
     };
   }, [sdk, readRequest]);
+  const thread = row ?? stored;
   const target = useMemo(
     () => (row ? rowTarget(row) : stored ? storedTarget(stored) : null),
     [row, stored],
   );
-  const origin = row?.originPluginId ?? stored?.originPluginId ?? null;
-  if (
-    target &&
-    target.archivedAt === null &&
-    origin !== null &&
-    LONG_LIVED_ORIGIN_PLUGIN_IDS.has(origin)
-  )
+  if (target && target.archivedAt === null && thread !== null && isLongLivedThread(thread))
     return <StaysOpenButton />;
   if (target && target.archivedAt === null)
     return <ArchiveButton target={target} onDone={() => setAsked((n) => n + 1)} />;

@@ -1,7 +1,8 @@
 // Captain integration for the sidebar.
 //
-// Shelf membership does not depend on Captain plugin availability: Captain-origin
-// threads (`isLongLivedThread`) always land on the Captains shelf from first paint,
+// Shelf membership does not depend on Captain plugin availability: root
+// Captain-origin threads (`isLongLivedThread`) always land on the Captains
+// shelf from first paint,
 // unioned with Captain's `captains` RPC ids when that answer exists (the RPC only
 // adds, never removes). Availability gates only the New Captain navigation row and
 // Captain RPCs, via one per-SDK cached read raced against `AbortSignal.timeout`

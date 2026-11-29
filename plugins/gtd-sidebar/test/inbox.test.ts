@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { buildInboxTree, createShelfArrivals, visibleInboxRows } from "../lib/inbox-tree.ts";
+import { isLongLivedThread } from "../lib/long-lived.ts";
 import {
   activeSectionFor,
   archiveAsksFirst,
@@ -324,55 +325,67 @@ describe("inbox families", () => {
   });
 
   it("suppresses unread dots on Captain parents and expanded crew rows alike", () => {
-    const captain = thread({ id: "captain", originPluginId: "captain", isUnread: false });
-    const crew = thread({
-      id: "crew",
-      parentThreadId: "captain",
-      originPluginId: "scott-tasks",
-      isUnread: true,
-    });
-    const grandchild = thread({
-      id: "grandchild",
-      parentThreadId: "crew",
-      originPluginId: "scott-tasks",
-      isUnread: true,
-    });
-    const tree = buildInboxTree([captain, crew, grandchild], active);
-    // Collapsed Captain row: no unread dot from crew.
-    assert.equal(visibleInboxRows(tree, new Set(["captain"]))[0]?.isUnread, false);
-    // Expanded Captain row: neither Captain nor its crew descendants show unread dots.
-    const expanded = visibleInboxRows(tree, new Set());
-    assert.deepEqual(
-      expanded.map((row) => [row.node.thread.id, row.isUnread]),
-      [
-        ["captain", false],
-        ["crew", false],
-        ["grandchild", false],
-      ],
-    );
+    for (const crewOrigin of ["scott-tasks", "captain"] as const) {
+      const captain = thread({ id: "captain", originPluginId: "captain", isUnread: false });
+      const crew = thread({
+        id: "crew",
+        parentThreadId: "captain",
+        originPluginId: crewOrigin,
+        isUnread: true,
+      });
+      const grandchild = thread({
+        id: "grandchild",
+        parentThreadId: "crew",
+        originPluginId: crewOrigin,
+        isUnread: true,
+      });
+      const threads = [captain, crew, grandchild];
+      const captainIds = new Set(threads.filter(isLongLivedThread).map((t) => t.id));
+      const tree = buildInboxTree(threads, active, "", { captainIds });
+      // Only the root Captain lands on Captains; crew nests under it even when captain-origin.
+      assert.deepEqual(
+        tree.map((node) => [node.thread.id, node.shelf]),
+        [["captain", "captains"]],
+      );
+      // Collapsed Captain row: no unread dot from crew.
+      assert.equal(visibleInboxRows(tree, new Set(["captain"]))[0]?.isUnread, false);
+      // Expanded Captain row: neither Captain nor its crew descendants show unread dots.
+      const expanded = visibleInboxRows(tree, new Set());
+      assert.deepEqual(
+        expanded.map((row) => [row.node.thread.id, row.isUnread]),
+        [
+          ["captain", false],
+          ["crew", false],
+          ["grandchild", false],
+        ],
+      );
 
-    // When the Captain itself has an unread response, it still shows unread while crew stay quiet.
-    const unreadCaptain = thread({ id: "captain", originPluginId: "captain", isUnread: true });
-    const unreadTree = buildInboxTree([unreadCaptain, crew], active);
-    assert.equal(visibleInboxRows(unreadTree, new Set(["captain"]))[0]?.isUnread, true);
-    assert.deepEqual(
-      visibleInboxRows(unreadTree, new Set()).map((row) => [row.node.thread.id, row.isUnread]),
-      [
-        ["captain", true],
-        ["crew", false],
-      ],
-    );
+      // When the Captain itself has an unread response, it still shows unread while crew stay quiet.
+      const unreadCaptain = thread({ id: "captain", originPluginId: "captain", isUnread: true });
+      const unreadTree = buildInboxTree([unreadCaptain, crew], active, "", { captainIds });
+      assert.equal(visibleInboxRows(unreadTree, new Set(["captain"]))[0]?.isUnread, true);
+      assert.deepEqual(
+        visibleInboxRows(unreadTree, new Set()).map((row) => [row.node.thread.id, row.isUnread]),
+        [
+          ["captain", true],
+          ["crew", false],
+        ],
+      );
 
-    // Live crew status (waiting-for-input, working) still rolls up to the Captain.
-    const blockedCrew = thread({
-      id: "crew",
-      parentThreadId: "captain",
-      originPluginId: "scott-tasks",
-      hasPendingInteraction: true,
-      indicator: "waiting-for-input",
-    });
-    const blockedTree = buildInboxTree([captain, blockedCrew], active);
-    assert.equal(visibleInboxRows(blockedTree, new Set(["captain"]))[0]?.statusThread, blockedCrew);
+      // Live crew status (waiting-for-input, working) still rolls up to the Captain.
+      const blockedCrew = thread({
+        id: "crew",
+        parentThreadId: "captain",
+        originPluginId: crewOrigin,
+        hasPendingInteraction: true,
+        indicator: "waiting-for-input",
+      });
+      const blockedTree = buildInboxTree([captain, blockedCrew], active, "", { captainIds });
+      assert.equal(
+        visibleInboxRows(blockedTree, new Set(["captain"]))[0]?.statusThread,
+        blockedCrew,
+      );
+    }
   });
 
   it("moves a quiet family into waiting while any subthread is working", () => {
