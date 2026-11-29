@@ -96,6 +96,8 @@ function rowChangedAt(row: CrewRow): number {
     ms(row.parentTask?.updatedAt),
     ms(row.updatedAt),
     ms(row.lastNotifyingComment?.createdAt),
+    // Captain's verdict, which may be newer than Tasks' copy of it.
+    ...row.fields.map((field) => ms(field.writtenAt)),
   );
 }
 

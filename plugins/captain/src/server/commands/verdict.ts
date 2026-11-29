@@ -124,6 +124,23 @@ async function prepareShipAsk(
   return { existing: null, prepared };
 }
 
+/**
+ * Captain's store holds the verdict; Tasks gets a copy. A copy that misses is
+ * retried by the check, woken here since no crew event may come to.
+ */
+async function recordVerdict(
+  deps: CommandDeps,
+  task: TrackerTask,
+  field: VerdictField,
+  value: string,
+  head: string | null,
+): Promise<string[]> {
+  const mirrorNote = await deps.issues.recordVerdict(task, field, value, head);
+  if (mirrorNote === null) return [];
+  deps.wakeCheck();
+  return [mirrorNote];
+}
+
 async function applyVerdict(
   deps: CommandDeps,
   captain: Captain,
@@ -137,9 +154,7 @@ async function applyVerdict(
   },
 ): Promise<{ items: Item[]; notes: string[] }> {
   const { field, value, head, reason, shipPlan } = args;
-  // Captain's store holds the verdict; Tasks gets a copy, retried by the check when it misses.
-  const mirrorNote = await deps.issues.recordVerdict(task, field, value, head);
-  const notes: string[] = mirrorNote === null ? [] : [mirrorNote];
+  const notes = await recordVerdict(deps, task, field, value, head);
   if (field === "review" && SHIP_READY_REVIEWS.has(value)) {
     const moveNote = await moveToInReview(deps, task, `${captain.name} Captain`);
     if (moveNote !== null) notes.push(moveNote);

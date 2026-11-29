@@ -152,13 +152,17 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     // Verdict copies Tasks missed, then the text of reports carried from Tasks; a few per pass.
     await deps.issues.mirrorPending(signal);
     signal?.throwIfAborted();
+    // Owned tasks' verdicts from before Captain kept them, read once per task.
+    await deps.issues.carryPending();
+    signal?.throwIfAborted();
     await deps.issues.fillFirstLines(signal);
     signal?.throwIfAborted();
     const busy =
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
       deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0 ||
-      deps.issues.owesMirrors();
+      deps.issues.owesMirrors() ||
+      deps.issues.owesCarries();
     return { busy, skipped };
   }
 

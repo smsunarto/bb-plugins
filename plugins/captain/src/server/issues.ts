@@ -27,8 +27,10 @@ import { TrackerError, type TrackerBackend, type TrackerFieldValue } from "./tra
  *
  * Verdicts are Captain's alone: `recordVerdict` writes the store, then copies
  * the field to Tasks, and `mirrorPending` retries a copy Tasks missed on each
- * check pass. Reads never take a verdict from Tasks; Tasks' fields are read
- * only by the backfills.
+ * check pass, with no limit. Tasks' fields are read once per task, for the
+ * verdicts it held before Captain kept them: from a crew read's rows, or by
+ * `carryPending` and `verdicts` for owned tasks (`issue_verdicts_carried`).
+ * Such a read never replaces a verdict on record.
  *
  * While crew still report with `bb tasks comment --notify-parent` and Tasks
  * still backs the tracker, each read first syncs from Tasks' `crewSnapshot`:
@@ -87,8 +89,9 @@ const ms = (iso: string): number => Date.parse(iso) || 0;
 const iso = (at: number): string => new Date(at).toISOString();
 const bindingKey = (threadId: string, taskId: string) => `${threadId} ${taskId}`;
 
-/** A failed backfill retries on its own after this, then every twice this, until it finishes. */
+/** A failed backfill retries on its own after this, the delay doubling per failure up to the cap. */
 export const ISSUE_BACKFILL_RETRY_MS = 1_000;
+export const ISSUE_BACKFILL_RETRY_MAX_MS = 60_000;
 /** How many tasks one pass reads comments of to fill report first lines. */
 const FIRST_LINE_TASKS_PER_PASS = 5;
 /** Failed comment reads after which a task's first lines wait for a reload. */
@@ -96,8 +99,8 @@ const FIRST_LINE_ATTEMPTS = 3;
 const FIRST_LINE_DEADLINE_MS = 5_000;
 /** How many owed verdict copies one pass sends to Tasks. */
 const MIRRORS_PER_PASS = 20;
-/** Refused copies of one verdict after which it waits for a reload. */
-const MIRROR_ATTEMPTS = 3;
+/** How many owned tasks one pass reads earlier verdicts of. */
+const CARRIES_PER_PASS = 50;
 
 function factsOf(row: TasksCrewRow): TaskFacts {
   const { task } = row;
@@ -206,10 +209,22 @@ function rowWrites(
   return writes;
 }
 
+/** A crew read's tasks whose earlier verdicts were never read: theirs come with the read. */
+function verdictCarries(store: Store, rows: readonly TasksCrewRow[], at: number): (() => void)[] {
+  const carried = store.carriedTaskIds([...new Set(rows.map((row) => row.task.id))]);
+  const owed = new Map<string, TasksCrewRow>();
+  for (const row of rows) if (!carried.has(row.task.id)) owed.set(row.task.id, row);
+  return [...owed.values()].map((row) => () => {
+    for (const verdict of trackerVerdicts(row.task, row.fields)) store.backfillVerdict(verdict, at);
+    store.markVerdictsCarried([row.task], at);
+  });
+}
+
 /**
- * Carry Tasks' attachments and newest notifying reports into Captain's
- * tables: three batched reads, then one transaction for what changed, none
- * when nothing did. Returns the bindings of every thread involved, as stored.
+ * Carry Tasks' attachments, newest notifying reports and, once per task, its
+ * earlier verdicts into Captain's tables: four batched reads, then one
+ * transaction for what changed, none when nothing did. Returns the bindings of
+ * every thread involved, as stored.
  */
 function carry(
   store: Store,
@@ -227,7 +242,7 @@ function carry(
   const reports = store.reportsByComment(
     rows.flatMap((row) => (row.lastNotifyingComment === null ? [] : [row.lastNotifyingComment.id])),
   );
-  const writes: (() => void)[] = [];
+  const writes: (() => void)[] = [...verdictCarries(store, rows, at)];
   const seen = new Set<string>();
   for (const row of rows) {
     const key = bindingKey(row.threadId, row.task.id);
@@ -343,59 +358,49 @@ async function readTrackerVerdicts(
 }
 
 /**
- * Copies of Captain's verdicts to the Tasks field, which Tasks keeps until it
- * is no longer the tracker. A copy Tasks refuses is retried on later passes
- * and left until a reload after `MIRROR_ATTEMPTS`, so it cannot hold back the
- * rest.
+ * Copies of Captain's verdicts to the Tasks field, kept while Tasks is the
+ * tracker. A copy is owed while its row's `mirrored_at` is null. Each copy
+ * re-reads the row when its turn comes, one at a time per task and field, and
+ * marks only the verdict it sent, so a newer verdict is copied on top.
  */
 function createVerdictMirrors(
   deps: Pick<IssuesDeps, "bb" | "store" | "tracker" | "fields" | "now">,
   disposed: () => boolean,
+  landed: () => void,
 ) {
-  /** Refused copies per `<task> <field>`. */
-  const failures = new Map<string, number>();
-  const keyOf = (verdict: IssueVerdict) => bindingKey(verdict.taskId, verdict.field);
+  const inFlight = new Map<string, Promise<void>>();
 
-  /** Owed copies, oldest first, past the ones Tasks has refused `MIRROR_ATTEMPTS` times. */
-  function owed(limit: number): IssueVerdict[] {
-    const given = [...failures.values()].filter((count) => count >= MIRROR_ATTEMPTS).length;
-    return deps.store
-      .unmirroredVerdicts(limit + given)
-      .filter((verdict) => (failures.get(keyOf(verdict)) ?? 0) < MIRROR_ATTEMPTS)
-      .slice(0, limit);
+  async function copyNow(taskId: string, field: string): Promise<void> {
+    const verdict = deps.store.owedVerdict(taskId, field);
+    if (verdict === null) return;
+    await deps.fields.ensure();
+    await deps.tracker.setField({ taskId, key: field, value: verdict.value, head: verdict.head });
+    if (disposed()) return;
+    if (deps.store.markVerdictMirrored(verdict, deps.now())) landed();
   }
 
-  /** Copy one verdict to Tasks; marks it copied unless a newer verdict replaced it meanwhile. Throws the tracker's error. */
-  async function copy(verdict: IssueVerdict): Promise<void> {
-    try {
-      await deps.fields.ensure();
-      await deps.tracker.setField({
-        taskId: verdict.taskId,
-        key: verdict.field,
-        value: verdict.value,
-        head: verdict.head,
-      });
-    } catch (error) {
-      failures.set(keyOf(verdict), (failures.get(keyOf(verdict)) ?? 0) + 1);
-      throw error;
-    }
-    failures.delete(keyOf(verdict));
-    deps.store.markVerdictMirrored(verdict, deps.now());
+  /** Copy the current verdict of this task and field, after any copy of it in flight. Throws the tracker's error. */
+  function copy(taskId: string, field: string): Promise<void> {
+    const key = bindingKey(taskId, field);
+    const next = (inFlight.get(key) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => copyNow(taskId, field));
+    inFlight.set(key, next);
+    const clear = () => {
+      if (inFlight.get(key) === next) inFlight.delete(key);
+    };
+    next.then(clear, clear);
+    return next;
   }
 
   return {
     copy,
-    /** Send Tasks the copies it still owes, a few per call; a missed deadline ends the call. Never throws. */
+    /** Send Tasks the copies it owes, oldest first and a few per call; the first failure ends the call. Never throws. */
     async pending(signal?: AbortSignal): Promise<void> {
       try {
-        for (const verdict of owed(MIRRORS_PER_PASS)) {
-          if (signal?.aborted) return;
-          await copy(verdict).catch((error: unknown) => {
-            if (!(error instanceof TrackerError) || error.timedOut) throw error;
-            deps.bb.log.warn(
-              `${verdict.taskKey} ${verdict.field} not copied to Tasks: ${error.message}`,
-            );
-          });
+        for (const verdict of deps.store.unmirroredVerdicts(MIRRORS_PER_PASS)) {
+          if (signal?.aborted || disposed()) return;
+          await copy(verdict.taskId, verdict.field);
         }
       } catch (error) {
         if (!disposed() && !signal?.aborted) {
@@ -403,10 +408,10 @@ function createVerdictMirrors(
         }
       }
     },
-    /** Whether Tasks still owes a copy `pending` will try again. */
+    /** Whether Tasks still owes a verdict copy. */
     owes(): boolean {
       try {
-        return owed(1).length > 0;
+        return deps.store.unmirroredVerdicts(1).length > 0;
       } catch {
         return false;
       }
@@ -414,9 +419,184 @@ function createVerdictMirrors(
   };
 }
 
+/**
+ * Reads of an owned task's verdicts from before Captain kept them, once per
+ * task: a task is owed one from when an owner is recorded until the read
+ * lands. Tasks a crew read covers carry theirs from that read instead.
+ */
+function createVerdictCarries(
+  deps: Pick<IssuesDeps, "bb" | "store" | "tracker" | "now">,
+  disposed: () => boolean,
+  carried: () => void,
+) {
+  let running: Promise<void> | null = null;
+
+  async function carryTasks(tasks: readonly TaskRef[]): Promise<void> {
+    if (tasks.length === 0) return;
+    const verdicts = await readTrackerVerdicts(deps.tracker, tasks);
+    if (disposed()) return;
+    const at = deps.now();
+    // A task Tasks holds nothing for is marked too, so it is not read again.
+    deps.store.transaction(() => {
+      for (const verdict of verdicts) deps.store.backfillVerdict(verdict, at);
+      deps.store.markVerdictsCarried(tasks, at);
+    });
+    carried();
+  }
+
+  return {
+    /** Read the earlier verdicts of these tasks unless they were read already. Throws the tracker's error. */
+    async carry(tasks: readonly TaskRef[]): Promise<void> {
+      const done = deps.store.carriedTaskIds(tasks.map((task) => task.id));
+      await carryTasks(tasks.filter((task) => !done.has(task.id)));
+    },
+    /** Read the owed tasks' earlier verdicts, a batch per call, one call at a time. Never throws. */
+    pending(): Promise<void> {
+      running ??= (async () => {
+        try {
+          await carryTasks(deps.store.owedVerdictCarries(CARRIES_PER_PASS));
+        } catch (error) {
+          if (!disposed())
+            deps.bb.log.warn(`earlier verdicts not read: ${(error as Error).message}`);
+        } finally {
+          running = null;
+        }
+      })();
+      return running;
+    },
+    /** Whether an owned task's earlier verdicts are still to be read. */
+    owes(): boolean {
+      try {
+        return deps.store.owedVerdictCarries(1).length > 0;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+/** One Tasks crew read and the bindings of its threads as stored after it. */
+type Synced = { rows: TasksCrewRow[]; bindings: IssueThread[] };
+
+/**
+ * A changed-since read, plus the tasks whose verdict Captain wrote after
+ * `changedSince` though Tasks reports them unchanged, as when the copy to
+ * Tasks missed: one more read of just their threads.
+ */
+async function withVerdictChanges(
+  store: Store,
+  sync: (
+    threadIds: readonly string[],
+    changedSince?: string,
+    signal?: AbortSignal,
+  ) => Promise<Synced>,
+  threadIds: readonly string[],
+  changedSince: string,
+  read: Synced,
+  signal: AbortSignal | undefined,
+): Promise<Synced> {
+  const wanted = new Set(threadIds);
+  const shown = new Set(read.rows.map((row) => row.task.id));
+  // From the store: a changed-since read returns no bindings for threads Tasks reports unchanged.
+  const unshown = store
+    .issueThreadsOf(threadIds)
+    .filter(
+      (binding) =>
+        wanted.has(binding.threadId) &&
+        binding.liveStatus !== DETACHED &&
+        !shown.has(binding.taskId),
+    );
+  const cutoff = ms(changedSince);
+  const changed = new Set(
+    [...store.verdictsOf(unshown.map((binding) => binding.taskId))].flatMap(([taskId, list]) =>
+      list.some((verdict) => ms(verdict.writtenAt) > cutoff) ? [taskId] : [],
+    ),
+  );
+  if (changed.size === 0) return read;
+  const threads = [...new Set(unshown.filter((b) => changed.has(b.taskId)).map((b) => b.threadId))];
+  const more = await sync(threads, undefined, signal);
+  const reread = new Set(threads);
+  return {
+    rows: [...read.rows, ...more.rows.filter((row) => changed.has(row.task.id))],
+    bindings: [
+      ...read.bindings.filter((binding) => !reread.has(binding.threadId)),
+      ...more.bindings,
+    ],
+  };
+}
+
+/** First lines of reports carried from Tasks without their text, read a few tasks per call. */
+function createFirstLines(
+  deps: Pick<IssuesDeps, "bb" | "store" | "tracker" | "firstLineDeadlineMs">,
+  disposed: () => boolean,
+) {
+  const firstLineDeadlineMs = deps.firstLineDeadlineMs ?? FIRST_LINE_DEADLINE_MS;
+  /** Failed comment reads per task. */
+  const lineFailures = new Map<string, number>();
+
+  /** Read one task's comments under the first-line deadline; null when the read failed. */
+  async function commentsFor(taskId: string, signal: AbortSignal | undefined) {
+    try {
+      const comments = await withDeadline(
+        (sig) => deps.tracker.listComments(taskId, sig),
+        firstLineDeadlineMs,
+        signal,
+      );
+      lineFailures.delete(taskId);
+      return { comments, stop: false };
+    } catch (error) {
+      lineFailures.set(taskId, (lineFailures.get(taskId) ?? 0) + 1);
+      if (!signal?.aborted) {
+        deps.bb.log.warn(`report first lines for ${taskId} not read: ${(error as Error).message}`);
+      }
+      // A Tasks that refused one task may answer the next; one that missed a deadline will not.
+      const refused = error instanceof TrackerError && !error.timedOut;
+      return { comments: null, stop: !refused };
+    }
+  }
+
+  return {
+    /**
+     * Read the first line of reports carried without one, newest first and a
+     * few tasks per call, each read under a deadline; a read that misses it
+     * ends the call. A task whose comments fail to read is retried on later
+     * calls, and left until a reload after `FIRST_LINE_ATTEMPTS`, so it
+     * cannot hold back newer reports. Never throws.
+     */
+    async fill(signal?: AbortSignal): Promise<void> {
+      try {
+        const given = [...lineFailures].flatMap(([taskId, failures]) =>
+          failures >= FIRST_LINE_ATTEMPTS ? [taskId] : [],
+        );
+        const byTask = new Map<string, CrewReport[]>();
+        for (const report of deps.store.reportsWithoutFirstLine(50, given)) {
+          byTask.set(report.taskId, [...(byTask.get(report.taskId) ?? []), report]);
+        }
+        for (const [taskId, reports] of [...byTask].slice(0, FIRST_LINE_TASKS_PER_PASS)) {
+          if (signal?.aborted) return;
+          const { comments, stop } = await commentsFor(taskId, signal);
+          if (signal?.aborted || stop) return;
+          if (comments === null) continue;
+          const bodies = new Map(comments.map((comment) => [comment.id, comment.body]));
+          deps.store.transaction(() => {
+            for (const report of reports) {
+              // A comment Tasks no longer has gets an empty line, so it is not read again.
+              const body = bodies.get(report.commentId ?? "") ?? "";
+              deps.store.setReportFirstLine(report.id, firstLine(body));
+            }
+          });
+        }
+      } catch (error) {
+        if (!disposed() && !signal?.aborted) {
+          deps.bb.log.warn(`report first lines not read: ${(error as Error).message}`);
+        }
+      }
+    },
+  };
+}
+
 export function createIssues(deps: IssuesDeps) {
   const retryMs = deps.backfillRetryMs ?? ISSUE_BACKFILL_RETRY_MS;
-  const firstLineDeadlineMs = deps.firstLineDeadlineMs ?? FIRST_LINE_DEADLINE_MS;
   let running: Promise<void> | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let failures = 0;
@@ -425,9 +605,17 @@ export function createIssues(deps: IssuesDeps) {
   /** Each Captain bind's sequence number, by `<thread> <task>`, so a read begun before it leaves it alone. */
   let binds = 0;
   const boundAt = new Map<string, number>();
-  /** Failed comment reads per task, for `fillFirstLines`. */
-  const lineFailures = new Map<string, number>();
-  const mirrors = createVerdictMirrors(deps, () => disposed);
+  const mirrors = createVerdictMirrors(
+    deps,
+    () => disposed,
+    () => refreshReads(),
+  );
+  const carries = createVerdictCarries(
+    deps,
+    () => disposed,
+    () => refreshReads(),
+  );
+  const firstLines = createFirstLines(deps, () => disposed);
   deps.bb.onDispose(() => {
     disposed = true;
     if (retry !== null) clearTimeout(retry);
@@ -460,30 +648,17 @@ export function createIssues(deps: IssuesDeps) {
   }
 
   /**
-   * Read Tasks once for everything it held: every crew thread's attachments,
-   * newest report and task verdicts, then the verdicts of owned tasks no crew
-   * thread is on. The writes and the done marker commit together.
+   * Read Tasks once for every crew thread's attachments, newest report and
+   * task verdicts. The writes and the done marker commit together. Owned
+   * tasks no crew thread is on owe their verdicts to `carries`.
    */
   async function backfill(): Promise<void> {
     const { store } = deps;
     const threadIds = store.allCrewThreadIds();
     const rows = threadIds.length === 0 ? [] : await deps.tasks.crewSnapshot(threadIds);
-    const covered = new Set(rows.map((row) => row.task.id));
-    const owned = await readTrackerVerdicts(
-      deps.tracker,
-      store
-        .allTaskOwners()
-        .filter((owner) => !covered.has(owner.taskId))
-        .map((owner) => ({ id: owner.taskId, key: owner.taskKey })),
-    );
-    const crewVerdicts = new Map<string, IssueVerdict[]>();
-    for (const row of rows) crewVerdicts.set(row.task.id, trackerVerdicts(row.task, row.fields));
     const at = deps.now();
     store.transaction(() => {
       carry(store, rows, { source: "backfill", full: [], boundSince: () => false }, at);
-      for (const verdict of [...[...crewVerdicts.values()].flat(), ...owned]) {
-        store.backfillVerdict(verdict, at);
-      }
       store.setIssueBackfilled(at);
     });
   }
@@ -494,6 +669,7 @@ export function createIssues(deps: IssuesDeps) {
       failures = 0;
       lastError = null;
       refreshReads();
+      void carries.pending();
     } catch (error) {
       if (disposed) return;
       failures += 1;
@@ -505,7 +681,7 @@ export function createIssues(deps: IssuesDeps) {
           retry = null;
           void ensure();
         },
-        retryMs * Math.min(2, failures),
+        Math.min(ISSUE_BACKFILL_RETRY_MAX_MS, retryMs * 2 ** (failures - 1)),
       );
     } finally {
       running = null;
@@ -513,14 +689,14 @@ export function createIssues(deps: IssuesDeps) {
   };
 
   /**
-   * Start a backfill run unless one runs or it has finished; a reader's call
-   * runs a scheduled retry now. Resolves once that run settles; never rejects.
+   * Start a backfill run unless one runs, one waits on its retry delay, or it
+   * has finished; the retry timer is the only clock. Resolves once a run it
+   * started settles; never rejects.
    */
   function ensure(): Promise<void> {
     if (disposed || backfilled()) return Promise.resolve();
     if (running !== null) return running;
-    if (retry !== null) clearTimeout(retry);
-    retry = null;
+    if (retry !== null) return Promise.resolve();
     running = run();
     return running;
   }
@@ -542,7 +718,7 @@ export function createIssues(deps: IssuesDeps) {
     threadIds: readonly string[],
     changedSince?: string,
     signal?: AbortSignal,
-  ): Promise<{ rows: TasksCrewRow[]; bindings: IssueThread[] }> {
+  ): Promise<Synced> {
     if (threadIds.length === 0) return { rows: [], bindings: [] };
     const began = binds;
     const rows = await deps.tasks.crewSnapshot(threadIds, changedSince, signal);
@@ -560,32 +736,14 @@ export function createIssues(deps: IssuesDeps) {
     return { rows, bindings };
   }
 
-  /** Read one task's comments under the first-line deadline; null when the read failed. */
-  async function commentsFor(taskId: string, signal: AbortSignal | undefined) {
-    try {
-      const comments = await withDeadline(
-        (sig) => deps.tracker.listComments(taskId, sig),
-        firstLineDeadlineMs,
-        signal,
-      );
-      lineFailures.delete(taskId);
-      return { comments, stop: false };
-    } catch (error) {
-      lineFailures.set(taskId, (lineFailures.get(taskId) ?? 0) + 1);
-      if (!signal?.aborted) {
-        deps.bb.log.warn(`report first lines for ${taskId} not read: ${(error as Error).message}`);
-      }
-      // A Tasks that refused one task may answer the next; one that missed a deadline will not.
-      const refused = error instanceof TrackerError && !error.timedOut;
-      return { comments: null, stop: !refused };
-    }
-  }
-
   return {
     ensure,
     ready,
     mirrorPending: mirrors.pending,
     owesMirrors: mirrors.owes,
+    carryPending: carries.pending,
+    fillFirstLines: firstLines.fill,
+    owesCarries: carries.owes,
     /** Record that Captain attached `threadId` to a task; every Captain attach comes through here. */
     bind(binding: IssueThread): void {
       deps.store.bindIssueThread(binding);
@@ -610,33 +768,34 @@ export function createIssues(deps: IssuesDeps) {
       signal?: AbortSignal,
     ): Promise<CrewRow[]> {
       await ready();
-      const { rows, bindings } = await sync(threadIds, changedSince, signal);
+      const read = await sync(threadIds, changedSince, signal);
+      const { rows, bindings } =
+        changedSince === undefined
+          ? read
+          : await withVerdictChanges(deps.store, sync, threadIds, changedSince, read, signal);
       const facts = new Map<string, TaskFacts>();
       for (const row of rows) facts.set(row.task.id, factsOf(row));
       return join(deps.store, threadIds, bindings, facts);
     },
-    /** These tasks' verdicts, by task id, once the backfill has filled them. */
-    async verdicts(taskIds: readonly string[]): Promise<Map<string, TrackerFieldValue[]>> {
-      await ready();
-      const byTask = new Map<string, TrackerFieldValue[]>();
-      for (const [taskId, list] of deps.store.verdictsOf(taskIds)) {
-        byTask.set(taskId, list.map(toFieldValue));
-      }
-      return byTask;
-    },
     /**
-     * Carry these tasks' verdicts from Tasks where none is on record, as when
-     * a Captain comes to own a task it never ran crew on; a verdict Captain
-     * recorded stays as it is. Throws the tracker's error.
+     * These tasks' verdicts, by task id, reading first the earlier verdicts of
+     * any not read yet. A task whose read fails is in `unknown`, so a caller
+     * can hold it back rather than show it with verdicts missing.
      */
-    async backfillVerdicts(tasks: readonly TaskRef[]): Promise<void> {
-      const verdicts = await readTrackerVerdicts(deps.tracker, tasks);
-      if (verdicts.length === 0) return;
-      const at = deps.now();
-      deps.store.transaction(() => {
-        for (const verdict of verdicts) deps.store.backfillVerdict(verdict, at);
+    async verdicts(
+      tasks: readonly TaskRef[],
+    ): Promise<{ verdicts: Map<string, TrackerFieldValue[]>; unknown: Set<string> }> {
+      const unknown = new Set<string>();
+      await carries.carry(tasks).catch((error: unknown) => {
+        if (!(error instanceof TrackerError)) throw error;
+        const done = deps.store.carriedTaskIds(tasks.map((task) => task.id));
+        for (const task of tasks) if (!done.has(task.id)) unknown.add(task.id);
       });
-      refreshReads();
+      const verdicts = new Map<string, TrackerFieldValue[]>();
+      for (const [taskId, list] of deps.store.verdictsOf(tasks.map((task) => task.id))) {
+        verdicts.set(taskId, list.map(toFieldValue));
+      }
+      return { verdicts, unknown };
     },
     /**
      * Record a verdict, then copy it to Tasks. The store is the record: a copy
@@ -656,53 +815,12 @@ export function createIssues(deps: IssuesDeps) {
         at,
       );
       refreshReads();
-      const recorded = deps.store
-        .verdictsOf([task.id])
-        .get(task.id)
-        ?.find((verdict) => verdict.field === field);
-      if (recorded === undefined) return null;
       try {
-        await mirrors.copy(recorded);
+        await mirrors.copy(task.id, field);
         return null;
       } catch (error) {
         if (!(error instanceof TrackerError)) throw error;
         return `warning: ${task.key} ${field} not copied to Tasks yet; the next check retries: ${error.message}`;
-      }
-    },
-    /**
-     * Read the first line of reports carried without one, newest first and a
-     * few tasks per call, each read under a deadline; a read that misses it
-     * ends the call. A task whose comments fail to read is retried on later
-     * calls, and left until a reload after `FIRST_LINE_ATTEMPTS`, so it
-     * cannot hold back newer reports. Never throws.
-     */
-    async fillFirstLines(signal?: AbortSignal): Promise<void> {
-      try {
-        const given = [...lineFailures].flatMap(([taskId, failures]) =>
-          failures >= FIRST_LINE_ATTEMPTS ? [taskId] : [],
-        );
-        const byTask = new Map<string, CrewReport[]>();
-        for (const report of deps.store.reportsWithoutFirstLine(50, given)) {
-          byTask.set(report.taskId, [...(byTask.get(report.taskId) ?? []), report]);
-        }
-        for (const [taskId, reports] of [...byTask].slice(0, FIRST_LINE_TASKS_PER_PASS)) {
-          if (signal?.aborted) return;
-          const { comments, stop } = await commentsFor(taskId, signal);
-          if (signal?.aborted || stop) return;
-          if (comments === null) continue;
-          const bodies = new Map(comments.map((comment) => [comment.id, comment.body]));
-          deps.store.transaction(() => {
-            for (const report of reports) {
-              // A comment Tasks no longer has gets an empty line, so it is not read again.
-              const body = bodies.get(report.commentId ?? "") ?? "";
-              deps.store.setReportFirstLine(report.id, firstLine(body));
-            }
-          });
-        }
-      } catch (error) {
-        if (!disposed && !signal?.aborted) {
-          deps.bb.log.warn(`report first lines not read: ${(error as Error).message}`);
-        }
       }
     },
   };

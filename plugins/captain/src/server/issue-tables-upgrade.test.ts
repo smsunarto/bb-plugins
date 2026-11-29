@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { MIGRATIONS, NOTICE } from "./store.ts";
 import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
 
@@ -109,7 +109,7 @@ async function observe(host: CaptainHost, captainId: string, taskKey: string) {
   };
 }
 
-const ISSUE_TABLES = ["issue_threads", "issue_verdicts", "crew_reports"];
+const ISSUE_TABLES = ["issue_threads", "issue_verdicts", "crew_reports", "issue_verdicts_carried"];
 
 /**
  * Reload Captain onto a data.db at the schema before the issue tables: they,
@@ -119,7 +119,7 @@ const ISSUE_TABLES = ["issue_threads", "issue_verdicts", "crew_reports"];
  */
 async function upgradeFromMain(host: CaptainHost): Promise<void> {
   const db = host.bb.storage.database();
-  for (const table of ISSUE_TABLES) db.exec(`DROP TABLE ${table}`);
+  for (const table of ISSUE_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
   db.prepare("DELETE FROM _bb_migrations WHERE id >= ?").run(
     MIGRATIONS.findIndex((sql) => sql.startsWith("CREATE TABLE issue_threads")),
   );
@@ -200,10 +200,13 @@ describe("upgrading a Captain with in-flight work onto the issue tables", () => 
     expect(host.server.store.verdictsOf([host.tasks.tasks[0]!.id]).size).toBe(0);
 
     host.tasks.down = false;
-    // The next read runs the backfill again at once, ahead of its own retry.
+    // The backfill retries on its own timer; reads wait it out rather than add attempts.
+    await vi.waitFor(() => expect(host.server.store.issueBackfilled()).toBe(true), {
+      timeout: 3_000,
+      interval: 50,
+    });
     host.setNow(40_000 + 60_000);
     const status = await as(["status", "--json"]);
-    expect(host.server.store.issueBackfilled()).toBe(true);
     expect(JSON.parse(status.stdout)).toMatchObject({
       counts: { ready: 1, idle: 1 },
       rows: [expect.objectContaining({ state: "ready", head: HEAD_SHA })],

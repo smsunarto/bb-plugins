@@ -300,6 +300,19 @@ export const MIGRATIONS: readonly string[] = [
   "CREATE INDEX crew_reports_by_thread ON crew_reports (thread_id, notify, task_id, created_at)",
   `CREATE INDEX crew_reports_unread ON crew_reports (first_line, id)
    WHERE first_line IS NULL AND comment_id IS NOT NULL`,
+  // Whether a task's verdicts from before Captain kept them were read from the
+  // tracker: one row per task Captain owns or runs crew on, `carried_at` null
+  // until the read lands. Every owner records a row; tasks owned before this
+  // table owe theirs from here.
+  `CREATE TABLE issue_verdicts_carried (
+    task_id TEXT PRIMARY KEY,
+    task_key TEXT NOT NULL,
+    carried_at INTEGER
+  )`,
+  `CREATE INDEX issue_verdicts_uncarried ON issue_verdicts_carried (task_id)
+   WHERE carried_at IS NULL`,
+  `INSERT INTO issue_verdicts_carried (task_id, task_key)
+   SELECT task_id, MIN(task_key) FROM task_owners GROUP BY task_id`,
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);
@@ -815,6 +828,26 @@ function prepareIssueStatements(db: Database) {
     unmirrored: db.prepare<[number], IssueVerdictRecord>(
       "SELECT * FROM issue_verdicts WHERE mirrored_at IS NULL ORDER BY recorded_at LIMIT ?",
     ),
+    owedVerdict: db.prepare<[string, string], IssueVerdictRecord>(
+      "SELECT * FROM issue_verdicts WHERE task_id = ? AND field = ? AND mirrored_at IS NULL",
+    ),
+    oweCarry: db.prepare(
+      `INSERT INTO issue_verdicts_carried (task_id, task_key) VALUES (?, ?)
+       ON CONFLICT (task_id) DO NOTHING`,
+    ),
+    markCarried: db.prepare(
+      `INSERT INTO issue_verdicts_carried (task_id, task_key, carried_at) VALUES (?, ?, ?)
+       ON CONFLICT (task_id) DO UPDATE SET carried_at = excluded.carried_at
+       WHERE issue_verdicts_carried.carried_at IS NULL`,
+    ),
+    carriedOf: db.prepare<[string], { task_id: string }>(
+      `SELECT task_id FROM issue_verdicts_carried
+       WHERE task_id ${IN_IDS} AND carried_at IS NOT NULL`,
+    ),
+    owedCarries: db.prepare<[number], { task_id: string; task_key: string }>(
+      `SELECT task_id, task_key FROM issue_verdicts_carried
+       WHERE carried_at IS NULL ORDER BY task_id LIMIT ?`,
+    ),
     markMirrored: db.prepare(
       `UPDATE issue_verdicts SET mirrored_at = ?
        WHERE task_id = ? AND field = ? AND value = ? AND head IS ? AND written_at = ?`,
@@ -832,7 +865,7 @@ function prepareIssueStatements(db: Database) {
        ON CONFLICT (comment_id) DO UPDATE SET delivery_state = excluded.delivery_state,
          delivery_reason = excluded.delivery_reason,
          delivery_updated_at = excluded.delivery_updated_at
-       WHERE NOT (crew_reports.delivery_state IN ('delivered', 'undeliverable')
+       WHERE NOT (COALESCE(crew_reports.delivery_state, '') IN ('delivered', 'undeliverable')
            AND excluded.delivery_state IS NOT 'delivered'
            AND excluded.delivery_state IS NOT 'undeliverable')
          AND (crew_reports.delivery_state IS NOT excluded.delivery_state
@@ -1148,6 +1181,23 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     unmirroredVerdicts(limit: number): IssueVerdict[] {
       return issue.unmirrored.all(limit).map(toVerdict);
     },
+    /** The verdict of this task and field while the tracker has no copy of it, else null. */
+    owedVerdict(taskId: string, field: string): IssueVerdict | null {
+      const row = issue.owedVerdict.get(taskId, field);
+      return row === undefined ? null : toVerdict(row);
+    },
+    /** The ids among these whose verdicts from before Captain kept them have been read. */
+    carriedTaskIds(taskIds: readonly string[]): Set<string> {
+      return new Set(issue.carriedOf.all(idList(taskIds)).map((row) => row.task_id));
+    },
+    /** Tasks whose earlier verdicts are still to be read from the tracker, a few at a time. */
+    owedVerdictCarries(limit: number): { id: string; key: string }[] {
+      return issue.owedCarries.all(limit).map((row) => ({ id: row.task_id, key: row.task_key }));
+    },
+    /** Record that these tasks' earlier verdicts were read; with `backfillVerdict`, in one transaction. */
+    markVerdictsCarried(tasks: readonly { id: string; key: string }[], at: number): void {
+      for (const task of tasks) issue.markCarried.run(task.id, task.key, at);
+    },
     /** The tracker took this verdict; false when a newer one replaced it meanwhile. */
     markVerdictMirrored(verdict: IssueVerdict, at: number): boolean {
       return (
@@ -1232,6 +1282,8 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         `INSERT INTO task_owners (captain_id, task_id, task_key, source, recorded_at)
          VALUES (?, ?, ?, ?, ?) ON CONFLICT (captain_id, task_id) DO NOTHING`,
       ).run(owner.captainId, owner.taskId, owner.taskKey, owner.source, owner.at);
+      // A task Captain comes to own may hold verdicts from before; it owes a read of them.
+      issue.oweCarry.run(owner.taskId, owner.taskKey);
     },
     /** The ids of the tasks a Captain owns. */
     ownedTaskIds(captainId: string): Set<string> {

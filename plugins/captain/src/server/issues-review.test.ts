@@ -2,14 +2,13 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { activeTasksTag, crewTag } from "../contract/rpc.ts";
 import { createIssues } from "./issues.ts";
-import { TrackerError } from "./tracker.ts";
 import { MIGRATIONS, NOTICE, openStore } from "./store.ts";
 import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
 
 /** Repros from BBP-169 review round 1, one per finding. */
 
 const HEAD = "d".repeat(40);
-const ISSUE_TABLES = ["issue_threads", "issue_verdicts", "crew_reports"];
+const ISSUE_TABLES = ["issue_threads", "issue_verdicts", "crew_reports", "issue_verdicts_carried"];
 const FIRST_ISSUE_MIGRATION = MIGRATIONS.findIndex((sql) =>
   sql.startsWith("CREATE TABLE issue_threads"),
 );
@@ -25,7 +24,7 @@ async function reviewHost() {
 /** Put the store back at the schema before the issue tables, then reload so it migrates and backfills. */
 async function upgradeFromMain(host: CaptainHost, before?: () => void): Promise<void> {
   const db = host.bb.storage.database();
-  for (const table of ISSUE_TABLES) db.exec(`DROP TABLE ${table}`);
+  for (const table of ISSUE_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
   db.prepare("DELETE FROM _bb_migrations WHERE id >= ?").run(FIRST_ISSUE_MIGRATION);
   db.prepare("DELETE FROM notices WHERE key = ?").run(NOTICE.issueBackfill);
   before?.();
@@ -286,7 +285,9 @@ describe("M5: issue table reads use their indexes", () => {
         prepare.mock.calls
           .map(([sql]) => String(sql))
           .filter((sql) =>
-            /^\s*SELECT\b[\s\S]*\bFROM (?:crew_reports|issue_threads|issue_verdicts)\b/u.test(sql),
+            /^\s*SELECT\b[\s\S]*\bFROM (?:crew_reports|issue_threads|issue_verdicts|issue_verdicts_carried)\b/u.test(
+              sql,
+            ),
           ),
       ),
     ];
@@ -315,7 +316,9 @@ describe("M5: issue table reads use their indexes", () => {
       if (scan === null || scan[1] === "json_each") return false;
       return scan[2] === undefined || !partial.has(scan[2]);
     };
-    expect(partial).toEqual(new Set(["issue_verdicts_unmirrored", "crew_reports_unread"]));
+    expect(partial).toEqual(
+      new Set(["issue_verdicts_unmirrored", "crew_reports_unread", "issue_verdicts_uncarried"]),
+    );
     for (const { sql, plan } of plans) {
       expect(plan.filter(scans), sql).toEqual([]);
     }
@@ -408,6 +411,8 @@ describe("round 1 follow-ups: a backfill fills gaps and never replaces Captain's
     await host.server.ownersReady;
     expect(host.server.store.taskOwnerBackfilled()).toBe(false);
     expect(host.server.store.ownedTaskIds(captainId).has(placed.id)).toBe(true);
+    // The owner owes a read of its earlier verdicts, which the next check makes.
+    await host.server.check.pass();
     expect(
       host.server.store
         .verdictsOf([placed.id])
@@ -417,46 +422,7 @@ describe("round 1 follow-ups: a backfill fills gaps and never replaces Captain's
   });
 });
 
-describe("round 1 follow-ups: one refused copy does not hold back the rest", () => {
-  test("mirrorPending skips a verdict Tasks refuses and copies the next", async () => {
-    const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
-    onTestFinished(() => harness.lifecycle.dispose());
-    const store = openStore(bb);
-    for (const [at, taskId] of [
-      [1, "task_gone"],
-      [2, "task_ok"],
-    ] as const) {
-      store.putVerdict(
-        {
-          taskId,
-          taskKey: taskId,
-          field: "review",
-          value: "passed",
-          head: HEAD,
-          writtenAt: new Date(at).toISOString(),
-        },
-        at,
-      );
-    }
-    const setField = vi.fn(async (input: { taskId: string }) => {
-      if (input.taskId === "task_gone") {
-        throw new TrackerError("task_not_found", { cause: null, timedOut: false });
-      }
-      return null;
-    });
-    const issues = createIssues({
-      bb,
-      store,
-      tasks: { crewSnapshot: async () => [] },
-      tracker: { getTaskFields: async () => new Map(), listComments: async () => [], setField },
-      fields: { ensure: async () => undefined },
-      now: () => 10,
-    } as never);
-    await issues.mirrorPending();
-    expect(store.unmirroredVerdicts(10).map((v) => v.taskId)).toEqual(["task_gone"]);
-    expect(issues.owesMirrors()).toBe(true);
-  });
-
+describe("round 1 follow-ups: an owed copy keeps the check busy", () => {
   test("a check pass with an owed copy counts as busy, so the next pass comes soon", async () => {
     const { host, as } = await reviewHost();
     host.addTask("BBPLUGINS-1", { status: "todo" });

@@ -111,11 +111,13 @@ async function readCaptainTasks(
       ? settledWithin(owners.ensure(), OWNERS_WAIT_MS)
       : (void owners.ensure().catch(() => undefined), Promise.resolve()),
   ]);
-  const owned = ownedOf(deps, captainId, read.tasks);
-  const [fields, joined] = await Promise.all([
-    deps.issues.verdicts(owned.map((task) => task.id)),
+  const mine = ownedOf(deps, captainId, read.tasks);
+  const [{ verdicts: fields, unknown }, joined] = await Promise.all([
+    deps.issues.verdicts(mine),
     crew,
   ]);
+  // A task whose earlier verdicts could not be read yet is held back, not shown as not ready.
+  const owned = unknown.size === 0 ? mine : mine.filter((task) => !unknown.has(task.id));
   const crewOf = crewByTask(joined.crew);
   const rank = scope === "active" ? activeRankOf : rankOf;
   const ranked = owned
