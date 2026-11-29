@@ -32,6 +32,27 @@ export function todoArgsFromEvent(row: Event): Record<string, unknown> | null {
   return item.arguments ?? null;
 }
 
+/** `state` after `rows`: each todo call replayed, and a completed context clear empties it. */
+function replayRows(state: TaskState, rows: readonly Event[]): TaskState {
+  let next = state;
+  for (const row of rows) {
+    const cleared =
+      row.type === "system/operation" &&
+      row.data.operation === "context_clear" &&
+      row.data.status === "completed";
+    const args = cleared ? null : todoArgsFromEvent(row);
+    if (cleared) next = { tasks: [], nextId: 1 };
+    else if (args) next = replayTodoArgs([args], next);
+  }
+  return next;
+}
+
+/** Whether `page` begins with the cached cursor event, so the cached state still applies. */
+function startsAt(page: readonly Event[], anchor: { seq: number; id: string }): boolean {
+  const first = page[0];
+  return first?.id === anchor.id && first.seq === anchor.seq;
+}
+
 export function itemsFromTasks(tasks: readonly Task[]): TodoSnapshot["items"] {
   const items: TodoSnapshot["items"] = [];
   for (const task of tasks) {
@@ -85,8 +106,7 @@ export function createTodoReader(bb: BbPluginApi) {
       });
       const fullPage = page.length >= PAGE_SIZE;
       if (anchor) {
-        const first = page[0];
-        if (first?.id !== anchor.id || first.seq !== anchor.seq) {
+        if (!startsAt(page, anchor)) {
           // History was rewritten: rebuild from the start.
           state = { tasks: [], nextId: 1 };
           cursor = undefined;
@@ -98,18 +118,7 @@ export function createTodoReader(bb: BbPluginApi) {
         anchor = undefined;
         page = page.slice(1);
       }
-      for (const row of page) {
-        if (
-          row.type === "system/operation" &&
-          row.data.operation === "context_clear" &&
-          row.data.status === "completed"
-        ) {
-          state = { tasks: [], nextId: 1 };
-        } else {
-          const args = todoArgsFromEvent(row);
-          if (args) state = replayTodoArgs([args], state);
-        }
-      }
+      state = replayRows(state, page);
       const last = page.at(-1);
       if (last) cursor = { seq: last.seq, id: last.id };
       // Keep validated progress even if a subsequent page exceeds the deadline.

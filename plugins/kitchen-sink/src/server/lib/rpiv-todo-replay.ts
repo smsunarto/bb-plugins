@@ -104,32 +104,32 @@ function applyCreate(state: TaskState, args: Record<string, unknown>): TaskState
   return { tasks: [...state.tasks, task], nextId: state.nextId + 1 };
 }
 
-function applyUpdate(state: TaskState, args: Record<string, unknown>): TaskState | null {
-  const id = asNumber(args.id);
-  if (id === undefined) return null;
-  const idx = state.tasks.findIndex((task) => task.id === id);
-  if (idx === -1) return null;
-  const current = state.tasks[idx];
-  if (!current) return null;
-
-  const hasMutation =
-    args.subject !== undefined ||
-    args.description !== undefined ||
-    args.activeForm !== undefined ||
+/** Whether update args change anything: a field, the status, or a blocker list. */
+function hasUpdateMutation(args: Record<string, unknown>): boolean {
+  const nonEmpty = (value: unknown) => Array.isArray(value) && value.length > 0;
+  return (
+    UPDATE_FIELDS.some((field) => args[field] !== undefined) ||
     args.status !== undefined ||
-    args.owner !== undefined ||
-    (Array.isArray(args.addBlockedBy) && args.addBlockedBy.length > 0) ||
-    (Array.isArray(args.removeBlockedBy) && args.removeBlockedBy.length > 0);
-  if (!hasMutation) return null;
+    nonEmpty(args.addBlockedBy) ||
+    nonEmpty(args.removeBlockedBy)
+  );
+}
 
-  let status = current.status;
-  if (args.status !== undefined) {
-    if (!isStatus(args.status)) return null;
-    const nextStatus = args.status;
-    if (!LEGAL[current.status].includes(nextStatus)) return null;
-    status = nextStatus;
-  }
+const UPDATE_FIELDS = ["subject", "description", "activeForm", "owner"] as const;
 
+/** The task's next status, or null when the requested one is invalid or not a legal move. */
+function nextStatus(current: Task, requested: unknown): TaskStatus | null {
+  if (requested === undefined) return current.status;
+  if (!isStatus(requested) || !LEGAL[current.status].includes(requested)) return null;
+  return requested;
+}
+
+/** The task's blockers after the removals and additions, or null when the args are invalid. */
+function nextBlockedBy(
+  state: TaskState,
+  current: Task,
+  args: Record<string, unknown>,
+): number[] | null {
   let blockedBy = current.blockedBy ? [...current.blockedBy] : [];
   const removeBlockedBy = asNumberList(args.removeBlockedBy);
   if (args.removeBlockedBy !== undefined && removeBlockedBy === undefined) return null;
@@ -139,38 +139,35 @@ function applyUpdate(state: TaskState, args: Record<string, unknown>): TaskState
   }
   const addBlockedBy = asNumberList(args.addBlockedBy);
   if (args.addBlockedBy !== undefined && addBlockedBy === undefined) return null;
-  if (addBlockedBy?.length) {
-    for (const dep of addBlockedBy) {
-      if (dep === current.id) return null;
-      const depTask = state.tasks.find((task) => task.id === dep);
-      if (!depTask || depTask.status === "deleted") return null;
-      if (!blockedBy.includes(dep)) blockedBy.push(dep);
-    }
+  for (const dep of addBlockedBy ?? []) {
+    if (dep === current.id) return null;
+    const depTask = state.tasks.find((task) => task.id === dep);
+    if (!depTask || depTask.status === "deleted") return null;
+    if (!blockedBy.includes(dep)) blockedBy.push(dep);
   }
+  return blockedBy;
+}
+
+function applyUpdate(state: TaskState, args: Record<string, unknown>): TaskState | null {
+  const id = asNumber(args.id);
+  if (id === undefined) return null;
+  const idx = state.tasks.findIndex((task) => task.id === id);
+  const current = state.tasks[idx];
+  if (!current || !hasUpdateMutation(args)) return null;
+
+  const status = nextStatus(current, args.status);
+  if (status === null) return null;
+  const blockedBy = nextBlockedBy(state, current, args);
+  if (blockedBy === null) return null;
 
   const updated: Task = { ...current, status };
-  if (args.subject !== undefined) {
-    const subject = asOptionalString(args.subject);
-    if (subject === undefined) return null;
-    updated.subject = subject;
+  for (const field of UPDATE_FIELDS) {
+    if (args[field] === undefined) continue;
+    const value = asOptionalString(args[field]);
+    if (value === undefined) return null;
+    updated[field] = value;
   }
-  if (args.description !== undefined) {
-    const description = asOptionalString(args.description);
-    if (description === undefined) return null;
-    updated.description = description;
-  }
-  if (args.activeForm !== undefined) {
-    const activeForm = asOptionalString(args.activeForm);
-    if (activeForm === undefined) return null;
-    updated.activeForm = activeForm;
-  }
-  if (args.owner !== undefined) {
-    const owner = asOptionalString(args.owner);
-    if (owner === undefined) return null;
-    updated.owner = owner;
-  }
-  if (blockedBy.length) updated.blockedBy = blockedBy;
-  else updated.blockedBy = undefined;
+  updated.blockedBy = blockedBy.length ? blockedBy : undefined;
 
   const tasks = [...state.tasks];
   tasks[idx] = updated;

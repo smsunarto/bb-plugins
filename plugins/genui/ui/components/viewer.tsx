@@ -120,7 +120,9 @@ export const NO_BB_SWIPE = { "data-no-sidebar-swipe": "", "data-no-secondary-pan
  */
 export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions): PanZoom {
   const latest = useRef(options);
-  latest.current = options;
+  useLayoutEffect(() => {
+    latest.current = options;
+  });
   const view = useRef<View>(FIT_VIEW);
   const [zoomed, setZoomed] = useState(false);
 
@@ -408,8 +410,9 @@ export function ZoomPane({
   const { redraw } = zoom;
 
   useLayoutEffect(() => {
+    // Nothing to place until both are known; a new picture places it afresh.
+    if (pane === null || content === null) return;
     redraw();
-    if (pane === null) return;
     const observer = new ResizeObserver(redraw);
     observer.observe(pane);
     return () => observer.disconnect();
@@ -419,6 +422,7 @@ export function ZoomPane({
     <div
       ref={setPane}
       data-genui-viewer-pane=""
+      role="presentation"
       onClick={(event) => {
         if (event.target === event.currentTarget) onBackdropTap();
       }}
@@ -432,10 +436,9 @@ export function ZoomPane({
       >
         {children}
       </div>
-      <div
-        role="group"
+      <fieldset
         aria-label="Zoom"
-        className={cn("absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full p-1 backdrop-blur-md", TONES[tone].bar)}
+        className={cn("absolute bottom-3 left-1/2 m-0 flex min-w-0 border-0 -translate-x-1/2 items-center gap-1 rounded-full p-1 backdrop-blur-md", TONES[tone].bar)}
       >
         <ViewerButton tone={tone} label="Zoom out" tooltip="Zoom out (−)" disabled={!zoom.zoomed} onClick={() => zoom.zoomBy(1 / ZOOM_STEP)} className={ZOOM_BUTTON}>
           <Icon name="ZoomOut" aria-hidden />
@@ -446,7 +449,7 @@ export function ZoomPane({
         <ViewerButton tone={tone} label="Reset zoom" tooltip="Fit (0)" disabled={!zoom.zoomed} onClick={zoom.reset} className={ZOOM_BUTTON}>
           <Icon name="RotateCcw" aria-hidden />
         </ViewerButton>
-      </div>
+      </fieldset>
     </div>
   );
 }
@@ -502,7 +505,7 @@ export function FullScreen({
 }) {
   const pluginId = experimental_usePluginId();
   const motion = useMotionScope();
-  const dialog = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   // Stays where the view was opened from, so the view finds the pane around it.
   const anchor = useRef<HTMLSpanElement>(null);
@@ -526,6 +529,17 @@ export function FullScreen({
       root.style.overflow = overflow;
     };
   }, []);
+
+  // A tap on the shell itself (not its bar, picture or controls) closes it.
+  useEffect(() => {
+    const shell = dialog.current;
+    if (shell === null) return;
+    const onShellClick = (event: MouseEvent) => {
+      if (event.target === shell) onClose();
+    };
+    shell.addEventListener("click", onShellClick);
+    return () => shell.removeEventListener("click", onShellClick);
+  }, [onClose]);
 
   const keyDown = (event: KeyboardEvent) => {
     onKeyDown?.(event);
@@ -558,6 +572,7 @@ export function FullScreen({
       data-bb-plugin-root=""
       data-bb-portaled-overlay=""
       data-bb-image-preview-ignore=""
+      role="presentation"
       style={{ pointerEvents: "auto" }}
       onClick={stop}
       onDoubleClick={stop}
@@ -567,19 +582,17 @@ export function FullScreen({
       onMouseDown={stop}
     >
       {bounds === null ? null : <div aria-hidden className={cn("fixed inset-0 bg-black/40", VIEWER_LAYER)} onClick={onClose} />}
-      <div
+      {/* Shown with `open`, not showModal(): the page's own focus trap and Escape stay in charge. */}
+      <dialog
         ref={dialog}
-        role="dialog"
+        open
         aria-modal="true"
         aria-label={label}
         data-genui-viewer=""
         // Focusable, so a press on the picture keeps focus (and Escape, arrows) in here.
         tabIndex={-1}
         onKeyDown={keyDown}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) onClose();
-        }}
-        className={cn("fixed inset-0 flex select-none flex-col overscroll-none outline-none", VIEWER_LAYER, TONES[tone].shell)}
+        className={cn("fixed inset-0 m-0 flex h-auto max-h-none w-auto max-w-none select-none flex-col overscroll-none border-0 p-0 text-inherit outline-none", VIEWER_LAYER, TONES[tone].shell)}
         style={bounds === null ? undefined : { ...bounds, right: "auto", bottom: "auto" }}
       >
         <div className="flex shrink-0 items-center justify-between gap-3 px-3 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))]">
@@ -593,7 +606,7 @@ export function FullScreen({
         </div>
         {children}
         {footer}
-      </div>
+      </dialog>
     </div>,
     document.body,
   );
@@ -797,7 +810,9 @@ export function ViewerGroup({ children }: { children: ReactNode }) {
   const items = [...pictures].sort(([a], [b]) => a - b).map(([, picture]) => picture);
   const { open, viewer } = useViewer(items);
   const latest = useRef({ items, open });
-  latest.current = { items, open };
+  useLayoutEffect(() => {
+    latest.current = { items, open };
+  });
   const group = useMemo<Group>(
     () => ({
       show: (order, picture) =>
