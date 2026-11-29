@@ -4,7 +4,7 @@ import { actingFor, readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
-import { TasksError } from "../tasks-client.ts";
+import { TrackerError } from "../tracker.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 export function askCommand(deps: CommandDeps) {
@@ -84,7 +84,7 @@ export function askCommand(deps: CommandDeps) {
           taskKey === null
             ? { task: null }
             : await resolveTask(deps, captain, taskKey).catch((error: unknown) => {
-                if (error instanceof TasksError) return { blocker: tasksBlocker(error) };
+                if (error instanceof TrackerError) return { blocker: tasksBlocker(error) };
                 throw error;
               });
         const { item, notes } = await openAsk(deps, captain, {

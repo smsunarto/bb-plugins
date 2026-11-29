@@ -33,7 +33,7 @@ import type { Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import type { ShipVerdict } from "./roles.ts";
 import type { Ask } from "./store.ts";
-import type { TasksTask } from "./tasks-client.ts";
+import type { TrackerTask, TrackerTaskPullRequests } from "./tracker.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -815,7 +815,10 @@ function createByteBoundedPatchCache(maxBytes: number) {
 
 // ── Crew & Drive helpers shared by classify / legacy backfill ──────────
 
-type ShipDeps = Pick<CommandDeps, "bb" | "drive" | "registry" | "store" | "tasks" | "now">;
+type ShipDeps = Pick<
+  CommandDeps,
+  "bb" | "drive" | "registry" | "store" | "tracker" | "tasks" | "now"
+>;
 
 async function readDriveRepoLines(
   deps: Pick<CommandDeps, "bb" | "drive">,
@@ -1041,7 +1044,7 @@ export function createShipService(provider: ShipDataProvider) {
   async function classifyShipPath(
     deps: ShipDeps,
     captain: Pick<Captain, "threadId">,
-    input: { task: TasksTask; head: string },
+    input: { task: TrackerTask; head: string },
     signal: AbortSignal,
   ): Promise<ShipClassification> {
     const head = input.head.toLowerCase();
@@ -1071,9 +1074,9 @@ export function createShipService(provider: ShipDataProvider) {
     const prRepo =
       repoInfo.isFork && repoInfo.parent !== null ? repoInfo.parent : repoInfo.nameWithOwner;
 
-    let prResult: Awaited<ReturnType<CommandDeps["tasks"]["listTaskPullRequests"]>>;
+    let prResult: TrackerTaskPullRequests;
     try {
-      prResult = await deps.tasks.listTaskPullRequests(input.task.id);
+      prResult = await deps.tracker.listTaskPullRequests(input.task.id);
     } catch (error) {
       return failBlockers(
         `cannot classify ship path: could not read pull requests for ${input.task.key} (${(error as Error).message})`,
@@ -1171,7 +1174,7 @@ export function createShipService(provider: ShipDataProvider) {
   async function captureSnapshot(
     deps: ShipDeps,
     input: {
-      task: TasksTask;
+      task: TrackerTask;
       head: string;
       verdict: ShipVerdict;
       classified: Extract<ShipClassification, { ok: true }>;
@@ -1213,7 +1216,7 @@ export function createShipService(provider: ShipDataProvider) {
         (checks) => ({ checks, capturedAt: deps.now() as number | null }),
         () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
       ),
-      deps.tasks.listComments(input.task.id).catch(() => []),
+      deps.tracker.listComments(input.task.id).catch(() => []),
     ]);
 
     return {
@@ -1386,7 +1389,7 @@ export function createShipService(provider: ShipDataProvider) {
       deps: ShipDeps,
       captain: Pick<Captain, "threadId">,
       input: {
-        task: TasksTask;
+        task: TrackerTask;
         head: string;
         verdict: ShipVerdict;
         reason: string | null;

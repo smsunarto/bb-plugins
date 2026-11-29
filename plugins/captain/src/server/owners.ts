@@ -4,7 +4,7 @@ import type { CommandDeps } from "./commands/deps.ts";
 import { readProjectTasks } from "./overview.ts";
 import type { Captain } from "./registry.ts";
 import type { TaskOwnerSource } from "./store.ts";
-import type { TasksTask } from "./tasks-client.ts";
+import type { TrackerTask } from "./tracker.ts";
 
 /** An open task as the backfill reads it. */
 export type TaskBrief = { id: string; key: string; description: string };
@@ -20,7 +20,7 @@ export type TaskBrief = { id: string; key: string; description: string };
 export function recordDispatched(
   deps: Pick<CommandDeps, "store" | "now">,
   captain: Pick<Captain, "threadId">,
-  task: Pick<TasksTask, "id" | "key">,
+  task: Pick<TrackerTask, "id" | "key">,
 ): void {
   deps.store.recordTaskOwner({
     captainId: captain.threadId,
@@ -38,7 +38,7 @@ export function recordDispatched(
 export function recordCrewTasks(
   deps: Pick<CommandDeps, "store" | "now">,
   captainId: string,
-  rows: readonly { task: Pick<TasksTask, "id" | "key"> }[],
+  rows: readonly { task: Pick<TrackerTask, "id" | "key"> }[],
 ): void {
   for (const row of rows) recordDispatched(deps, { threadId: captainId }, row.task);
 }
@@ -257,7 +257,7 @@ const COMMENT_READS = 4;
 export const BACKFILL_RETRY_MS = 30_000;
 const BACKFILL_RETRY_MAX_MS = 10 * 60_000;
 
-export type BackfillDeps = Pick<CommandDeps, "bb" | "store" | "tasks" | "now">;
+export type BackfillDeps = Pick<CommandDeps, "bb" | "store" | "tracker" | "tasks" | "now">;
 
 export type BackfillResult = {
   /** Every project was read and every comment read answered: the backfill is marked done. */
@@ -328,7 +328,7 @@ export async function backfillOwners(
   const prefixes = new Set(
     captains.flatMap((captain) => captain.repos.map((repo) => repo.tasksProjectKey)),
   );
-  const projects = (await deps.tasks.listProjects()).filter((project) =>
+  const projects = (await deps.tracker.listProjects()).filter((project) =>
     prefixes.has(project.prefix),
   );
   const reads = await Promise.allSettled(
@@ -399,7 +399,7 @@ async function captainTitle(
 
 /** Each task's comments, `COMMENT_READS` at a time; the first failure stops every reader. */
 async function readAuthors(
-  deps: Pick<CommandDeps, "tasks">,
+  deps: Pick<CommandDeps, "tracker">,
   tasks: readonly TaskBrief[],
 ): Promise<Map<string, CommentAuthor[]>> {
   const authorsOf = new Map<string, CommentAuthor[]>();
@@ -409,7 +409,7 @@ async function readAuthors(
     Array.from({ length: COMMENT_READS }, async () => {
       for (let task = queue.shift(); task !== undefined && !failed; task = queue.shift()) {
         try {
-          authorsOf.set(task.id, await deps.tasks.listComments(task.id));
+          authorsOf.set(task.id, await deps.tracker.listComments(task.id));
         } catch (error) {
           failed = true;
           throw error;

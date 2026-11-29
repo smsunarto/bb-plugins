@@ -9,7 +9,7 @@ import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { OwnerBackfill, OwnersState } from "./owners.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
-import { isStaleTasksCursor, type TasksTask } from "./tasks-client.ts";
+import { isStaleTrackerCursor, type TrackerTask } from "./tracker.ts";
 
 /**
  * The Overview tab's reads: the Captain's tasks as rows, and its Drive as
@@ -57,7 +57,7 @@ const NO_BACKFILL: Owners = { ensure: () => Promise.resolve(), state: () => "rea
  * failure keeps the tasks without their crew.
  */
 export async function captainTasks(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
+  deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
   owners: Owners = NO_BACKFILL,
@@ -74,7 +74,7 @@ export async function captainTasks(
   ]);
   const owned = ownedOf(deps, captainId, read.tasks);
   const [fields, joined] = await Promise.all([
-    deps.tasks.fieldsOf(owned.map((task) => task.id)),
+    deps.tracker.getTaskFields(owned.map((task) => task.id)),
     crew,
   ]);
   const crewOf = crewByTask(joined.crew);
@@ -104,8 +104,8 @@ export async function captainTasks(
 function ownedOf(
   deps: Pick<CommandDeps, "store">,
   captainId: string,
-  tasks: readonly TasksTask[],
-): TasksTask[] {
+  tasks: readonly TrackerTask[],
+): TrackerTask[] {
   const owned = deps.store.ownedTaskIds(captainId);
   return tasks.filter((task) => owned.has(task.id));
 }
@@ -122,7 +122,7 @@ async function settledWithin(promise: Promise<unknown>, ms: number): Promise<voi
   clearTimeout(timer);
 }
 
-type OpenTasksRead = { tasks: TasksTask[]; truncated: boolean; unavailable: string[] };
+type OpenTasksRead = { tasks: TrackerTask[]; truncated: boolean; unavailable: string[] };
 
 /**
  * Every open task in the Captain's repos, each repo paged to `TASKS_READ_MAX`;
@@ -131,12 +131,12 @@ type OpenTasksRead = { tasks: TasksTask[]; truncated: boolean; unavailable: stri
  * fails, or Tasks cannot list its projects, the read rejects.
  */
 async function readOpenTasks(
-  deps: Pick<CommandDeps, "registry" | "tasks">,
+  deps: Pick<CommandDeps, "registry" | "tracker">,
   captainId: string,
 ): Promise<OpenTasksRead> {
   const captain = deps.registry.get(captainId);
   const byPrefix = new Map(
-    (await deps.tasks.listProjects()).map((project) => [project.prefix, project]),
+    (await deps.tracker.listProjects()).map((project) => [project.prefix, project]),
   );
   const projects = (captain?.repos ?? []).flatMap((repo) => {
     const project = byPrefix.get(repo.tasksProjectKey);
@@ -160,29 +160,33 @@ async function readOpenTasks(
   return read;
 }
 
-/** One project's open tasks, following Tasks' cursor up to `TASKS_READ_MAX`. */
+/** One project's open tasks, following the tracker cursor up to `TASKS_READ_MAX`. */
 export async function readProjectTasks(
-  deps: Pick<CommandDeps, "tasks">,
+  deps: Pick<CommandDeps, "tracker">,
   projectId: string,
-): Promise<{ tasks: TasksTask[]; truncated: boolean }> {
+): Promise<{ tasks: TrackerTask[]; truncated: boolean }> {
   try {
     return await readProjectPages(deps, projectId);
   } catch (error) {
-    if (!isStaleTasksCursor(error)) throw error;
+    if (!isStaleTrackerCursor(error)) throw error;
     // The earlier pages belong to an old Tasks revision. Start a fresh read once.
     return readProjectPages(deps, projectId);
   }
 }
 
 async function readProjectPages(
-  deps: Pick<CommandDeps, "tasks">,
+  deps: Pick<CommandDeps, "tracker">,
   projectId: string,
-): Promise<{ tasks: TasksTask[]; truncated: boolean }> {
-  const tasks: TasksTask[] = [];
+): Promise<{ tasks: TrackerTask[]; truncated: boolean }> {
+  const tasks: TrackerTask[] = [];
   let cursor: string | undefined;
   while (tasks.length < TASKS_READ_MAX) {
     const limit = Math.min(TASKS_PAGE, TASKS_READ_MAX - tasks.length);
-    const page = await deps.tasks.openTasksPage(projectId, limit, cursor);
+    const page = await deps.tracker.listOpenTasks({
+      projectId,
+      limit,
+      ...(cursor === undefined ? {} : { cursor }),
+    });
     tasks.push(...page.tasks);
     if (page.nextCursor === null || page.tasks.length === 0) return { tasks, truncated: false };
     cursor = page.nextCursor;
@@ -198,7 +202,7 @@ async function readProjectPages(
  * so a newly owned task changes it and another Captain's edits do not.
  */
 export async function openTasksSignature(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
+  deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
   captainId: string,
 ): Promise<string> {
   const read = await readOpenTasks(deps, captainId);

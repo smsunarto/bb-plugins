@@ -25,12 +25,13 @@ import type { Captain } from "../registry.ts";
 import { isDispatchable, parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { createCheckReader, rungRefusal } from "../rung-checks.ts";
 import { ensureRungPreset, roleContract, spawnCrew } from "../spawn.ts";
-import { TasksError, type TasksPreset, type TasksTask } from "../tasks-client.ts";
+import { TasksError, type TasksPreset } from "../tasks-client.ts";
+import { TrackerError, type TrackerTask } from "../tracker.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** One task and role to start, with everything resolved before anything spawns. */
 type Unit = {
-  task: TasksTask;
+  task: TrackerTask;
   role: Role;
   /** The role's own preset: the template for later rungs, and what `--thread` attaches. */
   preset: TasksPreset;
@@ -271,7 +272,7 @@ async function validate(
 
   let presets: TasksPreset[];
   let crew: CrewThread[];
-  let resolved: ({ task: TasksTask } | { blocker: Blocker })[];
+  let resolved: ({ task: TrackerTask } | { blocker: Blocker })[];
   let pool: PoolView | null = null;
   // A forced rung and a thread brought in read no eligibility.
   const readsPool = flags.thread === undefined && forced === undefined;
@@ -283,7 +284,8 @@ async function validate(
       readsPool ? readPool(deps.bb) : Promise.resolve(null),
     ]);
   } catch (error) {
-    if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
+    if (error instanceof TrackerError || error instanceof TasksError)
+      return { blockers: [tasksBlocker(error)] };
     throw error;
   }
   const presetOf = new Map<Role, TasksPreset>();
@@ -306,7 +308,7 @@ async function validate(
   const units: Unit[] = [];
   // One reader per call: each machine, project and provider list is read once, and only for rungs a unit would start on.
   const reader = createCheckReader(deps.bb);
-  const checkFor = (role: LadderRole, task: TasksTask) => {
+  const checkFor = (role: LadderRole, task: TrackerTask) => {
     const bbProjectId =
       captain.repos.find((repo) => task.key.startsWith(`${repo.tasksProjectKey}-`))?.bbProjectId ??
       null;
@@ -427,7 +429,7 @@ function rungDetail(choice: RungChoice): string {
  * The `bug` triage gate on Implement arrives with Triage in Phase 5.
  */
 function requires(
-  task: TasksTask,
+  task: TrackerTask,
   role: Role,
   preset: TasksPreset,
   crew: readonly CrewThread[],

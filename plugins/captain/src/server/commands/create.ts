@@ -4,7 +4,7 @@ import { actingFor, readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker, tasksOrRefuse } from "../crew.ts";
 import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Captain } from "../registry.ts";
-import { TasksError, type TasksTask } from "../tasks-client.ts";
+import { TrackerError, type CreateTrackerTaskInput, type TrackerTask } from "../tracker.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** Statuses a new task may start in; dispatch moves it on from either. */
@@ -82,7 +82,7 @@ export function createCommand(deps: CommandDeps) {
           path === undefined
             ? (input.options.description ?? "")
             : await readCallerFile(deps.bb, ctx, path);
-        const project = (await tasksOrRefuse(() => deps.tasks.listProjects())).find(
+        const project = (await tasksOrRefuse(() => deps.tracker.listProjects())).find(
           (entry) => entry.prefix.toUpperCase() === prefix,
         );
         if (project === undefined) {
@@ -145,12 +145,12 @@ function outsideRepos(captain: Captain, prefix: string): Blocker | null {
  */
 async function createOrRefuse(
   deps: CommandDeps,
-  input: Parameters<CommandDeps["tasks"]["createTask"]>[0],
-): Promise<TasksTask> {
+  input: CreateTrackerTaskInput,
+): Promise<TrackerTask> {
   try {
-    return await deps.tasks.createTask(input);
+    return await deps.tracker.createTask(input);
   } catch (error) {
-    if (!(error instanceof TasksError)) throw error;
+    if (!(error instanceof TrackerError)) throw error;
     if (!error.timedOut) throw new Refusal([tasksBlocker(error)]);
     throw new Refusal([
       {
@@ -171,7 +171,7 @@ async function resolveAll(
   deps: CommandDeps,
   captain: Captain,
   keys: readonly string[],
-): Promise<TasksTask[]> {
+): Promise<TrackerTask[]> {
   const resolved = await tasksOrRefuse(() =>
     Promise.all(uniqueKeys(keys).map((key) => resolveTask(deps, captain, key))),
   );

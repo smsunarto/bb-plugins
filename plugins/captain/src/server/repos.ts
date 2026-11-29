@@ -1,6 +1,7 @@
 import type { Blocker } from "./output.ts";
 import type { Repo } from "./store.ts";
-import { TASKS_PREFIX, type TasksClient, type TasksProject } from "./tasks-client.ts";
+import { TASKS_PREFIX } from "./tasks-client.ts";
+import type { TrackerBackend, TrackerProject } from "./tracker.ts";
 
 export type BbProject = { id: string; name: string };
 
@@ -30,8 +31,8 @@ export function resolveBbProject(
 
 /** How a bb project gets its Tasks project: use the linked one, link an unlinked one, or create one. */
 export type LinkPlan =
-  | { kind: "use"; project: TasksProject }
-  | { kind: "link"; project: TasksProject }
+  | { kind: "use"; project: TrackerProject }
+  | { kind: "link"; project: TrackerProject }
   | { kind: "create"; prefix: string };
 
 /**
@@ -41,7 +42,7 @@ export type LinkPlan =
  */
 export function planTasksLink(
   bbProject: BbProject,
-  tasksProjects: readonly TasksProject[],
+  tasksProjects: readonly TrackerProject[],
   key: string | undefined,
   used: Set<string>,
 ): LinkPlan | Blocker {
@@ -106,7 +107,7 @@ function derivePrefix(name: string, used: ReadonlySet<string>): string | null {
 
 /** Carry out a plan. Returns the repo and a note for stderr when Tasks changed. */
 export async function applyLink(
-  tasks: TasksClient,
+  tracker: Pick<TrackerBackend, "linkProject" | "createProject">,
   bbProject: BbProject,
   plan: LinkPlan,
 ): Promise<{ repo: Repo; note: string | null }> {
@@ -115,13 +116,13 @@ export async function applyLink(
     case "use":
       return { repo: repo(plan.project.prefix), note: null };
     case "link":
-      await tasks.linkProject(plan.project.id, bbProject.id);
+      await tracker.linkProject(plan.project.id, bbProject.id);
       return {
         repo: repo(plan.project.prefix),
         note: `linked Tasks project ${plan.project.prefix} to ${bbProject.name}`,
       };
     case "create": {
-      const created = await tasks.createProject({
+      const created = await tracker.createProject({
         name: bbProject.name,
         prefix: plan.prefix,
         linkedBbProjectId: bbProject.id,

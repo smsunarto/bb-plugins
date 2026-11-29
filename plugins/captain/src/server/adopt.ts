@@ -6,7 +6,7 @@ import { crewOnTask, LIVE_STATUSES, readCrew, tasksBlocker, type CrewThread } fr
 import { Refusal, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
-import { TasksError, type TasksProject, type TasksTask } from "./tasks-client.ts";
+import { TrackerError, type TrackerProject, type TrackerTask } from "./tracker.ts";
 
 /**
  * The thread menu's Adopt into Captain dialog. Reads what it picks from, then
@@ -30,7 +30,7 @@ async function liveTasks(
       live.set(row.threadId, tasks.set(row.task.id, row.task.key));
     }
   } catch (error) {
-    if (!(error instanceof TasksError)) throw error;
+    if (!(error instanceof TrackerError)) throw error;
   }
   return live;
 }
@@ -43,7 +43,7 @@ async function pendingTaskId(
   const pending = deps.store.pendingAdoption(threadId, captainId);
   if (pending === null) return null;
   // A marker written before task IDs were stored can still resolve through a former key.
-  return pending.taskId ?? (await deps.tasks.getTaskByKey(pending.taskKey))?.id ?? null;
+  return pending.taskId ?? (await deps.tracker.getTaskByKey(pending.taskKey))?.id ?? null;
 }
 
 /**
@@ -74,7 +74,7 @@ export async function crewOf(
       const captain = deps.registry.get(parent);
       if (captain === null) return;
       const pending = await pendingTaskId(deps, id, captain.threadId).catch((error) => {
-        if (!(error instanceof TasksError)) throw error;
+        if (!(error instanceof TrackerError)) throw error;
         return null;
       });
       if (pending !== null && tasks.size === 1 && tasks.has(pending)) return;
@@ -123,11 +123,11 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
   const tasksRead =
     <T>(fallback: T) =>
     (error: unknown): T => {
-      if (!(error instanceof TasksError)) throw error;
+      if (!(error instanceof TrackerError)) throw error;
       errors.push(error.message);
       return fallback;
     };
-  const projects = await deps.tasks.listProjects().catch(tasksRead<TasksProject[]>([]));
+  const projects = await deps.tracker.listProjects().catch(tasksRead<TrackerProject[]>([]));
   const byPrefix = new Map(projects.map((project) => [project.prefix, project]));
   const captains = await Promise.all(
     deps.store.liveCaptains().map(async (captain) => {
@@ -136,9 +136,10 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
           captain.repos.map((repo) => {
             const project = byPrefix.get(repo.tasksProjectKey);
             if (project === undefined) return [];
-            return deps.tasks
-              .listOpenTasks(project.id, ADOPT_TASKS_PER_REPO)
-              .catch(tasksRead<TasksTask[]>([]));
+            return deps.tracker
+              .listOpenTasks({ projectId: project.id, limit: ADOPT_TASKS_PER_REPO })
+              .then((page) => page.tasks)
+              .catch(tasksRead<TrackerTask[]>([]));
           }),
         ),
         readCrew(deps, captain.threadId).catch(tasksRead<CrewThread[]>([])),
@@ -208,7 +209,7 @@ export async function adoptFromMenu(
     const menu = await menuBlocker(deps, thread.id, thread.parentThreadId ?? null, async (live) => {
       if (task.kind === "new") return (await marked()).earlier?.id ?? null;
       for (const [id, key] of live) if (key === task.key.toUpperCase()) return id;
-      return (await deps.tasks.getTaskByKey(task.key))?.id ?? null;
+      return (await deps.tracker.getTaskByKey(task.key))?.id ?? null;
     });
     if (menu !== null) throw new Refusal([menu]);
     const role = ROLE_SPECS[input.role].label;
@@ -267,10 +268,10 @@ export async function adoptFromMenu(
 const adoptMarker = (threadId: string) => `captain-adopt:${threadId}`;
 const ownedAdoptMarker = (threadId: string, captainId: string) =>
   `${adoptMarker(threadId)}:${captainId}`;
-const hasAdoptMarker = (task: TasksTask, marker: string) =>
+const hasAdoptMarker = (task: TrackerTask, marker: string) =>
   task.description?.includes(`<!-- ${marker} -->`) === true;
 
-type Marked = { project: TasksProject; earlier: TasksTask | null };
+type Marked = { project: TrackerProject; earlier: TrackerTask | null };
 
 /**
  * The project for "New task", and the task a failed attempt to adopt this
@@ -293,20 +294,20 @@ async function markedTask(
     ]);
   }
   return await tasksRefusal(async () => {
-    const project = (await deps.tasks.listProjects()).find((each) => each.prefix === projectKey);
+    const project = (await deps.tracker.listProjects()).find((each) => each.prefix === projectKey);
     if (project === undefined) {
       throw new Refusal([{ reason: `Tasks has no ${projectKey} project`, fix: "bb tasks list" }]);
     }
-    const marked = await deps.tasks.listOpenTasks(
-      project.id,
-      RESUME_CANDIDATES,
-      adoptMarker(threadId),
-    );
+    const { tasks: marked } = await deps.tracker.listOpenTasks({
+      projectId: project.id,
+      limit: RESUME_CANDIDATES,
+      search: adoptMarker(threadId),
+    });
     const pendingId = await pendingTaskId(deps, threadId, captain.threadId);
     const pending =
       pendingId === null
         ? null
-        : (marked.find((task) => task.id === pendingId) ?? (await deps.tasks.getTask(pendingId)));
+        : (marked.find((task) => task.id === pendingId) ?? (await deps.tracker.getTask(pendingId)));
     const candidates =
       pending === null ? marked : [pending, ...marked.filter((task) => task.id !== pendingId)];
     const prior = deps.store.crewRole(threadId);
@@ -344,7 +345,7 @@ async function taskFromTitle(
 ): Promise<{ key: string; created: boolean }> {
   if (earlier !== null) return { key: earlier.key, created: false };
   const task = await tasksRefusal(() =>
-    deps.tasks.createTask({
+    deps.tracker.createTask({
       projectId: project.id,
       title,
       description: `Brought in from thread ${threadId} through Adopt into Captain.\n\n<!-- ${ownedAdoptMarker(threadId, captainId)} -->`,
@@ -361,7 +362,7 @@ async function tasksRefusal<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if (error instanceof TasksError) throw new Refusal([tasksBlocker(error)]);
+    if (error instanceof TrackerError) throw new Refusal([tasksBlocker(error)]);
     throw error;
   }
 }

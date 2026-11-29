@@ -7,14 +7,18 @@ import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
 import type { TaskGuard } from "../spawn.ts";
 import type { Store } from "../store.ts";
-import type { TasksClient } from "../tasks-client.ts";
+import type { TasksCrewRuntime } from "../tasks-client.ts";
+import type { TrackerBackend } from "../tracker.ts";
 
 export type CommandDeps = {
   bb: BbPluginApi;
   registry: Registry;
   store: Store;
   drive: Drive;
-  tasks: TasksClient;
+  /** Tracker CRUD seam (projects, tasks, status, verdict fields, comments, PR links). */
+  tracker: TrackerBackend;
+  /** Crew-runtime RPCs still on scott-tasks until Phase 1 tasks 2-3 move them into Captain. */
+  tasks: TasksCrewRuntime;
   /** Captain's owned verdict fields in Tasks, defined once a call succeeds. */
   fields: Fields;
   files: InstructionFiles;

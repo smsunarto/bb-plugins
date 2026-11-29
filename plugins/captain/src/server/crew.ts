@@ -5,7 +5,8 @@ import { Refusal, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { roleOfPreset, type Role } from "./roles.ts";
 import { NOTICE, type CrewRole, type CrewRule } from "./store.ts";
-import { TasksError, type CrewRow, type TasksTask } from "./tasks-client.ts";
+import type { CrewRow } from "./tasks-client.ts";
+import { TrackerError, type TrackerTask } from "./tracker.ts";
 
 /**
  * A Captain's crew is bb's children of the Captain thread, nothing more. This
@@ -119,7 +120,7 @@ export function crewOnTask(
 export const TASKS_FIX = "bb plugin list; enable it with bb plugin enable scott-tasks";
 
 /** A Tasks failure as a blocker, for commands that refuse rather than half-act. */
-export function tasksBlocker(error: TasksError): Blocker {
+export function tasksBlocker(error: TrackerError): Blocker {
   return { reason: error.message, fix: TASKS_FIX };
 }
 
@@ -128,7 +129,7 @@ export async function tasksOrRefuse<T>(read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (error) {
-    if (error instanceof TasksError) throw new Refusal([tasksBlocker(error)]);
+    if (error instanceof TrackerError) throw new Refusal([tasksBlocker(error)]);
     throw error;
   }
 }
@@ -143,12 +144,12 @@ export function taskPrefix(key: string): string {
  * Captain's repos' Tasks projects. Keys are case-insensitive.
  */
 export async function resolveTask(
-  deps: Pick<CommandDeps, "tasks">,
+  deps: Pick<CommandDeps, "tracker">,
   captain: Captain,
   address: string,
-): Promise<{ task: TasksTask } | { blocker: Blocker }> {
+): Promise<{ task: TrackerTask } | { blocker: Blocker }> {
   const key = address.trim().toUpperCase();
-  const task = await deps.tasks.getTaskByKey(key);
+  const task = await deps.tracker.getTaskByKey(key);
   if (task === null) {
     return { blocker: { reason: `no task ${key}`, fix: "bb tasks list" } };
   }
@@ -166,11 +167,11 @@ export async function resolveTask(
 
 /** The task's owned-field values, read from the task itself, with or without crew. */
 export async function taskFields(
-  deps: Pick<CommandDeps, "tasks">,
-  task: Pick<TasksTask, "id">,
+  deps: Pick<CommandDeps, "tracker">,
+  task: Pick<TrackerTask, "id">,
 ): Promise<Map<string, { value: string; head: string | null }>> {
   const fields = new Map<string, { value: string; head: string | null }>();
-  for (const field of await deps.tasks.taskFields(task.id)) {
+  for (const field of (await deps.tracker.getTaskFields([task.id])).get(task.id) ?? []) {
     fields.set(field.key, { value: field.value, head: field.head });
   }
   return fields;

@@ -132,6 +132,22 @@ function isInputRefusal(error: unknown): boolean {
 
 export type TasksClient = ReturnType<typeof createTasksClient>;
 
+/**
+ * Crew-runtime RPCs still owned by `scott-tasks` until Phase 1 tasks 2-3 move
+ * presets, spawning, and thread attachments into Captain. Tracker CRUD lives
+ * behind `TrackerBackend` in `tracker.ts`.
+ */
+export type TasksCrewRuntime = Pick<
+  TasksClient,
+  | "listPresets"
+  | "createPreset"
+  | "updatePresetExecution"
+  | "delegate"
+  | "crewSnapshot"
+  | "taskThreads"
+  | "attachThread"
+>;
+
 export function createTasksClient(
   bb: Pick<BbPluginApi, "sdk">,
   deadlineMs: number = TASKS_DEADLINE_MS,
@@ -279,10 +295,6 @@ export function createTasksClient(
     async getTask(taskId: string): Promise<TasksTask | null> {
       return (await call("getTask", { taskId }, z.object({ task: taskSchema.nullable() }))).task;
     },
-    /** One project's open tasks (not done or canceled), at most `limit`, in Tasks' board order; `search` matches title or description. */
-    async listOpenTasks(projectId: string, limit: number, search?: string): Promise<TasksTask[]> {
-      return (await openTasksPage(projectId, limit, undefined, search)).tasks;
-    },
     openTasksPage,
     /** The threads attached to one task, with their live status and preset name when present. */
     async taskThreads(
@@ -367,10 +379,6 @@ export function createTasksClient(
         const { senderThreadId: _sender, ...withoutSender } = input;
         return (await call("delegate", withoutSender, output)).threadId;
       }
-    },
-    /** One task's owned-field values; empty when the task has none or no longer exists. */
-    async taskFields(taskId: string): Promise<TaskFieldValue[]> {
-      return (await fieldsOf([taskId])).get(taskId) ?? [];
     },
     fieldsOf,
     async attachThread(input: {
