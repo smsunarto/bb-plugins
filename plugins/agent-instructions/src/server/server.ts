@@ -38,7 +38,18 @@ export const contract = defineRpcContract({
 /** The longest dispose waits for a running publish and the store's disk work, together. */
 const DISPOSE_DEADLINE_MS = 3_000;
 
-export default async function plugin(bb: BbPluginApi): Promise<void> {
+/**
+ * The server entry, with its dispose deadline as a parameter so tests need not
+ * wait out the real one.
+ */
+export function createPlugin(options: { disposeDeadlineMs?: number } = {}) {
+  const disposeDeadlineMs = options.disposeDeadlineMs ?? DISPOSE_DEADLINE_MS;
+  return (bb: BbPluginApi) => startPlugin(bb, disposeDeadlineMs);
+}
+
+export default createPlugin();
+
+async function startPlugin(bb: BbPluginApi, disposeDeadlineMs: number): Promise<void> {
   const store = openSourceStore(bb);
   const host = bb.hosts.experimental_client({
     contract: hostContract,
@@ -134,9 +145,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   // bb awaits this before it drops the instance, on reload, disable, and update,
   // with no deadline of its own. A publish left running would keep writing the
   // user tier from this instance's old snapshot after the next instance has
-  // published, so dispose stops it, but never waits longer than DISPOSE_DEADLINE_MS.
+  // published, so dispose stops it, but never waits longer than `disposeDeadlineMs`.
   bb.onDispose(async () => {
-    const deadline = Date.now() + DISPOSE_DEADLINE_MS;
+    const deadline = Date.now() + disposeDeadlineMs;
     if (localSyncTimer) {
       clearTimeout(localSyncTimer);
       localSyncTimer = null;

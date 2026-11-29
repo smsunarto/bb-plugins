@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { publishesSettled } from "./catalog/publish.ts";
+import { within } from "./test-within.ts";
 import * as storeModule from "./source/store.ts";
 
 type Store = ReturnType<typeof storeModule.openSourceStore>;
@@ -56,7 +57,10 @@ mock.module("./source/store.ts", () => ({
     return store;
   },
 }));
-const { default: plugin } = await import("./server/server.ts");
+const { createPlugin } = await import("./server/server.ts");
+// Long enough that a dispose which waits out a held publish, instead of
+// aborting it, fails `within`'s 1 s by a wide margin.
+const plugin = createPlugin({ disposeDeadlineMs: 4_000 });
 
 function armHold() {
   let reached!: () => void;
@@ -105,15 +109,6 @@ async function catalog(prefix: string) {
 
 function host(dataDir: string) {
   return createFakePluginHost({ pluginId: "agent-instructions", dataDir, sdk });
-}
-
-/** `promise`'s outcome, or "pending" if it has not settled within `ms`, so a hang fails fast. */
-async function within<T>(promise: Promise<T>, ms = 2_000): Promise<T | "pending"> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const pending = new Promise<"pending">((resolve) => {
-    timer = setTimeout(() => resolve("pending"), ms);
-  });
-  return Promise.race([promise, pending]).finally(() => clearTimeout(timer));
 }
 
 const listing = async (dir: string) => (await readdir(dir, { recursive: true })).map(String).sort();
@@ -178,11 +173,11 @@ test("a second instance's publish waits for the first instance's run, while both
 
 test("dispose stops waiting for a store that never goes idle at the dispose deadline", async () => {
   const { bb, harness } = await catalog("dispose-idle-");
-  await plugin(bb);
+  await createPlugin({ disposeDeadlineMs: 50 })(bb);
   await publishesSettled(bb.server.experimental_dataDir, "agent-instructions");
   // As when bb discards a candidate whose `store.load()` still holds the store.
   stuckIdle = true;
 
   const disposed = harness.lifecycle.dispose().then(() => "disposed");
-  expect(await within(disposed, 6_000)).toBe("disposed");
+  expect(await within(disposed)).toBe("disposed");
 });

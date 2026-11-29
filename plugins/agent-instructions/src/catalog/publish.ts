@@ -286,6 +286,7 @@ async function collect(
   depth: number,
   keep: ReadonlySet<string>,
   own: string,
+  signal?: AbortSignal,
 ): Promise<number> {
   let removed = 0;
   for (const name of await names(dir)) {
@@ -293,8 +294,10 @@ async function collect(
     if (keep.has(path)) continue;
     const kind = await entryKind(path);
     if (kind === "missing") continue; // someone else removed it first
+    // `keep` is this run's view; once stopped, a newer run may need what it would delete.
+    checkpoint(signal);
     if (depth > 1 && kind === "directory") {
-      removed += await collect(path, depth - 1, keep, own);
+      removed += await collect(path, depth - 1, keep, own, signal);
       await removeIfEmpty(path);
     } else {
       await discard(path, own);
@@ -316,7 +319,9 @@ export function globalText(docs: ReturnType<PublishSource["docs"]>): string | nu
 /**
  * Makes bb's user tier match the catalog. Safe to run again at any time, but
  * not alongside another run on the same data dir: every run clears the shared
- * staging folder first. `openPublisher` serializes runs for that reason.
+ * staging folder first. `openPublisher` queues runs one after another for that
+ * reason; only a run its instance gave up on at the stop deadline can still
+ * overlap the next one, until its next checkpoint.
  *
  * When `signal` aborts, the run throws PublishStopped before its next link,
  * AGENTS.md, or cleanup step, so a disposed instance writes nothing more.
@@ -384,7 +389,8 @@ export async function publish(
   if (textPath) keep.add(textPath);
   for (const target of await linkTargets(skillsDir, agentsMd, own)) keep.add(target);
   checkpoint(signal);
-  report.removed = (await collect(trees, 2, keep, own)) + (await collect(texts, 1, keep, own));
+  report.removed =
+    (await collect(trees, 2, keep, own, signal)) + (await collect(texts, 1, keep, own, signal));
   return report;
 }
 
@@ -468,11 +474,14 @@ const ignore = () => undefined;
  * Runs `task` after every publish already queued on `folder`, by any instance.
  * The next task waits until this one settles or `released` resolves, so a run
  * stuck past its instance's stop deadline holds up no other instance.
+ * `released` cuts short only this slot's own task, never its wait for the
+ * slot ahead: a stopped instance's queued slot still waits its turn.
  */
 function enqueue(folder: string, task: () => Promise<void>, released: Promise<void>): void {
   const chains = publishChains();
-  const done = (chains.get(folder) ?? Promise.resolve()).then(task).then(ignore, ignore);
-  const tail = Promise.race([done, released]);
+  const tail = (chains.get(folder) ?? Promise.resolve()).then(() =>
+    Promise.race([task().then(ignore, ignore), released]),
+  );
   chains.set(folder, tail);
   void tail.then(() => {
     if (chains.get(folder) === tail) chains.delete(folder);
@@ -482,20 +491,18 @@ function enqueue(folder: string, task: () => Promise<void>, released: Promise<vo
 
 /**
  * Test seam: resolves once every publish queued so far on this data dir, by
- * any instance, has settled or been released by its instance's stop.
+ * any instance, has settled, or was given up on at its instance's stop deadline.
  */
 export async function publishesSettled(dataDir: string, pluginId: string): Promise<void> {
   await publishChains().get(pluginFolder(dataDir, pluginId));
 }
 
-/** How long `stop()` waits for a run in progress before it lets go of it. */
-export const STOP_DEADLINE_MS = 3_000;
-
 /**
  * Runs publishes one at a time, each reading the catalog as it is when it
  * starts. Runs from every instance on the same data dir share one queue, so a
  * reload's boot publish starts only after the old instance's run has ended,
- * and its snapshot, the newest, lands last.
+ * or been given up on at the old instance's stop deadline, and its snapshot,
+ * the newest, lands last.
  */
 export function openPublisher(
   bb: Pick<BbPluginApi, "server" | "pluginId" | "log">,
@@ -504,8 +511,6 @@ export function openPublisher(
   const dataDir = bb.server.experimental_dataDir;
   const folder = pluginFolder(dataDir, bb.pluginId);
   const stopping = new AbortController();
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => (release = resolve));
   // Callers of runs still waiting for their turn, which stop rejects at once.
   const waiting = new Set<(error: Error) => void>();
   // The run in progress, if any: what it settles to, and how to fail its caller.
@@ -516,6 +521,9 @@ export function openPublisher(
     run(): Promise<PublishReport> {
       if (stopping.signal.aborted) return Promise.reject(new PublishStopped());
       return new Promise<PublishReport>((resolve, reject) => {
+        // Resolved only if stop gives up on this run, to free its slot.
+        let releaseSlot!: () => void;
+        const slotReleased = new Promise<void>((done) => (releaseSlot = done));
         waiting.add(reject);
         enqueue(
           folder,
@@ -526,7 +534,13 @@ export function openPublisher(
             }
             const job = publish(dataDir, bb.pluginId, source, stopping.signal);
             const settled = job.then(ignore, ignore);
-            current = { settled, abandon: reject };
+            current = {
+              settled,
+              abandon: (error) => {
+                reject(error);
+                releaseSlot();
+              },
+            };
             try {
               const report = await job;
               last = { at: Date.now(), report };
@@ -539,7 +553,7 @@ export function openPublisher(
               if (current?.settled === settled) current = null;
             }
           },
-          released,
+          slotReleased,
         );
       });
     },
@@ -551,7 +565,7 @@ export function openPublisher(
      * up to `deadlineMs`, then fails its caller, logs, and lets the next run
      * on the chain start without it.
      */
-    async stop(deadlineMs = STOP_DEADLINE_MS): Promise<void> {
+    async stop(deadlineMs: number): Promise<void> {
       stopping.abort();
       for (const reject of waiting) reject(new PublishStopped());
       waiting.clear();
@@ -562,7 +576,6 @@ export function openPublisher(
           `publish: a run was still going ${deadlineMs} ms after the plugin began shutting down; letting it go`,
         );
       }
-      release();
     },
   };
 }

@@ -17,8 +17,15 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
+import { within } from "../test-within.ts";
 import { treeSha } from "./tree.ts";
-import { openPublisher, publish, PublishStopped, type PublishSource } from "./publish.ts";
+import {
+  openPublisher,
+  publish,
+  publishesSettled,
+  PublishStopped,
+  type PublishSource,
+} from "./publish.ts";
 
 const PLUGIN = "agent-instructions";
 const cleanup: string[] = [];
@@ -301,15 +308,6 @@ const pluginApi = (dir: string) =>
     log: { warn: (message: string) => warnings.push(message) },
   }) as never;
 
-/** `promise`'s outcome, or "pending" if it has not settled within `ms`, so a hang fails fast. */
-async function within<T>(promise: Promise<T>, ms = 1_000): Promise<T | "pending"> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const pending = new Promise<"pending">((resolve) => {
-    timer = setTimeout(() => resolve("pending"), ms);
-  });
-  return Promise.race([promise, pending]).finally(() => clearTimeout(timer));
-}
-
 describe("openPublisher", () => {
   test("stop ends a running publish before it links anything and refuses new runs", async () => {
     const dir = await dataDir();
@@ -320,7 +318,7 @@ describe("openPublisher", () => {
     const running = publisher.run().catch((error: unknown) => error);
     const queued = publisher.run().catch((error: unknown) => error);
     await reached;
-    const stopped = publisher.stop();
+    const stopped = publisher.stop(1_000);
     release();
 
     expect(await running).toBeInstanceOf(PublishStopped);
@@ -369,7 +367,7 @@ describe("openPublisher", () => {
     await other.reached;
     // Queued behind the other instance's run, which is held.
     const queued = older.run().catch((error: unknown) => error);
-    expect(await within(older.stop().then(() => "stopped"))).toBe("stopped");
+    expect(await within(older.stop(1_000).then(() => "stopped"))).toBe("stopped");
     expect(await within(queued)).toBeInstanceOf(PublishStopped);
 
     other.release();
@@ -415,7 +413,96 @@ describe("openPublisher", () => {
   });
 });
 
+describe("publish chain across instances", () => {
+  test("stopping one instance never lets the other's next run overlap its running one", async () => {
+    const dir = await dataDir();
+    const copy = (await import(`./publish.ts?${"copy-overlap"}`)) as typeof import("./publish.ts");
+    // The new instance's catalog: beta on at first, then the user disables it.
+    let betaOn = true;
+    let doc = "DOC_V1";
+    let running = 0;
+    let most = 0;
+    const reached = gate();
+    const release = gate();
+    let holdBeta = true;
+    const skills = { alpha: [skillMd("alpha")], beta: [skillMd("beta")] };
+    const newer: PublishSource = {
+      publishable: () => {
+        most = Math.max(most, ++running);
+        return catalog(betaOn ? skills : { alpha: skills.alpha }).publishable();
+      },
+      docs: () => [{ body: doc, enabled: true }],
+      async skillFiles(name) {
+        if (name === "beta" && holdBeta) {
+          holdBeta = false;
+          reached.open();
+          await release.opened;
+        }
+        return skills[name as keyof typeof skills];
+      },
+    };
+    const track = <T>(run: Promise<T>) => run.finally(() => running--);
+    const older = openPublisher(pluginApi(dir), catalog({}));
+    const current = copy.openPublisher(pluginApi(dir), newer);
+
+    const boot = track(current.run());
+    await reached.opened;
+    // A late run on the old instance, queued behind the boot publish, then its dispose.
+    const late = older.run().catch((error: unknown) => error);
+    expect(await within(older.stop(1_000).then(() => "stopped"))).toBe("stopped");
+    expect(await late).toBeInstanceOf(PublishStopped);
+    let settled = false;
+    void publishesSettled(dir, PLUGIN).then(() => (settled = true));
+
+    betaOn = false;
+    doc = "DOC_V2";
+    const next = track(current.run());
+    expect(
+      await within(
+        next.then(() => "finished"),
+        100,
+      ),
+    ).toBe("pending");
+    expect(settled).toBe(false);
+    release.open();
+    await boot;
+    await next;
+
+    expect(most).toBe(1);
+    expect(settled).toBe(true);
+    expect(existsSync(join(dir, "skills/beta"))).toBe(false);
+    expect(await readFile(join(dir, "AGENTS.md"), "utf8")).toBe("DOC_V2\n");
+  });
+});
+
 describe("publish with an abort signal", () => {
+  test("an aborted signal writes nothing, even for a catalog with only docs", async () => {
+    const dir = await dataDir();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      publish(dir, PLUGIN, catalog({}, ["Doc"]), controller.signal),
+    ).rejects.toBeInstanceOf(PublishStopped);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  test("an abort during a read that ignores it stages nothing", async () => {
+    const dir = await dataDir();
+    const controller = new AbortController();
+    const base = catalog({ probe: [skillMd("probe")] });
+    const source: PublishSource = {
+      ...base,
+      skillFiles(name) {
+        controller.abort();
+        return base.skillFiles(name);
+      },
+    };
+    await expect(publish(dir, PLUGIN, source, controller.signal)).rejects.toBeInstanceOf(
+      PublishStopped,
+    );
+    expect(existsSync(join(dir, "plugins", PLUGIN, "publish-tmp"))).toBe(false);
+  });
+
   test("an aborted signal stops the run before it touches the data dir", async () => {
     const dir = await dataDir();
     const controller = new AbortController();
