@@ -1,31 +1,25 @@
 import type { ReactNode } from "react";
+import { TASK_STATUSES, type Label, type Project, type Task } from "../../shared/contract.js";
 import {
-  TASK_STATUSES,
-  type Label,
-  type Project,
-  type Task,
-  type TaskPriority,
-  type TaskStatus,
-} from "../../shared/contract.js";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuCheckboxItem,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+  isBareKey,
+  LabelsMenuPicker,
+  PRIORITY_MENU_ORDER,
+  priorityForShortcut,
+  PriorityPicker,
+  statusForShortcut,
+  StatusPicker,
+  toggleLabelId,
+} from "../../components/task-property-pickers.js";
 import {
   ContextMenu,
   ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuShortcut,
   ContextMenuSub,
   ContextMenuSubContent,
   ContextMenuSubTrigger,
-  ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Button, CompactButton } from "@/components/ui/button";
@@ -41,77 +35,9 @@ import {
   STATUS_LABELS,
 } from "./lib.js";
 
+export { isBareKey, PRIORITY_MENU_ORDER, priorityForShortcut, statusForShortcut };
+
 export type EditFn = (task: Task, patch: TaskEdit) => void;
-
-export const PRIORITY_MENU_ORDER: readonly TaskPriority[] = [
-  "none",
-  "urgent",
-  "high",
-  "medium",
-  "low",
-];
-
-export function statusForShortcut(key: string): TaskStatus | null {
-  if (!/^[0-9]$/.test(key)) return null;
-  const index = Number(key) - 1;
-  return index >= 0 && index < TASK_STATUSES.length ? (TASK_STATUSES[index] ?? null) : null;
-}
-
-export function priorityForShortcut(key: string): TaskPriority | null {
-  if (!/^[0-9]$/.test(key)) return null;
-  const index = Number(key);
-  return index >= 0 && index < PRIORITY_MENU_ORDER.length
-    ? (PRIORITY_MENU_ORDER[index] ?? null)
-    : null;
-}
-
-export function isBareKey(event: {
-  metaKey: boolean;
-  ctrlKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-}): boolean {
-  return !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
-}
-
-function MenuHeading({ label, shortcut }: { label: string; shortcut: string }) {
-  return (
-    <DropdownMenuLabel className="flex items-center gap-2">
-      <span className="flex-1">{label}</span>
-      <DropdownMenuShortcut className="w-3 text-right tabular-nums">
-        {shortcut}
-      </DropdownMenuShortcut>
-    </DropdownMenuLabel>
-  );
-}
-
-function PickerOption({
-  icon,
-  label,
-  active,
-  shortcut,
-}: {
-  icon: ReactNode;
-  label: string;
-  active: boolean;
-  shortcut: number;
-}) {
-  return (
-    <>
-      <span className="flex flex-1 items-center gap-2">
-        {icon}
-        {label}
-        {active ? <span className="sr-only"> (current)</span> : null}
-      </span>
-      <span aria-hidden className="flex w-4 items-center justify-center text-subtle-foreground">
-        {active ? <Icon name="Check" className="size-3.5" /> : null}
-      </span>
-      <DropdownMenuShortcut aria-hidden className="w-3 text-right tabular-nums">
-        {shortcut}
-      </DropdownMenuShortcut>
-    </>
-  );
-}
 
 const TRIGGER_CLASS = "relative z-10 max-md:pointer-coarse:size-11";
 
@@ -131,8 +57,13 @@ export function LabelsEditor({
   children: ReactNode;
 }) {
   return (
-    <DropdownMenu open={open} onOpenChange={onOpenChange}>
-      <DropdownMenuTrigger asChild>
+    <LabelsMenuPicker
+      labels={labels}
+      selectedIds={task.labelIds}
+      onChange={(labelIds) => onEdit(task, { labelIds })}
+      open={open}
+      onOpenChange={onOpenChange}
+      trigger={
         <Button
           variant="ghost"
           size="sm"
@@ -142,36 +73,8 @@ export function LabelsEditor({
         >
           {children ?? <Icon name="Tag" className="size-3.5 text-subtle-foreground" />}
         </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-44" mobileTitle="Edit labels">
-        <MenuHeading label="Labels" shortcut="L" />
-        {labels.length === 0 ? (
-          <DropdownMenuItem disabled>No project labels</DropdownMenuItem>
-        ) : null}
-        {open &&
-          labels.map((label) => (
-            <DropdownMenuCheckboxItem
-              key={label.id}
-              checked={task.labelIds.includes(label.id)}
-              onSelect={(event) => event.preventDefault()}
-              onCheckedChange={(checked) =>
-                onEdit(task, {
-                  labelIds: checked
-                    ? [...task.labelIds, label.id]
-                    : task.labelIds.filter((id) => id !== label.id),
-                })
-              }
-            >
-              <span
-                aria-hidden
-                className="size-2 rounded-full"
-                style={{ backgroundColor: label.color }}
-              />
-              {label.name}
-            </DropdownMenuCheckboxItem>
-          ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      }
+    />
   );
 }
 
@@ -188,12 +91,17 @@ export function StatusEditor({
   onOpenChange: (open: boolean) => void;
   className?: string;
 }) {
-  const select = (status: TaskStatus) => {
-    if (status !== task.status) onEdit(task, { status });
-  };
   return (
-    <DropdownMenu open={open} onOpenChange={onOpenChange}>
-      <DropdownMenuTrigger asChild>
+    <StatusPicker
+      value={task.status}
+      onChange={(status) => onEdit(task, { status })}
+      open={open}
+      onOpenChange={onOpenChange}
+      heading="Change status…"
+      shortcutHint="S"
+      showItemShortcuts
+      contentClassName="min-w-56"
+      trigger={
         <CompactButton
           variant="ghost"
           size="icon-2xs"
@@ -203,37 +111,8 @@ export function StatusEditor({
         >
           <StatusIcon status={task.status} />
         </CompactButton>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        className="min-w-56"
-        mobileTitle="Change status"
-        onKeyDown={(event) => {
-          const status = statusForShortcut(event.key);
-          if (status !== null && isBareKey(event)) {
-            event.preventDefault();
-            select(status);
-            onOpenChange(false);
-          }
-        }}
-      >
-        <MenuHeading label="Change status…" shortcut="S" />
-        {TASK_STATUSES.map((status, index) => (
-          <DropdownMenuItem
-            key={status}
-            aria-current={status === task.status ? "true" : undefined}
-            onSelect={() => select(status)}
-          >
-            <PickerOption
-              icon={<StatusIcon status={status} />}
-              label={STATUS_LABELS[status]}
-              active={status === task.status}
-              shortcut={index + 1}
-            />
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      }
+    />
   );
 }
 
@@ -250,12 +129,17 @@ export function PriorityEditor({
   onOpenChange: (open: boolean) => void;
   className?: string;
 }) {
-  const select = (priority: TaskPriority) => {
-    if (priority !== task.priority) onEdit(task, { priority });
-  };
   return (
-    <DropdownMenu open={open} onOpenChange={onOpenChange}>
-      <DropdownMenuTrigger asChild>
+    <PriorityPicker
+      value={task.priority}
+      onChange={(priority) => onEdit(task, { priority })}
+      open={open}
+      onOpenChange={onOpenChange}
+      heading="Set priority to…"
+      shortcutHint="P"
+      showItemShortcuts
+      contentClassName="min-w-52"
+      trigger={
         <CompactButton
           variant="ghost"
           size="icon-2xs"
@@ -265,37 +149,8 @@ export function PriorityEditor({
         >
           <PriorityIcon priority={task.priority} />
         </CompactButton>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        className="min-w-52"
-        mobileTitle="Set priority"
-        onKeyDown={(event) => {
-          const priority = priorityForShortcut(event.key);
-          if (priority !== null && isBareKey(event)) {
-            event.preventDefault();
-            select(priority);
-            onOpenChange(false);
-          }
-        }}
-      >
-        <MenuHeading label="Set priority to…" shortcut="P" />
-        {PRIORITY_MENU_ORDER.map((priority, index) => (
-          <DropdownMenuItem
-            key={priority}
-            aria-current={priority === task.priority ? "true" : undefined}
-            onSelect={() => select(priority)}
-          >
-            <PickerOption
-              icon={<PriorityIcon priority={priority} />}
-              label={PRIORITY_LABELS[priority]}
-              active={priority === task.priority}
-              shortcut={index}
-            />
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      }
+    />
   );
 }
 
@@ -318,12 +173,6 @@ export function TaskContextMenu({
   selected?: boolean;
   onToggleSelection?: () => void;
 }) {
-  const toggleLabel = (labelId: string) => {
-    const labelIds = task.labelIds.includes(labelId)
-      ? task.labelIds.filter((id) => id !== labelId)
-      : [...task.labelIds, labelId];
-    onEdit(task, { labelIds });
-  };
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
@@ -434,7 +283,9 @@ export function TaskContextMenu({
                   key={label.id}
                   checked={task.labelIds.includes(label.id)}
                   onSelect={(event) => event.preventDefault()}
-                  onCheckedChange={() => toggleLabel(label.id)}
+                  onCheckedChange={() =>
+                    onEdit(task, { labelIds: toggleLabelId(task.labelIds, label.id) })
+                  }
                 >
                   <span
                     aria-hidden

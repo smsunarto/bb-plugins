@@ -1,38 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  BbProjectOption,
   Label,
+  Preset,
   Project,
   Task,
   TaskPriority,
   TaskStatus,
   TaskThread,
-  Preset,
-  BbProjectOption,
 } from "../../shared/contract.js";
-import { TASK_PRIORITIES, TASK_STATUSES } from "../../shared/contract.js";
+import { TASK_PRIORITIES } from "../../shared/contract.js";
 import { errorMessage } from "../../shared/errors.js";
 import { useQuery } from "@tanstack/react-query";
 import { useTasksRpc } from "../../shell/data.js";
 import { bbProjectsQuery } from "../../shell/query.js";
 import { PriorityIcon, StatusIcon, formatDueDate, isActiveThread } from "./meta.js";
-import { DUE_DATE_PRESETS, localIsoDate, PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
-import { isBareKey, priorityForShortcut, statusForShortcut } from "../list/property-menus.js";
+import { PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
+import {
+  DueDatePicker,
+  isBareKey,
+  LabelsPicker,
+  PriorityPicker,
+  StatusPicker,
+} from "../../components/task-property-pickers.js";
 import { hasOpenOverlay } from "../../shell/keyboard.js";
 import { useTasksUi } from "../../shell/ui-store.js";
 import { DispatchControl } from "./threads.js";
-import { CreateLabelItem } from "../../components/create-label-item.js";
-import { DEFAULT_COLOR } from "../manage/shared.js";
 import { BbProjectLinkPicker } from "../manage/bb-project-link.js";
 import { Badge } from "@/components/ui/badge";
 import { Button, CompactButton, type ButtonProps } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import {
   Command,
   CommandEmpty,
@@ -89,255 +85,6 @@ function LabelChip({ label }: { label: Label }) {
       />
       {label.name}
     </Badge>
-  );
-}
-
-function StatusMenu({
-  task,
-  onUpdate,
-  trigger,
-  menu,
-}: {
-  task: Task;
-  onUpdate: (update: TaskPropertyUpdate) => void;
-  trigger: PropertyTrigger;
-  menu: PropertyMenuState;
-}) {
-  return (
-    <DropdownMenu {...menu}>
-      <DropdownMenuTrigger asChild>
-        <Button size="sm" {...trigger} aria-keyshortcuts="S">
-          <StatusIcon status={task.status} />
-          {STATUS_LABELS[task.status]}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        mobileTitle="Change status"
-        onKeyDown={(event) => {
-          const status = statusForShortcut(event.key);
-          if (status === null || !isBareKey(event)) return;
-          event.preventDefault();
-          if (status !== task.status) onUpdate({ status });
-          menu.onOpenChange(false);
-        }}
-      >
-        <DropdownMenuLabel>Change status (S)</DropdownMenuLabel>
-        {TASK_STATUSES.map((status) => (
-          <DropdownMenuItem key={status} onSelect={() => onUpdate({ status })}>
-            <StatusIcon status={status} />
-            {STATUS_LABELS[status]}
-            {status === task.status ? <Icon name="Check" className="ml-auto size-3.5" /> : null}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function PriorityMenu({
-  task,
-  onUpdate,
-  trigger,
-  menu,
-}: {
-  task: Task;
-  onUpdate: (update: TaskPropertyUpdate) => void;
-  trigger: PropertyTrigger;
-  menu: PropertyMenuState;
-}) {
-  return (
-    <DropdownMenu {...menu}>
-      <DropdownMenuTrigger asChild>
-        <Button size="sm" {...trigger} aria-keyshortcuts="P">
-          <PriorityIcon priority={task.priority} />
-          {PRIORITY_LABELS[task.priority]}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        mobileTitle="Set priority"
-        onKeyDown={(event) => {
-          const priority = priorityForShortcut(event.key);
-          if (priority === null || !isBareKey(event)) return;
-          event.preventDefault();
-          if (priority !== task.priority) onUpdate({ priority });
-          menu.onOpenChange(false);
-        }}
-      >
-        <DropdownMenuLabel>Set priority (P)</DropdownMenuLabel>
-        {TASK_PRIORITIES.map((priority) => (
-          <DropdownMenuItem key={priority} onSelect={() => onUpdate({ priority })}>
-            <PriorityIcon priority={priority} />
-            {PRIORITY_LABELS[priority]}
-            {priority === task.priority ? <Icon name="Check" className="ml-auto size-3.5" /> : null}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function DueDateMenu({
-  task,
-  onUpdate,
-  trigger,
-}: {
-  task: Task;
-  onUpdate: (update: TaskPropertyUpdate) => void;
-  trigger: PropertyTrigger;
-}) {
-  const [open, setOpen] = useState(false);
-  const pick = (dueDate: string | null) => {
-    onUpdate({ dueDate });
-    setOpen(false);
-  };
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button size="sm" {...trigger}>
-          <Icon name="Clock" className="size-3.5 shrink-0" />
-          {task.dueDate ? formatDueDate(task.dueDate) : "Set due date"}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-52 p-2">
-        <div className="flex flex-col">
-          {DUE_DATE_PRESETS.map(([label, days]) => (
-            <Button
-              key={label}
-              variant="ghost"
-              size="sm"
-              className="justify-between px-2 text-sm font-normal"
-              onClick={() => pick(localIsoDate(days))}
-            >
-              {label}
-              <span className="text-xs text-muted-foreground">
-                {formatDueDate(localIsoDate(days))}
-              </span>
-            </Button>
-          ))}
-          <Input
-            type="date"
-            aria-label="Due date"
-            className="mt-1 h-7 px-2"
-            value={task.dueDate ?? ""}
-            onChange={(event) => {
-              if (event.target.value) pick(event.target.value);
-            }}
-          />
-          {task.dueDate ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="mt-1 justify-start px-2 text-sm font-normal text-muted-foreground"
-              onClick={() => pick(null)}
-            >
-              <Icon name="X" className="size-3.5" />
-              Remove due date
-            </Button>
-          ) : null}
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-function LabelsMenu({
-  task,
-  labels,
-  onUpdate,
-  children,
-  menu,
-}: {
-  task: Task;
-  labels: Label[] | undefined;
-  onUpdate: (update: TaskPropertyUpdate) => void;
-  children: React.ReactNode;
-  menu: PropertyMenuState;
-}) {
-  const rpc = useTasksRpc();
-  const [query, setQuery] = useState("");
-  const [creating, setCreating] = useState(false);
-
-  const toggle = (labelId: string) => {
-    const next = task.labelIds.includes(labelId)
-      ? task.labelIds.filter((id) => id !== labelId)
-      : [...task.labelIds, labelId];
-    onUpdate({ labelIds: next });
-  };
-
-  const createLabel = async (name: string) => {
-    if (!name || creating) return;
-    setCreating(true);
-    try {
-      const { label } = await rpc.call("createLabel", {
-        projectId: task.projectId,
-        name,
-        color: DEFAULT_COLOR,
-      });
-      onUpdate({ labelIds: [...task.labelIds, label.id] });
-      setQuery("");
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const labelList = labels ?? [];
-  const trimmed = query.trim();
-  return (
-    <Popover
-      open={menu.open}
-      onOpenChange={(open) => {
-        if (!open) setQuery("");
-        menu.onOpenChange(open);
-      }}
-    >
-      <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent className="w-56 p-0" align="start">
-        <Command>
-          <CommandInput placeholder="Add labels… (L)" value={query} onValueChange={setQuery} />
-          <CommandList>
-            {trimmed === "" ? <CommandEmpty>No labels in this project.</CommandEmpty> : null}
-            <CreateLabelItem
-              name={trimmed}
-              disabled={creating}
-              onCreate={() => void createLabel(trimmed)}
-            />
-            {labels !== undefined && labelList.length === 0 && trimmed === "" ? (
-              <CommandGroup>
-                <CommandItem
-                  disabled={creating}
-                  onSelect={() => {
-                    const name = query.trim();
-                    if (name) void createLabel(name);
-                  }}
-                >
-                  <Icon name="Plus" className="size-3.5" />
-                  New label{query.trim() ? ` “${query.trim()}”` : "…"}
-                </CommandItem>
-              </CommandGroup>
-            ) : null}
-            {labelList.length > 0 ? (
-              <CommandGroup>
-                {labelList.map((label) => (
-                  <CommandItem key={label.id} value={label.name} onSelect={() => toggle(label.id)}>
-                    <span
-                      aria-hidden
-                      className="size-2.5 rounded-full"
-                      style={{ backgroundColor: label.color }}
-                    />
-                    <span className="flex-1">{label.name}</span>
-                    {task.labelIds.includes(label.id) ? (
-                      <Icon name="Check" className="size-3.5" />
-                    ) : null}
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            ) : null}
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
   );
 }
 
@@ -569,19 +316,41 @@ export function PropertiesRail({
           Properties
         </h2>
         <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto pb-1 @[45rem]:block @[45rem]:overflow-visible @[45rem]:pb-0">
-          <StatusMenu
-            task={task}
-            onUpdate={onUpdate}
-            trigger={RAIL_TRIGGER}
-            menu={menu("status")}
+          <StatusPicker
+            value={task.status}
+            onChange={(status) => onUpdate({ status })}
+            heading="Change status (S)"
+            {...menu("status")}
+            trigger={
+              <Button size="sm" {...RAIL_TRIGGER} aria-keyshortcuts="S">
+                <StatusIcon status={task.status} />
+                {STATUS_LABELS[task.status]}
+              </Button>
+            }
           />
-          <PriorityMenu
-            task={task}
-            onUpdate={onUpdate}
-            trigger={RAIL_TRIGGER}
-            menu={menu("priority")}
+          <PriorityPicker
+            value={task.priority}
+            onChange={(priority) => onUpdate({ priority })}
+            heading="Set priority (P)"
+            order={TASK_PRIORITIES}
+            {...menu("priority")}
+            trigger={
+              <Button size="sm" {...RAIL_TRIGGER} aria-keyshortcuts="P">
+                <PriorityIcon priority={task.priority} />
+                {PRIORITY_LABELS[task.priority]}
+              </Button>
+            }
           />
-          <DueDateMenu task={task} onUpdate={onUpdate} trigger={RAIL_TRIGGER} />
+          <DueDatePicker
+            value={task.dueDate}
+            onChange={(dueDate) => onUpdate({ dueDate })}
+            trigger={
+              <Button size="sm" {...RAIL_TRIGGER}>
+                <Icon name="Clock" className="size-3.5 shrink-0" />
+                {task.dueDate ? formatDueDate(task.dueDate) : "Set due date"}
+              </Button>
+            }
+          />
 
           <ProjectMenu
             task={task}
@@ -595,17 +364,26 @@ export function PropertiesRail({
             {taskLabels.map((label) => (
               <LabelChip key={label.id} label={label} />
             ))}
-            <LabelsMenu task={task} labels={labels} onUpdate={onUpdate} menu={menu("labels")}>
-              <Button
-                variant="outline"
-                size="icon"
-                aria-label="Edit labels (L)"
-                aria-keyshortcuts="L"
-                className="size-7 text-muted-foreground max-md:pointer-coarse:size-11"
-              >
-                <Icon name="Tag" className="size-3.5" />
-              </Button>
-            </LabelsMenu>
+            <LabelsPicker
+              projectId={task.projectId}
+              labels={labels}
+              selectedIds={task.labelIds}
+              onChange={(labelIds) => onUpdate({ labelIds })}
+              searchPlaceholder="Add labels… (L)"
+              showEmptyCreateHint
+              {...menu("labels")}
+              trigger={
+                <Button
+                  variant="outline"
+                  size="icon"
+                  aria-label="Edit labels (L)"
+                  aria-keyshortcuts="L"
+                  className="size-7 text-muted-foreground max-md:pointer-coarse:size-11"
+                >
+                  <Icon name="Tag" className="size-3.5" />
+                </Button>
+              }
+            />
           </div>
 
           {project !== undefined ? (

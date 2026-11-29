@@ -6,13 +6,18 @@ import {
 } from "@get-bb/plugin-sdk";
 import {
   createTasksStore,
-  type ParentNotification,
+  TasksStoreError,
   type Attachment as StoredAttachment,
   type Comment as StoredComment,
+  type Folder,
+  type ParentNotification,
+  type Project,
   type Task as StoredTask,
   type TaskThread as StoredTaskThread,
   type TaskThreadLiveStatus,
   type TasksStore,
+  type UpdateFolderInput,
+  type UpdateProjectInput,
 } from "../db";
 import {
   AttachmentReferencedError,
@@ -28,16 +33,15 @@ import { isSideChatShapedThread } from "../shared/side-chat";
 import {
   tasksRpcContract,
   type Attachment as AttachmentMetadata,
+  type CommentProvider,
+  type CommentSource,
+  type CommentsChangedEvent,
+  type DisplayComment,
   type ProjectsChangedEvent,
-  type SidebarProjectSummary,
   type Task,
   type TaskPullRequest,
   type TasksChangedEvent,
   type TasksDomainError,
-  type CommentsChangedEvent,
-  type CommentProvider,
-  type CommentSource,
-  type DisplayComment,
 } from "../shared/contract";
 import {
   SOURCE_CONTROL_KEYS_PER_READ,
@@ -48,35 +52,11 @@ import {
   type ThreadPullRequest,
 } from "../shared/source-control";
 
-interface TaskLabelIdRow {
-  task_id: string;
-  label_id: string;
-}
-
-interface CountRow {
-  count: number;
-}
-
-interface PrefixRow {
-  found: number;
-}
-
-interface SummaryRow {
-  project_id: string;
-  task_count: number;
-  active_agent_count: number;
-}
-
 const MAX_THREAD_SEARCH_RESULTS = 10;
 
 export interface TasksApiStore {
   readonly tasks: TasksStore;
   transaction<T>(operation: () => T): T;
-  taskLabelIds(taskIds: readonly string[]): Map<string, string[]>;
-  projectTaskCount(projectId: string): number;
-  projectPrefixExists(prefix: string, excludingProjectId: string): boolean;
-  openTaskCount(): number;
-  sidebarSummary(): SidebarProjectSummary[];
 }
 
 export function createStore(bb: BbPluginApi): TasksApiStore {
@@ -88,103 +68,11 @@ export function createStore(bb: BbPluginApi): TasksApiStore {
     transaction<T>(operation: () => T): T {
       return database.transaction(operation)();
     },
-    taskLabelIds(taskIds: readonly string[]): Map<string, string[]> {
-      const labelsByTask = new Map<string, string[]>();
-      for (const taskId of taskIds) labelsByTask.set(taskId, []);
-
-      for (let offset = 0; offset < taskIds.length; offset += 500) {
-        const ids = taskIds.slice(offset, offset + 500);
-        if (ids.length === 0) continue;
-        const placeholders = ids.map(() => "?").join(", ");
-        const rows = database
-          .prepare<string[], TaskLabelIdRow>(
-            `
-              SELECT task_id, label_id
-              FROM task_labels
-              WHERE task_id IN (${placeholders})
-              ORDER BY task_id, label_id
-            `,
-          )
-          .all(...ids);
-        for (const row of rows) labelsByTask.get(row.task_id)?.push(row.label_id);
-      }
-      return labelsByTask;
-    },
-    projectTaskCount(projectId: string): number {
-      return (
-        database
-          .prepare<[string], CountRow>("SELECT COUNT(*) AS count FROM tasks WHERE project_id = ?")
-          .get(projectId)?.count ?? 0
-      );
-    },
-    projectPrefixExists(prefix: string, excludingProjectId: string): boolean {
-      return Boolean(
-        database
-          .prepare<[string, string], PrefixRow>(
-            `
-              SELECT 1 AS found FROM projects
-              WHERE prefix = ? COLLATE NOCASE AND id <> ?
-              LIMIT 1
-            `,
-          )
-          .get(prefix, excludingProjectId),
-      );
-    },
-    openTaskCount(): number {
-      return (
-        database
-          .prepare<[], CountRow>(
-            `
-              SELECT COUNT(*) AS count
-              FROM tasks
-              WHERE status NOT IN ('done', 'canceled')
-            `,
-          )
-          .get()?.count ?? 0
-      );
-    },
-    sidebarSummary(): SidebarProjectSummary[] {
-      return database
-        .prepare<[], SummaryRow>(
-          `
-            SELECT
-              p.id AS project_id,
-              COUNT(DISTINCT t.id) AS task_count,
-              COUNT(DISTINCT CASE
-                WHEN tt.live_status IN ('starting', 'working') THEN tt.thread_id
-              END) AS active_agent_count
-            FROM projects p
-            LEFT JOIN tasks t
-              ON t.project_id = p.id
-              AND t.parent_task_id IS NULL
-            LEFT JOIN task_threads tt ON tt.task_id = t.id
-            GROUP BY p.id
-            ORDER BY p.name COLLATE NOCASE, p.id
-          `,
-        )
-        .all()
-        .map((row) => ({
-          projectId: row.project_id,
-          taskCount: row.task_count,
-          activeAgentCount: row.active_agent_count,
-        }));
-    },
   };
 }
 
-class TasksDomainFailure extends Error {
-  constructor(readonly detail: TasksDomainError) {
-    super(detail.message);
-    this.name = "TasksDomainFailure";
-  }
-}
-
-function fail(code: TasksDomainError["code"], message: string): never {
-  throw new TasksDomainFailure({ code, message });
-}
-
-function taskFailure(error: TasksDomainFailure) {
-  return { ok: false as const, error: error.detail };
+function storeFailure(error: TasksStoreError): { ok: false; error: TasksDomainError } {
+  return { ok: false as const, error: { code: error.code, message: error.message } };
 }
 
 export function publishTasksChanged(bb: BbPluginApi, taskId: string, projectId: string): void {
@@ -202,56 +90,52 @@ export function publishCommentsChanged(bb: BbPluginApi, taskId: string): void {
   bb.realtime.publish("comments:changed", payload);
 }
 
+export function updateFolder(
+  bb: BbPluginApi,
+  store: TasksApiStore,
+  folderId: string,
+  changes: UpdateFolderInput,
+): Folder {
+  const folder = store.transaction(() => store.tasks.updateFolder(folderId, changes));
+  publishProjectsChanged(bb, null);
+  return folder;
+}
+
+export function updateProject(
+  bb: BbPluginApi,
+  store: TasksApiStore,
+  projectId: string,
+  changes: UpdateProjectInput,
+): Project {
+  const project = store.transaction(() => {
+    if (
+      changes.prefix !== undefined &&
+      store.tasks.projectPrefixExists(changes.prefix, projectId)
+    ) {
+      throw new TasksStoreError(
+        "project_prefix_conflict",
+        `Project prefix is already in use: ${changes.prefix}`,
+      );
+    }
+    return store.tasks.updateProject(projectId, changes);
+  });
+  publishProjectsChanged(bb, project.id);
+  return project;
+}
+
 function apiTask(store: TasksApiStore, task: StoredTask): Task {
   return {
     ...task,
-    labelIds: store.taskLabelIds([task.id]).get(task.id) ?? [],
+    labelIds: store.tasks.taskLabelIds([task.id]).get(task.id) ?? [],
   };
 }
 
 function apiTasks(store: TasksApiStore, tasks: StoredTask[]): Task[] {
-  const labelsByTask = store.taskLabelIds(tasks.map((task) => task.id));
+  const labelsByTask = store.tasks.taskLabelIds(tasks.map((task) => task.id));
   return tasks.map((task) => ({
     ...task,
     labelIds: labelsByTask.get(task.id) ?? [],
   }));
-}
-
-function validateTaskParent(
-  store: TasksApiStore,
-  projectId: string,
-  parentTaskId: string | null,
-  ownTaskId?: string,
-): void {
-  if (parentTaskId === null) return;
-  if (parentTaskId === ownTaskId) {
-    fail("task_parent_invalid", "A task cannot be its own parent");
-  }
-
-  const parent = store.tasks.getTask(parentTaskId);
-  if (!parent) throw new Error(`Task not found: ${parentTaskId}`);
-  if (parent.projectId !== projectId) {
-    fail("subtask_project_mismatch", "A sub-task must belong to the same project as its parent");
-  }
-  if (parent.parentTaskId !== null) {
-    fail("subtask_depth_exceeded", "Tasks support at most one level of sub-tasks");
-  }
-  if (ownTaskId && store.tasks.listSubtasks(ownTaskId).length > 0) {
-    fail("subtask_depth_exceeded", "A task with sub-tasks cannot itself become a sub-task");
-  }
-}
-
-function validateTaskLabels(
-  store: TasksApiStore,
-  projectId: string,
-  labelIds: readonly string[],
-): void {
-  for (const labelId of labelIds) {
-    const label = store.tasks.getLabel(labelId);
-    if (!label || label.projectId !== projectId) {
-      fail("label_project_mismatch", `Task labels must belong to the task project: ${labelId}`);
-    }
-  }
 }
 
 function replaceTaskLabels(
@@ -636,10 +520,24 @@ async function listTaskPullRequests(
   return { pullRequests: [...byUrl.values()], unavailableThreadIds };
 }
 
-export function registerHandlers(
+type TasksRpcHandlers = PluginRpcHandlers<typeof tasksRpcContract>;
+
+function folderAndProjectHandlers(
   bb: BbPluginApi,
   store: TasksApiStore,
-): PluginRpcHandlers<typeof tasksRpcContract> {
+): Pick<
+  TasksRpcHandlers,
+  | "createFolder"
+  | "renameFolder"
+  | "moveFolder"
+  | "deleteFolder"
+  | "listFolders"
+  | "createProject"
+  | "updateProject"
+  | "renameProjectPrefix"
+  | "deleteProject"
+  | "listProjects"
+> {
   return {
     createFolder(input) {
       const folder = store.tasks.createFolder(input);
@@ -647,18 +545,12 @@ export function registerHandlers(
       return { folder };
     },
     renameFolder(input) {
-      const folder = store.tasks.updateFolder(input.folderId, {
-        name: input.name,
-      });
-      publishProjectsChanged(bb, null);
-      return { folder };
+      return { folder: updateFolder(bb, store, input.folderId, { name: input.name }) };
     },
     moveFolder(input) {
-      const folder = store.tasks.updateFolder(input.folderId, {
-        parentFolderId: input.parentFolderId,
-      });
-      publishProjectsChanged(bb, null);
-      return { folder };
+      return {
+        folder: updateFolder(bb, store, input.folderId, { parentFolderId: input.parentFolderId }),
+      };
     },
     deleteFolder(input) {
       const result = store.tasks.deleteFolder(input.folderId);
@@ -675,55 +567,86 @@ export function registerHandlers(
     },
     updateProject(input) {
       const { projectId, ...changes } = input;
-      const project = store.tasks.updateProject(projectId, changes);
-      publishProjectsChanged(bb, project.id);
-      return { project };
+      return { project: updateProject(bb, store, projectId, changes) };
     },
     renameProjectPrefix(input) {
       try {
-        if (store.projectPrefixExists(input.prefix, input.projectId)) {
-          fail("project_prefix_conflict", `Project prefix is already in use: ${input.prefix}`);
-        }
-        const project = store.tasks.updateProject(input.projectId, {
-          prefix: input.prefix,
-        });
-        publishProjectsChanged(bb, project.id);
+        const project = updateProject(bb, store, input.projectId, { prefix: input.prefix });
         return { ok: true, project };
       } catch (error) {
-        if (error instanceof TasksDomainFailure) return taskFailure(error);
+        if (error instanceof TasksStoreError) return storeFailure(error);
         throw error;
       }
     },
     async deleteProject(input) {
-      try {
-        if (!input.force && store.projectTaskCount(input.projectId) > 0) {
-          fail(
+      if (!input.force && store.tasks.projectTaskCount(input.projectId) > 0) {
+        return storeFailure(
+          new TasksStoreError(
             "project_not_empty",
             "A project must be empty before it can be deleted; pass force: true to delete its tasks",
-          );
-        }
-        const taskIds = store.tasks
-          .listTasks({ projectId: input.projectId })
-          .map((task) => task.id);
-        const attachments = attachmentsForTasks(store.tasks, taskIds);
-        const deleted = store.tasks.deleteProject(input.projectId);
-        if (deleted) {
-          await removeAttachmentBlobs(bb, store.tasks, attachments);
-          publishProjectsChanged(bb, input.projectId);
-        }
-        return { ok: true, deleted };
-      } catch (error) {
-        if (error instanceof TasksDomainFailure) return taskFailure(error);
-        throw error;
+          ),
+        );
       }
+      const taskIds = store.tasks.listTasks({ projectId: input.projectId }).map((task) => task.id);
+      const attachments = attachmentsForTasks(store.tasks, taskIds);
+      const deleted = store.tasks.deleteProject(input.projectId);
+      if (deleted) {
+        await removeAttachmentBlobs(bb, store.tasks, attachments);
+        publishProjectsChanged(bb, input.projectId);
+      }
+      return { ok: true, deleted };
     },
     listProjects(input) {
       return { projects: store.tasks.listProjects(input.folderId) };
     },
+  };
+}
+
+function buildUpdateSystemComments(
+  store: TasksApiStore,
+  current: StoredTask,
+  updated: StoredTask,
+  beforeLabelIds: readonly string[],
+  nextLabelIds: readonly string[] | undefined,
+  authorName: string,
+): string[] {
+  const bodies: string[] = [];
+  if (updated.status !== current.status) {
+    bodies.push(`Status changed to ${displayName(updated.status)} by ${authorName}`);
+  }
+  if (updated.priority !== current.priority) {
+    bodies.push(`Priority changed to ${displayName(updated.priority)} by ${authorName}`);
+  }
+  if (updated.dueDate !== current.dueDate) {
+    bodies.push(
+      updated.dueDate === null
+        ? `Due date removed by ${authorName}`
+        : `Due date changed to ${updated.dueDate} by ${authorName}`,
+    );
+  }
+  if (nextLabelIds && labelsChanged(beforeLabelIds, nextLabelIds)) {
+    bodies.push(labelChangeBody(store, current.id, authorName));
+  }
+  return bodies;
+}
+
+function taskHandlers(
+  bb: BbPluginApi,
+  store: TasksApiStore,
+): Pick<
+  TasksRpcHandlers,
+  | "createTask"
+  | "getTask"
+  | "getTaskByKey"
+  | "updateTask"
+  | "moveTaskToProject"
+  | "deleteTask"
+  | "listTasks"
+  | "boardMove"
+> {
+  return {
     createTask(input) {
       try {
-        validateTaskParent(store, input.projectId, input.parentTaskId);
-        validateTaskLabels(store, input.projectId, input.labelIds);
         const task = store.transaction(() => {
           const created = store.tasks.createTask({
             projectId: input.projectId,
@@ -740,7 +663,7 @@ export function registerHandlers(
         publishTasksChanged(bb, task.id, task.projectId);
         return { ok: true, task };
       } catch (error) {
-        if (error instanceof TasksDomainFailure) return taskFailure(error);
+        if (error instanceof TasksStoreError) return storeFailure(error);
         throw error;
       }
     },
@@ -756,13 +679,6 @@ export function registerHandlers(
       try {
         const current = store.tasks.getTask(input.taskId);
         if (!current) throw new Error(`Task not found: ${input.taskId}`);
-        const parentTaskId =
-          input.parentTaskId === undefined ? current.parentTaskId : input.parentTaskId;
-        validateTaskParent(store, current.projectId, parentTaskId, current.id);
-        if (input.labelIds) {
-          validateTaskLabels(store, current.projectId, input.labelIds);
-        }
-
         const result = store.transaction(() => {
           const beforeLabelIds = store.tasks.listTaskLabels(current.id).map((link) => link.labelId);
           const updated = store.tasks.updateTask(current.id, {
@@ -773,43 +689,24 @@ export function registerHandlers(
             dueDate: input.dueDate,
             parentTaskId: input.parentTaskId,
           });
-          if (input.labelIds) {
-            replaceTaskLabels(store, current.id, input.labelIds);
-          }
-
-          const bodies: string[] = [];
-          if (updated.status !== current.status) {
-            bodies.push(`Status changed to ${displayName(updated.status)} by ${input.authorName}`);
-          }
-          if (updated.priority !== current.priority) {
-            bodies.push(
-              `Priority changed to ${displayName(updated.priority)} by ${input.authorName}`,
-            );
-          }
-          if (updated.dueDate !== current.dueDate) {
-            bodies.push(
-              updated.dueDate === null
-                ? `Due date removed by ${input.authorName}`
-                : `Due date changed to ${updated.dueDate} by ${input.authorName}`,
-            );
-          }
-          if (input.labelIds && labelsChanged(beforeLabelIds, input.labelIds)) {
-            bodies.push(labelChangeBody(store, current.id, input.authorName));
-          }
+          if (input.labelIds) replaceTaskLabels(store, current.id, input.labelIds);
+          const bodies = buildUpdateSystemComments(
+            store,
+            current,
+            updated,
+            beforeLabelIds,
+            input.labelIds,
+            input.authorName,
+          );
           writeSystemComments(store, current.id, input.authorName, bodies);
-          return {
-            task: apiTask(store, updated),
-            systemCommentsWritten: bodies.length,
-          };
+          return { task: apiTask(store, updated), systemCommentsWritten: bodies.length };
         });
 
         publishTasksChanged(bb, result.task.id, result.task.projectId);
-        if (result.systemCommentsWritten > 0) {
-          publishCommentsChanged(bb, result.task.id);
-        }
+        if (result.systemCommentsWritten > 0) publishCommentsChanged(bb, result.task.id);
         return { ok: true, task: result.task };
       } catch (error) {
-        if (error instanceof TasksDomainFailure) return taskFailure(error);
+        if (error instanceof TasksStoreError) return storeFailure(error);
         throw error;
       }
     },
@@ -890,6 +787,25 @@ export function registerHandlers(
       if (result.statusChanged) publishCommentsChanged(bb, result.task.id);
       return { ok: true, task: result.task };
     },
+  };
+}
+
+function labelCommentAndAttachmentHandlers(
+  bb: BbPluginApi,
+  store: TasksApiStore,
+): Pick<
+  TasksRpcHandlers,
+  | "createLabel"
+  | "updateLabel"
+  | "deleteLabel"
+  | "listLabels"
+  | "createComment"
+  | "listComments"
+  | "listAttachments"
+  | "countTaskAttachments"
+  | "deleteAttachment"
+> {
+  return {
     createLabel(input) {
       const label = store.tasks.createLabel(input);
       publishProjectsChanged(bb, label.projectId);
@@ -953,25 +869,41 @@ export function registerHandlers(
           removeDescriptionReferences: input.removeDescriptionReferences,
         });
         return attachment
-          ? {
-              ok: true,
-              deleted: true,
-              attachment: attachmentMetadata(attachment),
-            }
+          ? { ok: true, deleted: true, attachment: attachmentMetadata(attachment) }
           : { ok: true, deleted: false, attachment: null };
       } catch (error) {
         if (error instanceof AttachmentReferencedError) {
           return {
             ok: false,
-            error: {
-              code: "attachment_referenced",
-              message: error.message,
-            },
+            error: { code: "attachment_referenced", message: error.message },
           };
         }
         throw error;
       }
     },
+  };
+}
+
+function threadPresetAndSummaryHandlers(
+  bb: BbPluginApi,
+  store: TasksApiStore,
+): Pick<
+  TasksRpcHandlers,
+  | "listTaskThreads"
+  | "listActiveTaskThreads"
+  | "listTaskThreadsByThread"
+  | "listTaskPullRequests"
+  | "createPreset"
+  | "updatePreset"
+  | "deletePreset"
+  | "listPresets"
+  | "listMachines"
+  | "searchThreads"
+  | "listBbProjects"
+  | "sidebarOpenTaskCount"
+  | "sidebarSummary"
+> {
+  return {
     listTaskThreads(input) {
       return { taskThreads: store.tasks.listTaskThreads(input.taskId) };
     },
@@ -1011,10 +943,7 @@ export function registerHandlers(
     async listMachines() {
       const machines = await bb.sdk.hosts.list();
       return {
-        machines: machines.map((machine) => ({
-          id: machine.id,
-          name: machine.name,
-        })),
+        machines: machines.map((machine) => ({ id: machine.id, name: machine.name })),
       };
     },
     async searchThreads(input) {
@@ -1031,11 +960,7 @@ export function registerHandlers(
         ? [...candidates.active.results, ...candidates.archived.results].map(
             (result) => result.thread,
           )
-        : (
-            await bb.sdk.threads.list({
-              limit: MAX_THREAD_SEARCH_RESULTS,
-            })
-          ).filter((thread) => {
+        : (await bb.sdk.threads.list({ limit: MAX_THREAD_SEARCH_RESULTS })).filter((thread) => {
             if (query.length === 0) return true;
             const title = thread.title ?? thread.titleFallback ?? "";
             return title.toLocaleLowerCase().includes(query.toLocaleLowerCase());
@@ -1054,22 +979,28 @@ export function registerHandlers(
     async listBbProjects() {
       const projects = await bb.sdk.projects.list({ includePersonal: true });
       return {
-        bbProjects: projects.map((project) => ({
-          id: project.id,
-          name: project.name,
-        })),
+        bbProjects: projects.map((project) => ({ id: project.id, name: project.name })),
       };
     },
     sidebarOpenTaskCount() {
-      return { openTaskCount: store.openTaskCount() };
+      return { openTaskCount: store.tasks.openTaskCount() };
     },
     sidebarSummary() {
-      return { projects: store.sidebarSummary() };
+      return { projects: store.tasks.sidebarSummary() };
     },
   };
 }
 
-type CreateCommentRpcInput = Parameters<ReturnType<typeof registerHandlers>["createComment"]>[0];
+export function registerHandlers(bb: BbPluginApi, store: TasksApiStore): TasksRpcHandlers {
+  return {
+    ...folderAndProjectHandlers(bb, store),
+    ...taskHandlers(bb, store),
+    ...labelCommentAndAttachmentHandlers(bb, store),
+    ...threadPresetAndSummaryHandlers(bb, store),
+  };
+}
+
+type CreateCommentRpcInput = Parameters<TasksRpcHandlers["createComment"]>[0];
 
 /**
  * Who an RPC comment reads as. Only a plugin caller may name an author or an
