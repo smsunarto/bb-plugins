@@ -35,7 +35,7 @@ import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
 import { cn } from "@/lib/utils";
-import { Icon } from "@bb-plugins/icons";
+import { Icon } from "@/components/ui/icon";
 import type { StoredAnnotation } from "@/lib/afs.ts";
 import {
   ANNOTATION_MENTION_PROVIDER,

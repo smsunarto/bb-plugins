@@ -1,28 +1,8 @@
 [
   {
-    "file": "packages/markdown-prose/prose.css",
+    "file": "packages/markdown-editor/src/prose.css",
     "rule": "raw-color",
     "source": "background: color-mix(in oklab, var(--muted) 70%, transparent);"
-  },
-  {
-    "file": "packages/unity-inspector/src/app.css",
-    "rule": "raw-color",
-    "source": "background: color-mix(in oklch, var(--diff-added, var(--primary)) 5%, transparent);"
-  },
-  {
-    "file": "packages/unity-inspector/src/app.css",
-    "rule": "raw-color",
-    "source": "background: color-mix(in oklch, var(--diff-removed, var(--destructive)) 10%, transparent);"
-  },
-  {
-    "file": "packages/unity-inspector/src/app.css",
-    "rule": "raw-color",
-    "source": "background: color-mix(in oklch, var(--diff-removed, var(--destructive)) 5%, transparent);"
-  },
-  {
-    "file": "packages/unity-inspector/src/app.tsx",
-    "rule": "raw-color",
-    "source": "return `rgb(${channel(r)} ${channel(g)} ${channel(b)} / ${Math.min(1, Math.max(0, a))})`;"
   },
   {
     "file": "plugins/agent-instructions/src/app/rules.tsx",

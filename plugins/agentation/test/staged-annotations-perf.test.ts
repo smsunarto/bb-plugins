@@ -15,6 +15,8 @@ if (!process.env.BB_AGENTATION_STAGED_PERF_CHILD) {
 } else {
   const { installDom } = await import("@bb-plugins/testing");
   installDom();
+  const { installTestPluginRuntime } = await import("@get-bb/plugin-sdk/testing/app");
+  installTestPluginRuntime();
   const { createElement, useSyncExternalStore } = await import("react");
   const { act, cleanup, render, waitFor } = await import("@testing-library/react");
 

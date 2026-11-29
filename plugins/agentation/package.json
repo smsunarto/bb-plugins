@@ -73,7 +73,6 @@
     "vendor/"
   ],
   "dependencies": {
-    "@bb-plugins/icons": "workspace:*",
     "@bb-plugins/instructions": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.157",
@@ -118,7 +117,6 @@
   },
   "bundledDependencies": [
     "@bb-plugins/instructions",
-    "@bb-plugins/icons",
     "@bb-plugins/ui"
   ]
 }

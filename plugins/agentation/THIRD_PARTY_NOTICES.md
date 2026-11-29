@@ -15,7 +15,6 @@ those files. Their licences apply to those parts, in addition to the plugin's ow
 | [@radix-ui/react-slot](https://www.npmjs.com/package/@radix-ui/react-slot), [@radix-ui/react-dialog](https://www.npmjs.com/package/@radix-ui/react-dialog) | `dist/app.js`                       | MIT                   |
 | [vaul](https://www.npmjs.com/package/vaul)                                                                                                                 | `dist/app.js`                       | MIT                   |
 | [sonner](https://www.npmjs.com/package/sonner)                                                                                                             | `dist/app.js`                       | MIT                   |
-| [@hugeicons/react](https://www.npmjs.com/package/@hugeicons/react), [@hugeicons/core-free-icons](https://www.npmjs.com/package/@hugeicons/core-free-icons) | `dist/app.js`                       | MIT                   |
 | [shadcn/ui](https://github.com/shadcn-ui/ui)                                                                                                               | `dist/app.js`, `dist/app.css`       | MIT                   |
 | [bb](https://github.com/get-bb/bb) plugin-registry components                                                                                              | `dist/app.js`, `dist/app.css`       | MIT                   |
 
@@ -73,8 +72,6 @@ tailwind-merge             Copyright (c) 2021 Dany Castillo
 @radix-ui/react-dialog     Copyright (c) 2022 WorkOS
 vaul                       Copyright (c) 2023 Emil Kowalski
 sonner                     Copyright (c) 2023 Emil Kowalski
-@hugeicons/react           Copyright (c) 2025 Hugeicons
-@hugeicons/core-free-icons Copyright (c) Hugeicons
 shadcn/ui                  Copyright (c) 2023 shadcn
 bb                         Copyright (c) 2026 Michael Yong
 ```

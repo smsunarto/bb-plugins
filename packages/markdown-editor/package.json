@@ -11,7 +11,6 @@
     "./editor.css": "./src/editor.css"
   },
   "dependencies": {
-    "@bb-plugins/markdown-prose": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
     "@radix-ui/react-label": "^2.1.17",
     "@radix-ui/react-toggle-group": "^1.2.1",
