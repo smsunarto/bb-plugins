@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import type { Diagnostic } from "../core/types";
 import { SourceView, viewerPath } from "./components/code";
 import { WithTooltip } from "./components/iconButton";
+import { canShare, shareContent, ShareIcon } from "./share";
 
 /** A file the spec reads with Load or Snippet, as the source panel lists it. */
 export interface SourceFile {
@@ -150,6 +151,19 @@ export function GalleryFooter({
               <span className={ACTION_LABEL}>Copy</span>
             </CompactButton>
           </WithTooltip>
+          {canShare() ? (
+            <WithTooltip tip="Share the source">
+              <CompactButton
+                variant="ghost"
+                size="xs"
+                onClick={() => void shareContent({ title: exampleTitle(example), text: source })}
+                className={ACTION}
+              >
+                <ShareIcon className="size-3.5" />
+                <span className={ACTION_LABEL}>Share</span>
+              </CompactButton>
+            </WithTooltip>
+          ) : null}
           {example.open === null ? null : (
             <WithTooltip tip="Show this example alone">
               <CompactButton variant="ghost" size="xs" onClick={example.open} className={ACTION}>

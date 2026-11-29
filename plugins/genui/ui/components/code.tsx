@@ -24,6 +24,7 @@ import { usePanZoom } from "./viewer";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { ShareActionButton } from "../share";
 import { IconButton } from "./iconButton";
 
 /** Language names models write → the file extension BB detects languages by. */
@@ -137,7 +138,20 @@ export function Code({ props }: { props: Props }) {
   const language = optionalText(props.language)?.trim().toLowerCase() || null;
   const extension = language === null ? "txt" : (EXTENSIONS[language] ?? language.replace(/[^a-z0-9]/g, "")) || "txt";
   return (
-    <CodeFrame caption={<span className="truncate">{language ?? "code"}</span>} actions={<CopyButton code={code} />} lines={code.split("\n").length}>
+    <CodeFrame
+      caption={<span className="truncate">{language ?? "code"}</span>}
+      actions={
+        <span className="flex shrink-0 items-center gap-1">
+          <ShareActionButton
+            label="Share code"
+            tooltip="Share code"
+            getPayload={() => ({ title: language ?? "code", text: code })}
+          />
+          <CopyButton code={code} />
+        </span>
+      }
+      lines={code.split("\n").length}
+    >
       <SourceView content={code} path={viewerPath(`snippet.${extension}`, code)} />
     </CodeFrame>
   );
@@ -211,7 +225,16 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
               <Icon name="FileText" className="size-3.5" />
             </IconButton>
           )}
-          {shown.status === "ready" ? <CopyButton code={shown.code} /> : null}
+          {shown.status === "ready" ? (
+            <>
+              <ShareActionButton
+                label={`Share ${label}`}
+                tooltip="Share code"
+                getPayload={() => ({ title: label, text: shown.code })}
+              />
+              <CopyButton code={shown.code} />
+            </>
+          ) : null}
         </span>
       }
     >

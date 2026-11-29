@@ -21,6 +21,7 @@ import {
   type JsonRow,
 } from "./json-logic";
 import { FADE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
+import { ShareActionButton } from "../share";
 import { IconButton } from "./iconButton";
 
 /** Per tree level, in px. */
@@ -194,9 +195,16 @@ export function Json({ props }: { props: Props }) {
           <span className="truncate font-mono text-foreground">{label ?? "JSON"}</span>
           <span className="shrink-0 tabular-nums">{caption}</span>
         </span>
-        <IconButton label={`Copy ${label ?? "the JSON"}`} tooltip="Copy JSON" onClick={() => copy(JSON.stringify(value, null, 2))}>
-          <Icon name="Copy" className="size-3.5" />
-        </IconButton>
+        <span className="flex shrink-0 items-center gap-1">
+          <ShareActionButton
+            label={`Share ${label ?? "the JSON"}`}
+            tooltip="Share JSON"
+            getPayload={() => ({ title: label ?? "JSON", text: JSON.stringify(value, null, 2) })}
+          />
+          <IconButton label={`Copy ${label ?? "the JSON"}`} tooltip="Copy JSON" onClick={() => copy(JSON.stringify(value, null, 2))}>
+            <Icon name="Copy" className="size-3.5" />
+          </IconButton>
+        </span>
       </div>
       <div ref={outer} className={cn("max-h-[28rem] min-w-0 overflow-auto", SMOOTH_HEIGHT_CLASS)}>
         <div

@@ -28,6 +28,7 @@ import {
 } from "../../core/logs";
 import { workspacePath, type AnsiColor } from "../../core/test-results";
 import { CardDepthContext, useUiRuntime } from "../runtime";
+import { ShareActionButton } from "../share";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { finiteNumber, formatNumber, optionalText, type Props } from "../values";
 import { ReportFrame, acceptStrings, useWorkspaceRoot } from "./codeHealthKit";
@@ -227,6 +228,7 @@ function Header({ command, exit, output }: { command: string | null; exit: numbe
               <span className="select-none text-muted-foreground">$ </span>
               {command}
             </code>
+            <ShareActionButton label="Share the command" tooltip="Share command" getPayload={() => ({ title: "Command", text: command })} />
             <IconButton label="Copy the command" onClick={() => void run([{ kind: "action", type: "copy", text: command }])}>
               <Icon name="Copy" className="size-3.5" />
             </IconButton>
@@ -448,6 +450,14 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
                   <Icon name="TextWrap" />
                 </Toggle>
               </WithTooltip>
+              <ShareActionButton
+                label="Share all of the output"
+                tooltip="Share all"
+                getPayload={() => ({
+                  title: command ?? "Logs",
+                  text: output.lines.map((line) => line.text).join("\n"),
+                })}
+              />
               <IconButton
                 label="Copy all of the output"
                 tooltip="Copy all"

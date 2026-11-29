@@ -23,6 +23,7 @@ import {
 import {
   APP_SANDBOX,
   appFileName,
+  appTitle,
   buildPreviewSrcdoc,
   buildSrcdoc,
   PREVIEW_SANDBOX,
@@ -34,6 +35,7 @@ import { Frame, useBlockAnswerTarget, type AnswerTarget } from "./LiveUi";
 import { usePaneBounds } from "./paneBounds";
 import { rememberHeight, storedHeight } from "./reservedHeight";
 import { AnswersContext } from "./runtime";
+import { artifactShareUrl, canShare, shareContent, ShareIcon } from "./share";
 import { IconButton } from "./components/iconButton";
 import { InMessageLine, SentLine } from "./components/inputs";
 import { useAnimationsOff } from "./components/motion";
@@ -367,6 +369,12 @@ function AppFrame({
     await experimental_saveFile({ fileName: appFileName(html), blob: new Blob([file], { type: "text/html" }) });
   };
 
+  const shareApp = () => {
+    const title = appTitle(html) || "App";
+    const url = artifactShareUrl(target);
+    void shareContent(url !== undefined ? { title, url } : { title, text: html });
+  };
+
   const staged = answers.staged.has(QUESTION);
   const sent = answers.sent?.filter((entry) => entry.question === QUESTION).at(-1)?.text ?? null;
   return (
@@ -422,6 +430,13 @@ function AppFrame({
           )}
         >
           {/* Full screen, the dialog is in the top layer, above the tooltips' portal, so a native title carries each hint there. */}
+          {canShare() ? (
+            <span className="inline-flex" title={full ? "Share app" : undefined}>
+              <IconButton label="Share app" tooltip="Share" onClick={shareApp}>
+                <ShareIcon />
+              </IconButton>
+            </span>
+          ) : null}
           <span className="inline-flex" title={full ? "Download as HTML" : undefined}>
             <IconButton label="Download as HTML" onClick={download}>
               <Icon name="Download" aria-hidden />
