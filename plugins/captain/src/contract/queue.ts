@@ -32,6 +32,8 @@ export type AskItem = {
   shipPath?: ShipPath | null;
   /** Slim ship preview from the snapshot captured when `verdict --ship` opened the ask, if any. */
   ship?: ShipPreview | null;
+  /** Explicit Captain message seq linked via `bb captain ask link`, if any. */
+  messageSeq?: number | null;
   snoozedUntil: number | null;
   skipOrder: number | null;
 };

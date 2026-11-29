@@ -1,4 +1,5 @@
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
+import { asksTag } from "../../contract/rpc.ts";
 import { ASK_OPTION_COLUMNS, askItem, askOrRefuse, openAsk, resolveAsk } from "../asks.ts";
 import { actingFor, readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
@@ -149,6 +150,54 @@ export function askShowCommand(deps: CommandDeps) {
           ],
           json,
         );
+      });
+    },
+  });
+}
+
+const MESSAGE_SEQ_RE = /^(0|[1-9]\d*)$/u;
+
+export function askLinkCommand(deps: CommandDeps) {
+  return cliCommand({
+    summary: "Link an ask to the Captain thread message that presents it",
+    positionals: [{ name: "id", required: true, description: "The ask id, such as a7" }],
+    options: {
+      message: {
+        type: "string",
+        required: true,
+        placeholder: "seq",
+        description: "Message sequence number in the Captain thread (the N in #msg=N)",
+      },
+      json: JSON_OPTION,
+    },
+    run(input, ctx) {
+      const json = input.options.json;
+      return guard("captain ask link", json, async () => {
+        const ask = askOrRefuse(deps.store, input.positionals.id);
+        const fromThread = ctx.threadId ?? null;
+        if (fromThread !== null && fromThread !== ask.captainId) {
+          throw new Refusal([
+            {
+              reason: `${ask.id} belongs to ${ask.captainId}; ${fromThread} cannot link its message`,
+              fix: `run bb captain ask link ${ask.id} --message <seq> from its Captain thread or a shell`,
+            },
+          ]);
+        }
+        const raw = input.options.message.trim();
+        const seq = MESSAGE_SEQ_RE.test(raw) ? Number(raw) : Number.NaN;
+        if (!Number.isSafeInteger(seq) || seq < 0) {
+          throw new Refusal([
+            {
+              reason: `${JSON.stringify(input.options.message)} is not a valid message sequence number`,
+              fix: "pass a non-negative integer from #msg=<n>, such as --message 42",
+            },
+          ]);
+        }
+        deps.store.setAskMessageSeq(ask.id, seq);
+        deps.ship.evict(ask.id);
+        deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
+        const updated = deps.store.ask(ask.id) ?? { ...ask, messageSeq: seq };
+        return render([askItem(updated, "linked")], json);
       });
     },
   });

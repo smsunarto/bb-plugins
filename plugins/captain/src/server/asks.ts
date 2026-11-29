@@ -387,6 +387,7 @@ export function askItem(ask: Ask, state: string): Item {
       head: ask.head,
       verdict: ask.verdict,
       shipPath: ask.shipPath,
+      messageSeq: ask.messageSeq,
       text: ask.text,
       options: ask.options,
       answer: ask.answer,

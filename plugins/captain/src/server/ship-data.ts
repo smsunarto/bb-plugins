@@ -32,6 +32,7 @@ import { crewOnTask, readCrew, taskPrefix, type CrewThread } from "./crew.ts";
 import type { Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import type { ShipVerdict } from "./roles.ts";
+import { captureSourceControlKey, resolveShipLinks } from "./ship-links.ts";
 import type { Ask } from "./store.ts";
 import type { TrackerTask, TrackerTaskPullRequests } from "./tracker.ts";
 
@@ -87,6 +88,7 @@ export type ShipClassification =
       targetBranch: string;
       pr: ShipPullRequest;
       crewBranch: string | null;
+      implementThreadId: string | null;
       reviewThreadIds: ReadonlySet<string>;
     }
   | {
@@ -96,6 +98,7 @@ export type ShipClassification =
       targetBranch: string;
       pr: null;
       crewBranch: string;
+      implementThreadId: string | null;
       reviewThreadIds: ReadonlySet<string>;
     }
   | {
@@ -842,6 +845,7 @@ async function readTaskCrewInfo(
   taskKey: string,
 ): Promise<{
   crewBranch: string | null;
+  implementThreadId: string | null;
   implementBaseBranch: string | null;
   reviewThreadIds: Set<string>;
 }> {
@@ -862,6 +866,7 @@ async function readTaskCrewInfo(
   }
   return {
     crewBranch,
+    implementThreadId: anyImpl?.thread.id ?? null,
     implementBaseBranch: anyImpl?.crewRole?.baseBranch ?? null,
     reviewThreadIds,
   };
@@ -945,6 +950,7 @@ function pickDirectOrPrPath(input: {
   briefDirect: boolean;
   fallbackTarget: string | null;
   crewBranch: string | null;
+  implementThreadId: string | null;
   reviewThreadIds: ReadonlySet<string>;
   openPrs: readonly ShipPullRequest[];
 }): ShipClassification {
@@ -969,6 +975,7 @@ function pickDirectOrPrPath(input: {
       targetBranch: input.fallbackTarget,
       pr: null,
       crewBranch: input.crewBranch,
+      implementThreadId: input.implementThreadId,
       reviewThreadIds: input.reviewThreadIds,
     };
   }
@@ -1001,6 +1008,7 @@ function pickDirectOrPrPath(input: {
     targetBranch: chosen.baseBranch || input.fallbackTarget || "main",
     pr: chosen,
     crewBranch: input.crewBranch,
+    implementThreadId: input.implementThreadId,
     reviewThreadIds: input.reviewThreadIds,
   };
 }
@@ -1136,6 +1144,7 @@ export function createShipService(provider: ShipDataProvider) {
       briefDirect: briefRemoteSaysDirectShip(input.task.description),
       fallbackTarget,
       crewBranch: crewInfo.crewBranch,
+      implementThreadId: crewInfo.implementThreadId,
       reviewThreadIds: crewInfo.reviewThreadIds,
       openPrs,
     });
@@ -1211,12 +1220,23 @@ export function createShipService(provider: ShipDataProvider) {
       );
     }
 
-    const [checksResult, comments] = await Promise.all([
+    const [checksResult, comments, sourceControlKey] = await Promise.all([
       provider.readChecks(classified.repo, head, signal).then(
         (checks) => ({ checks, capturedAt: deps.now() as number | null }),
         () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
       ),
       deps.tracker.listComments(input.task.id).catch(() => []),
+      captureSourceControlKey(
+        deps.bb,
+        {
+          path: classified.path,
+          repo: classified.repo,
+          prNumber: classified.pr?.number ?? null,
+          crewBranch: classified.crewBranch,
+          implementThreadId: classified.implementThreadId,
+        },
+        signal,
+      ).catch(() => null),
     ]);
 
     return {
@@ -1244,6 +1264,7 @@ export function createShipService(provider: ShipDataProvider) {
         headMoved,
         unavailableReason: null,
         diffAvailable: true,
+        ...(sourceControlKey === null ? {} : { sourceControlKey }),
       },
     };
   }
@@ -1451,22 +1472,34 @@ export function createShipService(provider: ShipDataProvider) {
           parseStoredShipSummary(ask.shipData, ask.head) ??
           (await backfillLegacySnapshot(deps, captain, ask, signal));
         if (stored === null) {
+          const links = await resolveShipLinks(deps, ask, null, signal).catch(() => ({
+            sourceControl: null,
+            review: null,
+          }));
           const unavailable: ShipReviewResult = {
             summary: null,
             unavailableReason: "ship snapshot unavailable for this ask",
+            links,
           };
           reviewCache.set(cacheKey, { at: deps.now(), result: unavailable });
           return unavailable;
         }
-        const summary = await refreshFromSnapshot(cacheKey, stored, deps.now(), signal);
+        const [summary, links] = await Promise.all([
+          refreshFromSnapshot(cacheKey, stored, deps.now(), signal),
+          resolveShipLinks(deps, ask, stored, signal).catch(() => ({
+            sourceControl: null,
+            review: null,
+          })),
+        ]);
         const result: ShipReviewResult = {
           summary,
           unavailableReason: summary.unavailableReason,
+          links,
         };
         reviewCache.set(cacheKey, { at: deps.now(), result });
         return result;
       })()
-        .catch((error: unknown): ShipReviewResult => {
+        .catch(async (error: unknown): Promise<ShipReviewResult> => {
           const fallback = parseStoredShipSummary(ask.shipData, ask.head);
           const previous = lastLiveChecks.get(cacheKey);
           const staleSummary =
@@ -1479,9 +1512,16 @@ export function createShipService(provider: ShipDataProvider) {
                     previous !== undefined ? previous.capturedAt : fallback.checksCapturedAt,
                   checksStale: (previous?.checks ?? fallback.checks).status !== "unavailable",
                 };
+          const links = await resolveShipLinks(
+            deps,
+            ask,
+            staleSummary,
+            AbortSignal.timeout(LIVE_DEADLINE_MS),
+          ).catch(() => ({ sourceControl: null, review: null }));
           return {
             summary: staleSummary,
             unavailableReason: (error as Error).message,
+            links,
           };
         })
         .finally(() => {

@@ -8,6 +8,7 @@ import {
 } from "../contract/routines.ts";
 import {
   activeTasksTag,
+  asksTag,
   captainContract,
   crewOfTag,
   crewTag,
@@ -521,7 +522,21 @@ function registerEvents(deps: CommandDeps, changed: (captainId: string) => void)
     "experimental_thread.parentChanged",
     "interaction.pending",
   ] as const) {
-    bb.events.on(event, refresh);
+    bb.events.on(event, (payload) => {
+      refresh(payload);
+      if (event === "thread.idle") {
+        const ownCaptain = deps.registry.get(payload.thread.id);
+        if (ownCaptain !== null) {
+          const shipAsks = deps.store
+            .pendingAsksOf(ownCaptain.threadId)
+            .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
+          if (shipAsks.length > 0) {
+            for (const ask of shipAsks) deps.ship.evict(ask.id);
+            bb.rpc.experimental_invalidate([asksTag(ownCaptain.threadId)]);
+          }
+        }
+      }
+    });
   }
 }
 

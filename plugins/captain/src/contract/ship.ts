@@ -91,6 +91,98 @@ export const shipHeadMovedSchema = z
   .strict();
 export type ShipHeadMoved = z.infer<typeof shipHeadMovedSchema>;
 
+/** Destination for the Source Control card/link: bb's version control page or a GitHub fallback. */
+export const shipSourceControlLinkSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("change"),
+      key: z.string().min(1).max(2048),
+      href: z.string().startsWith("/plugins/source-control/"),
+      label: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("external"),
+      href: httpsUrlSchema,
+      label: z.string().min(1),
+    })
+    .strict(),
+]);
+export type ShipSourceControlLink = z.infer<typeof shipSourceControlLinkSchema>;
+
+export const shipReportAttachmentSchema = z
+  .object({
+    id: z.string().min(1),
+    fileName: z.string(),
+    mime: z.string(),
+    sizeBytes: z.number().int().nonnegative(),
+    isImage: z.boolean(),
+    url: z.string().startsWith("/api/v1/plugins/scott-tasks/"),
+  })
+  .strict();
+export type ShipReportAttachment = z.infer<typeof shipReportAttachmentSchema>;
+
+/** Destination for the Jump to review link: Captain's presenting message or the crew's Final report. */
+export const shipReviewLinkSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("message"),
+      threadId: z.string().min(1),
+      seq: z.number().int().nonnegative(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("task-report"),
+      taskKey: z.string().min(1),
+      taskHref: z.string().startsWith("/plugins/scott-tasks/"),
+      commentId: z.string().min(1),
+      authorName: z.string(),
+      body: z.string(),
+      attachments: z.array(shipReportAttachmentSchema),
+    })
+    .strict(),
+]);
+export type ShipReviewLink = z.infer<typeof shipReviewLinkSchema>;
+
+export const shipLinksSchema = z
+  .object({
+    sourceControl: shipSourceControlLinkSchema.nullable(),
+    review: shipReviewLinkSchema.nullable(),
+  })
+  .strict();
+export type ShipLinks = z.infer<typeof shipLinksSchema>;
+
+/**
+ * Internal BB route to Source Control's version control page for a `ChangeKey`,
+ * matching `plugins/source-control/src/core/review.ts`'s `reviewPath` + bb's
+ * `toPluginPanel` segment encoding.
+ */
+export function sourceControlReviewUrl(changeKey: string): string {
+  const encodedKey = encodeURIComponent(encodeURIComponent(changeKey));
+  return `/plugins/source-control/source-control/c/${encodedKey}/overview`;
+}
+
+/** GitHub compare URL pinned to `targetBranch...head` for direct-ship fallbacks. */
+export function githubCompareUrl(repo: string, targetBranch: string, head: string): string {
+  return `https://github.com/${repo}/compare/${encodeURIComponent(targetBranch)}...${head}`;
+}
+
+/** Internal BB route to a specific message in a thread (`#msg=<seq>`). */
+export function threadMessageUrl(projectId: string | null, threadId: string, seq: number): string {
+  const base =
+    projectId !== null && projectId !== "" && projectId !== "proj_personal"
+      ? `/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}`
+      : `/threads/${encodeURIComponent(threadId)}`;
+  return `${base}#msg=${seq}`;
+}
+
+/** Internal BB route to a task in Tasks. */
+export function taskDetailUrl(taskKey: string): string {
+  return `/plugins/scott-tasks/tasks/task/${encodeURIComponent(taskKey)}`;
+}
+
 export const shipSummarySchema = z
   .object({
     path: shipPathSchema.nullable(),
@@ -115,6 +207,8 @@ export const shipSummarySchema = z
     headMoved: shipHeadMovedSchema.nullable(),
     unavailableReason: z.string().nullable(),
     diffAvailable: z.boolean(),
+    /** Resolved Source Control `ChangeKey` captured at ship-ask open, when available. */
+    sourceControlKey: z.string().min(1).max(2048).nullable().optional(),
   })
   .strict();
 export type ShipSummary = z.infer<typeof shipSummarySchema>;
@@ -140,6 +234,9 @@ export const shipPreviewSchema = z
     headMoved: shipHeadMovedSchema.nullable(),
     unavailableReason: z.string().nullable(),
     diffAvailable: z.boolean(),
+    repo: z.string().nullable().optional(),
+    crewBranch: z.string().nullable().optional(),
+    sourceControlKey: z.string().min(1).max(2048).nullable().optional(),
   })
   .strict();
 export type ShipPreview = z.infer<typeof shipPreviewSchema>;
@@ -164,6 +261,9 @@ export function toShipPreview(summary: ShipSummary): ShipPreview {
     headMoved: summary.headMoved,
     unavailableReason: summary.unavailableReason,
     diffAvailable: summary.diffAvailable,
+    ...(summary.repo === null ? {} : { repo: summary.repo }),
+    ...(summary.crewBranch === null ? {} : { crewBranch: summary.crewBranch }),
+    ...(summary.sourceControlKey == null ? {} : { sourceControlKey: summary.sourceControlKey }),
   };
 }
 
@@ -204,6 +304,7 @@ export const shipReviewResultSchema = z
   .object({
     summary: shipSummarySchema.nullable(),
     unavailableReason: z.string().nullable(),
+    links: shipLinksSchema.optional(),
   })
   .strict();
 export type ShipReviewResult = z.infer<typeof shipReviewResultSchema>;
