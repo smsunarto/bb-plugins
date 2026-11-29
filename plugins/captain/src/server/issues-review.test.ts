@@ -3,7 +3,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { activeTasksTag, crewTag } from "../contract/rpc.ts";
 import { createIssues } from "./issues.ts";
 import { MIGRATIONS, NOTICE, openStore } from "./store.ts";
-import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
+import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 /** Repros from BBP-169 review round 1, one per finding. */
 

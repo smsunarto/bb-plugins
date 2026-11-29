@@ -1,6 +1,6 @@
 import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, test } from "vitest";
-import { captainHost, newCaptain } from "./test-host.ts";
+import { captainHost, newCaptain } from "../../test/test-host.ts";
 
 /**
  * Data written before the Plan role was removed: a crew row, a fallback, a

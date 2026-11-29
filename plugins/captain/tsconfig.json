@@ -15,6 +15,6 @@
       "@/*": ["./*"]
     }
   },
-  "include": ["src", "skills/captain-ship/scripts"],
+  "include": ["src", "test", "skills/captain-ship/scripts"],
   "exclude": ["dist", "node_modules"]
 }

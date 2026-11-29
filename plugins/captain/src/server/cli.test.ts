@@ -14,7 +14,7 @@ import {
   queuedRow,
   SERVER_HOST,
   type CaptainHost,
-} from "./test-host.ts";
+} from "../../test/test-host.ts";
 
 const run = (host: CaptainHost, argv: string[], threadId?: string, cwd?: string) =>
   host.harness.behavior.runCli(argv, {

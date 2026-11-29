@@ -11,7 +11,7 @@ import {
   type CrewMetadata,
   type ListedThread,
 } from "./crew.ts";
-import { withDeadline } from "./deadline.ts";
+import { mapLimit, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
 import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
@@ -195,7 +195,8 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       bb.events.on("thread.active", ({ thread }) => rearm(thread.id));
       bb.background.service("check", {
         async start(signal) {
-          while (!signal.aborted && !disposed) {
+          while (!signal.aborted) {
+            if (disposed) break;
             poked = false;
             let busy = true;
             try {
@@ -624,21 +625,3 @@ async function retryAnswers(deps: CheckDeps, signal: AbortSignal | undefined): P
 }
 
 export { withDeadline };
-
-/** Map with at most `limit` calls in flight, results in input order. */
-async function mapLimit<T, R>(
-  items: readonly T[],
-  limit: number,
-  run: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = Array.from({ length: items.length });
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await run(items[index] as T);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}

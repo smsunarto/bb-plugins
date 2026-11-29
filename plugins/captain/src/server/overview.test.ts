@@ -23,7 +23,7 @@ import {
 } from "../contract/rpc.ts";
 import { readInside } from "./drive.ts";
 import { DRIVE_WALK_MAX, listDrive, TASKS_READ_MAX, TASKS_SHOWN, watchDrive } from "./overview.ts";
-import { captainHost, newCaptain, SERVER_HOST } from "./test-host.ts";
+import { captainHost, newCaptain, SERVER_HOST } from "../../test/test-host.ts";
 
 type Listing = {
   tasks: {

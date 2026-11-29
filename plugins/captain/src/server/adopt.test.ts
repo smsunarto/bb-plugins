@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { AdoptOptions, AdoptResult } from "../contract/rpc.ts";
-import { captainHost, newCaptain } from "./test-host.ts";
+import { captainHost, newCaptain } from "../../test/test-host.ts";
 
 type Host = Awaited<ReturnType<typeof captainHost>>;
 

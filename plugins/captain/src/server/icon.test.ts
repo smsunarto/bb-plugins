@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { normalizeIconName } from "../contract/icon.ts";
 import { iconTag } from "../contract/rpc.ts";
 import { NOTICE } from "./store.ts";
-import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
+import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 /** The smallest valid PNG: one transparent pixel. */
 const PNG = Buffer.from(

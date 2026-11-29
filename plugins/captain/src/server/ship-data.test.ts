@@ -24,7 +24,7 @@ import {
   type ShipDataProvider,
   type ShipRepoInfo,
 } from "./ship-data.ts";
-import { captainHost, newCaptain } from "./test-host.ts";
+import { captainHost, newCaptain } from "../../test/test-host.ts";
 
 function runCli(host: Awaited<ReturnType<typeof captainHost>>, args: string[], threadId: string) {
   return host.harness.behavior.runCli(args, { threadId });

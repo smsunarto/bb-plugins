@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { DETACHED } from "./issues.ts";
-import { captainHost, newCaptain } from "./test-host.ts";
+import { captainHost, newCaptain } from "../../test/test-host.ts";
 
 const HEAD = "c".repeat(40);
 

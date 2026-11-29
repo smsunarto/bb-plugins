@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { crewTag, sinceTag } from "../contract/rpc.ts";
 import { REPORT_BACKOFF_MS, REPORT_MAX_ATTEMPTS, retryReports } from "./reports.ts";
-import { captainHost, newCaptain, type CaptainHost, type FakeOptions } from "./test-host.ts";
+import {
+  captainHost,
+  newCaptain,
+  type CaptainHost,
+  type FakeOptions,
+} from "../../test/test-host.ts";
 
 const run = (host: CaptainHost, argv: string[], threadId?: string) =>
   host.harness.behavior.runCli(argv, threadId === undefined ? {} : { threadId });

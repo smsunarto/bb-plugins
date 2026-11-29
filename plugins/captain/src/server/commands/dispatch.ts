@@ -1,17 +1,8 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
+import { adoptThread } from "../adopt.ts";
 import { actingFor } from "../caller.ts";
-import {
-  crewMetadataPayload,
-  crewOnTask,
-  isActive,
-  readCrew,
-  resolveTask,
-  steerCrew,
-  tasksBlocker,
-  type CrewThread,
-} from "../crew.ts";
-import { withDeadline } from "../deadline.ts";
-import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
+import { crewOnTask, readCrew, resolveTask, tasksBlocker, type CrewThread } from "../crew.ts";
+import { guard, refuse, render, type Blocker, type Item } from "../output.ts";
 import { rungLabel, type LadderRole, type Rung } from "../../contract/ladder.ts";
 import {
   pickRung,
@@ -23,7 +14,7 @@ import {
 } from "../ladder.ts";
 import { recordDispatched } from "../owners.ts";
 import type { Captain } from "../registry.ts";
-import { isDispatchable, parseRole, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
+import { parseDispatchRoles, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
 import { createCheckReader, rungRefusal, type CheckReader } from "../rung-checks.ts";
 import {
   advanceTaskToInProgress,
@@ -31,8 +22,6 @@ import {
   findExistingCrewForTask,
   isNeverAttachedCrew,
   reconcileCrewMember,
-  roleContract,
-  SPAWN_SDK_DEADLINE_MS,
   spawnCrew,
   SpawnError,
 } from "../spawn.ts";
@@ -44,7 +33,7 @@ import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 type Unit = {
   task: TrackerTask;
   role: Role;
-  /** The ladder rung it starts on; null when brought in with `--thread`. */
+  /** The ladder rung it starts on. */
   choice: RungChoice | null;
   /** The base branch Captain starts the worktree from, when one is set. */
   baseBranch: string | undefined;
@@ -142,7 +131,7 @@ export function dispatchCommand(deps: CommandDeps) {
           );
           return render([adopted.item], json, adopted.notes);
         }
-        const plan = await validate(
+        const plan = await validateDispatch(
           deps,
           captain,
           input.positionals.task,
@@ -206,69 +195,19 @@ export function dispatchCommand(deps: CommandDeps) {
   });
 }
 
-/**
- * Read and check everything before spawning anything; collect every blocker.
- * With `pendingTask`, `--thread` takes no key: the task does not exist yet,
- * and every other check runs as it would once it does.
- */
-async function validate(
+function validateDispatchInputs(
   deps: CommandDeps,
-  captain: Captain,
-  keys: readonly string[],
   roleNames: readonly string[],
-  flags: Flags,
-  pendingTask = false,
-): Promise<(Plan & { poolUnread: boolean }) | { blockers: Blocker[] }> {
+  rung: number | null | undefined,
+): { roles: Role[]; forced: number | undefined; blockers: Blocker[] } {
   const blockers: Blocker[] = [];
-  if (flags.rung === null) {
+  if (rung === null) {
     blockers.push({ reason: "--rung takes a whole number from 1", fix: "pass --rung 1, 2, ..." });
   }
-  if (flags.thread !== undefined && flags.rung !== undefined) {
-    blockers.push({
-      reason: "--rung picks a new thread's model; a thread brought in with --thread keeps its own",
-      fix: "drop --rung",
-    });
-  }
-  const roles: Role[] = [];
-  for (const name of roleNames) {
-    const role = parseRole(name);
-    if (name.trim().toLowerCase() === "plan") {
-      // Plan was retired: Implement plans its own work before building.
-      blockers.push({
-        reason: "the Plan role is gone; Implement plans before it builds",
-        fix: 'pass --role Implement; for research or design only, say "no code" in the brief',
-      });
-    } else if (role === null || !isDispatchable(role)) {
-      blockers.push({
-        reason:
-          role === null
-            ? `no role ${JSON.stringify(name.trim())}`
-            : `${ROLE_SPECS[role].label} is not started through dispatch in this version`,
-        fix: "pass --role Implement or Review",
-      });
-    } else if (!roles.includes(role)) roles.push(role);
-  }
-  if (roles.includes("implement") && roles.includes("review")) {
-    blockers.push({
-      reason: "Review needs an Implement thread, which does not exist until its dispatch returns",
-      fix: "dispatch --role Implement first, then --role Review",
-    });
-  }
-  const uniqueKeys = [...new Set(keys.map((key) => key.trim().toUpperCase()))];
-  const taskCount = pendingTask ? 0 : 1;
-  if (flags.thread !== undefined && (uniqueKeys.length !== taskCount || roles.length > 1)) {
-    blockers.push({
-      reason: "--thread brings one thread in for one task and one role",
-      fix: "pass one task key and one --role with --thread",
-    });
-  }
-  if (flags.thread !== undefined && flags.baseBranch !== undefined) {
-    blockers.push({
-      reason: "--base-branch applies to a new thread, not one brought in with --thread",
-      fix: "drop --base-branch",
-    });
-  }
-  const forced = flags.rung ?? undefined;
+  const { roles, blockers: roleBlockers } = parseDispatchRoles(roleNames);
+  blockers.push(...roleBlockers);
+
+  const forced = rung ?? undefined;
   for (const role of roles) {
     const { rungs } = roleLadder(deps.store, role as LadderRole);
     if (forced !== undefined && forced > rungs.length) {
@@ -278,18 +217,90 @@ async function validate(
       });
     }
   }
+  return { roles, forced, blockers };
+}
+
+function noRungBlocker(
+  taskKey: string,
+  label: string,
+  choice: Extract<Awaited<ReturnType<typeof pickRung>>, { rung: null }>,
+): Blocker {
+  const poolFix = `bb captain dispatch ${taskKey} --role ${label} --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset`;
+  let fix = "add a rung in Captain settings";
+  if (choice.poolSkipped) {
+    fix = [...choice.fixes, poolFix].join("; ");
+  } else if (choice.fixes.length > 0) {
+    fix = `${choice.fixes.join("; ")}; or add a rung in Captain settings`;
+  }
+  return {
+    reason: `no rung of ${label}'s ladder can start now: ${choice.skipped.join("; ")}`,
+    fix,
+  };
+}
+
+async function planUnitRung(
+  deps: CommandDeps,
+  captain: Captain,
+  unit: Unit,
+  presets: readonly TasksPreset[],
+  pool: PoolView | null,
+  reader: CheckReader,
+  forced: number | undefined,
+  now: number,
+): Promise<void> {
+  const role = unit.role as LadderRole;
+  const bbProjectId =
+    captain.repos.find((repo) => unit.task.key.startsWith(`${repo.tasksProjectKey}-`))
+      ?.bbProjectId ?? null;
+  const check = (rung: number, spec: Rung) =>
+    reader.rungCheck({
+      role,
+      rung,
+      providerId: spec.providerId,
+      presets,
+      bbProjectId,
+      rungPresetName: (n) => rungPresetName(role, n),
+    });
+  const ladder = roleLadder(deps.store, role).rungs;
+  const choice = await pickRung(ladder, pool, now, { forced, check });
+  const label = ROLE_SPECS[role].label;
+  // A forced rung skips the pool, not bb: a thread bb would refuse is not started.
+  const refusal =
+    choice.rung !== null && choice.forced
+      ? rungRefusal(choice.spec, await check(choice.rung, choice.spec))
+      : null;
+  if (choice.rung !== null && refusal !== null) {
+    unit.blockers.push({
+      reason: `rung ${choice.rung} ${rungLabel(choice.spec)}: ${refusal.reason}`,
+      fix: refusal.fix,
+    });
+  } else if (choice.rung === null) {
+    unit.blockers.push(noRungBlocker(unit.task.key, label, choice));
+  } else {
+    unit.choice = choice;
+  }
+}
+
+/** Read and check everything before spawning anything; collect every blocker. */
+async function validateDispatch(
+  deps: CommandDeps,
+  captain: Captain,
+  keys: readonly string[],
+  roleNames: readonly string[],
+  flags: Flags,
+): Promise<(Plan & { poolUnread: boolean }) | { blockers: Blocker[] }> {
+  const { roles, forced, blockers } = validateDispatchInputs(deps, roleNames, flags.rung);
   if (blockers.length > 0) return { blockers };
 
+  const uniqueKeys = [...new Set(keys.map((key) => key.trim().toUpperCase()))];
+  const readsPool = forced === undefined;
   let presets: TasksPreset[];
   let crew: CrewThread[];
   let resolved: ({ task: TrackerTask } | { blocker: Blocker })[];
   let pool: PoolView | null = null;
-  // A forced rung and a thread brought in read no eligibility; `--thread` needs no presets either.
-  const readsPresets = flags.thread === undefined;
-  const readsPool = flags.thread === undefined && forced === undefined;
   try {
     [presets, crew, resolved, pool] = await Promise.all([
-      readsPresets ? deps.tasks.listPresets() : Promise.resolve([]),
+      deps.tasks.listPresets(),
       readCrew(deps, captain.threadId),
       Promise.all(uniqueKeys.map((key) => resolveTask(deps, captain, key))),
       readsPool ? readPool(deps.bb) : Promise.resolve(null),
@@ -301,8 +312,7 @@ async function validate(
   }
   // A bad key refuses the whole command: nothing names the unit.
   const keyBlockers = resolved.flatMap((entry) => ("blocker" in entry ? [entry.blocker] : []));
-  if (blockers.length > 0 || keyBlockers.length > 0)
-    return { blockers: [...blockers, ...keyBlockers] };
+  if (keyBlockers.length > 0) return { blockers: keyBlockers };
 
   const now = deps.now();
   const units: Unit[] = [];
@@ -310,75 +320,19 @@ async function validate(
   const reader = createCheckReader(deps.bb);
   let trackerProjects: Promise<TrackerProject[]> | undefined;
   const listProjects = () => (trackerProjects ??= deps.tracker.listProjects());
-  const checkFor = (role: LadderRole, task: TrackerTask) => {
-    const bbProjectId =
-      captain.repos.find((repo) => task.key.startsWith(`${repo.tasksProjectKey}-`))?.bbProjectId ??
-      null;
-    return (rung: number, spec: Rung) =>
-      reader.rungCheck({
-        role,
-        rung,
-        providerId: spec.providerId,
-        presets,
-        bbProjectId,
-        rungPresetName: (n) => rungPresetName(role, n),
-      });
-  };
-  for (const entry of resolved) {
-    if (!("task" in entry)) continue;
+  const tasks = resolved.flatMap((entry) => ("task" in entry ? [entry.task] : []));
+
+  for (const task of tasks) {
     for (const role of roles) {
-      if (flags.thread !== undefined) {
-        units.push({
-          task: entry.task,
-          role,
-          choice: null,
-          baseBranch: undefined,
-          blockers: [],
-        });
-        continue;
-      }
-      const unit = requires(entry.task, role, crew, flags.baseBranch);
+      const unit = requires(task, role, crew, flags.baseBranch);
       // A live (or metadata-matched unhandled) thread on the task and role reports exists; only a start needs a rung.
       const starts =
         flags.again ||
-        findExistingCrewForTask(
-          deps,
-          captain.threadId,
-          crew,
-          entry.task.id,
-          entry.task.key,
-          role,
-        ) === undefined;
-      if (!starts) {
-        units.push(unit);
-        continue;
+        findExistingCrewForTask(deps, captain.threadId, crew, task.id, task.key, role) ===
+          undefined;
+      if (starts) {
+        await planUnitRung(deps, captain, unit, presets, pool, reader, forced, now);
       }
-      const ladder = roleLadder(deps.store, role as LadderRole).rungs;
-      const check = checkFor(role as LadderRole, entry.task);
-      const choice = await pickRung(ladder, pool, now, { forced, check });
-      const label = ROLE_SPECS[role].label;
-      // A forced rung skips the pool, not bb: a thread bb would refuse is not started.
-      const refusal =
-        choice.rung !== null && choice.forced
-          ? rungRefusal(choice.spec, await check(choice.rung, choice.spec))
-          : null;
-      if (choice.rung !== null && refusal !== null) {
-        unit.blockers.push({
-          reason: `rung ${choice.rung} ${rungLabel(choice.spec)}: ${refusal.reason}`,
-          fix: refusal.fix,
-        });
-      } else if (choice.rung === null) {
-        const poolFix = `bb captain dispatch ${entry.task.key} --role ${label} --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset`;
-        const fix = choice.poolSkipped
-          ? [...choice.fixes, poolFix].join("; ")
-          : choice.fixes.length > 0
-            ? `${choice.fixes.join("; ")}; or add a rung in Captain settings`
-            : `add a rung in Captain settings`;
-        unit.blockers.push({
-          reason: `no rung of ${label}'s ladder can start now: ${choice.skipped.join("; ")}`,
-          fix,
-        });
-      } else unit.choice = choice;
       units.push(unit);
     }
   }
@@ -653,358 +607,4 @@ async function converge(
     if (warning !== null) notes.push(warning);
   }
   return notes;
-}
-
-/** What an adopted thread is told: the report contract and its role contract. */
-export function adoptionContract(
-  deps: CommandDeps,
-  captain: Captain,
-  role: Role,
-  taskKey: string,
-): string {
-  return deps.files.read("adopted", {
-    captain: JSON.stringify(captain.name),
-    role: ROLE_SPECS[role].label,
-    task: taskKey,
-    report: deps.files.read("report"),
-    contract: roleContract(deps, role),
-  });
-}
-
-type Adoptee = Awaited<ReturnType<CommandDeps["bb"]["sdk"]["threads"]["get"]>>;
-
-/** The thread to bring in, or a refusal naming it when bb has none. */
-export async function readAdoptee(deps: CommandDeps, threadId: string): Promise<Adoptee> {
-  try {
-    return await deps.bb.sdk.threads.get({ threadId });
-  } catch (error) {
-    throw new Refusal([
-      { reason: `no thread ${threadId}: ${(error as Error).message}`, fix: "bb thread list" },
-    ]);
-  }
-}
-
-/**
- * Why this thread cannot join this Captain's crew: a fork, archived, a Captain
- * itself, or another Captain's crew. Read before anything is written, so a
- * caller that creates a task first can refuse without leaving one behind.
- */
-export function adoptionBlockers(
-  deps: CommandDeps,
-  captain: Captain,
-  thread: Pick<Adoptee, "id" | "originKind" | "archivedAt" | "parentThreadId">,
-  retry: { task: string; role: string } | null,
-): Blocker[] {
-  const threadId = thread.id;
-  const blockers: Blocker[] = [];
-  if (thread.originKind !== null) {
-    blockers.push({
-      reason: `${threadId} is a fork, and bb never tells a fork's parent about its turns`,
-      fix:
-        retry === null
-          ? "start a new crew thread for this work instead"
-          : `bb captain dispatch ${retry.task} --role ${retry.role} to start a new thread`,
-    });
-  }
-  if (thread.archivedAt !== null) {
-    blockers.push({ reason: `${threadId} is archived`, fix: `bb thread unarchive ${threadId}` });
-  }
-  if (deps.registry.get(threadId) !== null) {
-    blockers.push({ reason: `${threadId} is a Captain`, fix: "pass a crew thread" });
-  }
-  const parent = deps.registry.get(thread.parentThreadId ?? null);
-  if (parent !== null && parent.threadId !== captain.threadId) {
-    blockers.push({
-      reason: `${threadId} is crew of the ${parent.name} Captain`,
-      fix: `bb thread update ${threadId} --clear-parent-thread first`,
-    });
-  }
-  return blockers;
-}
-
-/**
- * `bb captain dispatch <task> --role <role> --thread <id>`: validate as
- * dispatch does, then bring the thread in. The CLI and the sidebar's Adopt
- * dialog both call this, so both set parent, notifications, the Tasks
- * attachment, the role record and the contract the same way. A refusal
- * throws `Refusal`, which each caller's guard turns into its own output.
- */
-export async function adoptThread(
-  deps: CommandDeps,
-  captain: Captain,
-  keys: readonly string[],
-  roleNames: readonly string[],
-  threadId: string,
-  flags: Omit<Flags, "thread">,
-): Promise<{ item: Item; notes: string[] }> {
-  const withThread: Flags = { ...flags, thread: threadId };
-  const plan = await validate(deps, captain, keys, roleNames, withThread);
-  if ("blockers" in plan) throw new Refusal(plan.blockers);
-  const [unit] = plan.units;
-  if (unit === undefined) throw new Error("adoption without a unit");
-  return await adopt(deps, plan, unit, threadId, withThread);
-}
-
-/**
- * Every refusal `adoptThread` would raise for one role, run before its task
- * exists: `validate` without a key, then the thread's own checks. A caller
- * that creates the task first runs this so a refusal creates nothing.
- */
-export async function checkAdoption(
-  deps: CommandDeps,
-  captain: Captain,
-  roleName: string,
-  threadId: string,
-): Promise<Blocker[]> {
-  const flags: Flags = {
-    again: false,
-    dryRun: false,
-    baseBranch: undefined,
-    thread: threadId,
-    rung: undefined,
-  };
-  const plan = await validate(deps, captain, [], [roleName], flags, true);
-  if ("blockers" in plan) return plan.blockers;
-  return adoptionBlockers(deps, captain, await readAdoptee(deps, threadId), null);
-}
-
-type PluginMetadataValue = Exclude<
-  Awaited<ReturnType<CommandDeps["bb"]["sdk"]["threads"]["getPluginMetadata"]>>[string],
-  undefined
->;
-type PreviousCrew = { present: true; value: PluginMetadataValue } | { present: false };
-
-async function writeAdoptionMetadata(
-  deps: CommandDeps,
-  captainId: string,
-  threadId: string,
-  unit: Unit,
-): Promise<{ ok: true; previous: PreviousCrew } | { ok: false; detail: string }> {
-  try {
-    const current = await withDeadline(
-      (sig) => deps.bb.sdk.threads.getPluginMetadata({ threadId, signal: sig }),
-      SPAWN_SDK_DEADLINE_MS,
-    );
-    const existing = Object.hasOwn(current, "crew") ? current["crew"] : undefined;
-    const previous: PreviousCrew =
-      existing === undefined ? { present: false } : { present: true, value: existing };
-    await withDeadline(
-      (sig) =>
-        deps.bb.sdk.threads.updatePluginMetadata({
-          threadId,
-          set: crewMetadataPayload({
-            captainId,
-            taskId: unit.task.id,
-            taskKey: unit.task.key,
-            role: unit.role,
-            rung: null,
-            baseBranch: null,
-          }),
-          signal: sig,
-        }),
-      SPAWN_SDK_DEADLINE_MS,
-    );
-    return { ok: true, previous };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, detail: `could not update thread metadata: ${message}` };
-  }
-}
-
-async function restoreAdoptionMetadata(
-  deps: CommandDeps,
-  threadId: string,
-  previous: PreviousCrew,
-): Promise<void> {
-  await withDeadline(
-    (sig) =>
-      deps.bb.sdk.threads.updatePluginMetadata({
-        threadId,
-        ...(previous.present ? { set: { crew: previous.value } } : { remove: ["crew"] }),
-        signal: sig,
-      }),
-    SPAWN_SDK_DEADLINE_MS,
-  ).catch((error: unknown) => {
-    deps.bb.log.warn(`adopt metadata rollback for ${threadId} failed: ${(error as Error).message}`);
-  });
-}
-
-async function attachAndRecordAdoption(
-  deps: CommandDeps,
-  captain: Captain,
-  unit: Unit,
-  threadId: string,
-): Promise<{ item: Item; notes: string[] } | null> {
-  const metaWrite = await writeAdoptionMetadata(deps, captain.threadId, threadId, unit);
-  if (!metaWrite.ok) {
-    return {
-      item: unitItem(unit, "failed", {
-        thread: threadId,
-        detail: metaWrite.detail,
-        blockers: [
-          {
-            reason: metaWrite.detail,
-            fix: `rerun bb captain dispatch ${unit.task.key} --role ${ROLE_SPECS[unit.role].label} --thread ${threadId}`,
-          },
-        ],
-      }),
-      notes: [],
-    };
-  }
-  try {
-    await deps.tasks.attachThread({
-      taskId: unit.task.id,
-      threadId,
-      presetName: ROLE_SPECS[unit.role].label,
-    });
-  } catch (error) {
-    await restoreAdoptionMetadata(deps, threadId, metaWrite.previous);
-    if (!(error instanceof TasksError)) throw error;
-    return {
-      item: unitItem(unit, "failed", {
-        thread: threadId,
-        detail: error.message,
-        blockers: [
-          {
-            reason: error.message,
-            fix: `rerun bb captain dispatch ${unit.task.key} --thread ${threadId}`,
-          },
-        ],
-      }),
-      notes: [],
-    };
-  }
-  const attachedAt = deps.now();
-  deps.issues.bind({
-    threadId,
-    taskId: unit.task.id,
-    taskKey: unit.task.key,
-    captainId: captain.threadId,
-    role: unit.role,
-    rung: null,
-    presetName: ROLE_SPECS[unit.role].label,
-    liveStatus: null,
-    source: "dispatch",
-    attachedAt,
-    updatedAt: attachedAt,
-  });
-  recordDispatched(deps, captain, unit.task);
-  const prior = deps.store.crewRole(threadId);
-  const newCaptain = prior?.captainId !== captain.threadId;
-  const newRole = newCaptain || prior?.role !== unit.role;
-  // New to this Captain: only rules from now on top its messages. A role change keeps unseen rules.
-  deps.store.finishAdoption(
-    threadId,
-    newRole
-      ? {
-          threadId,
-          captainId: captain.threadId,
-          role: unit.role,
-          reportDueSince: null,
-          contractSent: false,
-          attachedAt,
-        }
-      : null,
-    newCaptain ? deps.store.latestRuleId(captain.threadId) : null,
-  );
-  if (!newRole) deps.store.markCrewAttached(threadId, attachedAt);
-  return null;
-}
-
-/**
- * Bring an existing thread into the crew: parent and `stuck`, attached to the
- * task with the role's preset, its role recorded. An active thread gets the
- * contract now; an idle one gets it with its first `tell`, so adopting never
- * starts a turn. Every step converges on a rerun.
- */
-async function adopt(
-  deps: CommandDeps,
-  plan: Plan,
-  unit: Unit,
-  threadId: string,
-  flags: Flags,
-): Promise<{ item: Item; notes: string[] }> {
-  const { captain } = plan;
-  const thread = await readAdoptee(deps, threadId);
-  const blockers = adoptionBlockers(deps, captain, thread, {
-    task: unit.task.key,
-    role: ROLE_SPECS[unit.role].label,
-  });
-  if (blockers.length > 0) throw new Refusal(blockers);
-  const other = crewOnTask(plan.crew, unit.task.key, unit.role).find(
-    (member) => member.thread.id !== threadId,
-  );
-  if (other !== undefined && !flags.again) {
-    const item = unitItem(unit, "exists", {
-      thread: other.thread.id,
-      detail: `already has a live ${ROLE_SPECS[unit.role].label} thread; pass --again to add ${threadId}`,
-    });
-    return { item, notes: [] };
-  }
-  if (flags.dryRun) {
-    const item = unitItem(unit, "planned", {
-      thread: threadId,
-      detail: "bring in: parent, stuck, attach",
-    });
-    return { item, notes: [] };
-  }
-
-  deps.store.beginAdoption(threadId, captain.threadId, unit.task);
-  if (thread.parentThreadId !== captain.threadId || thread.parentNotifications !== "stuck") {
-    await deps.bb.sdk.threads.update({
-      threadId,
-      parentThreadId: captain.threadId,
-      parentNotifications: "stuck",
-    });
-  }
-  const failed = await attachAndRecordAdoption(deps, captain, unit, threadId);
-  if (failed !== null) return failed;
-  const notes: string[] = [];
-  let contract = deps.store.crewRole(threadId)?.contractSent === true ? "sent" : "on first tell";
-  if (contract !== "sent" && isActive(thread.status)) {
-    try {
-      await steerCrew(
-        deps,
-        captain,
-        threadId,
-        adoptionContract(deps, captain, unit.role, unit.task.key),
-      );
-      deps.store.setContractSent(threadId);
-      deps.store.setReportDue(threadId, deps.now());
-      contract = "sent";
-    } catch (error) {
-      notes.push(`contract not sent: ${(error as Error).message}`);
-    }
-  }
-  const warning = await applyPushLevel(deps.bb, threadId);
-  if (warning !== null) notes.push(warning.replace(/^warning:\s*/u, ""));
-  const item = unitItem(unit, "adopted", {
-    thread: threadId,
-    detail: [`contract ${contract}`, ...notes].join("; "),
-  });
-  return {
-    item: { ...item, data: { ...item.data, contractSent: contract === "sent" } },
-    notes: await permissionWarnings(deps, threadId),
-  };
-}
-
-/**
- * A Captain send names the Captain as sender, so bb treats it as an agent's
- * message and denies the turn's escalations instead of asking; only `full`
- * has none. One warning line for an adopted thread outside `full`; an
- * unreadable mode warns about nothing.
- */
-async function permissionWarnings(
-  deps: Pick<CommandDeps, "bb">,
-  threadId: string,
-): Promise<string[]> {
-  const mode = await deps.bb.sdk.threads
-    .defaultExecutionOptions({ threadId })
-    .then((options) => options?.permissionMode ?? null)
-    .catch(() => null);
-  return mode === null || mode === "full"
-    ? []
-    : [
-        `warning: ${threadId} runs in ${mode} permission mode; Captain tells cannot approve escalations for it`,
-      ];
 }

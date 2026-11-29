@@ -2,7 +2,7 @@ import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing"
 import { describe, expect, test, vi } from "vitest";
 import { unifiedDiff } from "./diff.ts";
 import { fingerprint } from "./served.ts";
-import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
+import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 type Overrides = Parameters<typeof makePluginAgentConfigurationContext>[0];
 

@@ -12,7 +12,13 @@ import { routinesTag } from "../contract/routines.ts";
 import { ROUTINE_ENV } from "./automations-client.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import { NOTICE } from "./store.ts";
-import { captainHost, clearRoutines, deferred, newCaptain, type CaptainHost } from "./test-host.ts";
+import {
+  captainHost,
+  clearRoutines,
+  deferred,
+  newCaptain,
+  type CaptainHost,
+} from "../../test/test-host.ts";
 
 type Items = { items: Record<string, unknown>[] };
 

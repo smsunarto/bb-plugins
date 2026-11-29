@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { budget } from "./configure.ts";
 import { DEFAULT_ROUTINES } from "./default-routines.ts";
-import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
+import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 const MAX = 32_768;
 const MARKER = "[… truncated; read the file in the Drive]";

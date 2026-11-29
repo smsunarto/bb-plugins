@@ -5,7 +5,6 @@ import {
   type RoutineFields,
   type RoutineView,
 } from "../contract/routines.ts";
-import { isNotFound } from "./audience.ts";
 import { isMissing } from "./automations-client.ts";
 import type { RoutineOwner } from "./routines.ts";
 import type { Store } from "./store.ts";
@@ -121,7 +120,7 @@ async function checkTarget(
     return { state: "ready" };
   } catch (error) {
     if (deps.isDisposed()) return { state: "retry", warning: "" };
-    if (isMissing(error) || isNotFound(error)) {
+    if (isMissing(error)) {
       markAllSeeded(deps, captain.threadId);
       return { state: "skip" };
     }

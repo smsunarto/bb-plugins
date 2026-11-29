@@ -201,6 +201,42 @@ export function parseRole(value: unknown): Role | null {
   return (ROLES as readonly string[]).includes(lower) ? (lower as Role) : null;
 }
 
+/** Parse `--role` values for dispatch/adoption, collecting any refusal blockers. */
+export function parseDispatchRoles(roleNames: readonly string[]): {
+  roles: Role[];
+  blockers: { reason: string; fix: string }[];
+} {
+  const roles: Role[] = [];
+  const blockers: { reason: string; fix: string }[] = [];
+  for (const name of roleNames) {
+    const role = parseRole(name);
+    if (name.trim().toLowerCase() === "plan") {
+      // Plan was retired: Implement plans its own work before building.
+      blockers.push({
+        reason: "the Plan role is gone; Implement plans before it builds",
+        fix: 'pass --role Implement; for research or design only, say "no code" in the brief',
+      });
+    } else if (role === null || !isDispatchable(role)) {
+      blockers.push({
+        reason:
+          role === null
+            ? `no role ${JSON.stringify(name.trim())}`
+            : `${ROLE_SPECS[role].label} is not started through dispatch in this version`,
+        fix: "pass --role Implement or Review",
+      });
+    } else if (!roles.includes(role)) {
+      roles.push(role);
+    }
+  }
+  if (roles.includes("implement") && roles.includes("review")) {
+    blockers.push({
+      reason: "Review needs an Implement thread, which does not exist until its dispatch returns",
+      fix: "dispatch --role Implement first, then --role Review",
+    });
+  }
+  return { roles, blockers };
+}
+
 export const V1_PRESETS: readonly PresetSpec[] = ROLES.flatMap((role) => {
   const preset = ROLE_SPECS[role].preset;
   return preset === null ? [] : [preset];

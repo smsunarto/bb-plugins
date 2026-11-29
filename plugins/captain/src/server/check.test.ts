@@ -5,7 +5,7 @@ import { REFUSED_MAX_ATTEMPTS, STALL_WAKE_AFTER_MS } from "./check.ts";
 import { fingerprint } from "./served.ts";
 import { COMMAND_ALLOWANCE_MS } from "./status.ts";
 import { NOTICE } from "./store.ts";
-import { captainHost, deferred, newCaptain, type CaptainHost } from "./test-host.ts";
+import { captainHost, deferred, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 const MINUTE = 60_000;
 

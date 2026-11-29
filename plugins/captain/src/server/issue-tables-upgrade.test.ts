@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { MIGRATIONS, NOTICE } from "./store.ts";
-import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
+import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 /**
  * Upgrading a Captain with in-flight work onto the issue tables shows what

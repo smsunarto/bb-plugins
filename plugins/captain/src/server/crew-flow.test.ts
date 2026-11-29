@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
+import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 type CliJson = {
   ok: boolean;

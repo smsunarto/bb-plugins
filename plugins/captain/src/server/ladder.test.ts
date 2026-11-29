@@ -13,7 +13,7 @@ import {
   type CaptainHost,
   type FakeOptions,
   type FakePool,
-} from "./test-host.ts";
+} from "../../test/test-host.ts";
 
 type Json = {
   ok: boolean;

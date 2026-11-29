@@ -8,7 +8,7 @@ import { ROUTINES_PER_CAPTAIN } from "../contract/routines.ts";
 import { Refusal } from "./output.ts";
 import plugin from "./server.ts";
 import { MIGRATIONS, openStore } from "./store.ts";
-import { captainHost, newCaptain } from "./test-host.ts";
+import { captainHost, newCaptain } from "../../test/test-host.ts";
 
 test("migrations apply once, a second open changes nothing, and rows survive a reload", async () => {
   const host = await captainHost();

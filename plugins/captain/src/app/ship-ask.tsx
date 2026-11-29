@@ -11,13 +11,14 @@ import {
   UrlLink,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import {
   HOLD_ANSWER,
   SHIP_ANSWER,
+  shortSha,
   type ShipChecks,
   type ShipCommit,
   type ShipFile,
@@ -396,6 +397,110 @@ function HeadMovedAlert({
   );
 }
 
+type WorkListStats = {
+  commitCount: number;
+  commitsTruncated: boolean;
+  fileCount: number;
+  filesTruncated: boolean;
+  totalAdditions: number;
+  totalDeletions: number;
+  diffAvailable: boolean;
+};
+
+function countLabel(count: number, singular: string, plural: string, truncated: boolean): string {
+  return `${count}${truncated ? "+" : ""} ${count === 1 ? singular : plural}`;
+}
+
+/** Shared summary strip (commit/file counts, +/- totals, View diff) reused across mobile and desktop worklists. */
+function WorkListSummaryStrip({
+  commits,
+  fileCount,
+  filesTruncated,
+  totalAdditions,
+  totalDeletions,
+  showDiffButton,
+  diffButtonClassName = "h-5 gap-1 px-1.5 text-2xs",
+  viewDiffRef,
+  onOpenDiff,
+  trailingBeforeDiff,
+  className,
+  leftClassName = "gap-2",
+  testId,
+}: {
+  commits?: { count: number; truncated: boolean; onClick?: () => void };
+  fileCount: number;
+  filesTruncated: boolean;
+  totalAdditions: number;
+  totalDeletions: number;
+  showDiffButton: boolean;
+  diffButtonClassName?: string;
+  viewDiffRef: RefObject<HTMLButtonElement | null>;
+  onOpenDiff: () => void;
+  trailingBeforeDiff?: ReactNode;
+  className?: string;
+  leftClassName?: string;
+  testId?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-2xs tabular-nums",
+        className,
+      )}
+      data-testid={testId}
+    >
+      <div className={cn("flex min-w-0 items-center", leftClassName)}>
+        {commits !== undefined ? (
+          commits.onClick !== undefined ? (
+            <CompactButton
+              type="button"
+              size="xs"
+              variant="ghost"
+              tone="muted"
+              className={cn(TAP, surface.bannerHover, "-ml-1.5 h-5 px-1.5 text-2xs font-normal")}
+              onClick={commits.onClick}
+            >
+              {countLabel(commits.count, "commit", "commits", commits.truncated)}
+            </CompactButton>
+          ) : (
+            <>
+              <span className="text-muted-foreground">
+                {countLabel(commits.count, "commit", "commits", commits.truncated)}
+              </span>
+              <span aria-hidden className="text-muted-foreground">
+                ·
+              </span>
+            </>
+          )
+        ) : null}
+        <span className="font-medium text-muted-foreground">
+          {countLabel(fileCount, "file", "files", filesTruncated)}
+        </span>
+        <span className="font-mono text-success">+{totalAdditions}</span>
+        <span className="font-mono text-destructive">−{totalDeletions}</span>
+      </div>
+      {trailingBeforeDiff !== undefined || showDiffButton ? (
+        <div className="flex shrink-0 items-center gap-1">
+          {trailingBeforeDiff}
+          {showDiffButton ? (
+            <CompactButton
+              ref={viewDiffRef}
+              type="button"
+              size="xs"
+              variant="outline"
+              className={cn(TAP, surface.bannerHover, diffButtonClassName)}
+              onClick={onOpenDiff}
+            >
+              <Icon name="FileDiff" aria-hidden className="size-3!" />
+              <span>View diff</span>
+            </CompactButton>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** Compact single-row summary shown on phones (`max-sm`) so commits/files open inside the dialog. */
 function CompactMobileSummaryBar({
   commitCount,
@@ -408,61 +513,30 @@ function CompactMobileSummaryBar({
   viewDiffRef,
   onOpenAll,
   onOpenCommits,
-}: {
-  commitCount: number;
-  commitsTruncated: boolean;
-  fileCount: number;
-  filesTruncated: boolean;
-  totalAdditions: number;
-  totalDeletions: number;
-  diffAvailable: boolean;
+}: WorkListStats & {
   viewDiffRef: RefObject<HTMLButtonElement | null>;
   onOpenAll: () => void;
   onOpenCommits: () => void;
 }) {
   return (
-    <div
-      className={cn(
-        surface.edge,
-        "hidden items-center justify-between gap-2 rounded-md bg-background px-2.5 py-1.5 text-2xs tabular-nums max-sm:flex",
-      )}
-      data-testid="ship-mobile-summary"
-    >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-        {commitCount > 0 ? (
-          <CompactButton
-            type="button"
-            size="xs"
-            variant="ghost"
-            tone="muted"
-            className={cn(TAP, surface.bannerHover, "-ml-1.5 h-5 px-1.5 text-2xs font-normal")}
-            onClick={onOpenCommits}
-          >
-            {commitCount}
-            {commitsTruncated ? "+" : ""} {commitCount === 1 ? "commit" : "commits"}
-          </CompactButton>
-        ) : null}
-        <span className="font-medium text-muted-foreground">
-          {fileCount}
-          {filesTruncated ? "+" : ""} {fileCount === 1 ? "file" : "files"}
-        </span>
-        <span className="font-mono text-success">+{totalAdditions}</span>
-        <span className="font-mono text-destructive">−{totalDeletions}</span>
-      </div>
-      {diffAvailable || commitCount > 0 ? (
-        <CompactButton
-          ref={viewDiffRef}
-          type="button"
-          size="xs"
-          variant="outline"
-          className={cn(TAP, surface.bannerHover, "shrink-0 gap-1 px-2 text-2xs")}
-          onClick={diffAvailable ? onOpenAll : onOpenCommits}
-        >
-          <Icon name="FileDiff" aria-hidden className="size-3!" />
-          <span>View diff</span>
-        </CompactButton>
-      ) : null}
-    </div>
+    <WorkListSummaryStrip
+      testId="ship-mobile-summary"
+      className={cn(surface.edge, "hidden rounded-md bg-background max-sm:flex")}
+      leftClassName="flex-wrap gap-x-2 gap-y-0.5"
+      commits={
+        commitCount > 0
+          ? { count: commitCount, truncated: commitsTruncated, onClick: onOpenCommits }
+          : undefined
+      }
+      fileCount={fileCount}
+      filesTruncated={filesTruncated}
+      totalAdditions={totalAdditions}
+      totalDeletions={totalDeletions}
+      showDiffButton={diffAvailable || commitCount > 0}
+      diffButtonClassName="shrink-0 gap-1 px-2 text-2xs"
+      viewDiffRef={viewDiffRef}
+      onOpenDiff={diffAvailable ? onOpenAll : onOpenCommits}
+    />
   );
 }
 
@@ -479,14 +553,7 @@ function DesktopWorkListError({
   viewDiffRef,
   onOpenAll,
   onRetry,
-}: {
-  commitCount: number;
-  commitsTruncated: boolean;
-  fileCount: number;
-  filesTruncated: boolean;
-  totalAdditions: number;
-  totalDeletions: number;
-  diffAvailable: boolean;
+}: WorkListStats & {
   errorMessage: string;
   viewDiffRef: RefObject<HTMLButtonElement | null>;
   onOpenAll: () => void;
@@ -500,36 +567,16 @@ function DesktopWorkListError({
       )}
       data-testid="ship-worklist-error"
     >
-      <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-2xs tabular-nums">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="text-muted-foreground">
-            {commitCount}
-            {commitsTruncated ? "+" : ""} {commitCount === 1 ? "commit" : "commits"}
-          </span>
-          <span aria-hidden className="text-muted-foreground">
-            ·
-          </span>
-          <span className="font-medium text-muted-foreground">
-            {fileCount}
-            {filesTruncated ? "+" : ""} {fileCount === 1 ? "file" : "files"}
-          </span>
-          <span className="font-mono text-success">+{totalAdditions}</span>
-          <span className="font-mono text-destructive">−{totalDeletions}</span>
-        </div>
-        {diffAvailable ? (
-          <CompactButton
-            ref={viewDiffRef}
-            type="button"
-            size="xs"
-            variant="outline"
-            className={cn(TAP, surface.bannerHover, "h-5 gap-1 px-1.5 text-2xs")}
-            onClick={onOpenAll}
-          >
-            <Icon name="FileDiff" aria-hidden className="size-3!" />
-            <span>View diff</span>
-          </CompactButton>
-        ) : null}
-      </div>
+      <WorkListSummaryStrip
+        commits={{ count: commitCount, truncated: commitsTruncated }}
+        fileCount={fileCount}
+        filesTruncated={filesTruncated}
+        totalAdditions={totalAdditions}
+        totalDeletions={totalDeletions}
+        showDiffButton={diffAvailable}
+        viewDiffRef={viewDiffRef}
+        onOpenDiff={onOpenAll}
+      />
       <div
         className={cn(
           surface.divider,
@@ -565,14 +612,7 @@ function DesktopWorkListSkeleton({
   diffAvailable,
   viewDiffRef,
   onOpenAll,
-}: {
-  commitCount: number;
-  commitsTruncated: boolean;
-  fileCount: number;
-  filesTruncated: boolean;
-  totalAdditions: number;
-  totalDeletions: number;
-  diffAvailable: boolean;
+}: WorkListStats & {
   viewDiffRef: RefObject<HTMLButtonElement | null>;
   onOpenAll: () => void;
 }) {
@@ -590,10 +630,7 @@ function DesktopWorkListSkeleton({
       {commitRows > 0 ? (
         <div className="flex min-w-0 flex-col px-2.5 py-1.5">
           <div className="mb-1 flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
-            <span>
-              {commitCount}
-              {commitsTruncated ? "+" : ""} {commitCount === 1 ? "commit" : "commits"}
-            </span>
+            <span>{countLabel(commitCount, "commit", "commits", commitsTruncated)}</span>
             {commitCount > COMMITS_PREVIEW ? <span aria-hidden className="h-5" /> : null}
           </div>
           <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
@@ -613,29 +650,15 @@ function DesktopWorkListSkeleton({
       ) : null}
       {fileRows > 0 ? (
         <div className={cn(commitRows > 0 && surface.divider, "flex min-w-0 flex-col")}>
-          <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1.5">
-            <div className="flex min-w-0 items-center gap-2 text-2xs tabular-nums">
-              <span className="font-medium text-muted-foreground">
-                {fileCount}
-                {filesTruncated ? "+" : ""} {fileCount === 1 ? "file" : "files"}
-              </span>
-              <span className="font-mono text-success">+{totalAdditions}</span>
-              <span className="font-mono text-destructive">−{totalDeletions}</span>
-            </div>
-            {diffAvailable ? (
-              <CompactButton
-                ref={viewDiffRef}
-                type="button"
-                size="xs"
-                variant="outline"
-                className={cn(TAP, surface.bannerHover, "h-5 gap-1 px-1.5 text-2xs")}
-                onClick={onOpenAll}
-              >
-                <Icon name="FileDiff" aria-hidden className="size-3!" />
-                <span>View diff</span>
-              </CompactButton>
-            ) : null}
-          </div>
+          <WorkListSummaryStrip
+            fileCount={fileCount}
+            filesTruncated={filesTruncated}
+            totalAdditions={totalAdditions}
+            totalDeletions={totalDeletions}
+            showDiffButton={diffAvailable}
+            viewDiffRef={viewDiffRef}
+            onOpenDiff={onOpenAll}
+          />
           <ul className="m-0 flex max-h-44 list-none flex-col overflow-y-auto p-0">
             {Array.from({ length: fileRows }, (_, index) => (
               <li key={`f-${index}`} className={cn("min-w-0", index > 0 && surface.divider)}>
@@ -1045,17 +1068,16 @@ function FilesSection({
       className={cn(hasCommitsAbove && surface.divider, "flex min-w-0 flex-col")}
       data-testid="ship-files"
     >
-      <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1.5">
-        <div className="flex min-w-0 items-center gap-2 text-2xs tabular-nums">
-          <span className="font-medium text-muted-foreground">
-            {files.length}
-            {truncated ? "+" : ""} {files.length === 1 ? "file" : "files"}
-          </span>
-          <span className="font-mono text-success">+{totalAdditions}</span>
-          <span className="font-mono text-destructive">−{totalDeletions}</span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {files.length > FILES_PREVIEW ? (
+      <WorkListSummaryStrip
+        fileCount={files.length}
+        filesTruncated={truncated}
+        totalAdditions={totalAdditions}
+        totalDeletions={totalDeletions}
+        showDiffButton={diffAvailable}
+        viewDiffRef={viewDiffRef}
+        onOpenDiff={onOpenAll}
+        trailingBeforeDiff={
+          files.length > FILES_PREVIEW ? (
             <CompactButton
               type="button"
               size="xs"
@@ -1066,22 +1088,9 @@ function FilesSection({
             >
               {expanded ? "Show fewer" : `Show all ${files.length}`}
             </CompactButton>
-          ) : null}
-          {diffAvailable ? (
-            <CompactButton
-              ref={viewDiffRef}
-              type="button"
-              size="xs"
-              variant="outline"
-              className={cn(TAP, surface.bannerHover, "h-5 gap-1 px-1.5 text-2xs")}
-              onClick={onOpenAll}
-            >
-              <Icon name="FileDiff" aria-hidden className="size-3!" />
-              <span>View diff</span>
-            </CompactButton>
-          ) : null}
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
       <ul
         aria-label="Changed files"
         className="m-0 flex max-h-44 list-none flex-col overflow-y-auto p-0"
@@ -1804,10 +1813,6 @@ function DiffFileBody({ file, onOpenSingle }: { file: ShipFilePatch; onOpenSingl
       No line changes (mode or rename only).
     </p>
   );
-}
-
-function shortSha(sha: string): string {
-  return sha.slice(0, 7);
 }
 
 function splitFilePath(path: string): { dir: string; name: string } {

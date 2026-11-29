@@ -3,7 +3,13 @@ import { resolveRoleDefaults } from "./roles.ts";
 import { buildSeedPrompt, crewThreadTitle, presetSpawnEnvironment, spawnCrew } from "./spawn.ts";
 import { NOTICE } from "./store.ts";
 import { createTasksClient } from "./tasks-client.ts";
-import { captainHost, crewSpawns, MAC_HOST, newCaptain, SERVER_HOST } from "./test-host.ts";
+import {
+  captainHost,
+  crewSpawns,
+  MAC_HOST,
+  newCaptain,
+  SERVER_HOST,
+} from "../../test/test-host.ts";
 import { TasksTrackerBackend } from "./tracker.ts";
 import { displayWidth, truncateToWidth } from "./width.ts";
 

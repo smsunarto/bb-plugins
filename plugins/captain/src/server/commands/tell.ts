@@ -16,7 +16,7 @@ import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
 import { crewState } from "../status.ts";
 import type { CrewRule } from "../store.ts";
-import { adoptionContract } from "./dispatch.ts";
+import { adoptionContract } from "../adopt.ts";
 import { textOption } from "./ask.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 import { recordCrewTasks } from "../owners.ts";

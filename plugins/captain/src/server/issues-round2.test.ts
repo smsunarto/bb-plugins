@@ -2,7 +2,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { createIssues } from "./issues.ts";
 import { MIGRATIONS, NOTICE, openStore } from "./store.ts";
-import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
+import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 import { TrackerError } from "./tracker.ts";
 
 /** Repros from BBP-169 review round 2, one block per finding. */

@@ -10,7 +10,7 @@ import {
   SERVER_HOST,
   type CaptainHost,
   type FakeOptions,
-} from "./test-host.ts";
+} from "../../test/test-host.ts";
 
 const run = (host: CaptainHost, argv: string[], threadId?: string) =>
   host.harness.behavior.runCli(argv, threadId === undefined ? {} : { threadId });

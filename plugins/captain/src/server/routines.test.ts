@@ -12,7 +12,13 @@ import { ROUTINE_ENV, ROUTINE_SCRIPT } from "./automations-client.ts";
 import { DEFAULT_ROUTINES } from "./default-routines.ts";
 import { Refusal } from "./output.ts";
 import type { RoutineOwner } from "./routines.ts";
-import { captainHost, clearRoutines, deferred, newCaptain, type CaptainHost } from "./test-host.ts";
+import {
+  captainHost,
+  clearRoutines,
+  deferred,
+  newCaptain,
+  type CaptainHost,
+} from "../../test/test-host.ts";
 
 const SWEEP = {
   name: "Stalled crew sweep",

@@ -25,7 +25,7 @@ import {
   type TimelineSnapshotLike,
 } from "./ship-links.ts";
 import { MESSAGE_SEQ_NONE, visibleMessageSeq } from "./store.ts";
-import { captainHost, deferred, newCaptain } from "./test-host.ts";
+import { captainHost, deferred, newCaptain } from "../../test/test-host.ts";
 
 const HEAD = "a".repeat(40);
 const OTHER_HEAD = "f".repeat(40);

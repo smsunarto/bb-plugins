@@ -13,7 +13,7 @@ import {
   type OwnerEvidence,
 } from "./owners.ts";
 import { createTasksClient } from "./tasks-client.ts";
-import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
+import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 import { TasksTrackerBackend } from "./tracker.ts";
 
 type Listing = { tasks: { key: string; status: string }[]; total: number };

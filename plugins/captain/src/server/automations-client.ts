@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { Routine, Schedule } from "../contract/routines.ts";
+import { isNotFound } from "./audience.ts";
 
 /** bb's built-in Automations plugin: it holds each routine's schedule and run history. */
 export const AUTOMATIONS_PLUGIN_ID = "automations";
@@ -55,8 +56,9 @@ const listRowSchema = z.looseObject({
   execution: z.looseObject({ env: z.record(z.string(), z.string()).optional() }).optional(),
 });
 
-/** The one place a "no such automation" error is recognised. */
+/** The one place a "no such automation" (or 404 resource) error is recognised. */
 export function isMissing(error: unknown): boolean {
+  if (isNotFound(error)) return true;
   const message = error instanceof Error ? error.message : String(error);
   return /not found|no automation|does not exist/iu.test(message);
 }
