@@ -87,15 +87,16 @@ function usePlayerElection(player: CompletionPlayer): { readonly current: boolea
       listening = false;
       for (const type of GESTURES) window.removeEventListener(type, onGesture, true);
     };
+    const unlockAndDetach = async () => {
+      if ((await player.unlock()) && joined && !signal.aborted) detach();
+    };
     const onGesture = () => {
       join();
       if (player.unlocked) {
         detach();
         return;
       }
-      void player.unlock().then((unlocked) => {
-        if (unlocked && joined && !signal.aborted) detach();
-      });
+      void unlockAndDetach();
     };
     listening = true;
     for (const type of GESTURES) window.addEventListener(type, onGesture, true);
