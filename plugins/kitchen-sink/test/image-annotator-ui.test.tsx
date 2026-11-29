@@ -239,6 +239,41 @@ test("a second finger neither moves nor ends the first finger's drawing", async 
   expect([drawn.getAttribute("width"), drawn.getAttribute("height")]).toEqual(["30", "20"]);
 });
 
+test("a finger's press leaves the field for the editor, so its shortcuts still work", async () => {
+  render();
+  const svg = await openImage();
+  tool("Numbered comment");
+  await press(svg, { x: 20, y: 20 });
+  const comment = await screen.findByRole("textbox", { name: "Comment 1" });
+  await waitFor(() => expect(document.activeElement).toBe(comment));
+
+  tool("Rectangle");
+  const touch = (point: { x: number; y: number }) => ({ ...at(point), pointerType: "touch" });
+  fireEvent.pointerDown(svg, touch({ x: 40, y: 10 }));
+  expect(document.activeElement).toBe(screen.getByRole("dialog"));
+  fireEvent.pointerMove(svg, touch({ x: 80, y: 40 }));
+  fireEvent.pointerUp(svg, touch({ x: 80, y: 40 }));
+  await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  expect(shapes(svg)).toHaveLength(2);
+  expect(document.activeElement).toBe(screen.getByRole("dialog"));
+
+  fireEvent.keyDown(document.activeElement!, { key: "z", ctrlKey: true });
+  expect(shapes(svg)).toHaveLength(1);
+});
+
+test("a press outside the editor keeps it open", async () => {
+  render();
+  const svg = await openImage();
+  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
+  // Radix dismisses on the click that follows a press outside.
+  fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+  fireEvent.pointerUp(document.body, { button: 0, pointerType: "mouse" });
+  fireEvent.click(document.body);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+  expect(annotateRequest()).not.toBeNull();
+  expect(shapes(svg)).toHaveLength(1);
+});
+
 test("typing is kept when the next press goes to the image or a button, with no blur first", async () => {
   const { slot } = render();
   const svg = await openImage();

@@ -112,6 +112,10 @@ function useImage(src: string): Loaded {
   useEffect(() => {
     const controller = new AbortController();
     let url: string | null = null;
+    // A read that outlives its image must not overwrite the next one.
+    const settle = (next: Loaded) => {
+      if (!controller.signal.aborted) setLoaded(next);
+    };
     void (async () => {
       try {
         const blob = await loadImageBlob(src, {
@@ -125,12 +129,11 @@ function useImage(src: string): Loaded {
         if (controller.signal.aborted) return;
         // `blob` is a sniffed raster (never SVG), so its object URL runs nothing.
         url = URL.createObjectURL(blob);
-        setLoaded({ state: "ready", blob, url, image });
+        settle({ state: "ready", blob, url, image });
       } catch (error) {
-        if (controller.signal.aborted) return;
         const message =
           error instanceof ImageSourceError ? error.message : "Couldn't open this image";
-        setLoaded({ state: "failed", message });
+        settle({ state: "failed", message });
       }
     })();
     return () => {
