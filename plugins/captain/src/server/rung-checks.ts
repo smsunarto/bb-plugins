@@ -1,16 +1,16 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole, Rung } from "../contract/ladder.ts";
 import { withDeadline } from "./deadline.ts";
-import { ROLE_SPECS } from "./roles.ts";
+import { resolveRoleDefaults, type RoleExecutionDefaults } from "./roles.ts";
 import type { TasksPreset } from "./tasks-client.ts";
 
 /**
- * What bb would refuse when a rung's thread starts, read before Captain asks
- * Tasks to start it: the machine the thread spawns on must be connected, and
- * the provider must be enabled in Settings → Providers, available and signed
- * in on that machine, and take the permission mode its preset gives it. ACP
- * agents such as Antigravity take `full` and `accept-edits`, not `auto`. The
- * Account Pooler check lives in `ladder.ts`.
+ * What bb would refuse when a rung's thread starts, read before Captain spawns
+ * it: the machine the thread spawns on must be connected, and the provider
+ * must be enabled in Settings → Providers, available and signed in on that
+ * machine, and take the permission mode its role defaults give it. ACP agents
+ * such as Antigravity take `full` and `accept-edits`, not `auto`. The Account
+ * Pooler check lives in `ladder.ts`.
  */
 
 type Project = Awaited<ReturnType<BbPluginApi["sdk"]["projects"]["get"]>>;
@@ -158,7 +158,7 @@ export const HEALTH_DEADLINE_MS = 10_000;
  */
 export const FALLBACK_CHECK_BUDGET_MS = 12_000;
 
-type PresetFields = Pick<TasksPreset, "machineId" | "environmentKind" | "permissionMode">;
+type PresetFields = Pick<RoleExecutionDefaults, "machineId" | "environmentKind" | "permissionMode">;
 
 type RungCheckInput = {
   role: LadderRole;
@@ -211,18 +211,12 @@ function resolvePresetFields(input: RungCheckInput): {
   preset: PresetFields;
   permissionMode: string | null;
 } {
-  const spec = ROLE_SPECS[input.role].preset;
-  const presetName = spec?.name ?? "";
-  const named = (name: string) =>
-    input.presets?.find((preset) => preset.name.toLowerCase() === name.toLowerCase());
-  const template: PresetFields = named(presetName) ?? {
-    machineId: null,
-    environmentKind: spec?.environmentKind,
-    permissionMode: spec?.permissionMode,
+  const defaults = resolveRoleDefaults(input.role, input.presets, input.rungPresetName(input.rung));
+  return {
+    presetName: defaults.presetName,
+    preset: defaults,
+    permissionMode: defaults.permissionMode,
   };
-  const preset: PresetFields = named(input.rungPresetName(input.rung)) ?? template;
-  const permissionMode = template.permissionMode ?? spec?.permissionMode ?? null;
-  return { presetName, preset, permissionMode };
 }
 
 /**
@@ -329,11 +323,10 @@ export function createCheckReader(
   };
 
   return {
+    hostList,
+    project,
     /**
-     * One rung's check. Its preset is its own `Captain <Role> · <N>` when
-     * that exists, else the one `ensureRungPreset` would copy from the role
-     * preset, or from Captain's role spec when that preset is gone. Its mode
-     * is the role preset's, which `ensureRungPreset` keeps rung presets on.
+     * One rung's check, using the same `resolveRoleDefaults` as `spawnCrew`.
      */
     async rungCheck(input: RungCheckInput): Promise<RungCheck> {
       const { presetName, preset, permissionMode } = resolvePresetFields(input);
@@ -396,10 +389,11 @@ type Place =
   | { kind: "unknown" };
 
 /**
- * The machine Tasks spawns a preset's thread on, as its delegate decides it:
- * the preset's machine, else the linked project's default source folder on a
- * connected machine, else its first. A known machine that is not connected,
- * or a project with no connected source, is refused: Tasks would refuse it.
+ * The machine Captain spawns a rung's thread on, matching
+ * `presetSpawnEnvironment`: the role default's pinned machine, else the linked
+ * project's default source folder on a connected machine, else its first. A
+ * known machine that is not connected, or a project with no connected source,
+ * is refused: spawn would refuse it.
  */
 async function spawnPlace(
   preset: PresetFields,

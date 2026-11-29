@@ -49,6 +49,7 @@ export type PresetInput = Omit<PresetSpec, "permissionMode" | "environmentKind">
 
 const taskSchema = z.object({
   id: z.string(),
+  projectId: z.string().optional(),
   key: z.string(),
   title: z.string(),
   description: z.string().optional(),
@@ -56,6 +57,12 @@ const taskSchema = z.object({
   updatedAt: z.string(),
 });
 export type TasksTask = z.infer<typeof taskSchema>;
+
+const attachmentSchema = z.object({
+  id: z.string(),
+  fileName: z.string(),
+});
+export type TasksAttachment = z.infer<typeof attachmentSchema>;
 
 const snapshotTaskSchema = taskSchema.extend({ statusChangedAt: z.string().optional() });
 const fieldValueSchema = z.object({
@@ -124,30 +131,16 @@ export function isStaleTasksCursor(error: unknown): boolean {
   );
 }
 
-/** The code bb answers with when a plugin's RPC schema refuses the input, before its handler runs. */
-function isInputRefusal(error: unknown): boolean {
-  const cause = error instanceof TasksError ? error.cause : undefined;
-  return (
-    typeof cause === "object" && cause !== null && "code" in cause && cause.code === "invalid_input"
-  );
-}
-
 export type TasksClient = ReturnType<typeof createTasksClient>;
 
 /**
- * Crew-runtime RPCs still owned by `scott-tasks` until Phase 1 tasks 2-3 move
- * presets, spawning, and thread attachments into Captain. Tracker CRUD lives
+ * Crew-runtime RPCs still owned by `scott-tasks` until Phase 1 task 3 moves
+ * thread attachments and crew snapshots into Captain. Tracker CRUD lives
  * behind `TrackerBackend` in `tracker.ts`.
  */
 export type TasksCrewRuntime = Pick<
   TasksClient,
-  | "listPresets"
-  | "createPreset"
-  | "updatePresetExecution"
-  | "delegate"
-  | "crewSnapshot"
-  | "taskThreads"
-  | "attachThread"
+  "listPresets" | "createPreset" | "crewSnapshot" | "taskThreads" | "attachThread"
 >;
 
 export function createTasksClient(
@@ -277,21 +270,6 @@ export function createTasksClient(
     async createPreset(spec: PresetInput): Promise<TasksPreset> {
       return (await call("createPreset", { ...spec }, z.object({ preset: presetSchema }))).preset;
     },
-    /** Point a preset at another provider, model and reasoning; its other fields stay. */
-    async updatePresetExecution(
-      presetId: string,
-      execution: {
-        providerId: string;
-        modelId: string;
-        reasoningLevel: string;
-        serviceTier: string | null;
-        permissionMode?: string;
-      },
-    ): Promise<TasksPreset> {
-      return (
-        await call("updatePreset", { presetId, ...execution }, z.object({ preset: presetSchema }))
-      ).preset;
-    },
     async getTaskByKey(taskKey: string): Promise<TasksTask | null> {
       return (await call("getTaskByKey", { taskKey }, z.object({ task: taskSchema.nullable() })))
         .task;
@@ -300,6 +278,26 @@ export function createTasksClient(
       return (await call("getTask", { taskId }, z.object({ task: taskSchema.nullable() }))).task;
     },
     openTasksPage,
+    /** Sub-tasks of one task, in Tasks' board order. */
+    async listSubtasks(taskId: string): Promise<TasksTask[]> {
+      return (
+        await call(
+          "listTasks",
+          { parentTaskId: taskId, limit: SNAPSHOT_MAX_THREADS },
+          z.object({ tasks: z.array(taskSchema) }),
+        )
+      ).tasks;
+    },
+    /** Attachments owned directly by one task. */
+    async listAttachments(taskId: string): Promise<TasksAttachment[]> {
+      return (
+        await call(
+          "listAttachments",
+          { taskId },
+          z.object({ attachments: z.array(attachmentSchema) }),
+        )
+      ).attachments;
+    },
     /** The threads attached to one task, with their live status and preset name when present. */
     async taskThreads(
       taskId: string,
@@ -359,30 +357,6 @@ export function createTasksClient(
     },
     async updateTaskStatus(taskId: string, status: string, authorName: string): Promise<TasksTask> {
       return await mutate("updateTask", { taskId, status, authorName });
-    },
-    /**
-     * Spawn a thread for a task through a preset; resolves once Tasks attached it.
-     * A Tasks older than `senderThreadId` refuses the whole input before it
-     * spawns anything, so that refusal is retried once without the sender.
-     */
-    async delegate(input: {
-      taskId: string;
-      presetId: string;
-      parentThreadId: string;
-      senderThreadId: string;
-      parentNotifications: "stuck";
-      reportContract: string;
-      extraInstructions: string;
-      baseBranch?: string;
-    }): Promise<string> {
-      const output = z.object({ threadId: z.string() });
-      try {
-        return (await call("delegate", input, output)).threadId;
-      } catch (error) {
-        if (!isInputRefusal(error)) throw error;
-        const { senderThreadId: _sender, ...withoutSender } = input;
-        return (await call("delegate", withoutSender, output)).threadId;
-      }
     },
     fieldsOf,
     async attachThread(input: {
@@ -457,6 +431,8 @@ export function createTasksClient(
         authorName: string;
         kind: string;
         threadId: string | null;
+        createdAt: string;
+        attachments: TasksAttachment[];
       }[]
     > {
       const { comments } = await call(
@@ -468,6 +444,8 @@ export function createTasksClient(
               id: z.string(),
               body: z.string(),
               authorName: z.string(),
+              createdAt: z.string().optional(),
+              attachments: z.array(attachmentSchema).optional(),
               source: z
                 .object({ kind: z.string().optional(), threadId: z.string().optional() })
                 .partial()
@@ -483,6 +461,8 @@ export function createTasksClient(
         authorName: comment.authorName,
         kind: comment.source?.kind ?? "",
         threadId: comment.source?.threadId ?? null,
+        createdAt: comment.createdAt ?? "",
+        attachments: comment.attachments ?? [],
       }));
     },
   };

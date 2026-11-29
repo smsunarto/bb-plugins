@@ -278,16 +278,15 @@ describe("a refused or retried adopt with a new task makes no extra task", () =>
     expect(host.harness.inspection.sdk.callsTo("threads.update")).toHaveLength(0);
   });
 
-  test("a missing role preset refuses before the task exists, on every retry", async () => {
+  test("a missing Tasks role preset still adopts from Captain role defaults", async () => {
     const { host, adopt } = await adoptHost();
     const review = host.tasks.presets.findIndex((preset) => preset.name === "Review");
     host.tasks.presets.splice(review, 1);
-    const first = await adopt({ role: "review", task: NEW });
-    const second = await adopt({ role: "review", task: NEW });
-    expect(reasons(first)).toEqual(["Tasks has no Review preset"]);
-    expect(second).toEqual(first);
-    expect(creates(host)).toHaveLength(0);
-    expect(host.threads.get("thr_side")?.parentThreadId ?? null).toBeNull();
+    expect(await adopt({ role: "review", task: NEW })).toMatchObject({ ok: true, created: true });
+    expect(creates(host)).toHaveLength(1);
+    expect(host.tasks.taskThreads).toContainEqual(
+      expect.objectContaining({ threadId: "thr_side", presetName: "Review" }),
+    );
   });
 
   test("a Tasks failure in dispatch's own reads refuses before the task exists", async () => {

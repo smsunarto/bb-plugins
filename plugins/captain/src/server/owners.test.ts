@@ -171,7 +171,7 @@ describe("dispatch", () => {
   test("a refused spawn leaves the task unowned", async () => {
     const { host, first, as, listed } = await twoCaptains();
     host.addTask("BBPLUGINS-1", { status: "todo" });
-    host.tasks.delegateMode = "refuse";
+    host.spawn.mode = "refuse";
     const result = await as(first)(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
     expect(result.exitCode).toBe(1);
     expect(await listed(first)).toEqual([]);

@@ -18,14 +18,14 @@ import {
   type PoolView,
 } from "./ladder.ts";
 import type { Captain } from "./registry.ts";
-import { ROLE_SPECS } from "./roles.ts";
+import { resolveRoleDefaults, ROLE_SPECS } from "./roles.ts";
 import {
   createCheckReader,
   FALLBACK_CHECK_BUDGET_MS,
   type CheckReader,
   type CheckReaderOptions,
 } from "./rung-checks.ts";
-import { ensureRungPreset, spawnCrew } from "./spawn.ts";
+import { spawnCrew } from "./spawn.ts";
 import { reportedSince } from "./status.ts";
 import { NOTICE, type Fallback } from "./store.ts";
 import type { TasksPreset } from "./tasks-client.ts";
@@ -285,22 +285,22 @@ async function advance(
       } else {
         const spec = roleLadder(deps.store, role).rungs[fallback.toRung - 1];
         if (spec === undefined) throw new Error(`${role} has no rung ${fallback.toRung} now`);
-        const preset = await ensureRungPreset(
-          deps,
+        const defaults = resolveRoleDefaults(
           role,
-          fallback.toRung,
-          spec,
           await reads.presets(),
+          rungPresetName(role, fallback.toRung),
         );
         signal?.throwIfAborted();
         const started = await spawnCrew(deps, captain, {
           taskId: fallback.taskId,
           taskKey: fallback.taskKey,
           role,
-          preset,
           rung: fallback.toRung,
+          spec,
+          defaults,
           baseBranch: fallback.baseBranch ?? undefined,
           known: new Set(crew.map((member) => member.thread.id)),
+          cache: reads.checks,
         });
         for (const note of started.notes) deps.bb.log.info(note);
         deps.store.setFallbackThread(fallback.failedThreadId, started.threadId);

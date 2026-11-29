@@ -9,10 +9,9 @@ import type { TasksClient } from "./tasks-client.ts";
  * transport, timeout, and refusal failures so callers can handle backend errors
  * uniformly without knowing which implementation is active.
  *
- * Crew-runtime operations (`listPresets`, `createPreset`,
- * `updatePresetExecution`, `delegate`, `crewSnapshot`, `taskThreads`, and
- * `attachThread`) remain outside `TrackerBackend` on `TasksCrewRuntime` until
- * Phase 1 tasks 2-3 move crew spawning and thread state into Captain.
+ * Crew-runtime operations (`listPresets`, `createPreset`, `crewSnapshot`,
+ * `taskThreads`, and `attachThread`) remain outside `TrackerBackend` on
+ * `TasksCrewRuntime` until Phase 1 task 3 moves thread state into Captain.
  */
 
 export {
@@ -29,11 +28,17 @@ export type TrackerProject = {
 
 export type TrackerTask = {
   id: string;
+  projectId?: string;
   key: string;
   title: string;
   description?: string;
   status: string;
   updatedAt: string;
+};
+
+export type TrackerAttachment = {
+  id: string;
+  fileName: string;
 };
 
 export type TrackerFieldValue = {
@@ -54,6 +59,8 @@ export type TrackerComment = {
   authorName: string;
   kind: string;
   threadId: string | null;
+  createdAt?: string;
+  attachments?: readonly TrackerAttachment[];
 };
 
 export type TrackerTaskPullRequest = {
@@ -121,6 +128,7 @@ export interface TrackerBackend {
   getTask(taskId: string): Promise<TrackerTask | null>;
   getTaskByKey(taskKey: string): Promise<TrackerTask | null>;
   listOpenTasks(input: ListOpenTasksInput): Promise<TrackerTaskPage>;
+  listSubtasks(taskId: string): Promise<TrackerTask[]>;
   createTask(input: CreateTrackerTaskInput): Promise<TrackerTask>;
   updateTaskStatus(input: UpdateTaskStatusInput): Promise<TrackerTask>;
 
@@ -133,7 +141,8 @@ export interface TrackerBackend {
   createComment(input: CreateTrackerCommentInput): Promise<{ id: string }>;
   listComments(taskId: string): Promise<TrackerComment[]>;
 
-  // Attachments (linked pull requests)
+  // Attachments
+  listAttachments(taskId: string): Promise<TrackerAttachment[]>;
   listTaskPullRequests(taskId: string): Promise<TrackerTaskPullRequests>;
 }
 
@@ -175,6 +184,10 @@ export class TasksTrackerBackend implements TrackerBackend {
     );
   }
 
+  listSubtasks(taskId: string): Promise<TrackerTask[]> {
+    return this.#client.listSubtasks(taskId);
+  }
+
   createTask(input: CreateTrackerTaskInput): Promise<TrackerTask> {
     return this.#client.createTask(input);
   }
@@ -201,6 +214,10 @@ export class TasksTrackerBackend implements TrackerBackend {
 
   listComments(taskId: string): Promise<TrackerComment[]> {
     return this.#client.listComments(taskId);
+  }
+
+  listAttachments(taskId: string): Promise<TrackerAttachment[]> {
+    return this.#client.listAttachments(taskId);
   }
 
   listTaskPullRequests(taskId: string): Promise<TrackerTaskPullRequests> {

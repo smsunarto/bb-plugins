@@ -65,8 +65,11 @@ async function ladderHost(pool: FakePool = ALL_READY, options?: FakeOptions) {
   return { host, captainId, as };
 }
 
-const delegates = (host: CaptainHost) =>
-  host.tasks.calls.filter((call) => call.method === "delegate").map((call) => call.input);
+const crewSpawns = (host: CaptainHost) =>
+  host.harness.inspection.sdk
+    .callsTo("threads.spawn")
+    .map(([args]) => args as Record<string, unknown>)
+    .filter((args) => args["parentThreadId"] !== undefined);
 const presetNamed = (host: CaptainHost, name: string) =>
   host.tasks.presets.find((preset) => preset.name === name);
 const toCaptain = (host: CaptainHost, captainId: string) =>
@@ -174,11 +177,14 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("started  rung 2 acp-antigravity gemini-4-neon high");
-    expect(presetNamed(host, "Captain Implement · 2")).toMatchObject({
-      providerId: "acp-antigravity",
-      modelId: "gemini-4-neon",
-      permissionMode: "full",
-    });
+    expect(crewSpawns(host)).toEqual([
+      expect.objectContaining({
+        providerId: "acp-antigravity",
+        model: "gemini-4-neon",
+        reasoningLevel: "high",
+        permissionMode: "full",
+      }),
+    ]);
     // Providers are read on the machine the thread spawns on: the project's default source.
     expect(host.providerList.reads).toEqual([SERVER_HOST]);
   });
@@ -215,7 +221,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
         fix: "set the Implement preset's permission to accept-edits or full, or use another rung",
       },
     ]);
-    expect(delegates(host)).toEqual([]);
+    expect(crewSpawns(host)).toEqual([]);
   });
 
   test("a provider missing from a machine's list counts as unavailable; an unread list skips no rung", async () => {
@@ -382,12 +388,12 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     expect(host.providerList.reads).toEqual([SERVER_HOST]);
   });
 
-  test("a rung preset made while the role preset was auto follows it back to full", async () => {
+  test("a rung started while the role preset was auto follows it back to full", async () => {
     const { host, as } = await ladderHost();
     host.pool.status = { routing: {}, accounts: [] };
     setPermission(host, "Implement", "auto");
     await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--rung", "2"]);
-    expect(presetNamed(host, "Captain Implement · 2")).toMatchObject({
+    expect(crewSpawns(host)[0]).toMatchObject({
       providerId: "codex",
       permissionMode: "auto",
     });
@@ -411,7 +417,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     ]);
 
     expect(result.exitCode).toBe(0);
-    expect(presetNamed(host, "Captain Implement · 2")).toMatchObject({
+    expect(crewSpawns(host)[1]).toMatchObject({
       providerId: "acp-antigravity",
       permissionMode: "full",
     });
@@ -643,7 +649,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
         fix: `rung 1: enable acp-antigravity in Settings → Providers, or use another rung; rung 2: sign in to codex on ${SERVER_HOST} (run \`codex login\`), or use another rung; bb captain dispatch BBPLUGINS-1 --role Implement --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset`,
       },
     ]);
-    expect(delegates(host)).toEqual([]);
+    expect(crewSpawns(host)).toEqual([]);
 
     // 2. Every rung refused by bb (disabled, not signed in, not connected -> each rung's fix, no --rung hint).
     host.pool.status = { routing: {}, accounts: [] };
@@ -661,7 +667,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
         fix: `rung 1: enable acp-antigravity in Settings → Providers, or use another rung; rung 2: sign in to codex on ${SERVER_HOST} (run \`codex login\`), or use another rung; rung 3: reconnect host_mac, or use another rung; or add a rung in Captain settings`,
       },
     ]);
-    expect(delegates(host)).toEqual([]);
+    expect(crewSpawns(host)).toEqual([]);
   });
 
   test("provider state checks fail open when unread or unknown, skip not_installed/unsupported_version, and probe lazily once per (host, provider)", async () => {
@@ -755,7 +761,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
 });
 
 describe("bb captain dispatch on a ladder", () => {
-  test("starts on the first rung with an eligible account, through that rung's own preset, and says which", async () => {
+  test("starts on the first rung with an eligible account, directly via threads.spawn, and says which", async () => {
     const { host, as } = await ladderHost(CLAUDE_CAPPED);
 
     const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
@@ -764,16 +770,24 @@ describe("bb captain dispatch on a ladder", () => {
     expect(result.stdout).toContain(
       "started  rung 2 codex gpt-6-astra high; skipped rung 1 claude-code claude-opus-5-5 high: no ready claude account with opus left",
     );
-    const rung2 = presetNamed(host, "Captain Implement · 2");
-    // Rung 2 copies rung 1's preset fields; only the model differs.
-    expect(rung2).toMatchObject({
-      providerId: "codex",
-      modelId: "gpt-6-astra",
-      reasoningLevel: "high",
-      permissionMode: "full",
-      environmentKind: "new-worktree",
-    });
-    expect(delegates(host)).toEqual([expect.objectContaining({ presetId: rung2?.id })]);
+    expect(crewSpawns(host)).toEqual([
+      expect.objectContaining({
+        providerId: "codex",
+        model: "gpt-6-astra",
+        reasoningLevel: "high",
+        permissionMode: "full",
+        environment: {
+          type: "host",
+          hostId: SERVER_HOST,
+          workspace: { type: "managed-worktree", baseBranch: { kind: "default" } },
+        },
+      }),
+    ]);
+    expect(
+      host.tasks.calls.filter((call) =>
+        ["createPreset", "updatePreset", "delegate"].includes(call.method),
+      ),
+    ).toEqual([]);
     const threadId = result.stdout.trim().split(/\s{2,}/u)[1] ?? "";
     expect(host.server.store.crewRole(threadId)).toMatchObject({ role: "implement", rung: 2 });
   });
@@ -799,6 +813,7 @@ describe("bb captain dispatch on a ladder", () => {
       ["createPreset", "updatePreset", "delegate"].includes(call.method),
     );
     expect(writes).toEqual([]);
+    expect(crewSpawns(host)).toEqual([]);
   });
 
   test("--rung forces a rung even when it is not eligible; a rung past the ladder is refused", async () => {
@@ -807,8 +822,12 @@ describe("bb captain dispatch on a ladder", () => {
     const forced = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--rung", "1"]);
     expect(forced.exitCode).toBe(0);
     expect(forced.stdout).toContain("started  rung 1 claude-code claude-opus-5-5 high (forced)");
-    expect(delegates(host)).toEqual([
-      expect.objectContaining({ presetId: presetNamed(host, "Captain Implement · 1")?.id }),
+    expect(crewSpawns(host)).toEqual([
+      expect.objectContaining({
+        providerId: "claude-code",
+        model: "claude-opus-5-5",
+        reasoningLevel: "high",
+      }),
     ]);
 
     const past = await as([
@@ -822,7 +841,7 @@ describe("bb captain dispatch on a ladder", () => {
     ]);
     expect(past.exitCode).not.toBe(0);
     expect(past.stdout + past.stderr).toContain("Implement's ladder has 2 rungs, not 3");
-    expect(delegates(host)).toHaveLength(1);
+    expect(crewSpawns(host)).toHaveLength(1);
   });
 
   test("with no eligible rung it refuses, names each rung's reason, and starts nothing", async () => {
@@ -838,7 +857,7 @@ describe("bb captain dispatch on a ladder", () => {
         fix: expect.stringContaining("--rung <n>"),
       },
     ]);
-    expect(delegates(host)).toEqual([]);
+    expect(crewSpawns(host)).toEqual([]);
   });
 
   test("a rerun with no eligible rung reports the live thread as exists, not refused", async () => {
@@ -851,10 +870,10 @@ describe("bb captain dispatch on a ladder", () => {
 
     expect(rerun.exitCode).toBe(0);
     expect(rerun.stdout).toContain("exists");
-    expect(delegates(host)).toHaveLength(1);
+    expect(crewSpawns(host)).toHaveLength(1);
   });
 
-  test("a ladder saved in settings is what dispatch starts on, through Captain's own preset; the shared one is untouched", async () => {
+  test("a ladder saved in settings is what dispatch starts on; the shared Tasks preset is untouched", async () => {
     const { host, as } = await ladderHost();
     const shared = { ...presetNamed(host, "Implement") };
     await host.harness.behavior.callRpc("setLadder", {
@@ -872,27 +891,32 @@ describe("bb captain dispatch on a ladder", () => {
     const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
 
     expect(result.stdout).toContain("rung 1 claude-code claude-sonnet-5-5 medium");
-    expect(presetNamed(host, "Captain Implement · 1")).toMatchObject({
-      modelId: "claude-sonnet-5-5",
+    expect(crewSpawns(host)[0]).toMatchObject({
+      providerId: "claude-code",
+      model: "claude-sonnet-5-5",
       reasoningLevel: "medium",
     });
     // Tasks' own Implement preset, which other dispatches use, keeps its model.
     expect(presetNamed(host, "Implement")).toEqual(shared);
-    expect(host.tasks.calls.filter((call) => call.method === "updatePreset")).toEqual([]);
+    expect(
+      host.tasks.calls.filter((call) => ["createPreset", "updatePreset"].includes(call.method)),
+    ).toEqual([]);
 
-    // A later ladder change updates Captain's preset, still never the shared one.
+    // A later ladder change updates the next spawn directly, still never touching Tasks presets.
     await host.harness.behavior.callRpc("setLadder", {
       role: "implement",
       rungs: [{ providerId: "claude-code", model: "claude-haiku-5-5", reasoningLevel: "low" }],
     });
     await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--again"]);
-    expect(presetNamed(host, "Captain Implement · 1")).toMatchObject({
-      modelId: "claude-haiku-5-5",
+    expect(crewSpawns(host)[1]).toMatchObject({
+      providerId: "claude-code",
+      model: "claude-haiku-5-5",
+      reasoningLevel: "low",
     });
     expect(presetNamed(host, "Implement")).toEqual(shared);
   });
 
-  test("one dispatch of two tasks onto a rung with no preset yet creates it once and starts both", async () => {
+  test("one dispatch of two tasks onto rung 2 starts both without creating rung presets in Tasks", async () => {
     const { host, as } = await ladderHost();
     host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
     expect(presetNamed(host, "Captain Implement · 2")).toBeUndefined();
@@ -913,15 +937,14 @@ describe("bb captain dispatch on a ladder", () => {
       "started",
       "started",
     ]);
-    const rung2 = presetNamed(host, "Captain Implement · 2");
-    expect(host.tasks.calls.filter((call) => call.method === "createPreset")).toHaveLength(1);
-    expect(delegates(host)).toEqual([
-      expect.objectContaining({ presetId: rung2?.id }),
-      expect.objectContaining({ presetId: rung2?.id }),
+    expect(host.tasks.calls.filter((call) => call.method === "createPreset")).toEqual([]);
+    expect(crewSpawns(host)).toEqual([
+      expect.objectContaining({ providerId: "codex", model: "gpt-6-astra" }),
+      expect.objectContaining({ providerId: "codex", model: "gpt-6-astra" }),
     ]);
   });
 
-  test("two dispatch commands at once onto a new rung: the one that loses the create uses the winner's preset", async () => {
+  test("two dispatch commands at once onto rung 2 both spawn cleanly with no preset collision", async () => {
     const { host, as } = await ladderHost();
     host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
 
@@ -931,13 +954,10 @@ describe("bb captain dispatch on a ladder", () => {
     ]);
 
     expect([one.exitCode, two.exitCode]).toEqual([0, 0]);
-    const rung2 = presetNamed(host, "Captain Implement · 2");
-    expect(
-      host.tasks.presets.filter((preset) => preset.name === "Captain Implement · 2"),
-    ).toHaveLength(1);
-    expect(delegates(host)).toEqual([
-      expect.objectContaining({ presetId: rung2?.id }),
-      expect.objectContaining({ presetId: rung2?.id }),
+    expect(host.tasks.calls.filter((call) => call.method === "createPreset")).toEqual([]);
+    expect(crewSpawns(host)).toEqual([
+      expect.objectContaining({ providerId: "codex", model: "gpt-6-astra" }),
+      expect.objectContaining({ providerId: "codex", model: "gpt-6-astra" }),
     ]);
   });
 });
@@ -1001,17 +1021,22 @@ describe("rate-limit fallback", () => {
 
     await host.server.check.pass();
 
-    const rung2 = presetNamed(host, "Captain Implement · 2");
-    const restarts = delegates(host).slice(1);
+    const restarts = crewSpawns(host).slice(1);
     expect(restarts).toEqual([
       expect.objectContaining({
-        taskId: host.tasks.tasks[0]?.id,
-        presetId: rung2?.id,
+        providerId: "codex",
+        model: "gpt-6-astra",
+        reasoningLevel: "high",
+        permissionMode: "full",
         parentThreadId: captainId,
         senderThreadId: captainId,
-        extraInstructions: expect.stringContaining("# Role: Implement"),
+        parentNotifications: "stuck",
+        prompt: expect.stringContaining("# Role: Implement"),
+        origin: "plugin",
+        originPluginId: "captain",
       }),
     ]);
+    expect(host.tasks.calls.filter((call) => call.method === "delegate")).toEqual([]);
     const restarted = [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
     expect(restarted).not.toBe(failed);
     expect(host.server.store.crewRole(restarted)).toMatchObject({ role: "implement", rung: 2 });
@@ -1025,7 +1050,7 @@ describe("rate-limit fallback", () => {
 
     // A second pass, and a thread.failed nudge, find nothing left to do.
     await host.server.check.pass();
-    expect(delegates(host)).toHaveLength(2);
+    expect(crewSpawns(host)).toHaveLength(2);
     expect(toCaptain(host, captainId)).toHaveLength(1);
   });
 
@@ -1034,12 +1059,12 @@ describe("rate-limit fallback", () => {
     host.archiveFails.add(failed);
 
     await host.server.check.pass();
-    expect(delegates(host)).toHaveLength(2);
+    expect(crewSpawns(host)).toHaveLength(2);
     expect(toCaptain(host, captainId)).toEqual([]);
 
     host.archiveFails.delete(failed);
     await host.server.check.pass();
-    expect(delegates(host)).toHaveLength(2);
+    expect(crewSpawns(host)).toHaveLength(2);
     expect(host.threads.get(failed)?.archivedAt).not.toBeNull();
     expect(toCaptain(host, captainId)).toHaveLength(1);
   });
@@ -1059,7 +1084,7 @@ describe("rate-limit fallback", () => {
 
     await host.server.check.pass();
 
-    expect(delegates(host)).toHaveLength(2);
+    expect(crewSpawns(host)).toHaveLength(2);
     expect(host.threads.get(failed)?.archivedAt).not.toBeNull();
     expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
       expect.stringContaining(`as ${manualId} with the same brief`),
@@ -1072,7 +1097,7 @@ describe("rate-limit fallback", () => {
     await host.server.check.pass();
     await host.server.check.pass();
 
-    expect(delegates(host)).toHaveLength(1);
+    expect(crewSpawns(host)).toHaveLength(1);
     expect(host.threads.get(failed)?.archivedAt).toBeNull();
     const wakes = toCaptain(host, captainId).map((message) => message.text);
     expect(wakes).toHaveLength(1);
@@ -1087,15 +1112,15 @@ describe("rate-limit fallback", () => {
   test("leaves a retry bb queued to bb, and waits out the grace when provider-retry has not decided", async () => {
     const queued = await rateLimited(CLAUDE_CAPPED, { decision: "retry" });
     await queued.host.server.check.pass();
-    expect(delegates(queued.host)).toHaveLength(1);
+    expect(crewSpawns(queued.host)).toHaveLength(1);
     expect(toCaptain(queued.host, queued.captainId)).toEqual([]);
 
     const undecided = await rateLimited(CLAUDE_CAPPED, { decision: "none" });
     await undecided.host.server.check.pass();
-    expect(delegates(undecided.host)).toHaveLength(1);
+    expect(crewSpawns(undecided.host)).toHaveLength(1);
     undecided.host.setNow(undecided.host.now() + RETRY_GRACE_MS);
     await undecided.host.server.check.pass();
-    expect(delegates(undecided.host)).toHaveLength(2);
+    expect(crewSpawns(undecided.host)).toHaveLength(2);
   });
 
   test("an ACP agent's quota error, which bb records as text with no errorInfo, restarts on the next rung", async () => {
@@ -1105,7 +1130,7 @@ describe("rate-limit fallback", () => {
 
     await host.server.check.pass();
 
-    expect(delegates(host)).toHaveLength(2);
+    expect(crewSpawns(host)).toHaveLength(2);
     expect(host.threads.get(failed)?.archivedAt).not.toBeNull();
     expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
       expect.stringContaining(`${failed} hit a provider rate limit on rung 1`),
@@ -1242,7 +1267,7 @@ describe("rate-limit fallback", () => {
     expect(claimedFirst).not.toBeNull();
     const pending = claimedFirst === first ? second : first;
     // The second fallback was stopped before spawning, and the first wake still arrived.
-    expect(delegates(host)).toHaveLength(3);
+    expect(crewSpawns(host)).toHaveLength(3);
     expect(host.server.store.fallback(pending)?.newThreadId).toBeNull();
     expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
       expect.stringContaining(String(claimedFirst)),
@@ -1250,7 +1275,7 @@ describe("rate-limit fallback", () => {
 
     // The next pass finishes the second fallback and delivers its wake too.
     await host.server.check.pass();
-    expect(delegates(host)).toHaveLength(4);
+    expect(crewSpawns(host)).toHaveLength(4);
     const wakes = toCaptain(host, captainId).map((message) => message.text);
     expect(wakes).toHaveLength(2);
     expect(wakes.join("\n")).toContain(`BBPLUGINS-1 Implement ${first}`);
@@ -1268,7 +1293,7 @@ describe("rate-limit fallback", () => {
 
       await host.server.check.pass();
       expect(host.server.store.fallback(failed)).toBeNull();
-      expect(delegates(host)).toHaveLength(1);
+      expect(crewSpawns(host)).toHaveLength(1);
       expect(toCaptain(host, captainId)).toEqual([]);
 
       host.providerList.value = [
@@ -1293,7 +1318,7 @@ describe("rate-limit fallback", () => {
 
       await host.server.check.pass();
       expect(host.server.store.fallback(failed)).toBeNull();
-      expect(delegates(host)).toHaveLength(1);
+      expect(crewSpawns(host)).toHaveLength(1);
 
       host.sdkFailing.delete(failing);
       await host.server.check.pass();
@@ -1322,8 +1347,12 @@ describe("rate-limit fallback", () => {
 
   test("reads only rungs after the failed one: an offline machine on a used rung blocks nothing", async () => {
     const used = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, CODEX] });
-    const rung1 = presetNamed(used.host, "Captain Implement · 1");
-    if (rung1 !== undefined) rung1.machineId = "host_mac";
+    used.host.tasks.presets.push({
+      ...presetNamed(used.host, "Implement"),
+      id: "preset_rung1",
+      name: "Captain Implement · 1",
+      machineId: "host_mac",
+    } as never);
     used.host.connectedHosts.add("host_mac");
     used.host.providerList.byHost["host_mac"] = null;
     await used.host.server.check.pass();
@@ -1381,7 +1410,7 @@ describe("rate-limit fallback", () => {
 
     await host.server.check.pass();
 
-    expect(delegates(host)).toHaveLength(1);
+    expect(crewSpawns(host)).toHaveLength(2);
     expect(host.tasks.calls.filter((call) => call.method === "listPresets")).toHaveLength(1);
   });
 
@@ -1390,7 +1419,7 @@ describe("rate-limit fallback", () => {
 
     await host.server.check.pass();
 
-    expect(delegates(host)).toHaveLength(1);
+    expect(crewSpawns(host)).toHaveLength(1);
     expect(toCaptain(host, captainId).filter((m) => m.text.includes("rate limit"))).toEqual([]);
   });
 });

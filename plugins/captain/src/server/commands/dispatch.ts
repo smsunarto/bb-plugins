@@ -22,9 +22,9 @@ import {
 import { recordDispatched } from "../owners.ts";
 import { setPushLevel } from "../push.ts";
 import type { Captain } from "../registry.ts";
-import { isDispatchable, parseRole, ROLE_SPECS, type Role } from "../roles.ts";
-import { createCheckReader, rungRefusal } from "../rung-checks.ts";
-import { ensureRungPreset, roleContract, spawnCrew } from "../spawn.ts";
+import { isDispatchable, parseRole, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
+import { createCheckReader, rungRefusal, type CheckReader } from "../rung-checks.ts";
+import { roleContract, spawnCrew, SpawnError } from "../spawn.ts";
 import { TasksError, type TasksPreset } from "../tasks-client.ts";
 import { TrackerError, type TrackerTask } from "../tracker.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
@@ -33,11 +33,9 @@ import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 type Unit = {
   task: TrackerTask;
   role: Role;
-  /** The role's own preset: the template for later rungs, and what `--thread` attaches. */
-  preset: TasksPreset;
   /** The ladder rung it starts on; null when brought in with `--thread`. */
   choice: RungChoice | null;
-  /** The base branch Tasks starts the worktree from, when one is set. */
+  /** The base branch Captain starts the worktree from, when one is set. */
   baseBranch: string | undefined;
   blockers: Blocker[];
 };
@@ -49,6 +47,8 @@ type Plan = {
   crew: CrewThread[];
   /** Every Tasks preset, as read during validation. */
   presets: TasksPreset[];
+  /** Memoized host/project reader shared by rung checks and spawns. */
+  reader: CheckReader;
 };
 
 type Flags = {
@@ -154,9 +154,6 @@ export function dispatchCommand(deps: CommandDeps) {
           );
         }
         if (plan.poolUnread) notes.push(POOL_UNREAD);
-        // One preset per role and rung, before the tasks start in parallel: two
-        // starts creating the same preset would collide on Tasks' unique names.
-        const rungPresets = flags.dryRun ? new Map() : await resolveRungPresets(deps, plan);
         const byTask = new Map<string, Unit[]>();
         for (const unit of plan.units) {
           byTask.set(unit.task.key, [...(byTask.get(unit.task.key) ?? []), unit]);
@@ -182,7 +179,7 @@ export function dispatchCommand(deps: CommandDeps) {
               }
               const items: Item[] = [];
               for (const unit of units) {
-                const result = await dispatchUnit(deps, plan, unit, crew, flags, rungPresets);
+                const result = await dispatchUnit(deps, plan, unit, crew, flags);
                 items.push(result.item);
                 notes.push(...result.notes);
               }
@@ -288,18 +285,7 @@ async function validate(
       return { blockers: [tasksBlocker(error)] };
     throw error;
   }
-  const presetOf = new Map<Role, TasksPreset>();
-  for (const role of roles) {
-    const name = ROLE_SPECS[role].preset?.name ?? "";
-    const preset = presets.find((entry) => entry.name.toLowerCase() === name.toLowerCase());
-    if (preset === undefined) {
-      blockers.push({
-        reason: `Tasks has no ${name} preset`,
-        fix: `bb captain new --name ${JSON.stringify(captain.name)} --repo ${captain.repos[0]?.bbProjectId ?? "<project>"}, which creates missing presets`,
-      });
-    } else presetOf.set(role, preset);
-  }
-  // A missing preset or a bad key refuses the whole command: nothing names the unit.
+  // A bad key refuses the whole command: nothing names the unit.
   const keyBlockers = resolved.flatMap((entry) => ("blocker" in entry ? [entry.blocker] : []));
   if (blockers.length > 0 || keyBlockers.length > 0)
     return { blockers: [...blockers, ...keyBlockers] };
@@ -325,20 +311,17 @@ async function validate(
   for (const entry of resolved) {
     if (!("task" in entry)) continue;
     for (const role of roles) {
-      const preset = presetOf.get(role);
-      if (preset === undefined) continue;
       if (flags.thread !== undefined) {
         units.push({
           task: entry.task,
           role,
-          preset,
           choice: null,
           baseBranch: undefined,
           blockers: [],
         });
         continue;
       }
-      const unit = requires(entry.task, role, preset, crew, flags.baseBranch);
+      const unit = requires(entry.task, role, crew, flags.baseBranch);
       // A live thread on the task and role reports exists; only a start needs a rung.
       const starts = flags.again || crewOnTask(crew, entry.task.key, role).length === 0;
       if (!starts) {
@@ -374,36 +357,7 @@ async function validate(
       units.push(unit);
     }
   }
-  return { captain, units, crew, presets, poolUnread: readsPool && pool === null };
-}
-
-const rungKey = (role: Role, rung: number) => `${role}:${rung}`;
-
-/** Each role and rung the units start on, its Captain-owned preset resolved once, in turn. */
-async function resolveRungPresets(
-  deps: CommandDeps,
-  plan: Plan,
-): Promise<Map<string, TasksPreset | TasksError>> {
-  const resolved = new Map<string, TasksPreset | TasksError>();
-  for (const unit of plan.units) {
-    const choice = unit.choice;
-    if (choice === null || resolved.has(rungKey(unit.role, choice.rung))) continue;
-    let preset: TasksPreset | TasksError;
-    try {
-      preset = await ensureRungPreset(
-        deps,
-        unit.role as LadderRole,
-        choice.rung,
-        choice.spec,
-        plan.presets,
-      );
-    } catch (error) {
-      if (!(error instanceof TasksError)) throw error;
-      preset = error;
-    }
-    resolved.set(rungKey(unit.role, choice.rung), preset);
-  }
-  return resolved;
+  return { captain, units, crew, presets, reader, poolUnread: readsPool && pool === null };
 }
 
 const POOL_UNREAD =
@@ -431,11 +385,10 @@ function rungDetail(choice: RungChoice): string {
 function requires(
   task: TrackerTask,
   role: Role,
-  preset: TasksPreset,
   crew: readonly CrewThread[],
   baseBranch: string | undefined,
 ): Unit {
-  const unit: Unit = { task, role, preset, choice: null, baseBranch, blockers: [] };
+  const unit: Unit = { task, role, choice: null, baseBranch, blockers: [] };
   if (role !== "review" || baseBranch !== undefined) return unit;
   const [implement] = crewOnTask(crew, task.key, "implement");
   const fix = `bb captain dispatch ${task.key} --role Review --base-branch <task branch>`;
@@ -481,9 +434,7 @@ function unitItem(
       thread: extra.thread ?? null,
       role: label,
       preset:
-        unit.choice === null
-          ? unit.preset.name
-          : rungPresetName(unit.role as LadderRole, unit.choice.rung),
+        unit.choice === null ? label : rungPresetName(unit.role as LadderRole, unit.choice.rung),
       rung: unit.choice?.rung ?? null,
       providerId: unit.choice?.spec.providerId ?? null,
       model: unit.choice?.spec.model ?? null,
@@ -502,7 +453,6 @@ async function dispatchUnit(
   unit: Unit,
   crew: readonly CrewThread[],
   flags: Flags,
-  rungPresets: ReadonlyMap<string, TasksPreset | TasksError>,
 ): Promise<{ item: Item; notes: string[] }> {
   const { captain } = plan;
   const notes: string[] = [];
@@ -519,15 +469,15 @@ async function dispatchUnit(
   }
   const choice = unit.choice;
   if (choice === null) throw new Error("a new thread without a rung");
-  const presetName = rungPresetName(unit.role as LadderRole, choice.rung);
+  const role = unit.role as LadderRole;
+  const presetName = rungPresetName(role, choice.rung);
+  const defaults = resolveRoleDefaults(role, plan.presets, presetName);
   if (flags.dryRun) {
-    const machine = unit.preset.machineId ?? "the repo's source machine";
+    const machine = defaults.machineId ?? "the repo's source machine";
     const branch =
       unit.baseBranch ??
-      unit.preset.baseBranch ??
-      (unit.preset.environmentKind === "new-worktree"
-        ? "the default branch"
-        : "the shared checkout");
+      defaults.baseBranch ??
+      (defaults.environmentKind === "new-worktree" ? "the default branch" : "the shared checkout");
     return {
       item: unitItem(unit, "planned", {
         detail: `${rungDetail(choice)} · preset ${presetName} · machine ${machine} · branch ${branch}`,
@@ -537,24 +487,17 @@ async function dispatchUnit(
   }
 
   const retry = `rerun bb captain dispatch ${unit.task.key} --role ${ROLE_SPECS[unit.role].label}`;
-  const preset = rungPresets.get(rungKey(unit.role, choice.rung));
-  if (preset === undefined) throw new Error(`no preset resolved for ${presetName}`);
-  if (preset instanceof TasksError) {
-    const reason = `preset ${presetName} not set to ${rungLabel(choice.spec)}: ${preset.message}`;
-    return {
-      item: unitItem(unit, "failed", { detail: reason, blockers: [{ reason, fix: retry }] }),
-      notes,
-    };
-  }
   try {
     const started = await spawnCrew(deps, captain, {
       taskId: unit.task.id,
       taskKey: unit.task.key,
-      role: unit.role,
-      preset,
+      role,
       rung: choice.rung,
+      spec: choice.spec,
+      defaults,
       baseBranch: unit.baseBranch,
       known: new Set(crew.map((member) => member.thread.id)),
+      cache: plan.reader,
     });
     notes.push(...started.notes);
     // Owned only once a thread started: a refused spawn leaves the task unowned.
@@ -564,7 +507,16 @@ async function dispatchUnit(
       notes,
     };
   } catch (error) {
-    if (!(error instanceof TasksError)) throw error;
+    if (error instanceof SpawnError) {
+      return {
+        item: unitItem(unit, "failed", {
+          detail: error.message,
+          blockers: [{ reason: error.message, fix: retry }],
+        }),
+        notes,
+      };
+    }
+    if (!(error instanceof TasksError) && !(error instanceof TrackerError)) throw error;
     return {
       item: unitItem(unit, "failed", {
         detail: error.message,
@@ -766,7 +718,11 @@ async function adopt(
     });
   }
   try {
-    await deps.tasks.attachThread({ taskId: unit.task.id, threadId, presetName: unit.preset.name });
+    await deps.tasks.attachThread({
+      taskId: unit.task.id,
+      threadId,
+      presetName: ROLE_SPECS[unit.role].label,
+    });
   } catch (error) {
     if (!(error instanceof TasksError)) throw error;
     const item = unitItem(unit, "failed", {

@@ -56,7 +56,7 @@ const SEND_DEADLINE_MS = 20_000;
 
 export type CheckDeps = Pick<
   CommandDeps,
-  "bb" | "store" | "registry" | "tasks" | "files" | "now" | "taskGuard"
+  "bb" | "store" | "registry" | "tracker" | "tasks" | "files" | "now" | "taskGuard"
 >;
 
 export type PassResult = {
