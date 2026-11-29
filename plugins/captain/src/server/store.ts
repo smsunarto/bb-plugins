@@ -262,9 +262,12 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (thread_id, task_id)
   )`,
   "CREATE INDEX issue_threads_by_task ON issue_threads (task_id)",
-  // A task's `review` or `triage` verdict: the tuple `(value, head,
-  // written_at)` exactly as the tracker stored it, `written_at` an ISO time.
-  // One row per task and field; a newer verdict replaces it.
+  // A thread's bindings in attach order, as crew reads list them.
+  "CREATE INDEX issue_threads_by_thread ON issue_threads (thread_id, attached_at)",
+  // A task's `review` or `triage` verdict, the one record of it: the tuple
+  // `(value, head, written_at)`, `written_at` an ISO time kept while value and
+  // head stay the same. One row per task and field; a new verdict replaces it.
+  // `mirrored_at` is when the tracker last took it; null while it owes a copy.
   `CREATE TABLE issue_verdicts (
     task_id TEXT NOT NULL,
     task_key TEXT NOT NULL,
@@ -273,8 +276,10 @@ export const MIGRATIONS: readonly string[] = [
     head TEXT,
     written_at TEXT NOT NULL,
     recorded_at INTEGER NOT NULL,
+    mirrored_at INTEGER,
     PRIMARY KEY (task_id, field)
   )`,
+  "CREATE INDEX issue_verdicts_unmirrored ON issue_verdicts (recorded_at) WHERE mirrored_at IS NULL",
   // Each crew report: a notifying `Final:` or `Blocked:` (`notify` 1, with its
   // delivery state to the Captain) or a milestone (`notify` 0). `comment_id`
   // is the tracker comment it was posted as; `first_line` is null until read.
@@ -291,7 +296,10 @@ export const MIGRATIONS: readonly string[] = [
     delivery_reason TEXT,
     delivery_updated_at INTEGER
   )`,
-  "CREATE INDEX crew_reports_by_thread ON crew_reports (thread_id, task_id, created_at)",
+  // Newest report per thread and task, read in index order; reports still owing a first line.
+  "CREATE INDEX crew_reports_by_thread ON crew_reports (thread_id, notify, task_id, created_at)",
+  `CREATE INDEX crew_reports_unread ON crew_reports (first_line, id)
+   WHERE first_line IS NULL AND comment_id IS NOT NULL`,
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);
@@ -425,6 +433,9 @@ export type Served = {
 /** A rule `bb captain tell --rule` added to CREW.md; ids grow in the order rules were added. */
 export type CrewRule = { id: number; text: string };
 
+/** The live status Captain records when Tasks no longer has a thread on a task it once had. */
+export const DETACHED = "detached";
+
 /** How an `issue_threads` row was first written. */
 export type IssueThreadSource = "dispatch" | "tasks" | "backfill";
 
@@ -445,9 +456,6 @@ export type IssueThread = {
   attachedAt: number;
   updatedAt: number;
 };
-
-/** A binding as written; unknowns are null. */
-export type IssueThreadInput = Omit<IssueThread, "role"> & { role: Role | null };
 
 /** A task's verdict, the tuple exactly as the tracker stored it. */
 export type IssueVerdict = {
@@ -487,10 +495,7 @@ export type CrewReportInput = Pick<
 > & { commentId: string };
 
 /** Delivery states that never change again, so a late read must not move them back. */
-const FINAL_DELIVERY = ["delivered", "undeliverable"] as const;
-
-/** How many ids one `IN (...)` query takes. */
-const IN_CHUNK = 500;
+export const FINAL_DELIVERY: ReadonlySet<string> = new Set(["delivered", "undeliverable"]);
 
 export { ASK_KINDS, type AskKind };
 
@@ -678,17 +683,10 @@ type CrewReportRecord = {
   delivery_reason: string | null;
 };
 
-/** Run one query per chunk of ids and concatenate the rows; no query for no ids. */
-function inChunks<T>(ids: readonly string[], query: (chunk: string[]) => T[]): T[] {
-  const unique = [...new Set(ids)];
-  const rows: T[] = [];
-  for (let start = 0; start < unique.length; start += IN_CHUNK) {
-    rows.push(...query(unique.slice(start, start + IN_CHUNK)));
-  }
-  return rows;
-}
+/** Ids as one JSON parameter for `IN (SELECT value FROM json_each(?))`: one statement for any count. */
+const idList = (ids: readonly string[]): string => JSON.stringify([...new Set(ids)]);
 
-function issueThreadValues(binding: IssueThreadInput) {
+function issueThreadValues(binding: IssueThread) {
   return [
     binding.threadId,
     binding.taskId,
@@ -720,7 +718,8 @@ function toIssueThread(row: IssueThreadRecord): IssueThread {
   };
 }
 
-function verdictValues(verdict: IssueVerdict, at: number) {
+/** A verdict's row values; a backfilled one came from the tracker, so it owes no copy. */
+function verdictValues(verdict: IssueVerdict, at: number, mirrored: boolean) {
   return [
     verdict.taskId,
     verdict.taskKey,
@@ -729,6 +728,7 @@ function verdictValues(verdict: IssueVerdict, at: number) {
     verdict.head,
     verdict.writtenAt,
     at,
+    mirrored ? at : null,
   ] as const;
 }
 
@@ -749,6 +749,110 @@ function toCrewReport(row: CrewReportRecord): CrewReport {
             state: row.delivery_state,
             ...(row.delivery_reason === null ? {} : { reason: row.delivery_reason }),
           },
+  };
+}
+
+function toVerdict(row: IssueVerdictRecord): IssueVerdict {
+  return {
+    taskId: row.task_id,
+    taskKey: row.task_key,
+    field: row.field,
+    value: row.value,
+    head: row.head,
+    writtenAt: row.written_at,
+  };
+}
+
+const ISSUE_THREAD_COLUMNS = `(thread_id, task_id, task_key, captain_id, role, rung, preset_name,
+  live_status, source, attached_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const VERDICT_COLUMNS = `(task_id, task_key, field, value, head, written_at, recorded_at, mirrored_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+const IN_IDS = "IN (SELECT value FROM json_each(?))";
+
+/** The issue tables' statements, prepared once per store; id lists bind as one JSON parameter. */
+function prepareIssueStatements(db: Database) {
+  return {
+    allCrewThreadIds: db.prepare<[], { thread_id: string }>(
+      "SELECT thread_id FROM crew_roles ORDER BY rowid",
+    ),
+    crewRolesFor: db.prepare<[string], CrewRoleRecord>(
+      `SELECT * FROM crew_roles WHERE thread_id ${IN_IDS}`,
+    ),
+    bind: db.prepare(
+      `INSERT INTO issue_threads ${ISSUE_THREAD_COLUMNS}
+       ON CONFLICT (thread_id, task_id) DO UPDATE SET task_key = excluded.task_key,
+         captain_id = excluded.captain_id, role = excluded.role, rung = excluded.rung,
+         preset_name = excluded.preset_name, live_status = excluded.live_status,
+         updated_at = excluded.updated_at`,
+    ),
+    mirror: db.prepare(
+      `INSERT INTO issue_threads ${ISSUE_THREAD_COLUMNS}
+       ON CONFLICT (thread_id, task_id) DO UPDATE SET task_key = excluded.task_key,
+         captain_id = COALESCE(issue_threads.captain_id, excluded.captain_id),
+         role = COALESCE(issue_threads.role, excluded.role),
+         rung = COALESCE(issue_threads.rung, excluded.rung),
+         preset_name = excluded.preset_name, live_status = excluded.live_status,
+         attached_at = excluded.attached_at, updated_at = excluded.updated_at`,
+    ),
+    threadsOf: db.prepare<[string], IssueThreadRecord>(
+      `SELECT * FROM issue_threads WHERE thread_id ${IN_IDS} ORDER BY thread_id, attached_at, rowid`,
+    ),
+    putVerdict: db.prepare(
+      `INSERT INTO issue_verdicts ${VERDICT_COLUMNS}
+       ON CONFLICT (task_id, field) DO UPDATE SET task_key = excluded.task_key,
+         written_at = CASE WHEN issue_verdicts.value = excluded.value
+           AND issue_verdicts.head IS excluded.head THEN issue_verdicts.written_at
+           ELSE excluded.written_at END,
+         mirrored_at = CASE WHEN issue_verdicts.value = excluded.value
+           AND issue_verdicts.head IS excluded.head THEN issue_verdicts.mirrored_at
+           ELSE excluded.mirrored_at END,
+         value = excluded.value, head = excluded.head, recorded_at = excluded.recorded_at`,
+    ),
+    backfillVerdict: db.prepare(
+      `INSERT INTO issue_verdicts ${VERDICT_COLUMNS}
+       ON CONFLICT (task_id, field) DO UPDATE SET task_key = excluded.task_key,
+         value = excluded.value, head = excluded.head, written_at = excluded.written_at,
+         recorded_at = excluded.recorded_at, mirrored_at = excluded.mirrored_at
+       WHERE excluded.written_at > issue_verdicts.written_at`,
+    ),
+    unmirrored: db.prepare<[number], IssueVerdictRecord>(
+      "SELECT * FROM issue_verdicts WHERE mirrored_at IS NULL ORDER BY recorded_at LIMIT ?",
+    ),
+    markMirrored: db.prepare(
+      `UPDATE issue_verdicts SET mirrored_at = ?
+       WHERE task_id = ? AND field = ? AND value = ? AND head IS ? AND written_at = ?`,
+    ),
+    verdictsOf: db.prepare<[string], IssueVerdictRecord>(
+      `SELECT * FROM issue_verdicts WHERE task_id ${IN_IDS} ORDER BY task_id, field`,
+    ),
+    reportsByComment: db.prepare<[string], CrewReportRecord>(
+      `SELECT * FROM crew_reports WHERE comment_id ${IN_IDS}`,
+    ),
+    mirrorReport: db.prepare(
+      `INSERT INTO crew_reports (thread_id, task_id, task_key, comment_id, first_line, notify,
+         created_at, delivery_state, delivery_reason, delivery_updated_at)
+       VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+       ON CONFLICT (comment_id) DO UPDATE SET delivery_state = excluded.delivery_state,
+         delivery_reason = excluded.delivery_reason,
+         delivery_updated_at = excluded.delivery_updated_at
+       WHERE NOT (crew_reports.delivery_state IN ('delivered', 'undeliverable')
+           AND excluded.delivery_state IS NOT 'delivered'
+           AND excluded.delivery_state IS NOT 'undeliverable')
+         AND (crew_reports.delivery_state IS NOT excluded.delivery_state
+           OR crew_reports.delivery_reason IS NOT excluded.delivery_reason)`,
+    ),
+    latestReports: db.prepare<[string], CrewReportRecord>(
+      `SELECT * FROM crew_reports WHERE thread_id ${IN_IDS} AND notify = 1
+       ORDER BY thread_id DESC, task_id DESC, created_at DESC, id DESC`,
+    ),
+    unread: db.prepare<[string, number], CrewReportRecord>(
+      `SELECT * FROM crew_reports
+       WHERE first_line IS NULL AND comment_id IS NOT NULL AND task_id NOT ${IN_IDS}
+       ORDER BY id DESC LIMIT ?`,
+    ),
+    setFirstLine: db.prepare(
+      "UPDATE crew_reports SET first_line = ? WHERE id = ? AND first_line IS NULL",
+    ),
   };
 }
 
@@ -843,6 +947,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
       createdAt: row.created_at,
     };
   };
+  const issue = prepareIssueStatements(db);
   const selectRoutine = db.prepare<[string], RoutineRecord>("SELECT * FROM routines WHERE id = ?");
   const toRoutine = (row: RoutineRecord): Routine => ({
     id: row.id,
@@ -1001,167 +1106,104 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     },
     /** Every crew thread id any Captain ever recorded, for the one-time issue backfill. */
     allCrewThreadIds(): string[] {
-      return db
-        .prepare<[], { thread_id: string }>("SELECT thread_id FROM crew_roles ORDER BY rowid")
-        .all()
-        .map((row) => row.thread_id);
+      return issue.allCrewThreadIds.all().map((row) => row.thread_id);
+    },
+    /** The role rows of these threads, by thread id; rows whose role no longer parses are left out. */
+    crewRolesFor(threadIds: readonly string[]): Map<string, CrewRole> {
+      const roles = new Map<string, CrewRole>();
+      for (const row of issue.crewRolesFor.all(idList(threadIds))) {
+        const role = toCrewRole(row);
+        if (role !== null) roles.set(row.thread_id, role);
+      }
+      return roles;
     },
     /**
-     * Bind a thread to a task as Captain attached it. An existing binding keeps
-     * its first attach time and any role, rung and preset this write leaves
-     * null. A detached binding is attached again: its live status is this
-     * write's, null until Tasks is read.
+     * Bind a thread to a task as Captain attached it: role, rung, preset,
+     * Captain and live status become this write's (live status null until
+     * Tasks is read). An existing binding keeps its first attach time.
      */
-    bindIssueThread(binding: IssueThreadInput): void {
-      db.prepare(
-        `INSERT INTO issue_threads (thread_id, task_id, task_key, captain_id, role, rung,
-           preset_name, live_status, source, attached_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (thread_id, task_id) DO UPDATE SET task_key = excluded.task_key,
-           captain_id = COALESCE(excluded.captain_id, issue_threads.captain_id),
-           role = COALESCE(excluded.role, issue_threads.role),
-           rung = COALESCE(excluded.rung, issue_threads.rung),
-           preset_name = COALESCE(excluded.preset_name, issue_threads.preset_name),
-           live_status = CASE WHEN issue_threads.live_status = 'detached'
-             THEN excluded.live_status
-             ELSE COALESCE(excluded.live_status, issue_threads.live_status) END,
-           updated_at = excluded.updated_at`,
-      ).run(...issueThreadValues(binding));
+    bindIssueThread(binding: IssueThread): void {
+      issue.bind.run(...issueThreadValues(binding));
     },
     /**
      * Carry a binding Tasks records: its key, preset, live status and times are
      * Tasks', while a role, rung or Captain already on record are kept.
      */
-    mirrorIssueThread(binding: IssueThreadInput): void {
-      db.prepare(
-        `INSERT INTO issue_threads (thread_id, task_id, task_key, captain_id, role, rung,
-           preset_name, live_status, source, attached_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (thread_id, task_id) DO UPDATE SET task_key = excluded.task_key,
-           captain_id = COALESCE(issue_threads.captain_id, excluded.captain_id),
-           role = COALESCE(issue_threads.role, excluded.role),
-           rung = COALESCE(issue_threads.rung, excluded.rung),
-           preset_name = excluded.preset_name, live_status = excluded.live_status,
-           attached_at = excluded.attached_at, updated_at = excluded.updated_at`,
-      ).run(...issueThreadValues(binding));
+    mirrorIssueThread(binding: IssueThread): void {
+      issue.mirror.run(...issueThreadValues(binding));
     },
     /** Every binding of these threads. */
     issueThreadsOf(threadIds: readonly string[]): IssueThread[] {
-      return inChunks(threadIds, (ids) =>
-        db
-          .prepare<string[], IssueThreadRecord>(
-            `SELECT * FROM issue_threads WHERE thread_id IN (${ids.map(() => "?").join(", ")})
-             ORDER BY thread_id, attached_at, rowid`,
-          )
-          .all(...ids),
-      ).map(toIssueThread);
+      return issue.threadsOf.all(idList(threadIds)).map(toIssueThread);
     },
-    /** Record a verdict the tracker just stored, replacing the task's previous one for the field. */
+    /**
+     * Record a task's verdict, owing the tracker a copy. A rerun with the same
+     * value and head keeps the first written time, and its copy state.
+     */
     putVerdict(verdict: IssueVerdict, at: number): void {
-      db.prepare(
-        `INSERT INTO issue_verdicts (task_id, task_key, field, value, head, written_at, recorded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (task_id, field) DO UPDATE SET task_key = excluded.task_key,
-           value = excluded.value, head = excluded.head, written_at = excluded.written_at,
-           recorded_at = excluded.recorded_at`,
-      ).run(...verdictValues(verdict, at));
+      issue.putVerdict.run(...verdictValues(verdict, at, false));
     },
     /** Record a verdict read from the tracker unless a newer one is already on record. */
     backfillVerdict(verdict: IssueVerdict, at: number): void {
-      db.prepare(
-        `INSERT INTO issue_verdicts (task_id, task_key, field, value, head, written_at, recorded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (task_id, field) DO UPDATE SET task_key = excluded.task_key,
-           value = excluded.value, head = excluded.head, written_at = excluded.written_at,
-           recorded_at = excluded.recorded_at
-         WHERE excluded.written_at > issue_verdicts.written_at`,
-      ).run(...verdictValues(verdict, at));
+      issue.backfillVerdict.run(...verdictValues(verdict, at, true));
     },
-    /** Forget a task's verdict for one field, as when the tracker cleared it. */
-    clearVerdict(taskId: string, field: string): void {
-      db.prepare("DELETE FROM issue_verdicts WHERE task_id = ? AND field = ?").run(taskId, field);
+    /** Verdicts the tracker has no copy of yet, oldest first. */
+    unmirroredVerdicts(limit: number): IssueVerdict[] {
+      return issue.unmirrored.all(limit).map(toVerdict);
+    },
+    /** The tracker took this verdict; false when a newer one replaced it meanwhile. */
+    markVerdictMirrored(verdict: IssueVerdict, at: number): boolean {
+      return (
+        issue.markMirrored.run(
+          at,
+          verdict.taskId,
+          verdict.field,
+          verdict.value,
+          verdict.head,
+          verdict.writtenAt,
+        ).changes > 0
+      );
     },
     /** The verdicts of these tasks, by task id; a task with none is absent. */
     verdictsOf(taskIds: readonly string[]): Map<string, IssueVerdict[]> {
       const byTask = new Map<string, IssueVerdict[]>();
-      const rows = inChunks(taskIds, (ids) =>
-        db
-          .prepare<string[], IssueVerdictRecord>(
-            `SELECT * FROM issue_verdicts WHERE task_id IN (${ids.map(() => "?").join(", ")})
-             ORDER BY task_id, field`,
-          )
-          .all(...ids),
-      );
-      for (const row of rows) {
+      for (const row of issue.verdictsOf.all(idList(taskIds))) {
         const list = byTask.get(row.task_id) ?? [];
-        list.push({
-          taskId: row.task_id,
-          taskKey: row.task_key,
-          field: row.field,
-          value: row.value,
-          head: row.head,
-          writtenAt: row.written_at,
-        });
+        list.push(toVerdict(row));
         byTask.set(row.task_id, list);
       }
       return byTask;
+    },
+    /** The reports posted as these tracker comments, by comment id. */
+    reportsByComment(commentIds: readonly string[]): Map<string, CrewReport> {
+      return new Map(
+        issue.reportsByComment
+          .all(idList(commentIds))
+          .map((row) => [row.comment_id ?? "", toCrewReport(row)]),
+      );
     },
     /**
      * Carry a notifying report the tracker records, by its comment id. Its
      * delivery state follows the tracker's, except that a delivered or
      * undeliverable report never moves back to pending on a late read.
-     * Returns whether the report was new.
      */
-    mirrorReport(report: CrewReportInput, at: number): boolean {
-      const state = report.delivery?.state ?? null;
-      const reason = report.delivery?.reason ?? null;
-      const existing = db
-        .prepare<[string], { delivery_state: string | null; delivery_reason: string | null }>(
-          "SELECT delivery_state, delivery_reason FROM crew_reports WHERE comment_id = ?",
-        )
-        .get(report.commentId);
-      if (existing === undefined) {
-        db.prepare(
-          `INSERT INTO crew_reports (thread_id, task_id, task_key, comment_id, first_line, notify,
-             created_at, delivery_state, delivery_reason, delivery_updated_at)
-           VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
-        ).run(
-          report.threadId,
-          report.taskId,
-          report.taskKey,
-          report.commentId,
-          report.notify ? 1 : 0,
-          report.createdAt,
-          state,
-          reason,
-          state === null ? null : at,
-        );
-        return true;
-      }
-      const settled = (FINAL_DELIVERY as readonly (string | null)[]).includes(
-        existing.delivery_state,
+    mirrorReport(report: CrewReportInput, at: number): void {
+      issue.mirrorReport.run(
+        report.threadId,
+        report.taskId,
+        report.taskKey,
+        report.commentId,
+        report.notify ? 1 : 0,
+        report.createdAt,
+        report.delivery?.state ?? null,
+        report.delivery?.reason ?? null,
+        report.delivery === null ? null : at,
       );
-      if (settled && !(FINAL_DELIVERY as readonly (string | null)[]).includes(state)) return false;
-      if (existing.delivery_state === state && existing.delivery_reason === reason) return false;
-      db.prepare(
-        `UPDATE crew_reports SET delivery_state = ?, delivery_reason = ?, delivery_updated_at = ?
-         WHERE comment_id = ?`,
-      ).run(state, reason, at, report.commentId);
-      return false;
     },
     /** Each thread's newest notifying report on each of its tasks. */
     latestReports(threadIds: readonly string[]): CrewReport[] {
       const latest = new Map<string, CrewReport>();
-      const rows = inChunks(threadIds, (ids) =>
-        db
-          .prepare<string[], CrewReportRecord>(
-            `SELECT * FROM crew_reports
-             WHERE notify = 1 AND thread_id IN (${ids.map(() => "?").join(", ")})
-             ORDER BY created_at DESC, id DESC`,
-          )
-          .all(...ids),
-      );
-      for (const row of rows) {
+      for (const row of issue.latestReports.all(idList(threadIds))) {
         const key = `${row.thread_id} ${row.task_id}`;
         if (!latest.has(key)) latest.set(key, toCrewReport(row));
       }
@@ -1169,21 +1211,10 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     },
     /** Reports whose first line is not yet read, newest first, leaving out `skipTaskIds`' reports. */
     reportsWithoutFirstLine(limit: number, skipTaskIds: readonly string[] = []): CrewReport[] {
-      const skip = skipTaskIds.map(() => "?").join(", ");
-      return db
-        .prepare<(string | number)[], CrewReportRecord>(
-          `SELECT * FROM crew_reports WHERE first_line IS NULL AND comment_id IS NOT NULL
-           ${skip === "" ? "" : `AND task_id NOT IN (${skip})`}
-           ORDER BY id DESC LIMIT ?`,
-        )
-        .all(...skipTaskIds, limit)
-        .map(toCrewReport);
+      return issue.unread.all(idList(skipTaskIds), limit).map(toCrewReport);
     },
     setReportFirstLine(id: number, firstLine: string): void {
-      db.prepare("UPDATE crew_reports SET first_line = ? WHERE id = ? AND first_line IS NULL").run(
-        firstLine,
-        id,
-      );
+      issue.setFirstLine.run(firstLine, id);
     },
     /** Whether the one-time issue backfill has run to the end: a `notices` marker. */
     issueBackfilled(): boolean {
@@ -1191,15 +1222,6 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     },
     setIssueBackfilled(at: number): void {
       this.markNoticeSent(NOTICE.issueBackfill, at);
-    },
-    /** Every task id any Captain owns. */
-    allOwnedTaskIds(): string[] {
-      return db
-        .prepare<[], { task_id: string }>(
-          "SELECT DISTINCT task_id FROM task_owners ORDER BY task_id",
-        )
-        .all()
-        .map((row) => row.task_id);
     },
     /** Record that a Captain owns a task; an existing row keeps its source and time. */
     recordTaskOwner(owner: {

@@ -1332,6 +1332,8 @@ export async function captainHost(options: FakeOptions = {}) {
   }
   /** Every `bb.log` line of the current plugin instance. */
   const logs = () => current.harness.inspection.logEntries;
+  /** RPC tags the current plugin instance invalidated, the reloaded one's after `reload`. */
+  const rpcInvalidations = () => current.harness.inspection.experimental_rpcInvalidations;
   /** Call an RPC on the current plugin instance, the reloaded one after `reload`. */
   const callRpc = (method: string, input: unknown) =>
     current.harness.behavior.callRpc(method, input);
@@ -1407,6 +1409,7 @@ export async function captainHost(options: FakeOptions = {}) {
       return server;
     },
     reload,
+    rpcInvalidations,
     tasks,
     spawn,
     pushes,

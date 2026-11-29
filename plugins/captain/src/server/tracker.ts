@@ -141,7 +141,7 @@ export interface TrackerBackend {
 
   // Comments
   createComment(input: CreateTrackerCommentInput): Promise<{ id: string }>;
-  listComments(taskId: string): Promise<TrackerComment[]>;
+  listComments(taskId: string, signal?: AbortSignal): Promise<TrackerComment[]>;
 
   // Attachments
   listAttachments(taskId: string): Promise<TrackerAttachment[]>;
@@ -214,8 +214,8 @@ export class TasksTrackerBackend implements TrackerBackend {
     return this.#client.createComment(input);
   }
 
-  listComments(taskId: string): Promise<TrackerComment[]> {
-    return this.#client.listComments(taskId);
+  listComments(taskId: string, signal?: AbortSignal): Promise<TrackerComment[]> {
+    return this.#client.listComments(taskId, signal);
   }
 
   listAttachments(taskId: string): Promise<TrackerAttachment[]> {

@@ -344,8 +344,9 @@ async function watchTasks(
   let last: { ok: true; signature: string } | { ok: false } | null = null;
   let recovery: CrewSnapshot | undefined;
   while (!signal.aborted) {
-    // A pending or failed owner backfill is retried while watched; its end refreshes the read.
+    // A pending or failed owner or issue backfill is retried while watched; each end refreshes the read.
     void owners.ensure();
+    void deps.issues.ensure();
     // Keep one recovery probe in flight while task signatures continue to publish.
     if (recovery === undefined && crewUnavailable.has(captainId)) {
       recovery = crewReads.read(captainId);

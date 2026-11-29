@@ -137,26 +137,9 @@ async function applyVerdict(
   },
 ): Promise<{ items: Item[]; notes: string[] }> {
   const { field, value, head, reason, shipPlan } = args;
-  await tasksOrRefuse(() => deps.fields.ensure());
-  const stored = await tasksOrRefuse(() =>
-    deps.tracker.setField({ taskId: task.id, key: field, value, head }),
-  );
-  // Captain's copy holds the tuple exactly as Tasks stored it, written time included.
-  if (stored === null) deps.store.clearVerdict(task.id, field);
-  else {
-    deps.store.putVerdict(
-      {
-        taskId: task.id,
-        taskKey: task.key,
-        field,
-        value: stored.value,
-        head: stored.head,
-        writtenAt: stored.writtenAt,
-      },
-      deps.now(),
-    );
-  }
-  const notes: string[] = [];
+  // Captain's store holds the verdict; Tasks gets a copy, retried by the check when it misses.
+  const mirrorNote = await deps.issues.recordVerdict(task, field, value, head);
+  const notes: string[] = mirrorNote === null ? [] : [mirrorNote];
   if (field === "review" && SHIP_READY_REVIEWS.has(value)) {
     const moveNote = await moveToInReview(deps, task, `${captain.name} Captain`);
     if (moveNote !== null) notes.push(moveNote);

@@ -1,7 +1,8 @@
 import { crewTag } from "../contract/rpc.ts";
 import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { DETACHED, type Issues } from "./issues.ts";
+import type { Issues } from "./issues.ts";
+import { DETACHED } from "./store.ts";
 import { readProjectTasks } from "./overview.ts";
 import type { Captain } from "./registry.ts";
 import type { TaskOwnerSource } from "./store.ts";
@@ -53,7 +54,8 @@ const BRIEF_HEADER = /^You are a crew thread for the (.+) Captain\.?$/u;
  */
 const FOLLOW_UP = /(?:^|\b[Ff]rom\s+(?:the\s+)?)([A-Z][A-Z0-9]*-\d+)\b/u;
 
-const firstLine = (text: string): string =>
+/** A text's first non-blank line, trimmed; empty when it has none. */
+export const firstLine = (text: string): string =>
   text
     .split("\n")
     .map((line) => line.trim())
@@ -258,7 +260,10 @@ const COMMENT_READS = 4;
 export const BACKFILL_RETRY_MS = 30_000;
 const BACKFILL_RETRY_MAX_MS = 10 * 60_000;
 
-export type BackfillDeps = Pick<CommandDeps, "bb" | "store" | "tracker" | "tasks" | "now">;
+export type BackfillDeps = Pick<CommandDeps, "bb" | "store" | "tracker" | "now"> & {
+  /** Carries crew bindings before they are read, and owned tasks' verdicts once owners are placed. */
+  issues?: Pick<Issues, "carryCrew" | "backfillVerdicts">;
+};
 
 export type BackfillResult = {
   /** Every project was read and every comment read answered: the backfill is marked done. */
@@ -314,7 +319,8 @@ export async function backfillOwners(
       crewOf.set(threadId, captain.threadId);
     }
   }
-  // Captain's own bindings: the issue backfill has carried every Tasks attachment of these threads.
+  // Captain's own bindings, with every Tasks attachment of these threads carried in first.
+  await deps.issues?.carryCrew([...crewOf.keys()]);
   const dispatched = deps.store
     .issueThreadsOf([...crewOf.keys()])
     .filter((binding) => binding.liveStatus !== DETACHED)
@@ -369,7 +375,13 @@ export async function backfillOwners(
     unowned: finished.unowned.map((task) => task.key),
     unreadable,
   };
-  if (result.complete) deps.store.setTaskOwnerBackfilled(at);
+  if (result.complete) {
+    // Every owned task's verdicts, inferred owners included, before the run counts as done.
+    await deps.issues?.backfillVerdicts(
+      deps.store.allTaskOwners().map((owner) => ({ id: owner.taskId, key: owner.taskKey })),
+    );
+    deps.store.setTaskOwnerBackfilled(at);
+  }
   deps.bb.log.info(`task owners backfilled: ${JSON.stringify(result)}`);
   return result;
 }
@@ -433,17 +445,12 @@ export type OwnersState = "ready" | "pending" | "failed";
  * per failure. Each run ends by refreshing every Captain's tasks read, since
  * it may have written owners even when it failed.
  */
-export function createOwnerBackfill(
-  deps: BackfillDeps & { issues?: Pick<Issues, "ready"> },
-  options: BackfillOptions = {},
-) {
+export function createOwnerBackfill(deps: BackfillDeps, options: BackfillOptions = {}) {
   let running: Promise<void> | null = null;
   let failures = 0;
   let retryAt = 0;
   const run = async () => {
     try {
-      // Crew owners come from Captain's bindings, which the issue backfill fills first.
-      await deps.issues?.ready();
       const result = await backfillOwners(deps, options);
       if (!result.complete) {
         throw new Error(`open tasks unreadable in ${result.unreadable.join(", ")}`);

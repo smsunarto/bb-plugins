@@ -120,7 +120,9 @@ const ISSUE_TABLES = ["issue_threads", "issue_verdicts", "crew_reports"];
 async function upgradeFromMain(host: CaptainHost): Promise<void> {
   const db = host.bb.storage.database();
   for (const table of ISSUE_TABLES) db.exec(`DROP TABLE ${table}`);
-  db.prepare("DELETE FROM _bb_migrations WHERE id >= ?").run(MIGRATIONS.length - 5);
+  db.prepare("DELETE FROM _bb_migrations WHERE id >= ?").run(
+    MIGRATIONS.findIndex((sql) => sql.startsWith("CREATE TABLE issue_threads")),
+  );
   db.prepare("DELETE FROM notices WHERE key = ?").run(NOTICE.issueBackfill);
   await host.reload();
   await host.server.issuesReady;
@@ -198,7 +200,7 @@ describe("upgrading a Captain with in-flight work onto the issue tables", () => 
     expect(host.server.store.verdictsOf([host.tasks.tasks[0]!.id]).size).toBe(0);
 
     host.tasks.down = false;
-    // The failed run waits out its retry delay; past it, the next read runs it again.
+    // The next read runs the backfill again at once, ahead of its own retry.
     host.setNow(40_000 + 60_000);
     const status = await as(["status", "--json"]);
     expect(host.server.store.issueBackfilled()).toBe(true);

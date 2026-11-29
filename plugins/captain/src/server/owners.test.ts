@@ -411,7 +411,7 @@ const backfill = (host: CaptainHost) => {
     bb: host.bb,
     store: host.server.store,
     tracker: new TasksTrackerBackend(tasks),
-    tasks,
+    issues: host.server.issues,
     now: host.now,
   });
 };
@@ -546,7 +546,7 @@ describe("the backfill", () => {
         bb: host.bb,
         store: host.server.store,
         tracker: new TasksTrackerBackend(tasks),
-        tasks,
+        issues: host.server.issues,
         now: host.now,
       },
       { titleDeadlineMs: 20 },

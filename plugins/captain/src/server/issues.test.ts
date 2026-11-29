@@ -75,7 +75,7 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
     ]);
   });
 
-  test("verdict sets the Tasks field, moves the task to in_review, and stores Tasks' exact tuple", async () => {
+  test("verdict records the tuple in issue_verdicts, copies it to the Tasks field, and moves the task to in_review", async () => {
     const { host, as, task } = await issuesHost();
     await dispatch(as);
     host.setNow(3_000);
@@ -86,33 +86,41 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
     expect(triage.exitCode, triage.stdout).toBe(0);
 
     expect(task.status).toBe("in_review");
-    expect(task.fields.get("review")).toEqual({
-      value: "passed",
-      head: HEAD,
-      writtenAt: new Date(3_000).toISOString(),
-    });
-    const stored = host.server.store.verdictsOf([task.id]).get(task.id);
-    expect(stored).toEqual([
+    const written = (at: number) => new Date(at).toISOString();
+    expect(host.server.store.verdictsOf([task.id]).get(task.id)).toEqual([
       {
         taskId: task.id,
         taskKey: "BBPLUGINS-1",
         field: "review",
-        ...task.fields.get("review"),
+        value: "passed",
+        head: HEAD,
+        writtenAt: written(3_000),
       },
       {
         taskId: task.id,
         taskKey: "BBPLUGINS-1",
         field: "triage",
-        ...task.fields.get("triage"),
+        value: "reproduced",
+        head: null,
+        writtenAt: written(4_000),
       },
     ]);
+    expect(task.fields.get("review")).toMatchObject({ value: "passed", head: HEAD });
+    expect(task.fields.get("triage")).toMatchObject({ value: "reproduced", head: null });
 
-    // A rerun stores whatever written time Tasks answers with, never Captain's own clock.
+    // A rerun with the same value and head keeps the first written time; a new head takes a new one.
     host.setNow(5_000);
     await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD]);
-    expect(host.server.store.verdictsOf([task.id]).get(task.id)?.[0]).toMatchObject(
-      task.fields.get("review")!,
+    expect(host.server.store.verdictsOf([task.id]).get(task.id)?.[0]?.writtenAt).toBe(
+      written(3_000),
     );
+    const next = "e".repeat(40);
+    await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", next]);
+    expect(host.server.store.verdictsOf([task.id]).get(task.id)?.[0]).toMatchObject({
+      head: next,
+      writtenAt: written(5_000),
+    });
+    expect(task.fields.get("review")).toMatchObject({ head: next });
   });
 
   test("a --notify-parent report lands in crew_reports, follows its delivery state, and gets its first line", async () => {

@@ -149,7 +149,9 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     signal?.throwIfAborted();
     await retryAnswers(deps, signal);
     signal?.throwIfAborted();
-    // Reports carried from Tasks arrive without their text; read a few first lines per pass.
+    // Verdict copies Tasks missed, then the text of reports carried from Tasks; a few per pass.
+    await deps.issues.mirrorPending(signal);
+    signal?.throwIfAborted();
     await deps.issues.fillFirstLines(signal);
     signal?.throwIfAborted();
     const busy =

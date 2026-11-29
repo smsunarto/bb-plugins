@@ -16,6 +16,7 @@ import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
 import { NOTICE, type Repo } from "./store.ts";
 import { TasksError } from "./tasks-client.ts";
+import type { CrewRow } from "./issues.ts";
 import type { TrackerAttachment, TrackerComment, TrackerProject, TrackerTask } from "./tracker.ts";
 import { truncateToWidth } from "./width.ts";
 
@@ -676,14 +677,29 @@ async function reconcileAttachedMember(
   repo: Repo,
   member: CrewThread,
   meta: CrewMetadata,
-  taskForStatus: Pick<TrackerTask, "id" | "key" | "status" | "projectId">,
+  attached: { row: CrewRow; task: Pick<TrackerTask, "id" | "key" | "status" | "projectId"> },
   projects: readonly TrackerProject[],
   rulesInCrewMd: number,
   signal?: AbortSignal,
 ): Promise<string[]> {
+  const { row, task: taskForStatus } = attached;
   verifyOwnedProject(repo, taskForStatus, projects);
   const notes: string[] = [];
   const wroteRole = recordReconciledRole(deps, captain, member.thread, meta, rulesInCrewMd, signal);
+  // Tasks already holds the attachment; Captain's binding names who it is for.
+  deps.issues.bind({
+    threadId: member.thread.id,
+    taskId: row.task.id,
+    taskKey: row.task.key,
+    captainId: captain.threadId,
+    role: meta.role,
+    rung: meta.rung,
+    presetName: row.presetName,
+    liveStatus: row.liveStatus,
+    source: "dispatch",
+    attachedAt: Date.parse(row.attachedAt) || deps.now(),
+    updatedAt: deps.now(),
+  });
   const statusNote = await advanceTaskToInProgress(deps, captain, taskForStatus, signal);
   if (statusNote !== null) notes.push(statusNote);
   if (wroteRole) {
@@ -730,7 +746,7 @@ export async function reconcileCrewMember(
       repo,
       member,
       meta,
-      taskForStatus,
+      { row: attachedRow, task: taskForStatus },
       projects,
       rulesInCrewMd,
       signal,

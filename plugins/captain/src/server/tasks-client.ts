@@ -427,7 +427,10 @@ export function createTasksClient(
      * A task's comments. `kind` is Tasks' source kind (user, agent or system)
      * and `threadId` the thread that wrote an agent comment, else null.
      */
-    async listComments(taskId: string): Promise<
+    async listComments(
+      taskId: string,
+      signal?: AbortSignal,
+    ): Promise<
       {
         id: string;
         body: string;
@@ -457,6 +460,7 @@ export function createTasksClient(
             }),
           ),
         }),
+        signal,
       );
       return comments.map((comment) => ({
         id: comment.id,

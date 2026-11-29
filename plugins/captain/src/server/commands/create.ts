@@ -216,7 +216,15 @@ export function claimCommand(deps: CommandDeps) {
           return { id: task.key, ok: true, state: "claimed", detail: oneLine(task.title) };
         });
         deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
-        return render(items, json);
+        // A claimed task may carry verdicts from before Captain owned it.
+        const notes = await deps.issues.backfillVerdicts(tasks).then(
+          () => [],
+          (error: unknown) => {
+            if (!(error instanceof TrackerError)) throw error;
+            return [`warning: verdicts not read from Tasks yet: ${error.message}`];
+          },
+        );
+        return render(items, json, notes);
       });
     },
   });

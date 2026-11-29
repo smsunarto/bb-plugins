@@ -42,8 +42,13 @@ export function rungPresetName(role: LadderRole, rung: number): string {
 
 /** The rung number a preset name carries: 1 for the role's shared preset. */
 export function rungOfPresetName(name: string): number {
+  return presetRung(name) ?? 1;
+}
+
+/** The rung a `Captain <Role> · N` preset name carries; null for a name with no rung. */
+export function presetRung(name: string): number | null {
   const match = / · (\d+)$/u.exec(name.trim());
-  return match === null ? 1 : Number(match[1]);
+  return match === null ? null : Number(match[1]);
 }
 
 const PROVIDER_POOL: Readonly<Record<string, string>> = { "claude-code": "claude", codex: "codex" };

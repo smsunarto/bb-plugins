@@ -73,7 +73,10 @@ describe("Captain storage migration histories", () => {
     "ALTER TABLE asks ADD COLUMN ship_path TEXT CHECK (ship_path IN ('pr', 'direct'))";
   const askMessageSeq = "ALTER TABLE asks ADD COLUMN message_seq INTEGER";
   // `issue_threads`, `issue_verdicts`, `crew_reports` and their indexes, after message_seq.
-  const issueTables = MIGRATIONS.slice(-5);
+  const firstIssueSlot = MIGRATIONS.findIndex((sql) =>
+    sql.startsWith("CREATE TABLE issue_threads"),
+  );
+  const issueTables = MIGRATIONS.slice(firstIssueSlot);
   const mainOrder = [
     answerer,
     routineRunId,
@@ -108,11 +111,14 @@ describe("Captain storage migration histories", () => {
     expect(issueTables.map((sql) => /^CREATE (?:TABLE|INDEX) (\w+)/u.exec(sql)?.[1])).toEqual([
       "issue_threads",
       "issue_threads_by_task",
+      "issue_threads_by_thread",
       "issue_verdicts",
+      "issue_verdicts_unmirrored",
       "crew_reports",
       "crew_reports_by_thread",
+      "crew_reports_unread",
     ]);
-    expect(MIGRATIONS.slice(-11, -5)).toEqual([
+    expect(MIGRATIONS.slice(firstIssueSlot - 6, firstIssueSlot)).toEqual([
       askHead,
       askVerdict,
       askBackfill,
@@ -253,7 +259,13 @@ describe("Captain storage migration histories", () => {
     onTestFinished(() => harness.lifecycle.dispose());
     const db = bb.storage.database();
     // Migrate up to `task_owners`, right before the head/verdict/backfill/ship migrations.
-    bb.storage.migrate(db, MIGRATIONS.slice(0, -10));
+    bb.storage.migrate(
+      db,
+      MIGRATIONS.slice(
+        0,
+        MIGRATIONS.findIndex((sql) => sql === "ALTER TABLE asks ADD COLUMN head TEXT"),
+      ),
+    );
 
     const lower = "a".repeat(40);
     const skippedSha = "b".repeat(40);
@@ -515,7 +527,13 @@ describe("issue tables", () => {
     onTestFinished(() => harness.lifecycle.dispose());
     const db = bb.storage.database();
     // Today's schema on main: every migration before the issue tables.
-    bb.storage.migrate(db, MIGRATIONS.slice(0, -5));
+    bb.storage.migrate(
+      db,
+      MIGRATIONS.slice(
+        0,
+        MIGRATIONS.findIndex((sql) => sql.startsWith("CREATE TABLE issue_threads")),
+      ),
+    );
     db.exec(`
       INSERT INTO crew_roles (thread_id, captain_id, role, report_due_since, contract_sent)
       VALUES ('thr_crew', 'thr_captain', 'implement', 10, 1);
@@ -567,20 +585,18 @@ describe("issue tables", () => {
       },
       30,
     );
-    expect(
-      store.mirrorReport(
-        {
-          commentId: "c1",
-          threadId: "thr_crew",
-          taskId: "task_1",
-          taskKey: "BBP-1",
-          createdAt: 40,
-          notify: true,
-          delivery: { state: "pending" },
-        },
-        41,
-      ),
-    ).toBe(true);
+    store.mirrorReport(
+      {
+        commentId: "c1",
+        threadId: "thr_crew",
+        taskId: "task_1",
+        taskKey: "BBP-1",
+        createdAt: 40,
+        notify: true,
+        delivery: { state: "pending" },
+      },
+      41,
+    );
 
     const reopened = openStore(bb);
     expect(reopened.issueThreadsOf(["thr_crew"])).toEqual([
@@ -658,8 +674,9 @@ describe("issue tables", () => {
       delivery: { state, ...(reason === undefined ? {} : { reason }) },
     });
     const delivery = () => store.latestReports(["thr_crew"])[0]?.delivery;
-    expect(store.mirrorReport(report("pending"), 1)).toBe(true);
-    expect(store.mirrorReport(report("undeliverable", "gave up"), 2)).toBe(false);
+    store.mirrorReport(report("pending"), 1);
+    expect(delivery()).toEqual({ state: "pending" });
+    store.mirrorReport(report("undeliverable", "gave up"), 2);
     expect(delivery()).toEqual({ state: "undeliverable", reason: "gave up" });
     store.mirrorReport(report("pending"), 3);
     expect(delivery()).toEqual({ state: "undeliverable", reason: "gave up" });

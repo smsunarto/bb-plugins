@@ -91,7 +91,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const tracker = new TasksTrackerBackend(tasks);
   const fields = createFields(tracker);
   const now = options.now ?? Date.now;
-  const issues = createIssues({ bb, store, tasks, tracker, now });
+  const issues = createIssues({ bb, store, tasks, tracker, fields, now });
   const routines = createRoutines(buildRoutineConfig(bb, store, files, now, options));
   const deps: CommandDeps = {
     bb,
