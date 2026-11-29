@@ -5,6 +5,7 @@ import { describe, expect, test, vi } from "vitest";
 import { isShipApproval } from "../contract/ship.ts";
 import {
   captainHost,
+  crewSpawns,
   newCaptain,
   SERVER_HOST,
   type CaptainHost,
@@ -24,13 +25,6 @@ const json = (stdout: string) => JSON.parse(stdout) as Json;
 /** The crew thread Captain spawned last. */
 const lastSpawned = (host: CaptainHost) =>
   [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
-
-/** Crew `threads.spawn` payloads (excluding the Captain thread's own spawn). */
-const crewSpawns = (host: CaptainHost) =>
-  host.harness.inspection.sdk
-    .callsTo("threads.spawn")
-    .map(([args]) => args as Record<string, unknown>)
-    .filter((args) => args["parentThreadId"] !== undefined);
 
 /** A Captain over bb-plugins (Tasks key BBPLUGINS) with two tasks, and its presets created by `new`. */
 async function crewHost(options: FakeOptions = {}) {
@@ -336,11 +330,22 @@ describe("bb captain dispatch", () => {
     expect(first.exitCode).toBe(1);
     expect(json(first.stdout).results[0]).toMatchObject({ state: "failed" });
     expect(first.stdout).toContain("a thread that started late reports exists");
-    expect(roleAfterFailure).toBeNull();
+    expect(roleAfterFailure).toMatchObject({
+      captainId,
+      role: "implement",
+      rung: 1,
+      baseBranch: null,
+    });
     expect(json(retry.stdout).results[0]).toMatchObject({ state: "exists", thread: late });
     expect(crewSpawns(host)).toHaveLength(1);
-    // The retry backfilled what the failed dispatch never wrote.
-    expect(host.server.store.crewRole(late)).toMatchObject({ captainId, role: "implement" });
+    // The retry kept the durable role record and moved the task to in_progress.
+    expect(host.server.store.crewRole(late)).toMatchObject({
+      captainId,
+      role: "implement",
+      rung: 1,
+      baseBranch: null,
+    });
+    expect(host.tasks.tasks[0]?.status).toBe("in_progress");
   });
 
   test("a session built before spawn returns gets the pending role; the entry is gone afterwards", async () => {

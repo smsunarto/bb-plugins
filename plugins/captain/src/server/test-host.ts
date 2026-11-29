@@ -3,6 +3,7 @@
  * directory on disk, and in-memory stand-ins for the Tasks and push RPCs that
  * record what they were sent. Not imported by the server.
  */
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   createFakePluginHost,
   makeHostResponse,
@@ -464,6 +465,8 @@ export async function captainHost(options: FakeOptions = {}) {
     mode: "ok" as SpawnMode,
     /** Custom error thrown when `mode === "refuse"`. */
     error: null as Error | null,
+    /** Custom error thrown when `sdkFailing.has("projects.branches")`. */
+    branchesError: null as Error | null,
     /** Runs after the crew thread is created, before `threads.spawn` returns: where bb builds the first session. */
     onSpawn: undefined as ((threadId: string) => Promise<void> | void) | undefined,
   };
@@ -959,6 +962,15 @@ export async function captainHost(options: FakeOptions = {}) {
           } as never;
         },
         branches: async ({ projectId, hostId }) => {
+          if (sdkFailing.has("projects.branches")) {
+            throw (
+              spawn.branchesError ??
+              Object.assign(new Error("HTTP 409: Host is not connected"), {
+                code: "host_unavailable",
+                status: 409,
+              })
+            );
+          }
           const keyed =
             hostId === undefined ? undefined : projectBranches.get(`${projectId}:${hostId}`);
           const defaultWorktreeBaseBranch =
@@ -978,35 +990,12 @@ export async function captainHost(options: FakeOptions = {}) {
       },
       threads: {
         spawn: async (args) => {
-          const isCrew = args.parentThreadId !== undefined;
+          const isCrew = !(args.pluginMetadata as Record<string, unknown> | undefined)?.["captain"];
           if (isCrew && spawn.mode === "refuse") {
             throw spawn.error ?? new Error("spawn refused: model not available");
           }
           const number = ++serial;
-          const isWorktree =
-            args.environment.type === "host" &&
-            args.environment.workspace.type === "managed-worktree";
-          const slug = (args.title ?? "task").split(" · ")[0]?.toLowerCase() || "task";
-          const thread = withListFields(
-            makeThreadResponse({
-              id: isCrew ? `thr_crew${number}` : `thr_captain${number}`,
-              projectId: args.projectId,
-              providerId: args.providerId ?? "claude-code",
-              title: args.title ?? null,
-              status: isCrew ? "starting" : "idle",
-              parentThreadId: args.parentThreadId ?? null,
-              parentNotifications: args.parentNotifications ?? "auto",
-              originPluginId: args.originPluginId ?? "captain",
-              createdAt: clock,
-              updatedAt: clock,
-            }),
-            isCrew
-              ? {
-                  environmentIsWorktree: isWorktree,
-                  environmentBranchName: isWorktree ? `crew/${slug}-${number}` : "main",
-                }
-              : {},
-          );
+          const thread = makeFakeSpawnedThread(args, isCrew, number, clock, withListFields);
           threads.set(thread.id, thread);
           if (isCrew) await spawn.onSpawn?.(thread.id);
           if (args.sendAt !== undefined) {
@@ -1433,6 +1422,52 @@ function listFakeTaskPullRequests<T>(
     pullRequests: tasks.pullRequests.get(taskId) ?? [],
     unavailableThreadIds: tasks.unavailablePullRequestThreads.get(taskId) ?? [],
   };
+}
+
+function makeFakeSpawnedThread(
+  args: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0] & { originPluginId?: string | null },
+  isCrew: boolean,
+  number: number,
+  clock: number,
+  withListFields: (
+    thread: ReturnType<typeof makeThreadResponse>,
+    extra?: Partial<Thread>,
+  ) => Thread,
+): Thread {
+  const isWorktree =
+    args.environment.type === "host" && args.environment.workspace.type === "managed-worktree";
+  const slug = (args.title ?? "task").split(" · ")[0]?.toLowerCase() || "task";
+  const base = makeThreadResponse({
+    id: isCrew ? `thr_crew${number}` : `thr_captain${number}`,
+    projectId: args.projectId,
+    providerId: args.providerId ?? "claude-code",
+    title: args.title ?? null,
+    status: isCrew ? "starting" : "idle",
+    parentThreadId: args.parentThreadId ?? null,
+    parentNotifications: args.parentNotifications ?? "auto",
+    originPluginId: args.originPluginId ?? null,
+    createdAt: clock,
+    updatedAt: clock,
+  });
+  return withListFields(
+    base,
+    isCrew
+      ? {
+          environmentIsWorktree: isWorktree,
+          environmentBranchName: isWorktree ? `crew/${slug}-${number}` : "main",
+        }
+      : {},
+  );
+}
+
+/** Crew `threads.spawn` payloads (excluding the Captain thread's own spawn). */
+export function crewSpawns(host: CaptainHost): Record<string, unknown>[] {
+  return host.harness.inspection.sdk
+    .callsTo("threads.spawn")
+    .map(([args]) => args as Record<string, unknown>)
+    .filter(
+      (args) => !(args["pluginMetadata"] as Record<string, unknown> | undefined)?.["captain"],
+    );
 }
 
 /** Run `bb captain new` and return the new Captain's thread id. */

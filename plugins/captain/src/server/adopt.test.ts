@@ -290,8 +290,9 @@ describe("a refused or retried adopt with a new task makes no extra task", () =>
   });
 
   test("a Tasks failure in dispatch's own reads refuses before the task exists", async () => {
-    const { host, adopt } = await adoptHost();
-    const disarm = failTasksMethod(host, "listPresets");
+    const { host, captainId, adopt } = await adoptHost();
+    host.addThread({ id: "thr_existing", parentThreadId: captainId, status: "idle" });
+    const disarm = failTasksMethod(host, "crewSnapshot");
     const first = await adopt({ task: NEW });
     expect(first.ok).toBe(false);
     expect(creates(host)).toHaveLength(0);

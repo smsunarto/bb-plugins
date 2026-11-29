@@ -331,6 +331,18 @@ export type CrewRole = {
 export type CrewRoleInput = Omit<CrewRole, "rung" | "baseBranch"> &
   Partial<Pick<CrewRole, "rung" | "baseBranch">>;
 
+/** A spawned crew thread whose Tasks attachment has not yet been confirmed. */
+export type PendingAttach = {
+  threadId: string;
+  captainId: string;
+  taskId: string;
+  taskKey: string;
+  role: Role;
+  rung: number;
+  presetName: string;
+  createdAt: number;
+};
+
 /** A rate-limited crew thread's restart, advanced one step per pass until the Captain is woken. */
 export type Fallback = {
   failedThreadId: string;
@@ -441,6 +453,16 @@ type CrewRoleRecord = {
   rung: number | null;
   base_branch: string | null;
 };
+type PendingAttachRecord = {
+  thread_id: string;
+  captain_id: string;
+  task_id: string;
+  task_key: string;
+  role: string;
+  rung: number;
+  preset_name: string;
+  created_at: number;
+};
 type FallbackRecord = {
   failed_thread_id: string;
   captain_id: string;
@@ -509,12 +531,22 @@ export type Store = ReturnType<typeof openStore>;
 export function openStore(bb: Pick<BbPluginApi, "storage">) {
   const db: Database = bb.storage.database();
   bb.storage.migrate(db, migrationsFor(db));
-  // This independent table can be initialized in any order with the numbered migrations.
+  // These independent tables can be initialized in any order with the numbered migrations.
   db.exec(`CREATE TABLE IF NOT EXISTS pending_adoptions (
     thread_id TEXT PRIMARY KEY,
     captain_id TEXT NOT NULL,
     task_key TEXT NOT NULL,
     task_id TEXT
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS pending_attaches (
+    thread_id TEXT PRIMARY KEY CHECK (thread_id GLOB 'thr_*'),
+    captain_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    task_key TEXT NOT NULL,
+    role TEXT NOT NULL,
+    rung INTEGER NOT NULL,
+    preset_name TEXT NOT NULL,
+    created_at INTEGER NOT NULL
   )`);
   const adoptionColumns = db
     .prepare<[], { name: string }>("PRAGMA table_info(pending_adoptions)")
@@ -552,6 +584,26 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
   >(
     "SELECT task_id AS taskId, task_key AS taskKey FROM pending_adoptions WHERE thread_id = ? AND captain_id = ?",
   );
+  const selectPendingAttach = db.prepare<[string, string, string], PendingAttachRecord>(
+    `SELECT * FROM pending_attaches
+     WHERE captain_id = ? AND task_id = ? AND role = ?
+     ORDER BY created_at DESC, rowid DESC
+     LIMIT 1`,
+  );
+  const toPendingAttach = (row: PendingAttachRecord): PendingAttach | null => {
+    const role = parseRole(row.role);
+    if (role === null) return null;
+    return {
+      threadId: row.thread_id,
+      captainId: row.captain_id,
+      taskId: row.task_id,
+      taskKey: row.task_key,
+      role,
+      rung: row.rung,
+      presetName: row.preset_name,
+      createdAt: row.created_at,
+    };
+  };
   const toCrewRole = (row: CrewRoleRecord): CrewRole | null => {
     const role = parseRole(row.role);
     if (role === null) return null;
@@ -718,6 +770,50 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         if (rulesSeen !== null) this.markRulesSeen(threadId, rulesSeen);
         db.prepare("DELETE FROM pending_adoptions WHERE thread_id = ?").run(threadId);
       })();
+    },
+    /**
+     * Durably record a newly spawned crew thread's role, rule mark, and pending
+     * Tasks attach marker right after `threads.spawn` returns so a failed or
+     * timed-out `attachThread` retries attaching instead of spawning again.
+     */
+    beginCrewAttach(
+      crew: CrewRoleInput,
+      attach: Omit<PendingAttach, "createdAt">,
+      rulesSeen: number,
+      at: number,
+    ): void {
+      db.transaction(() => {
+        this.putCrewRole(crew);
+        this.markRulesSeen(crew.threadId, rulesSeen);
+        db.prepare(
+          `INSERT INTO pending_attaches
+             (thread_id, captain_id, task_id, task_key, role, rung, preset_name, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (thread_id) DO UPDATE SET captain_id = excluded.captain_id,
+             task_id = excluded.task_id, task_key = excluded.task_key, role = excluded.role,
+             rung = excluded.rung, preset_name = excluded.preset_name, created_at = excluded.created_at`,
+        ).run(
+          attach.threadId,
+          attach.captainId,
+          attach.taskId,
+          attach.taskKey,
+          attach.role,
+          attach.rung,
+          attach.presetName,
+          at,
+        );
+      })();
+    },
+    /** The newest pending Tasks attach for this Captain, task, and role. */
+    pendingAttachFor(captainId: string, taskId: string, role: Role): PendingAttach | null {
+      const row = selectPendingAttach.get(captainId, taskId, role);
+      return row === undefined ? null : toPendingAttach(row);
+    },
+    /** Clear a thread's pending-attach marker once attached or discarded; returns whether one existed. */
+    clearPendingAttach(threadId: string): boolean {
+      return (
+        db.prepare("DELETE FROM pending_attaches WHERE thread_id = ?").run(threadId).changes > 0
+      );
     },
     /** Every crew row this Captain ever recorded, archived crew included. */
     crewRolesOf(captainId: string): CrewRole[] {

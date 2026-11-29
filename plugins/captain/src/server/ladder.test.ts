@@ -6,6 +6,7 @@ import { FALLBACK_CHECK_BUDGET_MS, HEALTH_DEADLINE_MS } from "./rung-checks.ts";
 import { NOTICE } from "./store.ts";
 import {
   captainHost,
+  crewSpawns,
   deferred,
   newCaptain,
   SERVER_HOST,
@@ -65,11 +66,6 @@ async function ladderHost(pool: FakePool = ALL_READY, options?: FakeOptions) {
   return { host, captainId, as };
 }
 
-const crewSpawns = (host: CaptainHost) =>
-  host.harness.inspection.sdk
-    .callsTo("threads.spawn")
-    .map(([args]) => args as Record<string, unknown>)
-    .filter((args) => args["parentThreadId"] !== undefined);
 const presetNamed = (host: CaptainHost, name: string) =>
   host.tasks.presets.find((preset) => preset.name === name);
 const toCaptain = (host: CaptainHost, captainId: string) =>
@@ -652,9 +648,12 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     expect(crewSpawns(host)).toEqual([]);
 
     // 2. Every rung refused by bb (disabled, not signed in, not connected -> each rung's fix, no --rung hint).
+    // Remove the template row so the legacy rung preset supplies rung 3's offline machine.
     host.pool.status = { routing: {}, accounts: [] };
+    const implementTemplate = presetNamed(host, "Implement");
+    host.tasks.presets = host.tasks.presets.filter((preset) => preset.name !== "Implement");
     host.tasks.presets.push({
-      ...presetNamed(host, "Implement"),
+      ...implementTemplate,
       id: "preset_rung3",
       name: "Captain Implement · 3",
       machineId: "host_mac",
@@ -1330,8 +1329,10 @@ describe("rate-limit fallback", () => {
     const { host, failed } = await rateLimited(CLAUDE_CAPPED, {
       ladder: [OPUS, ANTIGRAVITY, CODEX],
     });
+    const implementTemplate = presetNamed(host, "Implement");
+    host.tasks.presets = host.tasks.presets.filter((preset) => preset.name !== "Implement");
     host.tasks.presets.push({
-      ...presetNamed(host, "Implement"),
+      ...implementTemplate,
       id: "preset_rung2",
       name: "Captain Implement · 2",
       machineId: "host_mac",

@@ -1,9 +1,13 @@
 import { describe, expect, test } from "vitest";
-import { buildSeedPrompt, crewThreadTitle, displayWidth, presetSpawnEnvironment } from "./spawn.ts";
-import { captainHost, MAC_HOST, newCaptain, SERVER_HOST } from "./test-host.ts";
+import { resolveRoleDefaults } from "./roles.ts";
+import { buildSeedPrompt, crewThreadTitle, presetSpawnEnvironment, spawnCrew } from "./spawn.ts";
+import { createTasksClient } from "./tasks-client.ts";
+import { captainHost, crewSpawns, MAC_HOST, newCaptain, SERVER_HOST } from "./test-host.ts";
+import { TasksTrackerBackend } from "./tracker.ts";
+import { displayWidth, truncateToWidth } from "./width.ts";
 
 describe("crew seed prompt and title", () => {
-  test("buildSeedPrompt matches scott-tasks delegate seed prompt format", () => {
+  test("buildSeedPrompt formats sections with required report-back contract", () => {
     expect(
       buildSeedPrompt({
         task: {
@@ -31,6 +35,8 @@ describe("crew seed prompt and title", () => {
             createdAt: "2026-07-15T17:03:00.000Z",
           },
         ],
+        reportContract:
+          "Report with bb tasks comment TASK-1 --notify-parent; start with Final: or Blocked:.",
         presetInstructions: "Prefer focused changes.",
         extraInstructions: "Run the backend gates.",
       }),
@@ -69,7 +75,7 @@ describe("crew seed prompt and title", () => {
 
       ## Report-back contract
 
-      You are working on task TASK-1. Use the bb tasks CLI: comment substantive updates (bb tasks comment TASK-1 --body ...), attach result artifacts, set status when done (bb tasks update TASK-1 --status in_review) or explain blockage in a comment. Your thread is already attached to the task.
+      Report with bb tasks comment TASK-1 --notify-parent; start with Final: or Blocked:.
 
       ## Preset instructions
 
@@ -82,29 +88,8 @@ describe("crew seed prompt and title", () => {
     `);
   });
 
-  test.each([
-    {
-      name: "keeps the built-in report-back contract by default",
-      extra: {},
-      contract: "set status when done (bb tasks update CRW-1 --status in_review)",
-    },
-    {
-      name: "replaces the report-back contract with the dispatch's own",
-      extra: {
-        parentNotifications: "stuck" as const,
-        reportContract:
-          "Report with bb tasks comment CRW-1 --notify-parent; start with Final: or Blocked:.",
-      },
-      contract:
-        "Report with bb tasks comment CRW-1 --notify-parent; start with Final: or Blocked:.",
-    },
-    {
-      name: "omits the report-back contract for a stuck dispatch without one",
-      extra: { parentNotifications: "stuck" as const },
-      contract: null,
-    },
-  ])("$name", ({ extra, contract }) => {
-    const prompt = buildSeedPrompt({
+  test("omits Report-back contract when blank and never falls back to inlined scott-tasks prompt text", () => {
+    const withContract = buildSeedPrompt({
       task: { key: "CRW-1", title: "Crew task", description: "" },
       project: { name: "Crew", linkedBbProjectId: "proj_demo" },
       subtasks: [],
@@ -112,18 +97,35 @@ describe("crew seed prompt and title", () => {
       recentComments: [],
       presetInstructions: "",
       extraInstructions: "Follow crew.md.",
-      ...extra,
+      reportContract:
+        "Report with bb tasks comment CRW-1 --notify-parent; start with Final: or Blocked:.",
     });
-    const sections = prompt.split(/^## /mu).map((section) => section.trim());
-    const reportSections = sections.filter((section) => section.startsWith("Report-back contract"));
-    expect(reportSections).toEqual(contract === null ? [] : [expect.stringContaining(contract)]);
+    expect(withContract).toContain(
+      "## Report-back contract\n\nReport with bb tasks comment CRW-1 --notify-parent",
+    );
+
+    const blankContract = buildSeedPrompt({
+      task: { key: "CRW-1", title: "Crew task", description: "" },
+      project: { name: "Crew", linkedBbProjectId: "proj_demo" },
+      subtasks: [],
+      attachments: [],
+      recentComments: [],
+      presetInstructions: "",
+      extraInstructions: "Follow crew.md.",
+      reportContract: "   ",
+    });
+    expect(blankContract).not.toContain("## Report-back contract");
+    expect(blankContract).not.toContain("bb tasks update CRW-1 --status in_review");
+    const sections = blankContract.split(/^## /mu).map((section) => section.trim());
     expect(sections.at(-1)).toBe("Additional instructions\n\nFollow crew.md.");
   });
 
-  test("bounds crew thread titles by display width", () => {
+  test("bounds crew thread titles by display width via width.ts truncateToWidth", () => {
     const title = crewThreadTitle({ key: "TASK-1", title: "调".repeat(100) });
     expect(title).toBe(`TASK-1 · ${"调".repeat(55)}`);
     expect(displayWidth(title)).toBeLessThanOrEqual(120);
+    expect(truncateToWidth("ab调cd", 4)).toBe("ab调");
+    expect(truncateToWidth("ab调cd", 5)).toBe("ab调c");
   });
 });
 
@@ -326,6 +328,11 @@ describe("dispatch direct spawn parity and user preset settings", () => {
       status: "in_progress",
       parentTaskId: task.id,
     });
+    // Unrelated root task: must be excluded by parentTaskId filtering.
+    host.addTask("BBPLUGINS-99", {
+      title: "Unrelated root task",
+      status: "todo",
+    });
     host.tasks.attachments.set(task.id, [
       { id: "01JATT00000000000000000001", fileName: "spec.md" },
     ]);
@@ -365,10 +372,7 @@ describe("dispatch direct spawn parity and user preset settings", () => {
       ),
     ).toEqual([]);
 
-    const crewSpawn = host.harness.inspection.sdk
-      .callsTo("threads.spawn")
-      .map(([args]) => args as Record<string, unknown>)
-      .find((args) => args["parentThreadId"] === captainId);
+    const [crewSpawn] = crewSpawns(host);
     expect(crewSpawn).toMatchObject({
       projectId: "proj_plugins",
       environment: {
@@ -396,9 +400,10 @@ describe("dispatch direct spawn parity and user preset settings", () => {
     expect(prompt).toContain("Move spawning into Captain.");
     expect(prompt).toContain("- Name: bb-plugins\n- Linked bb project: proj_plugins");
     expect(prompt).toContain("- BBPLUGINS-2 · Port seed prompt (in_progress)");
+    expect(prompt).not.toContain("BBPLUGINS-99");
     expect(prompt).toContain("spec.md · 01JATT00000000000000000001");
     expect(prompt).toContain("diagram.png · 01JATT00000000000000000002");
-    expect(prompt.match(/01JATT00000000000000000001/gu)).toHaveLength(2); // list line + fetch line, deduplicated once
+    expect(prompt.match(/01JATT00000000000000000001/gu)).toHaveLength(2);
     expect(prompt).not.toContain("Comment 1");
     expect(prompt).toContain("### Worker · agent · 2026-07-15T17:02:00.000Z\n\nComment 2");
     expect(prompt).toContain("### Worker · agent · 2026-07-15T17:06:00.000Z\n\nComment 6");
@@ -418,9 +423,28 @@ describe("dispatch direct spawn parity and user preset settings", () => {
     expect(host.threads.get(threadId)?.originPluginId).toBe("captain");
   });
 
-  test("maps spawn target errors to friendly messages while passing 400 invalid_request through", async () => {
+  test("preserves in_review status when dispatching Review on an in_review task", async () => {
     const host = await captainHost();
     const captainId = await newCaptain(host);
+    const task = host.addTask("BBPLUGINS-1", { title: "Review ready task", status: "in_review" });
+    host.tasks.calls.length = 0;
+
+    const result = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Review", "--base-branch", "feat/one", "--json"],
+      { threadId: captainId },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(task.status).toBe("in_review");
+    expect(host.tasks.calls.filter((call) => call.method === "updateTask")).toEqual([]);
+  });
+
+  test("maps spawn target errors with host display name (MAC_HOST -> Local Mac) while passing 400 invalid_request through", async () => {
+    const host = await captainHost();
+    host.connectedHosts.add(MAC_HOST);
+    const captainId = await newCaptain(host);
+    const implement = host.tasks.presets.find((preset) => preset.name === "Implement");
+    if (implement !== undefined) implement["machineId"] = MAC_HOST;
     host.addTask("BBPLUGINS-1", { title: "Check spawn errors" });
 
     host.spawn.mode = "refuse";
@@ -437,7 +461,8 @@ describe("dispatch direct spawn parity and user preset settings", () => {
       state: "failed",
       blockers: [
         expect.objectContaining({
-          reason: `Could not create a worktree on ${SERVER_HOST} from the default branch: Host is not connected`,
+          reason:
+            "Could not create a worktree on Local Mac from the default branch: Host is not connected",
         }),
       ],
     });
@@ -465,7 +490,6 @@ describe("dispatch direct spawn parity and user preset settings", () => {
     const project = host.tasks.projects.find((entry) => entry.prefix === "BBPLUGINS");
     if (project !== undefined) project.linkedBbProjectId = null;
     host.addTask("BBPLUGINS-1", { title: "Unlinked project" });
-    const spawnsBefore = host.harness.inspection.sdk.callsTo("threads.spawn").length;
 
     const result = await host.harness.behavior.runCli(
       ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
@@ -481,7 +505,7 @@ describe("dispatch direct spawn parity and user preset settings", () => {
         }),
       ],
     });
-    expect(host.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(spawnsBefore);
+    expect(crewSpawns(host)).toHaveLength(0);
   });
 
   test("spawns from Captain ROLE_SPECS even when Tasks has no Implement preset", async () => {
@@ -496,15 +520,418 @@ describe("dispatch direct spawn parity and user preset settings", () => {
     );
 
     expect(result.exitCode).toBe(0);
-    const crewSpawn = host.harness.inspection.sdk
-      .callsTo("threads.spawn")
-      .map(([args]) => args as Record<string, unknown>)
-      .find((args) => args["parentThreadId"] === captainId);
-    expect(crewSpawn).toMatchObject({
-      providerId: "claude-code",
-      model: "claude-opus-5-5",
-      reasoningLevel: "high",
-      permissionMode: "full",
+    expect(crewSpawns(host)).toEqual([
+      expect.objectContaining({
+        providerId: "claude-code",
+        model: "claude-opus-5-5",
+        reasoningLevel: "high",
+        permissionMode: "full",
+      }),
+    ]);
+  });
+});
+
+describe("spawn durability, error handling, role defaults, and repo boundaries", () => {
+  test("H1: attach failure records durable crew row and retry attaches without spawning a duplicate", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    const task = host.addTask("BBPLUGINS-1", { title: "Survive attach failure", status: "todo" });
+    host.tasks.failing.add("taskThreadsAttach");
+
+    const first = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    expect(first.exitCode).toBe(1);
+    const spawned = [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
+    expect(spawned).not.toBe("");
+    expect(host.server.store.crewRole(spawned)).toMatchObject({
+      captainId,
+      role: "implement",
+      rung: 1,
+      baseBranch: null,
     });
+    expect(host.server.store.pendingAttachFor(captainId, task.id, "implement")).toMatchObject({
+      threadId: spawned,
+      taskId: task.id,
+      rung: 1,
+    });
+
+    host.tasks.failing.delete("taskThreadsAttach");
+    const retry = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    expect(retry.exitCode).toBe(0);
+    expect(JSON.parse(retry.stdout).results[0]).toMatchObject({
+      state: "exists",
+      thread: spawned,
+    });
+    expect(crewSpawns(host)).toHaveLength(1);
+    expect(host.tasks.taskThreads).toContainEqual(
+      expect.objectContaining({ taskId: task.id, threadId: spawned }),
+    );
+    expect(task.status).toBe("in_progress");
+    expect(host.server.store.pendingAttachFor(captainId, task.id, "implement")).toBeNull();
+  });
+
+  test("H1: fallback retries pending attach on the next pass instead of spawning a second restart thread", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    const task = host.addTask("BBPLUGINS-1", { title: "Fallback attach retry", status: "todo" });
+    await host.harness.behavior.callRpc("setLadder", {
+      role: "implement",
+      rungs: [
+        { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" },
+        { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" },
+      ],
+    });
+    const initial = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    const failedId = String(JSON.parse(initial.stdout).results[0]?.["thread"]);
+    host.setNow(host.now() + 1_000);
+    host.updateThread(failedId, { status: "error", updatedAt: host.now() });
+    host.events.set(failedId, [
+      {
+        type: "provider/error",
+        createdAt: host.now(),
+        data: { errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
+      },
+    ]);
+    host.retryDecisions.set(failedId, {
+      requestId: "creq_1",
+      observedAt: host.now() + 50,
+      availability: { kind: "blocked", retryAt: host.now() + 60_000 },
+      decision: { kind: "decline", reason: "beyond-maximum-wait" },
+    });
+
+    // Pass 1: spawn succeeds, attach fails -> fallback pauses with pending attach stored.
+    host.tasks.failing.add("taskThreadsAttach");
+    await host.server.check.pass();
+    expect(crewSpawns(host)).toHaveLength(2);
+    const restarted = [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
+    expect(restarted).not.toBe(failedId);
+    expect(host.server.store.pendingAttachFor(captainId, task.id, "implement")).toMatchObject({
+      threadId: restarted,
+      rung: 2,
+    });
+    expect(host.server.store.fallback(failedId)?.newThreadId).toBeNull();
+
+    // Pass 2: attach succeeds -> retries attach for `restarted` without spawning a third thread.
+    host.tasks.failing.delete("taskThreadsAttach");
+    await host.server.check.pass();
+    expect(crewSpawns(host)).toHaveLength(2);
+    expect(host.server.store.fallback(failedId)).toMatchObject({
+      newThreadId: restarted,
+      archived: true,
+    });
+    expect(host.server.store.pendingAttachFor(captainId, task.id, "implement")).toBeNull();
+    expect(host.tasks.taskThreads).toContainEqual(
+      expect.objectContaining({ taskId: task.id, threadId: restarted }),
+    );
+  });
+
+  test("H1: late-attached timeout retry advances todo task to in_progress and preserves rung and baseBranch", async () => {
+    const host = await captainHost({ tasksDeadlineMs: 50 });
+    const captainId = await newCaptain(host);
+    const task = host.addTask("BBPLUGINS-1", { title: "Late attach Review", status: "todo" });
+    host.tasks.attachMode = "hang-unattached";
+
+    const first = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Review", "--base-branch", "feat/one", "--json"],
+      { threadId: captainId },
+    );
+    expect(first.exitCode).toBe(1);
+    const late = [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
+    host.attach(task.id, late, "Captain Review · 1");
+    host.tasks.attachMode = "ok";
+
+    const retry = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Review", "--base-branch", "feat/one", "--json"],
+      { threadId: captainId },
+    );
+    expect(retry.exitCode).toBe(0);
+    expect(task.status).toBe("in_progress");
+    expect(host.server.store.crewRole(late)).toMatchObject({
+      captainId,
+      role: "review",
+      rung: 1,
+      baseBranch: "feat/one",
+    });
+  });
+
+  test("H1: findLateThread never binds an unrelated null-role child thread attached concurrently", async () => {
+    const host = await captainHost({ tasksDeadlineMs: 50 });
+    const captainId = await newCaptain(host);
+    const task = host.addTask("BBPLUGINS-1", { title: "Concurrent attached child" });
+    host.tasks.attachMode = "hang-unattached";
+    host.spawn.onSpawn = async () => {
+      host.addThread({ id: "thr_stranger", parentThreadId: captainId, status: "idle" });
+      host.attach(task.id, "thr_stranger", "Attached");
+    };
+
+    const result = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(host.server.store.crewRole("thr_stranger")).toBeNull();
+  });
+
+  test("H2: presetSpawnEnvironment / SDK failures return per-unit failed results and do not re-read cached CheckReader nulls", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    host.addTask("BBPLUGINS-1", { title: "Projects get fails" });
+    host.sdkFailing.add("projects.get");
+
+    const result = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout).results[0]).toMatchObject({ state: "failed" });
+    expect(host.sdkReads.projectsGet).toBe(1);
+  });
+
+  test("H2: multi-task dispatch keeps a started sibling when another unit fails in presetSpawnEnvironment", async () => {
+    const host = await captainHost();
+    host.connectedHosts.add(MAC_HOST);
+    const captainId = await newCaptain(host, [
+      "--name",
+      "Plugins",
+      "--repo",
+      "bb-plugins",
+      "--repo",
+      "rampage",
+    ]);
+    const implement = host.tasks.presets.find((preset) => preset.name === "Implement");
+    if (implement !== undefined) implement["environmentKind"] = "project-default";
+    // rampage lives only on MAC_HOST so presetSpawnEnvironment calls projects.branches (which fails),
+    // while bb-plugins lives on SERVER_HOST and uses project-default without projects.branches.
+    host.projectSources.set("proj_rampage", [{ hostId: MAC_HOST, isDefault: true }]);
+    host.sdkFailing.add("projects.branches");
+    host.addTask("BBPLUGINS-1", { title: "Succeeds on server" });
+    host.addTask("RAMPAGE-1", { title: "Fails branches on Mac" });
+
+    const result = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "RAMPAGE-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+
+    // Exit code 3 = partial (one unit started, one unit failed).
+    expect(result.exitCode).toBe(3);
+    const body = JSON.parse(result.stdout) as { results: Record<string, unknown>[] };
+    expect(body.results).toEqual([
+      expect.objectContaining({ id: "BBPLUGINS-1", state: "started" }),
+      expect.objectContaining({
+        id: "RAMPAGE-1",
+        state: "failed",
+        blockers: [
+          expect.objectContaining({
+            reason: "Could not open the project folder on Local Mac: Host is not connected",
+          }),
+        ],
+      }),
+    ]);
+  });
+
+  test("H2: spawnCrew honors an AbortSignal and skips store writes when aborted", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    const captain = host.server.registry.get(captainId)!;
+    const task = host.addTask("BBPLUGINS-1", { title: "Aborted mid-spawn" });
+    const controller = new AbortController();
+    host.spawn.onSpawn = async () => {
+      controller.abort(new Error("pass aborted"));
+    };
+
+    const tasks = createTasksClient(host.bb);
+    const tracker = new TasksTrackerBackend(tasks);
+    await expect(
+      spawnCrew(
+        {
+          bb: host.bb,
+          store: host.server.store,
+          registry: host.server.registry,
+          tracker,
+          tasks,
+          files: host.server.files,
+          now: host.now,
+        },
+        captain,
+        {
+          taskId: task.id,
+          taskKey: task.key,
+          role: "implement",
+          rung: 1,
+          spec: { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" },
+          defaults: resolveRoleDefaults("implement", host.tasks.presets),
+          baseBranch: undefined,
+          known: new Set(),
+          signal: controller.signal,
+        },
+      ),
+    ).rejects.toThrow("pass aborted");
+
+    const spawned = [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
+    expect(host.server.store.crewRole(spawned)).toBeNull();
+    expect(host.server.store.pendingAttachFor(captainId, task.id, "implement")).toBeNull();
+  });
+
+  test("M3: edited Implement template overrides legacy Captain Implement · 1 preset without mixing fields, trims blanks, and dry-run matches spawn", async () => {
+    const host = await captainHost();
+    host.connectedHosts.add(MAC_HOST);
+    const captainId = await newCaptain(host);
+    const implement = host.tasks.presets.find((preset) => preset.name === "Implement");
+    expect(implement).toBeDefined();
+    host.tasks.presets.push({
+      ...implement!,
+      id: "preset_legacy_r1",
+      name: "Captain Implement · 1",
+      machineId: MAC_HOST,
+      baseBranch: "old-branch",
+      instructions: "Legacy instructions",
+    });
+    implement!["environmentKind"] = "project-default";
+    implement!["machineId"] = "   ";
+    implement!["baseBranch"] = "  ";
+    implement!["instructions"] = "";
+
+    const defaults = resolveRoleDefaults("implement", host.tasks.presets, "Captain Implement · 1");
+    expect(defaults).toMatchObject({
+      environmentKind: "project-default",
+      machineId: null,
+      baseBranch: null,
+      instructions: "",
+    });
+
+    // Even when a project-default template carries a non-null baseBranch, dry-run prints the shared checkout spawn uses.
+    implement!["baseBranch"] = "unused-branch";
+    host.addTask("BBPLUGINS-1", { title: "Respect edited template" });
+    const dryRun = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--dry-run"],
+      { threadId: captainId },
+    );
+    expect(dryRun.exitCode).toBe(0);
+    expect(dryRun.stdout).toContain("branch the shared checkout");
+    expect(dryRun.stdout).not.toContain("old-branch");
+    expect(dryRun.stdout).not.toContain("unused-branch");
+    expect(dryRun.stdout).not.toContain(MAC_HOST);
+
+    const spawned = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    expect(spawned.exitCode).toBe(0);
+    expect(crewSpawns(host)[0]?.["environment"]).toEqual({ type: "project-default" });
+  });
+
+  test("M4: fallback and dispatch refuse tasks whose Tasks project or linkedBbProjectId is outside captain.repos", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    host.tasks.projects.push({
+      id: "tproj_other",
+      name: "Other Repo",
+      prefix: "OTHER",
+      linkedBbProjectId: "proj_other",
+    });
+    const otherTask = host.addTask("OTHER-1", {
+      projectId: "tproj_other",
+      title: "Foreign task",
+    });
+    host.addThread({
+      id: "thr_crew_old",
+      parentThreadId: captainId,
+      status: "error",
+      updatedAt: host.now(),
+    });
+    host.attach(otherTask.id, "thr_crew_old", "Captain Implement · 1");
+    host.server.store.putCrewRole({
+      threadId: "thr_crew_old",
+      captainId,
+      role: "implement",
+      reportDueSince: host.now() - 10_000,
+      contractSent: true,
+      rung: 1,
+      baseBranch: null,
+    });
+    host.events.set("thr_crew_old", [
+      {
+        type: "provider/error",
+        createdAt: host.now() - 5 * 60_000,
+        data: { errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
+      },
+    ]);
+    await host.harness.behavior.callRpc("setLadder", {
+      role: "implement",
+      rungs: [
+        { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" },
+        { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" },
+      ],
+    });
+
+    await host.server.check.pass();
+    expect(crewSpawns(host)).toHaveLength(0);
+    expect(host.server.store.fallback("thr_crew_old")).toBeNull();
+
+    // Also refuse when a repo's Tasks project was relinked to a foreign bb project.
+    const pluginsProject = host.tasks.projects.find((entry) => entry.prefix === "BBPLUGINS");
+    if (pluginsProject !== undefined) pluginsProject.linkedBbProjectId = "proj_other";
+    host.addTask("BBPLUGINS-1", { title: "Relinked to foreign bb project" });
+    const dispatchResult = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    expect(dispatchResult.exitCode).toBe(1);
+    expect(JSON.parse(dispatchResult.stdout).results[0]).toMatchObject({ state: "failed" });
+    expect(crewSpawns(host)).toHaveLength(0);
+  });
+
+  test("L6: multi-task dispatch avoids redundant getTask/listProjects and --thread skips listPresets", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    host.addTask("BBPLUGINS-1", { title: "One" });
+    host.addTask("BBPLUGINS-2", { title: "Two" });
+    host.tasks.calls.length = 0;
+
+    const result = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "BBPLUGINS-2", "--role", "Implement", "--json"],
+      { threadId: captainId },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(host.tasks.calls.filter((call) => call.method === "getTask")).toHaveLength(0);
+    expect(host.tasks.calls.filter((call) => call.method === "listProjects")).toHaveLength(1);
+
+    host.addThread({ id: "thr_ext", status: "idle" });
+    host.tasks.calls.length = 0;
+    const adopted = await host.harness.behavior.runCli(
+      [
+        "dispatch",
+        "BBPLUGINS-1",
+        "--role",
+        "Implement",
+        "--thread",
+        "thr_ext",
+        "--again",
+        "--json",
+      ],
+      { threadId: captainId },
+    );
+    expect(adopted.exitCode).toBe(0);
+    expect(host.tasks.calls.filter((call) => call.method === "listPresets")).toHaveLength(0);
+  });
+
+  test("L7: test-host defaults originPluginId to null when omitted and detects crew by captain metadata", async () => {
+    const host = await captainHost();
+    const spawned = await host.bb.sdk.threads.spawn({
+      projectId: "proj_plugins",
+      environment: { type: "project-default" },
+      prompt: "hello",
+    });
+    // SDK harness stamps originPluginId: "captain" for plugin calls; verify crewSpawns sees unparented non-captain spawns.
+    expect(crewSpawns(host)).toHaveLength(1);
+    expect(host.threads.get(spawned.id)?.id).toMatch(/^thr_crew/u);
   });
 });

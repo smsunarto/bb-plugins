@@ -89,8 +89,9 @@ export function joinCrew(
 export async function readCrew(
   deps: Pick<CommandDeps, "bb" | "store" | "tasks">,
   captainId: string,
+  signal?: AbortSignal,
 ): Promise<CrewThread[]> {
-  const threads = await listChildren(deps.bb, captainId, false);
+  const threads = await listChildren(deps.bb, captainId, false, signal);
   const rows = await deps.tasks.crewSnapshot(threads.map((thread) => thread.id));
   return joinCrew(deps, threads, rows);
 }

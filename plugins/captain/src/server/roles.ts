@@ -57,12 +57,19 @@ function isEnvironmentKind(value: string | undefined): value is EnvironmentKind 
   return value !== undefined && ENVIRONMENT_KINDS.has(value);
 }
 
+function nonBlank(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
 /**
  * Resolve a role's execution defaults from `ROLE_SPECS`, overlaid with any
  * matching Tasks role preset (`Implement`, `Review`) so user edits to machine,
  * permission mode, workspace kind, base branch, or instructions keep taking
- * effect. When a legacy `Captain <Role> · N` preset also exists in Tasks, its
- * pinned `machineId` and `baseBranch` still apply.
+ * effect. When the template row is absent, a legacy `Captain <Role> · N` row
+ * is used as a whole; fields are never mixed between the two, and blank
+ * strings normalize to `null`.
  */
 export function resolveRoleDefaults(
   role: Role,
@@ -74,22 +81,20 @@ export function resolveRoleDefaults(
   const find = (name: string) =>
     presets?.find((preset) => preset.name.toLowerCase() === name.toLowerCase());
   const template = find(spec.name);
-  const legacyRung = rungPreset === undefined ? undefined : find(rungPreset);
-  const permissionMode = isPermissionMode(template?.permissionMode)
-    ? template.permissionMode
+  const source = template ?? (rungPreset === undefined ? undefined : find(rungPreset));
+  const permissionMode = isPermissionMode(source?.permissionMode)
+    ? source.permissionMode
     : spec.permissionMode;
-  const environmentKind = isEnvironmentKind(template?.environmentKind)
-    ? template.environmentKind
-    : isEnvironmentKind(legacyRung?.environmentKind)
-      ? legacyRung.environmentKind
-      : spec.environmentKind;
+  const environmentKind = isEnvironmentKind(source?.environmentKind)
+    ? source.environmentKind
+    : spec.environmentKind;
   return {
     presetName: spec.name,
     permissionMode,
     environmentKind,
-    baseBranch: legacyRung?.baseBranch ?? template?.baseBranch ?? null,
-    machineId: legacyRung?.machineId ?? template?.machineId ?? null,
-    instructions: template?.instructions ?? legacyRung?.instructions ?? "",
+    baseBranch: nonBlank(source?.baseBranch),
+    machineId: nonBlank(source?.machineId),
+    instructions: source?.instructions?.trim() ?? "",
   };
 }
 

@@ -56,3 +56,16 @@ export function clip(text: string, columns: number): string {
   }
   return text;
 }
+
+/** `text` cut to at most `maxWidth` columns without an ellipsis. */
+export function truncateToWidth(text: string, maxWidth: number): string {
+  let width = 0;
+  let end = 0;
+  for (const segment of segmenter.segment(text)) {
+    const next = width + graphemeWidth(segment.segment);
+    if (next > maxWidth) break;
+    width = next;
+    end = segment.index + segment.segment.length;
+  }
+  return text.slice(0, end);
+}

@@ -2,20 +2,23 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole, Rung } from "../contract/ladder.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { crewOnTask, readCrew, taskPrefix } from "./crew.ts";
+import { withDeadline } from "./deadline.ts";
 import { rungPresetName } from "./ladder.ts";
 import { setPushLevel } from "./push.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
+import type { PendingAttach } from "./store.ts";
 import { TasksError } from "./tasks-client.ts";
 import type { TrackerAttachment, TrackerComment, TrackerProject, TrackerTask } from "./tracker.ts";
+import { truncateToWidth } from "./width.ts";
 
 /**
  * Starting one crew thread directly through `bb.sdk.threads.spawn`, shared by
  * `dispatch` and the rate-limit fallback: build the seed prompt from the task,
- * pick the host and worktree from the role defaults, spawn the thread, attach
- * it to its Tasks task, move backlog/todo tasks to `in_progress`, and record
- * the role row. Both callers hold the task's guard, so two starts of one task
- * never race.
+ * pick the host and worktree from the role defaults, spawn the thread, durably
+ * record its role and pending-attach marker, attach it to its Tasks task, move
+ * backlog/todo tasks to `in_progress`, and clear the pending-attach marker.
+ * Both callers hold the task's guard, so two starts of one task never race.
  */
 
 export type TaskGuard = ReturnType<typeof createTaskGuard>;
@@ -40,37 +43,8 @@ export class SpawnError extends Error {
 }
 
 const MAX_CREW_THREAD_TITLE_WIDTH = 120;
-
-const WIDE_SCRIPT_PATTERN =
-  /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\p{Script=Yi}⺀-〾㈀-㏿︰-﹯！-｠￠-￦]/u;
-const EMOJI_PATTERN = /^(?:\p{Emoji_Presentation}|\p{Emoji}\uFE0F|[#*0-9]\uFE0F?\u20E3)/u;
-const graphemeSegmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
-
-function graphemeWidth(grapheme: string): number {
-  if (grapheme.length === 0) return 0;
-  if (EMOJI_PATTERN.test(grapheme)) return 2;
-  return WIDE_SCRIPT_PATTERN.test(grapheme) ? 2 : 1;
-}
-
-export function displayWidth(text: string): number {
-  let width = 0;
-  for (const segment of graphemeSegmenter.segment(text)) {
-    width += graphemeWidth(segment.segment);
-  }
-  return width;
-}
-
-export function truncateToWidth(text: string, maxWidth: number): string {
-  let width = 0;
-  let end = 0;
-  for (const segment of graphemeSegmenter.segment(text)) {
-    const next = width + graphemeWidth(segment.segment);
-    if (next > maxWidth) break;
-    width = next;
-    end = segment.index + segment.segment.length;
-  }
-  return text.slice(0, end);
-}
+const SPAWN_SDK_DEADLINE_MS = 10_000;
+const SPAWN_THREAD_DEADLINE_MS = 30_000;
 
 export function crewThreadTitle(task: Pick<TrackerTask, "key" | "title">): string {
   return truncateToWidth(`${task.key} · ${task.title}`, MAX_CREW_THREAD_TITLE_WIDTH);
@@ -84,8 +58,7 @@ export type SeedPromptInput = {
   recentComments: readonly Pick<TrackerComment, "authorName" | "kind" | "body" | "createdAt">[];
   presetInstructions: string;
   extraInstructions?: string;
-  reportContract?: string;
-  parentNotifications?: "auto" | "stuck" | "off";
+  reportContract: string;
 };
 
 function markdownSection(title: string, body: string): string {
@@ -124,15 +97,7 @@ function formatComments(
     .join("\n\n");
 }
 
-/** A dispatch's own contract, else none under `stuck` (its parent sets one), else the built-in. */
-function reportContractBody(input: SeedPromptInput): string | null {
-  const override = input.reportContract?.trim();
-  if (override) return override;
-  if (input.parentNotifications === "stuck") return null;
-  return `You are working on task ${input.task.key}. Use the bb tasks CLI: comment substantive updates (bb tasks comment ${input.task.key} --body ...), attach result artifacts, set status when done (bb tasks update ${input.task.key} --status in_review) or explain blockage in a comment. Your thread is already attached to the task.`;
-}
-
-/** Build the first prompt of a crew thread, matching scott-tasks' seed format. */
+/** Build the first prompt of a crew thread. */
 export function buildSeedPrompt(input: SeedPromptInput): string {
   const sections = [
     `# ${input.task.key} · ${input.task.title}`,
@@ -148,8 +113,8 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
     markdownSection("Attachments", formatAttachments(input.attachments)),
     markdownSection("Recent comments", formatComments(input.recentComments)),
   ];
-  const reportContract = reportContractBody(input);
-  if (reportContract !== null) {
+  const reportContract = input.reportContract.trim();
+  if (reportContract) {
     sections.push(markdownSection("Report-back contract", reportContract));
   }
   if (input.presetInstructions.trim()) {
@@ -188,6 +153,13 @@ export function managedWorktree(hostId: string, baseBranch: string | null): Spaw
   };
 }
 
+function toSpawnSdkError(what: string, error: unknown, signal?: AbortSignal): Error {
+  if (signal?.aborted) return error instanceof Error ? error : new Error(String(error));
+  if (error instanceof SpawnError) return error;
+  const detail = error instanceof Error ? error.message : String(error);
+  return new SpawnError("spawn_failed", `Could not ${what}: ${detail}`, { cause: error });
+}
+
 /**
  * A role without a pinned machine runs where the linked bb project lives: its
  * default source, else its first source, on a connected machine. Core's
@@ -205,22 +177,103 @@ export type SpawnReadCache = {
   ): Promise<Awaited<ReturnType<BbPluginApi["sdk"]["projects"]["get"]>> | null>;
 };
 
+async function readProjectForSpawn(
+  bb: Pick<BbPluginApi, "sdk">,
+  bbProjectId: string,
+  cache: SpawnReadCache | undefined,
+  signal: AbortSignal | undefined,
+) {
+  if (cache !== undefined) {
+    const cached = await cache.project(bbProjectId);
+    signal?.throwIfAborted();
+    if (cached === null) {
+      throw new SpawnError("spawn_failed", `Could not read bb project ${bbProjectId}`);
+    }
+    return cached;
+  }
+  return withDeadline(
+    (sig) => bb.sdk.projects.get({ projectId: bbProjectId, signal: sig }),
+    SPAWN_SDK_DEADLINE_MS,
+    signal,
+  ).catch((error: unknown) => {
+    throw toSpawnSdkError(`read bb project ${bbProjectId}`, error, signal);
+  });
+}
+
+async function readHostsForSpawn(
+  bb: Pick<BbPluginApi, "sdk">,
+  cache: SpawnReadCache | undefined,
+  signal: AbortSignal | undefined,
+) {
+  if (cache !== undefined) {
+    const cached = await cache.hostList();
+    signal?.throwIfAborted();
+    if (cached === null) {
+      throw new SpawnError("spawn_failed", "Could not read machine list");
+    }
+    return cached;
+  }
+  return withDeadline(
+    (sig) => bb.sdk.hosts.list({ signal: sig }),
+    SPAWN_SDK_DEADLINE_MS,
+    signal,
+  ).catch((error: unknown) => {
+    throw toSpawnSdkError("read machine list", error, signal);
+  });
+}
+
+async function resolveProjectDefaultOnHost(
+  bb: Pick<BbPluginApi, "sdk">,
+  bbProjectId: string,
+  hostId: string,
+  signal: AbortSignal | undefined,
+): Promise<SpawnEnvironment> {
+  const config = await withDeadline(
+    () => bb.sdk.system.config(),
+    SPAWN_SDK_DEADLINE_MS,
+    signal,
+  ).catch((error: unknown) => {
+    throw toSpawnSdkError("read bb server config", error, signal);
+  });
+  if (hostId === config.primaryHostId) {
+    return { type: "project-default" };
+  }
+  const branchTarget: SpawnEnvironment = {
+    type: "host",
+    hostId,
+    workspace: { type: "unmanaged", path: null },
+  };
+  const { defaultWorktreeBaseBranch } = await withDeadline(
+    () =>
+      bb.sdk.projects.branches({
+        projectId: bbProjectId,
+        hostId,
+        limit: "1",
+      }),
+    SPAWN_SDK_DEADLINE_MS,
+    signal,
+  ).catch((error: unknown) => mapSpawnTargetError(bb, error, branchTarget, signal));
+  return defaultWorktreeBaseBranch === null
+    ? branchTarget
+    : managedWorktree(hostId, defaultWorktreeBaseBranch);
+}
+
 export async function presetSpawnEnvironment(
   bb: Pick<BbPluginApi, "sdk">,
   defaults: Pick<RoleExecutionDefaults, "machineId" | "environmentKind" | "baseBranch">,
   bbProjectId: string,
   baseBranchOverride: string | undefined,
   cache?: SpawnReadCache,
+  signal?: AbortSignal,
 ): Promise<SpawnEnvironment> {
   const baseBranch = baseBranchOverride ?? defaults.baseBranch;
   if (defaults.machineId !== null) return managedWorktree(defaults.machineId, baseBranch);
 
-  const project =
-    (await cache?.project(bbProjectId)) ?? (await bb.sdk.projects.get({ projectId: bbProjectId }));
+  const project = await readProjectForSpawn(bb, bbProjectId, cache, signal);
   const projectDefault =
     defaults.environmentKind === "project-default" && baseBranchOverride === undefined;
   if (projectDefault && project.kind === "personal") return { type: "project-default" };
-  const hosts = (await cache?.hostList()) ?? (await bb.sdk.hosts.list());
+  const hosts = await readHostsForSpawn(bb, cache, signal);
   const connected = new Set(
     hosts.filter((host) => host.status === "connected").map((host) => host.id),
   );
@@ -238,17 +291,7 @@ export async function presetSpawnEnvironment(
     );
   }
   if (!projectDefault) return managedWorktree(source.hostId, baseBranch);
-  if (source.hostId === (await bb.sdk.system.config()).primaryHostId) {
-    return { type: "project-default" };
-  }
-  const { defaultWorktreeBaseBranch } = await bb.sdk.projects.branches({
-    projectId: bbProjectId,
-    hostId: source.hostId,
-    limit: "1",
-  });
-  return defaultWorktreeBaseBranch === null
-    ? { type: "host", hostId: source.hostId, workspace: { type: "unmanaged", path: null } }
-    : managedWorktree(source.hostId, defaultWorktreeBaseBranch);
+  return resolveProjectDefaultOnHost(bb, bbProjectId, source.hostId, signal);
 }
 
 function isBbHttpError(error: unknown): error is Error & { code: string | null; status: number } {
@@ -284,7 +327,9 @@ async function mapSpawnTargetError(
   bb: Pick<BbPluginApi, "sdk">,
   error: unknown,
   environment: SpawnEnvironment,
+  signal?: AbortSignal,
 ): Promise<never> {
+  if (signal?.aborted) throw error;
   if (
     environment.type === "host" &&
     environment.hostId !== undefined &&
@@ -292,8 +337,11 @@ async function mapSpawnTargetError(
     isSpawnTargetError(error)
   ) {
     const { hostId, workspace } = environment;
-    const machine = await bb.sdk.hosts
-      .get({ hostId })
+    const machine = await withDeadline(
+      () => bb.sdk.hosts.get({ hostId }),
+      SPAWN_SDK_DEADLINE_MS,
+      signal,
+    )
       .then((host) => host.name)
       .catch(() => hostId);
     const target =
@@ -337,7 +385,12 @@ export function createTaskGuard() {
 
 async function readSpawnContext(
   deps: Pick<SpawnDeps, "tracker">,
-  taskId: string,
+  captain: Captain,
+  input: {
+    taskId: string;
+    task?: TrackerTask;
+    listProjects?: () => Promise<TrackerProject[]>;
+  },
 ): Promise<{
   task: TrackerTask;
   project: TrackerProject;
@@ -347,14 +400,14 @@ async function readSpawnContext(
   recentComments: TrackerComment[];
 }> {
   const [task, projects, subtasks, taskAttachments, comments] = await Promise.all([
-    deps.tracker.getTask(taskId),
-    deps.tracker.listProjects(),
-    deps.tracker.listSubtasks(taskId),
-    deps.tracker.listAttachments(taskId),
-    deps.tracker.listComments(taskId),
+    input.task === undefined ? deps.tracker.getTask(input.taskId) : Promise.resolve(input.task),
+    input.listProjects === undefined ? deps.tracker.listProjects() : input.listProjects(),
+    deps.tracker.listSubtasks(input.taskId),
+    deps.tracker.listAttachments(input.taskId),
+    deps.tracker.listComments(input.taskId),
   ]);
   if (task === null) {
-    throw new SpawnError("spawn_failed", `Task not found: ${taskId}`);
+    throw new SpawnError("spawn_failed", `Task not found: ${input.taskId}`);
   }
   const project =
     (task.projectId === undefined
@@ -364,10 +417,23 @@ async function readSpawnContext(
   if (project === undefined) {
     throw new SpawnError("spawn_failed", `Project not found for ${task.key}`);
   }
+  const repo = captain.repos.find((entry) => entry.tasksProjectKey === project.prefix);
+  if (repo === undefined) {
+    throw new SpawnError(
+      "spawn_failed",
+      `${task.key} (project ${project.prefix}) is not in this Captain's repos`,
+    );
+  }
   if (project.linkedBbProjectId === null) {
     throw new SpawnError(
       "project_not_linked",
       `Task project "${project.name}" is not linked to a bb project`,
+    );
+  }
+  if (project.linkedBbProjectId !== repo.bbProjectId) {
+    throw new SpawnError(
+      "spawn_failed",
+      `Task project "${project.name}" is linked to ${project.linkedBbProjectId}, not this Captain's repo ${repo.bbProjectId}`,
     );
   }
   return {
@@ -380,24 +446,75 @@ async function readSpawnContext(
   };
 }
 
+/** Move a `backlog` or `todo` task to `in_progress`, leaving `in_review` and other statuses alone. */
+export async function advanceTaskToInProgress(
+  deps: Pick<SpawnDeps, "tracker">,
+  captain: Pick<Captain, "name">,
+  task: Pick<TrackerTask, "id" | "key" | "status">,
+): Promise<string | null> {
+  if (task.status !== "backlog" && task.status !== "todo") return null;
+  try {
+    await deps.tracker.updateTaskStatus({
+      taskId: task.id,
+      status: "in_progress",
+      authorName: `${captain.name} Captain`,
+    });
+    return null;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return `warning: ${task.key} stayed ${task.status}: ${detail}`;
+  }
+}
+
+async function applyPushLevel(
+  bb: Pick<BbPluginApi, "sdk">,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  try {
+    const warning = await withDeadline(
+      () => setPushLevel(bb, threadId),
+      SPAWN_SDK_DEADLINE_MS,
+      signal,
+    );
+    return warning === null ? null : `warning: ${warning}`;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return `warning: push level not set: ${(error as Error).message}`;
+  }
+}
+
 async function attachAndAdvanceTask(
   deps: SpawnDeps,
   captain: Captain,
-  task: TrackerTask,
+  task: Pick<TrackerTask, "id" | "key" | "status">,
   spawnedThreadId: string,
-  start: { taskKey: string; role: LadderRole; rung: number; known: ReadonlySet<string> },
+  start: {
+    taskKey: string;
+    role: LadderRole;
+    rung: number;
+    presetName?: string;
+    known: ReadonlySet<string>;
+  },
+  signal?: AbortSignal,
 ): Promise<{ threadId: string; notes: string[] }> {
   let threadId = spawnedThreadId;
   const notes: string[] = [];
+  const presetName = start.presetName ?? rungPresetName(start.role, start.rung);
   try {
     await deps.tasks.attachThread({
       taskId: task.id,
       threadId,
-      presetName: rungPresetName(start.role, start.rung),
+      presetName,
     });
   } catch (error) {
     if (!(error instanceof TasksError) || !error.timedOut) throw error;
-    const late = await findLateThread(deps, captain, start);
+    const late = await findLateThread(
+      deps,
+      captain,
+      { taskKey: start.taskKey, role: start.role, known: start.known, spawnedThreadId },
+      signal,
+    );
     if (late === null) {
       throw new TasksError(`${error.message}, and no new thread is on ${start.taskKey} yet`, {
         cause: error,
@@ -408,26 +525,50 @@ async function attachAndAdvanceTask(
     notes.push(`${start.taskKey}: Tasks did not answer in time; found its new thread ${late}`);
   }
 
-  if (task.status === "backlog" || task.status === "todo") {
-    try {
-      await deps.tracker.updateTaskStatus({
-        taskId: task.id,
-        status: "in_progress",
-        authorName: `${captain.name} Captain`,
-      });
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      notes.push(`warning: ${start.taskKey} stayed ${task.status}: ${detail}`);
-    }
-  }
+  signal?.throwIfAborted();
+  deps.store.clearPendingAttach(spawnedThreadId);
+  if (threadId !== spawnedThreadId) deps.store.clearPendingAttach(threadId);
+
+  const statusNote = await advanceTaskToInProgress(deps, captain, task);
+  if (statusNote !== null) notes.push(statusNote);
   return { threadId, notes };
 }
 
 /**
- * Spawn one crew thread directly through bb, attach it to its task in Tasks,
- * move backlog/todo tasks to `in_progress`, and record its role row, rung and
- * push level. When Tasks misses its deadline on the attach, a new child of the
- * Captain on the task that is not in `known` is the thread that was attached.
+ * Retry attaching a previously spawned crew thread whose Tasks attach failed or
+ * timed out, advancing `backlog`/`todo` to `in_progress` and setting push level.
+ */
+export async function retryPendingAttach(
+  deps: SpawnDeps,
+  captain: Captain,
+  pending: PendingAttach,
+  task: Pick<TrackerTask, "id" | "key" | "status">,
+  known: ReadonlySet<string>,
+  signal?: AbortSignal,
+): Promise<{ threadId: string; notes: string[] }> {
+  const attached = await attachAndAdvanceTask(
+    deps,
+    captain,
+    task,
+    pending.threadId,
+    {
+      taskKey: task.key,
+      role: pending.role as LadderRole,
+      rung: pending.rung,
+      presetName: pending.presetName,
+      known,
+    },
+    signal,
+  );
+  const pushNote = await applyPushLevel(deps.bb, attached.threadId, signal);
+  if (pushNote !== null) attached.notes.push(pushNote);
+  return attached;
+}
+
+/**
+ * Spawn one crew thread directly through bb, durably record its role row and
+ * pending-attach marker, attach it to its task in Tasks, move backlog/todo
+ * tasks to `in_progress`, and set its push level.
  */
 export async function spawnCrew(
   deps: SpawnDeps,
@@ -435,6 +576,8 @@ export async function spawnCrew(
   start: {
     taskId: string;
     taskKey: string;
+    /** Validated task from `dispatch`, avoiding a redundant `getTask` RPC. */
+    task?: TrackerTask;
     role: LadderRole;
     rung: number;
     spec: Rung;
@@ -444,13 +587,43 @@ export async function spawnCrew(
     known: ReadonlySet<string>;
     /** Optional memoized host/project reader shared with rung checks. */
     cache?: SpawnReadCache;
+    /** Optional memoized Tasks project list shared across units in one dispatch or pass. */
+    listProjects?: () => Promise<TrackerProject[]>;
+    /** Optional abort signal (from background fallback pass) checked before SDK and store writes. */
+    signal?: AbortSignal;
   },
 ): Promise<{ threadId: string; notes: string[] }> {
+  const { signal } = start;
+  signal?.throwIfAborted();
+  const repo = captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(start.taskKey));
+  if (repo === undefined) {
+    throw new SpawnError("spawn_failed", `${start.taskKey} is not in this Captain's repos`);
+  }
   // Read before the spawn: the new session's CREW.md holds at least these rules.
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   deps.registry.setPending(captain.threadId, start.taskKey, start.role, start.known);
   try {
-    const context = await readSpawnContext(deps, start.taskId);
+    const [contextResult, envResult] = await Promise.allSettled([
+      readSpawnContext(deps, captain, {
+        taskId: start.taskId,
+        task: start.task,
+        listProjects: start.listProjects,
+      }),
+      presetSpawnEnvironment(
+        deps.bb,
+        start.defaults,
+        repo.bbProjectId,
+        start.baseBranch,
+        start.cache,
+        signal,
+      ),
+    ]);
+    signal?.throwIfAborted();
+    if (contextResult.status === "rejected") throw contextResult.reason;
+    if (envResult.status === "rejected") throw envResult.reason;
+    const context = contextResult.value;
+    const environment = envResult.value;
+
     const title = crewThreadTitle(context.task);
     const prompt = buildSeedPrompt({
       task: context.task,
@@ -461,81 +634,92 @@ export async function spawnCrew(
       presetInstructions: start.defaults.instructions,
       extraInstructions: roleContract(deps, start.role),
       reportContract: deps.files.read("report"),
-      parentNotifications: "stuck",
     });
-    const environment = await presetSpawnEnvironment(
-      deps.bb,
-      start.defaults,
-      context.linkedBbProjectId,
-      start.baseBranch,
-      start.cache,
-    );
-    const thread = await deps.bb.sdk.threads
-      .spawn({
-        projectId: context.linkedBbProjectId,
-        environment,
-        parentThreadId: captain.threadId,
-        parentNotifications: "stuck",
-        senderThreadId: captain.threadId,
-        providerId: start.spec.providerId,
-        model: start.spec.model,
-        reasoningLevel: start.spec.reasoningLevel,
-        ...(start.spec.serviceTier === undefined ? {} : { serviceTier: start.spec.serviceTier }),
-        permissionMode: start.defaults.permissionMode,
-        title,
-        prompt,
-      })
-      .catch((error: unknown) => mapSpawnTargetError(deps.bb, error, environment));
+    const thread = await withDeadline(
+      () =>
+        deps.bb.sdk.threads.spawn({
+          projectId: context.linkedBbProjectId,
+          environment,
+          parentThreadId: captain.threadId,
+          parentNotifications: "stuck",
+          senderThreadId: captain.threadId,
+          providerId: start.spec.providerId,
+          model: start.spec.model,
+          reasoningLevel: start.spec.reasoningLevel,
+          ...(start.spec.serviceTier === undefined ? {} : { serviceTier: start.spec.serviceTier }),
+          permissionMode: start.defaults.permissionMode,
+          title,
+          prompt,
+        }),
+      SPAWN_THREAD_DEADLINE_MS,
+      signal,
+    ).catch((error: unknown) => mapSpawnTargetError(deps.bb, error, environment, signal));
 
-    const attached = await attachAndAdvanceTask(deps, captain, context.task, thread.id, start);
-    attached.notes.push(
-      ...(await recordCrew(deps, captain, attached.threadId, start, rulesInCrewMd)),
+    signal?.throwIfAborted();
+    const now = deps.now();
+    deps.store.beginCrewAttach(
+      {
+        threadId: thread.id,
+        captainId: captain.threadId,
+        role: start.role,
+        reportDueSince: now,
+        contractSent: true,
+        rung: start.rung,
+        baseBranch: start.baseBranch ?? null,
+      },
+      {
+        threadId: thread.id,
+        captainId: captain.threadId,
+        taskId: context.task.id,
+        taskKey: context.task.key,
+        role: start.role,
+        rung: start.rung,
+        presetName: rungPresetName(start.role, start.rung),
+      },
+      rulesInCrewMd,
+      now,
     );
+
+    const attached = await attachAndAdvanceTask(
+      deps,
+      captain,
+      context.task,
+      thread.id,
+      start,
+      signal,
+    );
+    const pushNote = await applyPushLevel(deps.bb, attached.threadId, signal);
+    if (pushNote !== null) attached.notes.push(pushNote);
     return attached;
   } finally {
     deps.registry.clearPending(captain.threadId, start.taskKey);
   }
 }
 
-/** After a deadline: a child of the Captain, new since `known`, attached to this task. */
+/**
+ * After an attach deadline: prefer the exact `spawnedThreadId` if Tasks
+ * attached it, otherwise only a fresh child of this Captain that already carries
+ * `start.role` — never bind a thread with a null or different role.
+ */
 async function findLateThread(
   deps: SpawnDeps,
   captain: Captain,
-  start: { taskKey: string; role: Role; known: ReadonlySet<string> },
+  start: { taskKey: string; role: Role; known: ReadonlySet<string>; spawnedThreadId: string },
+  signal?: AbortSignal,
 ): Promise<string | null> {
   try {
-    const crew = await readCrew(deps, captain.threadId);
-    const fresh = crewOnTask(crew, start.taskKey).find(
-      (member) =>
-        !start.known.has(member.thread.id) && (member.role === null || member.role === start.role),
+    const crew = await readCrew(deps, captain.threadId, signal);
+    const attached = crewOnTask(crew, start.taskKey);
+    const exact = attached.find((member) => member.thread.id === start.spawnedThreadId);
+    if (exact !== undefined) return exact.thread.id;
+    const fresh = attached.find(
+      (member) => !start.known.has(member.thread.id) && member.role === start.role,
     );
     return fresh?.thread.id ?? null;
   } catch (error) {
     if (error instanceof TasksError) return null;
     throw error;
   }
-}
-
-/** The role row, rule mark and push level of a thread just started. */
-async function recordCrew(
-  deps: SpawnDeps,
-  captain: Captain,
-  threadId: string,
-  start: { role: Role; rung: number | null; baseBranch: string | undefined },
-  rulesInCrewMd: number,
-): Promise<string[]> {
-  deps.store.putCrewRole({
-    threadId,
-    captainId: captain.threadId,
-    role: start.role,
-    reportDueSince: deps.now(),
-    contractSent: true,
-    rung: start.rung,
-    baseBranch: start.baseBranch ?? null,
-  });
-  deps.store.markRulesSeen(threadId, rulesInCrewMd);
-  const warning = await setPushLevel(deps.bb, threadId);
-  return warning === null ? [] : [`warning: ${warning}`];
 }
 
 /** The role's contract, carried into the first prompt whatever the session timing. */
