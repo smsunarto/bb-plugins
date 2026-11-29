@@ -11,6 +11,7 @@ import {
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
+import { publishesSettled } from "./catalog/publish.ts";
 import { treeSha } from "./catalog/tree.ts";
 import hostEntry from "./host.ts";
 import plugin from "./server/server.ts";
@@ -401,10 +402,6 @@ test("#9: plugin startup handles corrupt KV, whitespace doc name, and .DS_Store/
 
   // Must boot cleanly without throwing!
   await plugin(bb);
-  // Boot starts a publish it does not await, and it can lock a read-only skill
-  // tree after cleanup's `chmod -R u+w`, so `rm` fails with EACCES. Publishes
-  // run in order, so a queued one returns only after the boot publish is done.
-  cleanup.push(() => harness.behavior.runCli(["publish"]));
   const catalog = await harness.behavior.runCli(["catalog", "--json"]);
   expect(catalog.exitCode).toBe(0);
 });
@@ -772,4 +769,44 @@ test("R2 #6 & #8: 80-char boundary doc name trims cleanly and >5 MiB legacy file
     deleted: [],
   });
   expect(plan8.errors.some((e) => e.includes("exceeds") || e.includes("sync limit"))).toBe(true);
+});
+
+// Reload: bb loads the new instance before it disposes the old one. The old
+// instance's publish must not outlive its dispose and write its stale snapshot
+// over what the new instance published.
+test("reload: the old instance's publish never relinks a disabled skill, rolls back AGENTS.md, or deletes the new copy", async () => {
+  const dataDir = await makeTemp("reload-publish-");
+  const sourceDir = join(dataDir, "plugins/agent-instructions/source");
+  await writeText(join(sourceDir, "instructions/doc_1.md"), "OLD_DOC\n");
+  // Skills big enough that the boot publish is still running at reload.
+  for (const name of ["alpha", "beta"]) {
+    await writeText(
+      join(sourceDir, `skills/${name}/SKILL.md`),
+      `---\nname: ${name}\ndescription: Skill ${name}\n---\n\nBody.\n`,
+    );
+    for (let i = 0; i < 60; i++)
+      await writeText(join(sourceDir, `skills/${name}/refs/r-${i}.md`), `ref ${i}\n`);
+  }
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "agent-instructions",
+    dataDir,
+    sdk: {
+      hosts: { list: async () => [] },
+      providers: { list: async () => [] },
+      projects: { list: async () => [] },
+    },
+  });
+  await plugin(bb);
+
+  await writeText(join(sourceDir, "skills/beta/.disabled"), "");
+  await writeText(join(sourceDir, "instructions/doc_1.md"), "NEW_DOC\n");
+  const reloaded = await harness.reload(plugin);
+  cleanup.push(() => reloaded.harness.lifecycle.dispose());
+  // Only the new instance's boot publish can still be queued; no fresh publish
+  // is started here, since one would hide a rollback.
+  await publishesSettled(dataDir, "agent-instructions");
+
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+  expect(existsSync(join(dataDir, "skills/beta"))).toBe(false);
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toBe("NEW_DOC\n");
 });

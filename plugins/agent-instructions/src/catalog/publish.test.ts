@@ -18,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { treeSha } from "./tree.ts";
-import { publish, type PublishSource } from "./publish.ts";
+import { openPublisher, publish, PublishStopped, type PublishSource } from "./publish.ts";
 
 const PLUGIN = "agent-instructions";
 const cleanup: string[] = [];
@@ -269,4 +269,90 @@ describe("publish", () => {
       expect(await readFile(join(dir, "skills/Probe/SKILL.md"), "utf8")).toBe("mine");
     },
   );
+});
+
+/** A promise and the function that resolves it. */
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { open, opened };
+}
+
+/** `source`, except that `skillFiles` waits for `release` after telling `reached`. */
+function held(source: PublishSource) {
+  const reached = gate();
+  const release = gate();
+  const wrapped: PublishSource = {
+    ...source,
+    async skillFiles(name) {
+      reached.open();
+      await release.opened;
+      return source.skillFiles(name);
+    },
+  };
+  return { source: wrapped, reached: reached.opened, release: release.open };
+}
+
+const pluginApi = (dir: string) =>
+  ({ server: { experimental_dataDir: dir }, pluginId: PLUGIN }) as never;
+
+describe("openPublisher", () => {
+  test("stop ends a running publish before it links anything and refuses new runs", async () => {
+    const dir = await dataDir();
+    const { source, reached, release } = held(v1());
+    const publisher = openPublisher(pluginApi(dir), source);
+
+    const running = publisher.run();
+    const queued = publisher.run();
+    await reached;
+    const stopped = publisher.stop();
+    release();
+
+    await expect(running).rejects.toBeInstanceOf(PublishStopped);
+    await expect(queued).rejects.toBeInstanceOf(PublishStopped);
+    await stopped;
+    await expect(publisher.run()).rejects.toBeInstanceOf(PublishStopped);
+    expect(existsSync(join(dir, "skills"))).toBe(false);
+    expect(existsSync(join(dir, "AGENTS.md"))).toBe(false);
+    // A stop is not a failed publish.
+    expect(publisher.last()).toBeNull();
+  });
+
+  test("publishers on one data dir, even from separate module copies, never overlap", async () => {
+    const dir = await dataDir();
+    // bb imports a fresh copy of the module for a reload's new instance.
+    const copy = (await import(`./publish.ts?${"copy"}`)) as typeof import("./publish.ts");
+    expect(copy.openPublisher).not.toBe(openPublisher);
+
+    const first = held(v1());
+    const order: string[] = [];
+    const next = catalog({ dev: [skillMd("dev", "New.\n")] }, ["Global C"]);
+    const second: PublishSource = {
+      ...next,
+      publishable: () => {
+        order.push("second started");
+        return next.publishable();
+      },
+    };
+    const older = openPublisher(pluginApi(dir), first.source);
+    const newer = copy.openPublisher(pluginApi(dir), second);
+
+    const firstRun = older.run().then((report) => {
+      order.push("first finished");
+      return report;
+    });
+    await first.reached;
+    const secondRun = newer.run();
+    // Give the second run every chance to start early.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(order).toEqual([]);
+    first.release();
+
+    expect((await firstRun).failed).toEqual([]);
+    expect((await secondRun).failed).toEqual([]);
+    expect(order).toEqual(["first finished", "second started"]);
+    // The newer catalog is what agents see.
+    expect(existsSync(join(dir, "skills/probe"))).toBe(false);
+    expect(await readFile(join(dir, "AGENTS.md"), "utf8")).toBe("Global C\n");
+  });
 });

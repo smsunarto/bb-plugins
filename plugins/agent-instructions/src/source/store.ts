@@ -1124,6 +1124,11 @@ export function openSourceStore(bb: BbPluginApi) {
       this.startWatch();
     },
 
+    /** Resolves once every queued disk read, write, and reload has settled. */
+    async idle(): Promise<void> {
+      await queue;
+    },
+
     dispose(): void {
       disposed = true;
       watching = false;

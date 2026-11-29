@@ -145,6 +145,18 @@ async function placeLink(path: string, target: string, staging: string) {
 /** A skill changed after this run listed it; the change queued its own publish. */
 class CatalogChanged extends Error {}
 
+/** The plugin instance that queued this run is being disposed; the run stopped before its next user-tier write. */
+export class PublishStopped extends Error {
+  constructor() {
+    super("Publishing stopped: the plugin is shutting down");
+  }
+}
+
+/** Throws PublishStopped once `signal` aborts; called before each step that changes what agents see. */
+function checkpoint(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new PublishStopped();
+}
+
 /** The files to write, after checking that they are the tree `path` is named for. */
 function verifiedFiles(path: string, files: SourceFile[]): SourceFile[] {
   const hashed = files.map((f) => ({
@@ -162,6 +174,7 @@ async function ensureTree(
   path: string,
   files: () => SourceFile[] | Promise<SourceFile[]>,
   staging: string,
+  signal?: AbortSignal,
 ) {
   try {
     await lstat(path);
@@ -177,6 +190,8 @@ async function ensureTree(
   await mkdir(staging, { recursive: true });
   await mkdir(staged);
   for (const file of contents) {
+    // A skill can hold hundreds of files, and bb waits for dispose with no deadline.
+    checkpoint(signal);
     const target = join(staged, file.path);
     for (let dir = dirname(target); dir !== staged; dir = dirname(dir)) folders.add(dir);
     // If another run cleared staging, stop rather than rebuild part of the tree.
@@ -233,6 +248,24 @@ async function reconcile(
   return entry.kind === "missing" ? "linked" : "relinked";
 }
 
+async function entryKind(path: string): Promise<"missing" | "directory" | "other"> {
+  try {
+    return (await lstat(path)).isDirectory() ? "directory" : "other";
+  } catch (error) {
+    if (isMissing(error)) return "missing";
+    throw error;
+  }
+}
+
+async function removeIfEmpty(dir: string): Promise<void> {
+  try {
+    if ((await names(dir)).length === 0) await rmdir(dir);
+  } catch (error) {
+    // Gone already, or something new landed in it; either way the tree stays correct.
+    if (!isMissing(error) && errorCode(error) !== "ENOTEMPTY") throw error;
+  }
+}
+
 /** Discards children of `dir`, `depth` levels down, that `keep` does not list. */
 async function collect(
   dir: string,
@@ -244,9 +277,11 @@ async function collect(
   for (const name of await names(dir)) {
     const path = join(dir, name);
     if (keep.has(path)) continue;
-    if (depth > 1 && (await lstat(path)).isDirectory()) {
+    const kind = await entryKind(path);
+    if (kind === "missing") continue; // someone else removed it first
+    if (depth > 1 && kind === "directory") {
       removed += await collect(path, depth - 1, keep, own);
-      if ((await names(path)).length === 0) await rmdir(path);
+      await removeIfEmpty(path);
     } else {
       await discard(path, own);
       removed++;
@@ -264,12 +299,21 @@ export function globalText(docs: ReturnType<PublishSource["docs"]>): string | nu
   return text.length > 0 ? `${text}\n` : null;
 }
 
-/** Makes bb's user tier match the catalog. Safe to run again at any time. */
+/**
+ * Makes bb's user tier match the catalog. Safe to run again at any time, but
+ * not alongside another run on the same data dir: every run clears the shared
+ * staging folder first. `openPublisher` serializes runs for that reason.
+ *
+ * When `signal` aborts, the run throws PublishStopped before its next link,
+ * AGENTS.md, or cleanup step, so a disposed instance writes nothing more.
+ */
 export async function publish(
   dataDir: string,
   pluginId: string,
   source: PublishSource,
+  signal?: AbortSignal,
 ): Promise<PublishReport> {
+  checkpoint(signal);
   const blocked = source.publishBlocked?.();
   if (blocked) throw new Error(`Publishing blocked: ${blocked}`);
   const own = join(dataDir, "plugins", pluginId);
@@ -307,13 +351,16 @@ export async function publish(
       skillsDir,
       staging,
       source,
+      signal,
     });
   try {
     if (text !== null && textPath !== null && agentsEntry.kind !== "foreign")
       await ensureText(textPath, text, staging);
+    checkpoint(signal);
     report.agentsMd = await reconcile(agentsMd, agentsEntry, textPath, staging);
     if (report.agentsMd === "conflict") report.conflicts.push("AGENTS.md");
   } catch (error) {
+    if (error instanceof PublishStopped) throw error;
     report.failed.push({ name: "AGENTS.md", error: (error as Error).message });
   }
 
@@ -322,6 +369,7 @@ export async function publish(
   const keep = new Set<string>(desired.values());
   if (textPath) keep.add(textPath);
   for (const target of await linkTargets(skillsDir, agentsMd, own)) keep.add(target);
+  checkpoint(signal);
   report.removed = (await collect(trees, 2, keep, own)) + (await collect(texts, 1, keep, own));
   return report;
 }
@@ -356,13 +404,15 @@ async function publishSkill(
   name: string,
   entry: Entry,
   want: string | null,
-  where: { skillsDir: string; staging: string; source: PublishSource },
+  where: { skillsDir: string; staging: string; source: PublishSource; signal?: AbortSignal },
 ) {
   try {
     if (want && entry.kind !== "foreign")
-      await ensureTree(want, () => where.source.skillFiles(name), where.staging);
+      await ensureTree(want, () => where.source.skillFiles(name), where.staging, where.signal);
+    checkpoint(where.signal);
     record(report, name, await reconcile(join(where.skillsDir, name), entry, want, where.staging));
   } catch (error) {
+    if (error instanceof PublishStopped) throw error;
     if (error instanceof CatalogChanged) report.deferred.push(name);
     else report.failed.push({ name, error: (error as Error).message });
   }
@@ -374,21 +424,79 @@ function record(report: PublishReport, name: string, outcome: Outcome) {
   else if (outcome !== "none") report[outcome].push(name);
 }
 
-/** Runs publishes one at a time, each reading the catalog as it is when it starts. */
+/**
+ * One publish chain per plugin data folder, shared by every instance of this
+ * plugin in the process. bb loads a reload's new instance before it disposes
+ * the old one, and imports a fresh copy of this module to do it, so the chain
+ * lives on `globalThis` rather than in module scope. Keep the value a bare
+ * `Map<folder, Promise>`: other versions of this plugin read the same key.
+ */
+const PUBLISH_CHAINS = Symbol.for("bb-plugins.agent-instructions.publish-chains");
+type PublishChains = Map<string, Promise<unknown>>;
+
+function publishChains(): PublishChains {
+  const scope = globalThis as { [PUBLISH_CHAINS]?: PublishChains };
+  return (scope[PUBLISH_CHAINS] ??= new Map());
+}
+
+const ignore = () => undefined;
+
+/** Runs `task` after every publish already queued on `folder`, by any instance. */
+function enqueue<T>(folder: string, task: () => Promise<T>): Promise<T> {
+  const chains = publishChains();
+  const next = (chains.get(folder) ?? Promise.resolve()).then(task);
+  const tail = next.then(ignore, ignore);
+  chains.set(folder, tail);
+  void tail.then(() => {
+    if (chains.get(folder) === tail) chains.delete(folder);
+    return undefined;
+  });
+  return next;
+}
+
+/** Resolves once every publish queued so far on this data dir, by any instance, has settled. */
+export async function publishesSettled(dataDir: string, pluginId: string): Promise<void> {
+  await publishChains().get(join(dataDir, "plugins", pluginId));
+}
+
+/**
+ * Runs publishes one at a time, each reading the catalog as it is when it
+ * starts. Runs from every instance on the same data dir share one queue, so a
+ * reload's boot publish starts only after the old instance's run has ended,
+ * and its snapshot, the newest, lands last.
+ */
 export function openPublisher(bb: Pick<BbPluginApi, "server" | "pluginId">, source: PublishSource) {
-  let queue: Promise<unknown> = Promise.resolve();
+  const folder = join(bb.server.experimental_dataDir, "plugins", bb.pluginId);
+  const stopping = new AbortController();
+  // This instance's runs only: waiting on the shared chain would make the old
+  // instance's dispose wait for the new instance's boot publish.
+  let mine: Promise<unknown> = Promise.resolve();
   let last: { at: number; report: PublishReport } | { at: number; error: string } | null = null;
   return {
     run(): Promise<PublishReport> {
-      const next = queue.then(() => publish(bb.server.experimental_dataDir, bb.pluginId, source));
-      queue = next.then(
+      if (stopping.signal.aborted) return Promise.reject(new PublishStopped());
+      const next = enqueue(folder, () =>
+        publish(bb.server.experimental_dataDir, bb.pluginId, source, stopping.signal),
+      );
+      mine = next.then(
         (report) => (last = { at: Date.now(), report }),
-        (error: unknown) => (last = { at: Date.now(), error: (error as Error).message }),
+        (error: unknown) => {
+          if (!(error instanceof PublishStopped))
+            last = { at: Date.now(), error: (error as Error).message };
+        },
       );
       return next;
     },
     /** The latest finished publish since this plugin loaded. */
     last: () => last,
+    /**
+     * Refuses new runs, stops queued and running ones before their next
+     * user-tier write, and resolves once none of this instance's runs is left.
+     */
+    async stop(): Promise<void> {
+      stopping.abort();
+      await mine;
+    },
   };
 }
 export type Publisher = ReturnType<typeof openPublisher>;

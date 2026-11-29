@@ -1,6 +1,6 @@
 import { defineCli, defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { catalogContracts } from "../catalog/contract.ts";
-import { openPublisher } from "../catalog/publish.ts";
+import { openPublisher, PublishStopped } from "../catalog/publish.ts";
 import { catalogHandlers } from "../catalog/rpc.ts";
 import { documentContracts } from "../documents/model.ts";
 import { documentHandlers } from "../documents/server.ts";
@@ -85,8 +85,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       .then(
         ({ problems, warnings }) =>
           [...problems, ...warnings].forEach((finding) => bb.log.warn(`publish: ${finding}`)),
-        (error: unknown) =>
-          bb.log.error(`publishing the catalog failed: ${(error as Error).message}`),
+        (error: unknown) => {
+          // Dispose stopped it on purpose; the next instance publishes.
+          if (error instanceof PublishStopped) return;
+          bb.log.error(`publishing the catalog failed: ${(error as Error).message}`);
+        },
       );
   }
 
@@ -124,14 +127,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }
   });
 
-  bb.onDispose(() => {
+  // bb awaits this before it drops the instance, on reload, disable, and update.
+  // A publish left running would keep writing the user tier from this
+  // instance's old snapshot after the next instance has published.
+  bb.onDispose(async () => {
     if (localSyncTimer) {
       clearTimeout(localSyncTimer);
       localSyncTimer = null;
     }
     unsubChange();
-    store.dispose();
     sync.dispose();
+    await publisher.stop();
+    store.dispose();
+    await store.idle();
   });
 
   await store.load();
