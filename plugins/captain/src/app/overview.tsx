@@ -38,6 +38,7 @@ import { Item } from "./components/ui/item.tsx";
 import { cn } from "./lib/utils.ts";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
+import { CREW_LABEL, TaskStatusGlyph, taskUrl } from "./task-status.tsx";
 
 const NO_INPUT = {};
 
@@ -666,12 +667,6 @@ const STATUS_LABEL: Record<string, string> = {
   todo: "Todo",
   backlog: "Backlog",
 };
-const CREW_LABEL: Record<NonNullable<CaptainTaskItem["crew"]>["state"], string> = {
-  working: "working",
-  "needs-input": "needs input",
-  errored: "errored",
-  idle: "idle",
-};
 
 /**
  * One task on one line; it opens in Tasks, and its title (the tooltip) gives
@@ -693,7 +688,7 @@ function TaskRow({ task }: { task: CaptainTaskItem }) {
         size="xs"
         className={cn(TAP, "min-w-0 flex-1 flex-nowrap items-center text-start no-underline")}
       >
-        <a href={`/plugins/scott-tasks/tasks/task/${encodeURIComponent(task.key)}`} title={tooltip}>
+        <a href={taskUrl(task.key)} title={tooltip}>
           <TaskStatusGlyph status={task.status} ready={task.ready} />
           <span className="min-w-0 flex-1 truncate leading-5 text-foreground">
             <span className="text-muted-foreground tabular-nums">{task.key}</span>{" "}
@@ -730,52 +725,6 @@ const CREW_GLYPH: Record<
   working: { icon: "MessageSquare", tone: "text-muted-foreground" },
   idle: { icon: "MessageSquare", tone: "text-muted-foreground" },
 };
-
-/**
- * A task's status in Tasks' own glyphs: a dashed ring for backlog, a ring for
- * todo, a quarter for in progress, three quarters for in review. Ready to ship
- * shows the merge mark the ship ask uses.
- */
-function TaskStatusGlyph({ status, ready }: { status: string; ready: boolean }) {
-  const box = "flex size-4 shrink-0 items-center justify-center";
-  if (ready) {
-    return (
-      <span className={box}>
-        <Icon name="GitMerge" aria-hidden className="size-4 text-success" />
-      </span>
-    );
-  }
-  const ring = (dashed: boolean) => (
-    <circle
-      cx="8"
-      cy="8"
-      r="6"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      {...(dashed ? { strokeDasharray: "2 2.2" } : {})}
-    />
-  );
-  const tone =
-    status === "in_progress"
-      ? "text-attention"
-      : status === "in_review"
-        ? "text-timeline-accent"
-        : "text-muted-foreground";
-  return (
-    <span className={box}>
-      <svg viewBox="0 0 16 16" aria-hidden className={cn("size-4", tone)}>
-        {ring(status === "backlog")}
-        {status === "in_progress" ? (
-          <path d="M8 8 L8 3.5 A4.5 4.5 0 0 1 12.5 8 Z" fill="currentColor" />
-        ) : null}
-        {status === "in_review" ? (
-          <path d="M8 8 L8 3.5 A4.5 4.5 0 1 1 3.5 8 Z" fill="currentColor" />
-        ) : null}
-      </svg>
-    </span>
-  );
-}
 
 /** One Drive file as a clipped text preview; it opens the file. */
 function DriveCard({ threadId, file }: { threadId: string; file: DriveFileItem }) {

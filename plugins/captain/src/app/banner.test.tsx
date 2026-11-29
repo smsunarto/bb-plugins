@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { QueueItem } from "../contract/queue.ts";
-import { asksTag, captainContract } from "../contract/rpc.ts";
+import { asksTag, captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import {
   toShipPreview,
   type ShipDiffResult,
@@ -52,6 +52,8 @@ function render(
   options: {
     crew?: QueueItem[];
     crewFails?: boolean;
+    tasks?: CaptainTaskItem[];
+    tasksFails?: boolean;
     sdk?: unknown;
     resolve?: (input: {
       askId: string;
@@ -86,6 +88,18 @@ function render(
       crew: log("crew", () => {
         if (options.crewFails) throw new Error("bb did not answer");
         return { items: options.crew ?? [] };
+      }),
+      tasks: log("tasks", () => {
+        if (options.tasksFails) throw new Error("Tasks did not answer");
+        const list = options.tasks ?? [];
+        return {
+          tasks: list,
+          total: list.length,
+          truncated: false,
+          crewError: null,
+          unavailable: [],
+          owners: "ready" as const,
+        };
       }),
       resolveAsk: log(
         "resolveAsk",
@@ -145,11 +159,14 @@ test("two items show readable tabs in queue order and one answer panel", async (
   );
 });
 
-test("a lone item uses the same queue and answer panel", async () => {
+test("a lone item uses a single-line header with no redundant tab chip or duplicate title", async () => {
   const { slot } = render(CAPTAIN, [decision]);
-  const tab = await slot.findByRole("tab", { name: /Pick the cache backend/u });
-  expect(tab.getAttribute("aria-selected")).toBe("true");
-  expect(slot.getByRole("tabpanel").textContent).toContain("Pick the cache backend");
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("tablist")).toBeNull();
+  expect(slot.queryByRole("tab")).toBeNull();
+  expect(slot.getAllByText("Pick the cache backend")).toHaveLength(1);
+  expect(card.textContent).toContain("1waiting");
+  expect(card.textContent).toContain("40m");
 });
 
 test("arrow keys choose among three or more asks and keep tab focus", async () => {
@@ -792,7 +809,7 @@ test("an empty queue is one clear line with an action that opens Captain Overvie
       },
     },
   ]);
-  expect(calls.map(({ method }) => method).sort()).toEqual(["asks", "captains", "crew"]);
+  expect(calls.map(({ method }) => method).sort()).toEqual(["asks", "captains", "crew", "tasks"]);
 });
 
 test("unavailable crew does not report All clear", async () => {
@@ -1282,11 +1299,11 @@ test("two in-flight answers each have a selectable Sending panel until delivered
 
   await act(async () => release.get("a2")!());
   await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-  await waitFor(() => expect(slot.getAllByRole("tab")).toEqual([decisionTab]));
-  expect(panel.textContent).toContain('Answered "SQLite"');
+  await waitFor(() => expect(slot.queryByRole("tablist")).toBeNull());
+  expect(slot.getByTestId("captain-needs-you").textContent).toContain('Answered "SQLite"');
   await act(async () => release.get("a1")!());
   await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-  await waitFor(() => expect(slot.queryByRole("tabpanel")).toBeNull());
+  await waitFor(() => expect(slot.queryByTestId("captain-needs-you")).toBeNull());
 });
 
 test("a short plain line has neither fade nor More", async () => {
@@ -1468,7 +1485,7 @@ test("refresh removing the submitting editor restores focus and arms the next as
   await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
   await waitFor(() => expect(slot.queryByRole("textbox")).toBeNull());
 
-  const next = slot.getByRole("tab", { name: /Pick the cache/u });
+  const next = slot.getByTestId("captain-needs-you");
   expect(document.activeElement).toBe(next);
   fireEvent.keyDown(next, { key: "2" });
   await waitFor(() =>
@@ -1486,7 +1503,7 @@ test.each([
     if (failing) throw new Error("Asks RPC unavailable");
     return items;
   });
-  if (items.length) await slot.findByRole("tab", { name: /Pick the cache/u });
+  if (items.length) await slot.findByText("Pick the cache backend");
   else await slot.findByText("All clear");
 
   failing = true;
@@ -1494,7 +1511,7 @@ test.each([
   const stale = await slot.findByText("Couldn’t refresh asks");
   expect(slot.queryByText("All clear")).toBeNull();
   if (items.length) {
-    expect(slot.getByRole("tab", { name: /Pick the cache/u })).toBeDefined();
+    expect(slot.getByText("Pick the cache backend")).toBeDefined();
   } else {
     const icon = stale.parentElement?.querySelector("[data-icon]");
     expect(icon?.getAttribute("data-icon")).toBe("AlertTriangle");
@@ -1624,4 +1641,147 @@ test("useNow gates its 30s interval on document.visibilityState and active flag"
     else delete (document as { visibilityState?: unknown }).visibilityState;
     vi.useRealTimers();
   }
+});
+
+const activeTasksFixture: CaptainTaskItem[] = [
+  {
+    key: "BBP-155",
+    title: "Direct-ship script follow-ups",
+    status: "in_review",
+    ready: true,
+    crew: null,
+    updatedAt: NOW - 10_000,
+  },
+  {
+    key: "BBP-158",
+    title: "Ship asks show reviewable work",
+    status: "in_review",
+    ready: false,
+    crew: { threadId: "thr_review_158", role: "Review", state: "working" },
+    updatedAt: NOW - 20_000,
+  },
+  {
+    key: "BBP-162",
+    title: "Captain banner mobile layout",
+    status: "in_progress",
+    ready: false,
+    crew: { threadId: "thr_impl_162", role: "Implement", state: "working" },
+    updatedAt: NOW - 30_000,
+  },
+  {
+    key: "BBP-170",
+    title: "Backlog item stays out of banner",
+    status: "todo",
+    ready: false,
+    crew: null,
+    updatedAt: NOW - 40_000,
+  },
+];
+
+test("with no open ask and only todo/backlog tasks, the banner still reads All clear", async () => {
+  const { slot } = render(CAPTAIN, [], { tasks: [activeTasksFixture[3]!] });
+  await slot.findByText("All clear");
+  expect(slot.queryByTestId("captain-in-progress")).toBeNull();
+});
+
+test("with no open ask, in-progress and in-review tasks replace All clear and open their task or crew thread", async () => {
+  const { slot } = render(CAPTAIN, [], { tasks: activeTasksFixture });
+  const section = await slot.findByTestId("captain-in-progress");
+  expect(slot.queryByText("All clear")).toBeNull();
+  expect(section.textContent).toContain("In progress");
+  expect(section.textContent).toContain("3");
+
+  const list = slot.getByTestId("captain-in-progress-list");
+  expect(list.textContent).toContain("BBP-155");
+  expect(list.textContent).toContain("Waiting on ship");
+  expect(list.textContent).toContain("BBP-158");
+  expect(list.textContent).toContain("Review running");
+  expect(list.textContent).toContain("BBP-162");
+  expect(list.textContent).toContain("Implement working");
+  expect(list.textContent).not.toContain("BBP-170");
+
+  // Task link opens the task in Tasks.
+  const taskLink = slot.getByRole("link", { name: /BBP-162/u });
+  expect(taskLink.getAttribute("href")).toBe("/plugins/scott-tasks/tasks/task/BBP-162");
+
+  // Crew button opens the crew thread.
+  fireEvent.click(slot.getByRole("button", { name: /Open BBP-162's Implement thread/u }));
+  expect(slot.inspection.navigateCalls).toEqual([
+    expect.objectContaining({ method: "toThread", threadId: "thr_impl_162" }),
+  ]);
+
+  // Header collapses and re-expands the list; Overview still opens the Overview tab.
+  const toggle = slot.getByRole("button", { name: /In progress 3/u });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(slot.queryByTestId("captain-in-progress-list")).toBeNull();
+  fireEvent.click(toggle);
+  expect(slot.getByTestId("captain-in-progress-list")).toBeDefined();
+
+  fireEvent.click(slot.getByRole("button", { name: "Overview" }));
+  expect(slot.experimental_panelCalls).toEqual([
+    {
+      method: "openTab",
+      options: {
+        tab: { id: "overview", context: { kind: "thread" }, availability: "fixed" },
+      },
+    },
+  ]);
+});
+
+test("when an ask is open, it takes priority and the in-progress task list stays reachable from the header", async () => {
+  const { slot } = render(CAPTAIN, [decision], { tasks: activeTasksFixture });
+  await slot.findByTestId("captain-needs-you");
+  expect(slot.getByText("Pick the cache backend")).toBeDefined();
+  expect(slot.queryByTestId("captain-in-progress-list")).toBeNull();
+
+  const toggle = slot.getByRole("button", { name: "3 in progress" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+  const list = slot.getByTestId("captain-in-progress-list");
+  expect(list.textContent).toContain("BBP-158");
+  expect(list.textContent).toContain("Review running");
+  expect(slot.getByText("Pick the cache backend")).toBeDefined();
+
+  fireEvent.click(slot.getByRole("button", { name: /Open BBP-158's Review thread/u }));
+  expect(slot.inspection.navigateCalls).toEqual([
+    expect.objectContaining({ method: "toThread", threadId: "thr_review_158" }),
+  ]);
+});
+
+test("mobile action row lays out answers and secondary controls as one aligned group across ask kinds", async () => {
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const answerRow = card.querySelector("[data-captain-answer-row]")!;
+  const secondary = card.querySelector("[data-captain-secondary-actions]")!;
+  expect(answerRow.className).toContain("max-sm:flex-col");
+  expect(answerRow.className).not.toContain("max-sm:justify-end");
+  expect(secondary.className).toContain("max-sm:grid-cols-2");
+  expect(slot.getByRole("button", { name: "Remind me later" }).className).toContain(
+    "max-sm:w-full",
+  );
+  expect(slot.getByRole("button", { name: "Other…" }).className).toContain("max-sm:w-full");
+  cleanup();
+
+  // Single-action blocked ask pairs its action with Remind me later in one 2-column mobile row.
+  const blocked: QueueItem = {
+    kind: "blocked",
+    key: "blocked:int_mobile",
+    threadId: "thr_crew_m",
+    title: "secrets request: API_KEY",
+    interactionKind: "secret",
+    task: "BBP-162",
+    role: "Implement",
+    since: NOW - 10_000,
+    snoozedUntil: null,
+    skipOrder: null,
+  };
+  const blockedView = render(CAPTAIN, [], { crew: [blocked] });
+  const blockedCard = await blockedView.slot.findByTestId("captain-needs-you");
+  expect(blockedCard.querySelector("[data-captain-answer-row]")?.className).toContain(
+    "max-sm:grid-cols-2",
+  );
 });
