@@ -37,8 +37,12 @@ interface NativeBridge {
   bridgeVersion: number;
   capabilities?: unknown;
   post: (message: unknown) => void;
+  request?: unknown;
+  subscribe?: unknown;
+}
+
+interface ShareCapableBridge extends NativeBridge {
   request: (kind: string, payload: unknown) => Promise<unknown>;
-  subscribe: (listener: (event: unknown) => void) => () => void;
 }
 
 const MINIMUM_BRIDGE_VERSION = 1;
@@ -57,13 +61,7 @@ function isBridgeUsable(version: unknown): version is number {
 }
 
 function isNativeBridge(value: unknown): value is NativeBridge {
-  return (
-    isRecord(value) &&
-    typeof value.post === "function" &&
-    typeof value.request === "function" &&
-    typeof value.subscribe === "function" &&
-    isBridgeUsable(value.bridgeVersion)
-  );
+  return isRecord(value) && typeof value.post === "function" && isBridgeUsable(value.bridgeVersion);
 }
 
 function readBridge(): NativeBridge | null {
@@ -75,6 +73,20 @@ function readBridge(): NativeBridge | null {
 
 function isNativeCapability(value: unknown): value is NativeCapability {
   return typeof value === "string" && KNOWN_CAPABILITIES.has(value);
+}
+
+function bridgeHasCapability(bridge: NativeBridge, capability: NativeCapability): boolean {
+  if (!Array.isArray(bridge.capabilities)) return false;
+  for (const item of bridge.capabilities) {
+    if (item === capability) return true;
+  }
+  return false;
+}
+
+function hasBridgeShare(bridge: NativeBridge | null): bridge is ShareCapableBridge {
+  return (
+    bridge !== null && typeof bridge.request === "function" && bridgeHasCapability(bridge, "share")
+  );
 }
 
 function readCapabilities(bridge: NativeBridge): readonly NativeCapability[] {
@@ -95,6 +107,60 @@ function codePointLength(value: string): number {
   let count = 0;
   for (const _ of value) count += 1;
   return count;
+}
+
+/** Clip `value` to at most `max` Unicode code points, adding "…" when truncated. */
+export function clipCodePoints(value: string, max: number): string {
+  if (max <= 0) return "";
+  let count = 0;
+  let cutIndex = 0;
+  for (const ch of value) {
+    count += 1;
+    if (count < max) cutIndex += ch.length;
+    if (count > max) return `${value.slice(0, cutIndex)}…`;
+  }
+  return value;
+}
+
+/**
+ * Resolve an app-relative path (such as `PluginSidebarThread.href`) or http(s)
+ * URL against the current window origin. Returns `undefined` off http(s).
+ */
+export function resolveHttpShareUrl(href: string | null | undefined): string | undefined {
+  if (!href || typeof window === "undefined") return undefined;
+  const { protocol, origin } = window.location;
+  if (protocol !== "http:" && protocol !== "https:") return undefined;
+  try {
+    const resolved = new URL(href, origin);
+    return resolved.protocol === "http:" || resolved.protocol === "https:"
+      ? resolved.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fit a share payload to bridge limits (200 code-point title, 4000 code-point
+ * text when using the native bridge) and reject payloads that would do nothing
+ * (missing or blank text and missing/non-http(s) url).
+ */
+export function fitSharePayload(payload: SharePayload): SharePayload | null {
+  const fitted: SharePayload = {};
+  const trimmedTitle = payload.title?.trim();
+  if (trimmedTitle) {
+    fitted.title = clipCodePoints(trimmedTitle, MAX_SHARE_TITLE_CODE_POINTS);
+  }
+  if (payload.text !== undefined && payload.text.trim() !== "") {
+    fitted.text = hasBridgeShare(readBridge())
+      ? clipCodePoints(payload.text, MAX_SHARE_TEXT_CODE_POINTS)
+      : payload.text;
+  }
+  if (payload.url !== undefined && payload.url !== "" && isHttpUrl(payload.url)) {
+    fitted.url = payload.url;
+  }
+  if (fitted.text === undefined && fitted.url === undefined) return null;
+  return fitted;
 }
 
 function canBridgeShare(payload: SharePayload): boolean {
@@ -123,18 +189,46 @@ export function nativeCapabilities(): readonly NativeCapability[] {
 }
 
 export function hasCapability(capability: NativeCapability): boolean {
-  return nativeCapabilities().includes(capability);
+  const bridge = readBridge();
+  return bridge !== null && bridgeHasCapability(bridge, capability);
 }
+
+let cachedShareEnv:
+  | {
+      bridge: NativeBridge | null;
+      capabilities: unknown;
+      capabilitiesLength: number;
+      request: unknown;
+      webShare: unknown;
+      result: boolean;
+    }
+  | undefined;
 
 /**
  * Whether sharing is available in the current environment — either through
- * the mobile shell bridge's `share` capability or the Web Share API.
+ * the mobile shell bridge's `share` capability (with `request`) or the Web
+ * Share API. Cached for the current bridge/navigator state so render paths
+ * do not allocate on every call.
  */
 export function canShare(): boolean {
-  return (
-    hasCapability("share") ||
-    (typeof navigator !== "undefined" && typeof navigator.share === "function")
-  );
+  const bridge = readBridge();
+  const capabilities = bridge?.capabilities;
+  const capabilitiesLength = Array.isArray(capabilities) ? capabilities.length : -1;
+  const request = bridge?.request;
+  const webShare = typeof navigator !== "undefined" ? navigator.share : undefined;
+  if (
+    cachedShareEnv !== undefined &&
+    cachedShareEnv.bridge === bridge &&
+    cachedShareEnv.capabilities === capabilities &&
+    cachedShareEnv.capabilitiesLength === capabilitiesLength &&
+    cachedShareEnv.request === request &&
+    cachedShareEnv.webShare === webShare
+  ) {
+    return cachedShareEnv.result;
+  }
+  const result = hasBridgeShare(bridge) || typeof webShare === "function";
+  cachedShareEnv = { bridge, capabilities, capabilitiesLength, request, webShare, result };
+  return result;
 }
 
 /**
@@ -147,7 +241,7 @@ export function canShare(): boolean {
  */
 export function haptic(kind: HapticKind): boolean {
   const bridge = readBridge();
-  if (bridge === null || !readCapabilities(bridge).includes("haptic")) return false;
+  if (bridge === null || !bridgeHasCapability(bridge, "haptic")) return false;
   bridge.post({ type: "haptic", kind: HAPTIC_SHELL_KINDS[kind] });
   return true;
 }
@@ -180,7 +274,7 @@ export async function share(payload: SharePayload): Promise<boolean> {
   }
 
   const bridge = readBridge();
-  if (bridge !== null && readCapabilities(bridge).includes("share") && canBridgeShare(cleaned)) {
+  if (hasBridgeShare(bridge) && canBridgeShare(cleaned)) {
     try {
       await bridge.request("share", cleaned);
       return true;
@@ -208,9 +302,11 @@ export async function share(payload: SharePayload): Promise<boolean> {
  */
 export function onResume(cb: () => void): () => void {
   const bridge = readBridge();
-  if (bridge === null) return () => {};
-  const unsubscribe = bridge.subscribe((event) => {
-    if (isRecord(event) && event.type === "resume") cb();
-  });
+  if (bridge === null || typeof bridge.subscribe !== "function") return () => {};
+  const unsubscribe = (bridge.subscribe as (listener: (event: unknown) => void) => () => void)(
+    (event) => {
+      if (isRecord(event) && event.type === "resume") cb();
+    },
+  );
   return typeof unsubscribe === "function" ? unsubscribe : () => {};
 }

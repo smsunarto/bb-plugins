@@ -3,11 +3,14 @@ import { installDom } from "@bb-plugins/testing";
 import {
   NATIVE_CAPABILITIES,
   canShare,
+  clipCodePoints,
+  fitSharePayload,
   haptic,
   hasCapability,
   isNativeShell,
   nativeCapabilities,
   onResume,
+  resolveHttpShareUrl,
   share,
   type HapticKind,
   type NativeCapability,
@@ -109,18 +112,21 @@ describe("shell detection and capabilities", () => {
     expect(hasCapability("haptic")).toBe(false);
   });
 
-  test("requires post, request, and subscribe functions plus a usable bridgeVersion", () => {
+  test("requires post and a usable bridgeVersion for isNativeShell and haptic", () => {
     installFakeBridge({ post: null });
     expect(isNativeShell()).toBe(false);
     expect(nativeCapabilities()).toEqual([]);
 
-    installFakeBridge({ request: null });
-    expect(isNativeShell()).toBe(false);
-    expect(nativeCapabilities()).toEqual([]);
-
-    installFakeBridge({ subscribe: null });
-    expect(isNativeShell()).toBe(false);
-    expect(nativeCapabilities()).toEqual([]);
+    // Post-only bridges (e.g. minimal haptic fakes) still satisfy isNativeShell() and haptic().
+    const postOnly = installFakeBridge({
+      request: null,
+      subscribe: null,
+      capabilities: ["haptic"],
+    });
+    expect(isNativeShell()).toBe(true);
+    expect(nativeCapabilities()).toEqual(["haptic"]);
+    expect(haptic("selection")).toBe(true);
+    expect(postOnly.posted).toEqual([{ type: "haptic", kind: "selection" }]);
 
     (window as { bb?: unknown }).bb = {
       native: {
@@ -145,8 +151,6 @@ describe("shell detection and capabilities", () => {
       native: {
         bridgeVersion: 5,
         post: () => {},
-        request: async () => null,
-        subscribe: () => () => {},
         capabilities: "not-an-array",
       },
     };
@@ -403,5 +407,49 @@ describe("onResume", () => {
     installFakeBridge({ subscribe: null });
     const unsubMissing = onResume(() => {});
     expect(() => unsubMissing()).not.toThrow();
+  });
+});
+
+describe("share payload helpers", () => {
+  test("clipCodePoints counts Unicode code points without splitting surrogate pairs", () => {
+    expect(clipCodePoints("😀😀😀", 3)).toBe("😀😀😀");
+    expect(clipCodePoints("😀😀😀😀", 3)).toBe("😀😀…");
+    expect(clipCodePoints("abc", 0)).toBe("");
+  });
+
+  test("resolveHttpShareUrl resolves app-relative hrefs on http(s) and rejects non-http URLs", () => {
+    expect(resolveHttpShareUrl("/projects/proj_1/threads/thr_1")).toBe(
+      `${window.location.origin}/projects/proj_1/threads/thr_1`,
+    );
+    expect(resolveHttpShareUrl("/threads/thr_personal")).toBe(
+      `${window.location.origin}/threads/thr_personal`,
+    );
+    expect(resolveHttpShareUrl("javascript:alert(1)")).toBeUndefined();
+    expect(resolveHttpShareUrl("")).toBeUndefined();
+    expect(resolveHttpShareUrl(null)).toBeUndefined();
+  });
+
+  test("fitSharePayload clips oversized titles and bridge text and rejects empty payloads", () => {
+    installFakeBridge({ capabilities: ["share"] });
+    const longTitle = "😀".repeat(250);
+    const longText = "😀".repeat(4050);
+
+    const fitted = fitSharePayload({ title: longTitle, text: longText });
+    expect(fitted).not.toBeNull();
+    expect([...fitted!.title!].length).toBe(200);
+    expect(fitted!.title!.endsWith("…")).toBe(true);
+    expect([...fitted!.text!].length).toBe(4000);
+    expect(fitted!.text!.endsWith("…")).toBe(true);
+
+    // Title-only, blank text, or invalid URL return null so buttons never render dead actions.
+    expect(fitSharePayload({ title: "Only a title" })).toBeNull();
+    expect(fitSharePayload({ title: "Blank", text: "   \n  " })).toBeNull();
+    expect(fitSharePayload({ title: "Bad url", url: "javascript:alert(1)" })).toBeNull();
+    expect(
+      fitSharePayload({ title: `  ${longTitle}  `, url: "https://scott.getbb.app/threads/thr_1" }),
+    ).toEqual({
+      title: clipCodePoints(longTitle, 200),
+      url: "https://scott.getbb.app/threads/thr_1",
+    });
   });
 });

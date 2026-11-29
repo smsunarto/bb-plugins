@@ -9,13 +9,7 @@ const { useSendHaptic } = await import("../src/app/send-haptic.tsx");
 function installBridge(capabilities: string[]) {
   const posted: unknown[] = [];
   (window as { bb?: unknown }).bb = {
-    native: {
-      bridgeVersion: 5,
-      capabilities,
-      post: (message: unknown) => posted.push(message),
-      request: async () => null,
-      subscribe: () => () => {},
-    },
+    native: { bridgeVersion: 5, capabilities, post: (message: unknown) => posted.push(message) },
   };
   return posted;
 }

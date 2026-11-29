@@ -20,7 +20,6 @@ import { SMOOTH_HEIGHT_CLASS, useSmoothHeight } from "./motion";
 import { sketchPalette, type SketchPalette } from "./sketch";
 import { FullScreen, VIEWER_TOOLTIP_LAYER, ViewerButton, ZoomPane } from "./viewer";
 import { IconButton } from "./iconButton";
-import { canShare, shareContent, ShareIcon } from "../share";
 
 /** The attribute that marks a decorated node; its value is the detail key. */
 const NODE_ATTR = "data-genui-node";
@@ -341,21 +340,9 @@ export function DiagramViewer({
         }
       }}
       actions={
-        <>
-          {canShare() ? (
-            <ViewerButton
-              tone="page"
-              label="Share Mermaid source"
-              onClick={() => void shareContent({ title: "Mermaid diagram", text: source })}
-              className="[&_[data-icon-root]]:size-4"
-            >
-              <ShareIcon />
-            </ViewerButton>
-          ) : null}
-          <ViewerButton tone="page" label="Copy Mermaid source" onClick={() => void run([{ kind: "action", type: "copy", text: source }])} className="[&_[data-icon-root]]:size-4">
-            <Icon name="Copy" />
-          </ViewerButton>
-        </>
+        <ViewerButton tone="page" label="Copy Mermaid source" onClick={() => void run([{ kind: "action", type: "copy", text: source }])} className="[&_[data-icon-root]]:size-4">
+          <Icon name="Copy" />
+        </ViewerButton>
       }
     >
       <div className="relative flex min-h-0 flex-1">

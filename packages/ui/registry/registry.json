@@ -859,6 +859,19 @@
         }
       ],
       "docs": "Imports the plugin's `utils` from @bb-plugins/ui; add @bb-plugins/utils only to a plugin that lacks it, since a plugin's copy may export extra helpers."
+    },
+    {
+      "name": "share-button",
+      "type": "registry:ui",
+      "description": "Shared native Share glyph and kit Button wrapper that fits payloads to mobile bridge limits and hides when sharing is unavailable or empty.",
+      "registryDependencies": ["@bb-plugins/native-shell"],
+      "files": [
+        {
+          "path": "share-button.tsx",
+          "type": "registry:ui"
+        }
+      ],
+      "docs": "Imports the plugin's `button` and `utils` from @bb-plugins/ui; add @bb-plugins/button and @bb-plugins/utils only to a plugin that lacks them, since a plugin's copy may export extra helpers."
     }
   ]
 }
