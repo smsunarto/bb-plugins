@@ -227,6 +227,55 @@ const cancelPress = (event: { preventDefault(): void }) => event.preventDefault(
  */
 const KEEP_COMPOSER_FOCUS = { onPointerDown: cancelPress, onMouseDown: cancelPress };
 
+/** The banner header's counts, the in-progress label, and the toggle's accessible summary. */
+function todoSummary(sorted: readonly TodoItem[]) {
+  const completed = sorted.filter((item) => item.status === "completed").length;
+  const current = sorted.find((item) => item.status === "in_progress");
+  const currentLabel = current ? current.activeForm || current.text : null;
+  const total = `${completed} of ${sorted.length}`;
+  return {
+    counts: `${completed}/${sorted.length} complete`,
+    currentLabel,
+    aria: currentLabel
+      ? `${total} items complete, now ${currentLabel}`
+      : `${total} ${sorted.length === 1 ? "item" : "items"} complete`,
+  };
+}
+
+/** A failed refresh with Retry, or a note while older task history pages in. */
+function TodoNotice({
+  error,
+  truncated,
+  onRetry,
+}: {
+  error: boolean;
+  truncated: boolean;
+  onRetry: () => void;
+}) {
+  if (!error && !truncated) return null;
+  return (
+    <output className="rpiv-todo-notice">
+      {error ? (
+        <>
+          Could not refresh tasks
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="h-auto p-0 text-xs"
+            {...KEEP_COMPOSER_FOCUS}
+            onClick={() => onRetry()}
+          >
+            Retry
+          </Button>
+        </>
+      ) : (
+        "Loading task history…"
+      )}
+    </output>
+  );
+}
+
 export function TodoBanner() {
   const composer = useComposer();
   const threadId = threadIdFromScope(composer.scope);
@@ -361,13 +410,7 @@ function ThreadTodoBanner({ threadId, running }: { threadId: string; running: bo
   // real tasks arrive.
   if (sorted.length === 0) return null;
 
-  const completed = sorted.filter((item) => item.status === "completed").length;
-  const current = sorted.find((item) => item.status === "in_progress");
-  const currentLabel = current ? current.activeForm || current.text : null;
-  const counts = `${completed}/${sorted.length} complete`;
-  const aria = currentLabel
-    ? `${completed} of ${sorted.length} items complete, now ${currentLabel}`
-    : `${completed} of ${sorted.length} ${sorted.length === 1 ? "item" : "items"} complete`;
+  const { counts, currentLabel, aria } = todoSummary(sorted);
 
   return (
     <div className="rpiv-todo-card min-h-8 overflow-hidden">
@@ -399,26 +442,8 @@ function ThreadTodoBanner({ threadId, running }: { threadId: string; running: bo
           />
         </button>
       </div>
-      {connection === "connected" && (error || snapshot?.truncated) ? (
-        <output className="rpiv-todo-notice">
-          {error ? (
-            <>
-              Could not refresh tasks
-              <Button
-                type="button"
-                variant="link"
-                size="sm"
-                className="h-auto p-0 text-xs"
-                {...KEEP_COMPOSER_FOCUS}
-                onClick={() => refresh()}
-              >
-                Retry
-              </Button>
-            </>
-          ) : (
-            "Loading task history…"
-          )}
-        </output>
+      {connection === "connected" ? (
+        <TodoNotice error={error} truncated={snapshot?.truncated === true} onRetry={refresh} />
       ) : null}
       <section
         id={bodyId}
