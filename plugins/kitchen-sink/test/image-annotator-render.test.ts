@@ -110,3 +110,19 @@ test("nothing to draw draws nothing", () => {
   drawAnnotations(context, [], IMAGE, measure);
   expect(drawn).toEqual([]);
 });
+
+test("the PNG draws rectangles, then text, then pins, as the editor stacks them", () => {
+  const { context, drawn } = recordingContext();
+  const shapes: Shape[] = [
+    { id: "p", kind: "pin", color: "blue", x: 100, y: 100, comment: "" },
+    { id: "t", kind: "text", color: "green", x: 10, y: 10, text: "Hi" },
+    { id: "r", kind: "rect", color: "yellow", x: 80, y: 80, width: 60, height: 60 },
+  ];
+  drawAnnotations(context, shapes, IMAGE, measure);
+  const rect = drawn.findIndex(({ op }) => op === "strokeRect");
+  const text = drawn.findIndex(({ op, args }) => op === "fillText" && args[0] === "Hi");
+  const pin = drawn.findIndex(({ op }) => op === "arc");
+  expect(rect).toBeGreaterThanOrEqual(0);
+  expect(rect).toBeLessThan(text);
+  expect(text).toBeLessThan(pin);
+});

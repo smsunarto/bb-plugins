@@ -20,11 +20,13 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button.tsx";
 import { Field, FieldLabel } from "../components/ui/field.tsx";
+import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
 import { Icon } from "../components/ui/icon.tsx";
 import { Separator } from "../components/ui/separator.tsx";
 import { Spinner } from "../components/ui/spinner.tsx";
@@ -69,6 +71,7 @@ import {
 } from "./request.ts";
 import { sendAnnotation } from "./send.ts";
 import { shapeFor, Stage, type StageIntent, type Tool } from "./Stage.tsx";
+import { releaseTextBoxHistory, TextBox, type TextBoxRequest } from "./TextBox.tsx";
 import { isTyping } from "./typing.ts";
 
 type ThreadComposer = PluginComposerApi & { scope: { kind: "thread"; threadId: string } };
@@ -177,7 +180,7 @@ function useEditor(image: Size | null) {
   const [color, setColor] = useState<ColorId>("red");
   const [selectedId, select] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
-  /** A text or pin just placed, whose field takes focus once it renders. */
+  /** A text or pin just placed, whose field (or, on a phone, the text box) takes focus. */
   const [fresh, setFresh] = useState<string | null>(null);
 
   const shapes = useMemo(
@@ -250,6 +253,28 @@ function useEditor(image: Size | null) {
     [flush],
   );
 
+  /** A field's new value as one undo step, as a blur commits typing; emptied text is removed. */
+  const commitValue = useCallback(
+    (id: string, value: string) => {
+      flush();
+      const { image: size } = latest.current;
+      const shape = history.present.find((candidate) => candidate.id === id);
+      if (shape?.kind === "text" && !value.trim()) {
+        dispatch({ type: "delete", id });
+        return;
+      }
+      dispatch({
+        type: "change",
+        id,
+        change: (current) => {
+          const next = withValue(current, value);
+          return size ? clampShape(next, size, canvasMeasure) : next;
+        },
+      });
+    },
+    [flush, history.present],
+  );
+
   const remove = useCallback(
     (id: string) => {
       flush();
@@ -288,6 +313,7 @@ function useEditor(image: Size | null) {
     selected,
     select,
     remove,
+    commitValue,
     onIntent,
     pending,
     setPending,
@@ -358,6 +384,10 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
   const [sending, setSending] = useState<AbortController | null>(null);
   const keys = useEditorKeys(editor, prompt);
   const sentTo = useRef<PluginComposerApi | null>(null);
+  /** On a phone, typing happens in a full-screen text box, never over the image and the sheet. */
+  const phone = usePointerCoarse();
+  const root = useRef<HTMLDivElement>(null);
+  const textBox = useTextBox(editor, phone, root);
   const name = imageName(request.src, request.alt, location.href);
 
   // Closing (Cancel, Escape, another image) stops an add still in flight.
@@ -420,7 +450,11 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
           }}
           // Only Cancel, Esc and Add close the editor; a stray press outside it keeps the work.
           onInteractOutside={(event) => event.preventDefault()}
-          onEscapeKeyDown={keys.onEscape}
+          onEscapeKeyDown={(event) => {
+            if (!textBox.open) return keys.onEscape(event);
+            event.preventDefault();
+            textBox.close();
+          }}
           onKeyDown={keys.onKeyDown}
           onCloseAutoFocus={(event) => {
             // After Add to composer, the caret goes to the composer, not back to the thumbnail.
@@ -428,12 +462,16 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
             event.preventDefault();
             sentTo.current.focus();
           }}
-          // bb sets --bb-shell-height to the visual viewport while a phone keyboard is open.
-          ref={markKeyboardOpen}
-          className="group/annotator fixed inset-x-0 top-0 z-50 flex h-[var(--bb-shell-height,100dvh)] flex-col bg-background text-foreground outline-none"
+          ref={root}
+          // bb sets --bb-shell-height to the space above a phone keyboard, which the text box fills.
+          className="fixed inset-x-0 top-0 z-50 flex h-[var(--bb-shell-height,100dvh)] flex-col bg-background text-foreground outline-none"
         >
           <DialogPrimitive.Title className="sr-only">Annotate {name}</DialogPrimitive.Title>
-          <header className="flex shrink-0 flex-col gap-2 border-b border-border pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] min-[900px]:flex-row min-[900px]:items-center min-[900px]:gap-4">
+          {/* The text box covers the editor; nothing behind it takes focus or clicks. */}
+          <header
+            inert={textBox.open || undefined}
+            className="flex shrink-0 flex-col gap-2 border-b border-border pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] min-[900px]:flex-row min-[900px]:items-center min-[900px]:gap-4"
+          >
             <div className="flex min-w-0 items-center gap-2 min-[900px]:order-last min-[900px]:ml-auto">
               <Button
                 variant="outline"
@@ -462,62 +500,104 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
               Press Esc again or Cancel to discard your annotations.
             </p>
           ) : null}
-          <div className="flex min-h-0 flex-1 flex-col min-[900px]:flex-row">
-            {/* While a phone keyboard is open the image may shrink away and the sheet grows, so the
-                focused field has room. Both follow the shell's height only, never focus: a press
-                can't move the image. */}
-            <div className="flex min-h-16 min-w-0 flex-1 bg-surface-recessed p-3 group-data-keyboard/annotator:min-h-0 group-data-keyboard/annotator:p-0 min-[900px]:p-6">
+          <div
+            inert={textBox.open || undefined}
+            className="flex min-h-0 flex-1 flex-col min-[900px]:flex-row"
+          >
+            <div className="flex min-h-16 min-w-0 flex-1 bg-surface-recessed p-3 min-[900px]:p-6">
               <StageArea loaded={loaded} alt={request.alt} editor={editor} />
             </div>
             <aside
-              ref={keepFocusedFieldInView}
               aria-label="Comments and prompt"
-              className="flex shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-t border-border pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))] max-[899px]:max-h-[45%] max-[899px]:group-data-keyboard/annotator:max-h-[max(75%,min(100%,10rem))] min-[900px]:w-80 min-[900px]:border-t-0 min-[900px]:border-l min-[900px]:p-4"
+              className="flex shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-t border-border pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))] max-[899px]:max-h-[45%] min-[900px]:w-80 min-[900px]:border-t-0 min-[900px]:border-l min-[900px]:p-4"
             >
               {editor.selected?.kind === "text" ? (
-                <TextField editor={editor} shape={editor.selected} />
+                <TextField editor={editor} shape={editor.selected} edit={textBox.edit} />
               ) : null}
-              <Comments editor={editor} />
-              <PromptField value={prompt} onChange={setPrompt} />
+              <Comments editor={editor} edit={textBox.edit} />
+              <PromptField
+                value={prompt}
+                onChange={setPrompt}
+                edit={
+                  textBox.edit &&
+                  ((opener) =>
+                    textBox.edit?.(
+                      {
+                        label: "Prompt",
+                        value: prompt,
+                        maxLength: MAX_PROMPT_LENGTH,
+                        placeholder: PROMPT_PLACEHOLDER,
+                        save: setPrompt,
+                      },
+                      opener,
+                    ))
+                }
+              />
             </aside>
           </div>
+          {textBox.request ? <TextBox request={textBox.request} onClose={textBox.close} /> : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   );
 }
 
-/**
- * Marks the editor `data-keyboard` while a phone keyboard is open: bb then shrinks the shell, so
- * the editor is well short of the window. Its height follows the shell only, so neither focus
- * nor a press can change the layout this drives.
- */
-function markKeyboardOpen(editor: HTMLElement | null) {
-  if (!editor) return;
-  const view = editor.ownerDocument.defaultView;
-  if (!view) return;
-  const observer = new ResizeObserver(([entry]) => {
-    if (entry)
-      editor.toggleAttribute("data-keyboard", view.innerHeight - entry.contentRect.height > 80);
-  });
-  observer.observe(editor);
-  return () => observer.disconnect();
-}
+/** Opens the text box for a field, and gives focus back to `opener` when it closes. */
+type EditInTextBox = (request: TextBoxRequest, opener: HTMLElement | null) => void;
 
 /**
- * Keeps the focused field visible whenever the sheet resizes, as when a phone keyboard opens
- * and bb updates --bb-shell-height. Focus never resizes the sheet: that would move the image
- * under a press that leaves a field.
+ * The phone's text box: which field it edits, and the field to give focus back to. A mark just
+ * placed opens it at once, as a desktop focuses the mark's field. Null `edit` off phones.
  */
-function keepFocusedFieldInView(sheet: HTMLElement | null) {
-  if (!sheet) return;
-  const observer = new ResizeObserver(() => {
-    const focused = sheet.ownerDocument.activeElement;
-    if (focused instanceof HTMLElement && sheet.contains(focused))
-      focused.scrollIntoView({ block: "nearest" });
-  });
-  observer.observe(sheet);
-  return () => observer.disconnect();
+function useTextBox(editor: Editor, phone: boolean, root: RefObject<HTMLElement | null>) {
+  const [opened, setOpened] = useState<TextBoxRequest | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const { fresh, setFresh, shapes, commitValue } = editor;
+  useEffect(() => releaseTextBoxHistory, []);
+  const placed = phone && fresh !== null ? shapes.find((shape) => shape.id === fresh) : undefined;
+  const request =
+    opened ??
+    (placed?.kind === "text" || placed?.kind === "pin"
+      ? fieldRequest(placed, pinNumbers(shapes).get(placed.id) ?? 0, commitValue, true)
+      : null);
+
+  const edit = useCallback<EditInTextBox>((next, from) => {
+    opener.current = from;
+    setOpened(next);
+  }, []);
+
+  const close = useCallback(() => {
+    setOpened(null);
+    setFresh(null);
+    const from = opener.current;
+    opener.current = null;
+    // Back to the field that opened it, else to the editor, so its shortcuts keep working.
+    requestAnimationFrame(() => {
+      if (from?.isConnected) from.focus();
+      else root.current?.focus();
+    });
+  }, [root, setFresh]);
+
+  return { open: request !== null, request, edit: phone ? edit : null, close };
+}
+
+/** The text box request for a mark's text or comment. */
+function fieldRequest(
+  shape: TextShape | PinShape,
+  number: number,
+  commit: (id: string, value: string) => void,
+  placed = false,
+): TextBoxRequest {
+  const save = (value: string) => commit(shape.id, value);
+  return shape.kind === "text"
+    ? { label: "Text", value: shape.text, maxLength: MAX_TEXT_LENGTH, selectAll: placed, save }
+    : {
+        label: `Comment ${number}`,
+        value: shape.comment,
+        maxLength: MAX_COMMENT_LENGTH,
+        placeholder: "Comment",
+        save,
+      };
 }
 
 function StageArea({ loaded, alt, editor }: { loaded: Loaded; alt: string; editor: Editor }) {
@@ -558,24 +638,55 @@ function StageArea({ loaded, alt, editor }: { loaded: Loaded; alt: string; edito
 const rowsFor = (value: string) => Math.min(6, Math.max(2, value.split("\n").length));
 
 /** A text or comment field: shows `pending` while typing, commits on blur (and before any other edit). */
+/**
+ * On a phone a field only shows its text: a tap opens the text box, so no keyboard rises over
+ * the image. Read-only, it still reads and focuses as the field it is.
+ */
+const textBoxProps = (open: (opener: HTMLElement) => void) => ({
+  readOnly: true,
+  inputMode: "none" as const,
+  onClick: (event: { currentTarget: HTMLElement }) => open(event.currentTarget),
+  onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    open(event.currentTarget);
+  },
+});
+
+/** A text or comment field: shows `pending` while typing, commits on blur (and before any other edit). */
 function ShapeField({
   editor,
   shape,
+  number = 0,
   label,
   value,
   placeholder,
   maxLength,
-  className,
+  edit,
 }: {
   editor: Editor;
   shape: TextShape | PinShape;
+  number?: number;
   label: string;
   value: string;
   placeholder?: string;
   maxLength: number;
-  className?: string;
+  edit: EditInTextBox | null;
 }) {
-  const { setPending, flush, fresh, setFresh, select } = editor;
+  const { setPending, flush, fresh, setFresh, select, commitValue } = editor;
+  const className = "max-h-40 min-h-11 resize-none [field-sizing:content] pointer-coarse:text-base";
+  if (edit)
+    return (
+      <Textarea
+        aria-label={label}
+        value={value}
+        rows={rowsFor(value)}
+        placeholder={placeholder}
+        className={className}
+        onFocus={() => select(shape.id)}
+        {...textBoxProps((opener) => edit(fieldRequest(shape, number, commitValue), opener))}
+      />
+    );
   return (
     <Textarea
       aria-label={label}
@@ -588,10 +699,7 @@ function ShapeField({
         node.focus();
         node.select();
       }}
-      className={cn(
-        "max-h-40 min-h-11 scroll-my-6 resize-none [field-sizing:content] pointer-coarse:text-base",
-        className,
-      )}
+      className={className}
       onFocus={() => {
         setFresh(null);
         select(shape.id);
@@ -604,7 +712,15 @@ function ShapeField({
   );
 }
 
-function TextField({ editor, shape }: { editor: Editor; shape: TextShape }) {
+function TextField({
+  editor,
+  shape,
+  edit,
+}: {
+  editor: Editor;
+  shape: TextShape;
+  edit: EditInTextBox | null;
+}) {
   return (
     <Field className="gap-1.5">
       <FieldLabel className="text-xs text-muted-foreground">Text</FieldLabel>
@@ -614,12 +730,25 @@ function TextField({ editor, shape }: { editor: Editor; shape: TextShape }) {
         label="Text"
         value={shape.text}
         maxLength={MAX_TEXT_LENGTH}
+        edit={edit}
       />
     </Field>
   );
 }
 
-function PromptField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+const MAX_PROMPT_LENGTH = 4000;
+const PROMPT_PLACEHOLDER = "What should the agent do?";
+
+function PromptField({
+  value,
+  onChange,
+  edit,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  /** On a phone, opens the text box for the prompt. */
+  edit: ((opener: HTMLElement) => void) | null;
+}) {
   const id = useId();
   return (
     <Field className="gap-1.5">
@@ -630,16 +759,21 @@ function PromptField({ value, onChange }: { value: string; onChange: (value: str
         id={id}
         value={value}
         rows={rowsFor(value)}
-        maxLength={4000}
-        onChange={(event) => onChange(event.currentTarget.value)}
-        placeholder="What should the agent do?"
-        className="max-h-40 min-h-16 scroll-my-6 resize-none [field-sizing:content] pointer-coarse:text-base"
+        maxLength={MAX_PROMPT_LENGTH}
+        placeholder={PROMPT_PLACEHOLDER}
+        className="max-h-40 min-h-16 resize-none [field-sizing:content] pointer-coarse:text-base"
+        {...(edit
+          ? textBoxProps(edit)
+          : {
+              onChange: (event: { currentTarget: HTMLTextAreaElement }) =>
+                onChange(event.currentTarget.value),
+            })}
       />
     </Field>
   );
 }
 
-function Comments({ editor }: { editor: Editor }) {
+function Comments({ editor, edit }: { editor: Editor; edit: EditInTextBox | null }) {
   const pins = pinsOf(editor.shapes);
   const numbers = pinNumbers(editor.shapes);
   return (
@@ -658,6 +792,7 @@ function Comments({ editor }: { editor: Editor }) {
               pin={pin}
               number={numbers.get(pin.id) ?? 0}
               selected={pin.id === editor.selected?.id}
+              edit={edit}
             />
           ))}
         </ol>
@@ -676,11 +811,13 @@ function PinRow({
   pin,
   number,
   selected,
+  edit,
 }: {
   editor: Editor;
   pin: PinShape;
   number: number;
   selected: boolean;
+  edit: EditInTextBox | null;
 }) {
   return (
     <li className={cn("flex items-start gap-2 rounded-md p-1", selected && "bg-muted")}>
@@ -689,10 +826,12 @@ function PinRow({
         <ShapeField
           editor={editor}
           shape={pin}
+          number={number}
           label={`Comment ${number}`}
           value={pin.comment}
           placeholder="Comment"
           maxLength={MAX_COMMENT_LENGTH}
+          edit={edit}
         />
       </div>
       <Button

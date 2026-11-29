@@ -172,9 +172,9 @@ export const Stage = memo(function Stage({
     }
     if (!next) return;
     if (event.pointerType !== "mouse") {
-      // A tap's compatibility mouse events would collapse the selection in the field a new mark
-      // focuses, so typing appended to "Text". Move focus to the editor as a mouse press does:
-      // that closes a phone keyboard and keeps the editor's shortcuts working.
+      // A tap's compatibility mouse events would collapse the selection in the text box a new
+      // mark opens, so typing appended to "Text". Move focus to the editor as a mouse press does,
+      // so its shortcuts keep working on a tablet with a keyboard.
       event.preventDefault();
       event.currentTarget.closest<HTMLElement>('[role="dialog"]')?.focus();
     }
