@@ -29,13 +29,24 @@ export function ShareIcon({ className }: { className?: string }) {
 }
 
 /**
+ * How long a share may stay unsettled before a tap is accepted again. A bridge
+ * request lost while the app was backgrounded would otherwise block Share until
+ * the component remounts; an open share sheet covers the button meanwhile.
+ */
+export const SHARE_PENDING_TIMEOUT_MS = 10_000;
+
+/**
  * Resolve a share handler once per mount and fit `payload` once. Returns `null`
  * when sharing is unavailable or `payload` has neither text nor an http(s) URL.
- * Ignores a second tap while a share request is still pending.
+ * Ignores a second tap while a share request is still pending, for at most
+ * `SHARE_PENDING_TIMEOUT_MS`.
  */
 export function useShareAction(payload: SharePayload | null | undefined): (() => void) | null {
   const available = React.useMemo(() => canShare(), []);
-  const pendingRef = React.useRef(false);
+  // The pending share's token; a late settle from an earlier, timed-out share must not clear it.
+  const pendingRef = React.useRef<object | null>(null);
+  const timerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  React.useEffect(() => () => clearTimeout(timerRef.current), []);
   const fitted = React.useMemo(
     () => (available && payload ? fitSharePayload(payload) : null),
     [available, payload],
@@ -45,11 +56,16 @@ export function useShareAction(payload: SharePayload | null | undefined): (() =>
       fitted === null
         ? null
         : () => {
-            if (pendingRef.current) return;
-            pendingRef.current = true;
-            void share(fitted).finally(() => {
-              pendingRef.current = false;
-            });
+            if (pendingRef.current !== null) return;
+            const token = {};
+            const release = () => {
+              if (pendingRef.current !== token) return;
+              pendingRef.current = null;
+              clearTimeout(timerRef.current);
+            };
+            pendingRef.current = token;
+            timerRef.current = setTimeout(release, SHARE_PENDING_TIMEOUT_MS);
+            void share(fitted).finally(release);
           },
     [fitted],
   );
