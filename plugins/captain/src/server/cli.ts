@@ -7,6 +7,7 @@ import { driveReadCommand, driveWriteCommand } from "./commands/drive.ts";
 import { iconCommand } from "./commands/icon.ts";
 import { newCommand } from "./commands/new.ts";
 import { dispatchCommand } from "./commands/dispatch.ts";
+import { milestoneCommand, reportCommand } from "./commands/report.ts";
 import { repoAddCommand, repoRemoveCommand } from "./commands/repo.ts";
 import {
   routineAddCommand,
@@ -20,6 +21,7 @@ import {
   routineUpdateCommand,
 } from "./commands/routine.ts";
 import { statusCommand } from "./commands/status.ts";
+import { taskShowCommand, taskStatusCommand } from "./commands/task.ts";
 import { tellCommand } from "./commands/tell.ts";
 import { verdictCommand } from "./commands/verdict.ts";
 
@@ -40,6 +42,10 @@ export function captainCli(deps: CommandDeps) {
       release: releaseCommand(deps),
       dispatch: dispatchCommand(deps),
       verdict: verdictCommand(deps),
+      report: reportCommand(deps),
+      milestone: milestoneCommand(deps),
+      "task show": taskShowCommand(deps),
+      "task status": taskStatusCommand(deps),
       tell: tellCommand(deps),
       ask: askCommand(deps),
       "ask resolve": askResolveCommand(deps),

@@ -22,10 +22,11 @@ import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { recordCrewTasks } from "./owners.ts";
+import { retryReports } from "./reports.ts";
 
 /**
- * The background check: one pass a minute while any Captain has live crew or
- * an answer still being retried, otherwise idle until a Captain gains a child.
+ * The background check: one pass a minute while any Captain has live crew, or
+ * an answer or report wake still being retried, otherwise idle until a Captain gains a child.
  * A pass wakes a Captain once per stall, retries undelivered answers, tells
  * live Captain and crew threads about edits to their instruction files, and
  * sends the once-only pushes. Every once-only effect is claimed in `notices`
@@ -122,6 +123,10 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
 
   async function runPass(signal: AbortSignal | undefined): Promise<PassResult> {
     signal?.throwIfAborted();
+    // Wakes of `bb captain report` reports a send missed, first, so a report
+    // that turns undeliverable gets its push in this same pass.
+    await retryReports(deps, signal);
+    signal?.throwIfAborted();
     const captains = deps.store
       .liveCaptains()
       .map(({ archivedAt: _archived, ...captain }) => captain);
@@ -161,6 +166,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
       deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0 ||
+      deps.store.owesReports() ||
       deps.issues.owesMirrors() ||
       deps.issues.owesCarries();
     return { busy, skipped };
