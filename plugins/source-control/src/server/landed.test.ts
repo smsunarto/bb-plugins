@@ -42,16 +42,13 @@ function setup(reply: string | null, state: "merged" | "open" = "merged") {
     bb,
     store,
     now: () => 2_000,
-    standingDown: () => false,
     read: async () => ({ ok: false, reason: "away", message: "away" }),
   });
-  let standingDown = false;
   const landed = createLanded({
     bb,
     store,
     watcher,
     now: () => 2_000,
-    standingDown: () => standingDown,
     read: async (login) => {
       reads.push(login);
       return { ok: true, login: "scott", value: landedAs(state) };
@@ -63,9 +60,6 @@ function setup(reply: string | null, state: "merged" | "open" = "merged") {
     titles,
     reads,
     store,
-    standDown: () => {
-      standingDown = true;
-    },
   };
 }
 
@@ -103,10 +97,6 @@ test("a directive in a code fence, in a sentence, or from the tool registers not
     await world.landed.replied("thr_a", world.reply);
     expect(world.reads, String(reply)).toEqual([]);
   }
-  const standing = setup(LINE);
-  standing.standDown();
-  await standing.landed.replied("thr_a", standing.reply);
-  expect(standing.reads).toEqual([]);
 });
 
 test("the hand-written list is the reply's last own-line directive", () => {

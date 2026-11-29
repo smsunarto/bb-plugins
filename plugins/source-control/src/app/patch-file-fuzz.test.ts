@@ -10,7 +10,6 @@ import { join, relative } from "node:path";
 import { brotliDecompressSync } from "node:zlib";
 import { expect, test } from "vitest";
 import { readPatchFile } from "../core/patch-file.ts";
-import { readStrict } from "../core/patch-strict.ts";
 import { parsePatch } from "./file-cards.tsx";
 import { MAX_PATCH_BYTES, NOT_UTF8, readCapped, undrawableFile } from "./patch-file-opener.tsx";
 
@@ -346,29 +345,13 @@ function drawnList(text: string) {
   );
 }
 
-/** The strict reading's list in the same terms, each path checked against the names its record gives. */
-function strictList(text: string, paths: readonly string[]) {
-  const strict = readStrict(text);
-  if (!strict.strict) return null;
-  return strict.files.map((file, index) => {
-    const path = paths[index] ?? "";
-    const named = file.names.some((name) => name === path || name.endsWith(`/${path}`));
-    return {
-      subject: strict.commits.find((commit) => commit.start === file.commit)?.subject ?? null,
-      path: named ? path : `not named in ${JSON.stringify(file.names)}`,
-      additions: file.additions,
-      deletions: file.deletions,
-    };
-  });
-}
-
 test("every fixture that should draw does, as it is", () => {
   const text = corpus.filter(({ text }) => drawnList(text) === null).map(({ name }) => name);
   expect(new Set(text.map((name) => relative(".", name)))).toEqual(TEXT_CONTROLS);
 });
 
 test.each(corpus.map(({ name, text }) => [relative(".", name), text] as const))(
-  "%s: no variation draws anything but what a strict reading lists",
+  "%s: every variation either reads as text or draws faithfully",
   (name, text) => {
     let draws = 0;
     for (const [variation, change] of VARIATIONS) {
@@ -376,12 +359,6 @@ test.each(corpus.map(({ name, text }) => [relative(".", name), text] as const))(
       const drawn = drawnList(changed);
       if (drawn === null) continue;
       draws++;
-      expect(drawn, `${name}, ${variation}`).toEqual(
-        strictList(
-          changed,
-          drawn.map(({ path }) => path),
-        ),
-      );
       try {
         checkFaithful(changed);
       } catch (error) {

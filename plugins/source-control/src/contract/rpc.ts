@@ -36,7 +36,6 @@ import {
   checkoutStatusSchema,
   checkoutTargetSchema,
 } from "../core/checkout-reads.ts";
-import { importReportSchema } from "../core/cutover.ts";
 import { landedSchema, landedTargetSchema, prRefSchema, prWatchViewSchema } from "../core/watch.ts";
 import { guideViewSchema } from "../core/guide.ts";
 import {
@@ -449,17 +448,6 @@ export const sourceControlContract = defineRpcContract({
   openAskAsThread: {
     input: z.object({ key: changeKeySchema }).strict(),
     output: askResultSchema,
-  },
-  /**
-   * The cutover: imports what the old code-review and gitbutler plugins keep
-   * in their own storage, through their read-only exports. Idempotent by
-   * natural key; safe to run twice and to resume. Never writes to them.
-   */
-  importFromOldPlugins: {
-    experimental_description:
-      "Import review instructions, viewed marks, pull request watches and landed records from the old code-review and gitbutler plugins. Idempotent; reports counts per kind.",
-    input: z.object({}).strict(),
-    output: importReportSchema,
   },
   /**
    * An old `::code-review` card's target as a Change, keyed by

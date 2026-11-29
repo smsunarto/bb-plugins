@@ -18,8 +18,8 @@ export const checkoutId = (placement: { hostId: string; path: string }) =>
 
 const GONE = Symbol("host gone");
 
-/** The SDK's `BbHttpError` carries the HTTP status: 404 is bb's `host_not_found`. */
-function isNotFound(error: unknown): boolean {
+/** The SDK's `BbHttpError` carries the HTTP status: 404 is bb's not-found error. */
+export function isNotFound(error: unknown): boolean {
   return typeof error === "object" && error !== null && "status" in error && error.status === 404;
 }
 

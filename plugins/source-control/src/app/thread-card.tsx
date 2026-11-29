@@ -11,10 +11,10 @@ import {
   experimental_useRpcMutation as useRpcMutation,
   useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { EmptyState } from "./components/ui/empty-state.tsx";
-import { describeProblem } from "../core/change.ts";
-import { canShip, hasWork, summarize } from "../core/status.ts";
+import { describeProblem, type ThreadChange } from "../core/change.ts";
+import { canShip, hasWork, summarize, type ChangeSummary } from "../core/status.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { CardNote, CardSkeleton, ChangeCard, useSeen } from "./chat-card.tsx";
@@ -125,27 +125,84 @@ export function OwnChangeCard({
   );
 }
 
-export function ThreadCard({ threadId }: { threadId: string }) {
-  const root = useRef<HTMLDivElement>(null);
-  const visible = useSeen(root);
-  const connection = useRealtimeConnectionState();
-  const keys = useMemo(() => [threadId], [threadId]);
-  // The composer strip's read of the same thread: one read serves both.
-  const query = useRpcKeyedQuery({
-    contract: sourceControlContract,
-    method: "changeForThread",
-    keys,
-    enabled: visible,
-  });
-  const ship = useShipThread(threadId);
-  const row = query.data?.[threadId];
+/** The card when the read cannot be drawn as work: why, or a placeholder while it loads. */
+function UnreadCard({
+  row,
+  offline,
+  error,
+  errorPrefix,
+  retry,
+}: {
+  row: Extract<ThreadChange, { state: "checkout" }> | undefined;
+  offline: boolean;
+  error: Error | null;
+  errorPrefix: string;
+  retry: () => void;
+}) {
+  if (row?.local.problem) {
+    return (
+      <CardNote testId="sc-card-failed">
+        <AlertDescription>
+          {offline ? "Offline." : describeProblem(row.local.problem)}
+        </AlertDescription>
+      </CardNote>
+    );
+  }
+  if (error && !row) {
+    return (
+      <CardNote testId="sc-card-failed">
+        <AlertDescription>
+          {errorPrefix} {error.message}
+        </AlertDescription>
+        <div>
+          <CompactButton size="sm" variant="outline" onClick={retry}>
+            Try again
+          </CompactButton>
+        </div>
+      </CardNote>
+    );
+  }
+  return <CardSkeleton />;
+}
+
+/** Shared state-shell for ThreadCard and CheckoutCard: ChangeCard, hidden, none, summary, or unread. */
+export function WorkCardShell({
+  root,
+  threadId,
+  row,
+  reviewable = true,
+  hideWhenUncommittedOnly,
+  noneReason,
+  renderSummary,
+  ship,
+  error,
+  errorPrefix,
+  retry,
+  shellClassName,
+}: {
+  root: RefObject<HTMLDivElement | null>;
+  threadId: string;
+  row: ThreadChange | undefined;
+  reviewable?: boolean;
+  hideWhenUncommittedOnly: (
+    summary: ChangeSummary,
+    checkout: Extract<ThreadChange, { state: "checkout" }> | undefined,
+  ) => boolean;
+  noneReason: (reason: string) => string;
+  renderSummary: (
+    summary: ChangeSummary,
+    checkout: Extract<ThreadChange, { state: "checkout" }> | undefined,
+    offline: boolean,
+  ) => ReactNode;
+  ship: ReturnType<typeof useShipThread>;
+  error: Error | null;
+  errorPrefix: string;
+  retry: () => void;
+  shellClassName?: string;
+}) {
+  const offline = useRealtimeConnectionState() !== "connected";
   const summary = summarize(row);
-  let body: ReactNode;
-  if (row?.state === "none")
-    body = <Quiet testId="sc-card-none">This thread has no checkout to show changes from.</Quiet>;
-  // A thread with a branch is that Change's card, which brings its own frame and reads. A branch
-  // with no commits yet, such as a checked-out main, has nothing to review: only files to ship.
-  else if (summary?.key && hasWork(summary))
+  if (summary?.key && hasWork(summary) && reviewable) {
     return (
       <div ref={root} data-bb-plugin="source-control" className="flex w-full min-w-0">
         <ChangeCard
@@ -156,40 +213,64 @@ export function ThreadCard({ threadId }: { threadId: string }) {
         />
       </div>
     );
+  }
+  const checkout = row?.state === "checkout" ? row : undefined;
   // Only uncommitted files: no Change to show yet. The root stays to keep the read live.
-  else if (summary && summary.uncommitted > 0)
+  if (summary && hideWhenUncommittedOnly(summary, checkout)) {
     return <div ref={root} data-bb-plugin="source-control" data-testid="sc-card-hidden" />;
-  else if (summary)
+  }
+  let body: ReactNode;
+  if (row?.state === "none") body = <Quiet testId="sc-card-none">{noneReason(row.reason)}</Quiet>;
+  else if (summary) body = renderSummary(summary, checkout, offline);
+  else
     body = (
-      <Quiet testId="sc-card-clean">
-        Nothing left to ship: this thread's checkout is clean and has no commits of its own.
-      </Quiet>
+      <UnreadCard
+        row={checkout}
+        offline={offline}
+        error={error}
+        errorPrefix={errorPrefix}
+        retry={retry}
+      />
     );
-  else if (row?.state === "checkout" && row.local.problem)
-    body = (
-      <CardNote testId="sc-card-failed">
-        <AlertDescription>
-          {connection === "connected" ? describeProblem(row.local.problem) : "Offline."}
-        </AlertDescription>
-      </CardNote>
-    );
-  else if (query.error && !row)
-    body = (
-      <CardNote testId="sc-card-failed">
-        <AlertDescription>
-          Couldn't read this thread's changes. {query.error.message}
-        </AlertDescription>
-        <div>
-          <CompactButton size="sm" variant="outline" onClick={() => void query.refetch()}>
-            Try again
-          </CompactButton>
-        </div>
-      </CardNote>
-    );
-  else body = <CardSkeleton />;
   return (
-    <div ref={root} data-bb-plugin="source-control" className="@container my-2 flex w-full min-w-0">
+    <div
+      ref={root}
+      data-bb-plugin="source-control"
+      className={cx("@container my-2 flex w-full min-w-0", shellClassName)}
+    >
       {body}
     </div>
+  );
+}
+
+export function ThreadCard({ threadId }: { threadId: string }) {
+  const root = useRef<HTMLDivElement>(null);
+  const visible = useSeen(root);
+  const keys = useMemo(() => [threadId], [threadId]);
+  // The composer strip's read of the same thread: one read serves both.
+  const query = useRpcKeyedQuery({
+    contract: sourceControlContract,
+    method: "changeForThread",
+    keys,
+    enabled: visible,
+  });
+  const ship = useShipThread(threadId);
+  return (
+    <WorkCardShell
+      root={root}
+      threadId={threadId}
+      row={query.data?.[threadId]}
+      hideWhenUncommittedOnly={(summary) => summary.uncommitted > 0}
+      noneReason={() => "This thread has no checkout to show changes from."}
+      renderSummary={() => (
+        <Quiet testId="sc-card-clean">
+          Nothing left to ship: this thread's checkout is clean and has no commits of its own.
+        </Quiet>
+      )}
+      ship={ship}
+      error={query.error ?? null}
+      errorPrefix="Couldn't read this thread's changes."
+      retry={() => void query.refetch()}
+    />
   );
 }

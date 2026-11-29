@@ -603,9 +603,33 @@ function reviewTables(db: Database) {
   };
 }
 
-export function openStore(bb: BbPluginApi) {
-  const db: Database = bb.storage.database();
-  bb.storage.migrate(db, MIGRATIONS);
+function inboxTables(db: Database) {
+  const getInbox = db.prepare<[string], { json: string }>(
+    `SELECT json FROM inbox_facet WHERE login = ?`,
+  );
+  const putInbox = db.prepare(
+    `INSERT INTO inbox_facet (login, json) VALUES (?, ?) ON CONFLICT (login) DO UPDATE SET json = excluded.json`,
+  );
+  const EMPTY_ROWS: SourceRows = { read: null, problem: null };
+  const inbox = (login: string): SourceRows => {
+    const row = getInbox.get(login);
+    return (row && parsed(sourceRowsSchema, row.json)) ?? EMPTY_ROWS;
+  };
+  const sameRows = (before: SourceRows, after: SourceRows) =>
+    JSON.stringify([before.read?.rows ?? null, before.problem]) ===
+    JSON.stringify([after.read?.rows ?? null, after.problem]);
+
+  return {
+    inbox,
+    setInbox(login: string, rows: SourceRows): boolean {
+      const changed = !sameRows(inbox(login), rows);
+      putInbox.run(login, JSON.stringify(rows));
+      return changed;
+    },
+  };
+}
+
+function placementTables(db: Database) {
   const getPlacement = db.prepare<[string], { json: string }>(
     `SELECT json FROM thread_placement WHERE thread_id = ?`,
   );
@@ -637,22 +661,6 @@ export function openStore(bb: BbPluginApi) {
     `INSERT INTO local_facet (host_id, path, json) VALUES (?, ?, ?)
      ON CONFLICT (host_id, path) DO UPDATE SET json = excluded.json`,
   );
-  const getForge = db.prepare<[string], { json: string }>(
-    `SELECT json FROM forge_facet WHERE change_key = ?`,
-  );
-  const forgeForBranch = db.prepare<[string, string, string], { change_key: string; json: string }>(
-    `SELECT change_key, json FROM forge_facet
-     WHERE ${FORGE_GITHUB_KEY} AND ${FORGE_BRANCH} = ? AND change_key >= ? AND change_key < ?`,
-  );
-  const putForge = db.prepare(
-    `INSERT INTO forge_facet (change_key, json) VALUES (?, ?) ON CONFLICT (change_key) DO UPDATE SET json = excluded.json`,
-  );
-  const getChecks = db.prepare<[string], { json: string }>(
-    `SELECT json FROM checks_facet WHERE change_key = ?`,
-  );
-  const putChecks = db.prepare(
-    `INSERT INTO checks_facet (change_key, json) VALUES (?, ?) ON CONFLICT (change_key) DO UPDATE SET json = excluded.json`,
-  );
   const getReadAs = db.prepare<[string, string], { read_as: string }>(
     `SELECT read_as FROM checkout_read_as WHERE host_id = ? AND path = ?`,
   );
@@ -668,17 +676,19 @@ export function openStore(bb: BbPluginApi) {
     `INSERT INTO thread_branch (thread_id, branch) VALUES (?, ?)
      ON CONFLICT (thread_id) DO UPDATE SET branch = excluded.branch`,
   );
-
   const getThreadCheckout = db.prepare<[string], { host_id: string; path: string }>(
     `SELECT host_id, path FROM thread_checkout WHERE thread_id = ?`,
+  );
+  const placementRows = db.prepare<[], { host_id: string; path: string; json: string }>(
+    `SELECT tc.host_id, tc.path, tp.json FROM thread_checkout tc
+     JOIN thread_placement tp ON tp.thread_id = tc.thread_id
+     GROUP BY tc.host_id, tc.path ORDER BY tc.host_id, tc.path`,
   );
 
   // Hot reads are parsed once and kept: every write below goes through this
   // store and drops what it changed, so a cached value is always the row's.
   // Cached values are shared between readers and must not be mutated.
   const localCache = boundedCache<string, Facet<WorkspaceValue>>(LOCAL_CACHE_MAX);
-  const forgeCache = boundedCache<ChangeKey, Facet<ForgeValue>>(FACET_CACHE_MAX);
-  const checksCache = boundedCache<ChangeKey, Facet<ChecksValue>>(FACET_CACHE_MAX);
   const placementCache = boundedCache<string, ThreadPlacement | null>(FACET_CACHE_MAX);
   let checkoutsCache: Placement[] | null = null;
   /** Which checkouts hold each ChangeKey, in `checkouts()` order; rebuilt when a checkout or its read moves. */
@@ -698,38 +708,6 @@ export function openStore(bb: BbPluginApi) {
     localCache.set(cacheKey, facet);
     return facet;
   };
-  const storedForge = (key: ChangeKey): Facet<ForgeValue> => {
-    const cached = forgeCache.get(key);
-    if (cached) return cached;
-    const row = getForge.get(key);
-    const facet = (row && parsed(forgeFacetSchema, row.json)) ?? EMPTY_FACET;
-    forgeCache.set(key, facet);
-    return facet;
-  };
-  const storedChecks = (key: ChangeKey): Facet<ChecksValue> => {
-    const cached = checksCache.get(key);
-    if (cached) return cached;
-    const row = getChecks.get(key);
-    const facet = (row && parsed(checksFacetSchema, row.json)) ?? EMPTY_FACET;
-    checksCache.set(key, facet);
-    return facet;
-  };
-  // A failed read describes one reader's connection. Only successful data is shared and persisted.
-  const forgeProblems = new Map<string | undefined, Map<ChangeKey, Problem>>();
-  const problem = (key: ChangeKey, hostId?: string) => forgeProblems.get(hostId)?.get(key) ?? null;
-  const forge = (key: ChangeKey, hostId?: string): Facet<ForgeValue> => ({
-    read: storedForge(key).read,
-    problem: problem(key, hostId),
-  });
-  const checks = (key: ChangeKey): Facet<ChecksValue> => ({
-    read: storedChecks(key).read,
-    problem: problem(key),
-  });
-  const placementRows = db.prepare<[], { host_id: string; path: string; json: string }>(
-    `SELECT tc.host_id, tc.path, tp.json FROM thread_checkout tc
-     JOIN thread_placement tp ON tp.thread_id = tc.thread_id
-     GROUP BY tc.host_id, tc.path ORDER BY tc.host_id, tc.path`,
-  );
   const checkouts = (): readonly Placement[] => {
     checkoutsCache ??= placementRows.all().flatMap((row) => {
       const value = parsed(threadPlacementSchema, row.json);
@@ -750,57 +728,23 @@ export function openStore(bb: BbPluginApi) {
       else index.set(each, [placement]);
     }
   };
-  const checkoutsWith = (key: ChangeKey): readonly Placement[] => {
-    if (!changeIndex) {
-      const index = new Map<ChangeKey, Placement[]>();
-      for (const placement of checkouts()) indexCheckout(index, placement);
-      changeIndex = index;
-    }
-    return changeIndex.get(key) ?? [];
-  };
-  const getInbox = db.prepare<[string], { json: string }>(
-    `SELECT json FROM inbox_facet WHERE login = ?`,
-  );
-  const putInbox = db.prepare(
-    `INSERT INTO inbox_facet (login, json) VALUES (?, ?) ON CONFLICT (login) DO UPDATE SET json = excluded.json`,
-  );
-  const EMPTY_ROWS: SourceRows = { read: null, problem: null };
-  const inbox = (login: string): SourceRows => {
-    const row = getInbox.get(login);
-    return (row && parsed(sourceRowsSchema, row.json)) ?? EMPTY_ROWS;
-  };
-  const sameRows = (before: SourceRows, after: SourceRows) =>
-    JSON.stringify([before.read?.rows ?? null, before.problem]) ===
-    JSON.stringify([after.read?.rows ?? null, after.problem]);
-
-  const review = reviewTables(db);
-  const guides = guideTables(db);
-  const asks = askTables(db);
-  const cutover = cutoverTables(db);
-  const threadChanges = threadChangeTables(db);
-
   const branch = (threadId: string): string | null => getBranch.get(threadId)?.branch ?? null;
   const readAs = (hostId: string, path: string): ReadAs =>
     getReadAs.get(hostId, path)?.read_as === "git" ? "git" : "auto";
 
-  // Every setter stores its value and returns whether a reader would see a change.
   return {
-    ...review,
-    ...guides,
-    ...asks,
-    ...cutover,
-    ...threadChanges,
     /** One placement per checkout the placement table knows, by host: what the review page lists. */
     checkouts(): Placement[] {
       return [...checkouts()];
     },
     /** The checkouts whose last read holds the Change, in `checkouts()` order. */
-    checkoutsWith,
-    inbox,
-    setInbox(login: string, rows: SourceRows): boolean {
-      const changed = !sameRows(inbox(login), rows);
-      putInbox.run(login, JSON.stringify(rows));
-      return changed;
+    checkoutsWith(key: ChangeKey): readonly Placement[] {
+      if (!changeIndex) {
+        const index = new Map<ChangeKey, Placement[]>();
+        for (const placement of checkouts()) indexCheckout(index, placement);
+        changeIndex = index;
+      }
+      return changeIndex.get(key) ?? [];
     },
     placement(threadId: string): ThreadPlacement | null {
       const cached = placementCache.get(threadId);
@@ -869,6 +813,73 @@ export function openStore(bb: BbPluginApi) {
       if (changed) changeIndex = null;
       return changed;
     },
+    /** The thread's branch in its checkout, as last worked out. */
+    branch,
+    setBranch(threadId: string, name: string | null): boolean {
+      const changed = branch(threadId) !== name;
+      putBranch.run(threadId, name);
+      return changed;
+    },
+    readAs,
+    setReadAs(hostId: string, path: string, value: ReadAs): boolean {
+      const changed = readAs(hostId, path) !== value;
+      if (value === "git") putReadAs.run(hostId, path, "git");
+      else dropReadAs.run(hostId, path);
+      return changed;
+    },
+  };
+}
+
+function forgeFacetTables(db: Database, review: ReturnType<typeof reviewTables>) {
+  const getForge = db.prepare<[string], { json: string }>(
+    `SELECT json FROM forge_facet WHERE change_key = ?`,
+  );
+  const forgeForBranch = db.prepare<[string, string, string], { change_key: string; json: string }>(
+    `SELECT change_key, json FROM forge_facet
+     WHERE ${FORGE_GITHUB_KEY} AND ${FORGE_BRANCH} = ? AND change_key >= ? AND change_key < ?`,
+  );
+  const putForge = db.prepare(
+    `INSERT INTO forge_facet (change_key, json) VALUES (?, ?) ON CONFLICT (change_key) DO UPDATE SET json = excluded.json`,
+  );
+  const getChecks = db.prepare<[string], { json: string }>(
+    `SELECT json FROM checks_facet WHERE change_key = ?`,
+  );
+  const putChecks = db.prepare(
+    `INSERT INTO checks_facet (change_key, json) VALUES (?, ?) ON CONFLICT (change_key) DO UPDATE SET json = excluded.json`,
+  );
+
+  const forgeCache = boundedCache<ChangeKey, Facet<ForgeValue>>(FACET_CACHE_MAX);
+  const checksCache = boundedCache<ChangeKey, Facet<ChecksValue>>(FACET_CACHE_MAX);
+  // A failed read describes one reader's connection. Only successful data is shared and persisted.
+  const forgeProblems = new Map<string | undefined, Map<ChangeKey, Problem>>();
+  const problem = (key: ChangeKey, hostId?: string) => forgeProblems.get(hostId)?.get(key) ?? null;
+
+  const storedForge = (key: ChangeKey): Facet<ForgeValue> => {
+    const cached = forgeCache.get(key);
+    if (cached) return cached;
+    const row = getForge.get(key);
+    const facet = (row && parsed(forgeFacetSchema, row.json)) ?? EMPTY_FACET;
+    forgeCache.set(key, facet);
+    return facet;
+  };
+  const storedChecks = (key: ChangeKey): Facet<ChecksValue> => {
+    const cached = checksCache.get(key);
+    if (cached) return cached;
+    const row = getChecks.get(key);
+    const facet = (row && parsed(checksFacetSchema, row.json)) ?? EMPTY_FACET;
+    checksCache.set(key, facet);
+    return facet;
+  };
+  const forge = (key: ChangeKey, hostId?: string): Facet<ForgeValue> => ({
+    read: storedForge(key).read,
+    problem: problem(key, hostId),
+  });
+  const checks = (key: ChangeKey): Facet<ChecksValue> => ({
+    read: storedChecks(key).read,
+    problem: problem(key),
+  });
+
+  return {
     forge,
     /** A unique cached Change, keeping an existing inference in the absence of conflicting evidence. */
     knownBranchChange(repo: Repo, branch: string, inferred?: ChangeKey): ChangeKey | null {
@@ -937,19 +948,23 @@ export function openStore(bb: BbPluginApi) {
         };
       },
     ),
-    /** The thread's branch in its checkout, as last worked out. */
-    branch,
-    setBranch(threadId: string, name: string | null): boolean {
-      const changed = branch(threadId) !== name;
-      putBranch.run(threadId, name);
-      return changed;
-    },
-    readAs,
-    setReadAs(hostId: string, path: string, value: ReadAs): boolean {
-      const changed = readAs(hostId, path) !== value;
-      if (value === "git") putReadAs.run(hostId, path, "git");
-      else dropReadAs.run(hostId, path);
-      return changed;
-    },
+  };
+}
+
+export function openStore(bb: BbPluginApi) {
+  const db: Database = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS);
+
+  const review = reviewTables(db);
+  // Every setter stores its value and returns whether a reader would see a change.
+  return {
+    ...review,
+    ...guideTables(db),
+    ...askTables(db),
+    ...cutoverTables(db),
+    ...threadChangeTables(db),
+    ...inboxTables(db),
+    ...placementTables(db),
+    ...forgeFacetTables(db, review),
   };
 }

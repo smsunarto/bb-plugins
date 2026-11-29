@@ -11,7 +11,7 @@ import {
   experimental_useTabVisible as useTabVisible,
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   describeProblem,
   forgeIsBehind,
@@ -36,6 +36,7 @@ import { HostGate, NO_CHECKOUT, offlineReason } from "./host-gate.ts";
 import { plural, shortRef } from "./format.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
 import { BotIcon } from "./page/ask-panel.tsx";
+import { useNow } from "./page/hooks.ts";
 import { Badge } from "./components/ui/badge.tsx";
 import { Button, CompactButton } from "./components/ui/button.tsx";
 import { Card, CardContent } from "./components/ui/card.tsx";
@@ -92,29 +93,6 @@ export function ChangesTab({ threadId }: { threadId: string }) {
   );
 }
 
-/**
- * The current time, ticking so "Read N min ago" and commit ages stay true.
- * Ticks only while `active`; becoming active again reads the time at once.
- */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  const mounting = useRef(true);
-  useEffect(() => {
-    const fresh = mounting.current;
-    mounting.current = false;
-    if (!active) return undefined;
-    const tick = () => setNow(Date.now());
-    // Resuming reads the clock at once; a fresh mount's time is already true.
-    const resume = fresh ? undefined : setTimeout(tick, 0);
-    const timer = setInterval(tick, 30_000);
-    return () => {
-      clearTimeout(resume);
-      clearInterval(timer);
-    };
-  }, [active]);
-  return now;
-}
-
 type Vcs = ReturnType<typeof useVcsActions>;
 
 /**
@@ -158,7 +136,7 @@ const ChangesView = memo(function ChangesView({
   const checkout = row?.state === "checkout" ? row : null;
   const gate = hostGateOf(checkout, view);
   const vcs = useVcsActions(threadId, gate);
-  const now = useNow(useActive());
+  const now = useNow(30_000, useActive());
   const workspace = view.kind === "ready" ? view.workspace : null;
   const readState = readStateText(view, refresh.isPending, live, now);
 

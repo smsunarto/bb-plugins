@@ -285,8 +285,6 @@ export function createPrWatcher(deps: {
   /** One watch read, on the site the account is signed in on. */
   read: Read;
   now: () => number;
-  /** Whether the old code-review plugin still runs: its watches are the live ones until the cutover. */
-  standingDown: () => boolean;
   /** The thread's watches changed: its composer banner reads them again. */
   changed?: (threadId: string) => void;
 }) {
@@ -376,7 +374,6 @@ export function createPrWatcher(deps: {
 
   /** Reads every watch that is due, four at a time, then delivers news to idle threads. */
   async function poll(): Promise<void> {
-    if (deps.standingDown()) return;
     const due = store.watchRows().flatMap(({ json }) => {
       const record = parse(json);
       return record && !record.ended && record.nextPollAt <= now() ? [record] : [];
@@ -457,13 +454,6 @@ export function createPrWatcher(deps: {
       recordsOf(threadId)
         .map(({ record }) => record)
         .toSorted((a, b) => a.startedAt.localeCompare(b.startedAt)),
-
-    /** Takes a watch the cutover read from code-review; false when the thread already has one. */
-    adopt(record: WatchRecord): boolean {
-      if (parse(store.watchRow(record.threadId, prKey(record.ref)))) return false;
-      put(record);
-      return true;
-    },
 
     poll,
     flush,

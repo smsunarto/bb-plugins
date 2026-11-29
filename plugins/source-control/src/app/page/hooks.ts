@@ -115,12 +115,21 @@ export const WIDE = 1024;
 /** Narrower than this, the page is the phone list. */
 export const PHONE = 640;
 
-/** The current time, ticking so ages stay true. */
-export function useNow(every = 60_000): number {
+/** The current time, ticking so ages stay true. Pauses while `active` is false and catches up on resume. */
+export function useNow(every = 60_000, active = true): number {
   const [now, setNow] = useState(() => Date.now());
+  const mounting = useRef(true);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), every);
-    return () => clearInterval(timer);
-  }, [every]);
+    const fresh = mounting.current;
+    mounting.current = false;
+    if (!active) return undefined;
+    const tick = () => setNow(Date.now());
+    const resume = fresh ? undefined : setTimeout(tick, 0);
+    const timer = setInterval(tick, every);
+    return () => {
+      clearTimeout(resume);
+      clearInterval(timer);
+    };
+  }, [every, active]);
   return now;
 }

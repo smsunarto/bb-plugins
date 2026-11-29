@@ -193,8 +193,6 @@ type World = {
   /** Host workspace reads in flight now, and the most at once. */
   inFlight?: number;
   maxInFlight?: number;
-  /** code-review is still enabled and running, as before the cutover. */
-  codeReviewRunning?: boolean;
   /** Threads the plugin spawned, with what it asked for. */
   spawned?: {
     id: string;
@@ -554,14 +552,6 @@ function fakeRange(
 
 function fakeSdk(world: World) {
   return {
-    // By default code-review is gone: Source Control's watch and landed services run.
-    plugins: {
-      list: (async () => ({
-        plugins: world.codeReviewRunning
-          ? [{ id: "code-review", enabled: true, status: "running" }]
-          : [],
-      })) as never,
-    },
     threads: {
       get: (async ({ threadId }: { threadId: string }) => {
         if (world.archived?.includes(threadId))
@@ -2511,12 +2501,9 @@ describe("review items and drafts", () => {
     ]);
   });
 
-  test("bb gives a plugin one command: import while code-review runs, bb review once it is gone", async () => {
-    const before = { ...twoHosts(), codeReviewRunning: true };
-    const old = (await start(before)).harness;
-    await vi.waitFor(() => expect(old.inspection.registrations.cli?.name).toBe("source-control"));
+  test("registers the bb review CLI command on startup", async () => {
     const after = (await start(twoHosts())).harness;
-    await vi.waitFor(() => expect(after.inspection.registrations.cli?.name).toBe("review"));
+    expect(after.inspection.registrations.cli?.name).toBe("review");
   });
 
   test("only review threads get the findings tool, and a thread that is not one cannot report", async () => {

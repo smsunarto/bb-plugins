@@ -663,7 +663,6 @@ export function createSourceControl(deps: SourceControlDeps) {
     const moved = createMoved({
       bb,
       store,
-      host: checkoutCalls(host),
       read: sites.backgroundRead,
       threadForgeHost: placements.threadForgeHost,
       run: (effect) => runtime.run(effect),

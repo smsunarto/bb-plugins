@@ -15,7 +15,6 @@ import type { ForgeAccount, HostFailure } from "../contract/host.ts";
 import { runReviewRead, type ReviewAnswer, type ReviewRead } from "../forge/review.ts";
 import { FORGE_DEADLINE_MS } from "../core/deadlines.ts";
 import type { Repo } from "../core/ids.ts";
-import type { MergePolicy } from "../core/merge.ts";
 import { mergeAt, type MergeWrite } from "../forge/merge.ts";
 import {
   accountExec,
@@ -393,6 +392,31 @@ function createAccountProbes(deps: { serverExec: Exec; host: HostForge; now: () 
   };
 }
 
+function expectReviewAnswer<K extends ReviewAnswer["kind"], T>(
+  kind: K,
+  pick: (answer: Extract<ReviewAnswer, { kind: K }>) => T,
+) {
+  return (answer: ReviewAnswer) =>
+    answer.kind === kind
+      ? Effect.succeed(pick(answer as Extract<ReviewAnswer, { kind: K }>))
+      : Effect.fail(unavailable({ kind: "failed", site: "GitHub", detail: "Unexpected answer." }));
+}
+
+function buildReadSources(
+  serverAccesses: Effect.Effect<Access[]>,
+  hostAccesses: (host: ForgeHost) => Effect.Effect<Access[]>,
+  placements: readonly Placement[],
+  fallbackHost?: Effect.Effect<Placement | null>,
+) {
+  const sources = [serverAccesses, ...uniqueHosts(placements).map(hostAccesses)];
+  if (fallbackHost) {
+    sources.push(
+      fallbackHost.pipe(Effect.flatMap((host) => (host ? hostAccesses(host) : Effect.succeed([])))),
+    );
+  }
+  return sources;
+}
+
 export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now: () => number }) {
   /** The access that last read each repository. */
   const seen = new Map<string, Access>();
@@ -479,20 +503,6 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
       });
     });
 
-  function readSources(
-    placements: readonly Placement[],
-    fallbackHost?: Effect.Effect<Placement | null>,
-  ) {
-    const sources = [serverAccesses, ...uniqueHosts(placements).map(hostAccesses)];
-    if (fallbackHost)
-      sources.push(
-        fallbackHost.pipe(
-          Effect.flatMap((host) => (host ? hostAccesses(host) : Effect.succeed([]))),
-        ),
-      );
-    return sources;
-  }
-
   /**
    * The branch's pull request and checks: the account that read the
    * repository last, else each server account, else each of the host's,
@@ -516,7 +526,7 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
     withinDeadline(
       firstThatSees(
         repoName(query),
-        readSources(placements, fallbackHost),
+        buildReadSources(serverAccesses, hostAccesses, placements, fallbackHost),
         (access) => readAt(access, query),
         { kind: "no-site", host: placements[0]?.hostName ?? SERVER_SITE_NAME },
         (access) =>
@@ -657,7 +667,7 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
         const answer = yield* withinDeadline(
           firstThatSees(
             repoName({ repo }),
-            readSources(placements, fallbackHost),
+            buildReadSources(serverAccesses, hostAccesses, placements, fallbackHost),
             (access) => reviewAt(access, read),
             { kind: "no-site", host: placements[0]?.hostName ?? SERVER_SITE_NAME },
             (access) =>
@@ -770,24 +780,12 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
      */
     mergePolicy: (target: { repo: Repo; number: number }, placements: readonly Placement[]) =>
       repoRead({ kind: "mergePolicy", ...target }, placements).pipe(
-        Effect.flatMap((answer) =>
-          answer.kind === "mergePolicy"
-            ? Effect.succeed<MergePolicy>(answer.policy)
-            : Effect.fail(
-                unavailable({ kind: "failed", site: "GitHub", detail: "Unexpected answer." }),
-              ),
-        ),
+        Effect.flatMap(expectReviewAnswer("mergePolicy", (answer) => answer.policy)),
       ),
     /** The end of failed Actions jobs' logs, each one's tail or why it is missing. */
     jobLogs: (target: { repo: Repo; jobIds: number[] }, placements: readonly Placement[]) =>
       repoRead({ kind: "jobLogs", ...target }, placements).pipe(
-        Effect.flatMap((answer) =>
-          answer.kind === "jobLogs"
-            ? Effect.succeed(answer.logs)
-            : Effect.fail(
-                unavailable({ kind: "failed", site: "GitHub", detail: "Unexpected answer." }),
-              ),
-        ),
+        Effect.flatMap(expectReviewAnswer("jobLogs", (answer) => answer.logs)),
       ),
     /**
      * Merges the pull request as the account that read the repository, only

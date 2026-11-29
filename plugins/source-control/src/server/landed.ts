@@ -59,7 +59,6 @@ export function createLanded(deps: {
   watcher: PrWatcher;
   read: Read;
   now: () => number;
-  standingDown: () => boolean;
 }) {
   const { bb, store, watcher } = deps;
   const withLock = createLocks();
@@ -175,7 +174,6 @@ export function createLanded(deps: {
   }
 
   async function pass(): Promise<void> {
-    if (deps.standingDown()) return;
     for (const threadId of store.landedThreads())
       await recheck(threadId).catch((error: unknown) =>
         bb.log.warn(`Could not check what thread ${threadId} landed: ${String(error)}`),
@@ -213,7 +211,6 @@ export function createLanded(deps: {
      * landed, never the reply. A list already registered is not read again.
      */
     async replied(threadId: string, reply: string | null): Promise<void> {
-      if (deps.standingDown()) return;
       try {
         const listed = reply ? handWrittenLanded(reply) : null;
         if (!listed) return;
@@ -224,13 +221,6 @@ export function createLanded(deps: {
       } catch (error) {
         bb.log.info(`Thread ${threadId}'s landed card was not registered: ${String(error)}`);
       }
-    },
-
-    /** Takes a record the cutover read from code-review; false when the thread already has one. */
-    adopt(threadId: string, track: TrackRecord): boolean {
-      if (record(threadId)) return false;
-      store.putLanded(threadId, JSON.stringify(track));
-      return true;
     },
 
     pass,

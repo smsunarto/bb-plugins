@@ -25,7 +25,6 @@ test("each change to a thread's watches tells its banner, and Unwatch ends the w
     bb,
     store: openStore(bb),
     now: () => 2_000,
-    standingDown: () => false,
     read: async () => ({ ok: true, login: "scott", value: READ }),
     changed: (threadId) => changed.push(threadId),
   });

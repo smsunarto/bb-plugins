@@ -1,15 +1,10 @@
 /**
- * What moved from code-review at the cutover: pull request watches, landed
- * work, the `bb review` command, the babysit skill, and the reviewer's
- * standing instructions; plus the import that carries the old
- * plugins' data across and the lookups that draw their old cards.
- *
- * While code-review still runs, the watch and landed services idle and their
- * tools and skills stay off, so a thread is never woken twice or offered two
- * tools for one job (see `legacy.ts`).
+ * Pull request watches, landed work, the `bb review` command, the babysit
+ * skill, the reviewer's standing instructions, and `legacyChange` lookups for
+ * PR links and historical `::code-review` cards.
  */
+import { createHash } from "node:crypto";
 import {
-  cliCommand,
   defineCli,
   type BbPluginApi,
   type ExperimentalPluginRpcHandlersWithContext,
@@ -32,12 +27,9 @@ import {
 } from "../core/watch.ts";
 import type { sourceControlContract } from "../contract/rpc.ts";
 import type { ReviewAnswer, ReviewRead } from "../forge/review.ts";
-import { createCutover, legacyBranchId } from "./cutover.ts";
 import type { ForgeHost, ForgeSites, SiteOutcome } from "./forge-sites.ts";
-import type { HostCalls } from "./host-calls.ts";
 import { createLanded, SHARE_LANDED } from "./landed.ts";
 import type { createPlacements } from "./placement.ts";
-import { createLegacy, LEGACY_PLUGIN } from "./legacy.ts";
 import { createPrWatcher, WATCH_PR } from "./pr-watch.ts";
 import { rowsOf } from "./review-sources.ts";
 import { playbook } from "./review-cli.ts";
@@ -50,6 +42,11 @@ type BackgroundRead = ForgeSites["backgroundRead"];
 const quiet = new Set(["side-chat", "review"]);
 const answering = /^(Arena|Review) \((Claude|Codex)\)(?: — .+)?$/;
 const NOT_OWNERS = new Set(["review", "guide", "ask"]);
+
+/** Historical code-review id for a GitButler branch: first 12 hex of sha256(host, path, branch). */
+function legacyBranchId(hostId: string, path: string, branch: string): string {
+  return createHash("sha256").update(`${hostId}\0${path}\0${branch}`).digest("hex").slice(0, 12);
+}
 
 /**
  * Authors own their pull requests: they watch and land them. Review, guide
@@ -104,7 +101,6 @@ function watchesOf(watcher: ReturnType<typeof createPrWatcher>, threadId: string
 export function createMoved(deps: {
   bb: BbPluginApi;
   store: Store;
-  host: HostCalls;
   read: BackgroundRead;
   threadForgeHost: ReturnType<typeof createPlacements>["threadForgeHost"];
   run: <A>(effect: Effect.Effect<A>) => Promise<A>;
@@ -112,7 +108,6 @@ export function createMoved(deps: {
   now: () => number;
 }) {
   const { bb, store } = deps;
-  const legacy = createLegacy(bb, deps.now);
   const placementsOf = (threadId: string): Placement[] => {
     const where = store.placement(threadId);
     return where?.state === "checkout" ? [where.placement] : [];
@@ -144,7 +139,6 @@ export function createMoved(deps: {
     bb,
     store,
     now: deps.now,
-    standingDown: legacy.running,
     read: async (login, ref, threadId): Promise<SiteOutcome<WatchRead>> =>
       narrow(
         await read(login, repoOf(ref), { kind: "watch", ref }, threadId),
@@ -157,7 +151,6 @@ export function createMoved(deps: {
     store,
     watcher,
     now: deps.now,
-    standingDown: legacy.running,
     read: async (login, listed, threadId): Promise<SiteOutcome<Landed>> => {
       const first: { owner: string; repo: string } | undefined = listed.prs[0] ?? listed.commits[0];
       if (!first) return { ok: false, reason: "failed", message: "Nothing listed." };
@@ -179,7 +172,7 @@ export function createMoved(deps: {
       type: "string",
       label: "Review instructions",
       description:
-        "Standing instructions every bb review of a Change gets, after the review criteria. Carried over from code-review at the cutover.",
+        "Standing instructions every bb review of a Change gets, after the review criteria.",
       default: "",
       experimental_multiline: true,
     },
@@ -190,16 +183,6 @@ export function createMoved(deps: {
       await settings.experimental_set({ reviewInstructions: text });
     },
   };
-
-  const cutover = createCutover({
-    bb,
-    store,
-    host: deps.host,
-    watcher,
-    landed,
-    instructions,
-    now: deps.now,
-  });
 
   const watchParameters = z
     .object({
@@ -279,7 +262,6 @@ export function createMoved(deps: {
   }
 
   const handlers = {
-    importFromOldPlugins: () => cutover.run(),
     legacyChange: async ({ keys, threadId }) => {
       let resolved: Promise<ForgeHost | null> | undefined;
       const host = threadId
@@ -312,26 +294,7 @@ export function createMoved(deps: {
     ...watchHandlers(watcher),
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
 
-  const importCommand = cliCommand({
-    summary: files.read("commands/import"),
-    options: { json: { type: "boolean", description: "Print the report as JSON." } },
-    async run({ options }) {
-      const report = await cutover.run();
-      if (options.json) return { exitCode: 0, stdout: `${JSON.stringify(report, null, 2)}\n` };
-      const lines = Object.entries(report.counts).map(([kind, count]) => {
-        const skipped = Object.entries(count.skipped)
-          .map(([reason, n]) => `${n} ${reason}`)
-          .join("; ");
-        return `${kind}: read ${count.read}, imported ${count.imported}, already present ${count.present}${skipped ? `, skipped ${skipped}` : ""}`;
-      });
-      for (const each of report.unavailable)
-        lines.push(`${each.plugin}: not read (${each.reason})`);
-      return { exitCode: report.unavailable.length ? 1 : 0, stdout: `${lines.join("\n")}\n` };
-    },
-  });
-
   return {
-    legacy,
     watcher,
     landed,
     instructions,
@@ -341,35 +304,20 @@ export function createMoved(deps: {
       bb.agents.registerTool(landed.tool);
       bb.background.service("pr-watch", watcher.service);
       bb.background.service("landed", landed.service);
-      // bb gives a plugin one CLI command, chosen here once at startup. While code-review runs it
-      // owns `bb review` and its export answers, so Source Control offers `bb source-control
-      // import`; once code-review is gone there is nothing left to import and Source Control
-      // takes `bb review`. Reloading Source Control after either plugin changes state re-chooses.
-      const registerCommand = (running: boolean) => {
-        try {
-          bb.cli.register(
-            running
-              ? defineCli({
-                  name: "source-control",
-                  summary:
-                    "Source Control: import the old code-review and gitbutler plugins' data.",
-                  commands: { import: importCommand },
-                })
-              : defineCli({
-                  name: "review",
-                  summary: "Review playbooks.",
-                  commands: { playbook: playbook(bb) },
-                }),
-          );
-        } catch (error) {
-          bb.log.warn(`Could not register a command: ${String(error)}`);
-        }
-      };
-      void legacy.refresh().then(registerCommand);
+      try {
+        bb.cli.register(
+          defineCli({
+            name: "review",
+            summary: "Review playbooks.",
+            commands: { playbook: playbook(bb) },
+          }),
+        );
+      } catch (error) {
+        bb.log.warn(`Could not register a command: ${String(error)}`);
+      }
     },
-    /** Tools and skills for a session: only once code-review no longer offers its own. */
     configure(session: PluginAgentConfigurationContext) {
-      const own = !legacy.running() && ownsPullRequests(session);
+      const own = ownsPullRequests(session);
       return {
         tools: own ? [WATCH_PR, SHARE_LANDED] : [],
         skills: own ? ["babysit-pr"] : [],
@@ -387,5 +335,4 @@ export function createMoved(deps: {
   };
 }
 
-export { LEGACY_PLUGIN };
 export type Moved = ReturnType<typeof createMoved>;

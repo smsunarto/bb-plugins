@@ -14,6 +14,7 @@ import { instructionFiles } from "@bb-plugins/instructions";
 import { findBranch, type Placement, type WorkspaceValue } from "../core/change.ts";
 import { message } from "./host-calls.ts";
 import { fenced, quote } from "./review-start.ts";
+import { isNotFound } from "./placement.ts";
 import type { Store } from "./store.ts";
 
 const files = instructionFiles(import.meta.url);
@@ -53,11 +54,6 @@ git remote`),
     show: fenced(`cd ${quote(path)}\nbut show ${name}`),
     prNew: fenced(`but pr new ${name} -F <file>`),
   });
-}
-
-/** The SDK's `BbHttpError` carries the HTTP status. */
-function isNotFound(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "status" in error && error.status === 404;
 }
 
 export function createPublish(deps: { bb: BbPluginApi; store: Store }) {

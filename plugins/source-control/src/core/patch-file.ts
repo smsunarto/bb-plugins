@@ -1,20 +1,23 @@
 /**
  * A `.patch` or `.diff` file read into the files it changes, so the Files
- * view's cards can draw it. Takes `git diff`, `git show` and `git log -p`
- * output, `git format-patch` mail (one or many commits), and plain
- * `diff -u`/`diff -r` output.
+ * view's cards can draw it. Takes four closed-grammar forms:
+ *
+ * - `git diff`: `diff --git` sections with git's extended headers, a
+ *   `---`/`+++` pair and hunks, or a binary record;
+ * - `git log -p` and `git show`: git's default commit header (`commit`,
+ *   Author, Date, the message indented four spaces, optional Notes), then its sections;
+ * - `git format-patch`: mails from a `From <sha>` line with From, Date and
+ *   Subject, plain 7bit or 8bit text, the message, an optional `---`
+ *   and diffstat, then sections and git's signature;
+ * - `diff -u` / `diff -r` of one or more text files.
  *
  * The diff view shows only what it can show faithfully. Every hunk must hold
  * exactly the lines its header counts, and every file header must be whole;
- * anything else (a miscounted or garbled hunk, prose with a `---`/`+++` pair,
- * a combined merge diff) reads as `{ ok: false, reason }` and the opener
- * shows the file as text with that reason.
+ * anything else reads as `{ ok: false, reason }` and the opener shows the
+ * file as text with that reason.
  */
 import type { FilePatch } from "./change.ts";
-import { checkAllowed } from "./patch-allow.ts";
-import { checkDrawn, CLAIM, isMailTrailer, type DrawnFile, type Section } from "./patch-guard.ts";
-import { readStrict, type StrictCommit, type StrictFile, type StrictRead } from "./patch-strict.ts";
-import { QUOTED_ESCAPES, quotedPath } from "./quoted-path.ts";
+import { quotedPath } from "./quoted-path.ts";
 import type { ChangeFile } from "./review.ts";
 
 /** Cards drawn at most; the rest are counted, and the file opens as text to read them. */
@@ -23,6 +26,8 @@ export const MAX_PATCH_FILES = 1000;
 export const MAX_FILE_PATCH_CHARS = 1_500_000;
 /** Header values are cut to this before decoding, so no header costs more than a line. */
 const MAX_HEADER_CHARS = 2000;
+/** Longest `diff --git` line whose two sides are worth aligning; a longer one leans on its `---`/`+++`. */
+const MAX_ALIGN = 4096;
 
 export type PatchFileEntry = {
   /**
@@ -57,154 +62,42 @@ export type PatchFile = {
 
 export type PatchRead = { ok: true; read: PatchFile } | { ok: false; reason: string };
 
-/**
- * Where a commit starts: `git format-patch`'s mail separator with its fixed
- * date, `git log`'s commit line (its hash maybe abbreviated), or any mbox
- * `From ` line with a date, as b4 and lore write a series.
- */
-const COMMIT_START =
-  /^(?:From ([0-9a-f]{40}|[0-9a-f]{64}) Mon Sep 17 00:00:00 2001$|commit ([0-9a-f]{7,64})\b|From \S+ (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4}$)/;
-/** A header field: `Name: value`. */
-const HEADER_FIELD = /^[A-Za-z][A-Za-z0-9-]*:/;
-/** A mail header line, after an mbox `From ` line such as b4's and lore's `From git@z …`. */
-const MAIL_FIELD = /^[A-Za-z-]+:/;
-/** What follows `git log`'s commit line, so a message line reading "commit 1a2b…" is not one. */
-const LOG_FIELD = /^(?:Merge|Author|AuthorDate|Commit|CommitDate|Date):/;
-const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
-const GIT_HEADER =
-  /^(?:index |old mode |new mode |similarity index |dissimilarity index |new file mode |deleted file mode |rename from |rename to |copy from |copy to )/;
+/** Lines that only a diff holds. */
+const DIFF_LINE = /^(?:diff |--- |\+\+\+ |@@ |Binary files |GIT binary patch$|Index: |Only in )/;
+const MAIL_START = /^From ([0-9a-f]{40}(?:[0-9a-f]{24})?) Mon Sep 17 00:00:00 2001$/;
+const LOG_START = /^commit ([0-9a-f]{7,64})(?: \(.+\))?$/;
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/;
+const MAIL_FIELD = /^([A-Za-z][A-Za-z0-9-]*):(.*)$/;
+/** A diff -r command line before a file's `---`/`+++` pair. */
+const DIFF_COMMAND = /^diff -(?!-git )\S+ \S/;
+/** Lines a commit message may not hold before its `---` line: they read as part of a patch. */
+const PATCH_LIKE =
+  /^(?:diff (?:--git |-\S)|@@ -\d|Only in |Binary files |Index: |GIT binary patch$|Submodule |Common subdirectories: )/;
+const SUBMODULE = "is a submodule log, which the diff view doesn't draw";
 
-class Malformed extends Error {}
-
-/** Why line `index` (zero-based) keeps the file from the diff view. */
-function malformed(index: number, what: string): Malformed {
-  return new Malformed(`Line ${index + 1} ${what}`);
+class Malformed extends Error {
+  readonly line: number;
+  constructor(line: number, why: string) {
+    super(why);
+    this.line = line;
+  }
 }
 
 export function readPatchFile(text: string): PatchRead {
   try {
-    // Only the forms the diff view knows draw: anything else is text, with the reason.
-    const allowed = checkAllowed(text);
-    if (!allowed.ok)
+    const read = new Parser(splitLines(text)).run();
+    if (read.files + read.omitted === 0) return { ok: false, reason: "This file holds no diff." };
+    return { ok: true, read };
+  } catch (error) {
+    if (error instanceof Malformed) {
       return {
         ok: false,
         reason:
-          allowed.line < 0
-            ? "This file holds no diff."
-            : `Line ${allowed.line + 1} ${allowed.why}.`,
+          error.line < 0 ? "This file holds no diff." : `Line ${error.line + 1} ${error.message}.`,
       };
-    const reader = new Reader(splitLines(text));
-    const read = reader.read();
-    if (read.files + read.omitted === 0) return { ok: false, reason: "This file holds no diff." };
-    // Whatever the reader concluded, the drawn copy must hold every hunk line of the file.
-    const lost = checkDrawn(reader.lines, reader.claims, reader.sections, reader.drawn);
-    if (lost !== null) return { ok: false, reason: lost };
-    // A second, strict reading must find the same files, in the same commits, with the same counts.
-    const disagreement = strictDisagreement(readStrict(text), reader.heads, reader.drawn, read);
-    return disagreement === null ? { ok: true, read } : { ok: false, reason: disagreement };
-  } catch (error) {
-    if (error instanceof Malformed) return { ok: false, reason: `${error.message}.` };
-    // Any other failure still says why the file shows as text.
+    }
     return { ok: false, reason: "The diff view couldn't read this file." };
   }
-}
-
-/** Why the strict reading disagrees with the reader's commits and files, or null when they match one for one. */
-function strictDisagreement(
-  strict: StrictRead,
-  heads: readonly Head[],
-  files: readonly DrawnFile[],
-  read: PatchFile,
-): string | null {
-  if (!strict.strict)
-    return `Line ${strict.line + 1} ${strict.why}, so the diff view can't be sure of it.`;
-  if (strict.commits.length !== heads.length)
-    return `A strict reading finds ${strict.commits.length} commits where the diff view finds ${heads.length}.`;
-  for (const [index, head] of heads.entries())
-    if (!sameCommit(head, strict.commits[index]!))
-      return `Line ${head.start + 1} starts a commit that reads differently to a strict reading, so the diff view can't be sure of it.`;
-  if (strict.files.length !== files.length)
-    return `A strict reading finds ${strict.files.length} files where the diff view finds ${files.length}.`;
-  for (const [index, file] of files.entries()) {
-    const other = strict.files[index]!;
-    if (!sameFile(file, other))
-      return `Line ${other.start + 1} reads differently to a strict reading, so the diff view can't be sure of it.`;
-  }
-  return shownDisagreement(strict.commits, files, read);
-}
-
-/**
- * The commits the cards show, each the strict reading's commit for its
- * files: the same header and message, in the same order.
- */
-function shownDisagreement(
-  commits: readonly StrictCommit[],
-  files: readonly DrawnFile[],
-  read: PatchFile,
-): string | null {
-  const starts: number[] = [];
-  for (const file of files)
-    if (file.entry !== null && starts.at(-1) !== file.commit) starts.push(file.commit);
-  if (starts.length !== read.commits.length)
-    return `A strict reading finds ${starts.length} commits with files where the diff view shows ${read.commits.length}.`;
-  for (const [index, shown] of read.commits.entries()) {
-    const strict = commits.find((commit) => commit.start === starts[index]);
-    const head = { start: starts[index]!, ...shown };
-    if (strict ? !sameCommit(head, strict) : starts[index] !== -1 || shown.subject !== null)
-      return `Line ${starts[index]! + 1} starts a commit the diff view shows differently to a strict reading, so it can't be sure of it.`;
-  }
-  return null;
-}
-
-/** A commit's start line and the header and message fields its card shows. */
-type Head = { start: number } & Pick<Meta, "id" | "subject" | "author" | "date">;
-
-function sameCommit(head: Head, strict: StrictCommit): boolean {
-  return (
-    head.start === strict.start &&
-    sameField(head.id, strict.id) &&
-    sameField(head.subject, strict.subject) &&
-    sameField(head.author, strict.author) &&
-    sameField(head.date, strict.date)
-  );
-}
-
-/** Equal past surrounding whitespace; a value capped at MAX_HEADER_CHARS matches what it starts. */
-function sameField(field: string | null, strict: string | null): boolean {
-  if (field === null || strict === null) return field === strict;
-  const [mine, theirs] = [field.trim(), strict.trim()];
-  if (mine === theirs) return true;
-  return (
-    mine.endsWith("…") && theirs.length > MAX_HEADER_CHARS && theirs.startsWith(mine.slice(0, -1))
-  );
-}
-
-/** What the file's card shows, when it has one: path, change and counts as the strict reading has them. */
-function sameCard({ entry, path }: DrawnFile, strict: StrictFile): boolean {
-  if (entry === null) return true;
-  const { file } = entry;
-  return (
-    file.kind === strict.change &&
-    file.additions === strict.additions &&
-    file.deletions === strict.deletions &&
-    (file.path === path || (file.kind === "deleted" && namesPath(strict.names, file.path)))
-  );
-}
-
-const namesPath = (names: readonly string[], path: string) =>
-  path !== "" && names.some((name) => name === path || name.slice(name.indexOf("/") + 1) === path);
-
-function sameFile(file: DrawnFile, strict: StrictFile): boolean {
-  return (
-    sameCard(file, strict) &&
-    file.start === strict.start &&
-    file.commit === strict.commit &&
-    file.kind === strict.kind &&
-    file.additions === strict.additions &&
-    file.deletions === strict.deletions &&
-    // The path is one of the record's names, or one past its a/ or b/ style first directory.
-    namesPath(strict.names, file.path)
-  );
 }
 
 /**
@@ -214,9 +107,11 @@ function sameFile(file: DrawnFile, strict: StrictFile): boolean {
 function splitLines(text: string): string[] {
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
-  if (lines[0]?.endsWith("\r"))
-    for (let index = 0; index < lines.length; index++)
+  if (lines[0]?.endsWith("\r")) {
+    for (let index = 0; index < lines.length; index++) {
       if (lines[index]!.endsWith("\r")) lines[index] = lines[index]!.slice(0, -1);
+    }
+  }
   return lines;
 }
 
@@ -224,12 +119,10 @@ type Draft = {
   start: number;
   end: number;
   git: boolean;
-  /** Both sides of a `diff --git` line, and the prefixes it shows, or null for none. */
   gitOld: string | null;
   gitNew: string | null;
   srcPrefix: string | null;
   dstPrefix: string | null;
-  /** The `---`/`+++` paths, once read. */
   oldName: string | null;
   newName: string | null;
   renameFrom: string | null;
@@ -238,14 +131,14 @@ type Draft = {
   added: boolean;
   deleted: boolean;
   binary: boolean;
-  /** Whether a git file has any extended header line: a mode, an index, a rename. */
   described: boolean;
   hunks: number;
-  /** Source lines the hunks hold, headers aside: each line, `\` notes included. */
-  body: number;
   additions: number;
   deletions: number;
 };
+
+type HunkRange = { oldStart: number; oldEnd: number; nextStart: number; nextEnd: number };
+type EofState = { old: boolean; next: boolean };
 
 function newDraft(start: number, git: boolean): Draft {
   return {
@@ -266,34 +159,21 @@ function newDraft(start: number, git: boolean): Draft {
     binary: false,
     described: false,
     hunks: 0,
-    body: 0,
     additions: 0,
     deletions: 0,
   };
 }
 
-class Reader {
-  readonly lines: string[];
-  /** What each source line is to the reader: see `CLAIM`. */
-  readonly claims: Uint8Array;
-  /** Where each commit starts, and the MIME boundary its mail declares. */
-  readonly sections: Section[] = [];
-  /** Every file read, with what goes to the renderer. */
-  readonly drawn: DrawnFile[] = [];
-  /** Every commit header read, files or none, for the strict comparison. */
-  readonly heads: Head[] = [];
-  /** The current mail's declared MIME boundary, which may end its patch. */
-  private boundary: string | null = null;
+function emptyCommit(): PatchFileCommit {
+  return { id: null, subject: null, author: null, authorName: null, date: null, files: [] };
+}
+
+class Parser {
+  private readonly lines: string[];
+  private at = 0;
   private readonly commits: PatchFileCommit[] = [];
   private commit: PatchFileCommit = emptyCommit();
-  private draft: Draft | null = null;
-  /** Just past a hunk: a `+`, `-` or ` ` line here means the hunk held more than it counted. */
-  private afterHunk = false;
-  /** Past a hunk across blank lines and a mail signature only: a `+` or `-` line here is one it lost. */
-  private trailing = false;
-  /** How often each path has a card, for keys that hold across re-reads. */
   private readonly seen = new Map<string, number>();
-  private index = 0;
   private kept = 0;
   private omitted = 0;
   private additions = 0;
@@ -301,20 +181,88 @@ class Reader {
 
   constructor(lines: string[]) {
     this.lines = lines;
-    this.claims = new Uint8Array(lines.length);
   }
 
-  private claim(from: number, to: number, what: number): void {
-    this.claims.fill(what, from, Math.min(to, this.lines.length));
+  private now(): string | undefined {
+    return this.lines[this.at];
   }
 
-  read(): PatchFile {
-    while (this.index < this.lines.length) {
-      if (commitStarts(this.lines, this.index)) this.startCommit();
-      else this.step();
+  private fail(why: string, at = this.at): never {
+    throw new Malformed(at, why);
+  }
+
+  private atEnd(): boolean {
+    for (let index = this.at; index < this.lines.length; index++) {
+      if (this.lines[index] !== "") return false;
     }
-    this.finishFile();
-    this.pushCommit();
+    return true;
+  }
+
+  private pushCommit(): void {
+    if (this.commit.files.length > 0) this.commits.push(this.commit);
+  }
+
+  private startsFileHeader(at = this.at): boolean {
+    return (
+      (this.lines[at] ?? "").startsWith("--- ") &&
+      (this.lines[at + 1] ?? "").startsWith("+++ ") &&
+      (this.lines[at + 2] ?? "").startsWith("@@ ")
+    );
+  }
+
+  private stray(): never {
+    const line = this.now() ?? "";
+    if (line.startsWith("Binary files "))
+      this.fail("is a binary record outside a git diff, which the diff view doesn't draw");
+    if (line.startsWith("Submodule ")) this.fail(SUBMODULE);
+    if (/^[-+ ]/.test(line)) this.fail("continues a hunk past the lines its header counts");
+    this.fail("isn't part of any file the diff view knows");
+  }
+
+  private checkNames(line: string, at = this.at): void {
+    for (const [quoted] of line.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+      const error = validateQuotedName(quoted);
+      if (error !== null) this.fail(error, at);
+    }
+  }
+
+  private checkLabel(label: string, at: number): void {
+    this.checkNames(label, at);
+    const quoted = /^"(?:[^"\\]|\\.)*"/.exec(label);
+    if (quoted && label.length > quoted[0].length && label[quoted[0].length] !== "\t")
+      this.fail("has a quoted name followed by more text, which leaves the name unclear", at);
+  }
+
+  private checkBinaryNames(line: string, names: string): void {
+    this.checkNames(line);
+    const pair = line.slice("Binary files ".length, -" differ".length);
+    const old = pair.split(" and ")[0]!;
+    const next = pair.slice(pair.lastIndexOf(" and ") + 5);
+    const agrees =
+      (old === "/dev/null" || names.startsWith(`${old} `)) &&
+      (next === "/dev/null" || names.endsWith(` ${next}`));
+    if (!agrees)
+      this.fail("names other files than its diff --git line, so which file changed is unclear");
+  }
+
+  run(): PatchFile {
+    while (this.now()?.trim() === "") this.at++;
+    const first = this.now();
+    if (first === undefined || !this.lines.some((line) => DIFF_LINE.test(line)))
+      this.fail("holds no diff", -1);
+    if (MAIL_START.test(first)) {
+      while (!this.atEnd()) this.readMail();
+    } else if (LOG_START.test(first)) {
+      while (!this.atEnd()) this.readCommit();
+    } else if (first.startsWith("diff --git ")) {
+      this.readGitSections(() => false);
+      this.pushCommit();
+    } else if (first.startsWith("--- ") || DIFF_COMMAND.test(first)) {
+      this.readPlainFiles();
+      this.pushCommit();
+    } else {
+      this.failStart(first);
+    }
     return {
       commits: this.commits,
       files: this.kept,
@@ -324,377 +272,513 @@ class Reader {
     };
   }
 
-  private startCommit(): void {
-    this.finishFile();
+  private failStart(first: string): never {
+    if (first.startsWith("Only in "))
+      this.fail("names a file only one side has (Only in), which the diff view can't show");
+    if (first.startsWith("Binary files "))
+      this.fail("is a binary record outside a git diff, which the diff view doesn't draw");
+    if (first.startsWith("@@")) this.fail("starts a hunk outside any file");
+    if (first.startsWith("Submodule ")) this.fail(SUBMODULE);
+    this.fail(
+      "isn't the start of a git diff, git log, git format-patch or diff -u, the forms the diff view draws",
+    );
+  }
+
+  // ── git log -p / git show ───────────────────────────────────────────
+
+  private readCommit(): void {
+    const start = this.at;
+    const match = LOG_START.exec(this.now() ?? "");
+    if (!match) this.fail("isn't git log's commit line");
+    const commit = emptyCommit();
+    commit.id = match[1]!;
+    this.at++;
+    if (this.now()?.startsWith("Merge: ")) this.at++;
+    commit.author = this.expectLogField("Author");
+    commit.authorName = nameOf(commit.author);
+    commit.date = this.expectLogField("Date");
+    if (this.now() !== "") this.fail("isn't part of git log's default commit header");
+    this.at++;
+    while (this.now()?.startsWith("    ")) {
+      commit.subject ??= cap(this.now()!.trim());
+      this.at++;
+    }
+    if (this.now() === "") this.at++;
+    // git show's notes: a Notes: or Notes (ref): line, its text indented, then a blank line.
+    while (/^Notes(?: \(.+\))?:$/.test(this.now() ?? "")) {
+      this.at++;
+      while (this.now()?.startsWith("    ")) this.at++;
+      if (this.now() === "") this.at++;
+    }
+    if (/^diff --(?:cc|combined) /.test(this.now() ?? ""))
+      this.fail("is part of a combined merge diff, which the diff view can't show");
+    if (!this.now()?.startsWith("diff --git "))
+      this.fail("starts a commit with no files, which the diff view can't show", start);
+    this.commit = commit;
+    // A commit ends at a blank line before the next commit line.
+    this.readGitSections(() => this.now() === "" && LOG_START.test(this.lines[this.at + 1] ?? ""));
+    if (this.now() === "") this.at++;
     this.pushCommit();
-    const header = readHeader(this.lines, this.index);
-    this.commit = { ...header.meta, files: [] };
-    this.boundary = header.boundary;
-    this.sections.push({ start: this.index, boundary: header.boundary });
-    const { id, subject, author, date } = header.meta;
-    this.heads.push({ start: this.index, id, subject, author, date });
-    this.index = header.next;
-    this.afterHunk = false;
-    this.trailing = false;
   }
 
-  private pushCommit(): void {
-    if (this.commit.files.length > 0) this.commits.push(this.commit);
+  private expectLogField(name: "Author" | "Date"): string {
+    const prefix = `${name}: `;
+    const line = this.now();
+    if (!line?.startsWith(prefix))
+      this.fail(`isn't git log's default ${name} line, which the diff view needs`);
+    this.at++;
+    return cap(line.slice(prefix.length).trim());
   }
 
-  private step(): void {
-    const index = this.index;
-    const line = this.lines[index]!;
-    if (/^(?:diff --cc |diff --combined |@@@)/.test(line))
-      throw malformed(index, "is part of a combined merge diff, which the diff view can't show");
-    if (line.startsWith("diff --git ")) return this.startGit(index, line);
-    if (line.startsWith("--- ") && this.lines[index + 1]?.startsWith("+++ "))
-      return this.names(index);
-    if (line.startsWith("@@")) return this.hunk(index, line);
-    const draft = this.draft;
-    if (draft && inGitHeader(draft) && readGitHeader(line, draft)) {
-      this.index = line === "GIT binary patch" ? skipBinary(this.lines, index + 1) : index + 1;
-      draft.end = this.index;
-      this.claim(index, this.index, CLAIM.header);
+  // ── git format-patch ────────────────────────────────────────────────
+
+  private readMail(): void {
+    const start = this.at;
+    const match = MAIL_START.exec(this.now() ?? "");
+    if (!match) this.fail("isn't the From line that starts a format-patch mail");
+    this.at++;
+    const fields = this.readMailHeader(start);
+    this.readMailMessage(start);
+    if (!this.now()?.startsWith("diff --git "))
+      this.fail("starts a mail with no files, which the diff view can't show", start);
+    const author = decodeWords(fields.get("from")!);
+    const subject = decodeWords(fields.get("subject")!).replace(/^\[[^\]]*\]\s*/, "") || null;
+    this.commit = {
+      id: match[1]!,
+      subject,
+      author,
+      authorName: nameOf(author),
+      date: fields.get("date") ?? null,
+      files: [],
+    };
+    this.readGitSections(
+      () =>
+        this.now() === "-- " ||
+        this.now() === "--" ||
+        this.now() === "" ||
+        this.now()?.startsWith("base-commit: ") === true,
+    );
+    this.readMailEnd();
+    this.pushCommit();
+  }
+
+  private readMailHeader(start: number): Map<string, string> {
+    const fields = new Map<string, string>();
+    let last: string | null = null;
+    while (this.now() !== undefined && this.now() !== "") {
+      const line = this.now()!;
+      const field = MAIL_FIELD.exec(line);
+      if (field) {
+        last = this.recordMailField(fields, field[1]!.toLowerCase(), field[2]!.trim());
+      } else if (/^[ \t]+\S/.test(line)) {
+        if (last !== null) fields.set(last, cap(`${fields.get(last)} ${line.trim()}`));
+      } else {
+        this.fail("isn't part of the mail's header");
+      }
+      this.at++;
+    }
+    for (const name of ["from", "date", "subject"]) {
+      if (!fields.has(name))
+        this.fail(`starts a mail with no ${name[0]!.toUpperCase()}${name.slice(1)} line`, start);
+    }
+    if (this.now() === undefined) this.fail("ends the mail before its message", start);
+    this.at++;
+    return fields;
+  }
+
+  private recordMailField(fields: Map<string, string>, name: string, value: string): string {
+    if (name === "content-transfer-encoding" && !/^(?:7bit|8bit)$/i.test(value))
+      this.fail(`encodes its text as ${value}, which the diff view doesn't decode`);
+    if (name === "content-type" && !/^text\/plain\b/i.test(value))
+      this.fail("is a MIME mail with parts, which the diff view doesn't read");
+    fields.set(name, cap(value));
+    return name;
+  }
+
+  /** git mailinfo reads From, Date and Subject anywhere in the body's leading block as the author's. */
+  private checkOverrides(): void {
+    let at = this.at;
+    while (this.lines[at] === "") at++;
+    for (; at < this.lines.length && this.lines[at] !== ""; at++) {
+      if (/^(?:from|date|subject):/i.test(this.lines[at]!))
+        this.fail(
+          "overrides the mail's header in its body, which the diff view doesn't follow",
+          at,
+        );
+    }
+  }
+
+  private readMailMessage(start: number): void {
+    this.checkOverrides();
+    let end = this.at;
+    while (end < this.lines.length && !this.lines[end]!.startsWith("diff --git ")) {
+      if (MAIL_START.test(this.lines[end]!) || this.lines[end] === "-- ") break;
+      end++;
+    }
+    let separator = end - 1;
+    while (
+      separator >= this.at &&
+      (this.lines[separator] === "" || this.lines[separator]!.startsWith(" "))
+    ) {
+      separator--;
+    }
+    if (separator < this.at || this.lines[separator] !== "---") separator = -1;
+    const messageEnd = separator < 0 ? end : separator;
+    for (; this.at < messageEnd; this.at++) {
+      if (PATCH_LIKE.test(this.now()!) || this.startsFileHeader())
+        this.fail("reads as part of a patch inside the mail's message, before its --- line");
+    }
+    if (separator < 0) {
+      if (!this.now()?.startsWith("diff --git "))
+        this.fail("starts a mail with no files, which the diff view can't show", start);
+      if (this.lines[this.at - 1] !== "")
+        this.fail("reads as part of a patch inside the mail's message, before its --- line");
       return;
     }
-    const signature = this.checkPastHunk(index, line);
-    // Anything else ends the file: a mail signature, a commit message, stray text.
-    this.finishFile();
-    this.trailing = (this.afterHunk || this.trailing) && (line === "" || signature);
-    this.afterHunk = false;
-    if (line.startsWith("Only in "))
-      throw malformed(
-        index,
-        "names a file only one side has (Only in), which the diff view can't show",
-      );
-    const binary = plainBinary(line);
-    if (binary === "unclear")
-      throw malformed(index, "names binary files in a way the diff view can't split");
-    if (binary) {
-      // `diff -r` names a binary pair on one line, with no header of its own.
-      const plain = newDraft(index, false);
-      [plain.oldName, plain.newName] = binary;
-      plain.binary = true;
-      this.claim(index, index + 1, CLAIM.header);
-      this.keep(plain);
+    this.at = end;
+  }
+
+  /** After a mail's last file: `base-commit:` lines, git's signature, then blank lines. */
+  private readMailEnd(): void {
+    while (
+      this.now() === "" ||
+      /^(?:base-commit|prerequisite-patch-id): \S+$/.test(this.now() ?? "")
+    ) {
+      this.at++;
     }
-    this.index = index + 1;
+    // git's signature; an editor may have trimmed its trailing space.
+    if (this.now() === "-- " || this.now() === "--") {
+      this.at++;
+      if (this.now() === undefined || this.now() === "")
+        this.fail("ends git's signature without its version line");
+      this.at++;
+    }
+    while (this.now() === "") this.at++;
+    if (this.now() !== undefined && !MAIL_START.test(this.now()!))
+      this.fail("follows a mail's last file but starts no mail");
   }
 
-  /**
-   * A hunk line where its hunk has ended: one it held past its counts, or one
-   * it lost across a blank line or a signature. Returns whether the line is a
-   * mail signature or MIME boundary.
-   */
-  private checkPastHunk(index: number, line: string): boolean {
-    if (isMailTrailer(line, this.lines[index + 1], this.boundary)) return true;
-    if (this.afterHunk && /^[+\- ]/.test(line))
-      throw malformed(index, "continues a hunk past the lines its header counts");
-    if (this.trailing && /^[+-]/.test(line))
-      throw malformed(
-        index,
-        "follows a finished hunk as one of its lines, past what its header counts",
-      );
-    return false;
+  // ── diff --git sections ─────────────────────────────────────────────
+
+  private readGitSections(ends: () => boolean): void {
+    while (!this.atEnd() && !ends()) {
+      if (!this.now()!.startsWith("diff --git ")) this.stray();
+      this.readGitSection();
+    }
   }
 
-  private startGit(index: number, line: string): void {
-    this.finishFile();
-    this.afterHunk = false;
-    this.trailing = false;
-    // An ambiguous line (a rename between spaced names) leaves the names to the lines below it.
-    const sides = splitGitPaths(line.slice("diff --git ".length));
-    const draft = newDraft(index, true);
+  private readGitSection(): void {
+    const start = this.at;
+    const names = this.now()!.slice("diff --git ".length);
+    this.checkNames(names);
+    const draft = newDraft(start, true);
+    const sides = splitGitPaths(names);
     if (sides) [draft.gitOld, draft.gitNew, draft.srcPrefix, draft.dstPrefix] = sides;
-    this.draft = draft;
-    this.claim(index, index + 1, CLAIM.header);
-    this.index = index + 1;
-  }
-
-  /** A `---`/`+++` pair: a git file's own before its first hunk, otherwise a new plain-diff file. */
-  private names(index: number): void {
-    const current = this.draft;
-    const own = current && inGitHeader(current) && current.oldName === null;
-    if (!own) this.finishFile();
-    const draft = own ? current : newDraft(index, false);
-    draft.oldName = headerName(this.lines[index]!.slice(4));
-    draft.newName = headerName(this.lines[index + 1]!.slice(4));
-    draft.end = index + 2;
-    this.draft = draft;
-    this.claim(index, index + 2, CLAIM.header);
-    this.afterHunk = false;
-    this.trailing = false;
-    this.index = index + 2;
-    const next = this.lines[index + 2] ?? "";
-    if (next.startsWith("@@") && !HUNK.test(next))
-      throw malformed(index + 2, "has a hunk header the diff view can't read");
-    if (!HUNK.test(next)) throw malformed(index, "has a --- / +++ pair with no hunk after it");
-  }
-
-  private hunk(index: number, line: string): void {
-    const header = HUNK.exec(line);
-    if (!header) throw malformed(index, "has a hunk header the diff view can't read");
-    const draft = this.draft;
-    if (!draft || draft.oldName === null) throw malformed(index, "starts a hunk outside any file");
-    this.index = readHunk(this.lines, index, header, draft);
-    this.claim(index, index + 1, CLAIM.header);
-    this.claim(index + 1, this.index, CLAIM.hunk);
-    this.afterHunk = true;
-  }
-
-  private finishFile(): void {
-    const draft = this.draft;
-    this.draft = null;
-    if (!draft) return;
-    if (draft.git && draft.hunks === 0 && !draft.described && !draft.binary)
-      throw malformed(draft.start, "has a diff --git line with no change after it");
-    if (pathsOf(draft).every((path) => path === null))
-      throw malformed(draft.start, "has a diff --git line that names no files");
+    this.at++;
+    this.readExtendedHeader(draft);
+    const line = this.now() ?? "";
+    if (/^Binary files .+ differ$/.test(line)) {
+      this.checkBinaryNames(line, names);
+      draft.binary = true;
+      draft.end = ++this.at;
+    } else if (line === "GIT binary patch") {
+      draft.binary = true;
+      this.readBinaryBody();
+      draft.end = this.at;
+    } else if (line.startsWith("--- ")) {
+      this.readFileBody(draft);
+    } else if (!draft.described) {
+      this.fail("has a diff --git line with no change after it", start);
+    } else {
+      draft.end = this.at;
+    }
     this.keep(draft);
   }
 
-  /** What the guard and the strict comparison read of a file. */
-  private facts(draft: Draft): Omit<DrawnFile, "entry"> {
-    const [oldPath, newPath] = pathsOf(draft);
-    return {
-      start: draft.start,
-      end: draft.end,
-      body: draft.body,
-      commit: this.sections.at(-1)?.start ?? -1,
-      kind: draft.binary ? "binary" : draft.hunks > 0 ? "text" : "meta",
-      path: (newPath === "/dev/null" ? oldPath : newPath) ?? oldPath ?? "",
-      additions: draft.additions,
-      deletions: draft.deletions,
-    };
+  private readExtendedHeader(draft: Draft): void {
+    let renaming: "rename" | "copy" | null = null;
+    let renamed = false;
+    for (;;) {
+      const line = this.now() ?? "";
+      const outcome = this.stepExtendedHeader(line, draft, renaming, renamed);
+      if (outcome === null) break;
+      renaming = outcome.renaming;
+      renamed = outcome.renamed;
+      this.at++;
+    }
+    if (renaming !== null) this.fail(`has a ${renaming} from line with no to line`);
+    if (draft.added && draft.deleted)
+      this.fail("says its file is both new and deleted", draft.start);
   }
 
+  private stepExtendedHeader(
+    line: string,
+    draft: Draft,
+    renaming: "rename" | "copy" | null,
+    renamed: boolean,
+  ): { renaming: "rename" | "copy" | null; renamed: boolean } | null {
+    if (/^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]{6})?$/.test(line)) return { renaming, renamed };
+    if (/^new file mode [0-7]{6}$/.test(line)) {
+      draft.added = true;
+      draft.described = true;
+      return { renaming, renamed };
+    }
+    if (/^deleted file mode [0-7]{6}$/.test(line)) {
+      draft.deleted = true;
+      draft.described = true;
+      return { renaming, renamed };
+    }
+    if (/^(?:rename|copy) from /.test(line)) {
+      if (renamed) this.fail("renames or copies its file twice in one section");
+      this.checkNames(line);
+      const isCopy = line.startsWith("copy");
+      draft.renameFrom = quotedPath(line.slice(isCopy ? 10 : 12));
+      if (isCopy) draft.copied = true;
+      draft.described = true;
+      return { renaming: isCopy ? "copy" : "rename", renamed };
+    }
+    if (/^(?:rename|copy) to /.test(line)) {
+      if (renaming === null || !line.startsWith(renaming))
+        this.fail(`has a ${line.split(" ")[0]} to line with no from line`);
+      this.checkNames(line);
+      draft.renameTo = quotedPath(line.slice(renaming === "copy" ? 8 : 10));
+      draft.described = true;
+      return { renaming: null, renamed: true };
+    }
+    if (/^(?:(?:old|new) mode [0-7]{6}|(?:dis)?similarity index \d+%)$/.test(line)) {
+      draft.described = true;
+      return { renaming, renamed };
+    }
+    return null;
+  }
+
+  /** `literal`/`delta` blocks of base85 lines, each closed by a blank line: the forward one, then maybe the reverse. */
+  private readBinaryBody(): void {
+    this.at++;
+    for (let block = 0; block < 2; block++) {
+      if (!/^(?:literal|delta) \d+$/.test(this.now() ?? "")) {
+        if (block === 0) this.fail("starts a binary patch without its literal or delta line");
+        return;
+      }
+      this.at++;
+      while (/^[A-Za-z][!-~]*$/.test(this.now() ?? "")) this.at++;
+      if (this.now() !== "") this.fail("breaks off a binary patch");
+      this.at++;
+    }
+  }
+
+  // ── diff -u ─────────────────────────────────────────────────────────
+
+  private readPlainFiles(): void {
+    while (!this.atEnd()) {
+      if (DIFF_COMMAND.test(this.now()!)) this.at++;
+      if (this.now()?.startsWith("Only in "))
+        this.fail("names a file only one side has (Only in), which the diff view can't show");
+      if (this.now()?.startsWith("Binary files "))
+        this.fail("is a binary record between diff -u files, which the diff view doesn't draw");
+      if (!this.now()?.startsWith("--- ")) this.stray();
+      const draft = newDraft(this.at, false);
+      this.readFileBody(draft);
+      this.keep(draft);
+    }
+  }
+
+  // ── A file's `---`/`+++` pair and hunks ─────────────────────────────
+
+  private readFileBody(draft: Draft): void {
+    const start = this.at;
+    const oldLine = this.now()!;
+    const newLine = this.lines[start + 1];
+    if (!newLine?.startsWith("+++ ")) this.fail("starts a file header without its +++ line");
+    const oldRaw = oldLine.slice(4);
+    const newRaw = newLine.slice(4);
+    this.checkLabel(oldRaw, start);
+    this.checkLabel(newRaw, start);
+    const oldName = headerName(oldRaw);
+    const newName = headerName(newRaw);
+    if (oldName === "") this.fail("names no file, so the diff view can't be sure of it", start);
+    if (newName === "") this.fail("names no file, so the diff view can't be sure of it", start + 1);
+    const sides = { added: oldName === "/dev/null", deleted: newName === "/dev/null" };
+    if (sides.added && sides.deleted) this.fail("names /dev/null on both sides");
+    if (draft.git) {
+      if (draft.added && !sides.added) this.fail("says its file is new but --- names a file");
+      if (draft.deleted && !sides.deleted)
+        this.fail("says its file is deleted but +++ names a file", start + 1);
+    }
+    draft.oldName = oldName;
+    draft.newName = newName;
+    this.at += 2;
+    if (!HUNK.test(this.now() ?? "")) this.fail("has a file header with no hunk after it", start);
+    this.readHunks(draft, sides);
+    draft.end = this.at;
+  }
+
+  private readHunks(draft: Draft, sides: { added: boolean; deleted: boolean }): void {
+    let last: HunkRange | null = null;
+    const eof: EofState = { old: false, next: false };
+    while (this.now()?.startsWith("@@")) {
+      const range = this.parseHunkHeader(sides, last, eof);
+      last = range;
+      draft.hunks++;
+      this.readHunkBody(draft, range.oldEnd - range.oldStart, range.nextEnd - range.nextStart, eof);
+    }
+  }
+
+  private parseHunkHeader(
+    sides: { added: boolean; deleted: boolean },
+    last: HunkRange | null,
+    eof: EofState,
+  ): HunkRange {
+    const hunk = HUNK.exec(this.now()!);
+    if (!hunk) this.fail("has a hunk header the diff view can't read");
+    const oldStart = Number(hunk[1]);
+    const oldCount = hunk[2] === undefined ? 1 : Number(hunk[2]);
+    const nextStart = Number(hunk[3]);
+    const nextCount = hunk[4] === undefined ? 1 : Number(hunk[4]);
+    const range: HunkRange = {
+      oldStart,
+      oldEnd: oldStart + oldCount,
+      nextStart,
+      nextEnd: nextStart + nextCount,
+    };
+    if (sides.added && range.oldEnd !== 0) this.fail("adds a file but its hunk reads old lines");
+    if (sides.deleted && range.nextEnd !== 0)
+      this.fail("deletes a file but its hunk writes new lines");
+    if (last !== null) checkHunkOrder(range, last, eof, this.at);
+    return range;
+  }
+
+  private readHunkBody(draft: Draft, oldCount: number, nextCount: number, eof: EofState): void {
+    const header = this.at++;
+    const left = { old: oldCount, next: nextCount };
+    while (left.old > 0 || left.next > 0) {
+      const line = this.now();
+      if (line === undefined) this.fail("ends before the lines its hunk header counts", header);
+      this.consumeHunkLine(line, left, draft, header);
+      this.at++;
+      if (this.now()?.startsWith("\\")) this.consumeMarker(line, left, eof);
+    }
+  }
+
+  private consumeHunkLine(
+    line: string,
+    left: { old: number; next: number },
+    draft: Draft,
+    header: number,
+  ): void {
+    if (line === "" || line.startsWith(" ")) {
+      // Drawn as the context line it stands for, so the drawn lines match the header's counts.
+      if (line === "") this.lines[this.at] = " ";
+      left.old--;
+      left.next--;
+    } else if (line.startsWith("-")) {
+      // Counts that run into the next file's header would draw that file's lines as this one's.
+      if (this.startsFileHeader())
+        this.fail("is a hunk whose counts run into the next file's --- / +++ header", header);
+      left.old--;
+      draft.deletions++;
+    } else if (line.startsWith("+")) {
+      left.next--;
+      draft.additions++;
+    } else if (line.startsWith("\\")) {
+      this.fail("is a no-newline marker with no line above it to mark");
+    } else {
+      this.fail("breaks off the hunk above it");
+    }
+    if (left.old < 0 || left.next < 0)
+      this.fail("holds more lines than its hunk header counts", header);
+  }
+
+  private consumeMarker(line: string, left: { old: number; next: number }, eof: EofState): void {
+    const oldSide = !line.startsWith("+");
+    const nextSide = !line.startsWith("-");
+    if ((oldSide && left.old > 0) || (nextSide && left.next > 0))
+      this.fail("places a no-newline marker before the last line on its side");
+    if (!/^\\ \S/.test(this.now()!)) this.fail("is a \\ line git doesn't write");
+    this.at++;
+    if (oldSide) eof.old = true;
+    if (nextSide) eof.next = true;
+  }
+
+  // ── Emitting cards ──────────────────────────────────────────────────
+
   private keep(draft: Draft): void {
-    if (pathsOf(draft).some((path) => path?.includes("\0")))
-      throw malformed(draft.start, "names a file with a NUL character, which no file name holds");
+    const paths = pathsOf(draft);
+    if (paths.every((path) => path === null))
+      this.fail("has a diff --git line that names no files", draft.start);
+    if (paths.some((path) => path?.includes("\0")))
+      this.fail("names a file with a NUL character, which no file name holds", draft.start);
     this.additions += draft.additions;
     this.deletions += draft.deletions;
     if (this.kept >= MAX_PATCH_FILES) {
       this.omitted++;
-      this.drawn.push({ ...this.facts(draft), entry: null });
       return;
     }
-    const entry = toEntry(draft, this.lines);
+    const entry = toEntry(draft, paths, this.lines);
     const seen = (this.seen.get(entry.file.path) ?? 0) + 1;
     this.seen.set(entry.file.path, seen);
     entry.key = `${seen}:${entry.file.path}`;
     this.commit.files.push(entry);
-    this.drawn.push({ ...this.facts(draft), entry });
     this.kept++;
   }
 }
 
-function emptyCommit(): PatchFileCommit {
-  return { id: null, subject: null, author: null, authorName: null, date: null, files: [] };
-}
-
-/** Whether the line at `index` starts a commit. */
-function commitStarts(lines: string[], index: number): boolean {
-  const match = COMMIT_START.exec(lines[index]!);
-  if (!match) return false;
-  if (match[1] !== undefined) return true;
-  return (match[2] === undefined ? MAIL_FIELD : LOG_FIELD).test(lines[index + 1] ?? "");
-}
-
-/** Whether a git file is still in its extended header, before its `---`/`+++` pair. */
-const inGitHeader = (draft: Draft) => draft.git && draft.hunks === 0 && draft.oldName === null;
-
-/** Reads a hunk whose header is at `start`, line for line against its counts; returns the line after it. */
-function readHunk(lines: string[], start: number, header: RegExpExecArray, draft: Draft): number {
-  const left = {
-    old: header[1] === undefined ? 1 : Number(header[1]),
-    next: header[2] === undefined ? 1 : Number(header[2]),
-  };
-  draft.hunks++;
-  let index = start + 1;
-  while (left.old > 0 || left.next > 0) {
-    const line = lines[index];
-    if (line === undefined || !countLine(line, left, draft))
-      throw malformed(start, "starts a hunk whose lines don't match the counts in its header");
-    // Drawn as the context line it stands for, so the drawn lines match the header's counts.
-    if (line === "") lines[index] = " ";
-    index++;
+function checkHunkOrder(range: HunkRange, last: HunkRange, eof: EofState, at: number): void {
+  if (
+    range.oldStart < last.oldEnd ||
+    range.nextStart < last.nextEnd ||
+    range.oldStart <= last.oldStart ||
+    range.nextStart <= last.nextStart
+  ) {
+    throw new Malformed(at, "starts a hunk inside or before the hunk above it");
   }
-  // "\ No newline at end of file" after the hunk's last line.
-  while (lines[index]?.startsWith("\\")) index++;
-  draft.body += index - start - 1;
-  draft.end = index;
-  return index;
-}
-
-/** Counts one hunk line against what the header has left; false when it does not fit. */
-function countLine(line: string, left: { old: number; next: number }, draft: Draft): boolean {
-  const mark = line[0];
-  if (mark === "\\") return true;
-  if (mark === "+") {
-    draft.additions++;
-    return left.next-- > 0;
+  // An empty range's start names the line it anchors after. The previous
+  // hunk's end is one past the line marked as EOF.
+  if ((eof.old && range.oldEnd >= last.oldEnd) || (eof.next && range.nextEnd >= last.nextEnd)) {
+    throw new Malformed(at, "starts a hunk past a no-newline marker on the same side");
   }
-  if (mark === "-") {
-    draft.deletions++;
-    return left.old-- > 0;
-  }
-  // A blank line is context whose leading space an editor stripped.
-  if (mark !== " " && line !== "") return false;
-  return left.old-- > 0 && left.next-- > 0;
 }
 
-/** Consumes a git file's extended header line; false when the line is not one. */
-function readGitHeader(line: string, draft: Draft): boolean {
-  if ((line.startsWith(BINARY_HEAD) && line.endsWith(BINARY_TAIL)) || line === "GIT binary patch") {
-    draft.binary = true;
-    return true;
-  }
-  if (!GIT_HEADER.test(line)) return false;
-  draft.described = true;
-  if (line.startsWith("new file mode")) draft.added = true;
-  else if (line.startsWith("deleted file mode")) draft.deleted = true;
-  else if (line.startsWith("rename from ")) draft.renameFrom = quotedPath(line.slice(12));
-  else if (line.startsWith("rename to ")) draft.renameTo = quotedPath(line.slice(10));
-  else if (line.startsWith("copy from ")) {
-    draft.renameFrom = quotedPath(line.slice(10));
-    draft.copied = true;
-  } else if (line.startsWith("copy to ")) draft.renameTo = quotedPath(line.slice(8));
-  return true;
-}
+// ── Path resolution & quoting ───────────────────────────────────────────
 
-const BINARY_BLOCK = /^(?:literal|delta) \d+$/;
-const BASE85_LINE = /^[A-Za-z][0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]+$/;
+const NAMED_ESCAPES: Readonly<Record<string, number>> = {
+  a: 7,
+  b: 8,
+  t: 9,
+  n: 10,
+  v: 11,
+  f: 12,
+  r: 13,
+  '"': 34,
+  "\\": 92,
+};
 
-/** A `GIT binary patch` body: `literal`/`delta` blocks of base85 lines, each ended by a blank line. */
-function skipBinary(lines: string[], start: number): number {
-  let index = start;
-  while (index < lines.length) {
-    const line = lines[index]!;
-    if (BINARY_BLOCK.test(line) || BASE85_LINE.test(line)) index++;
-    else if (line === "" && BINARY_BLOCK.test(lines[index + 1] ?? "")) index++;
-    else if (line === "") return index + 1;
-    else break;
-  }
-  return index;
-}
-
-const BINARY_HEAD = "Binary files ";
-const BINARY_TAIL = " differ";
-const BINARY_JOIN = " and ";
-/** Splits of a `Binary files` line tried at most: each costs a pass over the line. */
-const MAX_BINARY_SPLITS = 16;
-
-/**
- * `diff -r`'s `Binary files A and B differ`: both names, null for any other
- * line, or "unclear" when no single split names the pair. GNU diff
- * shell-quotes a name with a space or quote (`'a/my file'`, `"a/it's"`,
- * `'a/tab'$'\t''x'`); BSD diff writes names bare. Both sides of a `diff -r`
- * pair end in the same name, which picks the split when " and " repeats.
- */
-function plainBinary(line: string): [string, string] | "unclear" | null {
-  if (!line.startsWith(BINARY_HEAD) || !line.endsWith(BINARY_TAIL)) return null;
-  const middle = line.slice(BINARY_HEAD.length, -BINARY_TAIL.length);
-  const splits: [string, string][] = [];
-  for (
-    let at = middle.indexOf(BINARY_JOIN);
-    at >= 0 && splits.length <= MAX_BINARY_SPLITS;
-    at = middle.indexOf(BINARY_JOIN, at + 1)
-  )
-    splits.push([shellName(middle.slice(0, at)), shellName(middle.slice(at + BINARY_JOIN.length))]);
-  const named = splits.filter(([old, next]) => old !== "" && next !== "");
-  if (splits.length === 1) return named[0] ?? "unclear";
-  const aligned = named.filter(([old, next]) => baseName(old) === baseName(next));
-  return aligned.length === 1 ? aligned[0]! : "unclear";
-}
-
-const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
-/**
- * A name GNU diff shell-quoted, unquoted. GNU quotes a whole name, so only one
- * that opens with a quote is read as a shell word; a bare name, such as a
- * `--label`, is the text itself, backslashes and all.
- */
-function shellName(text: string): string {
-  return /^(?:['"]|\$')/.test(text) ? (shellWord(text) ?? text) : text;
-}
-
-const SHELL_ESCAPES: Readonly<Record<string, string>> = { ...QUOTED_ESCAPES, e: "\x1b", E: "\x1b" };
-
-/** One shell word: '…', "…", $'…' and backslash escapes, joined; null for anything else. */
-function shellWord(text: string): string | null {
-  let out = "";
-  let index = 0;
-  while (index < text.length) {
-    const char = text[index]!;
-    if (char === "'") {
-      const end = text.indexOf("'", index + 1);
-      if (end < 0) return null;
-      out += text.slice(index + 1, end);
-      index = end + 1;
-    } else if (char === '"') {
-      const read = doubleQuoted(text, index + 1);
-      if (!read) return null;
-      out += read.value;
-      index = read.next;
-    } else if (char === "$" && text[index + 1] === "'") {
-      const read = dollarQuoted(text, index + 2);
-      if (!read) return null;
-      out += read.value;
-      index = read.next;
-    } else if (char === "\\" && index + 1 < text.length) {
-      out += text[index + 1];
-      index += 2;
-    } else if (char === " " || char === "\\") return null;
-    else {
-      out += char;
+/** Validate a C-quoted name: valid git escapes and UTF-8 bytes; returns error reason or null. */
+function validateQuotedName(quoted: string): string | null {
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  const body = quoted.slice(1, -1);
+  for (let index = 0; index < body.length; index++) {
+    if (body[index] !== "\\") {
+      const point = String.fromCodePoint(body.codePointAt(index)!);
+      for (const byte of encoder.encode(point)) bytes.push(byte);
+      index += point.length - 1;
+    } else if (/^[0-7]{3}$/.test(body.slice(index + 1, index + 4))) {
+      bytes.push(Number.parseInt(body.slice(index + 1, index + 4), 8));
+      index += 3;
+    } else {
+      const escaped = NAMED_ESCAPES[body[index + 1] ?? ""];
+      if (escaped === undefined) return "has a quoted name with an escape git doesn't write";
+      bytes.push(escaped);
       index++;
     }
   }
-  return out;
-}
-
-function doubleQuoted(text: string, start: number): { value: string; next: number } | null {
-  let value = "";
-  for (let index = start; index < text.length; index++) {
-    const char = text[index]!;
-    if (char === '"') return { value, next: index + 1 };
-    if (char === "\\" && /["\\$`]/.test(text[index + 1] ?? "")) value += text[++index];
-    else value += char;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes));
+    return null;
+  } catch {
+    return "names a file whose bytes aren't UTF-8 text";
   }
-  return null;
-}
-
-/** `$'…'`: C escapes, as bytes so a multi-byte character survives. */
-function dollarQuoted(text: string, start: number): { value: string; next: number } | null {
-  const bytes: number[] = [];
-  const encoder = new TextEncoder();
-  const add = (chars: string) => {
-    for (const byte of encoder.encode(chars)) bytes.push(byte);
-  };
-  for (let index = start; index < text.length; index++) {
-    const char = text[index]!;
-    if (char === "'")
-      return {
-        value: new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(bytes)),
-        next: index + 1,
-      };
-    if (char !== "\\") {
-      add(char);
-      continue;
-    }
-    const escaped = text[++index] ?? "";
-    const octal = /^[0-7]{1,3}/.exec(text.slice(index, index + 3));
-    const hex = escaped === "x" ? /^[0-9A-Fa-f]{1,2}/.exec(text.slice(index + 1, index + 3)) : null;
-    if (octal) {
-      bytes.push(Number.parseInt(octal[0], 8) & 0xff);
-      index += octal[0].length - 1;
-    } else if (hex) {
-      bytes.push(Number.parseInt(hex[0], 16));
-      index += hex[0].length;
-    } else add(SHELL_ESCAPES[escaped] ?? escaped);
-  }
-  return null;
 }
 
 const stripPrefix = (path: string | null, prefix: string | null) =>
@@ -704,11 +788,12 @@ const stripPrefix = (path: string | null, prefix: string | null) =>
 
 /** The file's old and new paths, `/dev/null` for a side that does not exist. */
 function pathsOf(draft: Draft): [string | null, string | null] {
-  if (draft.git)
+  if (draft.git) {
     return [
       draft.renameFrom ?? stripPrefix(draft.oldName ?? draft.gitOld, draft.srcPrefix),
       draft.renameTo ?? stripPrefix(draft.newName ?? draft.gitNew, draft.dstPrefix),
     ];
+  }
   // A plain diff names files as given; git's a/ b/ prefixes go only when each side carries its own.
   const { oldName, newName } = draft;
   const prefixed =
@@ -725,8 +810,11 @@ function kindOf(draft: Draft, oldPath: string | null, newPath: string | null): C
   return draft.copied ? "copied" : "renamed";
 }
 
-function toEntry(draft: Draft, lines: string[]): PatchFileEntry {
-  const [oldPath, newPath] = pathsOf(draft);
+function toEntry(
+  draft: Draft,
+  [oldPath, newPath]: [string | null, string | null],
+  lines: string[],
+): PatchFileEntry {
   const kind = kindOf(draft, oldPath, newPath);
   const path = (kind === "deleted" ? oldPath : newPath) ?? oldPath ?? newPath!;
   const previousPath = kind === "renamed" || kind === "copied" ? draft.renameFrom : null;
@@ -749,9 +837,6 @@ function toEntry(draft: Draft, lines: string[]): PatchFileEntry {
   };
 }
 
-/** Longest `diff --git` line whose two sides are worth aligning; a longer one leans on its `---`/`+++`. */
-const MAX_ALIGN = 4096;
-
 /**
  * Both sides of a `diff --git` line and their prefixes: `a/`/`b/`, the
  * mnemonic `c/`/`w/`/`i/`/`o/`, `--src-prefix`/`--dst-prefix`, or none with
@@ -762,8 +847,7 @@ const MAX_ALIGN = 4096;
 function splitGitPaths(
   rest: string,
 ): [string | null, string | null, string | null, string | null] | null {
-  const quoted = splitQuoted(rest);
-  const sides = quoted ?? alignSides(rest);
+  const sides = splitQuoted(rest) ?? alignSides(rest);
   if (!sides) return null;
   const [old, next] = sides;
   if (old === next) return [old, next, null, null];
@@ -771,7 +855,6 @@ function splitGitPaths(
   const nextSlash = next.indexOf("/");
   if (oldSlash > 0 && nextSlash > 0 && old.slice(oldSlash + 1) === next.slice(nextSlash + 1))
     return [old, next, old.slice(0, oldSlash + 1), next.slice(0, nextSlash + 1)];
-  // A rename with git's default prefixes.
   if (old.startsWith("a/") && next.startsWith("b/")) return [old, next, "a/", "b/"];
   return [old, next, null, null];
 }
@@ -792,7 +875,7 @@ function splitQuoted(rest: string): [string, string] | null {
 
 /** Unquoted sides split at the space where they name the same file, or at ` b/` for a rename. */
 function alignSides(rest: string): [string, string] | null {
-  if (rest.length <= MAX_ALIGN)
+  if (rest.length <= MAX_ALIGN) {
     for (let space = rest.indexOf(" "); space > 0; space = rest.indexOf(" ", space + 1)) {
       const old = rest.slice(0, space);
       const next = rest.slice(space + 1);
@@ -804,9 +887,11 @@ function alignSides(rest: string): [string, string] | null {
         nextSlash > 0 &&
         old.length - oldSlash === next.length - nextSlash &&
         old.slice(oldSlash) === next.slice(nextSlash)
-      )
+      ) {
         return [old, next];
+      }
     }
+  }
   const split = rest.indexOf(" b/");
   return split > 0 ? [rest.slice(0, split), rest.slice(split + 1)] : null;
 }
@@ -830,95 +915,7 @@ function closingQuote(text: string): number {
   return -1;
 }
 
-// ── Commit headers ─────────────────────────────────────────────────────
-
-type Meta = Omit<PatchFileCommit, "files">;
-
-/** The mail or `git log` header at `start`; `next` is where its files may begin. */
-function readHeader(
-  lines: string[],
-  start: number,
-): { meta: Meta; next: number; boundary: string | null } {
-  const meta: Meta = emptyCommit();
-  const first = COMMIT_START.exec(lines[start]!)!;
-  meta.id = first[1] ?? first[2] ?? null;
-  if (first[2] !== undefined) {
-    const next = readLogHeader(lines, start + 1, meta);
-    meta.authorName = nameOf(meta.author);
-    return { meta, next, boundary: null };
-  }
-  const mail = readMailHeader(lines, start + 1, meta);
-  meta.authorName = nameOf(meta.author);
-  return { meta, next: skipMailBody(lines, mail.next), boundary: mail.boundary };
-}
-
-/** Mail headers, folded lines joined, up to the blank line before the message. */
-function readMailHeader(
-  lines: string[],
-  start: number,
-  meta: Meta,
-): { next: number; boundary: string | null } {
-  const fields = new Map<string, string>();
-  let last: string | null = null;
-  let index = start;
-  for (; index < lines.length && lines[index] !== ""; index++) {
-    const line = lines[index]!;
-    // A line that is no field and no fold ends the header, as a diff with no blank before it does.
-    if (!HEADER_FIELD.test(line) && !/^[ \t]/.test(line)) break;
-    if (/^[ \t]/.test(line) && last !== null) {
-      fields.set(last, cap(`${fields.get(last)} ${line.trim()}`));
-      continue;
-    }
-    const colon = line.indexOf(":");
-    // Field names are case-insensitive, as the gate reads them.
-    last =
-      colon > 0 && /^[A-Za-z-]+$/.test(line.slice(0, colon))
-        ? line.slice(0, colon).toLowerCase()
-        : null;
-    if (last !== null) fields.set(last, cap(line.slice(colon + 1).trim()));
-  }
-  const from = fields.get("from");
-  const subject = fields.get("subject");
-  meta.author = from === undefined ? null : decodeWords(from);
-  meta.date = fields.get("date") ?? null;
-  meta.subject =
-    subject === undefined ? null : decodeWords(subject).replace(/^\[[^\]]*\]\s*/, "") || null;
-  const multipart = /^multipart\/[^;]*;.*\bboundary="?([^";\s]+)"?/i.exec(
-    fields.get("content-type") ?? "",
-  );
-  return { next: index, boundary: multipart?.[1] ?? null };
-}
-
-/**
- * The commit message and diffstat: format-patch ends the message at a `---`
- * line. A `---`/`+++` pair inside the message is the author's text, not a file.
- */
-function skipMailBody(lines: string[], start: number): number {
-  for (let index = start; index < lines.length; index++) {
-    const line = lines[index]!;
-    if (line === "---") return index + 1;
-    if (line.startsWith("diff --git ") || commitStarts(lines, index)) return index;
-  }
-  return lines.length;
-}
-
-/** `git log`/`git show`: Author and Date, then the message indented four spaces. */
-function readLogHeader(lines: string[], start: number, meta: Meta): number {
-  let index = start;
-  // Fields up to a blank line, or to the first line that is no field, such as a diff with no blank before it.
-  for (; index < lines.length && HEADER_FIELD.test(lines[index]!); index++) {
-    const field = /^(Author|Date|AuthorDate):\s*(.*)$/.exec(cap(lines[index]!));
-    if (field?.[1] === "Author") meta.author = field[2]!;
-    else if (field) meta.date = field[2]!;
-  }
-  for (; index < lines.length; index++) {
-    const line = lines[index]!;
-    if (line === "") continue;
-    if (!line.startsWith("    ")) break;
-    meta.subject ??= cap(line.trim());
-  }
-  return index;
-}
+// ── Header text decoding ────────────────────────────────────────────────
 
 const cap = (value: string) =>
   value.length > MAX_HEADER_CHARS ? `${value.slice(0, MAX_HEADER_CHARS)}…` : value;
@@ -979,7 +976,9 @@ function wordBytes(encoding: string, data: string): number[] {
     if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
       bytes.push(Number.parseInt(hex, 16));
       index += 2;
-    } else bytes.push(char === "_" ? 0x20 : char.charCodeAt(0));
+    } else {
+      bytes.push(char === "_" ? 0x20 : char.charCodeAt(0));
+    }
   }
   return bytes;
 }

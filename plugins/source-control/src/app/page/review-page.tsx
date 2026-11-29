@@ -228,6 +228,55 @@ function PageMerge({ detail, compact }: { detail: Ready; compact?: boolean }) {
   );
 }
 
+/** Shared GitHub external link button for desktop and phone headers. */
+function HeaderGitHubLink({ row, compact }: { row: Ready["row"]; compact?: boolean }) {
+  if (!row.url) return null;
+  return (
+    <OpenOnGitHub
+      href={row.url}
+      label={row.number !== null ? `Open #${row.number} in GitHub` : "Open in GitHub"}
+      compact={compact}
+    />
+  );
+}
+
+/** Shared PR number label (`#123`) for desktop and phone headers. */
+function PrNumber({ number, className }: { number: number | null; className?: string }) {
+  if (number === null) return null;
+  return <span className={cx("font-mono text-(--tertiary-foreground)", className)}>#{number}</span>;
+}
+
+/** Shared state-action feedback and stale-read notice for desktop and phone headers. */
+function HeaderNotices({
+  detail,
+  draftMessage,
+  now,
+  className,
+}: {
+  detail: Ready;
+  draftMessage: string | null;
+  now: number;
+  className?: string;
+}) {
+  return (
+    <>
+      {draftMessage ? (
+        <output className={cx("text-[12px] leading-4 text-warning", className)}>
+          {draftMessage}
+        </output>
+      ) : null}
+      {detail.problem ? (
+        <span
+          className={cx("text-[12px] leading-4 text-muted-foreground", className)}
+          data-testid="sc-review-stale"
+        >
+          {describeProblem(detail.problem)} This is what bb last read. {readAgo(detail.at, now)}.
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 function Header({ detail, now }: { detail: Ready; now: number }) {
   const { row } = detail;
   const draft = useStateActions(detail);
@@ -270,9 +319,7 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
         </h1>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-4">
           <StatusMenu detail={detail} draft={draft} />
-          {row.number !== null ? (
-            <span className="font-mono text-(--tertiary-foreground)">#{row.number}</span>
-          ) : null}
+          <PrNumber number={row.number} />
           <span className="min-w-0 truncate font-mono text-foreground">{row.branch}</span>
           {row.baseRef ? (
             <>
@@ -303,25 +350,10 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
             </>
           ) : null}
         </div>
-        {draft.message ? (
-          <output className="text-[12px] leading-4 text-warning">{draft.message}</output>
-        ) : null}
-        {detail.problem ? (
-          <span
-            className="text-[12px] leading-4 text-muted-foreground"
-            data-testid="sc-review-stale"
-          >
-            {describeProblem(detail.problem)} This is what bb last read. {readAgo(detail.at, now)}.
-          </span>
-        ) : null}
+        <HeaderNotices detail={detail} draftMessage={draft.message} now={now} />
       </div>
       <div className="flex shrink-0 items-center gap-2 @3xl:pt-5">
-        {row.url ? (
-          <OpenOnGitHub
-            href={row.url}
-            label={row.number !== null ? `Open #${row.number} in GitHub` : "Open in GitHub"}
-          />
-        ) : null}
+        <HeaderGitHubLink row={row} />
         <AskButton />
         <PageMerge detail={detail} />
         {row.state === "draft" && draft.toggle ? (
@@ -514,22 +546,14 @@ function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
         </h1>
         <span className="flex shrink-0 items-center gap-2">
           <PageMerge detail={detail} compact />
-          {row.url ? (
-            <OpenOnGitHub
-              href={row.url}
-              label={row.number !== null ? `Open #${row.number} in GitHub` : "Open in GitHub"}
-              compact
-            />
-          ) : null}
+          <HeaderGitHubLink row={row} compact />
           <AskButton compact />
         </span>
       </div>
       {/* The checks give way first, so state, number and progress show; a narrow panel wraps progress. */}
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-4 text-[13px] leading-5">
         <StatusMenu detail={detail} draft={draft} />
-        {row.number !== null ? (
-          <span className="shrink-0 font-mono text-(--tertiary-foreground)">#{row.number}</span>
-        ) : null}
+        <PrNumber number={row.number} className="shrink-0" />
         {open > 0 ? (
           <span className="shrink-0 text-foreground">{plural(open, "finding")}</span>
         ) : null}
@@ -558,17 +582,7 @@ function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
           {conflict}
         </span>
       ) : null}
-      {draft.message ? (
-        <output className="px-4 text-[12px] leading-4 text-warning">{draft.message}</output>
-      ) : null}
-      {detail.problem ? (
-        <span
-          className="px-4 text-[12px] leading-4 text-muted-foreground"
-          data-testid="sc-review-stale"
-        >
-          {describeProblem(detail.problem)} This is what bb last read. {readAgo(detail.at, now)}.
-        </span>
-      ) : null}
+      <HeaderNotices detail={detail} draftMessage={draft.message} now={now} className="px-4" />
     </header>
   );
 }

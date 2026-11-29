@@ -96,37 +96,134 @@ function ChevronDown() {
   );
 }
 
-/** A sent batch's mark: the dashed ring while it is under way, never a "done" tick for an agent. */
-function PhaseGlyph({ batch }: { batch: BatchView }) {
+type BatchGlyphKind = "running" | "failed" | "done" | "verify" | "stopped";
+type BatchActionKind = "view" | "retry" | "stop" | "open-thread" | null;
+
+type BatchPresentation = {
+  failed: boolean;
+  glyph: BatchGlyphKind;
+  bannerCheck: boolean;
+  bannerOneLine: boolean;
+  hint: string | null;
+  pillAction: BatchActionKind;
+  bannerAction: BatchActionKind;
+  lineAction: BatchActionKind;
+  bannerText: (thread: ReactNode) => ReactNode;
+};
+
+/** View-model for a batch's 7 phases across BatchPill, BatchBanner, and BatchLine. */
+function describeBatch(batch: BatchView): BatchPresentation {
+  const count = batch.itemIds.length + batch.draftIds.length;
   switch (batch.phase) {
     case "sending":
+      return {
+        failed: false,
+        glyph: "running",
+        bannerCheck: false,
+        bannerOneLine: true,
+        hint: null,
+        pillAction: "open-thread",
+        bannerAction: null,
+        lineAction: "open-thread",
+        bannerText: (thread) => (
+          <>
+            Sending {count} to {thread}…
+          </>
+        ),
+      };
     case "fixing":
-    case "queued":
-      return <RunGlyph state="running" />;
-    case "failed":
-      return <RunGlyph state="failed" />;
-    case "posted":
-      return <RunGlyph state="done" />;
+      return {
+        failed: false,
+        glyph: "running",
+        bannerCheck: true,
+        bannerOneLine: true,
+        hint: null,
+        pillAction: "open-thread",
+        bannerAction: "stop",
+        lineAction: "stop",
+        bannerText: (thread) => (
+          <>
+            Sent {count} to {thread}
+          </>
+        ),
+      };
     case "verify":
-      return (
-        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">
-          <circle cx="6" cy="6" r="4.4" fill="none" stroke="var(--primary)" strokeWidth="1.4" />
-        </svg>
-      );
+      return {
+        failed: false,
+        glyph: "verify",
+        bannerCheck: false,
+        bannerOneLine: false,
+        hint: null,
+        pillAction: "open-thread",
+        bannerAction: "open-thread",
+        lineAction: "open-thread",
+        bannerText: () => (
+          <>The agent made a new commit. Verify the {plural(count, "fix", "fixes")}.</>
+        ),
+      };
     case "stopped":
-      return (
-        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">
-          <circle
-            cx="6"
-            cy="6"
-            r="4.4"
-            fill="none"
-            stroke="var(--tertiary-foreground)"
-            strokeWidth="1.4"
-          />
-        </svg>
-      );
+      return {
+        failed: false,
+        glyph: "stopped",
+        bannerCheck: false,
+        bannerOneLine: false,
+        hint: null,
+        pillAction: "open-thread",
+        bannerAction: "open-thread",
+        lineAction: "open-thread",
+        bannerText: () =>
+          batch.agent === "idle" ? (
+            <>The agent replied without a new commit.</>
+          ) : (
+            <>The agent stopped without a new commit.</>
+          ),
+      };
+    case "posted":
+      return {
+        failed: false,
+        glyph: "done",
+        bannerCheck: true,
+        bannerOneLine: false,
+        hint: null,
+        pillAction: "view",
+        bannerAction: "view",
+        lineAction: "open-thread",
+        bannerText: () => <>Posted {plural(count, "comment")} to GitHub</>,
+      };
+    case "queued":
+    case "failed": {
+      const text = problemText(batch);
+      return {
+        failed: true,
+        glyph: batch.phase === "queued" ? "running" : "failed",
+        bannerCheck: false,
+        bannerOneLine: false,
+        hint: text,
+        pillAction: "retry",
+        bannerAction: "retry",
+        lineAction: "retry",
+        bannerText: () => <>{text}</>,
+      };
+    }
   }
+}
+
+/** A sent batch's mark: the dashed ring while it is under way, never a "done" tick for an agent. */
+function PhaseGlyph({ glyph }: { glyph: BatchGlyphKind }) {
+  if (glyph === "running" || glyph === "failed" || glyph === "done")
+    return <RunGlyph state={glyph} />;
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">
+      <circle
+        cx="6"
+        cy="6"
+        r="4.4"
+        fill="none"
+        stroke={glyph === "verify" ? "var(--primary)" : "var(--tertiary-foreground)"}
+        strokeWidth="1.4"
+      />
+    </svg>
+  );
 }
 
 /** The thread's title, or "the agent thread" while bb's thread list does not have it. */
@@ -205,19 +302,36 @@ function problemText(batch: BatchView): string {
       : "It was not sent.";
 }
 
-/** The header's pill once a batch is sent (board A4): "Agent working on 2 · Open thread". */
-function BatchPill({ batch, commands }: { batch: BatchView; commands: BatchCommands }) {
-  let action: ReactNode = null;
-  if (batch.phase === "posted")
-    action = batch.url ? (
-      <Button variant="link" size="sm" className={TEXT_LINK} asChild>
+function BatchAction({
+  kind,
+  batch,
+  commands,
+  appearance,
+  hideOpenThread = false,
+}: {
+  kind: BatchActionKind;
+  batch: BatchView;
+  commands: BatchCommands;
+  appearance: "link" | "outline";
+  hideOpenThread?: boolean;
+}) {
+  if (kind === "view") {
+    if (!batch.url) return null;
+    return (
+      <Button
+        variant={appearance}
+        size="sm"
+        className={appearance === "link" ? TEXT_LINK : "h-7 shrink-0"}
+        asChild
+      >
         <a href={batch.url} target="_blank" rel="noreferrer">
           View
         </a>
       </Button>
-    ) : null;
-  else if (batch.phase === "queued" || batch.phase === "failed")
-    action = (
+    );
+  }
+  if (kind === "retry") {
+    return appearance === "link" ? (
       <Button
         variant="link"
         size="sm"
@@ -228,13 +342,60 @@ function BatchPill({ batch, commands }: { batch: BatchView; commands: BatchComma
       >
         Retry
       </Button>
+    ) : (
+      <CompactButton
+        variant="outline"
+        size="sm"
+        className="shrink-0"
+        disabled={commands.busy}
+        onClick={commands.retry}
+        data-testid="sc-batch-retry"
+      >
+        Retry
+      </CompactButton>
     );
-  else if (commands.openThread)
-    action = (
+  }
+  if (kind === "stop") {
+    return appearance === "link" ? (
+      <Button
+        variant="link"
+        size="sm"
+        className={TEXT_LINK}
+        disabled={commands.busy}
+        onClick={commands.stop}
+      >
+        Stop agent
+      </Button>
+    ) : (
+      <CompactButton
+        variant="outline"
+        size="sm"
+        className="shrink-0"
+        disabled={commands.busy}
+        onClick={commands.stop}
+        data-testid="sc-batch-stop"
+      >
+        {commands.busy ? "Stopping…" : "Stop agent"}
+      </CompactButton>
+    );
+  }
+  if (kind === "open-thread" && !hideOpenThread && commands.openThread) {
+    return appearance === "link" ? (
       <Button variant="link" size="sm" className={TEXT_LINK} onClick={commands.openThread}>
         Open thread
       </Button>
+    ) : (
+      <CompactButton variant="outline" size="sm" className="shrink-0" onClick={commands.openThread}>
+        Open thread
+      </CompactButton>
     );
+  }
+  return null;
+}
+
+/** The header's pill once a batch is sent (board A4): "Agent working on 2 · Open thread". */
+function BatchPill({ batch, commands }: { batch: BatchView; commands: BatchCommands }) {
+  const view = describeBatch(batch);
   return (
     <Badge
       variant="outline"
@@ -242,15 +403,13 @@ function BatchPill({ batch, commands }: { batch: BatchView; commands: BatchComma
       data-testid="sc-batch-pill"
       data-phase={batch.phase}
     >
-      <PhaseGlyph batch={batch} />
-      <Hint
-        label={batch.phase === "queued" || batch.phase === "failed" ? problemText(batch) : null}
-      >
+      <PhaseGlyph glyph={view.glyph} />
+      <Hint label={view.hint}>
         <span className="min-w-0 truncate text-[12px] leading-4 font-semibold text-foreground">
           {batchLabel(batch)}
         </span>
       </Hint>
-      {action}
+      <BatchAction kind={view.pillAction} batch={batch} commands={commands} appearance="link" />
     </Badge>
   );
 }
@@ -271,37 +430,6 @@ function SentCheck() {
   );
 }
 
-function bannerText(batch: BatchView, thread: ReactNode): ReactNode {
-  const count = batch.itemIds.length + batch.draftIds.length;
-  switch (batch.phase) {
-    case "sending":
-      return (
-        <>
-          Sending {count} to {thread}…
-        </>
-      );
-    case "fixing":
-      return (
-        <>
-          Sent {count} to {thread}
-        </>
-      );
-    case "verify":
-      return <>The agent made a new commit. Verify the {plural(count, "fix", "fixes")}.</>;
-    case "stopped":
-      return batch.agent === "idle" ? (
-        <>The agent replied without a new commit.</>
-      ) : (
-        <>The agent stopped without a new commit.</>
-      );
-    case "posted":
-      return <>Posted {plural(count, "comment")} to GitHub</>;
-    case "queued":
-    case "failed":
-      return <>{problemText(batch)}</>;
-  }
-}
-
 /** The batch above the rail's Review section (board A4's confirmation). */
 export const BatchBanner = memo(function BatchBanner({
   changeKey,
@@ -312,50 +440,8 @@ export const BatchBanner = memo(function BatchBanner({
 }) {
   const send = useSend(changeKey);
   const commands = useBatchCommands(send, batch);
+  const view = describeBatch(batch);
   const thread = <ThreadName threadId={batchThread(batch)} />;
-  let action: ReactNode = null;
-  if (batch.phase === "fixing")
-    action = (
-      <CompactButton
-        variant="outline"
-        size="sm"
-        className="shrink-0"
-        disabled={commands.busy}
-        onClick={commands.stop}
-        data-testid="sc-batch-stop"
-      >
-        {commands.busy ? "Stopping…" : "Stop agent"}
-      </CompactButton>
-    );
-  else if (batch.phase === "queued" || batch.phase === "failed")
-    action = (
-      <CompactButton
-        variant="outline"
-        size="sm"
-        className="shrink-0"
-        disabled={commands.busy}
-        onClick={commands.retry}
-        data-testid="sc-batch-retry"
-      >
-        Retry
-      </CompactButton>
-    );
-  else if (batch.phase === "posted" && batch.url)
-    action = (
-      <Button variant="outline" size="sm" className="h-7 shrink-0" asChild>
-        <a href={batch.url} target="_blank" rel="noreferrer">
-          View
-        </a>
-      </Button>
-    );
-  else if ((batch.phase === "verify" || batch.phase === "stopped") && commands.openThread)
-    action = (
-      <CompactButton variant="outline" size="sm" className="shrink-0" onClick={commands.openThread}>
-        Open thread
-      </CompactButton>
-    );
-  const bad = batch.phase === "queued" || batch.phase === "failed";
-  const oneLine = batch.phase === "sending" || batch.phase === "fixing";
   return (
     <Alert
       role="none"
@@ -364,22 +450,23 @@ export const BatchBanner = memo(function BatchBanner({
       data-phase={batch.phase}
     >
       <div className="flex min-w-0 items-center gap-2">
-        {batch.phase === "fixing" || batch.phase === "posted" ? (
-          <SentCheck />
-        ) : (
-          <PhaseGlyph batch={batch} />
-        )}
+        {view.bannerCheck ? <SentCheck /> : <PhaseGlyph glyph={view.glyph} />}
         <span
           className={cx(
             "min-w-0 flex-1 text-[13px] leading-5",
             // "Sent N to <thread>" stays on one line; the thread title truncates.
-            oneLine ? "flex items-baseline whitespace-pre" : "[overflow-wrap:anywhere]",
-            bad ? "text-warning" : "text-foreground",
+            view.bannerOneLine ? "flex items-baseline whitespace-pre" : "[overflow-wrap:anywhere]",
+            view.failed ? "text-warning" : "text-foreground",
           )}
         >
-          {bannerText(batch, thread)}
+          {view.bannerText(thread)}
         </span>
-        {action}
+        <BatchAction
+          kind={view.bannerAction}
+          batch={batch}
+          commands={commands}
+          appearance="outline"
+        />
       </div>
       {commands.error ? <FieldError>{commands.error}</FieldError> : null}
     </Alert>
@@ -399,53 +486,26 @@ export function BatchLine({
 }) {
   const send = useSend(changeKey);
   const commands = useBatchCommands(send, batch);
-  let action: ReactNode = null;
-  if (batch.phase === "queued" || batch.phase === "failed")
-    action = (
-      <Button
-        variant="link"
-        size="sm"
-        className={TEXT_LINK}
-        disabled={commands.busy}
-        onClick={commands.retry}
-        data-testid="sc-batch-retry"
-      >
-        Retry
-      </Button>
-    );
-  else if (batch.phase === "fixing")
-    action = (
-      <Button
-        variant="link"
-        size="sm"
-        className={TEXT_LINK}
-        disabled={commands.busy}
-        onClick={commands.stop}
-      >
-        Stop agent
-      </Button>
-    );
-  else if (!here && commands.openThread)
-    action = (
-      <Button variant="link" size="sm" className={TEXT_LINK} onClick={commands.openThread}>
-        Open thread
-      </Button>
-    );
+  const view = describeBatch(batch);
   return (
     <span
       className="flex min-w-0 items-center gap-2"
       data-testid="sc-batch-line"
       data-phase={batch.phase}
     >
-      <PhaseGlyph batch={batch} />
-      <Hint
-        label={batch.phase === "queued" || batch.phase === "failed" ? problemText(batch) : null}
-      >
+      <PhaseGlyph glyph={view.glyph} />
+      <Hint label={view.hint}>
         <span className="min-w-0 truncate text-[12px] leading-4 font-semibold text-foreground">
           {batchLabel(batch)}
         </span>
       </Hint>
-      {action}
+      <BatchAction
+        kind={view.lineAction}
+        batch={batch}
+        commands={commands}
+        appearance="link"
+        hideOpenThread={here}
+      />
       {commands.error ? (
         <span role="alert" className="min-w-0 truncate text-[12px] leading-4 text-warning">
           {commands.error}
