@@ -1,29 +1,25 @@
-import { memo, useId, type CSSProperties, type PointerEvent, type ReactNode } from "react";
-import {
-  experimental_useSidebarThreadSplit as useSidebarThreadSplit,
-  useSidebarThreadShortcut,
-  type PluginSidebarThread,
-} from "@get-bb/plugin-sdk/app";
+import { memo, type PointerEvent, type ReactNode } from "react";
+import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { Icon } from "../hugeicon";
 import { usePointerCoarse } from "../ui/hooks/use-pointer-coarse";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "../../lib/utils";
-import { openMenuFromKeyboard } from "./menu-surface";
-import { useThreadRename } from "./inline-rename";
-import { LIST_HOVER_TRANSITION } from "./row-motion";
-import { ROW_MENU_ATTRIBUTE, useRowMenuState, type RowMenuState } from "./row-menu";
 import {
   findThreadAction,
   rowActionPlan,
   type DispatchRowCommand,
   type ThreadAction,
 } from "./thread-actions";
-import { STATUS_SLOT_CLASS, ShortcutPill, StatusOrTime, useRowDescribedBy } from "./status-slot";
+import { STATUS_SLOT_CLASS, ShortcutPill, StatusOrTime } from "./status-slot";
 import { FadingText, HostLead, NAMING_TITLE_CLASS } from "./thread-details";
 import { snoozeWakeLabel } from "../../lib/lifecycle";
-import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
-import { ThreadHierarchy, compactRowPaddingLeft, rowMenuFill, touchRowClass } from "./thread-card";
+import {
+  ThreadRowFrame,
+  threadRowBaseClass,
+  useThreadRowState,
+  useThreadSplit,
+} from "./thread-row-frame";
 
 interface SlimRowProps {
   thread: PluginSidebarThread;
@@ -43,16 +39,8 @@ interface SlimRowProps {
 }
 
 export const SlimRow = memo(function SlimRow(props: SlimRowProps) {
-  const { splitProps } = useSidebarThreadSplit(props.thread.id);
-  const onSplitPointerDown = useCommittedEvent((event: PointerEvent<HTMLElement>) => {
-    splitProps.onPointerDown?.(event);
-  });
-  return (
-    <SlimRowBody
-      {...props}
-      onSplitPointerDown={splitProps.onPointerDown ? onSplitPointerDown : undefined}
-    />
-  );
+  const { onSplitPointerDown } = useThreadSplit(props.thread.id);
+  return <SlimRowBody {...props} onSplitPointerDown={onSplitPointerDown} />;
 });
 
 /**
@@ -80,27 +68,27 @@ const SlimRowBody = memo(function SlimRowBody({
 }: SlimRowProps & {
   onSplitPointerDown?: (event: PointerEvent<HTMLElement>) => void;
 }) {
-  const title = thread.displayTitle;
-  const unreadId = useId();
-  // A snoozed row's slot holds its wake time, so that is what it is heard with.
-  const statusId = useId();
-  const rename = useThreadRename(thread.id, title);
+  const rowState = useThreadRowState(thread, thread, isUnread);
+  const { title, rename, menuState, shortcut, statusId } = rowState;
   const restoreAction = findThreadAction(
     rowActionPlan(shelf, thread.id, false, command),
     shelf === "snoozed" ? "wake-now" : "unsettle",
   );
-  const menuState = useRowMenuState(thread.id);
-
-  const shortcut = useSidebarThreadShortcut(thread.id);
-  const describedBy = useRowDescribedBy(statusId, unreadId, { thread, isUnread, shortcut });
-  const { rowClassName, rowStyle, titleClassName } = slimRowPresentation({
-    isCompactViewport,
-    isActive,
-    menuState,
-    isEditing: rename.isEditing,
-    depth,
-    childCount,
-  });
+  const rowClassName = cn(
+    "group/slim flex items-center gap-1 text-xs",
+    threadRowBaseClass({
+      isCompactViewport,
+      isActive,
+      menuState,
+      isEditing: rename.isEditing,
+    }),
+    !isCompactViewport && "gtd-parked-row",
+    isCompactViewport ? "h-11" : "h-8 rounded-md",
+  );
+  const titleClassName = cn(
+    isCompactViewport ? "text-muted-foreground" : "text-muted-foreground/70",
+    isActive && "text-foreground",
+  );
   const status = shortcut ? (
     <ShortcutPill shortcut={shortcut} />
   ) : (
@@ -112,60 +100,25 @@ const SlimRowBody = memo(function SlimRowBody({
       isCompactViewport={isCompactViewport}
     />
   );
+
   return (
-    <div
-      {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
-      data-sidebar-rename-row=""
-      data-action-count={isCompactViewport ? 0 : 1}
+    <ThreadRowFrame
+      thread={thread}
+      rowState={rowState}
+      isUnread={isUnread}
+      isActive={isActive}
+      isCompactViewport={isCompactViewport}
+      depth={depth}
+      childCount={childCount}
+      expanded={expanded}
+      guides={guides}
+      lastChild={lastChild}
+      toggleThread={toggleThread}
+      command={command}
+      actionCount={isCompactViewport ? 0 : 1}
       className={rowClassName}
-      style={rowStyle}
+      onSplitPointerDown={onSplitPointerDown}
     >
-      <ThreadHierarchy
-        threadId={thread.id}
-        title={title}
-        depth={depth}
-        childCount={childCount}
-        expanded={expanded}
-        guides={guides}
-        lastChild={lastChild}
-        mobile={isCompactViewport}
-        toggleThread={toggleThread}
-      />
-      {/* oxlint-disable-next-line jsx-a11y/anchor-is-valid -- must stay an
-       anchor: the shortcut-target contract and modifier-click
-       split-open both depend on it. A button breaks each. */}
-      <a
-        onPointerDown={onSplitPointerDown}
-        data-sidebar-thread-shortcut-target=""
-        data-sidebar-thread-id={thread.id}
-        data-sidebar-rename-anchor=""
-        href="#"
-        aria-label={title}
-        aria-describedby={describedBy}
-        aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
-        aria-current={isActive ? "page" : undefined}
-        onKeyDown={(event) => {
-          // Shift+F10 or the Menu key, as on a card.
-          if (!isCompactViewport) openMenuFromKeyboard(event);
-        }}
-        onDoubleClick={rename.onDoubleClick}
-        onClick={(event) => {
-          if (event.button !== 0) return;
-          event.preventDefault();
-          if (rename.isEditing) return;
-          command({
-            kind: "open",
-            threadId: thread.id,
-            split: event.metaKey || event.ctrlKey,
-          });
-        }}
-        className="absolute inset-0 cursor-pointer rounded-xl"
-      />
-      {isUnread ? (
-        <span id={unreadId} className="sr-only">
-          {thread.isUnread ? "Unread response" : "Unread response in subthreads"}
-        </span>
-      ) : null}
       <HostLead thread={thread} />
       {rename.isEditing ? (
         // The title's classes minus the click-through and the clip, which
@@ -199,42 +152,9 @@ const SlimRowBody = memo(function SlimRowBody({
         restoreAction={restoreAction}
         isCompactViewport={isCompactViewport}
       />
-    </div>
+    </ThreadRowFrame>
   );
 });
-
-function slimRowPresentation({
-  isCompactViewport,
-  isActive,
-  menuState,
-  isEditing,
-  depth,
-  childCount,
-}: Pick<SlimRowProps, "isCompactViewport" | "isActive" | "depth" | "childCount"> & {
-  menuState: RowMenuState;
-  isEditing: boolean;
-}) {
-  return {
-    rowStyle: {
-      "--gtd-depth": depth,
-      // A card's columns, so a family keeps them when it moves shelves.
-      ...(isCompactViewport ? { paddingLeft: compactRowPaddingLeft(depth, childCount) } : {}),
-    } as CSSProperties,
-    rowClassName: cn(
-      "group/slim relative flex items-center gap-1 rounded-xl px-2 text-xs",
-      !isCompactViewport && "gtd-thread-row gtd-parked-row",
-      touchRowClass(isCompactViewport, isEditing),
-      LIST_HOVER_TRANSITION,
-      isCompactViewport ? "h-11" : "h-8 rounded-md",
-      isActive ? "bg-state-active" : "hover:bg-sidebar-accent",
-      ...rowMenuFill(menuState, isActive, isCompactViewport),
-    ),
-    titleClassName: cn(
-      isCompactViewport ? "text-muted-foreground" : "text-muted-foreground/70",
-      isActive && "text-foreground",
-    ),
-  };
-}
 
 function SlimRowStatusLabel({
   thread,
@@ -273,15 +193,6 @@ function SlimRowStatus({
 }) {
   return (
     <>
-      {/* The same slot as a card, so a shelf keeps the card's column. A
-         snoozed row spends it on the wake time: when the thread comes
-         BACK is that shelf's whole question, and it outranks an age the
-         user has already decided to ignore.
-
-         The restore button shares this one cell instead of following it.
-         A button of its own would sit between the age and the row's edge
-         and push the whole column off the card's, which is the one thing
-         the fixed slot exists to prevent. */}
       <span
         className={cn(
           "gtd-slim-status-slot",

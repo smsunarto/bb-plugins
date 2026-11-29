@@ -67,7 +67,6 @@
     "thread-naming-server.ts",
     "thread-title-inference.ts",
     "lib/",
-    "shared/",
     "components/",
     "hooks/",
     "skills/",

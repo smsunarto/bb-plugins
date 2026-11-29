@@ -49,18 +49,6 @@ describe("family folds", () => {
     });
   });
 
-  it("refreshes fold reads when the preference is set from the CLI", async () => {
-    await withPlugin(async (harness) => {
-      const before = harness.inspection.experimental_rpcInvalidations.length;
-      const result = await harness.behavior.runCli(["prefs", "set", "expandedThreads", '["c"]']);
-      assert.equal(result.exitCode ?? 0, 0);
-      assert.deepEqual(harness.inspection.experimental_rpcInvalidations.slice(before), [
-        ["collapsed"],
-      ]);
-      assert.deepEqual(await collapsed(harness, ["c", "d"]), { threadIds: ["d"] });
-    });
-  });
-
   it("forgets an opened family once its parent is deleted", async () => {
     await withPlugin(async (harness) => {
       await fold(harness, "a", false);

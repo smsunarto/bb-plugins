@@ -17,11 +17,7 @@ import { createThreadTitleInference } from "./thread-title-inference.ts";
 import { RETIRED_PROJECT_MIGRATIONS } from "./lib/retired-project-migrations.ts";
 import { RETIRED_BOT_MIGRATIONS } from "./lib/retired-bot-migrations.ts";
 import { GTD_TAGS, gtdSidebarRpcContract } from "./lib/rpc-contract.ts";
-import {
-  createPreferenceStore,
-  preferenceCliCommands,
-  preferencesRpcContract,
-} from "./lib/preference-store.ts";
+import { createExpandedThreadsStore } from "./lib/expanded-threads-store.ts";
 
 // Append-only: bb applies these by position, so the retired `settled_at` and
 // `archived_thread_ids` columns stay declared and simply go unread.
@@ -140,10 +136,9 @@ export default async function plugin(bb: BbPluginApi) {
       THREAD_PAGE_SIZE,
     );
 
-  // Layout preferences, family folds among them, synced to every window over
-  // realtime. A fold written by any path, CLI included, refreshes fold reads.
-  const preferences = createPreferenceStore(bb, (key) => {
-    if (key === "expandedThreads") bb.rpc.experimental_invalidate([GTD_TAGS.collapsed]);
+  // Family folds kept in plugin KV; each write refreshes every window's fold read.
+  const expandedThreads = createExpandedThreadsStore(bb, () => {
+    bb.rpc.experimental_invalidate([GTD_TAGS.collapsed]);
   });
   // Each fold reads the stored list before it writes, so folds run one at a
   // time: two windows toggling different families must both land.
@@ -155,11 +150,11 @@ export default async function plugin(bb: BbPluginApi) {
   };
   const setExpanded = (threadId: string, expanded: boolean) =>
     serializeFolds(async () => {
-      const current = await preferences.read("expandedThreads");
+      const current = await expandedThreads.read();
       const next = current.filter((id) => id !== threadId);
       if (expanded) next.push(threadId);
       if (next.length !== current.length || current.some((id, index) => id !== next[index])) {
-        await preferences.write("expandedThreads", next, null);
+        await expandedThreads.write(next);
       }
       return next;
     });
@@ -169,7 +164,7 @@ export default async function plugin(bb: BbPluginApi) {
     {
       listNamingThreads: threadNamer.listNamingThreads,
       async listCollapsedThreads({ familyIds }) {
-        const expanded = new Set(await preferences.read("expandedThreads"));
+        const expanded = new Set(await expandedThreads.read());
         return { threadIds: familyIds.filter((id) => !expanded.has(id)) };
       },
       async setThreadCollapsed({ threadId, collapsed }) {
@@ -217,30 +212,17 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.deleted", async ({ thread }) => {
     clear(thread.id);
     // An opened family whose parent is gone would otherwise stay listed.
-    if ((await preferences.read("expandedThreads")).includes(thread.id)) {
+    if ((await expandedThreads.read()).includes(thread.id)) {
       await setExpanded(thread.id, false);
     }
-  });
-
-  bb.rpc.register(preferencesRpcContract, {
-    async listPreferences() {
-      return { preferences: await preferences.readAll() };
-    },
-    async setPreference({ key, value, origin }) {
-      return { key, value: await preferences.write(key, value, origin ?? null) };
-    },
-    async resetPreference({ key }) {
-      return { key, value: await preferences.reset(key) };
-    },
   });
 
   bb.cli.register(
     defineCli({
       name: "gtd-sidebar",
-      summary: "Manage GTD Sidebar threads and layout preferences.",
+      summary: "Manage GTD Sidebar threads.",
       usageErrorExitCode: 2,
       commands: {
-        ...preferenceCliCommands(preferences),
         rename: renameCommand,
       },
     }),

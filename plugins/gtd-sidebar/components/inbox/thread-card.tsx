@@ -1,27 +1,19 @@
 import {
   memo,
   useCallback,
-  useId,
   useMemo,
   type KeyboardEvent,
   type PointerEvent,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import {
   experimental_ThreadRowMetadata as ThreadRowMetadata,
-  experimental_useSidebarThreadSplit as useSidebarThreadSplit,
-  useSidebarThreadShortcut,
   type PluginSidebarThread,
   type PluginSidebarThreadShortcut,
 } from "@get-bb/plugin-sdk/app";
 import { Icon, type IconName } from "../hugeicon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "../../lib/utils";
-import { openMenuFromKeyboard } from "./menu-surface";
-import { useThreadRename, type ThreadRename } from "./inline-rename";
-import { LIST_HOVER_TRANSITION } from "./row-motion";
-import { ROW_MENU_ATTRIBUTE, useRowMenuState, type RowMenuState } from "./row-menu";
 import { SwipeableThreadRow, type SwipeAction } from "./swipe-row";
 import {
   findThreadAction,
@@ -31,16 +23,24 @@ import {
   type DispatchRowCommand,
   type ThreadActionPlan,
 } from "./thread-actions";
-import { STATUS_SLOT_CLASS, StatusOrTime, useRowDescribedBy } from "./status-slot";
+import { STATUS_SLOT_CLASS, StatusOrTime } from "./status-slot";
 import { FadingText, HostLead, NAMING_TITLE_CLASS } from "./thread-details";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
 import { isLongLivedThread } from "../../lib/long-lived";
+import {
+  ThreadRowFrame,
+  threadRowBaseClass,
+  useThreadRowState,
+  useThreadSplit,
+} from "./thread-row-frame";
 
-/** Horizontal step per nesting level, in px. Mirrors --gtd-depth-step in app.css. */
-const DEPTH_STEP = 16;
-/** The touch disclosure column: app.css `.gtd-disclosure-touch` width. */
-const MOBILE_DISCLOSURE_WIDTH = 32;
+export {
+  ThreadHierarchy,
+  compactRowPaddingLeft,
+  rowMenuFill,
+  touchRowClass,
+} from "./thread-row-frame";
 
 interface ThreadCardProps {
   thread: PluginSidebarThread;
@@ -69,10 +69,7 @@ interface ThreadCardProps {
 }
 
 export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
-  const { splitProps, layout } = useSidebarThreadSplit(props.thread.id);
-  const onSplitPointerDown = useCommittedEvent((event: PointerEvent<HTMLElement>) => {
-    splitProps.onPointerDown?.(event);
-  });
+  const { layout, onSplitPointerDown } = useThreadSplit(props.thread.id);
   // Drag source and drop target both; see use-nest-drag for how this shares
   // the anchor's pointerdown with bb's split gesture. Subscribed here, not in
   // the body, so dnd-kit's context churn re-runs this wrapper only: the body
@@ -98,7 +95,7 @@ export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
       {...props}
       isOpenInSplit={layout !== null}
       isFocusedInSplit={layout?.panes.some((pane) => pane.isMe && pane.isFocused)}
-      onSplitPointerDown={splitProps.onPointerDown ? onSplitPointerDown : undefined}
+      onSplitPointerDown={onSplitPointerDown}
       onNestPointerDown={onNestPointerDown}
       onNestKeyDown={onNestKeyDown}
       nestIsDragging={nestRow.isDragging}
@@ -112,10 +109,6 @@ export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
  * One thread on one line: title, then activity, PR and status-or-age. Status
  * stays in the row while section placement answers the larger question: whether
  * the user or the agent can act next.
- *
- * The row is a positioned container with a full-bleed anchor UNDER the
- * controls, the way bb's own thread row does it: a `<button>` inside an `<a>`
- * is invalid interactive nesting and breaks keyboard behaviour.
  */
 const ThreadCardBody = memo(function ThreadCardBody({
   thread,
@@ -154,30 +147,22 @@ const ThreadCardBody = memo(function ThreadCardBody({
   nestIsOver: boolean;
   setNestRef: (node: HTMLDivElement | null) => void;
 }) {
-  const titleText = thread.displayTitle;
-  const rename = useThreadRename(thread.id, titleText);
-  const menuState = useRowMenuState(thread.id);
-
-  const shortcut = useSidebarThreadShortcut(thread.id);
+  const rowState = useThreadRowState(thread, statusThread, isUnread);
+  const { title: titleText, rename, menuState, shortcut, statusId } = rowState;
   // A Captain stays open (lib/long-lived), so its row offers no Snooze or
   // Settle at all; the right-click menu still lists them, disabled with why.
   const showActions = !isLongLivedThread(thread) && (shelf === "nextAction" || canPark);
-  const unreadId = useId();
-  const statusId = useId();
-  const describedBy = useRowDescribedBy(statusId, unreadId, {
-    thread: statusThread,
-    isUnread,
-    shortcut,
-  });
-  const presentation = threadCardPresentation({
-    depth,
-    childCount,
-    isCompactViewport,
-    isActive,
-    isOpenInSplit,
-    menuState,
-    isEditing: rename.isEditing,
-  });
+  const rowClassName = cn(
+    "group/card",
+    threadRowBaseClass({
+      isCompactViewport,
+      isActive,
+      menuState,
+      isEditing: rename.isEditing,
+    }),
+    isCompactViewport ? "min-h-10 pointer-coarse:min-h-11 py-0" : "rounded-md",
+    !isActive && isOpenInSplit && "bg-sidebar-accent/30",
+  );
 
   // The project lives in the group header above the row. The row leads with
   // the machine globe only when the thread runs elsewhere; a local title
@@ -235,51 +220,41 @@ const ThreadCardBody = memo(function ThreadCardBody({
   }, [isCompactViewport, threadIsUnread, threadIsPinned, canArchive, command, thread.id]);
 
   const row = (
-    <div
-      ref={setNestRef}
-      {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
-      data-sidebar-rename-row=""
-      data-sidebar-thread-active={isActive ? "true" : undefined}
-      data-sidebar-thread-focused={isFocusedInSplit}
-      data-action-count={!isCompactViewport && showActions ? 2 : 0}
-      data-dragging={nestIsDragging ? "true" : undefined}
-      data-drop-target={nestIsOver ? "true" : undefined}
-      {...presentation}
+    <ThreadRowFrame
+      thread={thread}
+      rowState={rowState}
+      isUnread={isUnread}
+      isActive={isActive}
+      isCompactViewport={isCompactViewport}
+      depth={depth}
+      childCount={childCount}
+      expanded={expanded}
+      guides={guides}
+      lastChild={lastChild}
+      toggleThread={toggleThread}
+      command={command}
+      actionCount={!isCompactViewport && showActions ? 2 : 0}
+      className={rowClassName}
+      anchorClassName={isCompactViewport ? "rounded-xl" : "rounded-md"}
+      onSplitPointerDown={onSplitPointerDown}
+      containerRef={setNestRef}
+      containerProps={{
+        "data-sidebar-thread-active": isActive ? "true" : undefined,
+        "data-sidebar-thread-focused":
+          isFocusedInSplit === undefined ? undefined : String(isFocusedInSplit),
+        "data-dragging": nestIsDragging ? "true" : undefined,
+        "data-drop-target": nestIsOver ? "true" : undefined,
+      }}
+      treeNav={{
+        parentId,
+        childCount,
+        expanded,
+        toggleThread,
+        onNestPointerDown,
+        onNestKeyDown,
+        nestActive: drag?.source?.kind === "thread",
+      }}
     >
-      <ThreadHierarchy
-        threadId={thread.id}
-        title={titleText}
-        depth={depth}
-        childCount={childCount}
-        expanded={expanded}
-        guides={guides}
-        lastChild={lastChild}
-        mobile={isCompactViewport}
-        toggleThread={toggleThread}
-      />
-      <ThreadRowLink
-        shortcut={shortcut}
-        threadId={thread.id}
-        title={titleText}
-        describedBy={describedBy}
-        isActive={isActive}
-        mobile={isCompactViewport}
-        parentId={parentId}
-        childCount={childCount}
-        expanded={expanded}
-        toggleThread={toggleThread}
-        onSplitPointerDown={onSplitPointerDown}
-        onNestPointerDown={onNestPointerDown}
-        onNestKeyDown={onNestKeyDown}
-        nestActive={drag?.source?.kind === "thread"}
-        rename={rename}
-        command={command}
-      />
-      {isUnread ? (
-        <span id={unreadId} className="sr-only">
-          {thread.isUnread ? "Unread response" : "Unread response in subthreads"}
-        </span>
-      ) : null}
       <div
         className={cn(
           "pointer-events-none relative flex items-center gap-1",
@@ -313,7 +288,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
           />
         )}
       </div>
-    </div>
+    </ThreadRowFrame>
   );
 
   if (!isCompactViewport) return row;
@@ -338,77 +313,6 @@ function RowMetadata({ thread, hidden }: { thread: PluginSidebarThread; hidden: 
       <ThreadRowMetadata thread={thread} />
     </span>
   );
-}
-
-function threadCardPresentation({
-  depth,
-  childCount,
-  isCompactViewport,
-  isActive,
-  isOpenInSplit,
-  menuState,
-  isEditing,
-}: Pick<ThreadCardProps, "depth" | "childCount" | "isCompactViewport" | "isActive"> & {
-  isOpenInSplit: boolean;
-  menuState: RowMenuState;
-  isEditing: boolean;
-}) {
-  return {
-    style: {
-      "--gtd-depth": depth,
-      ...(isCompactViewport ? { paddingLeft: compactRowPaddingLeft(depth, childCount) } : {}),
-    } as CSSProperties,
-    className: cn(
-      "group/card relative rounded-xl px-2",
-      !isCompactViewport && "gtd-thread-row",
-      touchRowClass(isCompactViewport, isEditing),
-      LIST_HOVER_TRANSITION,
-      isCompactViewport ? "min-h-10 pointer-coarse:min-h-11 py-0" : "rounded-md",
-      isActive ? "bg-state-active" : "hover:bg-sidebar-accent",
-      !isActive && isOpenInSplit && "bg-sidebar-accent/30",
-      ...rowMenuFill(menuState, isActive, isCompactViewport),
-    ),
-  };
-}
-
-/**
- * A touch row mutes iOS's link callout and text selection under a hold
- * (app.css). Not while it is renamed: the editor's input would inherit it.
- */
-export function touchRowClass(isCompactViewport: boolean, isEditing: boolean): string | false {
-  return isCompactViewport && !isEditing && "gtd-touch-row";
-}
-
-/**
- * How the list's menu shows on a row, shared by cards and slim rows. A held
- * row and the row a desktop menu is open for take the hover fill, so the
- * menu's subject stays marked once the pointer is on the menu. The touch
- * sheet draws a lifted copy of its row, so the row itself steps out.
- */
-export function rowMenuFill(
-  menuState: RowMenuState,
-  isActive: boolean,
-  isCompactViewport: boolean,
-): (string | false)[] {
-  return [
-    menuState !== null && !isActive && "bg-sidebar-accent",
-    menuState === "open" && isCompactViewport && "opacity-0",
-  ];
-}
-
-/**
- * A compact-viewport row's left padding, shared by cards and slim rows so a
- * family keeps its columns when it moves between shelves.
- *
- * The disclosure and tree guides move by --gtd-group-indent, so the content
- * adds it too or the chevron lands on the title. Leaf rows have no disclosure
- * slot and take --gtd-leaf-group-indent instead, which lines their titles up
- * with the group header's name. Ungrouped rows resolve both variables to 0.
- */
-export function compactRowPaddingLeft(depth: number, childCount: number): string {
-  return depth > 0 || childCount > 0
-    ? `calc(${MOBILE_DISCLOSURE_WIDTH + 8 + depth * DEPTH_STEP}px + var(--gtd-group-indent, 0px))`
-    : "calc(24px + var(--gtd-leaf-group-indent, 0px))";
 }
 
 function ThreadTitle({
@@ -498,169 +402,6 @@ function MobileThreadSummary({
         </span>
       </span>
     </>
-  );
-}
-
-export function ThreadHierarchy({
-  threadId,
-  title,
-  depth,
-  childCount,
-  expanded,
-  guides,
-  lastChild,
-  mobile,
-  toggleThread,
-}: {
-  threadId: string;
-  title: string;
-  depth: number;
-  childCount: number;
-  expanded: boolean;
-  guides: string;
-  lastChild: boolean;
-  mobile: boolean;
-  toggleThread: (threadId: string) => void;
-}) {
-  const guideOffsets: number[] = [];
-  for (let level = 0; level < guides.length; level++) {
-    if (guides[level] === "1") guideOffsets.push(12 + level * DEPTH_STEP);
-  }
-  return (
-    <>
-      {!mobile && depth > 0 ? (
-        <span aria-hidden className="gtd-tree-guides">
-          {guideOffsets.map((left) => (
-            <span key={left} className="gtd-tree-line" style={{ left }} />
-          ))}
-          <span
-            className={cn("gtd-tree-line", lastChild && "gtd-tree-line-last")}
-            style={{ left: 12 + (depth - 1) * DEPTH_STEP }}
-          />
-        </span>
-      ) : null}
-      {childCount > 0 ? (
-        <button
-          type="button"
-          className={cn("gtd-disclosure", mobile && "gtd-disclosure-touch")}
-          aria-label={`${expanded ? "Collapse" : "Expand"} children of ${title}`}
-          aria-expanded={expanded}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            toggleThread(threadId);
-          }}
-        >
-          <Icon
-            name="ChevronDown"
-            className={cn(
-              "gtd-chevron-motion",
-              mobile ? "size-4" : "size-3",
-              !expanded && "-rotate-90",
-            )}
-          />
-        </button>
-      ) : null}
-    </>
-  );
-}
-
-function ThreadRowLink({
-  describedBy,
-  shortcut,
-  threadId,
-  title,
-  isActive,
-  mobile,
-  parentId,
-  childCount,
-  expanded,
-  toggleThread,
-  onSplitPointerDown,
-  onNestPointerDown,
-  onNestKeyDown,
-  nestActive,
-  rename,
-  command,
-}: {
-  /** The status slot's id, then the unread note's where it adds anything. */
-  describedBy: string;
-  shortcut: PluginSidebarThreadShortcut | null;
-  threadId: string;
-  title: string;
-  isActive: boolean;
-  mobile: boolean;
-  parentId: string | null;
-  childCount: number;
-  expanded: boolean;
-  toggleThread: (threadId: string) => void;
-  onSplitPointerDown?: (event: PointerEvent<HTMLElement>) => void;
-  /** dnd-kit's activators for the nest drag; no-ops where drags are off. */
-  onNestPointerDown: (event: PointerEvent<HTMLElement>) => void;
-  onNestKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
-  /** A nest drag is live somewhere in the list. */
-  nestActive: boolean;
-  rename: ThreadRename;
-  command: DispatchRowCommand;
-}) {
-  return (
-    /* oxlint-disable-next-line jsx-a11y/anchor-is-valid -- must stay an
-       anchor: the shortcut-target contract below and modifier-click
-       split-open both depend on it. A button breaks each. */
-    <a
-      // Both attributes, or bb's nine thread shortcuts stop finding rows.
-      data-sidebar-thread-shortcut-target=""
-      data-sidebar-thread-id={threadId}
-      data-sidebar-rename-anchor=""
-      href="#"
-      aria-label={title}
-      aria-describedby={describedBy}
-      aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
-      aria-current={isActive ? "page" : undefined}
-      onKeyDown={(event) => {
-        // Shift+F10 or the Menu key opens the right-click menu, which macOS
-        // never does natively. Touch has no such menu, and a live drag owns
-        // the keys until it drops.
-        if (!mobile && !nestActive && openMenuFromKeyboard(event)) return;
-        // Space picks the row up (see use-nest-drag); while a drag is live
-        // the arrows move the pick, not the fold.
-        onNestKeyDown(event);
-        if (nestActive) return;
-        const tree =
-          event.currentTarget.closest("[data-sidebar-thread-tree]") ??
-          // A family's own list holds only its children, not their parent.
-          event.currentTarget.closest("ul:not([data-gtd-family])");
-        const rows = Array.from(
-          tree?.querySelectorAll<HTMLAnchorElement>("[data-sidebar-thread-id]") ?? [],
-        );
-        let focusId: string | null = null;
-        if (event.key === "ArrowRight" && childCount > 0) {
-          event.preventDefault();
-          if (!expanded) toggleThread(threadId);
-          else {
-            focusId = rows[rows.indexOf(event.currentTarget) + 1]?.dataset.sidebarThreadId ?? null;
-          }
-        } else if (event.key === "ArrowLeft") {
-          event.preventDefault();
-          if (expanded) toggleThread(threadId);
-          else focusId = parentId;
-        }
-        if (focusId) rows.find((row) => row.dataset.sidebarThreadId === focusId)?.focus();
-      }}
-      onPointerDown={(event) => {
-        // Both gestures start here; the destination decides which one lands.
-        onNestPointerDown(event);
-        onSplitPointerDown?.(event);
-      }}
-      onDoubleClick={rename.onDoubleClick}
-      onClick={(event) => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        if (rename.isEditing) return;
-        command({ kind: "open", threadId: threadId, split: event.metaKey || event.ctrlKey });
-      }}
-      className={cn("absolute inset-0 cursor-pointer", mobile ? "rounded-xl" : "rounded-md")}
-    />
   );
 }
 
