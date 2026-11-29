@@ -69,14 +69,6 @@ export type FakeTaskThread = {
   attachedAt: string;
   updatedAt: string;
 };
-export type FakeCommentAttachment = {
-  id: string;
-  fileName: string;
-  mime: string;
-  sizeBytes: number;
-  isImage: boolean;
-};
-
 export type FakeComment = {
   id: string;
   taskId: string;
@@ -88,7 +80,6 @@ export type FakeComment = {
   notifyParent: boolean;
   delivery: { state: string; reason?: string };
   createdAt: string;
-  attachments?: FakeCommentAttachment[];
 };
 /** How the fake Tasks answers `delegate`. */
 export type DelegateMode =
@@ -482,12 +473,16 @@ export async function captainHost(options: FakeOptions = {}) {
   /** Thread events per thread, oldest first, as `threads.events.list` serves them. */
   const events = new Map<
     string,
-    { type: string; seq?: number; createdAt: number; data: unknown }[]
+    { type: string; seq?: number; createdAt: number; parentToolCallId?: string; data: unknown }[]
   >();
-  /** Optional fake `source-control` RPC handler; null means plugin not loaded. */
-  const sourceControl: {
-    call: ((method: string, input: Record<string, unknown>) => unknown | Promise<unknown>) | null;
-  } = { call: null };
+  /** Recorded `threads.events.list` calls for scan-bound assertions. */
+  const eventListCalls: {
+    threadId: string;
+    types?: readonly string[];
+    order?: "asc" | "desc";
+    beforeSeq?: string;
+    limit?: string;
+  }[] = [];
   /** Threads whose archive fails. */
   const archiveFails = new Set<string>();
   const threads = new Map<string, Thread>();
@@ -1142,6 +1137,7 @@ export async function captainHost(options: FakeOptions = {}) {
             beforeSeq?: string;
             limit?: string;
           }) => {
+            eventListCalls.push({ threadId, types, order, beforeSeq, limit });
             const before = beforeSeq === undefined ? null : Number(beforeSeq);
             const max = limit === undefined ? null : Number(limit);
             let rows = (events.get(threadId) ?? [])
@@ -1195,10 +1191,6 @@ export async function captainHost(options: FakeOptions = {}) {
                 ? { ok: true, channels: ["web"] }
                 : { own: input["level"], ancestorCap: null },
             );
-          }
-          if (args.pluginId === "source-control") {
-            if (sourceControl.call === null) throw new Error("plugin source-control is not loaded");
-            return args.outputSchema.parse(await sourceControl.call(args.method, input));
           }
           throw new Error(`unexpected plugin ${args.pluginId}`);
         },
@@ -1339,7 +1331,7 @@ export async function captainHost(options: FakeOptions = {}) {
     pool,
     retryDecisions,
     events,
-    sourceControl,
+    eventListCalls,
     archiveFails,
     threads,
     threadLists,

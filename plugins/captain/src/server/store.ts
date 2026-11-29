@@ -238,7 +238,7 @@ export const MIGRATIONS: readonly string[] = [
   // and classified ship path (`pr` or `direct`).
   "ALTER TABLE asks ADD COLUMN ship_data TEXT",
   "ALTER TABLE asks ADD COLUMN ship_path TEXT CHECK (ship_path IN ('pr', 'direct'))",
-  // Explicit Captain thread message seq linked via `bb captain ask link`, overriding auto-resolution.
+  // Captain thread message seq resolved once on thread.idle for Jump to review.
   "ALTER TABLE asks ADD COLUMN message_seq INTEGER",
 ];
 
@@ -385,7 +385,7 @@ export type Ask = {
   shipPath: ShipPath | null;
   /** Captured JSON snapshot of ship review work at `head`; null for other kinds or older rows. */
   shipData: string | null;
-  /** Explicit Captain thread message seq linked via `bb captain ask link`; null when not linked. */
+  /** Captain thread message seq resolved once on thread.idle; null until found. */
   messageSeq: number | null;
   text: string;
   detail: string;
@@ -1020,9 +1020,14 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         id,
       );
     },
-    /** Link an ask to an explicit Captain thread message seq (or clear with null). */
-    setAskMessageSeq(id: string, messageSeq: number | null): boolean {
-      const result = db.prepare("UPDATE asks SET message_seq = ? WHERE id = ?").run(messageSeq, id);
+    /**
+     * Persist the Captain thread message seq for an ask once; returns true only
+     * when this call wrote the seq (no-op if already linked).
+     */
+    setAskMessageSeqOnce(id: string, messageSeq: number): boolean {
+      const result = db
+        .prepare("UPDATE asks SET message_seq = ? WHERE id = ? AND message_seq IS NULL")
+        .run(messageSeq, id);
       return result.changes > 0;
     },
     /**

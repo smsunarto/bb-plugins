@@ -122,16 +122,17 @@ export function askItems(
   deps: Pick<QueueDeps, "store">,
   captainId: string,
 ): (AskItem | HealthItem)[] {
+  const captainProjectId = deps.store.captain(captainId)?.homeProjectId ?? null;
   return deps.store
     .pendingAsksOf(captainId)
     .map((ask) =>
       ask.answer !== null && ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS
         ? answerHealth(deps, ask, ask.answer)
-        : askItem(ask),
+        : askItem(ask, captainProjectId),
     );
 }
 
-function askItem(ask: Ask): AskItem {
+function askItem(ask: Ask, captainProjectId: string | null): AskItem {
   const shipSummary = ask.kind === "ship" ? parseStoredShipSummary(ask.shipData, ask.head) : null;
   const ship = shipSummary === null ? null : toShipPreview(shipSummary);
   return {
@@ -150,6 +151,7 @@ function askItem(ask: Ask): AskItem {
     ...(ask.shipPath === null ? {} : { shipPath: ask.shipPath }),
     ...(ship === null ? {} : { ship }),
     ...(ask.messageSeq === null ? {} : { messageSeq: ask.messageSeq }),
+    ...(captainProjectId === null || captainProjectId === "" ? {} : { captainProjectId }),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,
   };

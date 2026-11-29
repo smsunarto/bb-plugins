@@ -1,6 +1,6 @@
 import { defineCli } from "@get-bb/plugin-sdk";
 import { archiveCommand } from "./commands/archive.ts";
-import { askCommand, askLinkCommand, askResolveCommand, askShowCommand } from "./commands/ask.ts";
+import { askCommand, askResolveCommand, askShowCommand } from "./commands/ask.ts";
 import { claimCommand, createCommand, releaseCommand } from "./commands/create.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { driveReadCommand, driveWriteCommand } from "./commands/drive.ts";
@@ -42,7 +42,6 @@ export function captainCli(deps: CommandDeps) {
       verdict: verdictCommand(deps),
       tell: tellCommand(deps),
       ask: askCommand(deps),
-      "ask link": askLinkCommand(deps),
       "ask resolve": askResolveCommand(deps),
       "ask show": askShowCommand(deps),
       status: statusCommand(deps),
