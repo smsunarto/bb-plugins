@@ -88,6 +88,8 @@ export type CrewRow = z.infer<typeof crewRowSchema>;
 
 /** The statuses of a task still open to work: not done or canceled. */
 const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review"];
+/** The statuses of a task currently under way, as the Captain banner lists them. */
+export const ACTIVE_STATUSES = ["in_progress", "in_review"];
 
 /** Tasks' own cap on `crewSnapshot` thread ids and `taskFields` task ids per call. */
 const SNAPSHOT_MAX_THREADS = 500;
@@ -198,20 +200,22 @@ export function createTasksClient(
   }
 
   /**
-   * One page of a project's open tasks in Tasks' board order, at most `limit`
+   * One page of a project's tasks in Tasks' board order, at most `limit`
    * (Tasks' cap is 500); `nextCursor` reads the next page, null after the last.
+   * Defaults to all open statuses; pass `statuses` to narrow the query.
    */
   async function openTasksPage(
     projectId: string,
     limit: number,
     cursor?: string,
     search?: string,
+    statuses: readonly string[] = OPEN_STATUSES,
   ): Promise<{ tasks: TasksTask[]; nextCursor: string | null }> {
     const page = await call(
       "listTasks",
       {
         projectId,
-        statuses: OPEN_STATUSES,
+        statuses,
         limit,
         ...(cursor === undefined ? {} : { cursor }),
         ...(search === undefined ? {} : { search }),

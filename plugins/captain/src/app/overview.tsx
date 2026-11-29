@@ -11,7 +11,6 @@ import {
   experimental_useAppPanel as useAppPanel,
   experimental_useCanOpenFileExternally as useCanOpenFileExternally,
   experimental_usePanelTabs as usePanelTabs,
-  experimental_usePluginId as usePluginId,
   experimental_useRpcQuery as useRpcQuery,
   experimental_useTabVisible as useTabVisible,
   type ExperimentalThreadTabProps,
@@ -31,6 +30,7 @@ import {
 import { age, isSending, orderQueue, type QueueItem } from "../contract/queue.ts";
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { ActionButton, OtherAnswer, TAP, itemActions, useItemCommands, useNow } from "./banner.tsx";
+import { useStoredThreadState } from "./collapsed-storage.ts";
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { EmptyState } from "./components/ui/empty-state.tsx";
@@ -38,6 +38,7 @@ import { Item } from "./components/ui/item.tsx";
 import { cn } from "./lib/utils.ts";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
+import { TaskRow } from "./task-status.tsx";
 
 const NO_INPUT = {};
 
@@ -299,42 +300,31 @@ function subscribeOnline(onChange: () => void): () => void {
 
 /** Which sections are collapsed, kept per thread in this browser. */
 function useCollapsed(threadId: string): [Collapsed, (id: SectionId) => void] {
-  const pluginId = usePluginId();
-  const key = `${pluginId}:overview:${threadId}`;
-  const [state, setState] = useState<{ key: string; collapsed: Collapsed }>(() => ({
-    key,
-    collapsed: readCollapsed(key),
-  }));
-  const collapsed = state.key === key ? state.collapsed : readCollapsed(key);
+  const [collapsed, setCollapsed] = useStoredThreadState(
+    "overview",
+    threadId,
+    parseCollapsed,
+    OPEN,
+  );
   const toggle = useCallback(
     (id: SectionId) => {
-      const next = { ...collapsed, [id]: !collapsed[id] };
-      setState({ key, collapsed: next });
-      try {
-        window.localStorage.setItem(key, JSON.stringify(next));
-      } catch {
-        // Storage refused: the state still holds for this session.
-      }
+      setCollapsed((current) => ({ ...current, [id]: !current[id] }));
     },
-    [collapsed, key],
+    [setCollapsed],
   );
   return [collapsed, toggle];
 }
 
-function readCollapsed(key: string): Collapsed {
-  try {
-    const stored = JSON.parse(window.localStorage.getItem(key) ?? "null") as Partial<Collapsed>;
-    if (stored === null || typeof stored !== "object") return OPEN;
-    return {
-      needs: stored.needs === true,
-      // Tasks took the place of Threads: a collapsed Threads stays collapsed.
-      tasks: stored.tasks === true || (stored as { threads?: unknown }).threads === true,
-      routines: stored.routines === true,
-      drive: stored.drive === true,
-    };
-  } catch {
-    return OPEN;
-  }
+function parseCollapsed(raw: unknown): Collapsed {
+  if (raw === null || typeof raw !== "object") return OPEN;
+  const stored = raw as Partial<Collapsed> & { threads?: unknown };
+  return {
+    needs: stored.needs === true,
+    // Tasks took the place of Threads: a collapsed Threads stays collapsed.
+    tasks: stored.tasks === true || stored.threads === true,
+    routines: stored.routines === true,
+    drive: stored.drive === true,
+  };
 }
 
 function Section({
@@ -657,123 +647,6 @@ function Notice({ text }: { text: string }) {
     >
       {text}
     </output>
-  );
-}
-
-const STATUS_LABEL: Record<string, string> = {
-  in_review: "In review",
-  in_progress: "In progress",
-  todo: "Todo",
-  backlog: "Backlog",
-};
-const CREW_LABEL: Record<NonNullable<CaptainTaskItem["crew"]>["state"], string> = {
-  working: "working",
-  "needs-input": "needs input",
-  errored: "errored",
-  idle: "idle",
-};
-
-/**
- * One task on one line; it opens in Tasks, and its title (the tooltip) gives
- * the status and the crew's state. Its crew thread, when it has one, opens
- * from the trailing button, whose glyph shows a crew that errored or needs input.
- */
-function TaskRow({ task }: { task: CaptainTaskItem }) {
-  const navigate = useBbNavigate();
-  const status = task.ready ? "Ready to ship" : (STATUS_LABEL[task.status] ?? task.status);
-  const crew = task.crew;
-  const role = crew?.role ?? "Crew";
-  const crewText = crew === null ? null : `${role} ${CREW_LABEL[crew.state]}`;
-  const sub = crewText === null ? status : `${status} · ${crewText}`;
-  const tooltip = `${task.key} ${task.title}\n${sub}`;
-  return (
-    <li className="flex min-w-0 items-center">
-      <Item
-        asChild
-        size="xs"
-        className={cn(TAP, "min-w-0 flex-1 flex-nowrap items-center text-start no-underline")}
-      >
-        <a href={`/plugins/scott-tasks/tasks/task/${encodeURIComponent(task.key)}`} title={tooltip}>
-          <TaskStatusGlyph status={task.status} ready={task.ready} />
-          <span className="min-w-0 flex-1 truncate leading-5 text-foreground">
-            <span className="text-muted-foreground tabular-nums">{task.key}</span>{" "}
-            <span className="[unicode-bidi:plaintext]">{task.title}</span>
-          </span>
-        </a>
-      </Item>
-      {crew === null ? null : (
-        // Button takes no title, so this wrapper gives the button the row's tooltip.
-        <span title={tooltip} className="me-1 flex shrink-0">
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            aria-label={`Open ${task.key}'s ${role} thread, ${CREW_LABEL[crew.state]}`}
-            className={cn(TAP, "size-8", CREW_GLYPH[crew.state].tone)}
-            onClick={() => navigate.toThread(crew.threadId)}
-          >
-            <Icon name={CREW_GLYPH[crew.state].icon} aria-hidden className="size-4" />
-          </Button>
-        </span>
-      )}
-    </li>
-  );
-}
-
-/** The crew button's glyph: a warning for a crew that errored or needs input, else a thread. */
-const CREW_GLYPH: Record<
-  NonNullable<CaptainTaskItem["crew"]>["state"],
-  { icon: string; tone: string }
-> = {
-  errored: { icon: "AlertTriangle", tone: "text-destructive" },
-  "needs-input": { icon: "MessageQuestion", tone: "text-warning-text" },
-  working: { icon: "MessageSquare", tone: "text-muted-foreground" },
-  idle: { icon: "MessageSquare", tone: "text-muted-foreground" },
-};
-
-/**
- * A task's status in Tasks' own glyphs: a dashed ring for backlog, a ring for
- * todo, a quarter for in progress, three quarters for in review. Ready to ship
- * shows the merge mark the ship ask uses.
- */
-function TaskStatusGlyph({ status, ready }: { status: string; ready: boolean }) {
-  const box = "flex size-4 shrink-0 items-center justify-center";
-  if (ready) {
-    return (
-      <span className={box}>
-        <Icon name="GitMerge" aria-hidden className="size-4 text-success" />
-      </span>
-    );
-  }
-  const ring = (dashed: boolean) => (
-    <circle
-      cx="8"
-      cy="8"
-      r="6"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      {...(dashed ? { strokeDasharray: "2 2.2" } : {})}
-    />
-  );
-  const tone =
-    status === "in_progress"
-      ? "text-attention"
-      : status === "in_review"
-        ? "text-timeline-accent"
-        : "text-muted-foreground";
-  return (
-    <span className={box}>
-      <svg viewBox="0 0 16 16" aria-hidden className={cn("size-4", tone)}>
-        {ring(status === "backlog")}
-        {status === "in_progress" ? (
-          <path d="M8 8 L8 3.5 A4.5 4.5 0 0 1 12.5 8 Z" fill="currentColor" />
-        ) : null}
-        {status === "in_review" ? (
-          <path d="M8 8 L8 3.5 A4.5 4.5 0 1 1 3.5 8 Z" fill="currentColor" />
-        ) : null}
-      </svg>
-    </span>
   );
 }
 

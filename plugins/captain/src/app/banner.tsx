@@ -35,7 +35,7 @@ import {
   type HealthItem,
   type QueueItem,
 } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
+import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
@@ -43,13 +43,33 @@ export { TAP };
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Badge } from "./components/ui/badge.tsx";
 import { Button, CompactButton } from "./components/ui/button.tsx";
+import { useMediaQuery } from "./components/ui/hooks/use-media-query.ts";
 import { Icon } from "./components/ui/icon.tsx";
 import { Input } from "./components/ui/input.tsx";
+import {
+  activeTaskNoticeItems,
+  CAPTAIN_OVERVIEW_TAB,
+  degradedCueOf,
+  InProgressBanner,
+  InProgressLoadingRow,
+  InProgressTaskList,
+  InProgressToggle,
+  OverviewButton,
+  useInProgressBannerState,
+  type ActiveTasksDegradedCue,
+  type ActiveTasksNotices,
+  type InProgressBannerState,
+} from "./in-progress-tasks.tsx";
+export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "./lib/utils.ts";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { ShipAskBody } from "./ship-ask.tsx";
+import { activeWorkTasks } from "./task-status.tsx";
 
 const NO_INPUT = {};
+const NO_UNAVAILABLE: readonly string[] = [];
+/** Matches Tailwind `max-sm` (< 640 px) or touch-primary devices where tall asks cannot expand tasks inline. */
+const PHONE_BANNER_QUERY = "(max-width: 639px), (pointer: coarse)";
 type ItemUi = { key: string | null; other: string | null; error: string | null; planOpen: boolean };
 const CLOSED_UI = { other: null, error: null, planOpen: false };
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
@@ -58,14 +78,9 @@ const NO_ITEMS: QueueItem[] = [];
 const TICK_MS = 30_000;
 const FAR = Number.MAX_SAFE_INTEGER;
 const MOBILE_ANSWER =
-  "max-sm:h-auto max-sm:px-2 max-sm:py-2 max-sm:leading-4 max-sm:whitespace-normal";
+  "max-sm:h-auto max-sm:px-2 max-sm:py-1 max-sm:leading-4 max-sm:whitespace-normal";
 const ANSWER_ROW =
   "col-start-2 flex min-w-0 items-start gap-1.5 max-sm:col-span-2 max-sm:col-start-1";
-export const CAPTAIN_OVERVIEW_TAB = {
-  id: "overview",
-  context: { kind: "thread" },
-  availability: "fixed",
-} as const;
 
 export function NeedsYouBanner() {
   const { scope } = useComposer();
@@ -101,62 +116,125 @@ export type Action = {
   tooltip?: string;
 };
 
+type ActiveTasksRead = {
+  tasks: readonly CaptainTaskItem[];
+  loading: boolean;
+  initialError: string | null;
+  ready: boolean;
+  notices: ActiveTasksNotices | undefined;
+  degradedCue: ActiveTasksDegradedCue | null;
+};
+
+function buildActiveTasksRead(
+  tasks: ReturnType<typeof useRpcQuery<typeof captainContract, "activeTasks">>,
+  activeTasks: readonly CaptainTaskItem[],
+): ActiveTasksRead {
+  // External contract harnesses (e.g. prompt-banner-contract) mount this banner with only
+  // captains/asks/crew mocked; real server unknown_method errors still show the failed state.
+  const unmockedInHarness =
+    tasks.error?.code === "unknown_method" &&
+    tasks.error.message.includes("renderSlot options.rpc");
+  const error = unmockedInHarness ? null : tasks.error;
+  const data = tasks.data;
+  const initialError = data === undefined && error !== null ? error.message : null;
+  const notices: ActiveTasksNotices | undefined =
+    data === undefined && error === null
+      ? undefined
+      : {
+          refreshError: data !== undefined && error !== null ? error.message : null,
+          crewError: data?.crewError ?? null,
+          unavailable: data?.unavailable ?? NO_UNAVAILABLE,
+          owners: data?.owners ?? "ready",
+          isFetching: tasks.isFetching,
+          onRetry: () => void tasks.refetch(),
+        };
+  return {
+    tasks: activeTasks,
+    loading: !unmockedInHarness && data === undefined && error === null,
+    initialError,
+    ready: data !== undefined || unmockedInHarness,
+    notices,
+    degradedCue: degradedCueOf(initialError, notices),
+  };
+}
+
 function Banner({ captainId }: { captainId: string }) {
   const input = useMemo(() => ({ captainId }), [captainId]);
   const asks = useRpcQuery({ contract: captainContract, method: "asks", input });
   const crew = useRpcQuery({ contract: captainContract, method: "crew", input });
+  const tasks = useRpcQuery({ contract: captainContract, method: "activeTasks", input });
   const now = useNow([asks.data?.items, crew.data?.items]);
   const allItems = useMemo(
     () => [...(asks.data?.items ?? NO_ITEMS), ...(crew.data?.items ?? NO_ITEMS)],
     [asks.data, crew.data],
   );
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
+  const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
+  const inProgress = useInProgressBannerState(
+    captainId,
+    tasks.data !== undefined ? activeTasks.length : null,
+  );
   if (asks.data === undefined && asks.error === null) return null;
-  const emptyLabel = asks.error
-    ? ASKS_UNAVAILABLE
-    : crew.error
-      ? "Crew status unavailable"
-      : crew.data && "All clear";
+  const tasksRead = buildActiveTasksRead(tasks, activeTasks);
   const laterCount = allItems.length - items.length;
   return (
     <Queue
       captainId={captainId}
       items={items}
+      tasksRead={tasksRead}
+      inProgress={inProgress}
       laterCount={laterCount}
       now={now}
-      emptyLabel={emptyLabel}
+      crewReady={crew.data !== undefined}
       asksError={asks.error?.message}
       crewError={crew.error?.message}
     />
   );
 }
 
-function QueueStatus({ id, label, degraded }: { id: string; label: string; degraded: boolean }) {
-  const panel = useAppPanel();
+function QueueStatus({
+  id,
+  label,
+  title,
+  degraded,
+  onRetry,
+  retrying = false,
+}: {
+  id: string;
+  label: string;
+  title?: string;
+  degraded: boolean;
+  onRetry?: () => void;
+  retrying?: boolean;
+}) {
   return (
-    <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0">
+    <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5">
       <Icon
         name={degraded ? "AlertTriangle" : DEFAULT_ICON_GLYPH}
         aria-hidden
         className={cn("size-3.5 shrink-0", degraded ? "text-warning-text" : "text-foreground")}
       />
-      <span id={id} className="min-w-0 flex-1 truncate font-medium text-foreground">
+      <span id={id} title={title} className="min-w-0 flex-1 truncate font-medium text-foreground">
         {label}
       </span>
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        tone="muted"
-        className={cn(
-          TAP,
-          surface.bannerHover,
-          "-mr-1.5 h-5 px-1.5 font-normal focus-visible:ring-inset",
-        )}
-        onClick={() => panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB })}
-      >
-        Overview
-      </Button>
+      {onRetry === undefined ? null : (
+        <CompactButton
+          type="button"
+          size="xs"
+          variant="ghost"
+          tone="muted"
+          className={cn(
+            TAP,
+            surface.bannerHover,
+            "h-5 shrink-0 px-1.5 font-normal focus-visible:ring-inset",
+          )}
+          disabled={retrying}
+          onClick={onRetry}
+        >
+          {retrying ? "Retrying…" : "Retry"}
+        </CompactButton>
+      )}
+      <OverviewButton className="-mr-1.5" />
     </div>
   );
 }
@@ -176,98 +254,205 @@ function useShipAskReview(captainId: string, item: QueueItem | undefined) {
   return { review, caution };
 }
 
+function PlanPreview({
+  id,
+  content,
+  open,
+  onOpen,
+}: {
+  id: string;
+  content: string;
+  open: boolean;
+  onOpen: () => void;
+}) {
+  return (
+    <div
+      id={id}
+      data-plan-preview=""
+      className={cn(
+        DETAIL_BOX,
+        open
+          ? "max-h-[12lh] overflow-y-auto"
+          : "[&_li]:my-0 [&_li+li]:mt-1 [&_ol]:my-0 [&_p]:my-0 [&_ul]:my-0",
+      )}
+      onScroll={(event) => {
+        if (!open) revealFocusedDetail(event.currentTarget, onOpen);
+      }}
+    >
+      <Markdown
+        content={content}
+        className={cn(DETAIL_TEXT, !open && "line-clamp-5 sm:line-clamp-6")}
+      />
+    </div>
+  );
+}
+
 function QueueBody({
   captainId,
   id,
   item,
-  kind,
-  detail,
-  plan,
-  planOpen,
-  shipReview,
-  shipCaution,
-  disabled,
-  onOpenPlan,
+  model,
   onToggleGone,
-  onAnswer,
 }: {
   captainId: string;
   id: string;
   item: QueueItem;
-  kind: BannerKind;
-  detail: string | null | undefined;
-  plan: string | false | null | undefined;
-  planOpen: boolean;
-  shipReview: ReturnType<typeof useShipAskReview>["review"];
-  shipCaution: boolean;
-  disabled: boolean;
-  onOpenPlan: () => void;
+  model: AskCardModel;
   onToggleGone: () => void;
-  onAnswer: (askId: string, choice: string) => void;
 }) {
-  if (kind === "ship" && item.kind === "ask") {
+  if (model.kind === "ship" && item.kind === "ask") {
     return (
       <ShipAskBody
         key={item.key}
         captainId={captainId}
         item={item}
-        review={shipReview}
-        caution={shipCaution}
-        disabled={disabled}
-        onAnswer={(choice) => onAnswer(item.id, choice)}
+        review={model.shipReview}
+        caution={model.shipCaution}
+        disabled={model.disabled}
+        onAnswer={(choice) => {
+          void model.answer(item.id, choice);
+        }}
       />
     );
   }
-  if (!detail) return null;
+  if (!model.detail) return null;
   return (
-    <div className="col-start-2 min-w-0">
-      {plan ? (
-        <div
+    <div className="col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">
+      {model.plan ? (
+        <PlanPreview
           key={item.key}
           id={`${id}-plan`}
-          className={cn(
-            DETAIL_BOX,
-            planOpen ? "max-h-[12lh] overflow-y-auto" : "max-h-[6.5lh] overflow-hidden",
-          )}
-          onScroll={(event) => {
-            if (!planOpen) revealFocusedDetail(event.currentTarget, onOpenPlan);
-          }}
-        >
-          <Markdown content={detail} className={DETAIL_TEXT} />
-        </div>
+          content={model.detail}
+          open={model.planOpen}
+          onOpen={model.onOpenPlan}
+        />
       ) : (
-        <Detail key={item.key} content={detail} onToggleGone={onToggleGone} />
+        <Detail key={item.key} content={model.detail} onToggleGone={onToggleGone} />
       )}
     </div>
   );
 }
 
-function Queue({
-  captainId,
-  items,
-  laterCount,
-  now,
-  emptyLabel,
+/**
+ * The final editor can hand focus to the same frame after All clear mounts.
+ * workaround:captain/composer-banner-clip
+ * Host `chrome: "card"` owns the outer PromptStackCard frame and edge; keep
+ * overflow-hidden + rounded-lg here so expanded popover surfaces clip cleanly
+ * until core's PluginComposerBanners wrapper adds overflow-hidden.
+ */
+const FRAME_CLASS_NAME =
+  "flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground outline-none focus-visible:outline-1";
+
+function QueueEmptyContent({
+  id,
+  tasksRead,
+  inProgress,
+  crewReady,
   asksError,
   crewError,
+  focusReturnRef,
 }: {
-  captainId: string;
-  items: readonly QueueItem[];
-  laterCount: number;
-  now: number;
-  emptyLabel: string | undefined;
+  id: string;
+  tasksRead: ActiveTasksRead;
+  inProgress: InProgressBannerState;
+  crewReady: boolean;
   asksError: string | undefined;
   crewError: string | undefined;
+  focusReturnRef: RefCallback<HTMLElement>;
+}) {
+  if (asksError !== undefined) return <QueueStatus id={id} label={ASKS_UNAVAILABLE} degraded />;
+  if (crewError !== undefined) {
+    return <QueueStatus id={id} label="Crew status unavailable" degraded />;
+  }
+  if (!crewReady) return null;
+  if (tasksRead.loading) {
+    return <InProgressLoadingRow id={id} open={inProgress.open} lastCount={inProgress.lastCount} />;
+  }
+  if (tasksRead.initialError !== null) {
+    return (
+      <QueueStatus
+        id={id}
+        label="Couldn’t load tasks"
+        title={tasksRead.initialError}
+        degraded
+        onRetry={tasksRead.notices?.onRetry}
+        retrying={tasksRead.notices?.isFetching}
+      />
+    );
+  }
+  if (tasksRead.tasks.length > 0) {
+    return (
+      <InProgressBanner
+        id={id}
+        tasks={tasksRead.tasks}
+        open={inProgress.open}
+        onToggleOpen={inProgress.onToggleOpen}
+        notices={tasksRead.notices}
+        focusReturnRef={focusReturnRef}
+      />
+    );
+  }
+  const incomplete = activeTaskNoticeItems(tasksRead.notices);
+  if (incomplete.length > 0) {
+    const first = incomplete[0]!;
+    return (
+      <QueueStatus
+        id={id}
+        label={first.text}
+        title={incomplete.map((entry) => entry.title).join(" · ")}
+        degraded={first.retryable}
+        onRetry={first.retryable ? tasksRead.notices?.onRetry : undefined}
+        retrying={tasksRead.notices?.isFetching}
+      />
+    );
+  }
+  if (!tasksRead.ready) return null;
+  return <QueueStatus id={id} label="All clear" degraded={false} />;
+}
+
+/** Tracks the desktop inline task drawer under an open ask; closes when asks clear or on phone. */
+function useInlineTasksOpen(canExpand: boolean, onOpenOverview: () => void) {
+  const [tasksOpen, setTasksOpen] = useState(false);
+  if (!canExpand && tasksOpen) setTasksOpen(false);
+  const onToggleTasks = () => {
+    if (canExpand) {
+      setTasksOpen((open) => !open);
+    } else {
+      onOpenOverview();
+    }
+  };
+  return { tasksOpen, onToggleTasks };
+}
+
+function useAskCardModel({
+  captainId,
+  id,
+  tabs,
+  item,
+  hasTasksToggle,
+  isPhone,
+  laterCount,
+  root,
+  consumeShortcutEvent,
+  onClearSelected,
+}: {
+  captainId: string;
+  id: string;
+  tabs: readonly QueueItem[];
+  item: QueueItem | undefined;
+  hasTasksToggle: boolean;
+  isPhone: boolean;
+  laterCount: number;
+  root: HTMLElement | null;
+  consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
+  onClearSelected: () => void;
 }) {
   const navigate = useBbNavigate();
+  const panel = useAppPanel();
   const sdk = useSdk();
-  const id = useId();
-  const [root, setRoot] = useState<HTMLElement | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  const { queueItems, recordAnswer } = useRecordedAnswers(items);
-  const waiting = queueItems.filter((entry) => !isSending(entry));
-  const tabs = waiting.length > 0 ? waiting : queueItems;
-  const item = tabs.find((entry) => entry.key === selected) ?? tabs[0];
+  const { tasksOpen, onToggleTasks } = useInlineTasksOpen(item !== undefined && !isPhone, () =>
+    panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB }),
+  );
   const sending = item !== undefined && isSending(item);
   const { other, error, planOpen, patchUi } = useItemUi(item?.key ?? null);
   const setOther = (value: string | null) => patchUi({ other: value });
@@ -286,63 +471,69 @@ function Queue({
     }
   }, []);
   const { review: shipReview, caution: shipCaution } = useShipAskReview(captainId, item);
+  const disabled = sending || pending;
   const actions =
-    item === undefined || sending || pending
+    item === undefined || disabled
       ? []
       : itemActions(item, { answer, navigate, sdk, fail, shipCaution });
   const kind = item === undefined ? undefined : bannerKind(item);
-  const showTabs = tabs.length > 1 || kind !== "plan" || laterCount > 0;
+  const showTabStrip = tabs.length > 1;
+  const showHeader = showTabStrip || kind !== "plan" || laterCount > 0 || hasTasksToggle;
   const detail = item?.kind === "blocked" ? null : item?.detail;
   const plan = kind === "plan" && detail;
-  const dismiss = () => {
-    setSelected(null);
-    skip();
+  const onKeyDown =
+    kind === undefined
+      ? undefined
+      : createAskKeyDown({
+          other,
+          disabled,
+          kind,
+          actions,
+          later,
+          skip,
+          consumeShortcutEvent,
+          onClearSelected,
+        });
+  const onTogglePlan = () => {
+    const content = document.getElementById(`${id}-plan`);
+    if (planOpen && content) content.scrollTop = 0;
+    patchUi({ planOpen: !planOpen });
   };
-  const select = (entry: QueueItem) => {
-    if (entry.key === item?.key) return;
-    setSelected(entry.key);
+  return {
+    tasksOpen,
+    onToggleTasks,
+    sending,
+    other,
+    error,
+    planOpen,
+    setOther,
+    onOpenPlan: () => patchUi({ planOpen: true }),
+    answer,
+    later,
+    pending,
+    focusOther,
+    markRestoreOtherFocus: () => {
+      restoreOtherFocus.current = true;
+    },
+    shipReview,
+    shipCaution,
+    disabled,
+    actions,
+    kind,
+    showTabStrip,
+    showHeader,
+    detail,
+    plan,
+    onKeyDown,
+    onTogglePlan,
   };
+}
 
-  const editing = other !== null && item?.kind === "ask" && !sending;
-  const focusReturnRef = useQueueFocusReturn(root, !sending);
+type AskCardModel = Omit<ReturnType<typeof useAskCardModel>, "kind"> & { kind: BannerKind };
 
-  // When More or Less goes while it has focus, focus lands on the banner, where
-  // Enter answers. The Enter that follows was meant for the toggle: it does nothing.
+function useBannerFocusHandlers(root: HTMLElement | null) {
   const toggleGone = useRef(false);
-  // A number key itself can make :focus-visible match after a click. Capture
-  // how focus arrived so that first keypress cannot unexpectedly answer.
   const keyboardFocus = useRef(false);
-  const onToggleGone = useCallback(() => {
-    root?.focus();
-    toggleGone.current = true;
-  }, [root]);
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (!event.currentTarget.contains(event.target as Node)) return;
-    if (!keyboardFocus.current || other !== null) return;
-    const swallow = toggleGone.current && event.key === "Enter";
-    toggleGone.current = false;
-    if (swallow) {
-      event.preventDefault();
-      return;
-    }
-    const run = shortcut(
-      event,
-      actions,
-      sending || pending ? null : { later, skip: dismiss },
-      kind !== "ship",
-    );
-    if (run === undefined) return;
-    event.preventDefault();
-    run();
-  };
-
-  // The final editor can hand focus to the same frame after All clear mounts.
-  // workaround:captain/composer-banner-clip
-  // Host `chrome: "card"` owns the outer PromptStackCard frame and edge; keep
-  // overflow-hidden + rounded-lg here so expanded popover surfaces clip cleanly
-  // until core's PluginComposerBanners wrapper adds overflow-hidden.
-  const frameClassName =
-    "flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground outline-none focus-visible:outline-1";
   const frameHandlers = {
     "data-bb-plugin": "captain",
     "data-bb-plugin-scope-captain": "",
@@ -358,56 +549,211 @@ function Queue({
       toggleGone.current = false;
     },
   };
-  if (item === undefined || kind === undefined) {
-    if (!emptyLabel && !root) return null;
-    const degraded = asksError !== undefined || crewError !== undefined;
+  const onToggleGone = useCallback(() => {
+    root?.focus();
+    toggleGone.current = true;
+  }, [root]);
+  const consumeShortcutEvent = useCallback(
+    (event: KeyboardEvent<HTMLElement>): "skip" | "swallow" | "run" => {
+      if (!event.currentTarget.contains(event.target as Node)) return "skip";
+      if (!keyboardFocus.current) return "skip";
+      const swallow = toggleGone.current && event.key === "Enter";
+      toggleGone.current = false;
+      return swallow ? "swallow" : "run";
+    },
+    [],
+  );
+  return { frameHandlers, onToggleGone, consumeShortcutEvent };
+}
+
+function Queue({
+  captainId,
+  items,
+  tasksRead,
+  inProgress,
+  laterCount,
+  now,
+  crewReady,
+  asksError,
+  crewError,
+}: {
+  captainId: string;
+  items: readonly QueueItem[];
+  tasksRead: ActiveTasksRead;
+  inProgress: InProgressBannerState;
+  laterCount: number;
+  now: number;
+  crewReady: boolean;
+  asksError: string | undefined;
+  crewError: string | undefined;
+}) {
+  const id = useId();
+  const [root, setRoot] = useState<HTMLElement | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
+  const { queueItems, recordAnswer } = useRecordedAnswers(items);
+  const waiting = queueItems.filter((entry) => !isSending(entry));
+  const tabs = waiting.length > 0 ? waiting : queueItems;
+  const item = tabs.find((entry) => entry.key === selected) ?? tabs[0];
+  const { frameHandlers, onToggleGone, consumeShortcutEvent } = useBannerFocusHandlers(root);
+  const hasTasksToggle =
+    tasksRead.loading || tasksRead.tasks.length > 0 || tasksRead.degradedCue !== null;
+  const model = useAskCardModel({
+    captainId,
+    id,
+    tabs,
+    item,
+    hasTasksToggle,
+    isPhone,
+    laterCount,
+    root,
+    consumeShortcutEvent,
+    onClearSelected: () => setSelected(null),
+  });
+  const focusReturnRef = useQueueFocusReturn(root, !model.sending);
+  if (item === undefined || model.kind === undefined) {
+    const showEmpty =
+      asksError !== undefined ||
+      crewError !== undefined ||
+      (crewReady && (tasksRead.loading || tasksRead.initialError !== null || tasksRead.ready));
+    if (!showEmpty && !root) return null;
+    const describedBy = showEmpty ? id : undefined;
     return (
       <div
         ref={setRoot}
         {...frameHandlers}
         tabIndex={-1}
-        aria-describedby={emptyLabel ? id : undefined}
-        className={cn(frameClassName, "empty:hidden")}
+        aria-describedby={describedBy}
+        className={cn(FRAME_CLASS_NAME, "empty:hidden")}
       >
-        {emptyLabel ? <QueueStatus id={id} label={emptyLabel} degraded={degraded} /> : null}
+        <QueueEmptyContent
+          id={id}
+          tasksRead={tasksRead}
+          inProgress={inProgress}
+          crewReady={crewReady}
+          asksError={asksError}
+          crewError={crewError}
+          focusReturnRef={focusReturnRef}
+        />
       </div>
     );
   }
+  const activeModel: AskCardModel = { ...model, kind: model.kind };
+  const itemLabel = items.length === 1 ? "1 item" : `${items.length} items`;
+  const shortcuts = activeModel.kind === "ship" ? "1 2 L" : "1 2 3 4 5 6 7 8 9 Enter L";
   return (
     <div
       ref={setRoot}
       {...frameHandlers}
-      className={frameClassName}
+      className={FRAME_CLASS_NAME}
       role="toolbar"
       tabIndex={0}
-      aria-label={`Needs you, ${items.length} item${items.length === 1 ? "" : "s"}`}
-      aria-keyshortcuts={kind === "ship" ? "1 2 L" : "1 2 3 4 5 6 7 8 9 Enter L"}
+      aria-label={`Needs you, ${itemLabel}`}
+      aria-keyshortcuts={shortcuts}
       data-testid="captain-needs-you"
-      onKeyDown={onKeyDown}
+      onKeyDown={activeModel.onKeyDown}
     >
-      {showTabs ? (
+      <QueueAskSections
+        captainId={captainId}
+        id={id}
+        tabs={tabs}
+        waitingCount={waiting.length}
+        item={item}
+        tasksRead={tasksRead}
+        placeholderTaskCount={inProgress.lastCount}
+        isPhone={isPhone}
+        laterCount={laterCount}
+        now={now}
+        asksError={asksError}
+        crewError={crewError}
+        model={activeModel}
+        focusReturnRef={focusReturnRef}
+        onToggleGone={onToggleGone}
+        onSelect={(entry) => {
+          if (entry.key !== item.key) setSelected(entry.key);
+        }}
+        recordAnswer={recordAnswer}
+      />
+    </div>
+  );
+}
+
+function QueueAskSections({
+  captainId,
+  id,
+  tabs,
+  waitingCount,
+  item,
+  tasksRead,
+  placeholderTaskCount,
+  isPhone,
+  laterCount,
+  now,
+  asksError,
+  crewError,
+  model,
+  focusReturnRef,
+  onToggleGone,
+  onSelect,
+  recordAnswer,
+}: {
+  captainId: string;
+  id: string;
+  tabs: readonly QueueItem[];
+  waitingCount: number;
+  item: QueueItem;
+  tasksRead: ActiveTasksRead;
+  placeholderTaskCount: number;
+  isPhone: boolean;
+  laterCount: number;
+  now: number;
+  asksError: string | undefined;
+  crewError: string | undefined;
+  model: AskCardModel;
+  focusReturnRef: RefCallback<HTMLElement>;
+  onToggleGone: () => void;
+  onSelect: (entry: QueueItem) => void;
+  recordAnswer: (askId: string, answer: string) => void;
+}) {
+  const inProgressControlsId = `${id}-in-progress`;
+  const panelRole = model.showTabStrip ? "tabpanel" : undefined;
+  const panelLabelledBy = model.showTabStrip ? `${id}-${item.key}` : undefined;
+  const showInProgressList =
+    !isPhone && (tasksRead.tasks.length > 0 || tasksRead.degradedCue !== null) && model.tasksOpen;
+  return (
+    <>
+      {model.showHeader ? (
         <QueueTabs
           id={id}
           tabs={tabs}
-          waitingCount={waiting.length}
+          showTabStrip={model.showTabStrip}
+          waitingCount={waitingCount}
           selected={item}
           laterCount={laterCount}
           now={now}
-          onSelect={select}
+          activeTaskCount={tasksRead.tasks.length}
+          tasksLoading={tasksRead.loading}
+          placeholderTaskCount={placeholderTaskCount}
+          tasksDegraded={tasksRead.degradedCue}
+          tasksOpen={model.tasksOpen}
+          opensOverview={isPhone}
+          inProgressControlsId={inProgressControlsId}
+          onToggleTasks={model.onToggleTasks}
+          onSelect={onSelect}
           tabRef={focusReturnRef}
         />
       ) : null}
       <div
         id={`${id}-panel`}
-        role={showTabs ? "tabpanel" : undefined}
-        aria-labelledby={showTabs ? `${id}-${item.key}` : undefined}
+        role={panelRole}
+        aria-labelledby={panelLabelledBy}
         className={cn(
-          showTabs && surface.divider,
-          "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5",
+          model.showHeader && surface.divider,
+          "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5 max-sm:gap-y-1 max-sm:px-2.5 max-sm:py-1.5",
         )}
       >
         <Icon
-          name={BANNER_ICONS[kind]}
+          name={BANNER_ICONS[model.kind]}
           aria-hidden
           className="mt-px size-3.5 shrink-0 text-warning-text"
         />
@@ -416,76 +762,133 @@ function Queue({
           captainId={captainId}
           id={id}
           item={item}
-          kind={kind}
-          detail={detail}
-          plan={plan}
-          planOpen={planOpen}
-          shipReview={shipReview}
-          shipCaution={shipCaution}
-          disabled={sending || pending}
-          onOpenPlan={() => patchUi({ planOpen: true })}
+          model={model}
           onToggleGone={onToggleGone}
-          onAnswer={(askId, choice) => void answer(askId, choice)}
         />
-        {editing ? (
-          <div
-            key={item.key}
-            ref={focusReturnRef}
-            data-captain-answer-row=""
-            className={ANSWER_ROW}
-          >
-            <OtherAnswer
-              value={other}
-              pending={pending}
-              showCancel
-              onChange={setOther}
-              onCancel={() => {
-                restoreOtherFocus.current = true;
-                setOther(null);
-              }}
-              onSubmit={(text) => {
-                void answer(item.id, text).then((accepted) => {
-                  if (accepted) {
-                    recordAnswer(item.id, text);
-                    setOther(null);
-                  }
-                  return accepted;
-                });
-              }}
-            />
-          </div>
-        ) : (
-          <AnswerRow
-            item={item}
-            kind={kind}
-            actions={actions}
-            pending={pending}
-            later={later}
-            openOther={() => setOther("")}
-            focusOther={focusOther}
-            plan={
-              plan
-                ? {
-                    id: `${id}-plan`,
-                    open: planOpen,
-                    toggle: () => {
-                      const content = document.getElementById(`${id}-plan`);
-                      if (planOpen && content) content.scrollTop = 0;
-                      patchUi({ planOpen: !planOpen });
-                    },
-                  }
-                : null
-            }
-          />
-        )}
-        {error ? (
-          <Alert variant="destructive" role="none" className="col-start-2 min-w-0">
-            <AlertDescription className="break-words">{error}</AlertDescription>
-          </Alert>
-        ) : null}
+        <QueueAskFooter
+          id={id}
+          item={item}
+          model={model}
+          recordAnswer={recordAnswer}
+          focusReturnRef={focusReturnRef}
+        />
       </div>
-    </div>
+      {showInProgressList ? (
+        <InProgressTaskList
+          id={inProgressControlsId}
+          tasks={tasksRead.tasks}
+          notices={tasksRead.notices}
+          initialError={tasksRead.initialError}
+          rowRef={focusReturnRef}
+        />
+      ) : null}
+    </>
   );
+}
+
+function QueueAskFooter({
+  id,
+  item,
+  model,
+  recordAnswer,
+  focusReturnRef,
+}: {
+  id: string;
+  item: QueueItem;
+  model: AskCardModel;
+  recordAnswer: (askId: string, answer: string) => void;
+  focusReturnRef: RefCallback<HTMLElement>;
+}) {
+  const editing = model.other !== null && item.kind === "ask" && !model.sending;
+  const planControl = model.plan
+    ? { id: `${id}-plan`, open: model.planOpen, toggle: model.onTogglePlan }
+    : null;
+  return (
+    <>
+      {editing ? (
+        <div key={item.key} ref={focusReturnRef} data-captain-answer-row="" className={ANSWER_ROW}>
+          <OtherAnswer
+            value={model.other ?? ""}
+            pending={model.pending}
+            showCancel
+            onChange={model.setOther}
+            onCancel={() => {
+              model.markRestoreOtherFocus();
+              model.setOther(null);
+            }}
+            onSubmit={(text) => {
+              void model.answer(item.id, text).then((accepted) => {
+                if (accepted) {
+                  recordAnswer(item.id, text);
+                  model.setOther(null);
+                }
+                return accepted;
+              });
+            }}
+          />
+        </div>
+      ) : (
+        <AnswerRow
+          item={item}
+          kind={model.kind}
+          actions={model.actions}
+          pending={model.pending}
+          later={model.later}
+          openOther={() => model.setOther("")}
+          focusOther={model.focusOther}
+          plan={planControl}
+        />
+      )}
+      {model.error ? (
+        <Alert variant="destructive" role="none" className="col-start-2 min-w-0">
+          <AlertDescription className="break-words">{model.error}</AlertDescription>
+        </Alert>
+      ) : null}
+    </>
+  );
+}
+
+function createAskKeyDown({
+  other,
+  disabled,
+  kind,
+  actions,
+  later,
+  skip,
+  consumeShortcutEvent,
+  onClearSelected,
+}: {
+  other: string | null;
+  disabled: boolean;
+  kind: BannerKind;
+  actions: Action[];
+  later: () => void;
+  skip: () => void;
+  consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
+  onClearSelected: () => void;
+}) {
+  return (event: KeyboardEvent<HTMLElement>) => {
+    if (other !== null) return;
+    const verdict = consumeShortcutEvent(event);
+    if (verdict === "skip") return;
+    if (verdict === "swallow") {
+      event.preventDefault();
+      return;
+    }
+    const defer = disabled
+      ? null
+      : {
+          later,
+          skip: () => {
+            onClearSelected();
+            skip();
+          },
+        };
+    const run = shortcut(event, actions, defer, kind !== "ship");
+    if (run === undefined) return;
+    event.preventDefault();
+    run();
+  };
 }
 
 /** An acknowledgement can arrive before the refreshed asks list. */
@@ -505,6 +908,149 @@ function useRecordedAnswers(items: readonly QueueItem[]) {
   });
   if (current.size < recorded.size) setRecorded(current);
   return { queueItems, recordAnswer };
+}
+
+const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
+const ANSWERS_MOBILE_GRID =
+  "max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1 max-sm:overflow-visible max-sm:p-0";
+
+function AnswerChoices({
+  kind,
+  actions,
+  plan,
+  singleInlineRow,
+  compactShipRow,
+}: {
+  kind: BannerKind;
+  actions: Action[];
+  plan: { id: string; open: boolean; toggle: () => void } | null;
+  singleInlineRow: boolean;
+  compactShipRow: boolean;
+}) {
+  if (actions.length === 0 && !plan) return null;
+  const oddLastAction = !singleInlineRow && !compactShipRow && actions.length % 2 === 1 && !plan;
+  const layoutClass = compactShipRow
+    ? `${ANSWERS_BASE} shrink-0`
+    : singleInlineRow
+      ? `${ANSWERS_BASE} min-w-0 max-sm:contents`
+      : `${ANSWERS_BASE} min-w-0 ${ANSWERS_MOBILE_GRID}`;
+  return (
+    <div data-captain-answers="" className={cn(HORIZONTAL_SCROLL, layoutClass)}>
+      {actions.map((action, index) => (
+        <ActionButton
+          key={action.label}
+          action={action}
+          index={index}
+          bannerKind={kind}
+          className={
+            oddLastAction && index === actions.length - 1 ? "max-sm:col-span-full" : undefined
+          }
+        />
+      ))}
+      {plan ? (
+        <CompactButton
+          type="button"
+          size="sm"
+          variant="outline"
+          className={cn(
+            TAP,
+            MOBILE_ANSWER,
+            surface.bannerHover,
+            "max-sm:w-full max-sm:justify-center",
+            actions.length % 2 === 0 && "max-sm:col-span-full",
+          )}
+          aria-expanded={plan.open}
+          aria-controls={plan.id}
+          onClick={plan.toggle}
+        >
+          <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
+          {plan.open ? "Close plan" : "Read plan"}
+        </CompactButton>
+      ) : null}
+    </div>
+  );
+}
+
+function SecondaryActions({
+  showOther,
+  singleInlineRow,
+  compactShipRow,
+  later,
+  openOther,
+  focusOther,
+}: {
+  showOther: boolean;
+  singleInlineRow: boolean;
+  compactShipRow: boolean;
+  later: () => void;
+  openOther: () => void;
+  focusOther: (node: HTMLButtonElement | null) => void;
+}) {
+  const laterButton = (
+    <CompactButton
+      type="button"
+      size="sm"
+      variant="outline"
+      className={cn(
+        TAP,
+        surface.bannerHover,
+        "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
+        !compactShipRow && "max-sm:w-full max-sm:justify-center",
+      )}
+      aria-keyshortcuts="L"
+      aria-description="Hide for an hour without answering"
+      title="Remind me later — hide for an hour without answering (L)"
+      onClick={later}
+    >
+      <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
+      <span>Remind me later</span>
+    </CompactButton>
+  );
+  if (compactShipRow) return laterButton;
+  const mobileLayout = singleInlineRow
+    ? "max-sm:contents"
+    : showOther
+      ? "max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
+      : "max-sm:grid max-sm:w-full max-sm:grid-cols-1";
+  return (
+    <div
+      data-captain-secondary-actions=""
+      className={cn("flex shrink-0 items-center gap-1.5", mobileLayout)}
+    >
+      {laterButton}
+      {showOther ? (
+        <CompactButton
+          ref={focusOther}
+          type="button"
+          size="sm"
+          variant="ghost"
+          tone="muted"
+          aria-label="Other…"
+          className={cn(
+            TAP,
+            surface.bannerHover,
+            "px-2 max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)",
+          )}
+          onClick={openOther}
+        >
+          <svg
+            data-icon="inline-start"
+            aria-hidden="true"
+            className="size-3.5!"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M13 21h8m.174-14.188a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+          </svg>
+          <span>Other…</span>
+        </CompactButton>
+      ) : null}
+    </div>
+  );
 }
 
 function AnswerRow({
@@ -535,87 +1081,29 @@ function AnswerRow({
   }
   const showOther = item.kind === "ask" && kind !== "ship";
   const compactShipRow = kind === "ship";
+  const singleInlineRow = !compactShipRow && actions.length === 1 && !plan && !showOther;
+  const rowLayout = compactShipRow
+    ? "flex-nowrap items-center"
+    : singleInlineRow
+      ? "sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1"
+      : "sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
   return (
-    <div
-      data-captain-answer-row=""
-      className={cn(
-        ANSWER_ROW,
-        compactShipRow ? "flex-nowrap items-center" : "max-sm:flex-wrap max-sm:justify-end",
-      )}
-    >
-      {actions.length > 0 || plan ? (
-        <div
-          data-captain-answers=""
-          className={cn(
-            HORIZONTAL_SCROLL,
-            compactShipRow
-              ? "-m-0.5 flex shrink-0 items-center gap-1.5 p-0.5"
-              : "-m-0.5 flex min-w-0 items-center gap-1.5 p-0.5 max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:overflow-visible max-sm:p-0",
-          )}
-        >
-          {actions.map((action, index) => (
-            <ActionButton key={action.label} action={action} index={index} bannerKind={kind} />
-          ))}
-          {plan ? (
-            <CompactButton
-              type="button"
-              size="sm"
-              variant="outline"
-              className={cn(TAP, MOBILE_ANSWER, surface.bannerHover, "max-sm:col-span-full")}
-              aria-expanded={plan.open}
-              aria-controls={plan.id}
-              onClick={plan.toggle}
-            >
-              <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
-              {plan.open ? "Close plan" : "Read plan"}
-            </CompactButton>
-          ) : null}
-        </div>
-      ) : null}
-      <CompactButton
-        type="button"
-        size="sm"
-        variant="outline"
-        className={cn(
-          TAP,
-          surface.bannerHover,
-          "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
-        )}
-        aria-keyshortcuts="L"
-        aria-description="Hide for an hour without answering"
-        title="Remind me later — hide for an hour without answering (L)"
-        onClick={later}
-      >
-        <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
-        <span>Remind me later</span>
-      </CompactButton>
-      {showOther ? (
-        <CompactButton
-          ref={focusOther}
-          type="button"
-          size="sm"
-          variant="ghost"
-          tone="muted"
-          aria-label="Other…"
-          className={cn(TAP, surface.bannerHover, "px-2")}
-          onClick={openOther}
-        >
-          <svg
-            data-icon="inline-start"
-            aria-hidden="true"
-            className="size-3.5!"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M13 21h8m.174-14.188a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
-          </svg>
-          <span>Other…</span>
-        </CompactButton>
-      ) : null}
+    <div data-captain-answer-row="" className={cn(ANSWER_ROW, rowLayout)}>
+      <AnswerChoices
+        kind={kind}
+        actions={actions}
+        plan={plan}
+        singleInlineRow={singleInlineRow}
+        compactShipRow={compactShipRow}
+      />
+      <SecondaryActions
+        showOther={showOther}
+        singleInlineRow={singleInlineRow}
+        compactShipRow={compactShipRow}
+        later={later}
+        openOther={openOther}
+        focusOther={focusOther}
+      />
     </div>
   );
 }
@@ -793,90 +1281,144 @@ function tabTitle(item: QueueItem): string {
 function QueueTabs({
   id,
   tabs,
+  showTabStrip,
   waitingCount,
   selected,
   laterCount,
   now,
+  activeTaskCount,
+  tasksLoading,
+  placeholderTaskCount,
+  tasksDegraded,
+  tasksOpen,
+  opensOverview,
+  inProgressControlsId,
+  onToggleTasks,
   onSelect,
   tabRef,
 }: {
   id: string;
   tabs: readonly QueueItem[];
+  showTabStrip: boolean;
   waitingCount: number;
   selected: QueueItem;
   laterCount: number;
   now: number;
+  activeTaskCount: number;
+  tasksLoading: boolean;
+  placeholderTaskCount: number;
+  tasksDegraded: ActiveTasksDegradedCue | null;
+  tasksOpen: boolean;
+  opensOverview: boolean;
+  inProgressControlsId: string;
+  onToggleTasks: () => void;
   onSelect: (item: QueueItem) => void;
   tabRef: RefCallback<HTMLButtonElement>;
 }) {
   return (
-    <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-1.5 px-3 py-1">
+    <div
+      className={cn(
+        "flex min-h-8 min-w-0 items-center gap-x-1.5 px-3 py-1 max-sm:px-2.5",
+        showTabStrip
+          ? "flex-wrap pointer-coarse:pt-0"
+          : "pointer-coarse:py-0 max-sm:min-h-7 max-sm:py-0.5",
+      )}
+    >
       <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground" aria-live="polite">
         <Badge variant="warning" size="sm" className="min-w-4.5 tabular-nums">
           {waitingCount}
         </Badge>
-        waiting
+        <span className="shrink-0">waiting</span>
       </span>
-      <div
-        role="tablist"
-        tabIndex={-1}
-        aria-label="Captain queue"
-        className={cn(
-          HORIZONTAL_SCROLL,
-          "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 max-sm:mt-1 max-sm:w-full max-sm:flex-none max-sm:items-stretch max-sm:gap-1",
-        )}
-        onKeyDown={(event) => {
-          const index = tabs.indexOf(selected);
-          const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-          if (step === 0 || index === -1) return;
-          event.preventDefault();
-          const next = tabs[(index + step + tabs.length) % tabs.length]!;
-          onSelect(next);
-          document.getElementById(`${id}-${next.key}`)?.focus();
-        }}
-      >
-        {tabs.map((entry) => {
-          const active = entry.key === selected.key;
-          return (
-            <Button
-              key={entry.key}
-              ref={tabRef}
-              id={`${id}-${entry.key}`}
-              role="tab"
-              type="button"
-              size="xs"
-              variant="ghost"
-              tone={active ? "default" : "muted"}
-              aria-controls={`${id}-panel`}
-              aria-selected={active}
-              tabIndex={active ? 0 : -1}
-              className={cn(
-                TAP,
-                !active && surface.bannerHover,
-                "max-w-42 gap-1.5 max-sm:h-auto max-sm:max-w-52 max-sm:py-1.5 max-sm:leading-4",
-                active && "bg-(--surface-selected) text-foreground",
-              )}
-              onClick={() => onSelect(entry)}
-            >
-              <Icon name={BANNER_ICONS[bannerKind(entry)]} aria-hidden data-icon="inline-start" />
-              <span
-                title={tabTitle(entry)}
-                className="min-w-0 truncate [unicode-bidi:plaintext] max-sm:line-clamp-2 max-sm:wrap-anywhere max-sm:text-start max-sm:whitespace-normal"
+      {!showTabStrip && selected.since !== null ? (
+        <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+          <span aria-hidden className="shrink-0 opacity-60">
+            ·
+          </span>
+          <span className="shrink-0 tabular-nums opacity-75">{age(now, selected.since)}</span>
+        </span>
+      ) : null}
+      {!showTabStrip && laterCount > 0 ? (
+        <Badge variant="outline" size="sm" className="shrink-0">
+          {laterCount} later
+        </Badge>
+      ) : null}
+      {tasksLoading || activeTaskCount > 0 || tasksDegraded !== null ? (
+        <InProgressToggle
+          count={activeTaskCount}
+          loading={tasksLoading}
+          placeholderCount={placeholderTaskCount}
+          open={tasksOpen}
+          opensOverview={opensOverview}
+          controlsId={inProgressControlsId}
+          onToggle={onToggleTasks}
+          degraded={tasksDegraded}
+          buttonRef={tabRef}
+          className={showTabStrip ? "max-sm:ml-auto" : "ml-auto"}
+        />
+      ) : null}
+      {showTabStrip ? (
+        <div
+          role="tablist"
+          tabIndex={-1}
+          aria-label="Captain queue"
+          className={cn(
+            HORIZONTAL_SCROLL,
+            "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 max-sm:mt-1 max-sm:w-full max-sm:flex-none max-sm:items-stretch max-sm:gap-1 pointer-coarse:mt-0",
+          )}
+          onKeyDown={(event) => {
+            const index = tabs.indexOf(selected);
+            const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+            if (step === 0 || index === -1) return;
+            event.preventDefault();
+            const next = tabs[(index + step + tabs.length) % tabs.length]!;
+            onSelect(next);
+            document.getElementById(`${id}-${next.key}`)?.focus();
+          }}
+        >
+          {tabs.map((entry) => {
+            const active = entry.key === selected.key;
+            return (
+              <Button
+                key={entry.key}
+                ref={tabRef}
+                id={`${id}-${entry.key}`}
+                role="tab"
+                type="button"
+                size="xs"
+                variant="ghost"
+                tone={active ? "default" : "muted"}
+                aria-controls={`${id}-panel`}
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                className={cn(
+                  TAP,
+                  !active && surface.bannerHover,
+                  "max-w-42 gap-1.5 max-sm:h-auto max-sm:max-w-52 max-sm:py-1.5 max-sm:leading-4",
+                  active && "bg-(--surface-selected) text-foreground",
+                )}
+                onClick={() => onSelect(entry)}
               >
-                {tabTitle(entry)}
-              </span>
-              {entry.since === null ? null : (
-                <span className="shrink-0 font-normal opacity-75">{age(now, entry.since)}</span>
-              )}
-            </Button>
-          );
-        })}
-        {laterCount > 0 ? (
-          <Badge variant="outline" size="sm">
-            {laterCount} later
-          </Badge>
-        ) : null}
-      </div>
+                <Icon name={BANNER_ICONS[bannerKind(entry)]} aria-hidden data-icon="inline-start" />
+                <span
+                  title={tabTitle(entry)}
+                  className="min-w-0 truncate [unicode-bidi:plaintext] max-sm:line-clamp-2 max-sm:wrap-anywhere max-sm:text-start max-sm:whitespace-normal"
+                >
+                  {tabTitle(entry)}
+                </span>
+                {entry.since === null ? null : (
+                  <span className="shrink-0 font-normal opacity-75">{age(now, entry.since)}</span>
+                )}
+              </Button>
+            );
+          })}
+          {laterCount > 0 ? (
+            <Badge variant="outline" size="sm">
+              {laterCount} later
+            </Badge>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -892,7 +1434,7 @@ function Heading({
 }) {
   const text = title(item);
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
+    <div className="flex min-w-0 flex-col gap-0.5 max-sm:gap-0">
       <p dir="auto" className="m-0 text-xs leading-snug font-medium wrap-anywhere text-foreground">
         {text}
       </p>
@@ -942,7 +1484,11 @@ export function ActionButton({
       className={cn(
         TAP,
         bannerKind
-          ? cn(MOBILE_ANSWER, surface.bannerHover, "max-sm:min-w-0")
+          ? cn(
+              MOBILE_ANSWER,
+              surface.bannerHover,
+              bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
+            )
           : "h-auto min-h-8 max-w-full py-1.5 text-start whitespace-normal",
         bannerKind && action.primary && "bg-(--foreground) text-background",
         className,

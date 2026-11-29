@@ -14,7 +14,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, test, vi } from "vitest";
-import { captainContract, crewTag, DRIVE_EXCERPT_BYTES, driveTag } from "../contract/rpc.ts";
+import {
+  activeTasksTag,
+  captainContract,
+  crewTag,
+  DRIVE_EXCERPT_BYTES,
+  driveTag,
+} from "../contract/rpc.ts";
 import { readInside } from "./drive.ts";
 import { DRIVE_WALK_MAX, listDrive, TASKS_READ_MAX, TASKS_SHOWN, watchDrive } from "./overview.ts";
 import { captainHost, newCaptain, SERVER_HOST } from "./test-host.ts";
@@ -799,5 +805,89 @@ describe("Drive scan", () => {
     writeFileSync(join(driveDir, "NOTES.md"), "# Notes\n\nAgain");
     await settle(200);
     expect(invalidations().slice(after)).not.toContain(driveTag(captainId));
+  });
+});
+
+describe("activeTasks banner read", () => {
+  test("queries only in_progress and in_review statuses and ranks errored and needs-input first", async () => {
+    const { host, as, captainId, rpc, own } = await overviewHost();
+    const passed = { value: "passed", head: "h1", writtenAt: "2026-04-01T00:00:00.000Z" };
+    own("BBPLUGINS-1", { status: "backlog" });
+    own("BBPLUGINS-2", { status: "todo" });
+    own("BBPLUGINS-3", { status: "in_progress" });
+    own("BBPLUGINS-4", { status: "in_progress" });
+    own("BBPLUGINS-5", { status: "in_review", fields: new Map([["review", passed]]) });
+    own("BBPLUGINS-6", { status: "in_progress" });
+
+    const working = await dispatch(as, "BBPLUGINS-3");
+    host.updateThread(working, { status: "active" });
+    const needsInput = await dispatch(as, "BBPLUGINS-4");
+    host.updateThread(needsInput, { status: "idle", hasPendingInteraction: true });
+    const errored = await dispatch(as, "BBPLUGINS-6");
+    host.updateThread(errored, { status: "error" });
+
+    const callsBefore = host.tasks.calls.length;
+    const listing = (await rpc("activeTasks", { captainId })) as Listing;
+    const listCalls = host.tasks.calls
+      .slice(callsBefore)
+      .filter((call) => call.method === "listTasks");
+    expect(listCalls.length).toBeGreaterThan(0);
+    for (const call of listCalls) {
+      expect((call.input as { statuses?: string[] }).statuses).toEqual([
+        "in_progress",
+        "in_review",
+      ]);
+    }
+    expect(listing.tasks.map((task) => task.key)).toEqual([
+      "BBPLUGINS-6",
+      "BBPLUGINS-4",
+      "BBPLUGINS-5",
+      "BBPLUGINS-3",
+    ]);
+    expect(listing.total).toBe(4);
+  });
+
+  test("while watched, activeTasks polls only active statuses, refreshes activeTasksTag on active changes, and ignores backlog/todo edits", async () => {
+    const { host, captainId, invalidations, own } = await overviewHost();
+    own("BBPLUGINS-1", { status: "backlog", title: "Old backlog" });
+    own("BBPLUGINS-2", { status: "in_progress", title: "Active work" });
+
+    const stop = host.harness.behavior.experimental_watchRpc("activeTasks", {
+      input: { captainId },
+    });
+    try {
+      await settle();
+      const before = invalidations().length;
+      const callsBefore = host.tasks.calls.length;
+      // Backlog change must not trigger activeTasks invalidation.
+      const backlog = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1")!;
+      backlog.title = "Edited backlog";
+      backlog.updatedAt = "2026-04-02T00:00:00.000Z";
+      await settle(150);
+      expect(invalidations().slice(before)).not.toContain(activeTasksTag(captainId));
+      expect(invalidations().slice(before)).not.toContain(crewTag(captainId));
+
+      // Active task change invalidates activeTasksTag only, not crewTag.
+      const active = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-2")!;
+      active.status = "in_review";
+      active.updatedAt = "2026-04-02T00:01:00.000Z";
+      await vi.waitFor(() =>
+        expect(invalidations().slice(before)).toContain(activeTasksTag(captainId)),
+      );
+      expect(invalidations().slice(before)).not.toContain(crewTag(captainId));
+
+      const watchListCalls = host.tasks.calls
+        .slice(callsBefore)
+        .filter((call) => call.method === "listTasks");
+      expect(watchListCalls.length).toBeGreaterThan(0);
+      for (const call of watchListCalls) {
+        expect((call.input as { statuses?: string[] }).statuses).toEqual([
+          "in_progress",
+          "in_review",
+        ]);
+      }
+    } finally {
+      stop();
+    }
   });
 });

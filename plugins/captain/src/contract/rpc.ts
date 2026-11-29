@@ -95,6 +95,7 @@ const changeRef = z
 
 export const asksTag = (captainId: string) => `asks:${captainId}`;
 export const crewTag = (captainId: string) => `crew:${captainId}`;
+export const activeTasksTag = (captainId: string) => `active-tasks:${captainId}`;
 export const sinceTag = (captainId: string) => `since:${captainId}`;
 export const driveTag = (captainId: string) => `drive:${captainId}`;
 export const CAPTAINS_TAG = "captains";
@@ -323,6 +324,27 @@ const routineRowSchema = routineViewSchema.extend({ scheduleLoading: z.boolean()
  */
 const noInput = z.union([z.object({}).strict(), z.null()]);
 
+const captainTasksOutput = z
+  .object({
+    /** The first rows of the whole ranked set. */
+    tasks: z.array(captainTask),
+    /** Every matching task of this Captain's read, of which `tasks` is the first slice. */
+    total: z.number().int().nonnegative(),
+    /** A repo had more matching tasks than its read bound: `total` is a floor. */
+    truncated: z.boolean(),
+    /** Why the crew could not be read; the tasks are listed without it. */
+    crewError: z.string().nullable(),
+    /** Repos whose tasks could not be read, by Tasks project name; the others are listed. */
+    unavailable: z.array(z.string()),
+    /**
+     * The one-time placing of older tasks with their Captains: `pending`
+     * while it runs, `failed` while it waits to retry. Until `ready`, older
+     * tasks may be missing from `tasks`.
+     */
+    owners: z.enum(["ready", "pending", "failed"]),
+  })
+  .strict();
+
 export const captainContract = defineRpcContract({
   /** Each dispatched role's model ladder, as Captain settings edit it. */
   ladders: {
@@ -382,27 +404,19 @@ export const captainContract = defineRpcContract({
    */
   tasks: {
     input: z.object({ captainId: threadId }).strict(),
-    output: z
-      .object({
-        /** The first rows of the whole ranked set. */
-        tasks: z.array(captainTask),
-        /** Every open task of this Captain's read, of which `tasks` is the first slice. */
-        total: z.number().int().nonnegative(),
-        /** A repo had more open tasks than its read bound: `total` is a floor. */
-        truncated: z.boolean(),
-        /** Why the crew could not be read; the tasks are listed without it. */
-        crewError: z.string().nullable(),
-        /** Repos whose tasks could not be read, by Tasks project name; the others are listed. */
-        unavailable: z.array(z.string()),
-        /**
-         * The one-time placing of older tasks with their Captains: `pending`
-         * while it runs, `failed` while it waits to retry. Until `ready`, older
-         * tasks may be missing from `tasks`.
-         */
-        owners: z.enum(["ready", "pending", "failed"]),
-      })
-      .strict(),
+    output: captainTasksOutput,
     tags: ({ captainId }) => [crewTag(captainId)],
+  },
+  /**
+   * The banner's narrow Tasks read: only `in_progress` and `in_review` tasks
+   * this Captain owns, with their crew threads. Uses its own watch tag so the
+   * banner never starts Overview's full open-tasks read or re-reads backlog/todo
+   * on crew events.
+   */
+  activeTasks: {
+    input: z.object({ captainId: threadId }).strict(),
+    output: captainTasksOutput,
+    tags: ({ captainId }) => [activeTasksTag(captainId), crewTag(captainId)],
   },
   /** The Overview's Drive: its top-level files first, then the most recently changed. */
   drive: {

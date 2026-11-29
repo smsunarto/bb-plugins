@@ -31,6 +31,46 @@ const longDetail = [
   "The fifth line.",
   "The sixth line is clipped until expanded.",
 ].join("\n\n");
+const planDetail = [
+  "1. Add `activeTasks` RPC querying only `in_progress` and `in_review`.",
+  "2. Add dedicated `activeTasksTag` watch loop so backlog/todo edits stay silent.",
+  "3. Surface loading, error, and incomplete owner states with Retry in the banner.",
+  "4. Keep the phone header toggle tappable and open Overview instead of expanding inline.",
+].join("\n");
+const activeTasksFixture = [
+  {
+    key: "BBP-165",
+    title: "Fix mobile banner toggle hit area",
+    status: "in_progress",
+    ready: false,
+    crew: { threadId: "thr_crew_1", role: "Implement", state: "errored" },
+    updatedAt: Date.now() - 10_000,
+  },
+  {
+    key: "BBP-164",
+    title: "Account pooler retry backoff",
+    status: "in_progress",
+    ready: false,
+    crew: { threadId: "thr_crew_2", role: "Implement", state: "needs-input" },
+    updatedAt: Date.now() - 20_000,
+  },
+  {
+    key: "BBP-158",
+    title: "Captain banner ship ask layout",
+    status: "in_review",
+    ready: false,
+    crew: { threadId: "thr_crew_3", role: "Review", state: "working" },
+    updatedAt: Date.now() - 30_000,
+  },
+  {
+    key: "BBP-161",
+    title: "Audit composer banner stylesheets",
+    status: "in_review",
+    ready: true,
+    crew: null,
+    updatedAt: Date.now() - 40_000,
+  },
+];
 
 const shipHead = "99067ca2ac4a992b01eaef221a8728122aad0213";
 const ship14Files = Array.from({ length: 14 }, (_, i) => ({
@@ -127,9 +167,70 @@ async function mockAskInvalidation(context: BrowserContext) {
   return async () => (await invalidate.promise)();
 }
 
+function seedAskItems(
+  name: string,
+  ask: Record<string, unknown> & { since: number },
+  nextAsk: Record<string, unknown>,
+  hasNextAsk: boolean,
+) {
+  if (name === "clear") return [];
+  let primary = ask;
+  if (name === "ship" || name === "ship-14" || name === "ship-in-progress") {
+    primary = {
+      ...ask,
+      askKind: "ship",
+      text: "Ship PR #212 · Stacked PR card",
+      options: ["Ship", "Hold"],
+      head: shipHead,
+      verdict: "passed",
+      shipPath: "pr",
+      ship: shipPreviewFixture,
+    };
+  } else if (name === "plan-in-progress") {
+    primary = {
+      ...ask,
+      askKind: "decision",
+      text: "Approve the plan · Narrow Captain banner activeTasks read",
+      options: ["Approve", "Revise"],
+      task: "BBP-162",
+    };
+  } else if (name === "mobile-queue") {
+    primary = { ...ask, text: longAskTitle, options: longOptions };
+  }
+  const items: Record<string, unknown>[] = [primary];
+  if (name === "mobile-queue") {
+    const mobileTitles = [
+      "Confirm the migration window for accounts with queued notifications",
+      "Select the rollback strategy for accounts with overdue workspace digests",
+      "Choose the alert threshold while migrating the notification cache",
+      "Pick the next environment for the workspace notification cache experiment",
+    ];
+    for (const [index, text] of mobileTitles.entries()) {
+      items.push({
+        ...ask,
+        id: `m${index}`,
+        key: `ask:m${index}`,
+        text,
+        since: ask.since + index + 1,
+      });
+    }
+  }
+  if (name === "link" || name === "parallel") {
+    items.push(
+      { ...ask, id: "a2", key: "ask:a2", text: "Board column order", since: ask.since + 1 },
+      { ...ask, id: "a3", key: "ask:a3", text: "Stacked PR card", since: ask.since + 2 },
+    );
+  }
+  if (hasNextAsk) items.push(nextAsk);
+  return items;
+}
+
 async function seed(context: BrowserContext, name: string, detail: string) {
   await context.addInitScript(
-    (mode) => localStorage.setItem("bb.theme", mode),
+    (mode) => {
+      localStorage.setItem("bb.onboarding.seen", "1");
+      localStorage.setItem("bb.theme", mode);
+    },
     name === "ship" ? "light" : "dark",
   );
   const ask = {
@@ -159,67 +260,27 @@ async function seed(context: BrowserContext, name: string, detail: string) {
   const invalidateAsks = sendFixture ? await mockAskInvalidation(context) : undefined;
   const captainReads: Record<string, unknown> = {
     captains: { ids: [captainId] },
-    asks: {
-      items:
-        name === "clear"
-          ? []
-          : [
-              name === "ship" || name === "ship-14"
-                ? {
-                    ...ask,
-                    askKind: "ship",
-                    text: "Ship PR #212 · Stacked PR card",
-                    options: ["Ship", "Hold"],
-                    head: shipHead,
-                    verdict: "passed",
-                    shipPath: "pr",
-                    ship: shipPreviewFixture,
-                  }
-                : name === "mobile-queue"
-                  ? {
-                      ...ask,
-                      text: longAskTitle,
-                      options: longOptions,
-                    }
-                  : ask,
-              ...(name === "mobile-queue"
-                ? [
-                    "Confirm the migration window for accounts with queued notifications",
-                    "Select the rollback strategy for accounts with overdue workspace digests",
-                    "Choose the alert threshold while migrating the notification cache",
-                    "Pick the next environment for the workspace notification cache experiment",
-                  ].map((text, index) =>
-                    Object.assign({}, ask, {
-                      id: `m${index}`,
-                      key: `ask:m${index}`,
-                      text,
-                      since: ask.since + index + 1,
-                    }),
-                  )
-                : []),
-              ...(name === "link" || name === "parallel"
-                ? [
-                    {
-                      ...ask,
-                      id: "a2",
-                      key: "ask:a2",
-                      text: "Board column order",
-                      since: ask.since + 1,
-                    },
-                    {
-                      ...ask,
-                      id: "a3",
-                      key: "ask:a3",
-                      text: "Stacked PR card",
-                      since: ask.since + 2,
-                    },
-                  ]
-                : []),
-              ...(hasNextAsk ? [nextAsk] : []),
-            ],
-    },
+    asks: { items: seedAskItems(name, ask, nextAsk, hasNextAsk) },
     crew: { items: [] },
     crewThreads: { threads: [] },
+    activeTasks: {
+      tasks: name === "ship-in-progress" || name === "plan-in-progress" ? activeTasksFixture : [],
+      total:
+        name === "ship-in-progress" || name === "plan-in-progress" ? activeTasksFixture.length : 0,
+      truncated: false,
+      unavailable: [],
+      owners: "ready",
+      crewError: null,
+    },
+    tasks: {
+      tasks: name === "ship-in-progress" || name === "plan-in-progress" ? activeTasksFixture : [],
+      total:
+        name === "ship-in-progress" || name === "plan-in-progress" ? activeTasksFixture.length : 0,
+      truncated: false,
+      unavailable: [],
+      owners: "ready",
+      crewError: null,
+    },
     drive: { total: 0, truncated: false, files: [], folder: null },
     shipReview: { summary: shipSummaryFixture, unavailableReason: null },
   };
@@ -330,11 +391,11 @@ async function assertFocusAfterRefresh(
 ) {
   if (name === "send-next" || name === "send-revisit") {
     await banner.getByRole("tab", { name: /Pick a cache backend/u }).waitFor({ state: "detached" });
-    const next = banner.getByRole("tab", { name: /Board column order/u });
+    await banner.getByText("Board column order", { exact: true }).waitFor();
     assert.equal(
-      await next.evaluate((node) => node === document.activeElement),
+      await banner.evaluate((node) => node === document.activeElement),
       true,
-      "the next ask owns focus after the first ask is removed",
+      "the banner owns focus when one ask remains after the first ask is removed",
     );
     if (screenshot) await page.screenshot({ path: screenshot });
     const nextAnswer = page.waitForRequest((request) => request.url().endsWith("/rpc/resolveAsk"));
@@ -384,13 +445,16 @@ async function assertSeparateHitAreas(banner: Locator) {
 }
 
 async function assertBalancedPadding(banner: Locator) {
-  const insets = await banner.getByRole("tabpanel").evaluate((panel) => {
-    const content = (panel.querySelector("[data-detail-box]") ??
-      panel.querySelector('[data-testid="captain-ship-ask"]'))!.getBoundingClientRect();
-    const lead = panel.firstElementChild!.getBoundingClientRect();
-    const frame = panel.getBoundingClientRect();
-    return [lead.left - frame.left, frame.right - content.right];
-  });
+  const insets = await banner
+    .locator('[role="tabpanel"], [id$="-panel"]')
+    .first()
+    .evaluate((panel) => {
+      const content = (panel.querySelector("[data-detail-box]") ??
+        panel.querySelector('[data-testid="captain-ship-ask"]'))!.getBoundingClientRect();
+      const lead = panel.firstElementChild!.getBoundingClientRect();
+      const frame = panel.getBoundingClientRect();
+      return [lead.left - frame.left, frame.right - content.right];
+    });
   assert.ok(Math.abs(insets[0]! - insets[1]!) < 1, `Panel insets differ: ${insets}`);
 }
 
@@ -573,8 +637,8 @@ async function assertParallelAnswer(page: Page, banner: Locator, release: () => 
 
   await input.press("Enter");
   await input.waitFor({ state: "detached" });
-  const next = banner.getByRole("tab", { name: /Stacked PR card/u });
-  assert.equal(await next.evaluate((tab) => tab === document.activeElement), true);
+  await banner.getByText("Stacked PR card", { exact: true }).waitFor();
+  assert.equal(await banner.evaluate((node) => node === document.activeElement), true);
 }
 
 async function assertDisclosure(banner: Locator, name: string) {
@@ -599,6 +663,84 @@ async function assertDisclosure(banner: Locator, name: string) {
   }
 }
 
+async function assertPhoneInProgressToggle(
+  page: Page,
+  banner: Locator,
+  expectedCount: number,
+  checkPlanClamp: boolean,
+  screenshots?: { page: string; banner: string },
+) {
+  const toggle = banner.getByRole("button", {
+    name: new RegExp(`${expectedCount} in progress`, "u"),
+  });
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute("aria-expanded"), null);
+  assert.equal(await toggle.getAttribute("aria-controls"), null);
+  const hitCheck = await toggle.evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    const inset = 6;
+    const points: [number, number][] = [
+      [rect.left + rect.width / 2, rect.top + rect.height / 2],
+      [rect.left + inset, rect.top + inset],
+      [rect.right - inset, rect.top + inset],
+      [rect.left + inset, rect.bottom - inset],
+      [rect.right - inset, rect.bottom - inset],
+    ];
+    const hits = points.filter(([x, y]) => {
+      const target = document.elementFromPoint(x, y);
+      return target !== null && button.contains(target);
+    }).length;
+    return { width: rect.width, height: rect.height, top: rect.top, hits, total: points.length };
+  });
+  assert.ok(
+    hitCheck.width >= 44 && hitCheck.height >= 44 && hitCheck.hits === hitCheck.total,
+    `in-progress toggle must be >=44px and fully tappable (5/5 hit points): ${JSON.stringify(hitCheck)}`,
+  );
+  await toggle.tap({ trial: true });
+  if (checkPlanClamp) {
+    const planClip = await banner.locator("[data-plan-preview]").evaluate((preview) => {
+      const clamped = preview.firstElementChild as HTMLElement | null;
+      if (!clamped) return { ok: false, reason: "missing markdown root" };
+      const style = getComputedStyle(clamped);
+      const boxBottom = clamped.getBoundingClientRect().bottom;
+      const walker = document.createTreeWalker(clamped, NodeFilter.SHOW_TEXT);
+      let partialLine: { text: string; top: number; bottom: number; boxBottom: number } | null =
+        null;
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (!node.textContent?.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) {
+          if (rect.height < 2) continue;
+          if (rect.top < boxBottom - 1 && rect.bottom > boxBottom + 1.5) {
+            partialLine = {
+              text: node.textContent.trim(),
+              top: Math.round(rect.top * 10) / 10,
+              bottom: Math.round(rect.bottom * 10) / 10,
+              boxBottom: Math.round(boxBottom * 10) / 10,
+            };
+            break;
+          }
+        }
+        if (partialLine) break;
+      }
+      return {
+        ok: Number(style.webkitLineClamp) > 0 && partialLine === null,
+        webkitLineClamp: style.webkitLineClamp,
+        partialLine,
+      };
+    });
+    assert.ok(planClip.ok, `plan preview must clamp on whole lines: ${JSON.stringify(planClip)}`);
+  }
+  if (screenshots) {
+    await page.screenshot({ path: screenshots.page });
+    await banner.screenshot({ path: screenshots.banner });
+  }
+  await toggle.tap();
+  assert.equal(await banner.getByTestId("captain-in-progress-list").count(), 0);
+  await page.getByTestId("captain-overview").waitFor();
+}
+
 const modes = [
   { name: "desktop", width: 1096, height: 780, mobile: false, top: 0, bottom: 0 },
   { name: "393-safe-area", width: 393, height: 852, mobile: true, top: 59, bottom: 34 },
@@ -620,6 +762,8 @@ try {
             ["command", `\`\`\`sh\n${longCommand}\n\`\`\``],
             ["mobile-queue", shortDetail],
             ["ship-14", shortDetail],
+            ["ship-in-progress", shortDetail],
+            ["plan-in-progress", planDetail],
           ]
         : []),
       ...(!mode.mobile
@@ -710,6 +854,22 @@ try {
               "Remind me later stays on the same row as Ship on a phone",
             );
           }
+        } else if (name === "ship-in-progress" || name === "plan-in-progress") {
+          if (name === "ship-in-progress") await banner.getByTestId("captain-ship-ask").waitFor();
+          await assertPhoneInProgressToggle(
+            page,
+            banner,
+            activeTasksFixture.length,
+            name === "plan-in-progress",
+            outputDir
+              ? {
+                  page: join(outputDir, `${mode.name}-${name}.png`),
+                  banner: join(outputDir, `${mode.name}-${name}-banner.png`),
+                }
+              : undefined,
+          );
+          console.log(`${mode.name} ${name} passed`);
+          continue;
         } else if (name === "parallel") {
           await assertParallelAnswer(page, banner, fixture.releaseAnswer);
         } else if (name.startsWith("send-")) {
