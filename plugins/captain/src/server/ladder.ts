@@ -11,8 +11,8 @@ import type { Store } from "./store.ts";
  * the pool knows which accounts are exhausted, and per Claude model family
  * which weekly caps are hit. A provider the pool does not route, such as an
  * ACP agent like Antigravity, is skipped only when bb would refuse its thread
- * (`rung-checks.ts`): not available on the machine it spawns on, or without
- * the role preset's permission mode.
+ * (`rung-checks.ts`): disabled, not available or not signed in on the machine
+ * it spawns on, or without the role preset's permission mode.
  */
 
 /** Rung 1 is the role's preset as `bb captain new` creates it; rung 2 is Codex. */
@@ -177,7 +177,7 @@ export async function pickRung(
   options: {
     after?: number;
     forced?: number;
-    check?: (rung: number) => Promise<RungCheck>;
+    check?: (rung: number, spec: Rung) => Promise<RungCheck>;
     waitOnUnread?: boolean;
   } = {},
 ): Promise<RungChoice | NoRung> {
@@ -191,7 +191,7 @@ export async function pickRung(
   for (let index = options.after ?? 0; index < ladder.length; index++) {
     const spec = ladder[index] as Rung;
     const fromPool = poolEligibility(spec, pool, now);
-    const check = fromPool.eligible ? await options.check?.(index + 1) : undefined;
+    const check = fromPool.eligible ? await options.check?.(index + 1, spec) : undefined;
     if (check?.unread === true && options.waitOnUnread === true) {
       return { rung: null, skipped, poolSkipped, waiting: true };
     }

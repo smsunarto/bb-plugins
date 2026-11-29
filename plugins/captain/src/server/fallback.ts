@@ -206,10 +206,11 @@ async function open(
   const choice = await pickRung(ladder, await reads.pool(), now, {
     after: from,
     waitOnUnread: true,
-    check: (rung) =>
+    check: (rung, spec) =>
       reads.checks.rungCheck({
         role,
         rung,
+        providerId: spec.providerId,
         presets,
         bbProjectId,
         rungPresetName: (n) => rungPresetName(role, n),

@@ -142,13 +142,14 @@ function setProviderState(
   }>,
   hostId?: string,
 ) {
-  const base =
+  const source =
     hostId !== undefined && Object.hasOwn(host.providerStates.byHost, hostId)
       ? (host.providerStates.byHost[hostId] ?? [])
-      : (host.providerStates.value ?? []).map((entry) => ({ ...entry }));
-  const next = base.map((entry) =>
-    entry.providerId === providerId ? { ...entry, ...patch } : entry,
-  );
+      : (host.providerStates.value ?? []);
+  const next = [];
+  for (const entry of source) {
+    next.push(entry.providerId === providerId ? Object.assign({}, entry, patch) : { ...entry });
+  }
   if (hostId === undefined) host.providerStates.value = next;
   else host.providerStates.byHost[hostId] = next;
 }
@@ -610,6 +611,71 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     ]);
     expect(delegates(host)).toEqual([]);
   });
+
+  test("provider state checks fail open when unread or unknown, skip not_installed/unsupported_version, and probe lazily once per (host, provider)", async () => {
+    const { host, as } = await ladderHost();
+    host.pool.status = { routing: {}, accounts: [] };
+    host.addTask("BBPLUGINS-2", { title: "Check memoization" });
+    await host.harness.behavior.callRpc("setLadder", {
+      role: "implement",
+      rungs: [ANTIGRAVITY, CODEX],
+    });
+
+    // Disabled rung 1 is caught by catalog without probing providerStates for it;
+    // two tasks in one dispatch share one catalog read and one providerStates read for rung 2.
+    disableProvider(host, "acp-antigravity");
+    const memo = await as([
+      "dispatch",
+      "BBPLUGINS-1",
+      "BBPLUGINS-2",
+      "--role",
+      "Implement",
+      "--dry-run",
+    ]);
+    expect(memo.exitCode).toBe(0);
+    expect(host.providerCatalog.reads).toBe(1);
+    expect(host.providerStates.reads).toEqual([{ hostId: SERVER_HOST, providerId: "codex" }]);
+
+    // Re-enable Antigravity; unread providerStates fails open on dispatch.
+    const cat = host.providerCatalog.value?.find((entry) => entry.id === "acp-antigravity");
+    if (cat !== undefined) cat.enabled = true;
+    host.providerStates.value = null;
+    const unread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--dry-run"]);
+    expect(unread.exitCode).toBe(0);
+    expect(unread.stdout).toContain("rung 1 acp-antigravity gemini-4-neon high");
+
+    // status: "unknown" fails open (e.g. a provider that does not report readiness).
+    host.providerStates.value = [
+      { providerId: "acp-antigravity", status: "unknown" },
+      { providerId: "codex", status: "ready" },
+    ];
+    const unknown = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--dry-run"]);
+    expect(unknown.exitCode).toBe(0);
+    expect(unknown.stdout).toContain("rung 1 acp-antigravity gemini-4-neon high");
+
+    // maintenance.health: false skips the providerStates probe altogether.
+    host.providerStates.reads.length = 0;
+    const listed = host.providerList.value?.find((entry) => entry.id === "acp-antigravity");
+    if (listed !== undefined) listed.reportsHealth = false;
+    const noHealth = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--dry-run"]);
+    expect(noHealth.exitCode).toBe(0);
+    expect(host.providerStates.reads).toEqual([]);
+    if (listed !== undefined) listed.reportsHealth = true;
+
+    // not_installed and unsupported_version are skipped with specific reasons.
+    host.providerStates.value = [
+      { providerId: "acp-antigravity", status: "not_installed" },
+      { providerId: "codex", status: "unsupported_version" },
+    ];
+    const broken = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    expect(broken.exitCode).toBe(1);
+    expect(json(broken.stdout).results[0]?.["blockers"]).toEqual([
+      {
+        reason: `no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not installed on ${SERVER_HOST}; rung 2 codex gpt-6-astra high: codex is an unsupported version on ${SERVER_HOST}`,
+        fix: "fix what each rung names, or add a rung in Captain settings",
+      },
+    ]);
+  });
 });
 
 describe("bb captain dispatch on a ladder", () => {
@@ -1015,6 +1081,23 @@ describe("rate-limit fallback", () => {
         `Skipped rung 2 acp-antigravity gemini-4-neon high: acp-antigravity is not signed in on ${SERVER_HOST}.`,
       ),
     ]);
+
+    // When providerStates is unread, fallback waits rather than pinning onto a signed-out rung,
+    // then skips it on the next pass once readiness can be read.
+    const unreadState = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, ANTIGRAVITY, CODEX] });
+    unreadState.host.providerStates.value = null;
+    await unreadState.host.server.check.pass();
+    expect(unreadState.host.server.store.fallback(unreadState.failed)).toBeNull();
+    expect(delegates(unreadState.host)).toHaveLength(1);
+
+    unreadState.host.providerStates.value = [
+      { providerId: "claude-code", status: "ready" },
+      { providerId: "acp-antigravity", status: "unauthenticated", loginCommand: "agy acp --login" },
+      { providerId: "codex", status: "ready" },
+    ];
+    await unreadState.host.server.check.pass();
+    expect(unreadState.host.server.store.fallback(unreadState.failed)).toMatchObject({ toRung: 3 });
+    expect(restartedRung(unreadState.host)).toBe(3);
   });
 
   test("opens nothing while presets or a provider list are unread, then picks the right rung on a later pass", async () => {
