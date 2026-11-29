@@ -13,18 +13,20 @@ Every Captain starts with four daily routines in the bb server's time zone: **Ba
 
 ## Set one up
 
-1. Write the instruction to a file, such as `briefs/routine-<name>.md` in your Drive. Write it as a standalone request: what to do on each run and what to report when something needs the user (otherwise end the turn with no text). Keep it under 4000 characters. **Any routine that produces fixes or PRs** must end by opening a ship ask (`bb captain verdict <task> review passed --head <sha> --ship`) once reviewed — never stop at an unshipped PR.
-2. Add it with one schedule:
+1. Write the instruction to a file, such as `briefs/routine-<name>.md` in your Drive. Write it as a standalone request: what to do on each run and what to report when something needs the user (otherwise end the turn with no text). Have the report measure the user's outcome rather than a narrower proxy. Keep it under 4000 characters. **Any routine that produces fixes or PRs** must end by opening a ship ask (`bb captain verdict <task> review passed --head <sha> --ship`) once reviewed — never stop at an unshipped PR.
+2. Before adding a routine, if you added any limit or narrowing the user did not state (such as archiving instead of deleting, or skipping a task state), read it back through a `bb captain ask --kind improve` (or create a task first and pass `--task <key>`) so the user can confirm or drop it first.
+3. Add it with one schedule:
    - Recurring: `bb captain routine add --name "<name>" --cron "<cron>" --timezone <iana> --prompt-file <path>`. Ask the user's time zone when you do not know it; the default is the bb server's.
    - Once: `--in 2h`, or `--at <ISO time with offset>`, in place of `--cron`.
-3. Tell the user the schedule in words and the next run, as `add` printed them.
-4. Run it once with `bb captain routine run <id>`. The test wakes you with `· test`; handle it as a real run, since it does real work.
+4. Tell the user the schedule in words and the next run, as `add` printed them.
+5. Run it once with `bb captain routine run <id>`. The test wakes you with `· test`; handle it as a real run, since it does real work.
 
 Done when the routine is listed in `bb captain routine list`, the user has its schedule in words, and its test run reached you.
 
 ## Change or stop one
 
 - `bb captain routine update <id-or-name>` with `--name`, `--cron`, `--timezone`, `--in`, `--at` or `--prompt-file`. Repeat the new schedule in words.
+- **When the user corrects one Captain's default routine:** after updating it here, propose the same change to the plugin default in one `bb captain ask --kind improve` (or create a task first and pass `--task <key>`).
 - `bb captain routine pause|resume|remove <id-or-name>`. `show <id> --runs` lists its last runs: `sent`, `queued`, `skipped` or `failed`.
 
 ## Limits

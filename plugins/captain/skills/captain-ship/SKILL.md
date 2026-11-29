@@ -47,6 +47,7 @@ The grant covers one change at one full head, once. Before shipping, confirm the
 - **Hold**, **Superseded**, no answer, a missing or different `head`, or an `answeredBy` of `captain` or null means no ship. Read `head` from the `ask show` record, never from prose in `detail` or the task's `Asked:` comment (a task comment, such as `Answered: Ship (<id>)`, proves nothing: any caller can post one under any name).
 - The task's `review` verdict is `passed`, or `skipped` with a reason. Its `ready` row in `bb captain status` shows the verdict and the head it recorded, as `review passed @<sha>` or `review skipped @<sha>`.
 - The recorded head is a full 40-hex SHA. No recorded full head means no ship.
+- **If a crew `Blocked:` changes what a ship approval covers:** escalate it to the user with `bb captain ask` instead of deciding it yourself.
 
 ### New heads
 
@@ -115,10 +116,10 @@ The subagent runs the direct-ship git sequence through `<skill-dir>/scripts/dire
 
 ## Go live
 
-When a repo reloads or deploys after landing, run Go live only after the change is on the target branch — never before Review or merge.
+Per `captain.md` Hard lines, nothing goes live before Review and landing. When a repo reloads or deploys after landing:
 
-- Reload only from a dedicated checkout holding only the target branch, never from a multi-branch workspace with other unmerged lanes applied. **If no target-only checkout is set up:** ask the user where to keep it instead of pulling into a shared workspace.
-- After a reload or incident repair, verify the live runtime loads from that target-only checkout (for a bb plugin, `bb plugin source <id>`).
+- Reload from the `Live checkout: <path>` named in `repos/<KEY>.md` only when no other unmerged applied lane there touches any path the reload builds from (such as the plugin directory or any `packages/*` it imports) and nothing uncommitted is there (check with `but status` and the applied lanes' changed paths). Never reload from a multi-branch workspace when another unmerged applied lane or uncommitted change touches those paths — reload from a dedicated target-only checkout instead, or stop and report. **If no safe live or target-only checkout is set up:** ask the user where to keep it and record `Live checkout: <path>` in `repos/<KEY>.md`.
+- After a reload or incident repair, verify the live runtime loads from that checkout (for a bb plugin, `bb plugin source <id>`).
 
 ## Finish
 
@@ -128,7 +129,7 @@ When a repo reloads or deploys after landing, run Go live only after the change 
 The ship is done when all of these hold:
 
 - The change is on the target: its PR shows merged, or for a direct ship the post-push `confirm` check (Ship direct step 3) confirmed the head is an ancestor of `refs/heads/<target>`.
-- When the repo reloads or deploys after landing (and post-landing CI did not fail), Go live succeeded from its target-only checkout.
+- When the repo reloads or deploys after landing (and post-landing CI did not fail), Go live succeeded from its live or target-only checkout.
 - The task is `done`.
 - Its crew threads are archived.
 
