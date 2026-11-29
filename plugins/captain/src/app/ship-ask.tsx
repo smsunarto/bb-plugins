@@ -24,11 +24,13 @@ import {
   type ShipFilePatch,
   type ShipFileStatus,
   type ShipHeadMoved,
+  type ShipLinks,
   type ShipPreview,
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
 import { HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
+import { ShipLinksCard } from "./ship-links-card.tsx";
 import { Alert, AlertDescription } from "./components/ui/alert.tsx";
 import { Badge, type BadgeProps } from "./components/ui/badge.tsx";
 import { Button, CompactButton } from "./components/ui/button.tsx";
@@ -144,6 +146,7 @@ export function ShipAskBody({
           item={item}
           preview={preview}
           summary={summary}
+          liveLinks={review.data?.links}
           errorMessage={errorMessage}
           caution={caution}
           showAllCommits={showAllCommits}
@@ -159,11 +162,19 @@ export function ShipAskBody({
           disabled={disabled}
         />
       ) : (
-        <UnavailableRow
-          message={errorMessage ?? "Ship review details unavailable"}
-          detail={item.detail}
-          onRetry={() => void review.refetch()}
-        />
+        <>
+          <ShipLinksCard
+            captainId={captainId}
+            item={item}
+            preview={null}
+            liveLinks={review.data?.links}
+          />
+          <UnavailableRow
+            message={errorMessage ?? "Ship review details unavailable"}
+            detail={item.detail}
+            onRetry={() => void review.refetch()}
+          />
+        </>
       )}
     </div>
   );
@@ -174,6 +185,7 @@ function ShipAskLoaded({
   item,
   preview,
   summary,
+  liveLinks,
   errorMessage,
   caution,
   showAllCommits,
@@ -192,6 +204,7 @@ function ShipAskLoaded({
   item: AskItem;
   preview: ShipSummary | ShipPreview;
   summary: ShipSummary | null;
+  liveLinks: ShipLinks | undefined;
   errorMessage: string | null;
   caution: boolean;
   showAllCommits: boolean;
@@ -213,6 +226,7 @@ function ShipAskLoaded({
     <>
       <ShipHeaderLine summary={preview} />
       <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
+      <ShipLinksCard captainId={captainId} item={item} preview={preview} liveLinks={liveLinks} />
       {preview.headMoved !== null ? (
         <HeadMovedAlert moved={preview.headMoved} head={preview.head} hasFiles={fileCount > 0} />
       ) : null}

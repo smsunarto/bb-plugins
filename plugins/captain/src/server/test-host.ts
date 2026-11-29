@@ -69,6 +69,14 @@ export type FakeTaskThread = {
   attachedAt: string;
   updatedAt: string;
 };
+export type FakeCommentAttachment = {
+  id: string;
+  fileName: string;
+  mime: string;
+  sizeBytes: number;
+  isImage: boolean;
+};
+
 export type FakeComment = {
   id: string;
   taskId: string;
@@ -80,6 +88,7 @@ export type FakeComment = {
   notifyParent: boolean;
   delivery: { state: string; reason?: string };
   createdAt: string;
+  attachments?: FakeCommentAttachment[];
 };
 /** How the fake Tasks answers `delegate`. */
 export type DelegateMode =
@@ -471,7 +480,14 @@ export async function captainHost(options: FakeOptions = {}) {
   /** bb's provider-retry decision per thread; absent reads as no decision. */
   const retryDecisions = new Map<string, unknown>();
   /** Thread events per thread, oldest first, as `threads.events.list` serves them. */
-  const events = new Map<string, { type: string; createdAt: number; data: unknown }[]>();
+  const events = new Map<
+    string,
+    { type: string; seq?: number; createdAt: number; data: unknown }[]
+  >();
+  /** Optional fake `source-control` RPC handler; null means plugin not loaded. */
+  const sourceControl: {
+    call: ((method: string, input: Record<string, unknown>) => unknown | Promise<unknown>) | null;
+  } = { call: null };
   /** Threads whose archive fails. */
   const archiveFails = new Set<string>();
   const threads = new Map<string, Thread>();
@@ -1117,17 +1133,26 @@ export async function captainHost(options: FakeOptions = {}) {
             threadId,
             types,
             order,
+            beforeSeq,
+            limit,
           }: {
             threadId: string;
             types?: readonly string[];
             order?: "asc" | "desc";
+            beforeSeq?: string;
+            limit?: string;
           }) => {
-            const rows = (events.get(threadId) ?? [])
-              .filter((event) => types === undefined || types.includes(event.type))
+            const before = beforeSeq === undefined ? null : Number(beforeSeq);
+            const max = limit === undefined ? null : Number(limit);
+            let rows = (events.get(threadId) ?? [])
               .map((event, index) =>
                 Object.assign({ id: `evt_${index}`, threadId, seq: index }, event),
-              );
-            return (order === "desc" ? rows.reverse() : rows) as never;
+              )
+              .filter((event) => types === undefined || types.includes(event.type))
+              .filter((event) => before === null || event.seq < before);
+            if (order === "desc") rows = rows.reverse();
+            if (max !== null && Number.isFinite(max)) rows = rows.slice(0, max);
+            return rows as never;
           },
         } as never,
         archive: async ({ threadId }) => {
@@ -1170,6 +1195,10 @@ export async function captainHost(options: FakeOptions = {}) {
                 ? { ok: true, channels: ["web"] }
                 : { own: input["level"], ancestorCap: null },
             );
+          }
+          if (args.pluginId === "source-control") {
+            if (sourceControl.call === null) throw new Error("plugin source-control is not loaded");
+            return args.outputSchema.parse(await sourceControl.call(args.method, input));
           }
           throw new Error(`unexpected plugin ${args.pluginId}`);
         },
@@ -1310,6 +1339,7 @@ export async function captainHost(options: FakeOptions = {}) {
     pool,
     retryDecisions,
     events,
+    sourceControl,
     archiveFails,
     threads,
     threadLists,

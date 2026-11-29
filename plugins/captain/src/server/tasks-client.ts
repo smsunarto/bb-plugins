@@ -443,8 +443,9 @@ export function createTasksClient(
       ).comment;
     },
     /**
-     * A task's comments. `kind` is Tasks' source kind (user, agent or system)
-     * and `threadId` the thread that wrote an agent comment, else null.
+     * A task's comments. `kind` is Tasks' source kind (user, agent or system),
+     * `threadId` the thread that wrote an agent comment (else null), and
+     * `attachments` any files attached to the comment.
      */
     async listComments(taskId: string): Promise<
       {
@@ -453,8 +454,22 @@ export function createTasksClient(
         authorName: string;
         kind: string;
         threadId: string | null;
+        attachments: {
+          id: string;
+          fileName: string;
+          mime: string;
+          sizeBytes: number;
+          isImage: boolean;
+        }[];
       }[]
     > {
+      const attachmentSchema = z.object({
+        id: z.string(),
+        fileName: z.string(),
+        mime: z.string(),
+        sizeBytes: z.number().int().nonnegative(),
+        isImage: z.boolean(),
+      });
       const { comments } = await call(
         "listComments",
         { taskId },
@@ -469,6 +484,7 @@ export function createTasksClient(
                 .partial()
                 .optional()
                 .catch(undefined),
+              attachments: z.array(attachmentSchema).optional().catch([]),
             }),
           ),
         }),
@@ -479,6 +495,7 @@ export function createTasksClient(
         authorName: comment.authorName,
         kind: comment.source?.kind ?? "",
         threadId: comment.source?.threadId ?? null,
+        attachments: comment.attachments ?? [],
       }));
     },
   };

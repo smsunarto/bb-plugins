@@ -149,6 +149,7 @@ function askItem(ask: Ask): AskItem {
     ...(ask.verdict === null ? {} : { verdict: ask.verdict }),
     ...(ask.shipPath === null ? {} : { shipPath: ask.shipPath }),
     ...(ship === null ? {} : { ship }),
+    ...(ask.messageSeq === null ? {} : { messageSeq: ask.messageSeq }),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,
   };

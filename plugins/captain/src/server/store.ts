@@ -238,6 +238,8 @@ export const MIGRATIONS: readonly string[] = [
   // and classified ship path (`pr` or `direct`).
   "ALTER TABLE asks ADD COLUMN ship_data TEXT",
   "ALTER TABLE asks ADD COLUMN ship_path TEXT CHECK (ship_path IN ('pr', 'direct'))",
+  // Explicit Captain thread message seq linked via `bb captain ask link`, overriding auto-resolution.
+  "ALTER TABLE asks ADD COLUMN message_seq INTEGER",
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);
@@ -383,6 +385,8 @@ export type Ask = {
   shipPath: ShipPath | null;
   /** Captured JSON snapshot of ship review work at `head`; null for other kinds or older rows. */
   shipData: string | null;
+  /** Explicit Captain thread message seq linked via `bb captain ask link`; null when not linked. */
+  messageSeq: number | null;
   text: string;
   detail: string;
   /** Rendered as buttons; the first is recommended. */
@@ -410,6 +414,7 @@ type AskRecord = {
   verdict: ShipVerdict | null;
   ship_path: ShipPath | null;
   ship_data: string | null;
+  message_seq: number | null;
   text: string;
   detail: string;
   options: string | null;
@@ -634,6 +639,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     verdict: row.verdict,
     shipPath: row.ship_path,
     shipData: row.ship_data,
+    messageSeq: row.message_seq,
     text: row.text,
     detail: row.detail,
     options: row.options === null ? [] : (JSON.parse(row.options) as string[]),
@@ -969,6 +975,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         | "verdict"
         | "shipPath"
         | "shipData"
+        | "messageSeq"
         | "answer"
         | "answeredAt"
         | "answeredBy"
@@ -1012,6 +1019,11 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         shipData,
         id,
       );
+    },
+    /** Link an ask to an explicit Captain thread message seq (or clear with null). */
+    setAskMessageSeq(id: string, messageSeq: number | null): boolean {
+      const result = db.prepare("UPDATE asks SET message_seq = ? WHERE id = ?").run(messageSeq, id);
+      return result.changes > 0;
     },
     /**
      * Record an answer and who gave it once; returns true only when this call

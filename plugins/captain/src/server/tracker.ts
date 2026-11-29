@@ -48,12 +48,21 @@ export type TrackerTaskPage = {
   nextCursor: string | null;
 };
 
+export type TrackerCommentAttachment = {
+  id: string;
+  fileName: string;
+  mime: string;
+  sizeBytes: number;
+  isImage: boolean;
+};
+
 export type TrackerComment = {
   id: string;
   body: string;
   authorName: string;
   kind: string;
   threadId: string | null;
+  attachments?: TrackerCommentAttachment[];
 };
 
 export type TrackerTaskPullRequest = {
