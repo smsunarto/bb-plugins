@@ -132,6 +132,22 @@ function isInputRefusal(error: unknown): boolean {
 
 export type TasksClient = ReturnType<typeof createTasksClient>;
 
+/**
+ * Crew-runtime RPCs still owned by `scott-tasks` until Phase 1 tasks 2-3 move
+ * presets, spawning, and thread attachments into Captain. Tracker CRUD lives
+ * behind `TrackerBackend` in `tracker.ts`.
+ */
+export type TasksCrewRuntime = Pick<
+  TasksClient,
+  | "listPresets"
+  | "createPreset"
+  | "updatePresetExecution"
+  | "delegate"
+  | "crewSnapshot"
+  | "taskThreads"
+  | "attachThread"
+>;
+
 export function createTasksClient(
   bb: Pick<BbPluginApi, "sdk">,
   deadlineMs: number = TASKS_DEADLINE_MS,

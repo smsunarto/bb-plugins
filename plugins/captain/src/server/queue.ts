@@ -28,7 +28,8 @@ import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import { NOTICE, type Ask } from "./store.ts";
-import { TasksError, type CrewRow } from "./tasks-client.ts";
+import type { CrewRow } from "./tasks-client.ts";
+import { TrackerError } from "./tracker.ts";
 
 /**
  * The Needs you banner's reads and writes. What counts as needing the user is
@@ -70,7 +71,7 @@ export function readCrewSnapshot(
       : deps.tasks.crewSnapshot(listed.map((thread) => thread.id)).then(
           (rows) => ({ rows, error: null }),
           (error: unknown) => {
-            if (!(error instanceof TasksError)) throw error;
+            if (!(error instanceof TrackerError)) throw error;
             deps.bb.log.warn(`crew read without Tasks: ${error.message}`);
             return { rows: [] as CrewRow[], error: error.message };
           },

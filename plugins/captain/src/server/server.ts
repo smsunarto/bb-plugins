@@ -18,6 +18,7 @@ import { createTaskGuard } from "./spawn.ts";
 import { openStore } from "./store.ts";
 import { dropTitleSuffixes } from "./title.ts";
 import { createTasksClient } from "./tasks-client.ts";
+import { TasksTrackerBackend } from "./tracker.ts";
 
 export type StartOptions = {
   captainsDir?: string;
@@ -86,7 +87,8 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const drive = createDrive();
   const files = instructionFiles(import.meta.url);
   const tasks = createTasksClient(bb, options.tasksDeadlineMs);
-  const fields = createFields(tasks);
+  const tracker = new TasksTrackerBackend(tasks);
+  const fields = createFields(tracker);
   const now = options.now ?? Date.now;
   const routines = createRoutines(buildRoutineConfig(bb, store, files, now, options));
   const deps: CommandDeps = {
@@ -94,6 +96,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     registry,
     store,
     drive,
+    tracker,
     tasks,
     fields,
     files,

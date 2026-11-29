@@ -20,7 +20,7 @@ import {
 } from "../roles.ts";
 import type { ShipPrepared } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
-import { TasksError, type TasksTask } from "../tasks-client.ts";
+import { TrackerError, type TrackerTask } from "../tracker.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** Statuses a ship-ready review moves to `in_review`; later ones are left alone. */
@@ -76,15 +76,19 @@ function validateVerdictArgs(input: {
 
 async function moveToInReview(
   deps: CommandDeps,
-  task: TasksTask,
+  task: TrackerTask,
   author: string,
 ): Promise<string | null> {
   if (!BEFORE_REVIEW.has(task.status)) return null;
   try {
-    await deps.tasks.updateTaskStatus(task.id, "in_review", author);
+    await deps.tracker.updateTaskStatus({
+      taskId: task.id,
+      status: "in_review",
+      authorName: author,
+    });
     return null;
   } catch (error) {
-    if (!(error instanceof TasksError)) throw error;
+    if (!(error instanceof TrackerError)) throw error;
     return `warning: ${task.key} not moved to in_review: ${error.message}`;
   }
 }
@@ -92,11 +96,11 @@ async function moveToInReview(
 async function postReasonOnce(
   deps: CommandDeps,
   captain: Captain,
-  task: TasksTask,
+  task: TrackerTask,
   body: string,
 ): Promise<string | null> {
   const author = `${captain.name} Captain`;
-  const posted = await deps.tasks
+  const posted = await deps.tracker
     .listComments(task.id)
     .then((comments) => comments.some((c) => c.body === body && c.authorName === author))
     .catch(() => false);
@@ -108,7 +112,7 @@ async function postReasonOnce(
 async function prepareShipAsk(
   deps: CommandDeps,
   captain: Captain,
-  task: TasksTask,
+  task: TrackerTask,
   head: string,
   verdict: "passed" | "skipped",
   reason: string | null,
@@ -123,7 +127,7 @@ async function prepareShipAsk(
 async function applyVerdict(
   deps: CommandDeps,
   captain: Captain,
-  task: TasksTask,
+  task: TrackerTask,
   args: {
     field: VerdictField;
     value: string;
@@ -134,7 +138,7 @@ async function applyVerdict(
 ): Promise<{ items: Item[]; notes: string[] }> {
   const { field, value, head, reason, shipPlan } = args;
   await tasksOrRefuse(() => deps.fields.ensure());
-  await tasksOrRefuse(() => deps.tasks.setField({ taskId: task.id, key: field, value, head }));
+  await tasksOrRefuse(() => deps.tracker.setField({ taskId: task.id, key: field, value, head }));
   const notes: string[] = [];
   if (field === "review" && SHIP_READY_REVIEWS.has(value)) {
     const moveNote = await moveToInReview(deps, task, `${captain.name} Captain`);

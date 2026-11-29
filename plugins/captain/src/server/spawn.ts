@@ -5,7 +5,8 @@ import { setPushLevel } from "./push.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role } from "./roles.ts";
 import { crewOnTask, readCrew } from "./crew.ts";
-import { TasksError, type TasksPreset } from "./tasks-client.ts";
+import type { TasksPreset } from "./tasks-client.ts";
+import { TrackerError } from "./tracker.ts";
 
 /**
  * Starting one crew thread through Tasks, shared by `dispatch` and the
@@ -156,10 +157,10 @@ export async function spawnCrew(
         ...(start.baseBranch === undefined ? {} : { baseBranch: start.baseBranch }),
       });
     } catch (error) {
-      if (!(error instanceof TasksError) || !error.timedOut) throw error;
+      if (!(error instanceof TrackerError) || !error.timedOut) throw error;
       const late = await findLateThread(deps, captain, start);
       if (late === null) {
-        throw new TasksError(`${error.message}, and no new thread is on ${start.taskKey} yet`, {
+        throw new TrackerError(`${error.message}, and no new thread is on ${start.taskKey} yet`, {
           cause: error,
           timedOut: true,
         });
@@ -188,7 +189,7 @@ async function findLateThread(
     );
     return fresh?.thread.id ?? null;
   } catch (error) {
-    if (error instanceof TasksError) return null;
+    if (error instanceof TrackerError) return null;
     throw error;
   }
 }

@@ -25,12 +25,13 @@ import type { Captain } from "../registry.ts";
 import { isDispatchable, parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { createCheckReader, rungRefusal } from "../rung-checks.ts";
 import { ensureRungPreset, roleContract, spawnCrew } from "../spawn.ts";
-import { TasksError, type TasksPreset, type TasksTask } from "../tasks-client.ts";
+import type { TasksPreset } from "../tasks-client.ts";
+import { TrackerError, type TrackerTask } from "../tracker.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** One task and role to start, with everything resolved before anything spawns. */
 type Unit = {
-  task: TasksTask;
+  task: TrackerTask;
   role: Role;
   /** The role's own preset: the template for later rungs, and what `--thread` attaches. */
   preset: TasksPreset;
@@ -169,7 +170,7 @@ export function dispatchCommand(deps: CommandDeps) {
                 try {
                   crew = await readCrew(deps, plan.captain.threadId);
                 } catch (error) {
-                  if (!(error instanceof TasksError)) throw error;
+                  if (!(error instanceof TrackerError)) throw error;
                   const blocker = {
                     ...tasksBlocker(error),
                     fix: `rerun bb captain dispatch ${key}`,
@@ -271,7 +272,7 @@ async function validate(
 
   let presets: TasksPreset[];
   let crew: CrewThread[];
-  let resolved: ({ task: TasksTask } | { blocker: Blocker })[];
+  let resolved: ({ task: TrackerTask } | { blocker: Blocker })[];
   let pool: PoolView | null = null;
   // A forced rung and a thread brought in read no eligibility.
   const readsPool = flags.thread === undefined && forced === undefined;
@@ -283,7 +284,7 @@ async function validate(
       readsPool ? readPool(deps.bb) : Promise.resolve(null),
     ]);
   } catch (error) {
-    if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
+    if (error instanceof TrackerError) return { blockers: [tasksBlocker(error)] };
     throw error;
   }
   const presetOf = new Map<Role, TasksPreset>();
@@ -306,7 +307,7 @@ async function validate(
   const units: Unit[] = [];
   // One reader per call: each machine, project and provider list is read once, and only for rungs a unit would start on.
   const reader = createCheckReader(deps.bb);
-  const checkFor = (role: LadderRole, task: TasksTask) => {
+  const checkFor = (role: LadderRole, task: TrackerTask) => {
     const bbProjectId =
       captain.repos.find((repo) => task.key.startsWith(`${repo.tasksProjectKey}-`))?.bbProjectId ??
       null;
@@ -381,12 +382,12 @@ const rungKey = (role: Role, rung: number) => `${role}:${rung}`;
 async function resolveRungPresets(
   deps: CommandDeps,
   plan: Plan,
-): Promise<Map<string, TasksPreset | TasksError>> {
-  const resolved = new Map<string, TasksPreset | TasksError>();
+): Promise<Map<string, TasksPreset | TrackerError>> {
+  const resolved = new Map<string, TasksPreset | TrackerError>();
   for (const unit of plan.units) {
     const choice = unit.choice;
     if (choice === null || resolved.has(rungKey(unit.role, choice.rung))) continue;
-    let preset: TasksPreset | TasksError;
+    let preset: TasksPreset | TrackerError;
     try {
       preset = await ensureRungPreset(
         deps,
@@ -396,7 +397,7 @@ async function resolveRungPresets(
         plan.presets,
       );
     } catch (error) {
-      if (!(error instanceof TasksError)) throw error;
+      if (!(error instanceof TrackerError)) throw error;
       preset = error;
     }
     resolved.set(rungKey(unit.role, choice.rung), preset);
@@ -427,7 +428,7 @@ function rungDetail(choice: RungChoice): string {
  * The `bug` triage gate on Implement arrives with Triage in Phase 5.
  */
 function requires(
-  task: TasksTask,
+  task: TrackerTask,
   role: Role,
   preset: TasksPreset,
   crew: readonly CrewThread[],
@@ -500,7 +501,7 @@ async function dispatchUnit(
   unit: Unit,
   crew: readonly CrewThread[],
   flags: Flags,
-  rungPresets: ReadonlyMap<string, TasksPreset | TasksError>,
+  rungPresets: ReadonlyMap<string, TasksPreset | TrackerError>,
 ): Promise<{ item: Item; notes: string[] }> {
   const { captain } = plan;
   const notes: string[] = [];
@@ -537,7 +538,7 @@ async function dispatchUnit(
   const retry = `rerun bb captain dispatch ${unit.task.key} --role ${ROLE_SPECS[unit.role].label}`;
   const preset = rungPresets.get(rungKey(unit.role, choice.rung));
   if (preset === undefined) throw new Error(`no preset resolved for ${presetName}`);
-  if (preset instanceof TasksError) {
+  if (preset instanceof TrackerError) {
     const reason = `preset ${presetName} not set to ${rungLabel(choice.spec)}: ${preset.message}`;
     return {
       item: unitItem(unit, "failed", { detail: reason, blockers: [{ reason, fix: retry }] }),
@@ -562,7 +563,7 @@ async function dispatchUnit(
       notes,
     };
   } catch (error) {
-    if (!(error instanceof TasksError)) throw error;
+    if (!(error instanceof TrackerError)) throw error;
     return {
       item: unitItem(unit, "failed", {
         detail: error.message,
@@ -766,7 +767,7 @@ async function adopt(
   try {
     await deps.tasks.attachThread({ taskId: unit.task.id, threadId, presetName: unit.preset.name });
   } catch (error) {
-    if (!(error instanceof TasksError)) throw error;
+    if (!(error instanceof TrackerError)) throw error;
     const item = unitItem(unit, "failed", {
       thread: threadId,
       detail: error.message,
