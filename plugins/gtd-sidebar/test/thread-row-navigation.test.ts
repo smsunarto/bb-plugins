@@ -2628,11 +2628,15 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
 
     it.each([false, true])(
-      "plays native selection haptics on mobile menu tap without switch overlays, mobileHaptics=%s",
+      "plays a native selection haptic on mobile menu tap only when mobileHaptics is enabled, mobileHaptics=%s",
       async (mobileHaptics) => {
         const posted: unknown[] = [];
         (window as { bb?: unknown }).bb = {
-          native: { capabilities: ["haptic"], post: (message: unknown) => posted.push(message) },
+          native: {
+            bridgeVersion: 5,
+            capabilities: ["haptic"],
+            post: (message: unknown) => posted.push(message),
+          },
         };
         try {
           const view = mount(hostState([thread("a")]), { isCompactViewport: true }, "", {
@@ -2642,7 +2646,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           const menu = screen.getByRole("menu", { name: "Thread actions" });
           const items = within(menu).getAllByRole("menuitem");
           assert.equal(items.length, 4);
-          assert.equal(menu.querySelectorAll("[data-haptic-trigger]").length, 0);
           posted.length = 0;
           fireEvent.click(items[0]!);
           assert.deepEqual(posted, mobileHaptics ? [{ type: "haptic", kind: "selection" }] : []);

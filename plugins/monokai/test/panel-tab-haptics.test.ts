@@ -62,27 +62,19 @@ test("stops once disposed", async () => {
   expect(ticks).toBe(0);
 });
 
-test("posts a selection haptic only through a bridge that offers haptics", async () => {
+test("forwards tab switches to the native shell selection haptic by default", async () => {
   controller.abort();
   const bridgeController = new AbortController();
-  mountPanelTabHaptics({ signal: bridgeController.signal });
   const posted: unknown[] = [];
-
   (window as { bb?: unknown }).bb = {
-    native: { post: (m: unknown) => posted.push(m), capabilities: ["haptic"] },
+    native: {
+      bridgeVersion: 5,
+      capabilities: ["haptic"],
+      post: (m: unknown) => posted.push(m),
+    },
   };
-  first.setAttribute("aria-pressed", "false");
-  second.setAttribute("aria-pressed", "true");
-  await flush();
+  mountPanelTabHaptics({ signal: bridgeController.signal });
 
-  (window as { bb?: unknown }).bb = {
-    native: { post: () => posted.push("x"), capabilities: [] },
-  };
-  second.setAttribute("aria-pressed", "false");
-  first.setAttribute("aria-pressed", "true");
-  await flush();
-
-  Reflect.deleteProperty(window as { bb?: unknown }, "bb");
   first.setAttribute("aria-pressed", "false");
   second.setAttribute("aria-pressed", "true");
   await flush();

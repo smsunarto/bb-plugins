@@ -31,7 +31,11 @@ afterEach(() => {
 it("plays a native light impact in BB's mobile app when the long press lands", async () => {
   const posted: unknown[] = [];
   (window as { bb?: unknown }).bb = {
-    native: { capabilities: ["haptic"], post: (message: unknown) => posted.push(message) },
+    native: {
+      bridgeVersion: 5,
+      capabilities: ["haptic"],
+      post: (message: unknown) => posted.push(message),
+    },
   };
   const pressed: string[] = [];
   const { getByTestId } = render(

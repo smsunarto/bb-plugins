@@ -34,56 +34,41 @@ export interface SharePayload {
 }
 
 interface NativeBridge {
+  bridgeVersion: number;
   capabilities?: unknown;
   post: (message: unknown) => void;
   request?: (kind: string, payload: unknown) => Promise<unknown>;
   subscribe?: (listener: (event: unknown) => void) => () => void;
 }
 
+const MINIMUM_BRIDGE_VERSION = 1;
+const MAX_SHARE_TITLE_LENGTH = 200;
+const MAX_SHARE_TEXT_LENGTH = 4000;
 const KNOWN_CAPABILITIES: ReadonlySet<string> = new Set(NATIVE_CAPABILITIES);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isNativeCapability(value: unknown): value is NativeCapability {
-  return typeof value === "string" && KNOWN_CAPABILITIES.has(value);
+function isBridgeUsable(version: unknown): version is number {
+  return (
+    typeof version === "number" && Number.isInteger(version) && version >= MINIMUM_BRIDGE_VERSION
+  );
+}
+
+function isNativeBridge(value: unknown): value is NativeBridge {
+  return isRecord(value) && typeof value.post === "function" && isBridgeUsable(value.bridgeVersion);
 }
 
 function readBridge(): NativeBridge | null {
   if (typeof window === "undefined") return null;
-  try {
-    const win: unknown = window;
-    if (!isRecord(win) || !isRecord(win.bb)) return null;
-    const native = win.bb.native;
-    if (!isRecord(native) || typeof native.post !== "function") return null;
-    const post = native.post;
-    const request = native.request;
-    const subscribe = native.subscribe;
-    return {
-      capabilities: native.capabilities,
-      post: (message) => {
-        post.call(native, message);
-      },
-      request:
-        typeof request === "function"
-          ? (kind, payload) => Promise.resolve(request.call(native, kind, payload))
-          : undefined,
-      subscribe:
-        typeof subscribe === "function"
-          ? (listener) => {
-              const unsubscribe: unknown = subscribe.call(native, listener);
-              return typeof unsubscribe === "function"
-                ? () => {
-                    unsubscribe();
-                  }
-                : () => {};
-            }
-          : undefined,
-    };
-  } catch {
-    return null;
-  }
+  const win: unknown = window;
+  if (!isRecord(win) || !isRecord(win.bb)) return null;
+  return isNativeBridge(win.bb.native) ? win.bb.native : null;
+}
+
+function isNativeCapability(value: unknown): value is NativeCapability {
+  return typeof value === "string" && KNOWN_CAPABILITIES.has(value);
 }
 
 function readCapabilities(bridge: NativeBridge): readonly NativeCapability[] {
@@ -98,6 +83,14 @@ function isHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function canBridgeShare(payload: SharePayload): boolean {
+  if (payload.text === undefined && payload.url === undefined) return false;
+  if (payload.title !== undefined && payload.title.length > MAX_SHARE_TITLE_LENGTH) return false;
+  if (payload.text !== undefined && payload.text.length > MAX_SHARE_TEXT_LENGTH) return false;
+  if (payload.url !== undefined && !isHttpUrl(payload.url)) return false;
+  return true;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -128,20 +121,17 @@ export function hasCapability(capability: NativeCapability): boolean {
 export function haptic(kind: HapticKind): boolean {
   const bridge = readBridge();
   if (bridge === null || !readCapabilities(bridge).includes("haptic")) return false;
-  try {
-    bridge.post({ type: "haptic", kind: HAPTIC_SHELL_KINDS[kind] });
-    return true;
-  } catch {
-    return false;
-  }
+  bridge.post({ type: "haptic", kind: HAPTIC_SHELL_KINDS[kind] });
+  return true;
 }
 
 /**
- * Open the native share sheet through the mobile bridge, falling back to
- * `navigator.share` when available.
+ * Open the native share sheet through the mobile bridge, or fall back to
+ * `navigator.share` when the bridge cannot accept the share.
  *
- * Returns `true` when a share sheet handled the request (including when the
- * user dismisses it), or `false` when no sheet is available or sharing fails.
+ * Once the bridge path is chosen, returns `true` on resolve (including when
+ * the user dismisses the native sheet) and `false` on reject (including bridge
+ * timeout) without falling through to `navigator.share`.
  */
 export async function share(payload: SharePayload): Promise<boolean> {
   const cleaned: SharePayload = {};
@@ -153,20 +143,17 @@ export async function share(payload: SharePayload): Promise<boolean> {
   }
 
   const bridge = readBridge();
-  const bridgeCanAccept =
-    (cleaned.text !== undefined || cleaned.url !== undefined) &&
-    (cleaned.url === undefined || isHttpUrl(cleaned.url));
   if (
     bridge !== null &&
-    bridge.request !== undefined &&
-    bridgeCanAccept &&
-    readCapabilities(bridge).includes("share")
+    typeof bridge.request === "function" &&
+    readCapabilities(bridge).includes("share") &&
+    canBridgeShare(cleaned)
   ) {
     try {
       await bridge.request("share", cleaned);
       return true;
     } catch {
-      // Fall through to Web Share API if the native request fails or times out.
+      return false;
     }
   }
 
@@ -189,12 +176,9 @@ export async function share(payload: SharePayload): Promise<boolean> {
  */
 export function onResume(cb: () => void): () => void {
   const bridge = readBridge();
-  if (bridge === null || bridge.subscribe === undefined) return () => {};
-  try {
-    return bridge.subscribe((event) => {
-      if (isRecord(event) && event.type === "resume") cb();
-    });
-  } catch {
-    return () => {};
-  }
+  if (bridge === null || typeof bridge.subscribe !== "function") return () => {};
+  const unsubscribe = bridge.subscribe((event) => {
+    if (isRecord(event) && event.type === "resume") cb();
+  });
+  return typeof unsubscribe === "function" ? unsubscribe : () => {};
 }

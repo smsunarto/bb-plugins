@@ -69,7 +69,7 @@ export default async function plugin(bb: BbPluginApi) {
       type: "boolean",
       label: "Enable mobile haptics",
       description:
-        "Opt in to a tactile tap when a long press opens a row's menu in bb's iOS app. Long-press menus work without it.",
+        "Opt in to a selection haptic when tapping an item in a row's long-press sheet in bb's mobile app (iOS and Android). Long-press menus work without it.",
       default: false,
     },
   });
