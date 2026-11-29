@@ -43,10 +43,6 @@ beforeEach(() => {
       disconnect() {}
     },
   );
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    callback(0);
-    return 0;
-  });
 });
 
 afterEach(() => {
@@ -61,7 +57,7 @@ describe("Annotate in the picture viewer", () => {
     expect(annotate()).toBeUndefined();
   });
 
-  it("closes the viewer and sends the picture to the annotator", () => {
+  it("closes the viewer and sends the picture to the annotator", async () => {
     const answer = (event: Event) => event.preventDefault();
     const requests: unknown[] = [];
     const take = (event: Event) => requests.push((event as CustomEvent).detail);
@@ -74,6 +70,9 @@ describe("Annotate in the picture viewer", () => {
       expect(button?.textContent).toContain("Annotate");
       act(() => button!.click());
       expect(onClose).toHaveBeenCalledOnce();
+      // The request waits a frame, until the viewer and its focus trap are gone.
+      expect(requests).toEqual([]);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
       expect(requests).toEqual([{ src: picture.url, alt: picture.alt }]);
     } finally {
       window.removeEventListener(ANNOTATE_PROBE_EVENT, answer);

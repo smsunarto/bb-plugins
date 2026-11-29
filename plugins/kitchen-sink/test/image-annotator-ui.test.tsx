@@ -5,8 +5,9 @@ installDom();
 const { act, fireEvent, screen, waitFor } = await import("@testing-library/react");
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { AnnotatorOverlay } = await import("../src/app/image-annotator/Annotator.tsx");
-const { annotateRequest, closeAnnotator, openAnnotator } =
+const { annotateRequest, annotateTarget, closeAnnotator, openAnnotator } =
   await import("../src/app/image-annotator/request.ts");
+const { COLOR_HEX } = await import("../src/app/image-annotator/model.ts");
 
 /** A 1×1 PNG; the stubbed bitmap reports it as 100×50 so client and image pixels match. */
 const SRC =
@@ -44,42 +45,72 @@ beforeAll(() => {
   prototype["setPointerCapture"] = () => {};
   prototype["releasePointerCapture"] = () => {};
   prototype["hasPointerCapture"] = () => false;
+  prototype["scrollIntoView"] = () => {};
   const rect = prototype["getBoundingClientRect"] as () => DOMRect;
   prototype["getBoundingClientRect"] = function (this: Element) {
     return this.tagName.toLowerCase() === "svg"
       ? ({ left: 0, top: 0, ...IMAGE } as DOMRect)
       : rect.call(this);
   };
-  // jsdom has no canvas: a recording 2D context and an encoder that yields a PNG blob.
+  // jsdom has no canvas: a context that draws nothing and an encoder that yields a PNG blob.
   const canvas = window.HTMLCanvasElement.prototype as unknown as Record<string, unknown>;
-  canvas["getContext"] = () =>
-    new Proxy({}, { get: (_, key) => (key === "fillStyle" ? "red" : () => {}), set: () => true });
+  canvas["getContext"] = () => new Proxy({}, { get: () => () => {}, set: () => true });
   canvas["toBlob"] = (done: (blob: Blob) => void) =>
     done(new Blob([new Uint8Array([137, 80])], { type: "image/png" }));
 });
 
 afterEach(() => act(() => closeAnnotator()));
 
-function render(sdk: Record<string, unknown> = {}) {
-  return renderSlot(
+type Upload = { projectId: string; filename: string; type: string };
+
+function render({
+  upload,
+  scope = { kind: "thread", threadId: "thr_1" },
+}: {
+  upload?: (args: { projectId: string; clientFile: Blob; filename: string }) => Promise<unknown>;
+  scope?: { kind: "thread"; threadId: string } | { kind: "new-thread"; projectId: string };
+} = {}) {
+  const uploads: Upload[] = [];
+  const slot = renderSlot(
     { id: "image-annotator", component: AnnotatorOverlay } as never,
     {},
     {
       pluginId: "kitchen-sink",
       context: { projectId: "proj_1", threadId: "thr_1" },
-      composer: { scope: { kind: "thread", threadId: "thr_1" }, text: "Context first" },
-      rpc: {
-        imageAnnotationPrompt: ({ comments }: { comments: { comment: string }[] }) => ({
-          text: `Pins: ${comments.map((c) => c.comment).join("; ")}`,
-        }),
+      composer: { scope, text: "Context first" },
+      sdk: {
+        threads: { get: async () => ({ id: "thr_1", projectId: "proj_1" }) },
+        projects: {
+          attachments: {
+            upload:
+              upload ??
+              (async ({
+                projectId,
+                clientFile,
+                filename,
+              }: {
+                projectId: string;
+                clientFile: Blob;
+                filename: string;
+              }) => {
+                uploads.push({ projectId, filename, type: clientFile.type });
+                return {
+                  type: "localImage",
+                  path: `attachments/${filename}`,
+                  name: filename,
+                  sizeBytes: 2,
+                };
+              }),
+          },
+        },
       } as never,
-      sdk: sdk as never,
     },
   );
+  return { slot, uploads };
 }
 
 async function openImage() {
-  act(() => openAnnotator({ src: SRC, alt: "shot.png", paneId: null }));
+  act(() => openAnnotator({ src: SRC, alt: "shot.png" }));
   return await waitFor(() => {
     const svg = document.querySelector('svg[aria-label="Annotations"]');
     if (!svg) throw new Error("annotator not ready");
@@ -87,25 +118,39 @@ async function openImage() {
   });
 }
 
-function press(svg: Element, from: { x: number; y: number }, to = from) {
-  const at = (point: { x: number; y: number }) => ({
-    clientX: point.x,
-    clientY: point.y,
-    button: 0,
-    pointerId: 1,
-  });
-  fireEvent.pointerDown(svg, at(from));
-  fireEvent.pointerMove(svg, at(to));
-  fireEvent.pointerUp(svg, at(to));
+const at = (point: { x: number; y: number }, pointerId = 1) => ({
+  clientX: point.x,
+  clientY: point.y,
+  button: 0,
+  pointerId,
+});
+
+/** A press, a move and a release: one gesture, flushed past the frame it redraws in. */
+async function press(target: Element, from: { x: number; y: number }, to = from) {
+  fireEvent.pointerDown(target, at(from));
+  fireEvent.pointerMove(target, at(to));
+  fireEvent.pointerUp(target, at(to));
+  await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
 }
 
 const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+const tool = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const shapes = (svg: Element) => svg.querySelectorAll("[data-shape-id]");
+
+test("the overlay offers Annotate only where a thread composer can take the image", () => {
+  const thread = render();
+  expect(annotateTarget()).toBe("thr_1");
+  thread.slot.unmount();
+  expect(annotateTarget()).toBeNull();
+  render({ scope: { kind: "new-thread", projectId: "proj_1" } });
+  expect(annotateTarget()).toBeNull();
+});
 
 test("Escape steps back, asks once, then discards every annotation", async () => {
   render();
   const svg = await openImage();
-  fireEvent.click(screen.getByRole("button", { name: "Numbered comment" }));
-  press(svg, { x: 20, y: 20 });
+  tool("Numbered comment");
+  await press(svg, { x: 20, y: 20 });
   const comment = await screen.findByRole("textbox", { name: "Comment 1" });
   await waitFor(() => expect(document.activeElement).toBe(comment));
 
@@ -115,6 +160,14 @@ test("Escape steps back, asks once, then discards every annotation", async () =>
   expect(annotateRequest()).not.toBeNull();
   escape(); // asks before discarding
   expect(screen.getByRole("alert").textContent).toContain("discard");
+
+  // Drawing again withdraws the warning: the next Escape asks afresh.
+  tool("Rectangle");
+  await press(svg, { x: 40, y: 10 }, { x: 80, y: 40 });
+  expect(screen.queryByRole("alert")).toBeNull();
+  escape(); // clears the new rectangle's selection
+  escape(); // asks again
+  expect(screen.getByRole("alert").textContent).toContain("discard");
   escape(); // discards
   await waitFor(() => expect(annotateRequest()).toBeNull());
 
@@ -123,89 +176,118 @@ test("Escape steps back, asks once, then discards every annotation", async () =>
 });
 
 test("Cancel discards without writing anything", async () => {
-  const slot = render({
-    projects: { attachments: { upload: () => Promise.reject(new Error("must not upload")) } },
-  });
+  const { slot } = render({ upload: () => Promise.reject(new Error("must not upload")) });
   const svg = await openImage();
-  press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
-  expect(svg.querySelectorAll("[data-shape-id]")).toHaveLength(1);
+  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
+  expect(shapes(svg)).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(annotateRequest()).toBeNull());
   expect(slot.inspection.sdkCalls).toEqual([]);
   expect(slot.inspection.composer.draft.text).toBe("Context first");
 });
 
-test("rectangles, text and pins can be moved, deleted and undone", async () => {
+test("rectangles and text can be moved, recoloured, deleted and undone", async () => {
   render();
   const svg = await openImage();
-  press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
-  fireEvent.click(screen.getByRole("button", { name: "Text" }));
-  press(svg, { x: 70, y: 5 });
-  const text = await screen.findByDisplayValue("Text");
-  fireEvent.change(text, { target: { value: "Too dark" } });
+  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
+  tool("Text");
+  await press(svg, { x: 70, y: 5 });
+  fireEvent.change(await screen.findByDisplayValue("Text"), { target: { value: "Too dark" } });
   expect(svg.textContent).toContain("Too dark");
-  fireEvent.blur(text);
-  expect(svg.querySelectorAll("[data-shape-id]")).toHaveLength(2);
+  expect(shapes(svg)).toHaveLength(2);
 
-  fireEvent.click(screen.getByRole("button", { name: "Select and move" }));
-  const box = svg.querySelector("[data-shape-id] rect")!;
-  press(box, { x: 10, y: 10 }, { x: 30, y: 20 });
-  expect(svg.querySelector("[data-shape-id] rect")?.getAttribute("x")).toBe("30");
+  tool("Select and move");
+  const box = () => svg.querySelector("[data-shape-id] rect:nth-of-type(2)")!;
+  await press(box(), { x: 10, y: 10 }, { x: 30, y: 15 });
+  expect(box().getAttribute("x")).toBe("30");
+  // Dragged far off the image, it stops at the edge.
+  await press(box(), { x: 30, y: 15 }, { x: 500, y: 15 });
+  expect(box().getAttribute("x")).toBe(String(IMAGE.width - 50));
+
+  // The swatches show the selected mark's colour, and recolour it.
+  const blue = screen.getByRole("radio", { name: "Blue" });
+  expect(screen.getByRole("radio", { name: "Red" })).toHaveProperty("checked", true);
+  fireEvent.click(blue);
+  expect(box().getAttribute("stroke")).toBe(COLOR_HEX.blue);
 
   fireEvent.click(screen.getByRole("button", { name: "Delete selected" }));
-  expect(svg.querySelectorAll("[data-shape-id]")).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-  expect(svg.querySelectorAll("[data-shape-id]")).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-  expect(svg.querySelector("[data-shape-id] rect")?.getAttribute("x")).toBe("10");
-  fireEvent.click(screen.getByRole("button", { name: "Redo" }));
-  expect(svg.querySelector("[data-shape-id] rect")?.getAttribute("x")).toBe("30");
+  expect(shapes(svg)).toHaveLength(1);
+  tool("Undo");
+  expect(shapes(svg)).toHaveLength(2);
+  tool("Undo"); // the recolour
+  expect(box().getAttribute("stroke")).toBe(COLOR_HEX.red);
+  tool("Undo"); // the second move
+  expect(box().getAttribute("x")).toBe("30");
+  tool("Redo");
+  expect(box().getAttribute("x")).toBe(String(IMAGE.width - 50));
+  expect(svg.textContent).toContain("Too dark");
 });
 
-test("Add to composer puts the PNG and the numbered comments in the thread's draft, without sending", async () => {
-  const uploads: { projectId: string; filename: string; type: string }[] = [];
-  const slot = render({
-    threads: { get: async () => ({ id: "thr_1", projectId: "proj_1" }) },
-    projects: {
-      attachments: {
-        upload: async ({
-          projectId,
-          clientFile,
-          filename,
-        }: {
-          projectId: string;
-          clientFile: Blob;
-          filename: string;
-        }) => {
-          uploads.push({ projectId, filename, type: clientFile.type });
-          return {
-            type: "localImage",
-            path: `attachments/${filename}`,
-            name: filename,
-            sizeBytes: 2,
-          };
-        },
-      },
-    },
-  });
+test("a second finger neither moves nor ends the first finger's drawing", async () => {
+  render();
   const svg = await openImage();
-  fireEvent.click(screen.getByRole("button", { name: "Numbered comment" }));
-  press(svg, { x: 20, y: 20 });
-  const comment = await screen.findByRole("textbox", { name: "Comment 1" });
-  fireEvent.change(comment, { target: { value: "Button is cut off" } });
-  fireEvent.blur(comment);
+  fireEvent.pointerDown(svg, at({ x: 10, y: 10 }, 1));
+  fireEvent.pointerDown(svg, at({ x: 90, y: 45 }, 2));
+  fireEvent.pointerMove(svg, at({ x: 90, y: 45 }, 2));
+  fireEvent.pointerUp(svg, at({ x: 90, y: 45 }, 2));
+  fireEvent.pointerCancel(svg, at({ x: 90, y: 45 }, 2));
+  expect(shapes(svg)).toHaveLength(0);
+  fireEvent.pointerMove(svg, at({ x: 40, y: 30 }, 1));
+  fireEvent.pointerUp(svg, at({ x: 40, y: 30 }, 1));
+  expect(shapes(svg)).toHaveLength(1);
+  const drawn = svg.querySelector("[data-shape-id] rect:nth-of-type(2)")!;
+  expect([drawn.getAttribute("width"), drawn.getAttribute("height")]).toEqual(["30", "20"]);
+});
+
+test("typing is kept when the next press goes to the image or a button, with no blur first", async () => {
+  const { slot } = render();
+  const svg = await openImage();
+  tool("Text");
+  await press(svg, { x: 5, y: 30 });
+  fireEvent.change(await screen.findByDisplayValue("Text"), {
+    target: { value: "Important label" },
+  });
+  // A press on another spot unmounts the field before any blur.
+  tool("Numbered comment");
+  await press(svg, { x: 20, y: 20 });
+  expect(svg.textContent).toContain("Important label");
+  fireEvent.change(await screen.findByRole("textbox", { name: "Comment 1" }), {
+    target: { value: "Button is cut off" },
+  });
   fireEvent.change(screen.getByPlaceholderText("What should the agent do?"), {
     target: { value: "Fix it" },
   });
+  // WebKit keeps focus in the field when a button is pressed: no blur before the send.
   fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
 
   await waitFor(() => expect(annotateRequest()).toBeNull());
-  expect(uploads).toEqual([
-    { projectId: "proj_1", filename: "shot-annotated.png", type: "image/png" },
-  ]);
   const { draft, submits } = slot.inspection.composer;
-  expect(draft.text).toBe("Context first\n\nPins: Button is cut off\n\nFix it");
+  expect(draft.text).toStartWith(
+    "Context first\n\nI annotated the attached image `shot-annotated.png`",
+  );
+  expect(draft.text).toContain("1. at (20, 20) — Button is cut off");
+  expect(draft.text).toEndWith("\n\nFix it");
   expect(draft.attachments.map(({ path }) => path)).toEqual(["attachments/shot-annotated.png"]);
   expect(submits).toEqual([]);
-  expect(slot.inspection.rpcCalls.map(({ method }) => method)).toEqual(["imageAnnotationPrompt"]);
+});
+
+test("Cancel during an add leaves the draft alone, and a late finish can't close the next image", async () => {
+  let finish!: (value: unknown) => void;
+  const { slot } = render({ upload: () => new Promise((resolve) => (finish = resolve)) });
+  const svg = await openImage();
+  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
+  fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
+  await waitFor(() => expect(finish).toBeDefined());
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(annotateRequest()).toBeNull());
+
+  await openImage();
+  const next = annotateRequest();
+  await act(async () => {
+    finish({ type: "localImage", path: "attachments/late.png", name: "late.png", sizeBytes: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(slot.inspection.composer.draft.text).toBe("Context first");
+  expect(slot.inspection.composer.draft.attachments).toEqual([]);
+  expect(annotateRequest()).toBe(next);
 });

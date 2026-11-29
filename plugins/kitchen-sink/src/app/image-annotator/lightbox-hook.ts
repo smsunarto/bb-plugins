@@ -5,9 +5,12 @@
  * which every core image surface opens: timeline attachments, markdown images,
  * image work rows, side-panel image tabs and composer thumbnails. The lightbox
  * is a `div[role=dialog][aria-modal=true]` portalled straight into `<body>`,
- * holding one `<img>` and a `Close image preview` button. This script puts an
- * Annotate button beside that close button and binds `A` while the lightbox
- * has focus.
+ * holding one `<img>` (or a `<video>`) and a close button labelled
+ * `Close image preview` (or `Close video preview`). Gallery navigation keeps
+ * the dialog and its close button, swapping the media and the label. This
+ * script puts an Annotate button beside that close button, shown while the
+ * lightbox holds an image and the annotator has a thread to send to, and
+ * binds `A` under the same conditions while the lightbox has focus.
  *
  * Cost: one `<body>` child-list observer (no subtree; the lightbox is a direct
  * child of body), one document query at mount, no geometry reads.
@@ -15,9 +18,11 @@
 
 import type { AnnotateRequest } from "./request.ts";
 
-/** bb's lightbox close button; the video lightbox says "Close video preview" and is left alone. */
-const CLOSE = 'button[aria-label="Close image preview"]';
+/** bb's lightbox close button, for an image or a video. */
+const CLOSE = 'button[aria-label="Close image preview"], button[aria-label="Close video preview"]';
 const MARK = "data-ks-annotate";
+/** On the button while there is no thread to send to. */
+const OFF = "data-ks-annotate-off";
 const STYLE_MARK = "data-ks-annotate-style";
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -37,6 +42,7 @@ const CSS = `
   font-size: 0.875rem;
   font-weight: 500;
 }
+[${MARK}][${OFF}],
 [role="dialog"]:has(video) [${MARK}] {
   display: none;
 }
@@ -82,14 +88,21 @@ function isTyping(target: EventTarget | null): boolean {
   );
 }
 
+/** Whether there is a thread to send to, and a way to hear when that changes. */
+export interface Availability {
+  get(): boolean;
+  subscribe(listener: () => void): () => void;
+}
+
 /**
- * Keep the Annotate button on every open image lightbox until `signal`
- * aborts. `open` receives the shown image after the lightbox has been closed.
+ * Keep the Annotate button on every open lightbox until `signal` aborts.
+ * `open` receives the shown image after the lightbox has been closed.
  * Returns the disposer, which removes the button, the style and every listener.
  */
 export function mountLightboxAnnotate(
   document: Document,
   signal: AbortSignal,
+  availability: Availability,
   open: (image: Pick<AnnotateRequest, "src" | "alt">) => void,
 ): () => void {
   const owner = document.defaultView;
@@ -100,6 +113,7 @@ export function mountLightboxAnnotate(
   const decorated = new Map<Element, AbortController>();
 
   function annotate(dialog: Element): void {
+    if (!availability.get() || dialog.querySelector("video")) return;
     const image = dialog.querySelector("img");
     const close = dialog.querySelector<HTMLButtonElement>(CLOSE);
     if (!image || !close) return;
@@ -120,6 +134,7 @@ export function mountLightboxAnnotate(
     const button = document.createElement("button");
     button.type = "button";
     button.setAttribute(MARK, "");
+    button.toggleAttribute(OFF, !availability.get());
     button.className = close.className;
     button.setAttribute("aria-keyshortcuts", "A");
     button.title = "Annotate (A)";
@@ -139,6 +154,7 @@ export function mountLightboxAnnotate(
         if (key.defaultPrevented || key.altKey || key.ctrlKey || key.metaKey || key.shiftKey)
           return;
         if (key.key.toLowerCase() !== "a" || isTyping(key.target)) return;
+        if (!availability.get() || dialog.querySelector("video")) return;
         key.preventDefault();
         annotate(dialog);
       },
@@ -170,10 +186,18 @@ export function mountLightboxAnnotate(
   style.textContent = CSS;
   document.head.append(style);
 
+  const unsubscribe = availability.subscribe(() => {
+    const off = !availability.get();
+    for (const dialog of decorated.keys()) {
+      dialog.querySelector(`:scope > [${MARK}]`)?.toggleAttribute(OFF, off);
+    }
+  });
+
   let disposed = false;
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    unsubscribe();
     observer.disconnect();
     signal.removeEventListener("abort", dispose);
     for (const dialog of decorated.keys()) release(dialog);

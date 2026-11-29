@@ -1,11 +1,11 @@
 import { listenForAnnotateRequests } from "./bridge.ts";
 import { mountLightboxAnnotate } from "./lightbox-hook.ts";
-import { openAnnotator, trackOpenerPane } from "./request.ts";
+import { annotateTarget, openAnnotator, subscribeAnnotateTarget } from "./request.ts";
 
 /**
  * The image annotator's content script: the Annotate button in bb's
- * lightbox, the genui bridge, and the pane tracker both use to name the
- * thread. Everything stops when `signal` aborts or the disposer runs.
+ * lightbox and the genui bridge, both offered only while the overlay has a
+ * thread to send to. Everything stops when `signal` aborts or the disposer runs.
  */
 export function mountImageAnnotator(document: Document, signal: AbortSignal): () => void {
   const view = document.defaultView;
@@ -14,11 +14,14 @@ export function mountImageAnnotator(document: Document, signal: AbortSignal): ()
   const scope = new view.AbortController();
   const stop = () => scope.abort();
   signal.addEventListener("abort", stop, { once: true });
-  const openerPane = trackOpenerPane(document, scope.signal);
-  const open = (image: { src: string; alt: string }) =>
-    openAnnotator({ ...image, paneId: openerPane() });
-  listenForAnnotateRequests(view, scope.signal, open);
-  const disposeLightbox = mountLightboxAnnotate(document, scope.signal, open);
+  const availability = { get: () => annotateTarget() !== null, subscribe: subscribeAnnotateTarget };
+  listenForAnnotateRequests(view, scope.signal, availability.get, openAnnotator);
+  const disposeLightbox = mountLightboxAnnotate(
+    document,
+    scope.signal,
+    availability,
+    openAnnotator,
+  );
   return () => {
     signal.removeEventListener("abort", stop);
     scope.abort();

@@ -367,7 +367,7 @@ export const ViewerButton = forwardRef<HTMLButtonElement, IconButtonProps & { to
     <IconButton
       ref={ref}
       tooltipLayer={VIEWER_TOOLTIP_LAYER}
-      className={cn("size-10 rounded-full [&_[data-icon-root]]:size-5 [&_svg]:size-5", TONES[tone].button, className)}
+      className={cn("size-10 rounded-full pointer-coarse:size-11 [&_[data-icon-root]]:size-5 [&_svg]:size-5", TONES[tone].button, className)}
       {...props}
     />
   );

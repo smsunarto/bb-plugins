@@ -1,5 +1,6 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
+  experimental_ShortcutHint as ShortcutHint,
   ThreadTitle,
   useBbContext,
   useComposers,
@@ -8,20 +9,25 @@ import {
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import {
+  memo,
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
   useState,
   useSyncExternalStore,
-  type Dispatch,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button.tsx";
+import { Field, FieldLabel } from "../components/ui/field.tsx";
 import { Icon } from "../components/ui/icon.tsx";
+import { Separator } from "../components/ui/separator.tsx";
+import { Spinner } from "../components/ui/spinner.tsx";
 import { Textarea } from "../components/ui/textarea.tsx";
 import {
   Tooltip,
@@ -31,35 +37,67 @@ import {
 } from "../components/ui/tooltip.tsx";
 import { usePortalScopeProps } from "../lib/portal-scope.ts";
 import { cn } from "../lib/utils.ts";
-import { useKitchenSinkRpc } from "../rpc.ts";
-import { ImageSourceError, imageName, loadImageBlob } from "./image-source.ts";
+import { ImageSourceError, loadImageBlob } from "./image-source.ts";
 import {
+  clampShape,
+  COLOR_HEX,
   COLOR_LABEL,
-  COLOR_VARIABLE,
   COLORS,
   EMPTY_HISTORY,
   historyReducer,
-  pinNumber,
+  labelInk,
+  MAX_COMMENT_LENGTH,
+  MAX_PINS,
+  MAX_TEXT_LENGTH,
+  moveShape,
+  pinNumbers,
   pinsOf,
   type ColorId,
-  type HistoryAction,
+  type PinShape,
   type Shape,
   type Size,
+  type TextShape,
 } from "./model.ts";
-import { resolvePalette } from "./render-png.ts";
+import { imageName } from "./prompt.ts";
+import { canvasMeasure } from "./render-png.ts";
 import {
   annotateRequest,
   closeAnnotator,
+  setAnnotateTarget,
   subscribeAnnotateRequest,
   type AnnotateRequest,
 } from "./request.ts";
 import { sendAnnotation } from "./send.ts";
 import { shapeFor, Stage, type StageIntent, type Tool } from "./Stage.tsx";
 
-/** The app overlay: the annotator for the current request, or nothing. */
+type ThreadComposer = PluginComposerApi & { scope: { kind: "thread"; threadId: string } };
+
+/**
+ * The thread composer an annotation goes to: the focused split pane's thread,
+ * else the route's. Null on Home, settings and other pages with no thread
+ * composer, where Annotate is not offered.
+ */
+function useTargetComposer(): ThreadComposer | null {
+  const layout = useSidebarSplitLayout();
+  const { threadId: routeThreadId } = useBbContext();
+  const composers = useComposers();
+  const threadId = layout?.panes.find((pane) => pane.isFocused)?.threadId ?? routeThreadId;
+  return (
+    composers.find(
+      (composer): composer is ThreadComposer =>
+        composer.scope.kind === "thread" && composer.scope.threadId === threadId,
+    ) ?? null
+  );
+}
+
+/** The app overlay: publishes where an annotation would go, and shows the annotator for the current request. */
 export function AnnotatorOverlay() {
+  const target = useTargetComposer();
+  const threadId = target?.scope.threadId ?? null;
+  useEffect(() => setAnnotateTarget(threadId), [threadId]);
+  useEffect(() => () => setAnnotateTarget(null), []);
   const request = useSyncExternalStore(subscribeAnnotateRequest, annotateRequest, () => null);
-  return request ? <Annotator key={request.id} request={request} /> : null;
+  return request ? <Annotator key={request.id} request={request} target={target} /> : null;
 }
 
 type Loaded =
@@ -67,108 +105,188 @@ type Loaded =
   | { readonly state: "ready"; readonly blob: Blob; readonly url: string; readonly image: Size }
   | { readonly state: "failed"; readonly message: string };
 
-/** The image's bytes and size, read once; the object URL is revoked on unmount. */
+/** The image's bytes and size, read once; the read stops and the object URL is revoked on unmount. */
 function useImage(src: string): Loaded {
   const sdk = useSdk();
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   useEffect(() => {
-    let live = true;
+    const controller = new AbortController();
     let url: string | null = null;
     void (async () => {
       try {
         const blob = await loadImageBlob(src, {
           attachments: sdk.projects.attachments,
           origin: location.origin,
+          signal: controller.signal,
         });
         const bitmap = await createImageBitmap(blob);
         const image = { width: bitmap.width, height: bitmap.height };
         bitmap.close();
-        if (!live) return;
+        if (controller.signal.aborted) return;
+        // `blob` is a sniffed raster (never SVG), so its object URL runs nothing.
         url = URL.createObjectURL(blob);
         setLoaded({ state: "ready", blob, url, image });
       } catch (error) {
-        if (!live) return;
+        if (controller.signal.aborted) return;
         const message =
           error instanceof ImageSourceError ? error.message : "Couldn't open this image";
         setLoaded({ state: "failed", message });
       }
     })();
     return () => {
-      live = false;
+      controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
   }, [sdk, src]);
   return loaded;
 }
 
-type ThreadComposer = PluginComposerApi & { scope: { kind: "thread"; threadId: string } };
+/** A field's value while the user types, applied to the document only on commit. */
+interface Pending {
+  readonly id: string;
+  readonly kind: "text" | "pin";
+  readonly value: string;
+}
+
+const withValue = (shape: Shape, value: string): Shape =>
+  shape.kind === "text"
+    ? { ...shape, text: value }
+    : shape.kind === "pin"
+      ? { ...shape, comment: value }
+      : shape;
 
 /**
- * The thread composers on screen, and the one to send to: the thread of the
- * pane the image came from, else the focused pane's, else the route's.
+ * The document, the selection and the drawing settings.
+ *
+ * Typing in a text or comment field is held in `pending` and shown at once;
+ * it becomes one undo step when the field blurs or, before that, when any
+ * other edit or the send starts. So nothing typed is lost to a browser that
+ * keeps focus in the field when a button is pressed (WebKit) or to a press on
+ * the image that unmounts the field before its blur.
  */
-function useTargetComposer(paneId: string | null) {
-  const layout = useSidebarSplitLayout();
-  const { threadId: routeThreadId } = useBbContext();
-  const composers = useComposers().filter(
-    (composer): composer is ThreadComposer => composer.scope.kind === "thread",
-  );
-  const pane = layout?.panes.find((candidate) =>
-    paneId ? candidate.paneId === paneId : candidate.isFocused,
-  );
-  const [chosen, choose] = useState<string | null>(null);
-  const threadId = chosen ?? pane?.threadId ?? routeThreadId;
-  const composer = composers.find((candidate) => candidate.scope.threadId === threadId) ?? null;
-  return { composers, composer, choose };
-}
-type Target = ReturnType<typeof useTargetComposer>;
-
-/** The document, the selection and the drawing settings. */
 function useEditor(image: Size | null) {
   const [history, dispatch] = useReducer(historyReducer, EMPTY_HISTORY);
   const [tool, setTool] = useState<Tool>("rect");
   const [color, setColor] = useState<ColorId>("red");
   const [selectedId, select] = useState<string | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
   /** A text or pin just placed, whose field takes focus once it renders. */
   const [fresh, setFresh] = useState<string | null>(null);
-  const shapes = history.present;
+
+  const shapes = useMemo(
+    () =>
+      pending === null
+        ? history.present
+        : history.present.map((shape) =>
+            shape.id === pending.id ? withValue(shape, pending.value) : shape,
+          ),
+    [history.present, pending],
+  );
   const selected = shapes.find((shape) => shape.id === selectedId) ?? null;
+
+  const pinCount = pinsOf(history.present).length;
+  // Read by the stable callbacks below, which run in event handlers after render.
+  const latest = useRef({ pending, image, color, pinCount });
+  useLayoutEffect(() => {
+    latest.current = { pending, image, color, pinCount };
+  });
+
+  const flush = useCallback(() => {
+    const field = latest.current.pending;
+    if (field === null) return;
+    latest.current = { ...latest.current, pending: null };
+    setPending(null);
+    const { image: size } = latest.current;
+    if (field.kind === "text" && !field.value.trim()) {
+      dispatch({ type: "delete", id: field.id });
+      return;
+    }
+    dispatch({
+      type: "change",
+      id: field.id,
+      change: (shape) => {
+        const next = withValue(shape, field.value);
+        return size ? clampShape(next, size, canvasMeasure) : next;
+      },
+    });
+  }, []);
+
+  const edit = useCallback(
+    (action: Parameters<typeof dispatch>[0]) => {
+      flush();
+      dispatch(action);
+    },
+    [flush],
+  );
 
   const onIntent = useCallback(
     (intent: StageIntent) => {
+      flush();
+      const { image: size, color: ink, pinCount: pins } = latest.current;
       if (intent.type === "select") return select(intent.id);
-      if (intent.type === "move") return dispatch(intent);
-      const shape = image ? shapeFor(intent, color, image, crypto.randomUUID()) : null;
+      if (!size) return;
+      if (intent.type === "place" && intent.kind === "pin" && pins >= MAX_PINS) return;
+      if (intent.type === "move") {
+        dispatch({
+          type: "change",
+          id: intent.id,
+          change: (shape) => moveShape(shape, intent.by, size, canvasMeasure),
+        });
+        return;
+      }
+      const shape = shapeFor(intent, ink, size, crypto.randomUUID());
       if (!shape) return;
-      dispatch({ type: "add", shape });
+      dispatch({ type: "add", shape: clampShape(shape, size, canvasMeasure) });
       select(shape.id);
       if (shape.kind !== "rect") setFresh(shape.id);
     },
-    [color, image],
+    [flush],
   );
-  const remove = useCallback((id: string) => {
-    dispatch({ type: "delete", id });
-    select((current) => (current === id ? null : current));
-  }, []);
-  const recolor = (next: ColorId) => {
-    setColor(next);
-    if (selected && selected.color !== next)
-      dispatch({ type: "update", shape: { ...selected, color: next } });
-  };
+
+  const remove = useCallback(
+    (id: string) => {
+      flush();
+      dispatch({ type: "delete", id });
+      select((current) => (current === id ? null : current));
+    },
+    [flush],
+  );
+
+  const recolor = useCallback(
+    (next: ColorId) => {
+      setColor(next);
+      if (selectedId === null) return;
+      edit({ type: "change", id: selectedId, change: (shape) => ({ ...shape, color: next }) });
+    },
+    [edit, selectedId],
+  );
+
+  const chooseTool = useCallback(
+    (next: Tool) => {
+      flush();
+      setTool(next);
+    },
+    [flush],
+  );
+
   return {
     history,
     shapes,
-    dispatch,
+    edit,
+    flush,
     tool,
-    setTool,
+    setTool: chooseTool,
     color,
     recolor,
     selected,
     select,
     remove,
     onIntent,
+    pending,
+    setPending,
     fresh,
     setFresh,
+    pinCount,
   };
 }
 type Editor = ReturnType<typeof useEditor>;
@@ -180,16 +298,19 @@ const isTyping = (target: EventTarget | null) =>
 const TOOL_KEYS: Readonly<Record<string, Tool>> = { v: "select", r: "rect", t: "text", c: "pin" };
 
 /** Shortcuts outside text fields, and Escape's steps back before it discards. */
-function useEditorKeys(editor: Editor, dirty: boolean) {
-  const [confirming, setConfirming] = useState(false);
-  const { dispatch, selected, select, remove, setTool } = editor;
+function useEditorKeys(editor: Editor, prompt: string) {
+  const { history, edit, selected, select, remove, setTool } = editor;
+  /** The work Escape last warned about; editing again makes it a new warning. */
+  const [warned, setWarned] = useState<{ history: unknown; prompt: string } | null>(null);
+  const dirty = history.present.length > 0 || prompt.trim().length > 0;
+  const confirming = warned?.history === history && warned.prompt === prompt;
   const onKeyDown = (event: ReactKeyboardEvent) => {
     if (event.defaultPrevented || isTyping(event.target)) return;
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
     let action: (() => void) | null = null;
-    if (mod && key === "z") action = () => dispatch({ type: event.shiftKey ? "redo" : "undo" });
-    else if (mod && key === "y") action = () => dispatch({ type: "redo" });
+    if (mod && key === "z") action = () => edit({ type: event.shiftKey ? "redo" : "undo" });
+    else if (mod && key === "y") action = () => edit({ type: "redo" });
     else if ((event.key === "Delete" || event.key === "Backspace") && selected)
       action = () => remove(selected.id);
     else if (!mod && !event.altKey && TOOL_KEYS[key]) action = () => setTool(TOOL_KEYS[key]!);
@@ -202,84 +323,100 @@ function useEditorKeys(editor: Editor, dirty: boolean) {
     const active = document.activeElement;
     if (isTyping(active)) (active as HTMLElement).blur();
     else if (selected) select(null);
-    else if (dirty && !confirming) setConfirming(true);
+    else if (dirty && !confirming) setWarned({ history, prompt });
     else return;
     event.preventDefault();
   };
   return { onKeyDown, onEscape, confirming };
 }
 
-function Annotator({ request }: { request: AnnotateRequest }) {
+/** Where to upload: the route's project for the route's thread, else the thread's own. */
+function useProjectOf() {
   const sdk = useSdk();
-  const rpc = useKitchenSinkRpc();
+  const { threadId, projectId } = useBbContext();
+  return useCallback(
+    async (target: string) =>
+      target === threadId && projectId
+        ? projectId
+        : (await sdk.threads.get({ threadId: target })).projectId,
+    [sdk, threadId, projectId],
+  );
+}
+
+function Annotator({
+  request,
+  target,
+}: {
+  request: AnnotateRequest;
+  target: ThreadComposer | null;
+}) {
+  const sdk = useSdk();
+  const projectOf = useProjectOf();
   const scope = usePortalScopeProps();
   const loaded = useImage(request.src);
-  const target = useTargetComposer(request.paneId);
   const editor = useEditor(loaded.state === "ready" ? loaded.image : null);
   const [prompt, setPrompt] = useState("");
-  const [sending, setSending] = useState(false);
-  const keys = useEditorKeys(editor, editor.shapes.length > 0 || prompt.trim().length > 0);
-  const content = useRef<HTMLDivElement>(null);
+  const [sending, setSending] = useState<AbortController | null>(null);
+  const keys = useEditorKeys(editor, prompt);
   const sentTo = useRef<PluginComposerApi | null>(null);
   const name = imageName(request.src, request.alt, location.href);
-  /** The text field's uncommitted value, drawn on the image while the user types. */
-  const [typing, setTyping] = useState<{ id: string; text: string } | null>(null);
-  const shown = useMemo(
-    () =>
-      typing === null
-        ? editor.shapes
-        : editor.shapes.map((shape) =>
-            shape.id === typing.id && shape.kind === "text"
-              ? { ...shape, text: typing.text }
-              : shape,
-          ),
-    [editor.shapes, typing],
-  );
+
+  // Closing (Cancel, Escape, another image) stops an add still in flight.
+  useEffect(() => () => sending?.abort(), [sending]);
 
   const send = async () => {
-    const composer = target.composer;
-    if (loaded.state !== "ready" || !composer || sending) return;
-    setSending(true);
+    if (loaded.state !== "ready" || !target || sending) return;
+    editor.flush();
+    const controller = new AbortController();
+    setSending(controller);
     try {
-      const thread = await sdk.threads.get({ threadId: composer.scope.threadId });
-      await sendAnnotation({
+      const added = await sendAnnotation({
         source: loaded.blob,
         image: loaded.image,
         name,
-        shapes: editor.shapes,
-        palette: resolvePalette(content.current ?? document.documentElement),
+        // What the user sees, typing included; an emptied text mark is dropped.
+        shapes: editor.shapes.filter((shape) => shape.kind !== "text" || shape.text.trim()),
         prompt,
-        composer,
-        upload: (png, filename) =>
+        composer: target,
+        projectId: () => projectOf(target.scope.threadId),
+        upload: (projectId, png, filename) =>
           sdk.projects.attachments.upload({
-            projectId: thread.projectId,
+            projectId,
             clientFile: png,
             filename,
             mimeType: "image/png",
           }),
-        describe: async (input) => (await rpc.call("imageAnnotationPrompt", input)).text,
+        signal: controller.signal,
       });
-      sentTo.current = composer;
-      closeAnnotator();
+      if (!added) return;
+      sentTo.current = target;
+      closeAnnotator(request.id);
     } catch (error) {
-      setSending(false);
+      if (controller.signal.aborted) return;
+      setSending(null);
       toast.error("Couldn't add the image to the composer", {
         description: error instanceof Error ? error.message : String(error),
       });
     }
   };
 
+  const ready = loaded.state === "ready";
   return (
-    <DialogPrimitive.Root open onOpenChange={(open) => (open ? undefined : closeAnnotator())}>
+    <DialogPrimitive.Root
+      open
+      onOpenChange={(open) => (open ? undefined : closeAnnotator(request.id))}
+    >
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay
-          {...scope}
-          className="fixed inset-0 z-50 bg-black/70 animate-in fade-in-0 duration-150 motion-reduce:animate-none"
-        />
         <DialogPrimitive.Content
           {...scope}
-          ref={content}
           aria-describedby={undefined}
+          onOpenAutoFocus={(event) => {
+            // Focus the editor itself, so its shortcuts work and no button starts out ringed.
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus();
+          }}
+          // Only Cancel, Esc and Add close the editor; a stray press outside it keeps the work.
+          onInteractOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={keys.onEscape}
           onKeyDown={keys.onKeyDown}
           onCloseAutoFocus={(event) => {
@@ -288,88 +425,94 @@ function Annotator({ request }: { request: AnnotateRequest }) {
             event.preventDefault();
             sentTo.current.focus();
           }}
-          className="fixed inset-0 z-50 flex flex-col outline-none md:flex-row"
+          // bb sets --bb-shell-height to the visual viewport while a phone keyboard is open.
+          className="fixed inset-x-0 top-0 z-50 flex h-[var(--bb-shell-height,100dvh)] flex-col bg-background text-foreground outline-none"
         >
           <DialogPrimitive.Title className="sr-only">Annotate {name}</DialogPrimitive.Title>
-          <div className="relative flex min-h-0 flex-1 p-3 pt-[max(0.75rem,env(safe-area-inset-top))] md:p-6">
-            <StageArea loaded={loaded} alt={request.alt} editor={editor} shapes={shown} />
-          </div>
-          <aside className="flex max-h-[48dvh] shrink-0 flex-col border-t border-border bg-background text-foreground md:max-h-none md:w-[22rem] md:border-t-0 md:border-l">
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 md:p-4">
-              <Toolbar editor={editor} />
+          <header className="flex shrink-0 flex-col gap-2 border-b border-border pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] min-[900px]:flex-row min-[900px]:items-center min-[900px]:gap-4">
+            <div className="flex min-w-0 items-center gap-2 min-[900px]:order-last min-[900px]:ml-auto">
+              <Button
+                variant="outline"
+                className="shrink-0 pointer-coarse:h-11"
+                onClick={() => closeAnnotator(request.id)}
+              >
+                Cancel
+              </Button>
+              <TargetLine target={target} />
+              <Button
+                className="shrink-0 pointer-coarse:h-11"
+                disabled={!ready || !target || sending !== null}
+                onClick={() => void send()}
+              >
+                {sending ? <Spinner /> : null}
+                {sending ? "Adding…" : "Add to composer"}
+              </Button>
+            </div>
+            <Toolbar editor={editor} />
+          </header>
+          {keys.confirming ? (
+            <p
+              role="alert"
+              className="m-0 shrink-0 border-b border-border bg-muted px-3 py-2 text-sm text-foreground"
+            >
+              Press Esc again or Cancel to discard your annotations.
+            </p>
+          ) : null}
+          <div className="flex min-h-0 flex-1 flex-col min-[900px]:flex-row">
+            <div className="flex min-h-16 min-w-0 flex-1 bg-surface-recessed p-3 min-[900px]:p-6">
+              <StageArea loaded={loaded} alt={request.alt} editor={editor} />
+            </div>
+            <aside
+              ref={keepFocusedFieldInView}
+              aria-label="Comments and prompt"
+              className="flex shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-t border-border pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))] max-[899px]:max-h-[45%] max-[899px]:focus-within:max-h-[70%] min-[900px]:w-80 min-[900px]:border-t-0 min-[900px]:border-l min-[900px]:p-4"
+            >
               {editor.selected?.kind === "text" ? (
-                <TextField editor={editor} shape={editor.selected} onTyping={setTyping} />
+                <TextField editor={editor} shape={editor.selected} />
               ) : null}
               <Comments editor={editor} />
-              <Field label="Prompt">
-                <Textarea
-                  value={prompt}
-                  onChange={(event) => setPrompt(event.target.value)}
-                  placeholder="What should the agent do?"
-                  rows={3}
-                  className="min-h-16 resize-none"
-                />
-              </Field>
-            </div>
-            <footer className="flex flex-col gap-2 border-t border-border p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:p-4">
-              <TargetLine target={target} />
-              {keys.confirming ? (
-                <p role="alert" className="m-0 text-xs text-muted-foreground">
-                  Press Esc again or Cancel to discard your annotations.
-                </p>
-              ) : null}
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  className="min-h-11 flex-1 md:min-h-9"
-                  onClick={closeAnnotator}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  className="min-h-11 flex-1 md:min-h-9"
-                  disabled={loaded.state !== "ready" || !target.composer || sending}
-                  onClick={() => void send()}
-                >
-                  {sending ? "Adding…" : "Add to composer"}
-                </Button>
-              </div>
-            </footer>
-          </aside>
+              <PromptField value={prompt} onChange={setPrompt} />
+            </aside>
+          </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   );
 }
 
-function StageArea({
-  loaded,
-  alt,
-  editor,
-  shapes,
-}: {
-  loaded: Loaded;
-  alt: string;
-  editor: Editor;
-  shapes: readonly Shape[];
-}) {
+/**
+ * Keeps the focused field visible whenever the sheet resizes: it grows when a field takes focus,
+ * and a phone keyboard shrinks it after that, once bb updates --bb-shell-height.
+ */
+function keepFocusedFieldInView(sheet: HTMLElement | null) {
+  if (!sheet) return;
+  const observer = new ResizeObserver(() => {
+    const focused = sheet.ownerDocument.activeElement;
+    if (focused instanceof HTMLElement && sheet.contains(focused))
+      focused.scrollIntoView({ block: "nearest" });
+  });
+  observer.observe(sheet);
+  return () => observer.disconnect();
+}
+
+function StageArea({ loaded, alt, editor }: { loaded: Loaded; alt: string; editor: Editor }) {
   if (loaded.state === "failed") {
     return (
       <div
         role="alert"
-        className="m-auto flex max-w-sm flex-col items-center gap-3 text-center text-sm text-white"
+        className="m-auto flex max-w-sm flex-col items-center gap-3 rounded-lg border border-border bg-card p-6 text-center text-sm text-card-foreground"
       >
-        <Icon name="AlertCircle" className="size-6" aria-hidden />
+        <Icon name="AlertCircle" className="size-6 text-muted-foreground" aria-hidden />
         <p className="m-0">{loaded.message}</p>
       </div>
     );
   }
   if (loaded.state === "loading") {
     return (
-      <output
-        aria-label="Loading image"
-        className="m-auto block aspect-[4/3] w-full max-w-xl animate-pulse rounded-md bg-muted/20"
-      />
+      <output className="m-auto flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+        <Spinner />
+        Loading image…
+      </output>
     );
   }
   return (
@@ -377,7 +520,7 @@ function StageArea({
       url={loaded.url}
       image={loaded.image}
       alt={alt}
-      shapes={shapes}
+      shapes={editor.shapes}
       selectedId={editor.selected?.id ?? null}
       tool={editor.tool}
       color={editor.color}
@@ -386,101 +529,99 @@ function StageArea({
   );
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
-      {label}
-      {children}
-    </label>
-  );
-}
+/** Rows for a field that grows with its text, for browsers without `field-sizing`. */
+const rowsFor = (value: string) => Math.min(6, Math.max(2, value.split("\n").length));
 
-/**
- * A textarea that edits freely and commits once, on blur, so one edit is one
- * undo step. Key it by the committed value: an undo then starts it afresh.
- */
-function CommitTextarea({
-  shapeId,
+/** A text or comment field: shows `pending` while typing, commits on blur (and before any other edit). */
+function ShapeField({
+  editor,
+  shape,
+  label,
   value,
   placeholder,
-  label,
-  focusOnMount,
-  onFocus,
-  onDraft,
-  onCommit,
+  maxLength,
+  className,
 }: {
-  shapeId: string;
+  editor: Editor;
+  shape: TextShape | PinShape;
+  label: string;
   value: string;
   placeholder?: string;
-  label?: string;
-  /** Focus and select the text when the field appears, as it does for a shape just placed. */
-  focusOnMount?: boolean;
-  onFocus?: () => void;
-  onDraft?: (value: string) => void;
-  onCommit: (value: string) => void;
+  maxLength: number;
+  className?: string;
 }) {
-  const [draft, setDraft] = useState(value);
+  const { setPending, flush, fresh, setFresh, select } = editor;
   return (
     <Textarea
-      data-shape-field={shapeId}
       aria-label={label}
-      value={draft}
-      rows={2}
+      value={value}
+      rows={rowsFor(value)}
+      maxLength={maxLength}
       placeholder={placeholder}
       ref={(node) => {
-        if (!focusOnMount || !node || node.ownerDocument.activeElement === node) return;
+        if (fresh !== shape.id || !node || node.ownerDocument.activeElement === node) return;
         node.focus();
         node.select();
       }}
-      className="min-h-11 resize-none text-sm"
-      onFocus={onFocus}
-      onChange={(event) => {
-        setDraft(event.target.value);
-        onDraft?.(event.target.value);
+      className={cn(
+        "max-h-40 min-h-11 resize-none [field-sizing:content] pointer-coarse:text-base",
+        className,
+      )}
+      onFocus={() => {
+        setFresh(null);
+        select(shape.id);
       }}
-      onBlur={() => {
-        if (draft !== value) onCommit(draft);
-      }}
+      onChange={(event) =>
+        setPending({ id: shape.id, kind: shape.kind, value: event.currentTarget.value })
+      }
+      onBlur={flush}
     />
   );
 }
 
-function TextField({
-  editor,
-  shape,
-  onTyping,
-}: {
-  editor: Editor;
-  shape: Extract<Shape, { kind: "text" }>;
-  onTyping: (typing: { id: string; text: string } | null) => void;
-}) {
+function TextField({ editor, shape }: { editor: Editor; shape: TextShape }) {
   return (
-    <Field label="Text">
-      <CommitTextarea
-        key={`${shape.id}:${shape.text}`}
-        shapeId={shape.id}
+    <Field className="gap-1.5">
+      <FieldLabel className="text-xs text-muted-foreground">Text</FieldLabel>
+      <ShapeField
+        editor={editor}
+        shape={shape}
+        label="Text"
         value={shape.text}
-        focusOnMount={editor.fresh === shape.id}
-        onFocus={() => editor.setFresh(null)}
-        onDraft={(text) => onTyping({ id: shape.id, text })}
-        onCommit={(text) => {
-          onTyping(null);
-          if (text.trim()) editor.dispatch({ type: "update", shape: { ...shape, text } });
-          else editor.remove(shape.id);
-        }}
+        maxLength={MAX_TEXT_LENGTH}
+      />
+    </Field>
+  );
+}
+
+function PromptField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const id = useId();
+  return (
+    <Field className="gap-1.5">
+      <FieldLabel htmlFor={id} className="text-xs text-muted-foreground">
+        Prompt
+      </FieldLabel>
+      <Textarea
+        id={id}
+        value={value}
+        rows={rowsFor(value)}
+        maxLength={4000}
+        onChange={(event) => onChange(event.currentTarget.value)}
+        placeholder="What should the agent do?"
+        className="max-h-40 min-h-16 resize-none [field-sizing:content] pointer-coarse:text-base"
       />
     </Field>
   );
 }
 
 function Comments({ editor }: { editor: Editor }) {
-  const { shapes, selected, select, dispatch, remove, fresh, setFresh } = editor;
-  const pins = pinsOf(shapes);
+  const pins = pinsOf(editor.shapes);
+  const numbers = pinNumbers(editor.shapes);
   return (
     <section aria-label="Comments" className="flex flex-col gap-1.5">
       <h3 className="m-0 text-xs font-medium text-muted-foreground">Comments</h3>
       {pins.length === 0 ? (
-        <p className="m-0 text-xs text-muted-foreground">
+        <p className="m-0 text-sm text-muted-foreground">
           Pick the comment tool and tap the image to pin a numbered comment.
         </p>
       ) : (
@@ -488,74 +629,71 @@ function Comments({ editor }: { editor: Editor }) {
           {pins.map((pin) => (
             <PinRow
               key={pin.id}
+              editor={editor}
               pin={pin}
-              number={pinNumber(shapes, pin.id)}
-              selected={pin.id === selected?.id}
-              fresh={pin.id === fresh}
-              onFocus={() => {
-                select(pin.id);
-                setFresh(null);
-              }}
-              dispatch={dispatch}
-              onRemove={remove}
+              number={numbers.get(pin.id) ?? 0}
+              selected={pin.id === editor.selected?.id}
             />
           ))}
         </ol>
       )}
+      {editor.pinCount >= MAX_PINS ? (
+        <p className="m-0 text-xs text-muted-foreground">
+          That's the most comments one image can carry ({MAX_PINS}).
+        </p>
+      ) : null}
     </section>
   );
 }
 
 function PinRow({
+  editor,
   pin,
   number,
   selected,
-  fresh,
-  onFocus,
-  dispatch,
-  onRemove,
 }: {
-  pin: Extract<Shape, { kind: "pin" }>;
+  editor: Editor;
+  pin: PinShape;
   number: number;
   selected: boolean;
-  fresh: boolean;
-  onFocus: () => void;
-  dispatch: Dispatch<HistoryAction>;
-  onRemove: (id: string) => void;
 }) {
   return (
     <li className={cn("flex items-start gap-2 rounded-md p-1", selected && "bg-muted")}>
-      <span
-        aria-hidden
-        className="mt-2.5 flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-        style={{ background: `var(${COLOR_VARIABLE[pin.color]})` }}
-      >
-        {number}
-      </span>
+      <PinBadge color={pin.color} number={number} />
       <div className="min-w-0 flex-1">
-        <CommitTextarea
-          key={`${pin.id}:${pin.comment}`}
-          shapeId={pin.id}
+        <ShapeField
+          editor={editor}
+          shape={pin}
           label={`Comment ${number}`}
           value={pin.comment}
           placeholder="Comment"
-          focusOnMount={fresh}
-          onFocus={onFocus}
-          onCommit={(comment) => dispatch({ type: "update", shape: { ...pin, comment } })}
+          maxLength={MAX_COMMENT_LENGTH}
         />
       </div>
       <Button
         variant="ghost"
         size="icon"
-        className="size-11 shrink-0 md:size-9"
+        className="shrink-0 pointer-coarse:size-11"
         aria-label={`Delete comment ${number}`}
-        onClick={() => onRemove(pin.id)}
+        onClick={() => editor.remove(pin.id)}
       >
         <Icon name="Trash2" aria-hidden />
       </Button>
     </li>
   );
 }
+
+const PinBadge = memo(function PinBadge({ color, number }: { color: ColorId; number: number }) {
+  return (
+    <span
+      aria-hidden
+      className="mt-2 flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-bold"
+      style={{ background: COLOR_HEX[color], color: labelInk(color) }}
+    >
+      {number}
+    </span>
+  );
+});
 
 /** Lucide paths for the two tools bb has no icon for. */
 function Glyph({ d }: { d: string }) {
@@ -595,60 +733,76 @@ const TOOLS: readonly { id: Tool; label: string; key: string; glyph: ReactNode }
   },
 ];
 
+const APPLE =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+
+/** A shortcut as this platform writes it: `⌘Z` on Apple devices, `Ctrl+Z` elsewhere. */
+function shortcut(key: string, { mod = false, shift = false } = {}) {
+  const modifier = APPLE ? "Meta" : "Control";
+  const parts = [...(shift ? ["Shift"] : []), ...(mod ? [modifier] : []), key];
+  const label = APPLE
+    ? `${shift ? "⇧" : ""}${mod ? "⌘" : ""}${key}`
+    : [...(mod ? ["Ctrl"] : []), ...(shift ? ["Shift"] : []), key].join("+");
+  return { ariaKeyshortcuts: parts.join("+"), label };
+}
+
+const UNDO = shortcut("Z", { mod: true });
+const REDO = shortcut("Z", { mod: true, shift: true });
+const DELETE = { ariaKeyshortcuts: "Delete", label: APPLE ? "⌫" : "Del" };
+
 function Toolbar({ editor }: { editor: Editor }) {
-  const { tool, setTool, history, dispatch, selected, remove } = editor;
+  const { tool, setTool, history, edit, selected, remove, color, recolor } = editor;
   return (
     <TooltipProvider delayDuration={400}>
-      <div className="flex flex-col gap-2">
-        <div
-          role="toolbar"
-          aria-label="Annotation tools"
-          className="flex flex-wrap items-center gap-1"
+      <div
+        role="toolbar"
+        aria-label="Annotation tools"
+        className="flex min-w-0 flex-wrap items-center gap-1"
+      >
+        {TOOLS.map((entry) => (
+          <ToolButton
+            key={entry.id}
+            label={entry.label}
+            hint={shortcut(entry.key)}
+            pressed={tool === entry.id}
+            onClick={() => setTool(entry.id)}
+          >
+            {entry.glyph}
+          </ToolButton>
+        ))}
+        <Separator orientation="vertical" className="mx-1 h-6" />
+        <ToolButton
+          label="Undo"
+          hint={UNDO}
+          disabled={history.past.length === 0}
+          onClick={() => edit({ type: "undo" })}
         >
-          {TOOLS.map((entry) => (
-            <ToolButton
-              key={entry.id}
-              label={entry.label}
-              hint={entry.key}
-              pressed={tool === entry.id}
-              onClick={() => setTool(entry.id)}
-            >
-              {entry.glyph}
-            </ToolButton>
-          ))}
-          <span aria-hidden className="mx-1 h-6 w-px bg-border" />
-          <ToolButton
-            label="Undo"
-            hint="⌘Z"
-            disabled={history.past.length === 0}
-            onClick={() => dispatch({ type: "undo" })}
-          >
-            <Icon name="ArrowTurnBackward" aria-hidden />
-          </ToolButton>
-          <ToolButton
-            label="Redo"
-            hint="⇧⌘Z"
-            disabled={history.future.length === 0}
-            onClick={() => dispatch({ type: "redo" })}
-          >
-            <Icon name="ArrowTurnForward" aria-hidden />
-          </ToolButton>
-          <ToolButton
-            label="Delete selected"
-            hint="⌫"
-            disabled={!selected}
-            onClick={() => selected && remove(selected.id)}
-          >
-            <Icon name="Trash2" aria-hidden />
-          </ToolButton>
-        </div>
-        <Swatches color={editor.color} onColor={editor.recolor} />
+          <Icon name="ArrowTurnBackward" aria-hidden />
+        </ToolButton>
+        <ToolButton
+          label="Redo"
+          hint={REDO}
+          disabled={history.future.length === 0}
+          onClick={() => edit({ type: "redo" })}
+        >
+          <Icon name="ArrowTurnForward" aria-hidden />
+        </ToolButton>
+        <ToolButton
+          label="Delete selected"
+          hint={DELETE}
+          disabled={!selected}
+          onClick={() => selected && remove(selected.id)}
+        >
+          <Icon name="Trash2" aria-hidden />
+        </ToolButton>
+        <Swatches color={selected?.color ?? color} onColor={recolor} />
       </div>
     </TooltipProvider>
   );
 }
 
-/** An icon button with its name and shortcut in a tooltip; 44px on touch, 36px with a mouse. */
+/** An icon button with its name and shortcut in a tooltip; 36px with a mouse, 44px on touch. */
 function ToolButton({
   label,
   hint,
@@ -658,7 +812,7 @@ function ToolButton({
   children,
 }: {
   label: string;
-  hint: string;
+  hint: { ariaKeyshortcuts: string; label: string };
   pressed?: boolean;
   disabled?: boolean;
   onClick: () => void;
@@ -668,11 +822,12 @@ function ToolButton({
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
-          variant={pressed ? "secondary" : "ghost"}
+          variant="ghost"
           size="icon"
-          className="size-11 md:size-9"
+          className="pointer-coarse:size-11"
           aria-label={label}
           aria-pressed={pressed}
+          aria-keyshortcuts={hint.ariaKeyshortcuts}
           disabled={disabled}
           onClick={onClick}
         >
@@ -680,21 +835,21 @@ function ToolButton({
         </Button>
       </TooltipTrigger>
       <TooltipContent>
-        {label} <span className="opacity-70">{hint}</span>
+        {label} <ShortcutHint shortcut={hint} />
       </TooltipContent>
     </Tooltip>
   );
 }
 
-/** The colour for new marks, which also recolours the selected one. */
+/** The colour of the selected mark, or of new marks when nothing is selected. */
 function Swatches({ color, onColor }: { color: ColorId; onColor: (color: ColorId) => void }) {
   return (
-    <fieldset className="m-0 flex items-center gap-1 border-0 p-0">
+    <fieldset className="m-0 flex min-w-0 items-center gap-1 border-0 p-0">
       <legend className="sr-only">Colour</legend>
       {COLORS.map((id) => (
         <label
           key={id}
-          className="group relative flex size-11 cursor-pointer items-center justify-center rounded-full md:size-8"
+          className="relative flex size-9 cursor-pointer items-center justify-center rounded-full pointer-coarse:size-11"
         >
           <input
             type="radio"
@@ -707,8 +862,8 @@ function Swatches({ color, onColor }: { color: ColorId; onColor: (color: ColorId
           />
           <span
             aria-hidden
-            className="size-6 rounded-full border border-border peer-checked:ring-2 peer-checked:ring-ring peer-checked:ring-offset-2 peer-checked:ring-offset-background peer-focus-visible:outline-2 peer-focus-visible:outline-ring md:size-5"
-            style={{ background: `var(${COLOR_VARIABLE[id]})` }}
+            className="size-5 rounded-full border border-border peer-checked:ring-2 peer-checked:ring-ring peer-checked:ring-offset-2 peer-checked:ring-offset-background peer-focus-visible:outline-2 peer-focus-visible:outline-ring pointer-coarse:size-6"
+            style={{ background: COLOR_HEX[id] }}
           />
         </label>
       ))}
@@ -716,40 +871,19 @@ function Swatches({ color, onColor }: { color: ColorId; onColor: (color: ColorId
   );
 }
 
-function TargetLine({ target }: { target: Target }) {
-  if (!target.composer) {
-    return <p className="m-0 text-xs text-muted-foreground">Open the thread to send this image.</p>;
-  }
-  if (target.composers.length === 1) {
-    return (
-      <p className="m-0 flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-        <span className="shrink-0">To</span>
-        <span className="truncate font-medium text-foreground">
-          <ThreadTitle threadId={target.composer.scope.threadId} />
-        </span>
-      </p>
-    );
-  }
+function TargetLine({ target }: { target: ThreadComposer | null }) {
   return (
-    <fieldset className="m-0 flex flex-col gap-1 border-0 p-0">
-      <legend className="mb-1 text-xs text-muted-foreground">Send to</legend>
-      {target.composers.map((composer) => (
-        <label
-          key={composer.key}
-          className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md px-2 text-sm has-[:checked]:bg-muted md:min-h-8"
-        >
-          <input
-            type="radio"
-            name="annotation-target"
-            checked={composer === target.composer}
-            onChange={() => target.choose(composer.scope.threadId)}
-            className="accent-primary"
-          />
-          <span className="truncate">
-            <ThreadTitle threadId={composer.scope.threadId} />
+    <p className="m-0 flex min-w-0 flex-1 items-center gap-1 text-sm text-muted-foreground min-[900px]:max-w-72 min-[900px]:flex-initial">
+      {target ? (
+        <>
+          <span className="shrink-0">To</span>
+          <span className="min-w-0 truncate font-medium text-foreground">
+            <ThreadTitle threadId={target.scope.threadId} />
           </span>
-        </label>
-      ))}
-    </fieldset>
+        </>
+      ) : (
+        <span className="truncate">Open the thread to send this image.</span>
+      )}
+    </p>
   );
 }

@@ -6,10 +6,14 @@
 
 /** The project-attachment read the browser SDK offers; works over remote and mobile transports. */
 export interface AttachmentReader {
-  read(args: { projectId: string; path: string }): Promise<{ bytes: Uint8Array; mimeType: string }>;
+  read(args: {
+    projectId: string;
+    path: string;
+    signal?: AbortSignal;
+  }): Promise<{ bytes: Uint8Array; mimeType: string }>;
 }
 
-/** The image could not be read; `message` is safe to show. */
+/** The image could not be read or can't be annotated; `message` is safe to show. */
 export class ImageSourceError extends Error {}
 
 const ATTACHMENT_PATH = /\/projects\/([^/]+)\/attachments\/content$/;
@@ -26,20 +30,37 @@ export function projectAttachmentOf(
   return { projectId: decodeURIComponent(match[1]), path };
 }
 
-/** The file name to give the annotated copy, from the alt text or the URL. */
-export function imageName(src: string, alt: string, base: string): string {
-  const fromAlt = alt.trim();
-  if (fromAlt && fromAlt.length <= 80) return fromAlt;
-  try {
-    const url = new URL(src, base);
-    const segments = (url.searchParams.get("path") ?? url.pathname).split("/");
-    const last = segments.reverse().find(Boolean);
-    if (last && !url.protocol.startsWith("data") && !url.protocol.startsWith("blob"))
-      return decodeURIComponent(last);
-  } catch {
-    // Not a URL: fall through to the generic name.
+/** The raster formats the annotator draws, by their leading bytes. */
+const SIGNATURES: readonly { type: string; test: (bytes: Uint8Array) => boolean }[] = [
+  { type: "image/png", test: (b) => starts(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) },
+  { type: "image/jpeg", test: (b) => starts(b, [0xff, 0xd8, 0xff]) },
+  { type: "image/gif", test: (b) => ascii(b, 0, "GIF87a") || ascii(b, 0, "GIF89a") },
+  { type: "image/webp", test: (b) => ascii(b, 0, "RIFF") && ascii(b, 8, "WEBP") },
+  { type: "image/bmp", test: (b) => ascii(b, 0, "BM") },
+  { type: "image/avif", test: (b) => ascii(b, 4, "ftypavif") || ascii(b, 4, "ftypavis") },
+];
+
+function starts(bytes: Uint8Array, prefix: readonly number[]): boolean {
+  return prefix.every((value, index) => bytes[index] === value);
+}
+
+function ascii(bytes: Uint8Array, offset: number, text: string): boolean {
+  return [...text].every((char, index) => bytes[offset + index] === char.charCodeAt(0));
+}
+
+/**
+ * The image as an inert raster blob, typed from its bytes rather than the
+ * server's word or the file name. SVG (which can carry script and would run
+ * on bb's origin from a `blob:` URL) and anything else unrecognised are refused.
+ */
+export function rasterBlob(bytes: Uint8Array): Blob {
+  const format = SIGNATURES.find(({ test }) => test(bytes));
+  if (format) return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: format.type });
+  const head = new TextDecoder().decode(bytes.subarray(0, 1024)).trimStart().toLowerCase();
+  if (head.startsWith("<") && head.includes("<svg")) {
+    throw new ImageSourceError("Can't annotate SVG images");
   }
-  return "image";
+  throw new ImageSourceError("Can't annotate this kind of image");
 }
 
 /**
@@ -52,30 +73,32 @@ export async function loadImageBlob(
   {
     attachments,
     origin,
+    signal,
     fetch: get = fetch,
-  }: { attachments: AttachmentReader; origin: string; fetch?: typeof fetch },
+  }: { attachments: AttachmentReader; origin: string; signal?: AbortSignal; fetch?: typeof fetch },
 ): Promise<Blob> {
   const url = new URL(src, origin);
   const attachment = projectAttachmentOf(url, origin);
   if (attachment) {
-    const { bytes, mimeType } = await attachments.read(attachment);
-    return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mimeType });
+    const { bytes } = await attachments.read({ ...attachment, signal });
+    return rasterBlob(bytes);
+  }
+  if (url.protocol === "data:" && /^data:image\/svg/i.test(url.href)) {
+    throw new ImageSourceError("Can't annotate SVG images");
   }
   const local = url.origin === origin || url.protocol === "data:" || url.protocol === "blob:";
   let response: Response;
   try {
     response = await get(
       url.href,
-      local ? { credentials: "include" } : { mode: "cors", credentials: "omit" },
+      local ? { credentials: "include", signal } : { mode: "cors", credentials: "omit", signal },
     );
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     throw new ImageSourceError(
       local ? "Couldn't load this image" : `Can't edit images from ${url.host}`,
     );
   }
   if (!response.ok) throw new ImageSourceError(`Couldn't load this image (${response.status})`);
-  const blob = await response.blob();
-  if (blob.type && !blob.type.startsWith("image/"))
-    throw new ImageSourceError("This file isn't an image");
-  return blob;
+  return rasterBlob(new Uint8Array(await response.arrayBuffer()));
 }

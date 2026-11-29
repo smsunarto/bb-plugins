@@ -5,7 +5,8 @@ installDom();
 const { mountLightboxAnnotate } = await import("../src/app/image-annotator/lightbox-hook.ts");
 const { ANNOTATE_EVENT, ANNOTATE_PROBE_EVENT } =
   await import("../src/app/image-annotator/bridge.ts");
-const { annotateRequest, closeAnnotator } = await import("../src/app/image-annotator/request.ts");
+const { annotateRequest, closeAnnotator, setAnnotateTarget } =
+  await import("../src/app/image-annotator/request.ts");
 const { loadPluginApp, mountPluginContentScripts } = await import("@get-bb/plugin-sdk/testing/app");
 
 const CLOSE_CLASSES = "absolute right-2 top-2 size-11 rounded-full bg-black/45 text-white";
@@ -43,16 +44,35 @@ function lightbox({
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const buttons = () => document.querySelectorAll("[data-ks-annotate]");
 
+/** A thread to send to, switchable, counting its listeners. */
+function availability(initial = true) {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    set(next: boolean) {
+      value = next;
+      for (const listener of listeners) listener();
+    },
+    listeners,
+  };
+}
+
 afterEach(() => {
   document.body.replaceChildren();
   document.head.replaceChildren();
   closeAnnotator();
+  setAnnotateTarget(null);
 });
 
 test("adds a labelled Annotate button beside the close button, styled from bb's", () => {
   document.body.append(lightbox());
   const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, () => {});
+  mountLightboxAnnotate(document, controller.signal, availability(), () => {});
   const [button] = buttons();
   expect(button?.textContent).toBe("Annotate");
   expect(button?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
@@ -63,12 +83,11 @@ test("adds a labelled Annotate button beside the close button, styled from bb's"
   controller.abort();
 });
 
-test("decorates a lightbox opened after mount, once, and leaves the video lightbox alone", async () => {
+test("decorates a lightbox opened after mount, once, even when React moves it", async () => {
   const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, () => {});
+  mountLightboxAnnotate(document, controller.signal, availability(), () => {});
   const dialog = lightbox();
   document.body.append(dialog);
-  document.body.append(lightbox({ video: true }));
   await flush();
   expect(buttons()).toHaveLength(1);
   // React moving the portal node re-adds it: still one button.
@@ -78,11 +97,57 @@ test("decorates a lightbox opened after mount, once, and leaves the video lightb
   controller.abort();
 });
 
+test("a gallery opened on a video offers Annotate once it steps to an image", async () => {
+  const opened: unknown[] = [];
+  const controller = new window.AbortController();
+  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
+  const dialog = lightbox({ video: true });
+  document.body.append(dialog);
+  await flush();
+  const [button] = buttons() as NodeListOf<HTMLButtonElement>;
+  // Hidden by the :has(video) rule; neither a press nor A does anything on a video.
+  button!.click();
+  dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  expect(opened).toEqual([]);
+
+  // bb's gallery keeps the dialog and its close button, swapping the media and the label.
+  const image = document.createElement("img");
+  image.src = "/api/files/next.png";
+  image.alt = "next.png";
+  dialog.querySelector("video")!.replaceWith(image);
+  dialog.querySelector("button[aria-label]")!.setAttribute("aria-label", "Close image preview");
+  expect(buttons()).toHaveLength(1);
+  dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  expect(opened).toEqual([{ src: "http://localhost/api/files/next.png", alt: "next.png" }]);
+  controller.abort();
+});
+
+test("Annotate is hidden and A is ignored while there is no thread to send to", async () => {
+  const opened: unknown[] = [];
+  const available = availability(false);
+  const controller = new window.AbortController();
+  mountLightboxAnnotate(document, controller.signal, available, (image) => opened.push(image));
+  const dialog = lightbox();
+  document.body.append(dialog);
+  await flush();
+  const [button] = buttons();
+  expect(button?.hasAttribute("data-ks-annotate-off")).toBe(true);
+  dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  expect(opened).toEqual([]);
+
+  available.set(true);
+  expect(button?.hasAttribute("data-ks-annotate-off")).toBe(false);
+  dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  expect(opened).toHaveLength(1);
+  controller.abort();
+  expect(available.listeners.size).toBe(0);
+});
+
 test("Annotate closes bb's lightbox and hands over the shown image", async () => {
   const opened: unknown[] = [];
   let closed = 0;
   const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, (image) => opened.push(image));
+  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
   document.body.append(lightbox({ onClose: () => closed++ }));
   await flush();
   (buttons()[0] as HTMLButtonElement).click();
@@ -94,7 +159,7 @@ test("Annotate closes bb's lightbox and hands over the shown image", async () =>
 test("the A key annotates; typed, modified and other keys do not", async () => {
   const opened: unknown[] = [];
   const controller = new window.AbortController();
-  mountLightboxAnnotate(document, controller.signal, (image) => opened.push(image));
+  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
   const dialog = lightbox();
   document.body.append(dialog);
   await flush();
@@ -112,7 +177,7 @@ test("the A key annotates; typed, modified and other keys do not", async () => {
 
 test("dispose removes the button, the style and stops watching", async () => {
   const controller = new window.AbortController();
-  const dispose = mountLightboxAnnotate(document, controller.signal, () => {});
+  const dispose = mountLightboxAnnotate(document, controller.signal, availability(), () => {});
   document.body.append(lightbox());
   await flush();
   dispose();
@@ -164,7 +229,8 @@ test("opening and closing the lightbox many times leaks no observer or listener"
   };
   try {
     const controller = new window.AbortController();
-    const dispose = mountLightboxAnnotate(document, controller.signal, () => {});
+    const available = availability();
+    const dispose = mountLightboxAnnotate(document, controller.signal, available, () => {});
     const settled = () => added.filter(({ signal }) => !signal?.aborted).length;
     const baseline = settled();
     for (let round = 0; round < 50; round++) {
@@ -178,9 +244,11 @@ test("opening and closing the lightbox many times leaks no observer or listener"
     expect(settled()).toBe(baseline);
     expect(observers).toBe(1);
     expect(connected).toBe(1);
+    expect(available.listeners.size).toBe(1);
     dispose();
     expect(connected).toBe(0);
     expect(settled()).toBe(0);
+    expect(available.listeners.size).toBe(0);
   } finally {
     EventTarget.prototype.addEventListener = add;
     EventTarget.prototype.removeEventListener = remove;
@@ -192,41 +260,32 @@ test("the registered content script opens the annotator from the lightbox and fr
   const captured = await loadPluginApp(() => import("../src/app/app.tsx"));
   const mounted = await mountPluginContentScripts(captured, { pluginId: "kitchen-sink" });
   expect(mounted.inspection.mountedIds).toContain("image-annotator");
+  const probe = () =>
+    window.dispatchEvent(new window.Event(ANNOTATE_PROBE_EVENT, { cancelable: true }));
+  const request = (src: string) =>
+    window.dispatchEvent(
+      new window.CustomEvent(ANNOTATE_EVENT, { cancelable: true, detail: { src, alt: "chart" } }),
+    );
 
-  const pane = document.createElement("div");
-  pane.setAttribute("data-split-pane-id", "pane-2");
-  const thumbnail = document.createElement("button");
-  pane.append(thumbnail);
-  document.body.append(pane);
-  thumbnail.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  // No thread to send to: genui's probe goes unanswered and requests are left alone.
+  expect(probe()).toBe(true);
+  expect(request("data:image/png;base64,AA")).toBe(true);
+  expect(annotateRequest()).toBeNull();
+
+  setAnnotateTarget("thr_1");
   document.body.append(lightbox());
   await flush();
-  // A press inside the lightbox keeps the pane the image was opened from.
-  (buttons()[0] as HTMLButtonElement).dispatchEvent(
-    new window.Event("pointerdown", { bubbles: true }),
-  );
   (buttons()[0] as HTMLButtonElement).click();
   expect(annotateRequest()).toMatchObject({
     src: "http://localhost/api/files/shot.png",
     alt: "shot.png",
-    paneId: "pane-2",
   });
 
-  expect(window.dispatchEvent(new window.Event(ANNOTATE_PROBE_EVENT, { cancelable: true }))).toBe(
-    false,
-  );
-  const accepted = window.dispatchEvent(
-    new window.CustomEvent(ANNOTATE_EVENT, {
-      cancelable: true,
-      detail: { src: "data:image/png;base64,AA", alt: "chart" },
-    }),
-  );
-  expect(accepted).toBe(false);
+  expect(probe()).toBe(false);
+  expect(request("data:image/png;base64,AA")).toBe(false);
   expect(annotateRequest()).toMatchObject({ src: "data:image/png;base64,AA", alt: "chart" });
 
   await mounted.lifecycle.dispose();
-  expect(window.dispatchEvent(new window.Event(ANNOTATE_PROBE_EVENT, { cancelable: true }))).toBe(
-    true,
-  );
+  expect(probe()).toBe(true);
   expect(document.querySelectorAll("style[data-ks-annotate-style]")).toHaveLength(0);
 });

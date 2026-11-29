@@ -1,47 +1,43 @@
 /**
  * Burn the annotations into a new PNG. The editor's SVG draws the same
- * shapes with the same `metrics`, so what the user saw is what the agent gets.
- * The source blob is only read.
+ * shapes with the same `metrics`, palette and text layout, so what the user
+ * saw is what the agent gets. The source blob is only read.
  */
 
 import {
-  COLOR_VARIABLE,
-  COLORS,
+  COLOR_HEX,
+  FONT_FAMILY,
+  HALO,
+  haloWidth,
+  labelInk,
   metrics,
-  pinNumber,
-  type ColorId,
+  pinNumbers,
+  PIN_RING,
+  TEXT_ASCENT,
+  TEXT_LINE_HEIGHT,
+  textFont,
+  textLayoutOf,
+  type Measure,
   type Shape,
   type Size,
 } from "./model.ts";
 
-export type Palette = Readonly<Record<ColorId, string>>;
+/** A rough width for when no canvas can measure (tests, a canvas-less browser). */
+const estimate: Measure = (text, fontSize) => [...text].length * fontSize * 0.6;
 
-/** Used only when a theme variable is missing, so a mark is never drawn invisible. */
-const FALLBACK: Palette = {
-  red: "red",
-  orange: "orange",
-  green: "green",
-  blue: "royalblue",
-  ink: "black",
+let measuring: CanvasRenderingContext2D | null | undefined;
+
+/** Text widths from one shared canvas, for the editor and the burn alike. */
+export const canvasMeasure: Measure = (text, fontSize) => {
+  if (measuring === undefined) {
+    measuring =
+      typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+  }
+  if (!measuring) return estimate(text, fontSize);
+  measuring.font = textFont(fontSize);
+  const width = measuring.measureText(text)?.width;
+  return typeof width === "number" && Number.isFinite(width) ? width : estimate(text, fontSize);
 };
-
-/**
- * The theme's colour for each swatch, read from `element`'s computed style.
- * Each value passes through a canvas, which keeps the fallback for a colour
- * syntax it can't draw (an older WebKit and `oklch`, say).
- */
-export function resolvePalette(element: Element): Palette {
-  const style = element.ownerDocument.defaultView?.getComputedStyle(element);
-  const probe = element.ownerDocument.createElement("canvas").getContext("2d");
-  const entries = COLORS.map((id) => {
-    const value = style?.getPropertyValue(COLOR_VARIABLE[id]).trim() || FALLBACK[id];
-    if (!probe) return [id, value];
-    probe.fillStyle = FALLBACK[id];
-    probe.fillStyle = value;
-    return [id, probe.fillStyle];
-  });
-  return Object.fromEntries(entries) as Palette;
-}
 
 /** iOS Safari refuses canvases above about 16.7 MP; larger images are burned at a smaller scale. */
 const MAX_PIXELS = 16_000_000;
@@ -50,64 +46,82 @@ export function outputScale({ width, height }: Size): number {
   return Math.min(1, Math.sqrt(MAX_PIXELS / (width * height)));
 }
 
-export const TEXT_LINE_HEIGHT = 1.25;
-export const FONT_FAMILY = "ui-sans-serif, system-ui, sans-serif";
-/** A thin dark halo keeps text legible on light and dark images alike. */
-export const HALO_OPACITY = 0.45;
-export const haloWidth = (fontSize: number) => Math.max(2, fontSize / 9);
+/** The pin's ring and number sizes, shared with the editor. */
+export function pinGeometry(pinRadius: number) {
+  return {
+    ring: Math.max(2, pinRadius / 6),
+    halo: Math.max(1.5, pinRadius / 8),
+    label: Math.round(pinRadius * 1.1),
+  };
+}
+
+function withHalo(context: CanvasRenderingContext2D, draw: () => void): void {
+  context.save();
+  context.globalAlpha = HALO.opacity;
+  context.strokeStyle = HALO.color;
+  draw();
+  context.restore();
+}
 
 /** Draw every shape onto a context whose units are the image's natural pixels. */
 export function drawAnnotations(
   context: CanvasRenderingContext2D,
   shapes: readonly Shape[],
   image: Size,
-  palette: Palette,
+  measure: Measure = canvasMeasure,
 ): void {
   const { stroke, fontSize, pinRadius } = metrics(image);
+  const numbers = pinNumbers(shapes);
   context.lineJoin = "round";
   for (const shape of shapes) {
-    const color = palette[shape.color];
+    const color = COLOR_HEX[shape.color];
     if (shape.kind === "rect") {
+      withHalo(context, () => {
+        context.lineWidth = stroke + 2 * Math.max(1, stroke / 2);
+        context.strokeRect(shape.x, shape.y, shape.width, shape.height);
+      });
       context.lineWidth = stroke;
       context.strokeStyle = color;
       context.strokeRect(shape.x, shape.y, shape.width, shape.height);
     } else if (shape.kind === "text") {
-      context.font = `600 ${fontSize}px ${FONT_FAMILY}`;
-      context.textBaseline = "top";
+      context.font = textFont(fontSize);
+      context.textBaseline = "alphabetic";
       context.textAlign = "left";
-      shape.text.split("\n").forEach((line, index) => {
-        const y = shape.y + index * fontSize * TEXT_LINE_HEIGHT;
-        context.lineWidth = haloWidth(fontSize);
-        context.strokeStyle = "black";
-        context.globalAlpha = HALO_OPACITY;
-        context.strokeText(line, shape.x, y);
-        context.globalAlpha = 1;
+      textLayoutOf(shape, image, measure).lines.forEach((line, index) => {
+        const y = shape.y + index * fontSize * TEXT_LINE_HEIGHT + fontSize * TEXT_ASCENT;
+        withHalo(context, () => {
+          context.lineWidth = haloWidth(fontSize);
+          context.strokeText(line, shape.x, y);
+        });
         context.fillStyle = color;
         context.fillText(line, shape.x, y);
       });
     } else {
+      const { ring, halo, label } = pinGeometry(pinRadius);
+      withHalo(context, () => {
+        context.beginPath();
+        context.arc(shape.x, shape.y, pinRadius + ring / 2 + halo / 2, 0, Math.PI * 2);
+        context.lineWidth = halo;
+        context.stroke();
+      });
       context.beginPath();
       context.arc(shape.x, shape.y, pinRadius, 0, Math.PI * 2);
       context.fillStyle = color;
       context.fill();
-      context.lineWidth = Math.max(2, pinRadius / 6);
-      context.strokeStyle = "white";
+      context.lineWidth = ring;
+      context.strokeStyle = PIN_RING;
       context.stroke();
-      context.font = `700 ${Math.round(pinRadius * 1.1)}px ${FONT_FAMILY}`;
+      context.font = `700 ${label}px ${FONT_FAMILY}`;
       context.textAlign = "center";
       context.textBaseline = "middle";
-      context.fillStyle = "white";
-      context.fillText(String(pinNumber(shapes, shape.id)), shape.x, shape.y + pinRadius * 0.05);
+      context.fillStyle = labelInk(shape.color);
+      context.fillText(String(numbers.get(shape.id) ?? ""), shape.x, shape.y + pinRadius * 0.05);
     }
   }
 }
 
-/** A new PNG of `source` with `shapes` drawn on it, and the size of the image they were drawn in. */
-export async function burnPng(
-  source: Blob,
-  shapes: readonly Shape[],
-  palette: Palette,
-): Promise<Blob> {
+/** A new PNG of `source` with `shapes` drawn on it, at most `MAX_PIXELS` large. */
+export async function burnPng(source: Blob, shapes: readonly Shape[]): Promise<Blob> {
   const bitmap = await createImageBitmap(source);
   try {
     const image = { width: bitmap.width, height: bitmap.height };
@@ -119,7 +133,7 @@ export async function burnPng(
     if (!context) throw new Error("This browser can't draw the annotated image");
     context.scale(scale, scale);
     context.drawImage(bitmap, 0, 0);
-    drawAnnotations(context, shapes, image, palette);
+    drawAnnotations(context, shapes, image);
     return await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob(
         (blob) => (blob ? resolve(blob) : reject(new Error("Couldn't encode the PNG"))),

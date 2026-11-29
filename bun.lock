@@ -325,7 +325,6 @@
       },
       "devDependencies": {
         "@bb-plugins/header-bar": "workspace:*",
-        "@bb-plugins/review-request": "workspace:*",
         "@bb-plugins/ui": "workspace:*",
         "@get-bb/plugin-sdk": "0.6.157",
         "@radix-ui/react-dialog": "^1.1.19",
@@ -546,7 +545,6 @@
       "name": "@smsunarto/bb-plugin-kitchen-sink",
       "version": "0.1.0",
       "dependencies": {
-        "@bb-plugins/instructions": "workspace:*",
         "@radix-ui/react-label": "^2.1.17",
         "@radix-ui/react-slot": "^1.5.0",
         "@radix-ui/react-tooltip": "^1.4.1",
