@@ -19,6 +19,7 @@ import {
 import { surface } from "@bb-plugins/ui/surface";
 import { Button } from "../components/ui/button.tsx";
 import { Item } from "../components/ui/item.tsx";
+import { useResponsiveOverlayBehavior } from "../components/ui/responsive-overlay.tsx";
 import { Spinner } from "../components/ui/spinner.tsx";
 import { CheckIcon, ChevronDownIcon, ListTodoIcon, SquareIcon } from "./icons.tsx";
 import { createRefreshScheduler, type RefreshScheduler } from "./refresh-scheduler.ts";
@@ -45,24 +46,48 @@ function StatusGlyph({ status }: { status: TodoItem["status"] }) {
 }
 
 function TodoRow({ item }: { item: TodoItem }) {
+  const { supportsHover } = useResponsiveOverlayBehavior();
+  const [expanded, setExpanded] = useState(false);
   const active = item.status === "in_progress";
   const current = active && item.activeForm ? item.activeForm : null;
   const title = current ? `${item.text} — ${current}` : item.text;
+  const wrapClass = !supportsHover && expanded ? "whitespace-normal break-words" : "truncate";
+  const textContent = (
+    <span
+      className={`min-w-0 flex-1 text-left text-xs ${active ? "text-foreground" : "text-muted-foreground"}`}
+      title={supportsHover ? title : undefined}
+    >
+      <span className={`block ${wrapClass}`}>
+        #{item.id} {item.text}
+      </span>
+      {current ? (
+        <span className={`mt-1 block text-muted-foreground ${wrapClass}`}>{current}</span>
+      ) : null}
+    </span>
+  );
+  if (!supportsHover) {
+    return (
+      <Item asChild size="inline" className="min-w-0 items-start gap-2">
+        <li>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            {...KEEP_COMPOSER_FOCUS}
+            onClick={() => setExpanded((open) => !open)}
+            className="flex min-h-11 w-full min-w-0 cursor-pointer items-start gap-2 rounded-sm py-1 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <StatusGlyph status={item.status} />
+            {textContent}
+          </button>
+        </li>
+      </Item>
+    );
+  }
   return (
     <Item asChild size="inline" className="min-w-0 items-start gap-2">
       <li>
         <StatusGlyph status={item.status} />
-        <span
-          className={`min-w-0 flex-1 text-xs ${active ? "text-foreground" : "text-muted-foreground"}`}
-          title={title}
-        >
-          <span className="block truncate">
-            #{item.id} {item.text}
-          </span>
-          {current ? (
-            <span className="mt-1 block truncate text-muted-foreground">{current}</span>
-          ) : null}
-        </span>
+        {textContent}
       </li>
     </Item>
   );

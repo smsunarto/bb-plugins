@@ -1,10 +1,12 @@
 import {
+  experimental_DetailRow as DetailRow,
   experimental_ThreadContextCardRow as CardRow,
   experimental_copyToClipboard as copyToClipboard,
   experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
   useSdk,
   type ExperimentalThreadContextCardProps,
+  type ExperimentalThreadInfoProps,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -12,6 +14,13 @@ import { useRef, useState, useSyncExternalStore, type ReactNode, type RefObject 
 import { toast } from "sonner";
 
 import type { ProjectScript, ProjectScriptEdit } from "../../shared/thread-details.ts";
+import { useResponsiveOverlayBehavior } from "../components/ui/responsive-overlay.tsx";
+import {
+  ShareIcon,
+  buildThreadShareUrl,
+  canShareThreadLink,
+  shareThreadLink,
+} from "../lib/share-thread.tsx";
 import { queryClient } from "../query.ts";
 import { queryKey, useRpcMutation as usePluginMutation, useRpcQuery } from "../rpc.ts";
 import { MenuItem, MenuLabel, MenuSeparator, RowMenu } from "./rows.tsx";
@@ -108,6 +117,7 @@ function Workspace({ threadId, projectId }: CardProps) {
           }
         />
       ) : null}
+      <ShareThreadRow thread={thread} threadId={threadId} projectId={projectId} />
     </>
   );
 }
@@ -215,15 +225,18 @@ function MachineRow({
   threadId: string;
 }) {
   const terminal = useThreadTerminal(threadId);
+  const { supportsHover } = useResponsiveOverlayBehavior();
+  const [menuOpen, setMenuOpen] = useState(false);
   const machine = thread.host?.name ?? "No machine";
   return (
     <CardRow
       icon="Laptop"
       label={machine}
       title={checkout?.path ?? machine}
+      onClick={!supportsHover && checkout ? () => setMenuOpen(true) : undefined}
       action={
         checkout ? (
-          <RowMenu label="Checkout actions">
+          <RowMenu label="Checkout actions" open={menuOpen} onOpenChange={setMenuOpen}>
             <MenuLabel>{checkout.isWorktree ? "Worktree" : "Checkout"}</MenuLabel>
             {checkout.path ? (
               <MenuItem
@@ -248,6 +261,59 @@ function MachineRow({
   );
 }
 
+/** Thread Info panel row (`i` tab, visible on phone and desktop) for sharing the thread's URL. */
+export function ShareThreadInfoRow({ threadId, projectId }: ExperimentalThreadInfoProps) {
+  const { thread } = useSidebarThread(threadId);
+  if (!canShareThreadLink(threadId, projectId)) return null;
+  const threadUrl = buildThreadShareUrl(threadId, projectId);
+  return (
+    <DetailRow icon="Link" label="Link">
+      <button
+        type="button"
+        title={threadUrl}
+        onClick={() =>
+          void shareThreadLink({
+            threadId,
+            projectId,
+            title: thread?.displayTitle,
+          })
+        }
+        className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm text-left text-foreground transition-colors hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:-my-2.5 max-md:pointer-coarse:py-2"
+      >
+        <span className="truncate">Share thread link</span>
+        <ShareIcon className="size-3.5 shrink-0 text-muted-foreground max-md:pointer-coarse:size-4" />
+      </button>
+    </DetailRow>
+  );
+}
+
+function ShareThreadRow({
+  thread,
+  threadId,
+  projectId,
+}: {
+  thread: PluginSidebarThread;
+  threadId: string;
+  projectId: string;
+}) {
+  if (!canShareThreadLink(threadId, projectId)) return null;
+  const threadUrl = buildThreadShareUrl(threadId, projectId);
+  return (
+    <CardRow
+      leading={<ShareIcon className="size-3.5 shrink-0 max-md:pointer-coarse:size-4" />}
+      label="Share thread link"
+      title={threadUrl}
+      onClick={() =>
+        void shareThreadLink({
+          threadId,
+          projectId,
+          title: thread.displayTitle,
+        })
+      }
+    />
+  );
+}
+
 function ScriptsRow({
   threadId,
   scripts: state,
@@ -264,12 +330,22 @@ function ScriptsRow({
   onEdit(script: ProjectScript | null): void;
 }) {
   const terminal = useThreadTerminal(threadId);
+  const { supportsHover } = useResponsiveOverlayBehavior();
   if (state.state === "loading") return <CardRow icon="Play" label="Loading scripts…" />;
   if (state.state === "failed") {
     return (
       <CardRow
         icon="Play"
-        label={<Muted>Scripts unavailable</Muted>}
+        label={
+          supportsHover ? (
+            <Muted>Scripts unavailable</Muted>
+          ) : (
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <Muted>Scripts unavailable</Muted>
+              <span className="truncate text-[11px] text-muted-foreground">· {state.message}</span>
+            </span>
+          )
+        }
         title={state.message}
         trailing="Retry"
         onClick={state.retry}
