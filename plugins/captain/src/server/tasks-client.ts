@@ -295,10 +295,6 @@ export function createTasksClient(
     async getTask(taskId: string): Promise<TasksTask | null> {
       return (await call("getTask", { taskId }, z.object({ task: taskSchema.nullable() }))).task;
     },
-    /** One project's open tasks (not done or canceled), at most `limit`, in Tasks' board order; `search` matches title or description. */
-    async listOpenTasks(projectId: string, limit: number, search?: string): Promise<TasksTask[]> {
-      return (await openTasksPage(projectId, limit, undefined, search)).tasks;
-    },
     openTasksPage,
     /** The threads attached to one task, with their live status and preset name when present. */
     async taskThreads(
@@ -383,10 +379,6 @@ export function createTasksClient(
         const { senderThreadId: _sender, ...withoutSender } = input;
         return (await call("delegate", withoutSender, output)).threadId;
       }
-    },
-    /** One task's owned-field values; empty when the task has none or no longer exists. */
-    async taskFields(taskId: string): Promise<TaskFieldValue[]> {
-      return (await fieldsOf([taskId])).get(taskId) ?? [];
     },
     fieldsOf,
     async attachThread(input: {

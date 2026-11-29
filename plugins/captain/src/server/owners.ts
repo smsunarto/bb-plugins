@@ -4,7 +4,7 @@ import type { CommandDeps } from "./commands/deps.ts";
 import { readProjectTasks } from "./overview.ts";
 import type { Captain } from "./registry.ts";
 import type { TaskOwnerSource } from "./store.ts";
-import { createTasksTrackerBackend, type TrackerBackend, type TrackerTask } from "./tracker.ts";
+import type { TrackerTask } from "./tracker.ts";
 
 /** An open task as the backfill reads it. */
 export type TaskBrief = { id: string; key: string; description: string };
@@ -257,9 +257,7 @@ const COMMENT_READS = 4;
 export const BACKFILL_RETRY_MS = 30_000;
 const BACKFILL_RETRY_MAX_MS = 10 * 60_000;
 
-export type BackfillDeps = Pick<CommandDeps, "bb" | "store" | "tasks" | "now"> & {
-  tracker?: TrackerBackend;
-};
+export type BackfillDeps = Pick<CommandDeps, "bb" | "store" | "tracker" | "tasks" | "now">;
 
 export type BackfillResult = {
   /** Every project was read and every comment read answered: the backfill is marked done. */
@@ -327,13 +325,14 @@ export async function backfillOwners(
   const titles = await Promise.all(
     captains.map((captain) => captainTitle(deps, captain.threadId, deadlineMs)),
   );
-  const tracker = deps.tracker ?? createTasksTrackerBackend(deps.bb);
   const prefixes = new Set(
     captains.flatMap((captain) => captain.repos.map((repo) => repo.tasksProjectKey)),
   );
-  const projects = (await tracker.listProjects()).filter((project) => prefixes.has(project.prefix));
+  const projects = (await deps.tracker.listProjects()).filter((project) =>
+    prefixes.has(project.prefix),
+  );
   const reads = await Promise.allSettled(
-    projects.map((project) => readProjectTasks({ tracker }, project.id)),
+    projects.map((project) => readProjectTasks(deps, project.id)),
   );
   const unreadable = projects.flatMap((project, index) =>
     reads[index]?.status === "fulfilled" ? [] : [project.prefix],
@@ -357,7 +356,7 @@ export async function backfillOwners(
   };
   const started = startOwners(evidence);
   record(started.assignments);
-  const authorsOf = await readAuthors({ tracker }, started.unowned);
+  const authorsOf = await readAuthors(deps, started.unowned);
   const finished = finishOwners(evidence, started, authorsOf);
   record(finished.assignments.slice(started.assignments.length));
   const result: BackfillResult = {

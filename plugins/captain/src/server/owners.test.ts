@@ -14,6 +14,7 @@ import {
 } from "./owners.ts";
 import { createTasksClient } from "./tasks-client.ts";
 import { captainHost, newCaptain, type CaptainHost } from "./test-host.ts";
+import { TasksTrackerBackend } from "./tracker.ts";
 
 type Listing = { tasks: { key: string; status: string }[]; total: number };
 
@@ -404,13 +405,16 @@ function forgetOwners(host: CaptainHost): void {
   db.prepare("DELETE FROM notices WHERE key = ?").run("owner-backfill");
 }
 
-const backfill = (host: CaptainHost) =>
-  backfillOwners({
+const backfill = (host: CaptainHost) => {
+  const tasks = createTasksClient(host.bb);
+  return backfillOwners({
     bb: host.bb,
     store: host.server.store,
-    tasks: createTasksClient(host.bb),
+    tracker: new TasksTrackerBackend(tasks),
+    tasks,
     now: host.now,
   });
+};
 
 function systemLine(host: CaptainHost, taskId: string, captainId: string): void {
   host.tasks.comments.push({
@@ -536,8 +540,15 @@ describe("the backfill", () => {
     expect((await as(first)(["dispatch", "BBPLUGINS-1", "--role", "Implement"])).exitCode).toBe(0);
     forgetOwners(host);
     host.threadHolds.get = new Promise(() => undefined);
+    const tasks = createTasksClient(host.bb);
     const owners = createOwnerBackfill(
-      { bb: host.bb, store: host.server.store, tasks: createTasksClient(host.bb), now: host.now },
+      {
+        bb: host.bb,
+        store: host.server.store,
+        tracker: new TasksTrackerBackend(tasks),
+        tasks,
+        now: host.now,
+      },
       { titleDeadlineMs: 20 },
     );
     await owners.ensure();

@@ -1,6 +1,7 @@
 import type { Blocker } from "./output.ts";
 import type { Repo } from "./store.ts";
-import { TRACKER_PREFIX, type TrackerBackend, type TrackerProject } from "./tracker.ts";
+import { TASKS_PREFIX } from "./tasks-client.ts";
+import type { TrackerBackend, TrackerProject } from "./tracker.ts";
 
 export type BbProject = { id: string; name: string };
 
@@ -47,7 +48,7 @@ export function planTasksLink(
 ): LinkPlan | Blocker {
   if (key !== undefined) {
     const prefix = key.trim().toUpperCase();
-    if (!TRACKER_PREFIX.test(prefix)) {
+    if (!TASKS_PREFIX.test(prefix)) {
       return {
         reason: `--tasks ${JSON.stringify(key)} is not a Tasks key`,
         fix: "pass uppercase letters and digits, starting with a letter, at most 10",

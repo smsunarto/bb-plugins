@@ -1,10 +1,13 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { createTasksClient, TASKS_DEADLINE_MS, type TasksClient } from "./tasks-client.ts";
+import type { TasksClient } from "./tasks-client.ts";
 
 /**
  * Narrow tracker CRUD seam for Captain's server modules. Today
  * `TasksTrackerBackend` wraps `tasks-client.ts`; a later `LinearTrackerBackend`
  * plugs into this same interface without changing tracker callers.
+ *
+ * Every `TrackerBackend` implementation must throw `TrackerError` for tracker
+ * transport, timeout, and refusal failures so callers can handle backend errors
+ * uniformly without knowing which implementation is active.
  *
  * Crew-runtime operations (`listPresets`, `createPreset`,
  * `updatePresetExecution`, `delegate`, `crewSnapshot`, `taskThreads`, and
@@ -14,7 +17,6 @@ import { createTasksClient, TASKS_DEADLINE_MS, type TasksClient } from "./tasks-
 
 export {
   isStaleTasksCursor as isStaleTrackerCursor,
-  TASKS_PREFIX as TRACKER_PREFIX,
   TasksError as TrackerError,
 } from "./tasks-client.ts";
 
@@ -197,11 +199,4 @@ export class TasksTrackerBackend implements TrackerBackend {
   listTaskPullRequests(taskId: string): Promise<TrackerTaskPullRequests> {
     return this.#client.listTaskPullRequests(taskId);
   }
-}
-
-export function createTasksTrackerBackend(
-  bb: Pick<BbPluginApi, "sdk">,
-  deadlineMs: number = TASKS_DEADLINE_MS,
-): TasksTrackerBackend {
-  return new TasksTrackerBackend(createTasksClient(bb, deadlineMs));
 }
