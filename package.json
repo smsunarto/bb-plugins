@@ -24,7 +24,7 @@
     "icons:check": "bun scripts/plugin-icons.ts --check",
     "screenshots": "bun scripts/plugin-screenshots.ts",
     "screenshots:fixtures": "bun scripts/plugin-screenshot-fixtures.ts",
-    "lint": "bun scripts/lint.ts",
+    "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",

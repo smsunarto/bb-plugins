@@ -31,7 +31,7 @@ test("a change outside any package checks everything", () => {
   for (const file of [
     "bun.lock",
     "package.json",
-    "scripts/lint.ts",
+    "scripts/package-check.ts",
     "tsconfig.base.json",
     "plugins/README.md",
   ]) {

@@ -11,8 +11,6 @@ import {
   ALLOWED_LICENSES,
   bbTargets,
   nonRegistryProtocol,
-  packageProblems,
-  packedPaths,
   pluginPackageProblems,
 } from "./package-check";
 import type { PluginManifest } from "./plugin-package";
@@ -205,52 +203,6 @@ describe("pluginPackageProblems", () => {
   });
 });
 
-describe("packageProblems", () => {
-  const framework = {
-    name: "@bb-kit/core",
-    version: "0.1.0",
-    description: "The framework a bb plugin is written in.",
-    license: "MIT",
-    author: "Example Developer",
-    repository: "https://github.com/smsunarto/bb-plugins",
-    publishConfig: { access: "public" },
-    files: ["bin/", "dist/", "README.md", "LICENSE"],
-    bin: { "bb-kit": "./bin/bb-kit.mjs" },
-    exports: {
-      "./plugin": {
-        types: "./dist/plugin/plugin.d.ts",
-        import: "./dist/plugin/plugin.js",
-      },
-    },
-  };
-
-  test("accepts framework entry points and linked source maps", () => {
-    expect(
-      packageProblems(framework, [
-        "package.json",
-        "LICENSE",
-        "README.md",
-        "bin/bb-kit.mjs",
-        "dist/plugin/plugin.d.ts",
-        "dist/plugin/plugin.js",
-        "dist/plugin/plugin.js.map",
-      ]),
-    ).toEqual([]);
-  });
-
-  test("rejects a framework tarball that omits an exported file", () => {
-    expect(
-      packageProblems(framework, [
-        "package.json",
-        "LICENSE",
-        "README.md",
-        "bin/bb-kit.mjs",
-        "dist/plugin/plugin.d.ts",
-      ]).join("\n"),
-    ).toContain('exports../plugin.import points at "./dist/plugin/plugin.js"');
-  });
-});
-
 describe("bbTargets", () => {
   test("strips a trailing /* from a skills root the way bb does", () => {
     const targets = bbTargets({
@@ -298,66 +250,27 @@ describe("nonRegistryProtocol", () => {
   });
 });
 
-// `bun pm pack` has no --json, so the gate parses its prose. If that parse
-// ever silently returns nothing, every "must not ship" check below it passes
-// vacuously — so the failure modes matter more than the happy path.
-describe("packedPaths", () => {
-  const real = [
-    "bun pack v1.3.14 (0d9b296a)",
-    "",
-    "packed 2.1KB package.json",
-    "packed 1.1KB LICENSE",
-    "packed 510B server.ts",
-    "packed 18.45KB themes/bb-monokai.css",
-    "",
-    "smsunarto-bb-plugin-monokai-0.1.0.tgz",
-    "",
-    "Total files: 4",
-    "Unpacked size: 38.83KB",
-  ].join("\n");
-
-  test("reads the paths out of real `bun pm pack --dry-run` output", () => {
-    expect(packedPaths(real)).toEqual([
-      "package.json",
-      "LICENSE",
-      "server.ts",
-      "themes/bb-monokai.css",
-    ]);
-  });
-
-  test("keeps the tarball name and size lines out of the file list", () => {
-    expect(packedPaths(real)).not.toContain("smsunarto-bb-plugin-monokai-0.1.0.tgz");
-  });
-
-  test("throws when the count disagrees with bun's own total", () => {
-    const truncated = real.replace("packed 510B server.ts\n", "");
-    expect(() => packedPaths(truncated)).toThrow(/parsed 3 packed paths but/);
-  });
-
-  test("throws rather than returning nothing when the format changes", () => {
-    expect(() => packedPaths("bun pack v2\n\nsome new format\n")).toThrow(/Total files/);
-  });
-});
-
 test("bundled runtime dependencies must carry their manifest and cannot hide secrets or unrelated packages", () => {
   const { manifest, paths } = healthy();
   manifest.dependencies = { "private-helper": "workspace:*" };
   manifest.bundledDependencies = ["private-helper"];
   expect(
-    packageProblems(manifest, paths).some((problem) => problem.includes("no packed package.json")),
+    pluginPackageProblems(manifest, paths).some((problem) =>
+      problem.includes("no packed package.json"),
+    ),
   ).toBe(true);
   const bundled = [
     ...paths,
     "node_modules/private-helper/package.json",
     "node_modules/private-helper/index.ts",
   ];
-  expect(packageProblems(manifest, bundled)).toEqual([]);
-  expect(packageProblems(manifest, [...bundled, "node_modules/unrelated/index.js"])).not.toEqual(
-    [],
-  );
-  expect(packageProblems(manifest, [...bundled, "node_modules/private-helper/.env"])).not.toEqual(
-    [],
-  );
+  expect(pluginPackageProblems(manifest, bundled)).toEqual([]);
+  expect(
+    pluginPackageProblems(manifest, [...bundled, "node_modules/unrelated/index.js"]),
+  ).not.toEqual([]);
+  expect(
+    pluginPackageProblems(manifest, [...bundled, "node_modules/private-helper/.env"]),
+  ).not.toEqual([]);
 });
 
 test("packed dependency traversal verifies exports and follows only shipped runtime dependencies", () => {

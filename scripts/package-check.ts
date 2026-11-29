@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { publishableWorkspacePlugins, type PluginManifest } from "./plugin-package";
-import { publishableWorkspacePackages, type PackageManifest } from "./workspace-package";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -47,13 +46,20 @@ function tarballPath(entry: string): string {
     .replace(/\/+$/, "");
 }
 
+interface BundledDependencyManifest {
+  bin?: unknown;
+  main?: string;
+  exports?: unknown;
+  dependencies?: Record<string, string>;
+}
+
 interface PackageTarget {
   label: string;
   entry: string;
 }
 
-/** Manifest paths Node or npm resolves after installing an ordinary package. */
-function packageTargets(manifest: PackageManifest): PackageTarget[] {
+/** Manifest paths Node or npm resolves inside a bundled runtime dependency. */
+function packageTargets(manifest: BundledDependencyManifest): PackageTarget[] {
   const targets: PackageTarget[] = [];
   const add = (label: string, entry: unknown): void => {
     if (typeof entry === "string" && entry.trim() !== "") targets.push({ label, entry });
@@ -81,42 +87,6 @@ function packageTargets(manifest: PackageManifest): PackageTarget[] {
   };
   visitExport("exports", manifest.exports);
   return targets;
-}
-
-/**
- * The package-root-relative paths `bun pm pack --dry-run` reports.
- *
- * bun has no `--json` for pack, so this reads the human output: one
- * `packed <size> <path>` line per entry, then a `Total files: <n>` summary.
- * Parsing prose is only safe if it fails loudly — an empty list would make
- * every "must not ship" check below pass vacuously — so the parsed count is
- * cross-checked against bun's own total and any disagreement throws.
- */
-export function packedPaths(output: string): string[] {
-  const paths: string[] = [];
-  let total: number | null = null;
-  for (const line of output.split("\n")) {
-    const packed = /^\s*packed\s+\S+\s+(.+?)\s*$/.exec(line);
-    if (packed !== null) {
-      const path = packed[1];
-      if (path === undefined) throw new Error("a packed entry has no path");
-      paths.push(path);
-      continue;
-    }
-    const summary = /^\s*Total files:\s*(\d+)\s*$/.exec(line);
-    if (summary !== null) total = Number(summary[1]);
-  }
-  if (total === null) {
-    throw new Error(
-      '`bun pm pack --dry-run` printed no "Total files:" line — its output format changed, so the tarball contents cannot be trusted',
-    );
-  }
-  if (paths.length !== total) {
-    throw new Error(
-      `parsed ${paths.length} packed paths but \`bun pm pack\` reported ${total} — its output format changed`,
-    );
-  }
-  return paths;
 }
 
 /** Everything bb opens by manifest path once the package is unpacked. */
@@ -260,7 +230,9 @@ export function nonRegistryProtocol(spec: string): string | null {
 export function pluginPackageProblems(
   manifest: PluginManifest,
   paths: readonly string[],
-  bundledRoots?: readonly string[],
+  bundledRoots: readonly string[] = (manifest.bundledDependencies ?? []).map(
+    (name) => `node_modules/${name}`,
+  ),
 ): string[] {
   const problems: string[] = [];
   const files = new Set(paths);
@@ -293,35 +265,8 @@ export function pluginPackageProblems(
     }
   }
 
-  const forbidden = paths.filter((path) => PLUGIN_FORBIDDEN_PATH.test(path));
-  if (forbidden.length > 0) problems.push(`tarball carries ${forbidden.join(", ")}`);
-
-  return [...problems, ...packageProblems(manifest, paths, bundledRoots)];
-}
-
-/** Every reason an ordinary npm package cannot be published as it stands. */
-export function packageProblems(
-  manifest: PackageManifest,
-  paths: readonly string[],
-  bundledRoots: readonly string[] = (manifest.bundledDependencies ?? []).map(
-    (name) => `node_modules/${name}`,
-  ),
-): string[] {
-  const problems: string[] = [];
-  const files = new Set(paths);
-
-  for (const target of packageTargets(manifest)) {
-    const wanted = tarballPath(target.entry);
-    if (wanted === "" || wanted.startsWith("/") || /(^|\/)\.\.(\/|$)/.test(wanted)) {
-      problems.push(`${target.label} "${target.entry}" is not a path inside the package`);
-      continue;
-    }
-    if (!files.has(wanted)) {
-      problems.push(
-        `${target.label} points at "${target.entry}", which the tarball does not carry`,
-      );
-    }
-  }
+  const pluginForbidden = paths.filter((path) => PLUGIN_FORBIDDEN_PATH.test(path));
+  if (pluginForbidden.length > 0) problems.push(`tarball carries ${pluginForbidden.join(", ")}`);
 
   // ---- Distribution hygiene. ---------------------------------------------
   const bundled = new Set(manifest.bundledDependencies ?? []);
@@ -413,7 +358,7 @@ export function bundledDependencyRoots(dir: string, manifest: PluginManifest): s
     if (!root || roots.has(root)) continue;
     const path = join(dir, root, "package.json");
     if (!existsSync(path)) throw new Error(`Missing bundled dependency ${root}`);
-    const dependency: PackageManifest = JSON.parse(readFileSync(path, "utf8"));
+    const dependency: BundledDependencyManifest = JSON.parse(readFileSync(path, "utf8"));
     roots.add(root);
     if (dependency.exports === undefined && dependency.main) {
       const main = dependency.main;
@@ -458,26 +403,14 @@ function main(): void {
     process.exit(1);
   };
 
-  const packages = publishableWorkspacePackages(ROOT);
   const plugins = publishableWorkspacePlugins(ROOT);
-  console.log(`checking ${packages.length} framework package and ${plugins.length} plugins\n`);
+  console.log(`checking ${plugins.length} plugins\n`);
 
   run(
     "bun",
     ["run", ...plugins.flatMap((plugin) => ["--filter", plugin.name]), "--parallel", "build"],
     ROOT,
   );
-
-  for (const candidate of packages) {
-    const paths = packedPaths(run("bun", ["pm", "pack", "--dry-run"], candidate.dir));
-    const problems = packageProblems(candidate.manifest, paths);
-    if (problems.length > 0) {
-      fail(
-        `${candidate.directory} cannot be published:\n${problems.map((problem) => `    - ${problem}`).join("\n")}`,
-      );
-    }
-    console.log(`  ${candidate.name} ready (${paths.length} files)`);
-  }
 
   for (const plugin of plugins) {
     const { directory: id, dir, manifest } = plugin;

@@ -8,7 +8,6 @@ import {
   tagOnlyWorkspacePlugins,
   workspacePlugins,
 } from "./plugin-package";
-import { publishableWorkspacePackages } from "./workspace-package";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 /** Kept out of Release Please, though the marketplace lists them. */
@@ -41,22 +40,16 @@ test("Release Please covers enabled publishable targets with the existing tag co
   const manifest = JSON.parse(
     readFileSync(`${ROOT}/.github/.release-please-manifest.json`, "utf8"),
   ) as Record<string, unknown>;
-  const targets = [
-    ...publishableWorkspacePackages(ROOT).map((candidate) => ({
-      relativePath: `packages/${candidate.directory}`,
-      component: candidate.directory,
-      name: candidate.name,
-      version: candidate.manifest.version,
-    })),
-    // Release targets: publishable packages, plus private plugins the marketplace
-    // lists, which are released as tags only.
-    ...[...publishableWorkspacePlugins(ROOT), ...tagOnlyWorkspacePlugins(ROOT)].map((plugin) => ({
+  // Release targets: publishable plugins, plus private plugins the marketplace
+  // lists, which are released as tags only.
+  const targets = [...publishableWorkspacePlugins(ROOT), ...tagOnlyWorkspacePlugins(ROOT)]
+    .map((plugin) => ({
       relativePath: `plugins/${plugin.directory}`,
       component: plugin.id,
       name: plugin.name,
       version: plugin.manifest.version,
-    })),
-  ].filter((target) => !NOT_RELEASED.has(target.relativePath));
+    }))
+    .filter((target) => !NOT_RELEASED.has(target.relativePath));
   const expectedPaths = targets.map((target) => target.relativePath).sort();
 
   expect(config["bootstrap-sha"]).toBe("da91c8346edea3232888503164125ca39eed5486");
