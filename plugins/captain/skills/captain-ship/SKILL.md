@@ -118,8 +118,8 @@ The subagent runs the direct-ship git sequence through `<skill-dir>/scripts/dire
 
 Per `captain.md` Hard lines, nothing goes live before Review and landing. When a repo reloads or deploys after landing:
 
-- Reload only from a dedicated checkout holding only the target branch, never from a multi-branch workspace with other unmerged lanes applied. **If no target-only checkout is set up:** ask the user where to keep it instead of pulling into a shared workspace.
-- After a reload or incident repair, verify the live runtime loads from that target-only checkout (for a bb plugin, `bb plugin source <id>`).
+- Reload from the `Live checkout: <path>` named in `repos/<KEY>.md`, else a dedicated target-only checkout; never pull into an unnamed multi-branch workspace with other unmerged lanes applied. **If neither is set up:** ask the user where to keep it and record `Live checkout: <path>` in `repos/<KEY>.md`.
+- After a reload or incident repair, verify the live runtime loads from that checkout (for a bb plugin, `bb plugin source <id>`).
 
 ## Finish
 
@@ -129,7 +129,7 @@ Per `captain.md` Hard lines, nothing goes live before Review and landing. When a
 The ship is done when all of these hold:
 
 - The change is on the target: its PR shows merged, or for a direct ship the post-push `confirm` check (Ship direct step 3) confirmed the head is an ancestor of `refs/heads/<target>`.
-- When the repo reloads or deploys after landing (and post-landing CI did not fail), Go live succeeded from its target-only checkout.
+- When the repo reloads or deploys after landing (and post-landing CI did not fail), Go live succeeded from its live or target-only checkout.
 - The task is `done`.
 - Its crew threads are archived.
 

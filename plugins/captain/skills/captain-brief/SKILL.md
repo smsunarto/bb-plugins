@@ -9,7 +9,7 @@ A brief is the task's description. Every role dispatched on the task reads the s
 
 ## Write it
 
-1. **Before the first dispatch to a project:** run `bb tasks project show <KEY>` and `bb project show <id>` to check its checkout path and default execution host. Compare that host against `CAPTAIN.md`; if shared project defaults disagree, open one `bb captain ask` covering them before dispatching. Without a branch from the user, the target is the repo's default branch (from git in the checkout or `bb project branches <id>`).
+1. **Before the first dispatch to a project:** run `bb tasks project show <KEY>` and `bb project show <id>` to check its checkout path and default execution host. Compare that host against `CAPTAIN.md`; if shared project defaults disagree, open one `bb captain ask` covering them before dispatching. If the repo reloads or deploys from a local checkout, record `Live checkout: <path>` in `repos/<KEY>.md`. Without a branch from the user, the target is the repo's default branch (from git in the checkout or `bb project branches <id>`).
 2. Copy the template below into `briefs/<slug>.md` in your Drive, the path your Captain rules name.
 3. Fill every section, including the `Target branch:` and `Remote:` lines.
    - Quote the user's request verbatim in the opening, redacting secrets or credentials per `Leave out` and prefixing every quoted line with `> `.
