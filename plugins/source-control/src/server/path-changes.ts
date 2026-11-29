@@ -18,7 +18,8 @@ import { findBranch, type Placement, type Problem } from "../core/change.ts";
 import { parsePathChangeKey, pathChangeKey } from "../core/checkout-work.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import type { ChangeRow } from "../core/review.ts";
-import type { LocalReads } from "./local-read.ts";
+import { boundedCache } from "./bounded-cache.ts";
+import { goneReason, type LocalReads } from "./local-read.ts";
 import { localMatch, type LocalMatch } from "./review-change.ts";
 import { rowsOf } from "./review-sources.ts";
 import type { Store } from "./store.ts";
@@ -31,9 +32,25 @@ const SHOWN_MAX = 256;
 
 /** What a path Change shows now. */
 export type PathState =
-  | { kind: "match"; match: LocalMatch }
+  | {
+      kind: "match";
+      match: LocalMatch;
+      /**
+       * The branch's listed Change, once a thread works in the checkout: the
+       * branch's one review from then on, which this one links to.
+       */
+      listed: ChangeKey | null;
+    }
   | { kind: "pending" }
   | { kind: "missing"; problem: Problem };
+
+/** Where a Change's new runs (its guide, Review with bb, an agent thread) start. */
+export type RunsAt =
+  | { kind: "here" }
+  /** A path Change no thread works in: no agent can start there. */
+  | { kind: "no-thread"; path: string }
+  /** A path Change a thread works in now: its runs are the listed Change's, the branch's one review. */
+  | { kind: "listed"; key: ChangeKey; path: string };
 
 const unavailable = (detail: string): Problem => ({ kind: "unavailable", detail });
 
@@ -49,12 +66,16 @@ export function createPathChanges(deps: {
    * checkout's read moves, open or not, since a reader's cache keeps a
    * hidden one until it is told.
    */
-  const shown = new Set<ChangeKey>();
-  const remember = (key: ChangeKey) => {
-    shown.delete(key);
-    shown.add(key);
-    if (shown.size > SHOWN_MAX) shown.delete(shown.values().next().value!);
+  const shown = boundedCache<ChangeKey, true>(SHOWN_MAX);
+
+  const at = (key: ChangeKey, hostId: string, path: string) => {
+    const target = parsePathChangeKey(key);
+    return target?.hostId === hostId && target.path === path;
   };
+
+  /** Whether a thread is placed in the checkout itself, not another holding the same branch. */
+  const placedAt = ({ hostId, path }: Placement) =>
+    store.checkouts().some((each) => each.hostId === hostId && each.path === path);
 
   type Resolved = {
     target: { hostId: string; path: string; branch: string };
@@ -96,28 +117,25 @@ export function createPathChanges(deps: {
     const { branch } = target;
     const where = `${placement.path} on ${placement.hostName}`;
     const seen = deps.local.seen(placement);
-    if (seen === "not-git")
-      return {
-        kind: "missing",
-        problem: unavailable(`No git repository bb can read at ${where}.`),
-      };
-    if (seen === "detached")
-      return { kind: "missing", problem: unavailable(`${where} has no branch checked out.`) };
+    const gone = goneReason(seen, placement);
+    if (gone) return { kind: "missing", problem: unavailable(gone) };
     const facet = store.local(placement.hostId, placement.path);
     if (!seen || !facet.read)
       return facet.problem && seen
         ? { kind: "missing", problem: facet.problem }
         : { kind: "pending" };
     const workspace = facet.read.value;
-    const rows = findBranch(workspace, branch)
-      ? pathRows(placement, rowsOf(store, placement, { workspace }))
-      : [];
+    const listedRows = findBranch(workspace, branch) ? rowsOf(store, placement, { workspace }) : [];
+    const listedKey = listedRows.find((each) => each.branch === branch)?.key ?? null;
+    const rows = pathRows(placement, listedRows);
     const row = rows.find((each) => each.branch === branch);
     if (!row)
       return { kind: "missing", problem: unavailable(`${branch} is not a branch in ${where}.`) };
     const stack = rows.filter((each) => each.stack?.id === row.stack?.id);
     return {
       kind: "match",
+      // Listed only once a thread is placed in this checkout, whose read holds the key.
+      listed: placedAt(placement) ? listedKey : null,
       match: {
         placement,
         workspace,
@@ -134,7 +152,7 @@ export function createPathChanges(deps: {
   const state = (key: ChangeKey): PathState | null => {
     const resolved = resolve(key);
     if (!resolved) return null;
-    if (resolved.placement) remember(key);
+    if (resolved.placement) shown.set(key, true);
     return stateOf(resolved);
   };
 
@@ -154,32 +172,31 @@ export function createPathChanges(deps: {
         ? placement
         : null;
     },
+    /** Whether the key names a path Change, reachable yet or not. */
+    names: (key: ChangeKey): boolean => resolve(key) !== null,
     /** The checkout a path Change a card could reach names; null for any other key. */
     placementOf: (key: ChangeKey): Placement | null => resolve(key)?.placement ?? null,
-    /**
-     * The path of a path Change no thread works in, so no agent can start
-     * there; null for any other key, or once a thread is placed there.
-     */
-    withoutThread(key: ChangeKey): string | null {
-      const placement = resolve(key)?.placement;
-      if (!placement) return null;
-      const placed = store
-        .checkouts()
-        .some((each) => each.hostId === placement.hostId && each.path === placement.path);
-      return placed ? null : placement.path;
+    /** Where the key's new runs start: here for any key but a path Change no thread or a listed one has. */
+    runsAt(key: ChangeKey): RunsAt {
+      const resolved = resolve(key);
+      const placement = resolved?.placement;
+      if (!placement) return { kind: "here" };
+      if (!placedAt(placement)) return { kind: "no-thread", path: placement.path };
+      const now = stateOf(resolved);
+      return now.kind === "match" && now.listed
+        ? { kind: "listed", key: now.listed, path: placement.path }
+        : { kind: "here" };
     },
-    /** Whether the key is a path Change a card could reach. */
-    isPath: (key: ChangeKey) => !!resolve(key)?.placement,
     refresh,
     /**
      * The path Changes a read of the checkout may have moved, whatever their
      * branch shows now: every one shown this lifetime, open or not.
      */
     keysAt: (hostId: string, path: string): ChangeKey[] =>
-      [...new Set([...shown, ...watched.keys()])].filter((key) => {
-        const target = parsePathChangeKey(key);
-        return target?.hostId === hostId && target.path === path;
-      }),
+      [...new Set([...shown.keys(), ...watched.keys()])].filter((key) => at(key, hostId, path)),
+    /** The path reviews open now naming the checkout. */
+    openAt: (hostId: string, path: string): ChangeKey[] =>
+      [...watched.keys()].filter((key) => at(key, hostId, path)),
     /**
      * While the review is open: read the checkout now and once a minute. A
      * Change that is not there (no repository, or no such branch) is not

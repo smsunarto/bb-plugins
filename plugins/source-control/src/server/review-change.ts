@@ -268,11 +268,13 @@ export function createReviewChange(deps: {
     const path = listed ? null : deps.paths.state(key);
     if (path?.kind === "pending") return { state: "pending" };
     if (path?.kind === "missing") return { state: "missing", problem: path.problem };
-    return changeDetail(key, {
+    const detail = changeDetail(key, {
       match: listed ?? path?.match ?? null,
       forge,
       fromInbox: deps.inboxRow(key),
     });
+    // Once a thread works in a path Change's checkout, the branch's one review is the listed Change's.
+    return path?.listed && detail.state === "change" ? { ...detail, listed: path.listed } : detail;
   }
 
   return {

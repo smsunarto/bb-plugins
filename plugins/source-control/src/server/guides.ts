@@ -27,7 +27,8 @@ import {
   type FilesResult,
   type ReviewRevision,
 } from "../core/review.ts";
-import { noThreadIn } from "../core/checkout-work.ts";
+import { noThreadIn, reviewedByThreadIn } from "../core/checkout-work.ts";
+import type { RunsAt } from "./path-changes.ts";
 import { changeHome, fenced, inlineCode, quote } from "./review-start.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { GuideRow, Store } from "./store.ts";
@@ -254,11 +255,11 @@ export function createGuides(deps: {
   model: () => Promise<GuideModel>;
   worktreeHost: WorktreeHost;
   /**
-   * The path of a branch named by its checkout's path that no thread works
-   * in, so no run can start (see `changeHome`): its review claims no guide
-   * and says why.
+   * Where the Change's guide runs. A branch named by its checkout's path
+   * that no thread works in claims none and says why (see `changeHome`); one
+   * a thread works in claims the listed Change's, the branch's one review.
    */
-  withoutThread: (key: ChangeKey) => string | null;
+  runsAt: (key: ChangeKey) => RunsAt;
 }) {
   const { bb, store } = deps;
   /** Threads this server saw running since it started; any other is asked about once. */
@@ -432,13 +433,19 @@ export function createGuides(deps: {
     };
   };
 
+  /** Why a path Change has no guide of its own: no thread works there, or the listed Change has it. */
+  const whyNone = (runs: RunsAt): string | null =>
+    runs.kind === "no-thread"
+      ? noThreadIn(runs.path)
+      : runs.kind === "listed"
+        ? reviewedByThreadIn(runs.path)
+        : null;
+
   /** The view, saying why a path Change has no guide. */
-  const shown = (key: ChangeKey): GuideView => {
+  const shown = (key: ChangeKey, runs = deps.runsAt(key)): GuideView => {
     const current = view(key);
-    const path = current.state === "none" ? deps.withoutThread(key) : null;
-    return path
-      ? { ...current, problem: { kind: "unavailable", detail: noThreadIn(path) } }
-      : current;
+    const why = current.state === "none" ? whyNone(runs) : null;
+    return why ? { ...current, problem: { kind: "unavailable", detail: why } } : current;
   };
 
   /** Claims a run and starts the pump; returns the view after the claim. */
@@ -450,15 +457,26 @@ export function createGuides(deps: {
     return view(key);
   };
 
+  /** A run for where the Change's runs start; the view of the Change asked about. */
+  const claimFor = (key: ChangeKey, again: boolean): GuideView => {
+    const runs = deps.runsAt(key);
+    if (runs.kind === "here") return claim(key, again);
+    if (runs.kind === "listed") claim(runs.key, again);
+    return shown(key, runs);
+  };
+
   return {
     /** Stored state only; a run that stopped after a restart fails on this read. */
     read(keys: readonly ChangeKey[]): Record<string, GuideView> {
       return Object.fromEntries(keys.map((key) => [key, shown(key)]));
     },
-    /** The review page opened: the Change's one run, if it has none yet. */
-    open: (key: ChangeKey) => (deps.withoutThread(key) ? shown(key) : claim(key, false)),
+    /**
+     * The review page opened, or a thread arrived at an open path review's
+     * checkout: the Change's one run, if it has none yet.
+     */
+    open: (key: ChangeKey) => claimFor(key, false),
     /** "Regenerate guide" and "Try again": a new run for the current head, unless one is running. */
-    rewrite: (key: ChangeKey) => (deps.withoutThread(key) ? shown(key) : claim(key, true)),
+    rewrite: (key: ChangeKey) => claimFor(key, true),
     setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): void {
       if (store.setViewed(key, path, blob, viewed)) changed(key);
     },

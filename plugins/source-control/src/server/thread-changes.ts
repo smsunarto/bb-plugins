@@ -56,6 +56,8 @@ export type ThreadChangesDeps = {
   fork: (work: Effect.Effect<void>) => void;
   /** Where a new worktree goes when no checkout has the Change. */
   worktreeHost: WorktreeHost;
+  /** A thread arrived at or left the checkout of these open path reviews. */
+  pathReviewsMoved?: (keys: readonly ChangeKey[]) => void;
 };
 
 /** Threads on the Change's branch: those read showing it, and those at its checkout on it. */
@@ -85,6 +87,39 @@ function branchChange(
   if (!workspace || !branch)
     return { problem: `${name} is not a branch in this thread's checkout.` };
   return { key: changeKeyForBranch(where.placement.hostId, workspace, branch), head: branch.head };
+}
+
+/**
+ * A call to a reader bound once it exists: before `bind`, and once the
+ * instance is disposed, the call does nothing.
+ */
+function relay(disposed: () => boolean) {
+  let target: (hostId: string, path: string) => void = () => {};
+  return {
+    call: (hostId: string, path: string) => {
+      if (!disposed()) target(hostId, path);
+    },
+    bind: (next: (hostId: string, path: string) => void) => {
+      target = next;
+    },
+  };
+}
+
+/** A thread arrived at a checkout or left it: what each of its readers says may move. */
+function tellThreadsMoved(readers: {
+  review: { threadsMoved(hostId: string, path: string): void };
+  checkoutWork: { checkoutRead(hostId: string, path: string): void };
+  paths: { openAt(hostId: string, path: string): ChangeKey[] };
+  pathReviewsMoved: ((keys: readonly ChangeKey[]) => void) | undefined;
+}) {
+  return (hostId: string, path: string) => {
+    readers.review.threadsMoved(hostId, path);
+    // A card's Open review follows whether bb lists the checkout.
+    readers.checkoutWork.checkoutRead(hostId, path);
+    // A path review open before a thread worked there starts its guide now.
+    const open = readers.paths.openAt(hostId, path);
+    if (open.length > 0) readers.pathReviewsMoved?.(open);
+  };
 }
 
 /** One checkout read, told to each of its readers in turn. */
@@ -148,9 +183,11 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   };
   const owners = (key: ChangeKey): string[] =>
     threadsOnChange(store, key, keyThreads.get(key), keyOf);
-  const placements = createPlacements({ bb, store, now });
-  // Bound once the review page's reads exist; a checkout read reaches its lists through it.
-  let checkoutRead: (hostId: string, path: string) => void = () => {};
+  // Bound once the review page's reads exist; a checkout read, or a thread
+  // arriving or leaving, reaches the checkout's readers through them.
+  const checkoutRead = relay(deps.disposed);
+  const threadsMoved = relay(deps.disposed);
+  const placements = createPlacements({ bb, store, now, threadsMoved: threadsMoved.call });
   const local = createLocalReads({
     store,
     host: deps.host,
@@ -158,9 +195,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     branches: deps.branches,
     share,
     announce,
-    checkoutRead: (hostId, path) => {
-      if (!deps.disposed()) checkoutRead(hostId, path);
-    },
+    checkoutRead: checkoutRead.call,
     now,
     deadlineMs: hostDeadlineMs,
   });
@@ -190,9 +225,6 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   const refreshNow = Effect.fn("refreshThread")(function* (threadId: string) {
     const { where, changed, environment } = yield* placements.settle(threadId);
     if (changed) announce([threadId]);
-    // A thread placed in a checkout: what its other readers offer, such as an agent run, may change.
-    if (changed && where.state === "checkout")
-      checkoutRead(where.placement.hostId, where.placement.path);
     if (where.state === "none") return yield* remembered.read(threadId, environment);
     const { placement } = where;
     // GitHub's answer does not wait for a slow or sleeping host.
@@ -278,7 +310,10 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     invalidate,
   });
   // Every reader of the checkout is told: its lists, its Changes, path reviews and the cards naming it.
-  checkoutRead = tellEach([review, checkoutWork]);
+  checkoutRead.bind(tellEach([review, checkoutWork]));
+  threadsMoved.bind(
+    tellThreadsMoved({ review, checkoutWork, paths, pathReviewsMoved: deps.pathReviewsMoved }),
+  );
 
   return {
     /** Threads on the Change's branch, from the store and recent reads. */
@@ -347,6 +382,9 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     refresh,
     /** The thread's Change from stored rows, if its checkout and branch are known. */
     keyOf,
+    /** bb deleted the thread: it works in no checkout now, and that checkout's readers are told. */
+    threadDeleted: (threadId: string) =>
+      announce(placements.clear([threadId], "This thread was deleted.")),
     branchChange: branchChange.bind(null, store),
     review,
     /** Probe forge sites again before the next read. */

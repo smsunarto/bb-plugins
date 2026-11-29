@@ -23,8 +23,31 @@ export function isNotFound(error: unknown): boolean {
   return typeof error === "object" && error !== null && "status" in error && error.status === 404;
 }
 
-export function createPlacements(deps: { bb: BbPluginApi; store: Store; now: () => number }) {
+export function createPlacements(deps: {
+  bb: BbPluginApi;
+  store: Store;
+  now: () => number;
+  /**
+   * A thread arrived at a checkout or left it, as `settle` or `clear` stored
+   * it. Called once for each checkout, synchronously, after the store moved.
+   */
+  threadsMoved?: (hostId: string, path: string) => void;
+}) {
   const { bb, store } = deps;
+  const checkoutOf = (where: ThreadPlacement | null) =>
+    where?.state === "checkout" ? where.placement : null;
+  /** Store the thread's placement; tells `threadsMoved` about each checkout it left or arrived at. */
+  const place = (threadId: string, where: ThreadPlacement, moved: Map<string, Placement>) => {
+    const before = checkoutOf(store.placement(threadId));
+    const changed = store.setPlacement(threadId, where, deps.now());
+    const after = checkoutOf(where);
+    if (before?.hostId !== after?.hostId || before?.path !== after?.path)
+      for (const each of [before, after]) if (each) moved.set(checkoutId(each), each);
+    return changed;
+  };
+  const tellMoved = (moved: Map<string, Placement>) => {
+    for (const { hostId, path } of moved.values()) deps.threadsMoved?.(hostId, path);
+  };
   const names = new Map<string, string>();
 
   /** The host's record; `GONE` when bb answers that it has no such machine; null when bb did not answer. */
@@ -159,17 +182,19 @@ export function createPlacements(deps: { bb: BbPluginApi; store: Store; now: () 
     settle: Effect.fnUntraced(function* (threadId: string) {
       const resolved = yield* resolveThread(threadId);
       const where: ThreadPlacement = resolved.where;
-      return {
-        where,
-        environment: resolved.environment,
-        changed: store.setPlacement(threadId, where, deps.now()),
-      };
+      const moved = new Map<string, Placement>();
+      const changed = place(threadId, where, moved);
+      tellMoved(moved);
+      return { where, environment: resolved.environment, changed };
     }),
     /** Mark every thread on a checkout as having no Change, for `reason`; returns those that moved. */
     clear(threadIds: readonly string[], reason: string): string[] {
-      return threadIds.filter((threadId) =>
-        store.setPlacement(threadId, { state: "none", reason }, deps.now()),
+      const moved = new Map<string, Placement>();
+      const cleared = threadIds.filter((threadId) =>
+        place(threadId, { state: "none", reason }, moved),
       );
+      tellMoved(moved);
+      return cleared;
     },
   };
 }

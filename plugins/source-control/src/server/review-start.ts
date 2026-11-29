@@ -15,7 +15,7 @@ import type {
 import { instructionFiles } from "@bb-plugins/instructions";
 import { z } from "zod";
 import { githubRepo, reviewTag, type ChangeKey } from "../core/ids.ts";
-import { noThreadIn, parsePathChangeKey } from "../core/checkout-work.ts";
+import { noThreadIn, parsePathChangeKey, reviewedByThreadIn } from "../core/checkout-work.ts";
 import { parseChangeKey, type ChangeDetail, type ReviewRevision } from "../core/review.ts";
 import type { Placement } from "../core/change.ts";
 import type { ReviewItems } from "./review-items.ts";
@@ -283,6 +283,9 @@ export function createReviewStart(deps: {
     const detail = deps.detail(key);
     if (detail.state !== "change" || !detail.revision)
       return { ok: false, message: "This Change has no commits to review yet." };
+    // The branch's one review is the listed Change's once a thread works in its checkout.
+    const named = detail.listed ? parsePathChangeKey(key) : null;
+    if (named) return { ok: false, message: reviewedByThreadIn(named.path) };
     const { revision } = detail;
     const reused = await running(key, revision.head);
     if (reused) return { ok: true, threadId: reused, reused: true };

@@ -48,7 +48,7 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
-import { COARSE_TARGET_CLASS, Hint, OpenOnGitHub, Pending } from "../ui.tsx";
+import { COARSE_TARGET_CLASS, Hint, OpenOnGitHub, Pending, TEXT_LINK } from "../ui.tsx";
 import { ChangesList } from "./changes-nav.tsx";
 import { CommitsView } from "./commits-view.tsx";
 import { ConversationView, PullRequestDescription } from "./conversation-view.tsx";
@@ -277,6 +277,35 @@ function HeaderNotices({
   );
 }
 
+/**
+ * A branch named by its checkout's path that a thread works in now: the
+ * branch's one review is the listed Change's, where its guide and runs go.
+ */
+function HandedOver({ listed, className }: { listed: ChangeKey | undefined; className?: string }) {
+  const go = useGo();
+  if (!listed) return null;
+  return (
+    <span
+      data-testid="sc-review-handed-over"
+      className={cx(
+        "flex flex-wrap items-center gap-x-2 text-[12px] leading-4 text-muted-foreground",
+        className,
+      )}
+    >
+      <span>A thread works in this checkout now, so this branch's review is the thread's.</span>
+      <Button
+        variant="link"
+        size="sm"
+        className={cx(TEXT_LINK, "font-medium text-foreground", COARSE_TARGET_CLASS)}
+        data-testid="sc-review-open-listed"
+        onClick={() => go({ key: listed })}
+      >
+        Open its review
+      </Button>
+    </span>
+  );
+}
+
 function Header({ detail, now }: { detail: Ready; now: number }) {
   const { row } = detail;
   const draft = useStateActions(detail);
@@ -351,6 +380,7 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
           ) : null}
         </div>
         <HeaderNotices detail={detail} draftMessage={draft.message} now={now} />
+        <HandedOver listed={detail.listed} />
       </div>
       <div className="flex shrink-0 items-center gap-2 @3xl:pt-5">
         <HeaderGitHubLink row={row} />
@@ -583,6 +613,7 @@ function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
         </span>
       ) : null}
       <HeaderNotices detail={detail} draftMessage={draft.message} now={now} className="px-4" />
+      <HandedOver listed={detail.listed} className="px-4" />
     </header>
   );
 }

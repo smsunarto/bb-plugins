@@ -27,6 +27,7 @@ import {
 import { parseChangeKey, type ChangeDetail, type ReviewRevision } from "../core/review.ts";
 import { FORGE_BACKOFF_MS } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
+import { boundedCache } from "./bounded-cache.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
@@ -34,6 +35,16 @@ import type { Store } from "./store.ts";
 export const CONVERSATION_FRESH_MS = 60_000;
 /** Conversations kept for a stale answer; the oldest read is dropped past this. */
 const CONVERSATIONS_KEPT = 50;
+
+/**
+ * A settle whose change between heads could not be read for now (its host
+ * away or too slow) leaves that checkout's next settles waiting this long,
+ * doubling each time up to SETTLE_BACKOFF_MAX_MS. A settle that reads resets it.
+ */
+export const SETTLE_BACKOFF_MS = 60_000;
+export const SETTLE_BACKOFF_MAX_MS = 16 * 60_000;
+/** Checkouts whose settle back-off is kept; the oldest is forgotten past it. */
+const BACKOFF_MAX = 256;
 
 /** Paths per patch read: the host contract's limit is higher, the page's is this. */
 const PATCH_CHUNK = 40;
@@ -70,6 +81,13 @@ const TRANSIENT = new Set<Problem["kind"]>([
   "tool-missing",
   "no-site",
 ]);
+
+/** Every Change a checkout has reads its edits from the same host: one settle back-off for them all. */
+function backoffScope(key: ChangeKey, revision: ReviewRevision): string {
+  return revision.source.kind === "host"
+    ? JSON.stringify(["host", revision.source.hostId, revision.source.path])
+    : JSON.stringify(["forge", key]);
+}
 
 /** A file's edits keyed by its path at the old head, and its path at the new one. */
 type FileEdits = Map<string, { edits: LineEdits; path: string }>;
@@ -194,6 +212,9 @@ export function createReviewItems(deps: ReviewItemsDeps) {
    * leaves them for the next read; any other failure to read the change
    * between marks the touched ones outdated rather than guess.
    */
+  /** Where each settle's change between heads is read, by `backoffScope`, while that read is away. */
+  const backoff = boundedCache<string, { until: number; delayMs: number }>(BACKOFF_MAX);
+
   const settle = (key: ChangeKey) =>
     deps.share(
       `anchors:${key}`,
@@ -203,22 +224,35 @@ export function createReviewItems(deps: ReviewItemsDeps) {
         const { findings, drafts } = behind(key, revision.head);
         const olds = new Set([...findings, ...drafts].map((each) => each.anchor.head));
         let changed = false;
+        let away = false;
         for (const old of olds) {
           const items = findings.filter((item) => item.anchor.head === old);
           const mine = drafts.filter((draft) => draft.anchor.head === old);
           if (yield* settleFrom(key, revision, old, items, mine)) changed = true;
+          else away = true;
         }
+        const scope = backoffScope(key, revision);
+        if (away) {
+          const last = backoff.get(scope)?.delayMs;
+          const delayMs = last ? Math.min(last * 2, SETTLE_BACKOFF_MAX_MS) : SETTLE_BACKOFF_MS;
+          backoff.set(scope, { until: deps.now() + delayMs, delayMs });
+        } else if (olds.size > 0) backoff.delete(scope);
         if (changed) deps.invalidate([reviewTag(key)]);
       }),
     );
 
-  /** Settle the Change in the background when anything is behind its head. */
-  const settleIfBehind = (key: ChangeKey) => {
+  /** Settle in the background when anything is behind its head; unless `now`, not while its checkout backs off. */
+  const settleBehind = (key: ChangeKey, now: boolean) => {
     const revision = headOf(key);
     if (!revision) return;
     const { findings, drafts } = behind(key, revision.head);
-    if (findings.length > 0 || drafts.length > 0) deps.fork(Effect.ignore(settle(key)));
+    if (findings.length === 0 && drafts.length === 0) return;
+    const waiting = backoff.get(backoffScope(key, revision));
+    if (!now && waiting && deps.now() < waiting.until) return;
+    deps.fork(Effect.ignore(settle(key)));
   };
+  /** Settle the Change in the background when anything is behind its head, unless its checkout backs off. */
+  const settleIfBehind = (key: ChangeKey) => settleBehind(key, false);
 
   /**
    * GitHub's threads sit at the pull request's head. A checkout ahead of it
@@ -296,6 +330,12 @@ export function createReviewItems(deps: ReviewItemsDeps) {
     },
     settle,
     settleIfBehind,
+    /** Try again: the Change settles now, whatever its checkout's back-off, which starts over. */
+    settleAgain(key: ChangeKey): void {
+      const revision = headOf(key);
+      if (revision) backoff.delete(backoffScope(key, revision));
+      settleBehind(key, true);
+    },
     /** The Change's items as the reader sees them now, dismissed ones left out. */
     items: (key: ChangeKey): ReviewItem[] => review(key).items,
     /** Dismisses a finding for good: it leaves the list, the count and the selection. Twice is once. */
@@ -321,7 +361,8 @@ export function createReviewItems(deps: ReviewItemsDeps) {
             : now,
       };
       if (store.putDraft(key, draft)) deps.invalidate([reviewTag(key)]);
-      settleIfBehind(key);
+      // The reader is writing on this head now: their draft moves whatever the back-off.
+      settleBehind(key, true);
       return draft;
     },
     deleteDraft(key: ChangeKey, id: string): void {

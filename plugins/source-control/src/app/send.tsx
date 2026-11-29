@@ -788,9 +788,9 @@ function TargetPicker({
                   <span className="min-w-0 flex-1 truncate">
                     <ThreadName threadId={target.threadId} title={target.title} />
                   </span>
-                  {target.onChange ? (
+                  {target.relation ? (
                     <span className="shrink-0 text-[11px] leading-4 text-(--tertiary-foreground)">
-                      On this branch
+                      {RELATION_LABEL[target.relation]}
                     </span>
                   ) : null}
                 </button>
@@ -815,14 +815,21 @@ function TargetPicker({
   );
 }
 
-/** The tray's agent target: the kept one, else the first thread on this branch, else a new thread. */
+/** Why a thread is offered first, as its row says it. */
+const RELATION_LABEL: Record<NonNullable<AgentTarget["relation"]>, string> = {
+  branch: "On this branch",
+  checkout: "In this checkout",
+  opener: "This thread",
+};
+
+/** The tray's agent target: the kept one, else the first thread offered first, else a new thread. */
 function agentTarget(
   kept: BatchTarget | null,
   targets: readonly AgentTarget[] | undefined,
 ): BatchTarget | null {
   if (kept && kept.kind !== "pull-request") return kept;
   if (!targets) return null;
-  const first = targets.find((target) => target.onChange);
+  const first = targets.find((target) => target.relation !== null);
   return first ? { kind: "thread", threadId: first.threadId } : { kind: "new-thread" };
 }
 

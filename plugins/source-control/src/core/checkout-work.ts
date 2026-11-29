@@ -98,6 +98,10 @@ export function pathChangeKey(target: { hostId: string; path: string; branch: st
 export const noThreadIn = (path: string) =>
   `No thread works in ${path}, so bb can't start an agent there. Open a thread in that checkout.`;
 
+/** Why a branch named by its checkout's path starts nothing of its own once a thread works there. */
+export const reviewedByThreadIn = (path: string) =>
+  `A thread works in ${path} now, so this branch has one review, the thread's. Its guide and Review with bb run there.`;
+
 /** A listed checkout's key names its git directory, which no card names as a checkout. */
 const GIT_DIR = /\/\.git(?:\/|$)/;
 

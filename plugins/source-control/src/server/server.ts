@@ -438,7 +438,10 @@ function listen(
     guides.threadEnded(thread.id);
     moved.threadGone(thread.id);
   });
-  bb.events.on("thread.deleted", ({ thread }) => moved.threadGone(thread.id));
+  bb.events.on("thread.deleted", ({ thread }) => {
+    changes.threadDeleted(thread.id);
+    moved.threadGone(thread.id);
+  });
   // A removed machine's checkouts and reads go with it; an offline one keeps them.
   bb.events.on("experimental_host.deleted", ({ host }) => {
     changes.review.forgetHost(host.id);
@@ -608,6 +611,10 @@ export function createSourceControl(deps: SourceControlDeps) {
       },
       worktreeHost,
       ...(deps.hostDeadlineMs === undefined ? {} : { hostDeadlineMs: deps.hostDeadlineMs }),
+      // Bound below: the guides are built from these Changes.
+      pathReviewsMoved: (keys) => {
+        for (const key of keys) guides.open(key);
+      },
       // A branch a background recheck changed reaches the thread's watchers.
       branches: createThreadBranches(bb, (threadId) =>
         runtime.fork(changes.branchMayHaveChanged(threadId)),
@@ -641,7 +648,7 @@ export function createSourceControl(deps: SourceControlDeps) {
       now: deps.now,
       model: guideSettings(bb),
       worktreeHost,
-      withoutThread: changes.paths.withoutThread,
+      runsAt: changes.paths.runsAt,
     });
     // Once active: waiting runs start, and running ones a restart left are asked about.
     bb.background.service("guides", {

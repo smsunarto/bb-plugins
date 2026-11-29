@@ -23,7 +23,8 @@ import {
   type CheckoutWork,
 } from "../core/checkout-work.ts";
 import type { ChangeKey } from "../core/ids.ts";
-import type { CheckoutSeen, LocalReads } from "./local-read.ts";
+import { boundedCache } from "./bounded-cache.ts";
+import { goneReason, type LocalReads } from "./local-read.ts";
 import type { Placements } from "./placement.ts";
 import { localMatch } from "./review-change.ts";
 import type { Store } from "./store.ts";
@@ -39,14 +40,6 @@ const none = (reason: string): CheckoutWork => ({
   row: { state: "none", reason },
   reviewable: false,
 });
-
-/** A read that found no repository or no branch: the stored read says nothing about the checkout now. */
-function goneReason(found: CheckoutSeen | null, placement: Placement): string | null {
-  const where = `${placement.path} on ${placement.hostName}`;
-  if (found === "not-git") return `No git repository bb can read at ${where}.`;
-  if (found === "detached") return `${where} has no branch checked out.`;
-  return null;
-}
 
 export function createCheckoutWork(deps: {
   store: Store;
@@ -65,12 +58,7 @@ export function createCheckoutWork(deps: {
    * the card leaves the screen, so its reader's cache is still told what
    * moved, and a card shown again compares with what it was told.
    */
-  const announced = new Map<string, string>();
-  const record = (key: string, shown: string) => {
-    announced.delete(key);
-    announced.set(key, shown);
-    if (announced.size > ANNOUNCED_MAX) announced.delete(announced.keys().next().value!);
-  };
+  const announced = boundedCache<string, string>(ANNOUNCED_MAX);
 
   const placementOf = (target: CheckoutTarget): Placement | null => {
     const where = store.placement(target.threadId);
@@ -135,7 +123,7 @@ export function createCheckoutWork(deps: {
   const announce = (key: string, target: CheckoutTarget) => {
     const now = seen(target);
     if (announced.get(key) === now) return;
-    record(key, now);
+    announced.set(key, now);
     deps.invalidate([checkoutWorkTag(key)]);
   };
 
@@ -172,7 +160,7 @@ export function createCheckoutWork(deps: {
         watching.set(key, (watching.get(key) ?? 0) + 1);
         // What the card read as it mounted: the first read tells it only what moved since.
         const target = parseCheckoutWorkKey(key);
-        if (target && !announced.has(key)) record(key, seen(target));
+        if (target && !announced.has(key)) announced.set(key, seen(target));
         while (true) {
           yield* settle(key);
           yield* Effect.sleep(CHECKOUT_WORK_MS);
@@ -188,8 +176,7 @@ export function createCheckoutWork(deps: {
       ),
     /** Another reader found the checkout changed: the cards naming it are told, on screen or not. */
     checkoutRead(hostId: string, path: string) {
-      // A copy: announcing moves the key to the end of the map.
-      for (const key of Array.from(announced.keys())) {
+      for (const key of announced.keys()) {
         const target = parseCheckoutWorkKey(key);
         const placement = target ? placementOf(target) : null;
         if (target && placement?.hostId === hostId && placement.path === path)

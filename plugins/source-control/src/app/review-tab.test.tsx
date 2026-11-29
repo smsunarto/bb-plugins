@@ -220,6 +220,36 @@ test("a Stack row opens that Change's own tab beside the thread", async () => {
   expect(selectedTab(slot)).toBe("Overview");
 });
 
+test("a branch review a thread now works on links to that thread's review, opened in its own tab", async () => {
+  const pathKey = changeKeySchema.parse("local:host-a:/Users/scott/git/dotfiles:scott/panel");
+  const pathDetail: ChangeDetail = { ...detail, row: { ...row, key: pathKey }, stack: null };
+  const slot = render({ key: pathKey }, "thread-a", {
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((k) => [k, k === pathKey ? { ...pathDetail, listed: key } : detail]),
+      ),
+  });
+  const notice = await slot.findByTestId("sc-review-handed-over");
+  expect(notice.textContent).toContain("A thread works in this checkout now");
+  fireEvent.click(within(notice).getByRole("button", { name: "Open its review" }));
+  expect(slot.experimental_panelCalls).toEqual([
+    {
+      method: "openTab",
+      options: {
+        tab: { id: "review", context: { kind: "thread" }, availability: "action" },
+        params: { key },
+        title: "Review · scott/panel",
+      },
+    },
+  ]);
+});
+
+test("a branch review no thread has taken over shows no link", async () => {
+  const slot = render({ key });
+  await slot.findByTestId("sc-review-header");
+  expect(slot.queryByTestId("sc-review-handed-over")).toBeNull();
+});
+
 test("opened from the launcher with no Change, the tab points to Source Control", async () => {
   const slot = render(null);
   fireEvent.click(await slot.findByRole("button", { name: "Open Source Control" }));

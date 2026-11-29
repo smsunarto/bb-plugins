@@ -221,7 +221,11 @@ function statusOf(
     case "none":
       return view.problem
         ? {
-            text: `bb can't write a guide for this change.${why} Files stay in path order.`,
+            // An unavailable guide's reason says itself why no agent writes one here.
+            text:
+              view.problem.kind === "unavailable"
+                ? `${problemText(view.problem)} Files stay in path order.`
+                : `bb can't write a guide for this change.${why} Files stay in path order.`,
             action: null,
             label: "",
             warning: false,

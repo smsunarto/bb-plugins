@@ -5,6 +5,7 @@
  * state and the action that starts one.
  */
 import {
+  experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate,
@@ -61,13 +62,30 @@ const NOTE = "m-0 px-2 text-[12px] leading-4 text-muted-foreground";
 
 type Started = { text: string; tone: "quiet" | "warning" } | null;
 
+/**
+ * Why no review can start here, if none can, and what the run's line says
+ * before one has. A branch named by its checkout's path that no thread works
+ * in has its guide say why; once a thread works there, its runs are on the
+ * thread's review.
+ */
+function useRunBlock(changeKey: ChangeKey): { unavailable: string | null; idle: string } {
+  const problem = useGuide(changeKey).view?.problem;
+  const detail = useRpcKeyedQuery({
+    contract: sourceControlContract,
+    method: "changeDetail",
+    keys: [changeKey],
+  }).data?.[changeKey];
+  const unavailable = problem?.kind === "unavailable" ? problem.detail : null;
+  if (detail?.state === "change" && detail.listed !== undefined)
+    return { unavailable, idle: "Runs on the thread's review" };
+  return { unavailable, idle: unavailable ? "Needs a thread in this checkout" : "No review yet" };
+}
+
 function RunStatus({ changeKey, run }: { changeKey: ChangeKey; run: ReviewRun | null }) {
   const start = useRpcMutation({ contract: sourceControlContract, method: "startReview" });
   const navigate = useBbNavigate();
   const [started, setStarted] = useState<Started>(null);
-  // A branch named by its checkout's path that no thread works in: the guide says why no agent can start.
-  const problem = useGuide(changeKey).view?.problem;
-  const unavailable = problem?.kind === "unavailable" ? problem.detail : null;
+  const { unavailable, idle } = useRunBlock(changeKey);
   const onStart = () => {
     setStarted(null);
     start.mutate({ key: changeKey }).then(
@@ -118,7 +136,7 @@ function RunStatus({ changeKey, run }: { changeKey: ChangeKey; run: ReviewRun | 
             started?.tone === "warning" ? "text-warning" : "text-(--tertiary-foreground)",
           )}
         >
-          {started?.text ?? (unavailable ? "Needs a thread in this checkout" : "No review yet")}
+          {started?.text ?? idle}
         </span>
         {action(run ? "Run again" : "Review with bb")}
         {unavailable ? <span className="sr-only">{unavailable}</span> : null}

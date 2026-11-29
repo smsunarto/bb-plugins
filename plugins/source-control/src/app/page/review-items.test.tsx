@@ -171,7 +171,7 @@ function reviewServer(items: ReviewItem[], extra: Partial<ChangeReview> = {}) {
     },
     agentTargets: () => ({
       targets: [
-        { threadId: "thread-a", title: "Source control core", status: "idle", onChange: true },
+        { threadId: "thread-a", title: "Source control core", status: "idle", relation: "branch" },
       ],
     }),
     sendBatch: ({ batch }) => {
@@ -413,6 +413,51 @@ test("on a branch named by its checkout's path that no thread works in, Review w
   expect(await reasonOf(start)).toBe(why);
 });
 
+test("once a thread works in the checkout, Review with bb points at the thread's review", async () => {
+  const why = "A thread works in /srv/dotfiles now, so this branch has one review, the thread's.";
+  const slot = render(
+    {
+      ...reviewServer([]).handlers,
+      guideForChange: ({ keys }) =>
+        Object.fromEntries(
+          keys.map((each) => [
+            each,
+            { ...EMPTY_GUIDE_VIEW, problem: { kind: "unavailable" as const, detail: why } },
+          ]),
+        ),
+    },
+    { ...DETAIL, listed: changeKeySchema.parse("local:host-a:/srv/dotfiles/.git:scott/zsh") },
+    () => <ReviewPanel subPath={reviewPath({ key: KEY })} />,
+  );
+  const start = (await slot.findByTestId("sc-review-start")) as HTMLButtonElement;
+  await waitFor(() => expect(start.disabled).toBe(true));
+  expect(slot.getByTestId("sc-review-run").textContent).toContain("Runs on the thread's review");
+  expect(await reasonOf(start)).toBe(why);
+  // The guide's line gives the reason as it is, not as a failure to write one.
+  expect((await slot.findByTestId("sc-guide-status")).textContent).toBe(
+    `${why} Files stay in path order.`,
+  );
+});
+
+test("on a phone, a branch review a thread now works on links to that thread's review", async () => {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+  const listed = changeKeySchema.parse("local:host-a:/srv/dotfiles/.git:scott/zsh");
+  const gone: unknown[] = [];
+  function Phone() {
+    const host = useMemo(() => ({ go: (target: unknown) => gone.push(target) }), []);
+    return (
+      <ReviewHostContext.Provider value={host}>
+        <ReviewPanel subPath={reviewPath({ key: KEY })} />
+      </ReviewHostContext.Provider>
+    );
+  }
+  const slot = render(reviewServer([]).handlers, { ...DETAIL, listed }, Phone);
+  const header = await slot.findByTestId("sc-phone-header");
+  const notice = within(header).getByTestId("sc-review-handed-over");
+  fireEvent.click(within(notice).getByRole("button", { name: "Open its review" }));
+  expect(gone).toEqual([{ key: listed }]);
+});
+
 test("an outdated item whose line this diff does not show is listed at the top of its file", async () => {
   const moved: ReviewItem = {
     ...finding(3, 9),
@@ -552,6 +597,35 @@ test("in a thread's side panel, the tray asks for agent targets with that thread
   fireEvent.click(slot.getByTestId("sc-send"));
   await slot.findByTestId("sc-tray");
   await waitFor(() => expect(asked).toEqual([{ key: KEY, opener: "thread-opener" }]));
+});
+
+test("the tray's thread list says why each thread is offered, and picks the first one offered", async () => {
+  const server = reviewServer([finding(1, 2)]);
+  const slot = render({
+    ...server.handlers,
+    agentTargets: () => ({
+      targets: [
+        { threadId: "thread-c", title: "Earlier batch", status: "idle", relation: null },
+        { threadId: "thread-d", title: "Dotfiles lane", status: "idle", relation: "checkout" },
+        { threadId: "thread-a", title: "Beside the review", status: "idle", relation: "opener" },
+      ],
+    }),
+  });
+  const rail = await slot.findByTestId("sc-rail-review");
+  fireEvent.click(within(rail).getAllByTestId("sc-review-check")[0]!);
+  fireEvent.click(slot.getByTestId("sc-send"));
+  const tray = await slot.findByTestId("sc-tray");
+  await waitFor(() =>
+    expect(within(tray).getByTestId("sc-tray-recipient").textContent).toBe("Dotfiles lane"),
+  );
+  fireEvent.click(within(tray).getByTestId("sc-tray-change-thread"));
+  const rows = within(within(tray).getByTestId("sc-tray-targets")).getAllByRole("button");
+  expect(rows.map((each) => each.textContent)).toEqual([
+    "Earlier batch",
+    "Dotfiles laneIn this checkout",
+    "Beside the reviewThis thread",
+    "+New thread in this project",
+  ]);
 });
 
 test("a Change bb can't show says why, and Try again reads it now", async () => {
