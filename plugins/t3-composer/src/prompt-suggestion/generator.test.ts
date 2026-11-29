@@ -155,6 +155,55 @@ describe("instructions, args, input delimiters, and env allowlist", () => {
     });
     expect(resolved).toBe(realClaude);
   });
+
+  it("falls back to `mise which claude` when installs/claude/latest is absent", async () => {
+    const miseRoot = makeTempDir("t3-composer-mise-which-");
+    const shimsDir = join(miseRoot, "mise", "shims");
+    const pinnedDir = join(miseRoot, "mise", "installs", "claude", "2.0.0");
+    const binDir = join(miseRoot, "bin");
+    mkdirSync(shimsDir, { recursive: true });
+    mkdirSync(pinnedDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+
+    const pinnedClaude = join(pinnedDir, "claude");
+    writeFileSync(pinnedClaude, "#!/bin/sh\necho ok\n", "utf8");
+    chmodSync(pinnedClaude, 0o755);
+
+    const fakeMise = join(binDir, "mise");
+    writeFileSync(
+      fakeMise,
+      `#!/bin/sh\nif [ "$1" = "which" ] && [ "$2" = "claude" ]; then printf '%s\\n' ${JSON.stringify(pinnedClaude)}; exit 0; fi\nexit 1\n`,
+      "utf8",
+    );
+    chmodSync(fakeMise, 0o755);
+
+    const shimClaude = join(shimsDir, "claude");
+    symlinkSync(fakeMise, shimClaude);
+
+    const resolved = await resolveClaudeExecutable({
+      PATH: `${shimsDir}${delimiter}${binDir}`,
+      HOME: miseRoot,
+    });
+    expect(resolved).toBe(pinnedClaude);
+  });
+
+  it("keeps non-mise symlinked executables unchanged without realpath pinning", async () => {
+    const root = makeTempDir("t3-composer-symlink-");
+    const realDir = join(root, "real");
+    const linkDir = join(root, "link-bin");
+    mkdirSync(realDir, { recursive: true });
+    mkdirSync(linkDir, { recursive: true });
+
+    const target = join(realDir, "claude-v1");
+    writeFileSync(target, "#!/bin/sh\necho ok\n", "utf8");
+    chmodSync(target, 0o755);
+
+    const symlinkBin = join(linkDir, "claude");
+    symlinkSync(target, symlinkBin);
+
+    const resolved = await resolveClaudeExecutable({ PATH: linkDir, HOME: root });
+    expect(resolved).toBe(symlinkBin);
+  });
 });
 
 describe("normalizeSuggestedPrompt and parseClaudeJsonOutput", () => {

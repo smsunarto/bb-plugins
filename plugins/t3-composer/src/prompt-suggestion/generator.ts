@@ -96,7 +96,22 @@ const ALLOWED_CHILD_ENV_KEYS = [
 ] as const;
 
 const DELIMITER_TAG_PATTERN = /<\/?(?:conversation_tail|user_message|assistant_reply)\b[^>]*>/gi;
-const INVISIBLE_BIDI_PATTERN = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const FORMAT_CHAR_PATTERN = /\p{Cf}/gu;
+
+function stripInvisibleAndControls(raw: string): string {
+  const withoutFormat = raw.replace(FORMAT_CHAR_PATTERN, "");
+  let out = "";
+  for (let i = 0; i < withoutFormat.length; i += 1) {
+    const code = withoutFormat.charCodeAt(i);
+    const isDisallowedControl =
+      (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f;
+    const isVariationSelector = code >= 0xfe00 && code <= 0xfe0f;
+    if (!isDisallowedControl && !isVariationSelector) {
+      out += withoutFormat[i]!;
+    }
+  }
+  return out;
+}
 
 export function readPromptSuggestionSystemPrompt(): string {
   return instructions.read(PROMPT_SUGGESTION_INSTRUCTION_NAME);
@@ -133,7 +148,7 @@ export function buildClaudeChildEnv(sourceEnv: NodeJS.ProcessEnv = process.env):
 }
 
 export function normalizeSuggestedPrompt(raw: string): string | null {
-  let text = raw.replace(INVISIBLE_BIDI_PATTERN, "").replace(/\s+/g, " ").trim();
+  let text = stripInvisibleAndControls(raw).replace(/\s+/g, " ").trim();
   if (
     text.length >= 2 &&
     ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
@@ -202,15 +217,14 @@ function isMiseShim(candidatePath: string, realPath: string): boolean {
 
 /**
  * Unwraps a mise shim (which adds ~1.1 s per spawn and sits between SIGKILL and the real binary)
- * to the underlying `claude` executable. Tries the zero-spawn `installs/claude/latest/claude`
+ * to the underlying `claude` executable. Checks the zero-spawn `installs/claude/latest/claude`
  * path next to `shims/` first, then falls back to a single `mise which claude` lookup.
  */
 async function unwrapMiseShim(candidatePath: string, env: NodeJS.ProcessEnv): Promise<string> {
   const miseDataDir = dirname(dirname(candidatePath));
   const latestInstall = join(miseDataDir, "installs", "claude", "latest", "claude");
   if (isExecutableFile(latestInstall)) {
-    const resolvedLatest = safeRealpath(latestInstall);
-    if (isExecutableFile(resolvedLatest)) return resolvedLatest;
+    return latestInstall;
   }
 
   try {
@@ -224,8 +238,7 @@ async function unwrapMiseShim(candidatePath: string, env: NodeJS.ProcessEnv): Pr
       .map((line) => line.trim())
       .find((line) => line.length > 0);
     if (firstLine && isExecutableFile(firstLine)) {
-      const resolved = safeRealpath(firstLine);
-      if (isExecutableFile(resolved)) return resolved;
+      return firstLine;
     }
   } catch {
     // Fall back to the shim if mise lookup fails.
@@ -255,11 +268,12 @@ export async function resolveClaudeExecutable(
 
   if (candidate === null) return null;
 
+  // Unwrap only mise shims; keep other candidates (symlinks, Volta shims, macOS /var paths) as-is.
   const real = safeRealpath(candidate);
   if (isMiseShim(candidate, real)) {
     return await unwrapMiseShim(candidate, childEnv);
   }
-  return isExecutableFile(real) ? real : candidate;
+  return candidate;
 }
 
 export function buildClaudeCliArgs(

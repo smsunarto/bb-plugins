@@ -214,7 +214,40 @@ describe("registerPromptSuggestions", () => {
     expect(getOutput).not.toHaveBeenCalled();
   });
 
-  it("serves the newest request first with a small queue and skips threads not read within 10s", async () => {
+  it("caps the pending queue at MAX_PENDING_QUEUE (2) and serves newest requests first", async () => {
+    const spawnedOrder: string[] = [];
+    const resolvers: Array<() => void> = [];
+
+    const { harness } = await setupServer({
+      now: () => 1_000,
+      requestFreshnessMs: 10_000,
+      generator: {
+        generate: async (ctx) => {
+          spawnedOrder.push(ctx.threadId);
+          await new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+          });
+          return { text: `Next for ${ctx.threadId}` };
+        },
+      },
+    });
+    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+
+    // Constant clock: no entry goes stale, so only MAX_PENDING_QUEUE bounds how many run.
+    for (let i = 0; i < 6; i += 1) {
+      await harness.behavior.callRpc("promptSuggestion", { threadId: `thr-${i}` });
+      if (i === 0) await flushMicrotasks();
+    }
+
+    while (resolvers.length > 0) {
+      resolvers.shift()?.();
+      await flushMicrotasks();
+    }
+
+    expect(spawnedOrder).toEqual(["thr-0", "thr-5", "thr-4"]);
+  });
+
+  it("skips queued threads not read within 10s and invalidates their tag", async () => {
     let clock = 1_000;
     const spawnedOrder: string[] = [];
     const resolvers: Array<() => void> = [];
@@ -234,25 +267,19 @@ describe("registerPromptSuggestions", () => {
     });
     await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
 
-    // Skim thr-0 through thr-9 while thr-0 is running.
-    for (let i = 0; i < 10; i += 1) {
-      clock += 100;
-      await harness.behavior.callRpc("promptSuggestion", { threadId: `thr-${i}` });
-      if (i === 0) await flushMicrotasks();
-    }
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-0" });
+    await flushMicrotasks();
+    await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-stale" });
+
+    clock += 12_000;
+    const invalidationsBefore = harness.inspection.experimental_rpcInvalidations.length;
+    resolvers.shift()?.();
+    await flushMicrotasks();
 
     expect(spawnedOrder).toEqual(["thr-0"]);
-
-    // Queue holds only the 2 newest (thr-8, thr-9) and serves newest (thr-9) first.
-    resolvers.shift()?.();
-    await flushMicrotasks();
-    expect(spawnedOrder).toEqual(["thr-0", "thr-9"]);
-
-    // Advance past the 10s freshness window before thr-9 completes: skimmed thr-8 must be skipped.
-    clock += 12_000;
-    resolvers.shift()?.();
-    await flushMicrotasks();
-    expect(spawnedOrder).toEqual(["thr-0", "thr-9"]);
+    expect(
+      harness.inspection.experimental_rpcInvalidations.slice(invalidationsBefore),
+    ).toContainEqual([promptSuggestionTag("thr-stale")]);
   });
 
   it("holds the single-process slot until the aborted child closes, including across clearAll", async () => {
@@ -479,6 +506,45 @@ describe("registerPromptSuggestions", () => {
     expect(await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" })).toEqual({
       suggestion: { threadId: "thr-1", turnKey: "6", text: "Run the test suite" },
     });
+  });
+
+  it("caps aborted retries at one retry per turnKey across repeated active→idle cycles", async () => {
+    const resolvers: Array<() => void> = [];
+    const { harness, generate } = await setupServer({
+      generator: {
+        generate: async (_ctx, { signal }) => {
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) resolve();
+            else {
+              signal.addEventListener("abort", () => resolve(), { once: true });
+              resolvers.push(resolve);
+            }
+          });
+          return { text: null };
+        },
+      },
+    });
+    await harness.behavior.setSettings({ [PROMPT_SUGGESTIONS_SETTING_KEY]: true });
+    const idleThread = makeThreadResponse({ id: "thr-1", status: "idle", parentThreadId: null });
+    const activeThread = makeThreadResponse({
+      id: "thr-1",
+      status: "active",
+      parentThreadId: null,
+    });
+
+    for (let cycle = 0; cycle < 5; cycle += 1) {
+      await harness.behavior.emitThreadEvent("thread.idle", {
+        thread: idleThread,
+        lastAssistantText: "Done with the fix.",
+      });
+      await harness.behavior.callRpc("promptSuggestion", { threadId: "thr-1" });
+      await flushMicrotasks();
+      await harness.behavior.emitThreadEvent("thread.active", { thread: activeThread });
+      await flushMicrotasks();
+    }
+
+    // Initial attempt + 1 retry = 2 runs max, even across 5 abort cycles on the same turnKey.
+    expect(generate).toHaveBeenCalledTimes(2);
   });
 
   it("invalidates all suggestion queries, clears stored assistant text on disable, and bounds LRU", async () => {

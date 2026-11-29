@@ -19,12 +19,18 @@ type ThreadSummary = PluginThreadEventPayloads["thread.idle"]["thread"];
 
 export const MAX_CACHED_SUGGESTIONS = 200;
 export const MAX_PENDING_QUEUE = 2;
+export const MAX_ABORTED_RETRIES_PER_TURN = 1;
 export const DEFAULT_REQUEST_FRESHNESS_MS = 10_000;
 const SDK_FETCH_TIMEOUT_MS = 5_000;
 
 interface ActiveRun {
   readonly threadId: string;
   readonly controller: AbortController;
+}
+
+interface AbortedRetryState {
+  readonly turnKey: string;
+  readonly count: number;
 }
 
 export interface RegisterPromptSuggestionsOptions {
@@ -78,6 +84,7 @@ class PromptSuggestionController {
   private enabled: boolean;
   private readonly cache = new Map<string, PromptSuggestion>();
   private readonly attemptedTurnKey = new Map<string, string>();
+  private readonly abortedRetries = new Map<string, AbortedRetryState>();
   private readonly recentIdleAssistantText = new Map<string, string>();
   private readonly lastRequestedAt = new Map<string, number>();
   private readonly activeThreads = new Set<string>();
@@ -131,6 +138,16 @@ class PromptSuggestionController {
     }
   }
 
+  private recordAbortedRun(threadId: string, turnKey: string) {
+    const prev = this.abortedRetries.get(threadId);
+    const nextCount = prev?.turnKey === turnKey ? prev.count + 1 : 1;
+    setLru(this.abortedRetries, threadId, { turnKey, count: nextCount }, this.maxCacheSize);
+    // Allow at most MAX_ABORTED_RETRIES_PER_TURN retry after an aborted run (initial + 1 retry).
+    if (nextCount > MAX_ABORTED_RETRIES_PER_TURN) {
+      setLru(this.attemptedTurnKey, threadId, turnKey, this.maxCacheSize);
+    }
+  }
+
   setEnabled(nextEnabled: boolean) {
     const wasEnabled = this.enabled;
     this.enabled = nextEnabled;
@@ -149,6 +166,7 @@ class PromptSuggestionController {
     if (forgetHistory) {
       this.activeThreads.delete(threadId);
       this.attemptedTurnKey.delete(threadId);
+      this.abortedRetries.delete(threadId);
       this.recentIdleAssistantText.delete(threadId);
       this.lastRequestedAt.delete(threadId);
     }
@@ -160,6 +178,7 @@ class PromptSuggestionController {
     this.activeRun?.controller.abort();
     this.cache.clear();
     this.attemptedTurnKey.clear();
+    this.abortedRetries.clear();
     this.recentIdleAssistantText.clear();
     this.lastRequestedAt.clear();
     this.staleThreads.clear();
@@ -245,6 +264,9 @@ class PromptSuggestionController {
       if (this.activeThreads.has(candidate)) continue;
       const requestedAt = this.lastRequestedAt.get(candidate);
       if (requestedAt === undefined || currentTime - requestedAt > this.requestFreshnessMs) {
+        // Invalidate the skipped thread's tag: if a composer is still mounted on it, it will
+        // re-read and re-enter with a fresh timestamp; unviewed threads cost nothing.
+        this.invalidateThread(candidate);
         continue;
       }
       return candidate;
@@ -391,9 +413,13 @@ class PromptSuggestionController {
         { signal: controller.signal },
       );
       childClosed = result.closed;
-      // An aborted run does not count as the turn's one run so compaction interrupting mid-run
-      // can retry once the thread returns to idle.
-      if (!this.isRunCurrent(threadId, controller)) return;
+      if (!this.isRunCurrent(threadId, controller)) {
+        if (this.enabled) {
+          this.recordAbortedRun(threadId, transcript.turnKey);
+        }
+        return;
+      }
+      this.abortedRetries.delete(threadId);
       setLru(this.attemptedTurnKey, threadId, transcript.turnKey, this.maxCacheSize);
       this.markEvaluated(threadId);
       if (result.text === null) return;
@@ -406,6 +432,7 @@ class PromptSuggestionController {
       this.invalidateThread(threadId);
     } catch (error) {
       if (this.isRunCurrent(threadId, controller)) {
+        this.abortedRetries.delete(threadId);
         setLru(this.attemptedTurnKey, threadId, transcript.turnKey, this.maxCacheSize);
         this.markEvaluated(threadId);
         this.bb.log.warn(

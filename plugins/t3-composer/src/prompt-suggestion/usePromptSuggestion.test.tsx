@@ -3,11 +3,14 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import type {
-  ExperimentalComposerInput,
-  ExperimentalComposerRendererApi,
-  PluginComposerScope,
+import {
+  experimental_useComposerRenderer as useComposerRenderer,
+  type ExperimentalComposerInput,
+  type ExperimentalComposerRendererApi,
+  type PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
+import { ComposerHandleProvider } from "../composer-handle";
+import { PromptBoxInternal } from "../PromptBoxInternal";
 import {
   PROMPT_SUGGESTIONS_SETTING_KEY,
   PROMPT_SUGGESTIONS_TAG,
@@ -221,7 +224,7 @@ describe("t3-composer prompt suggestion UI", () => {
     cleanup();
   });
 
-  it("makes no suggestion RPC request when setting is off or composer is disabled", async () => {
+  it("makes no suggestion RPC request when setting is off, disabled, voice-active, or compact-always", async () => {
     const off = await mountThreadComposer({ enabled: false, suggestion: sampleSuggestion });
     await waitFor(() => {
       expect(off.rendered.container.querySelector(".ProseMirror")).not.toBeNull();
@@ -254,6 +257,60 @@ describe("t3-composer prompt suggestion UI", () => {
     });
     await waitMacrotask();
     expect(disabled.rpcSpy).not.toHaveBeenCalled();
+    disabled.rendered.unmount();
+
+    const voiceActive = await mountThreadComposer({
+      enabled: true,
+      suggestion: sampleSuggestion,
+      inputOverrides: {
+        voice: {
+          state: "recording",
+          durationMs: 1200,
+          levels: [0.2, 0.5],
+          failedRecordings: [],
+          start: vi.fn(),
+          stop: vi.fn(),
+          cancel: vi.fn(),
+          retryFailed: vi.fn(),
+          dismissFailed: vi.fn(),
+        } as never,
+      },
+    });
+    await waitFor(() => {
+      expect(voiceActive.rendered.container.querySelector(".ProseMirror")).not.toBeNull();
+    });
+    await waitMacrotask();
+    expect(voiceActive.rpcSpy).not.toHaveBeenCalled();
+    voiceActive.rendered.unmount();
+
+    // Directly exercise PromptBoxInternal's isCompactLayout gate (app.tsx strips compact).
+    const compactRpcSpy = vi.fn(async () => ({ suggestion: sampleSuggestion }));
+    const scope: PluginComposerScope = { kind: "thread", threadId: "thr-1" };
+    function DirectPromptBox() {
+      const { input } = useComposerRenderer();
+      return createElement(ComposerHandleProvider, null, createElement(PromptBoxInternal, input));
+    }
+    const compactRendered = renderSlot(
+      { id: "direct-compact", component: DirectPromptBox } as never,
+      {},
+      {
+        settings: { [PROMPT_SUGGESTIONS_SETTING_KEY]: true },
+        composer: { scope, text: "" },
+        composerRenderer: makeComposerRenderer(scope, {
+          compact: { when: "always", placeholder: "Follow up" } as never,
+        }),
+        rpc: {
+          starredModels: () => ({ models: [] }),
+          inlinePrompts: () => ({ names: [] }),
+          promptSuggestion: compactRpcSpy,
+        },
+      },
+    );
+    await waitFor(() => {
+      expect(compactRendered.container.querySelector(".ProseMirror")).not.toBeNull();
+    });
+    await waitMacrotask();
+    expect(compactRpcSpy).not.toHaveBeenCalled();
   });
 
   it("shows ghost text matching app.css placeholder tokens, accepts on Tab, dismisses on accept, and ignores IME/Shift+Tab", async () => {
@@ -362,11 +419,11 @@ describe("t3-composer prompt suggestion UI", () => {
     });
   });
 
-  it("does not flash the previous turn's cached suggestion on running→idle or thread switch while refetching", async () => {
+  it("makes one RPC per transition without flashing stale data, and does not blink on unrelated refetches", async () => {
     let pendingResolve: ((value: PromptSuggestion | null) => void) | null = null;
     let calls = 0;
 
-    const { rendered, setRunning } = await mountThreadComposer({
+    const { rendered, rpcSpy, setRunning } = await mountThreadComposer({
       enabled: true,
       getSuggestion: ({ threadId }) => {
         calls += 1;
@@ -383,18 +440,34 @@ describe("t3-composer prompt suggestion UI", () => {
         "run the tests",
       );
     });
+    expect(rpcSpy).toHaveBeenCalledTimes(1);
+
+    // Unrelated background refetch (e.g. realtime reconnect) must NOT blink the visible suggestion.
+    const invalidation = rendered.experimental_invalidateRpc([promptSuggestionTag("thr-1")]);
+    await waitFor(() => {
+      expect(pendingResolve).not.toBeNull();
+    });
+    expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
+      "run the tests",
+    );
+    await act(async () => {
+      pendingResolve?.(sampleSuggestion);
+    });
+    await invalidation;
 
     // Turn starts running -> overlay hides.
     await setRunning(true);
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
 
-    // Turn finishes (running → idle): cached turn-6 suggestion must NOT flash while refetch is in flight.
+    // Turn finishes (running → idle): exactly ONE RPC fires and stale data never flashes.
+    const callsBeforeIdle = rpcSpy.mock.calls.length;
+    pendingResolve = null;
     await setRunning(false);
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
     await waitMacrotask();
+    expect(rpcSpy.mock.calls.length - callsBeforeIdle).toBe(1);
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
 
-    // Once the fresh refetch resolves with a new turnKey, the new suggestion appears.
     await act(async () => {
       pendingResolve?.({ threadId: "thr-1", turnKey: "12", text: "commit the change" });
     });
@@ -404,7 +477,7 @@ describe("t3-composer prompt suggestion UI", () => {
       );
     });
 
-    // Switch away to thr-2 and back to thr-1: stale thr-1 suggestion must NOT flash while refetching.
+    // Switch away to thr-2 and back to thr-1: exactly ONE RPC on return and no stale flash.
     await rendered.setComposerScope({ kind: "thread", threadId: "thr-2" });
     await waitFor(() => {
       expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
@@ -412,10 +485,12 @@ describe("t3-composer prompt suggestion UI", () => {
       );
     });
 
+    const callsBeforeReturn = rpcSpy.mock.calls.length;
     pendingResolve = null;
     await rendered.setComposerScope({ kind: "thread", threadId: "thr-1" });
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
     await waitMacrotask();
+    expect(rpcSpy.mock.calls.length - callsBeforeReturn).toBe(1);
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
 
     await act(async () => {

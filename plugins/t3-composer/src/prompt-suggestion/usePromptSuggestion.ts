@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { experimental_useRpcQuery as useRpcQuery, useSettings } from "@get-bb/plugin-sdk/app";
 import {
   PROMPT_SUGGESTIONS_SETTING_KEY,
@@ -136,40 +136,56 @@ export interface UsePromptSuggestionArgs {
 }
 
 /**
- * Hides cached query.data synchronously on the first frame after running→idle or a thread switch
- * until a fresh refetch settles, so a previous turn's suggestion never flashes back.
+ * Single transition gate: hides cached `query.data` synchronously on `running → idle` or a thread
+ * switch until one fresh read completes, without cancelling an already in-flight TanStack fetch
+ * and without blinking an already-visible suggestion during unrelated background refetches.
  */
 function useAwaitingFreshSuggestion(
   threadId: string | null,
   isRunning: boolean,
   queryEnabled: boolean,
+  isFetching: boolean,
   refetch: () => Promise<void>,
 ): boolean {
-  const transitionKey = `${threadId ?? ""}:${isRunning ? "1" : "0"}`;
-  const [settledKey, setSettledKey] = useState<string | null>(null);
-  const [prev, setPrev] = useState({ threadId, isRunning });
+  const [transition, setTransition] = useState({
+    threadId,
+    isRunning,
+    id: 0,
+    settledId: 0,
+  });
+  const observedFetchIdRef = useRef(0);
 
-  let awaiting = settledKey !== null && settledKey !== transitionKey;
-  if (prev.threadId !== threadId || prev.isRunning !== isRunning) {
-    const returnedToIdle = prev.isRunning && !isRunning;
-    const switchedThread = prev.threadId !== null && prev.threadId !== threadId;
-    setPrev({ threadId, isRunning });
-    if (returnedToIdle || switchedThread) {
-      setSettledKey("");
-      awaiting = true;
-    }
+  let currentId = transition.id;
+  if (transition.threadId !== threadId || transition.isRunning !== isRunning) {
+    const returnedToIdle = transition.isRunning && !isRunning;
+    const switchedThread = transition.threadId !== null && transition.threadId !== threadId;
+    currentId = returnedToIdle || switchedThread ? transition.id + 1 : transition.id;
+    setTransition({ threadId, isRunning, id: currentId, settledId: transition.settledId });
   }
+
+  const awaiting = currentId !== transition.settledId;
 
   useEffect(() => {
     if (!queryEnabled || !awaiting) return;
+    if (isFetching) {
+      observedFetchIdRef.current = currentId;
+      return;
+    }
+    if (observedFetchIdRef.current === currentId) {
+      setTransition((prev) => (prev.id === currentId ? { ...prev, settledId: currentId } : prev));
+      return;
+    }
+    observedFetchIdRef.current = currentId;
     let cancelled = false;
     void refetch().finally(() => {
-      if (!cancelled) setSettledKey(transitionKey);
+      if (!cancelled) {
+        setTransition((prev) => (prev.id === currentId ? { ...prev, settledId: currentId } : prev));
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [awaiting, queryEnabled, refetch, transitionKey]);
+  }, [awaiting, currentId, isFetching, queryEnabled, refetch]);
 
   return awaiting;
 }
@@ -195,6 +211,7 @@ export function usePromptSuggestion(args: UsePromptSuggestionArgs): {
     threadId,
     args.isRunning,
     queryEnabled,
+    query.isFetching,
     query.refetch,
   );
 
@@ -204,8 +221,7 @@ export function usePromptSuggestion(args: UsePromptSuggestionArgs): {
     () => new Set<string>(),
   );
 
-  const candidate =
-    enabled && !awaitingFreshFetch && !query.isFetching ? (query.data?.suggestion ?? null) : null;
+  const candidate = enabled && !awaitingFreshFetch ? (query.data?.suggestion ?? null) : null;
 
   const offered = offeredPromptSuggestion(candidate, {
     enabled,

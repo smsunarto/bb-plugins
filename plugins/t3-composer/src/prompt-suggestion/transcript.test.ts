@@ -29,6 +29,8 @@ function turnRequested(
   seq: number,
   text: string,
   extra: {
+    requestId?: string;
+    retryOfRequestId?: string;
     initiator?: "user" | "agent" | "system";
     originPluginId?: string;
     senderThreadId?: string | null;
@@ -45,6 +47,8 @@ function turnRequested(
     data: {
       type: "client/turn/requested",
       threadId: "thr-1",
+      requestId: extra.requestId ?? `req-${seq}`,
+      ...(extra.retryOfRequestId !== undefined ? { retryOfRequestId: extra.retryOfRequestId } : {}),
       input:
         extra.input ??
         (text.length > 0 ? [{ type: "text", text }] : [{ type: "image", url: "https://x/a.png" }]),
@@ -188,6 +192,45 @@ describe("inspectPromptSuggestionTurn and buildPromptSuggestionTranscript", () =
       turnCompleted(4),
     );
     expect(inspectPromptSuggestionTurn(unlabeledSystemTurn)).toEqual({ status: "ineligible" });
+  });
+
+  it("resolves auto-retried turns through retryOfRequestId (allows user retries, excludes agent retries)", () => {
+    const retriedUserTurn = desc(
+      turnRequested(1, "turn 1"),
+      turnCompleted(2),
+      turnRequested(3, "fix the flaky retry test", { requestId: "req-user-1", initiator: "user" }),
+      turnCompleted(4, "failed"),
+      turnRequested(5, "fix the flaky retry test", {
+        requestId: "req-retry-1",
+        retryOfRequestId: "req-user-1",
+        initiator: "system",
+        senderThreadId: null,
+      }),
+      turnCompleted(6),
+    );
+    expect(inspectPromptSuggestionTurn(retriedUserTurn)).toEqual({
+      status: "ready",
+      turn: { turnKey: "6", lastUserMessage: "fix the flaky retry test" },
+    });
+
+    const retriedAgentTurn = desc(
+      turnRequested(1, "turn 1"),
+      turnCompleted(2),
+      turnRequested(3, "agent tell", {
+        requestId: "req-agent-1",
+        initiator: "agent",
+        senderThreadId: "thr-captain",
+      }),
+      turnCompleted(4, "failed"),
+      turnRequested(5, "agent tell", {
+        requestId: "req-retry-2",
+        retryOfRequestId: "req-agent-1",
+        initiator: "system",
+        senderThreadId: null,
+      }),
+      turnCompleted(6),
+    );
+    expect(inspectPromptSuggestionTurn(retriedAgentTurn)).toEqual({ status: "ineligible" });
   });
 
   it("omits agent-only input blocks from the user message", () => {
