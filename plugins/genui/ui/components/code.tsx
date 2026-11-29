@@ -1,7 +1,7 @@
 // Code, file snippets, diffs and diagrams drawn by BB's own viewers, so they
 // carry the user's code theme, highlighting and gutters exactly like code
 // elsewhere in BB.
-import { type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   experimental_Diff as HostDiff,
@@ -24,6 +24,7 @@ import { usePanZoom } from "./viewer";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { ShareActionButton } from "../share";
 import { IconButton } from "./iconButton";
 
 /** Language names models write → the file extension BB detects languages by. */
@@ -136,8 +137,18 @@ export function Code({ props }: { props: Props }) {
   const code = text(props.code);
   const language = optionalText(props.language)?.trim().toLowerCase() || null;
   const extension = language === null ? "txt" : (EXTENSIONS[language] ?? language.replace(/[^a-z0-9]/g, "")) || "txt";
+  const sharePayload = useMemo(() => ({ title: language ?? "code", text: code }), [language, code]);
   return (
-    <CodeFrame caption={<span className="truncate">{language ?? "code"}</span>} actions={<CopyButton code={code} />} lines={code.split("\n").length}>
+    <CodeFrame
+      caption={<span className="truncate">{language ?? "code"}</span>}
+      actions={
+        <span className="flex shrink-0 items-center gap-1">
+          <ShareActionButton label="Share code" tooltip="Share code" payload={sharePayload} />
+          <CopyButton code={code} />
+        </span>
+      }
+      lines={code.split("\n").length}
+    >
       <SourceView content={code} path={viewerPath(`snippet.${extension}`, code)} />
     </CodeFrame>
   );
@@ -157,6 +168,11 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
   // The range asked for, until the lines on screen (clamped to the file and the line cap) replace it.
   const asked = to !== null ? `L${from}–${to}` : requestedFrom !== null ? `L${from}+` : null;
   const label = asked === null ? path : `${path} ${asked}`;
+  const snippetCode = shown.status === "ready" ? shown.code : null;
+  const sharePayload = useMemo(
+    () => (snippetCode === null ? null : { title: label, text: snippetCode }),
+    [label, snippetCode],
+  );
   let range = asked;
   /** How many lines the viewer draws, for the height it holds while loading; null while unknown. */
   let lines: number | null = null;
@@ -211,7 +227,16 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
               <Icon name="FileText" className="size-3.5" />
             </IconButton>
           )}
-          {shown.status === "ready" ? <CopyButton code={shown.code} /> : null}
+          {shown.status === "ready" ? (
+            <>
+              <ShareActionButton
+                label={`Share ${label}`}
+                tooltip="Share code"
+                payload={sharePayload}
+              />
+              <CopyButton code={shown.code} />
+            </>
+          ) : null}
         </span>
       }
     >

@@ -363,15 +363,20 @@ export function buildPreviewSrcdoc(config: Pick<AppConfig, "theme" | "motionOff"
   ].join("\n");
 }
 
-/** The downloaded file's name: the document's <title>, else app.html. */
-export function appFileName(html: string): string {
+/** The document's cleaned `<title>` text, or "" when absent. */
+export function appTitle(html: string): string {
   const title = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html)?.[1] ?? "";
-  const name = title
+  return title
     .replace(/&[a-z0-9#]+;/gi, " ")
     .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 80)
     .trim();
+}
+
+/** The downloaded file's name: the document's <title>, else app.html. */
+export function appFileName(html: string): string {
+  const name = appTitle(html);
   return name === "" ? "app.html" : `${name}.html`;
 }

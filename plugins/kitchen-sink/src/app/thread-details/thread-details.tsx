@@ -1,17 +1,30 @@
 import {
+  experimental_DetailRow as DetailRow,
   experimental_ThreadContextCardRow as CardRow,
   experimental_copyToClipboard as copyToClipboard,
   experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
   useSdk,
   type ExperimentalThreadContextCardProps,
+  type ExperimentalThreadInfoProps,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import {
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { toast } from "sonner";
 
 import type { ProjectScript, ProjectScriptEdit } from "../../shared/thread-details.ts";
+import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
+import { ShareButton, ShareIcon, useShareAction } from "../components/ui/share-button.tsx";
+import { canShare } from "../lib/native-shell.ts";
+import { threadSharePayload } from "../lib/share-thread.ts";
 import { queryClient } from "../query.ts";
 import { queryKey, useRpcMutation as usePluginMutation, useRpcQuery } from "../rpc.ts";
 import { MenuItem, MenuLabel, MenuSeparator, RowMenu } from "./rows.tsx";
@@ -108,6 +121,7 @@ function Workspace({ threadId, projectId }: CardProps) {
           }
         />
       ) : null}
+      <ShareThreadRow thread={thread} />
     </>
   );
 }
@@ -248,6 +262,53 @@ function MachineRow({
   );
 }
 
+/** Thread Info panel row (`i` tab, visible on phone and desktop) for sharing the thread's URL. */
+export function ShareThreadInfoRow(props: ExperimentalThreadInfoProps) {
+  const available = useMemo(() => canShare(), []);
+  if (!available) return null;
+  return <ShareThreadInfoRowContent {...props} />;
+}
+
+function ShareThreadInfoRowContent({ threadId }: ExperimentalThreadInfoProps) {
+  const { thread } = useSidebarThread(threadId);
+  const payload = useMemo(
+    () => threadSharePayload({ href: thread?.href, title: thread?.displayTitle }),
+    [thread?.href, thread?.displayTitle],
+  );
+  if (payload === null) return null;
+  return (
+    <DetailRow icon="Link" label="Link">
+      <ShareButton
+        payload={payload}
+        variant="plain"
+        size="sm"
+        iconPosition="end"
+        iconClassName="size-3.5 shrink-0 text-muted-foreground max-md:pointer-coarse:size-4"
+        className="h-auto min-w-0 justify-start gap-1.5 border-0 px-0 py-0 text-left text-[length:inherit] font-normal leading-[inherit] text-foreground hover:text-foreground/80 max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:-my-2.5 max-md:pointer-coarse:py-2"
+      >
+        <span className="truncate">Share thread link</span>
+      </ShareButton>
+    </DetailRow>
+  );
+}
+
+function ShareThreadRow({ thread }: { thread: PluginSidebarThread }) {
+  const payload = useMemo(
+    () => threadSharePayload({ href: thread.href, title: thread.displayTitle }),
+    [thread.href, thread.displayTitle],
+  );
+  const onShare = useShareAction(payload);
+  if (onShare === null || payload === null) return null;
+  return (
+    <CardRow
+      leading={<ShareIcon className="size-3.5 shrink-0 max-md:pointer-coarse:size-4" />}
+      label="Share thread link"
+      title={payload.url}
+      onClick={onShare}
+    />
+  );
+}
+
 function ScriptsRow({
   threadId,
   scripts: state,
@@ -264,16 +325,24 @@ function ScriptsRow({
   onEdit(script: ProjectScript | null): void;
 }) {
   const terminal = useThreadTerminal(threadId);
+  const isCoarse = usePointerCoarse();
   if (state.state === "loading") return <CardRow icon="Play" label="Loading scripts…" />;
   if (state.state === "failed") {
     return (
-      <CardRow
-        icon="Play"
-        label={<Muted>Scripts unavailable</Muted>}
-        title={state.message}
-        trailing="Retry"
-        onClick={state.retry}
-      />
+      <>
+        <CardRow
+          icon="Play"
+          label={<Muted>Scripts unavailable</Muted>}
+          title={state.message}
+          trailing="Retry"
+          onClick={state.retry}
+        />
+        {isCoarse && state.message ? (
+          <p className="m-0 whitespace-normal break-words pb-1 pl-7 pr-2 text-[11px] leading-4 text-muted-foreground">
+            {state.message}
+          </p>
+        ) : null}
+      </>
     );
   }
   const { scripts } = state;

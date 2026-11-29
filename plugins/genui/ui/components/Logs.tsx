@@ -28,6 +28,7 @@ import {
 } from "../../core/logs";
 import { workspacePath, type AnsiColor } from "../../core/test-results";
 import { CardDepthContext, useUiRuntime } from "../runtime";
+import { ShareActionButton } from "../share";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { finiteNumber, formatNumber, optionalText, type Props } from "../values";
 import { ReportFrame, acceptStrings, useWorkspaceRoot } from "./codeHealthKit";
@@ -381,6 +382,8 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
     setCurrent(0);
   };
 
+  const allText = useMemo(() => output.lines.map((line) => line.text).join("\n"), [output.lines]);
+  const sharePayload = useMemo(() => ({ title: command ?? "Logs", text: allText }), [command, allText]);
   const currentRow = matches.length > 0 ? matches[Math.min(current, matches.length - 1)] : null;
   const earlier = range.start;
   const later = rows.length - end;
@@ -448,10 +451,15 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
                   <Icon name="TextWrap" />
                 </Toggle>
               </WithTooltip>
+              <ShareActionButton
+                label="Share all of the output"
+                tooltip="Share all"
+                payload={sharePayload}
+              />
               <IconButton
                 label="Copy all of the output"
                 tooltip="Copy all"
-                onClick={() => void run([{ kind: "action", type: "copy", text: output.lines.map((line) => line.text).join("\n") }])}
+                onClick={() => void run([{ kind: "action", type: "copy", text: allText }])}
               >
                 <Icon name="Copy" className="size-3.5" />
               </IconButton>

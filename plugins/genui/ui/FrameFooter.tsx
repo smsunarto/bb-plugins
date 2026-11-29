@@ -2,11 +2,12 @@
 // a footer naming the example, with Source, Copy and Open. Source opens the
 // spec with numbered lines in BB's code viewer, the files it reads, and its
 // diagnostics. Chat replies show no chrome under a UI.
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { CompactButton } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icon";
+import { ShareIcon, useShareAction } from "@/components/ui/share-button";
 import { cn } from "@/lib/utils";
 import type { Diagnostic } from "../core/types";
 import { SourceView, viewerPath } from "./components/code";
@@ -104,6 +105,11 @@ export function GalleryFooter({
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const { copied, copy } = useCopy(() => source, SOURCE_COPY);
+  const sharePayload = useMemo(
+    () => ({ title: exampleTitle(example), text: source }),
+    [example, source],
+  );
+  const onShare = useShareAction(sharePayload);
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
     <div
@@ -150,6 +156,14 @@ export function GalleryFooter({
               <span className={ACTION_LABEL}>Copy</span>
             </CompactButton>
           </WithTooltip>
+          {onShare !== null ? (
+            <WithTooltip tip="Share the source">
+              <CompactButton variant="ghost" size="xs" onClick={onShare} className={ACTION}>
+                <ShareIcon className="size-3.5" />
+                <span className={ACTION_LABEL}>Share</span>
+              </CompactButton>
+            </WithTooltip>
+          ) : null}
           {example.open === null ? null : (
             <WithTooltip tip="Show this example alone">
               <CompactButton variant="ghost" size="xs" onClick={example.open} className={ACTION}>

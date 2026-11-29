@@ -962,6 +962,21 @@
           "type": "registry:ui"
         }
       ]
+    },
+    {
+      "name": "share-button",
+      "type": "registry:ui",
+      "description": "Shared native Share glyph, useShareAction hook, and kit Button wrapper that fits payloads to mobile bridge limits once and hides when sharing is unavailable or empty.",
+      "registryDependencies": [
+        "@bb-plugins/native-shell"
+      ],
+      "docs": "Imports the plugin's `button` from @bb-plugins/ui; add @bb-plugins/button only to a plugin that lacks it, since a plugin's copy may export extra helpers.",
+      "files": [
+        {
+          "path": "registry/components/ui/share-button.tsx",
+          "type": "registry:ui"
+        }
+      ]
     }
   ]
 }

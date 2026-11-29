@@ -38,6 +38,18 @@
   font-size: 0.75rem;
   color: var(--muted-foreground);
 }
+.rpiv-todo-scroll-cue {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 1.5rem;
+  pointer-events: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 0.125rem;
+  background: linear-gradient(to top, var(--popover), transparent);
+}
 @media (prefers-reduced-motion: reduce) {
   .rpiv-todo-chevron,
   .rpiv-todo-body {

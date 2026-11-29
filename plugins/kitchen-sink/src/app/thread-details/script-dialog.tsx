@@ -7,6 +7,7 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "../components/ui/dialog.tsx";
@@ -49,7 +50,7 @@ export function ScriptDialog({
         // The card that opened it has already closed, so focus returns to its menu trigger.
         onCloseAutoFocus={(event) => event.preventDefault()}
         onAfterCloseAutoFocus={() => returnFocus.current?.focus()}
-        className="w-[min(28rem,calc(100vw-2rem))] gap-3 p-4"
+        className="w-full gap-3 p-4 md:w-[min(28rem,calc(100vw-2rem))]"
       >
         <DialogHeader>
           <DialogTitle>{script ? "Edit project script" : "Add project script"}</DialogTitle>
@@ -89,13 +90,13 @@ export function ScriptDialog({
               }}
             />
           </Field>
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <DialogFooter className="flex-wrap items-stretch sm:flex-row sm:items-center sm:justify-end">
             {script ? (
               <Button
                 type="button"
                 variant="destructive"
                 size="sm"
-                className="me-auto"
+                className="pointer-coarse:min-h-11 sm:me-auto"
                 disabled={pending}
                 onClick={onDelete}
               >
@@ -103,14 +104,19 @@ export function ScriptDialog({
               </Button>
             ) : null}
             <DialogClose asChild>
-              <Button type="button" variant="ghost" size="sm">
+              <Button type="button" variant="ghost" size="sm" className="pointer-coarse:min-h-11">
                 Cancel
               </Button>
             </DialogClose>
-            <Button type="submit" size="sm" disabled={!valid || pending}>
+            <Button
+              type="submit"
+              size="sm"
+              className="pointer-coarse:min-h-11"
+              disabled={!valid || pending}
+            >
               {pending ? "Saving…" : "Save"}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>

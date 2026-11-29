@@ -8,7 +8,7 @@ import {
   useSettings,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   rpivTodoContract,
   RPIV_TODO_CHANNEL,
@@ -18,6 +18,7 @@ import {
 } from "../../shared/rpiv-todo.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { Button } from "../components/ui/button.tsx";
+import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
 import { Item } from "../components/ui/item.tsx";
 import { Spinner } from "../components/ui/spinner.tsx";
 import { CheckIcon, ChevronDownIcon, ListTodoIcon, SquareIcon } from "./icons.tsx";
@@ -44,7 +45,118 @@ function StatusGlyph({ status }: { status: TodoItem["status"] }) {
   return <SquareIcon className="rpiv-todo-icon text-muted-foreground" />;
 }
 
-function TodoRow({ item }: { item: TodoItem }) {
+function useScrollHint(listEl: HTMLUListElement | null, enabled: boolean) {
+  const [canScrollDown, setCanScrollDown] = useState(false);
+
+  const sync = useCallback(() => {
+    if (!listEl || !enabled) {
+      setCanScrollDown(false);
+      return;
+    }
+    setCanScrollDown(listEl.scrollTop + listEl.clientHeight < listEl.scrollHeight - 2);
+  }, [listEl, enabled]);
+
+  useEffect(() => {
+    if (!listEl || !enabled || typeof ResizeObserver === "undefined") return;
+    const frame = requestAnimationFrame(sync);
+    const observer = new ResizeObserver(sync);
+    observer.observe(listEl);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [listEl, enabled, sync]);
+
+  return { canScrollDown: enabled && canScrollDown, sync };
+}
+
+function CoarseTodoRow({ item, onExpandChange }: { item: TodoItem; onExpandChange?: () => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const [truncated, setTruncated] = useState(false);
+  const [primaryEl, setPrimaryEl] = useState<HTMLSpanElement | null>(null);
+  const [secondaryEl, setSecondaryEl] = useState<HTMLSpanElement | null>(null);
+  const active = item.status === "in_progress";
+  const current = active && item.activeForm ? item.activeForm : null;
+  const contentKey = `${item.status}\0${item.text}\0${current ?? ""}`;
+
+  useEffect(() => {
+    if (expanded || contentKey === "") return;
+    const measure = () => {
+      setTruncated(
+        (primaryEl !== null && primaryEl.scrollWidth > primaryEl.clientWidth + 1) ||
+          (secondaryEl !== null && secondaryEl.scrollWidth > secondaryEl.clientWidth + 1),
+      );
+    };
+    const frame = requestAnimationFrame(measure);
+    if (typeof ResizeObserver === "undefined") return () => cancelAnimationFrame(frame);
+    const observer = new ResizeObserver(measure);
+    if (primaryEl) observer.observe(primaryEl);
+    if (secondaryEl) observer.observe(secondaryEl);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [expanded, primaryEl, secondaryEl, contentKey]);
+
+  const canToggle = truncated || expanded;
+  const wrapClass = expanded ? "whitespace-normal break-words" : "truncate";
+  return (
+    <Item asChild size="inline" className="min-w-0 gap-0 py-0">
+      <li>
+        <Button
+          type="button"
+          variant="plain"
+          size="sm"
+          aria-expanded={canToggle ? expanded : undefined}
+          {...KEEP_COMPOSER_FOCUS}
+          onClick={() => {
+            if (!canToggle) return;
+            setExpanded((open) => !open);
+            if (onExpandChange) requestAnimationFrame(onExpandChange);
+          }}
+          className={`h-auto min-h-11 w-full min-w-0 justify-start gap-2 rounded-sm border-0 px-0 py-1 text-left text-xs font-normal ${
+            expanded ? "items-start whitespace-normal" : "items-center"
+          } ${canToggle ? "cursor-pointer" : "cursor-default"}`}
+        >
+          <StatusGlyph status={item.status} />
+          <span
+            className={`min-w-0 flex-1 text-left text-xs ${active ? "text-foreground" : "text-muted-foreground"}`}
+          >
+            <span ref={setPrimaryEl} className={`block ${wrapClass}`}>
+              #{item.id} {item.text}
+            </span>
+            {current ? (
+              <span
+                ref={setSecondaryEl}
+                className={`mt-1 block text-muted-foreground ${wrapClass}`}
+              >
+                {current}
+              </span>
+            ) : null}
+          </span>
+          {canToggle ? (
+            <ChevronDownIcon
+              className={`rpiv-todo-icon rpiv-todo-chevron shrink-0 text-muted-foreground${
+                expanded ? " rpiv-todo-chevron-open mt-0.5" : ""
+              }`}
+            />
+          ) : null}
+        </Button>
+      </li>
+    </Item>
+  );
+}
+
+function TodoRow({
+  item,
+  isCoarse,
+  onExpandChange,
+}: {
+  item: TodoItem;
+  isCoarse: boolean;
+  onExpandChange?: () => void;
+}) {
+  if (isCoarse) return <CoarseTodoRow item={item} onExpandChange={onExpandChange} />;
   const active = item.status === "in_progress";
   const current = active && item.activeForm ? item.activeForm : null;
   const title = current ? `${item.text} — ${current}` : item.text;
@@ -53,7 +165,7 @@ function TodoRow({ item }: { item: TodoItem }) {
       <li>
         <StatusGlyph status={item.status} />
         <span
-          className={`min-w-0 flex-1 text-xs ${active ? "text-foreground" : "text-muted-foreground"}`}
+          className={`min-w-0 flex-1 text-left text-xs ${active ? "text-foreground" : "text-muted-foreground"}`}
           title={title}
         >
           <span className="block truncate">
@@ -65,6 +177,36 @@ function TodoRow({ item }: { item: TodoItem }) {
         </span>
       </li>
     </Item>
+  );
+}
+
+function TodoList({ items, expanded }: { items: readonly TodoItem[]; expanded: boolean }) {
+  const isCoarse = usePointerCoarse();
+  const [listEl, setListEl] = useState<HTMLUListElement | null>(null);
+  const { canScrollDown, sync: syncScrollHint } = useScrollHint(listEl, isCoarse && expanded);
+
+  return (
+    <div className="overflow-hidden bg-popover">
+      <ul
+        ref={isCoarse ? setListEl : undefined}
+        onScroll={isCoarse ? syncScrollHint : undefined}
+        className="flex max-h-40 flex-col gap-1 overflow-y-auto px-3 pb-2 pt-2"
+      >
+        {items.map((item) => (
+          <TodoRow
+            key={item.id}
+            item={item}
+            isCoarse={isCoarse}
+            onExpandChange={isCoarse ? syncScrollHint : undefined}
+          />
+        ))}
+      </ul>
+      {canScrollDown ? (
+        <div aria-hidden="true" className="rpiv-todo-scroll-cue">
+          <ChevronDownIcon className="size-3 text-muted-foreground/70" />
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -234,7 +376,7 @@ function ThreadTodoBanner({ threadId, running }: { threadId: string; running: bo
             manuallyToggled.current = true;
             setExpanded((open) => !open);
           }}
-          className={`${surface.bannerHover} flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-none px-3 py-1.5 text-xs text-foreground transition-colors max-md:pointer-coarse:min-h-11`}
+          className={`${surface.bannerHover} flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-none px-3 py-1.5 text-xs text-foreground transition-colors pointer-coarse:min-h-11`}
         >
           <ListTodoIcon className="rpiv-todo-icon" />
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
@@ -276,15 +418,9 @@ function ThreadTodoBanner({ threadId, running }: { threadId: string; running: bo
         aria-labelledby={toggleId}
         aria-hidden={!expanded}
         inert={!expanded}
-        className={`rpiv-todo-body ${expanded ? `rpiv-todo-body-open ${surface.divider}` : "rpiv-todo-body-closed"}`}
+        className={`rpiv-todo-body pointer-coarse:relative ${expanded ? `rpiv-todo-body-open ${surface.divider}` : "rpiv-todo-body-closed"}`}
       >
-        <div className="overflow-hidden bg-popover">
-          <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto px-3 pb-2 pt-2">
-            {sorted.map((item) => (
-              <TodoRow key={item.id} item={item} />
-            ))}
-          </ul>
-        </div>
+        <TodoList items={sorted} expanded={expanded} />
       </section>
     </div>
   );

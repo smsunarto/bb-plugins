@@ -10,6 +10,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../components/ui/dropdown-menu.tsx";
+import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
+import { useResponsiveOverlayBehavior } from "../components/ui/responsive-overlay.tsx";
 import {
   Tooltip,
   TooltipContent,
@@ -22,7 +24,13 @@ import {
  * the menus and buttons the card's rows carry in their `action` slot.
  */
 
-/** An icon button for a card row's `action` slot. */
+/**
+ * An icon button for a card row's `action` slot.
+ *
+ * Keeps one stable element tree across pointer changes so Radix trigger refs
+ * never remount, suppresses hover-only tooltips on coarse pointers, and enlarges
+ * to 44x44px only where bb's own rows grow (`max-md:pointer-coarse`).
+ */
 export function RowActionButton({
   icon,
   label,
@@ -31,7 +39,8 @@ export function RowActionButton({
   icon: string;
   label: string;
 }) {
-  // `props.ref` carries Radix's composed trigger ref, so it must reach the button.
+  const isCoarse = usePointerCoarse();
+
   return (
     <TooltipProvider delayDuration={200}>
       <Tooltip>
@@ -42,29 +51,35 @@ export function RowActionButton({
             tone="muted"
             aria-label={label}
             {...props}
-            className="shrink-0 max-md:pointer-coarse:size-7"
+            className="shrink-0 max-md:pointer-coarse:size-11"
           >
-            <Icon name={icon} aria-hidden className="size-3.5" />
+            <Icon name={icon} aria-hidden className="size-3.5 max-md:pointer-coarse:size-4" />
           </CompactButton>
         </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
+        {!isCoarse ? <TooltipContent>{label}</TooltipContent> : null}
       </Tooltip>
     </TooltipProvider>
   );
 }
 
-/** A card row's `action`: a chevron that opens the row's menu. */
+/** A card row's `action`: a chevron that opens the row's menu (bottom sheet on compact widths). */
 export function RowMenu({
   label,
   triggerRef,
+  open,
+  onOpenChange,
   children,
 }: {
   label: string;
   triggerRef?: Ref<HTMLButtonElement>;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
+  const { presentation } = useResponsiveOverlayBehavior();
+  const isCoarse = usePointerCoarse();
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <RowActionButton icon="ChevronDown" label={label} ref={triggerRef} />
       </DropdownMenuTrigger>
@@ -74,6 +89,14 @@ export function RowMenu({
         mobileTitle={label}
         className="max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] min-w-48 max-w-[min(20rem,calc(100vw-1rem))] overflow-y-auto"
       >
+        {presentation === "drawer" && isCoarse ? (
+          <>
+            <DropdownMenuLabel className="text-sm font-medium text-foreground">
+              {label}
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         <DropdownMenuGroup>{children}</DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>

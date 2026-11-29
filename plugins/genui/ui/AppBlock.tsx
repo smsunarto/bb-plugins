@@ -34,6 +34,7 @@ import { Frame, useBlockAnswerTarget, type AnswerTarget } from "./LiveUi";
 import { usePaneBounds } from "./paneBounds";
 import { rememberHeight, storedHeight } from "./reservedHeight";
 import { AnswersContext } from "./runtime";
+import { AppShareButton } from "./share";
 import { IconButton } from "./components/iconButton";
 import { InMessageLine, SentLine } from "./components/inputs";
 import { useAnimationsOff } from "./components/motion";
@@ -422,6 +423,7 @@ function AppFrame({
           )}
         >
           {/* Full screen, the dialog is in the top layer, above the tooltips' portal, so a native title carries each hint there. */}
+          <AppShareButton html={html} target={target} full={full} />
           <span className="inline-flex" title={full ? "Download as HTML" : undefined}>
             <IconButton label="Download as HTML" onClick={download}>
               <Icon name="Download" aria-hidden />

@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { LANGUAGE_NAMES, frameRows, memberPlaces, readTrace, relationLabel, sourcePath, type Trace, type TraceFrame, type TraceSection } from "../../core/stack-trace";
 import { commonDirectory } from "../../core/test-results";
 import { CardDepthContext, useUiRuntime } from "../runtime";
+import { ShareActionButton } from "../share";
 import { formatNumber, optionalText, type Props } from "../values";
 import { CodeExcerpt, OpenFileButton, ReportFrame, ReportPathsContext, useFileText, useShownPath, useWorkspaceRoot } from "./codeHealthKit";
 import { ErrorLine } from "./display";
@@ -267,6 +268,7 @@ function Section({
 function Header({ trace, title }: { trace: Trace; title: string | null }) {
   const fade = useEntrance<HTMLDivElement>(FADE);
   const { run } = useUiRuntime();
+  const sharePayload = useMemo(() => ({ title: title ?? "Stack trace", text: trace.raw }), [title, trace.raw]);
   const causes = trace.sections.filter((s) => s.relation === "cause" || s.relation === "context").length;
   const members = trace.sections.filter((s) => s.relation === "member").length;
   const facts = [
@@ -283,9 +285,16 @@ function Header({ trace, title }: { trace: Trace; title: string | null }) {
         {title === null ? null : <h2 className="m-0 text-[13px] font-semibold leading-5 text-foreground [overflow-wrap:anywhere]">{title}</h2>}
         <p className="m-0 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">{facts.join(" · ") || "Stack trace"}</p>
       </div>
-      <IconButton label="Copy the trace" onClick={() => void run([{ kind: "action", type: "copy", text: trace.raw }])}>
-        <Icon name="Copy" className="size-3.5" />
-      </IconButton>
+      <span className="flex shrink-0 items-center gap-1">
+        <ShareActionButton
+          label="Share the trace"
+          tooltip="Share trace"
+          payload={sharePayload}
+        />
+        <IconButton label="Copy the trace" onClick={() => void run([{ kind: "action", type: "copy", text: trace.raw }])}>
+          <Icon name="Copy" className="size-3.5" />
+        </IconButton>
+      </span>
     </div>
   );
 }

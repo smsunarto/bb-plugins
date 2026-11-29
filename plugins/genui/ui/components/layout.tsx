@@ -7,7 +7,8 @@ import { Separator } from "@/components/ui/separator";
 import { Tabs as TabsRoot, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { RenderNode, RenderNodes } from "../render";
-import { CardDepthContext } from "../runtime";
+import { CardDepthContext, useUiRuntime } from "../runtime";
+import { CardShare } from "../share";
 import { finiteNumber, list, nodes, optionalText, text, type Props } from "../values";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
 import { SourceLine } from "./source";
@@ -35,10 +36,12 @@ function CardTitle({ title, nested }: { title: string | null; nested: boolean })
  */
 export function Card({ props }: { props: Props }) {
   const depth = useContext(CardDepthContext);
+  const { threadId } = useUiRuntime();
   const rise = useEntrance<HTMLElement>(FRAME);
   const { outer, inner } = useSmoothHeight<HTMLElement, HTMLDivElement>();
   const title = optionalText(props.title);
-  const children = <RenderNodes nodes={nodes(props.children)} />;
+  const childNodes = nodes(props.children);
+  const children = <RenderNodes nodes={childNodes} />;
   if (depth > 0) {
     return (
       <CardDepthContext value={depth + 1}>
@@ -63,8 +66,13 @@ export function Card({ props }: { props: Props }) {
         )}
       >
         <div ref={inner} className="flex min-w-0 flex-col gap-4">
-          <CardTitle title={title} nested={false} />
-          {children}
+          <CardShare
+            title={title}
+            threadId={threadId}
+            heading={<CardTitle title={title} nested={false} />}
+          >
+            {children}
+          </CardShare>
         </div>
       </section>
     </CardDepthContext>
