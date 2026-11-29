@@ -1,6 +1,8 @@
+import type { TasksPreset } from "./tasks-client.ts";
+
 /**
- * A role is one row: its Tasks preset, its contract file, and the skills its
- * threads get. Every role fact lives here, so adding a role is one entry.
+ * A role is one row: its execution defaults, its contract file, and the skills
+ * its threads get. Every role fact lives here, so adding a role is one entry.
  */
 
 export const ROLES = ["implement", "review", "ship", "dream"] as const;
@@ -9,15 +11,92 @@ export type Role = (typeof ROLES)[number];
 /** Roles Captain spawns itself and marks with `pluginMetadata { role }`. */
 export const METADATA_ROLES: ReadonlySet<Role> = new Set(["ship", "dream"]);
 
-/** The Tasks preset a role dispatches with. Presets are global and shared by every Captain. */
+export type PermissionMode = "accept-edits" | "auto" | "full";
+export type EnvironmentKind = "project-default" | "new-worktree";
+
+/** Execution defaults a dispatchable role uses when spawning a crew thread. */
 export type PresetSpec = {
   name: string;
   providerId: string;
   modelId: string;
   reasoningLevel: string;
-  permissionMode: "accept-edits" | "auto" | "full";
-  environmentKind: "project-default" | "new-worktree";
+  permissionMode: PermissionMode;
+  environmentKind: EnvironmentKind;
 };
+
+/**
+ * Resolved execution settings for one role/rung spawn: permission mode,
+ * workspace kind, optional pinned machine/base branch, and optional preset
+ * instructions. Comes from `ROLE_SPECS` overlaid with any user-edited Tasks
+ * role preset (`Implement`, `Review`) or legacy rung preset.
+ */
+export type RoleExecutionDefaults = {
+  presetName: string;
+  permissionMode: PermissionMode;
+  environmentKind: EnvironmentKind;
+  baseBranch: string | null;
+  machineId: string | null;
+  instructions: string;
+};
+
+const PERMISSION_MODES: ReadonlySet<string> = new Set<PermissionMode>([
+  "accept-edits",
+  "auto",
+  "full",
+]);
+const ENVIRONMENT_KINDS: ReadonlySet<string> = new Set<EnvironmentKind>([
+  "project-default",
+  "new-worktree",
+]);
+
+function isPermissionMode(value: string | undefined): value is PermissionMode {
+  return value !== undefined && PERMISSION_MODES.has(value);
+}
+
+function isEnvironmentKind(value: string | undefined): value is EnvironmentKind {
+  return value !== undefined && ENVIRONMENT_KINDS.has(value);
+}
+
+function nonBlank(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+/**
+ * Resolve a role's execution defaults from `ROLE_SPECS`, overlaid with any
+ * matching Tasks role preset (`Implement`, `Review`) so user edits to machine,
+ * permission mode, workspace kind, base branch, or instructions keep taking
+ * effect. When the template row is absent, a legacy `Captain <Role> · N` row
+ * is used as a whole; fields are never mixed between the two, and blank
+ * strings normalize to `null`.
+ */
+export function resolveRoleDefaults(
+  role: Role,
+  presets: readonly TasksPreset[] | null,
+  rungPreset?: string,
+): RoleExecutionDefaults {
+  const spec = ROLE_SPECS[role].preset;
+  if (spec === null) throw new Error(`${role} has no execution defaults`);
+  const find = (name: string) =>
+    presets?.find((preset) => preset.name.toLowerCase() === name.toLowerCase());
+  const template = find(spec.name);
+  const source = template ?? (rungPreset === undefined ? undefined : find(rungPreset));
+  const permissionMode = isPermissionMode(source?.permissionMode)
+    ? source.permissionMode
+    : spec.permissionMode;
+  const environmentKind = isEnvironmentKind(source?.environmentKind)
+    ? source.environmentKind
+    : spec.environmentKind;
+  return {
+    presetName: spec.name,
+    permissionMode,
+    environmentKind,
+    baseBranch: nonBlank(source?.baseBranch),
+    machineId: nonBlank(source?.machineId),
+    instructions: source?.instructions?.trim() ?? "",
+  };
+}
 
 type RoleSpec = {
   label: string;

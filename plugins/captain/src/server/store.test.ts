@@ -45,6 +45,7 @@ test("migrations apply once, a second open changes nothing, and rows survive a r
     contractSent: false,
     rung: 2,
     baseBranch: "crew/x",
+    attachedAt: null,
   });
 
   // The reloaded plugin rebuilt its registry from data.db: the crew still gets its role.

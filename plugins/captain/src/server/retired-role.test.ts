@@ -33,6 +33,16 @@ async function planThread(
   const task = host.tasks.tasks.find((entry) => entry.key === key);
   if (task === undefined) throw new Error(`no task ${key}`);
   host.attach(task.id, thread, presetName);
+  host.metadata.set(`${thread} captain`, {
+    crew: {
+      captainId,
+      taskId: task.id,
+      taskKey: key,
+      role: "plan",
+      rung: 1,
+      baseBranch: null,
+    },
+  });
   const spec = JSON.stringify({ kind: "crew", captain: captainId, drive: null, role: "plan" });
   db().prepare("UPDATE crew_roles SET role = 'plan' WHERE thread_id = ?").run(thread);
   db()
@@ -114,7 +124,7 @@ describe("a retired Plan role in stored data", () => {
     const { host, captainId, as } = ctx;
     const planned = await planThread(ctx, "BBPLUGINS-2", "Plan");
     const sessions: (string | null | undefined)[] = [];
-    host.tasks.onSpawn = async () => {
+    host.spawn.onSpawn = async () => {
       const resolved = await host.harness.behavior.resolveAgentConfiguration(
         makePluginAgentConfigurationContext({
           thread: { id: planned, parentThreadId: captainId },
@@ -136,7 +146,7 @@ describe("a retired Plan role in stored data", () => {
     const planned = await planThread(ctx, "BBPLUGINS-2", "Plan");
     db().prepare("DELETE FROM crew_roles WHERE thread_id = ?").run(planned);
     const sessions: (string | null | undefined)[] = [];
-    host.tasks.onSpawn = async () => {
+    host.spawn.onSpawn = async () => {
       const resolved = await host.harness.behavior.resolveAgentConfiguration(
         makePluginAgentConfigurationContext({
           thread: { id: planned, parentThreadId: captainId },
@@ -192,7 +202,7 @@ describe("a retired Plan role in stored data", () => {
 
   test("dispatch --role Plan is refused and points to Implement", async () => {
     const { host, as } = await retiredHost();
-    const spawnsBefore = host.tasks.calls.filter((call) => call.method === "delegate").length;
+    const spawnsBefore = host.harness.inspection.sdk.callsTo("threads.spawn").length;
 
     const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Plan", "--json"]);
 
@@ -203,6 +213,6 @@ describe("a retired Plan role in stored data", () => {
         fix: 'pass --role Implement; for research or design only, say "no code" in the brief',
       },
     ]);
-    expect(host.tasks.calls.filter((call) => call.method === "delegate").length).toBe(spawnsBefore);
+    expect(host.harness.inspection.sdk.callsTo("threads.spawn").length).toBe(spawnsBefore);
   });
 });

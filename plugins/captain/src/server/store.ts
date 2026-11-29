@@ -325,11 +325,13 @@ export type CrewRole = {
   rung: number | null;
   /** The base branch dispatch gave it, so a restart starts from the same one. */
   baseBranch: string | null;
+  /** When this thread was first confirmed attached to its Tasks task; null while never attached. */
+  attachedAt: number | null;
 };
 
-/** A crew row as written: rung and base branch default to none. */
-export type CrewRoleInput = Omit<CrewRole, "rung" | "baseBranch"> &
-  Partial<Pick<CrewRole, "rung" | "baseBranch">>;
+/** A crew row as written: rung, base branch, and attached timestamp default to none. */
+export type CrewRoleInput = Omit<CrewRole, "rung" | "baseBranch" | "attachedAt"> &
+  Partial<Pick<CrewRole, "rung" | "baseBranch" | "attachedAt">>;
 
 /** A rate-limited crew thread's restart, advanced one step per pass until the Captain is woken. */
 export type Fallback = {
@@ -440,6 +442,7 @@ type CrewRoleRecord = {
   contract_sent: number;
   rung: number | null;
   base_branch: string | null;
+  attached_at: number | null;
 };
 type FallbackRecord = {
   failed_thread_id: string;
@@ -522,6 +525,14 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
   if (!adoptionColumns.some(({ name }) => name === "task_id")) {
     db.exec("ALTER TABLE pending_adoptions ADD COLUMN task_id TEXT");
   }
+  const crewColumns = db.prepare<[], { name: string }>("PRAGMA table_info(crew_roles)").all();
+  if (!crewColumns.some(({ name }) => name === "attached_at")) {
+    db.exec("ALTER TABLE crew_roles ADD COLUMN attached_at INTEGER");
+    // Pre-existing crew rows were already attached before this column existed.
+    db.exec(
+      "UPDATE crew_roles SET attached_at = COALESCE(report_due_since, 1) WHERE attached_at IS NULL",
+    );
+  }
 
   const reposOf = db.prepare<[string], RepoRecord>(
     "SELECT * FROM captain_repos WHERE captain_id = ? ORDER BY rowid",
@@ -563,6 +574,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
       contractSent: row.contract_sent === 1,
       rung: row.rung,
       baseBranch: row.base_branch,
+      attachedAt: row.attached_at,
     };
   };
   const toFallback = (row: FallbackRecord): Fallback | null => {
@@ -799,20 +811,29 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
      */
     backfillCrewRole(crew: CrewRoleInput): boolean {
       if (selectPendingAdoption.get(crew.threadId, crew.captainId) !== undefined) return false;
+      const changed = db
+        .prepare(
+          `INSERT INTO crew_roles
+             (thread_id, captain_id, role, report_due_since, contract_sent, rung, base_branch, attached_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id) DO NOTHING`,
+        )
+        .run(
+          crew.threadId,
+          crew.captainId,
+          crew.role,
+          crew.reportDueSince,
+          crew.contractSent ? 1 : 0,
+          crew.rung ?? null,
+          crew.baseBranch ?? null,
+          crew.attachedAt ?? null,
+        ).changes;
+      return changed > 0;
+    },
+    /** Record the thread's first confirmed Tasks attach; later calls leave the original timestamp. */
+    markCrewAttached(threadId: string, at: number): void {
       db.prepare(
-        `INSERT INTO crew_roles
-           (thread_id, captain_id, role, report_due_since, contract_sent, rung, base_branch)
-         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id) DO NOTHING`,
-      ).run(
-        crew.threadId,
-        crew.captainId,
-        crew.role,
-        crew.reportDueSince,
-        crew.contractSent ? 1 : 0,
-        crew.rung ?? null,
-        crew.baseBranch ?? null,
-      );
-      return true;
+        "UPDATE crew_roles SET attached_at = COALESCE(attached_at, ?) WHERE thread_id = ?",
+      ).run(at, threadId);
     },
     /** Move the report-due mark forward; a notifying comment is compared with it, never clears it. */
     setReportDue(threadId: string, at: number): void {
@@ -827,12 +848,13 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     putCrewRole(crew: CrewRoleInput): void {
       db.prepare(
         `INSERT INTO crew_roles
-           (thread_id, captain_id, role, report_due_since, contract_sent, rung, base_branch)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+           (thread_id, captain_id, role, report_due_since, contract_sent, rung, base_branch, attached_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (thread_id) DO UPDATE SET captain_id = excluded.captain_id,
            role = excluded.role, report_due_since = excluded.report_due_since,
            contract_sent = excluded.contract_sent, rung = excluded.rung,
-           base_branch = excluded.base_branch`,
+           base_branch = excluded.base_branch,
+           attached_at = COALESCE(excluded.attached_at, crew_roles.attached_at)`,
       ).run(
         crew.threadId,
         crew.captainId,
@@ -841,6 +863,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         crew.contractSent ? 1 : 0,
         crew.rung ?? null,
         crew.baseBranch ?? null,
+        crew.attachedAt ?? null,
       );
     },
     /** Record a crew rule once: a rerun with the same text returns the first. */
@@ -1300,6 +1323,17 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
         newThreadId,
         failedThreadId,
       );
+    },
+    /** Close an open fallback as blocked (e.g. its task was deleted), waking the Captain once. */
+    closeFallbackBlocked(failedThreadId: string, reason: string): void {
+      const existing = this.fallback(failedThreadId);
+      if (existing === null) return;
+      const skipped = existing.skipped.includes(reason)
+        ? existing.skipped
+        : [...existing.skipped, reason];
+      db.prepare(
+        "UPDATE fallbacks SET to_rung = NULL, to_label = NULL, skipped = ? WHERE failed_thread_id = ?",
+      ).run(JSON.stringify(skipped), failedThreadId);
     },
     setFallbackArchived(failedThreadId: string): void {
       db.prepare("UPDATE fallbacks SET archived = 1 WHERE failed_thread_id = ?").run(

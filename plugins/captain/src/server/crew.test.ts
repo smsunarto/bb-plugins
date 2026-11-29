@@ -3,7 +3,14 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { isShipApproval } from "../contract/ship.ts";
-import { captainHost, newCaptain, type CaptainHost, type FakeOptions } from "./test-host.ts";
+import {
+  captainHost,
+  crewSpawns,
+  newCaptain,
+  SERVER_HOST,
+  type CaptainHost,
+  type FakeOptions,
+} from "./test-host.ts";
 
 const run = (host: CaptainHost, argv: string[], threadId?: string) =>
   host.harness.behavior.runCli(argv, threadId === undefined ? {} : { threadId });
@@ -15,12 +22,9 @@ type Json = {
 };
 const json = (stdout: string) => JSON.parse(stdout) as Json;
 
-/** The crew thread the fake Tasks spawned last. */
+/** The crew thread Captain spawned last. */
 const lastSpawned = (host: CaptainHost) =>
   [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
-
-const delegates = (host: CaptainHost) =>
-  host.tasks.calls.filter((call) => call.method === "delegate").map((call) => call.input);
 
 /** A Captain over bb-plugins (Tasks key BBPLUGINS) with two tasks, and its presets created by `new`. */
 async function crewHost(options: FakeOptions = {}) {
@@ -66,25 +70,41 @@ async function dispatched(
 }
 
 describe("bb captain dispatch", () => {
-  test("spawns through Tasks with the Captain as parent, stuck, the role's preset, report contract and role contract", async () => {
+  test("spawns directly with the Captain as parent, stuck, the rung's execution, report contract and role contract", async () => {
     const { host, captainId, as } = await crewHost();
     const result = await as(["dispatch", "bbplugins-1", "--role", "Implement"]);
-    const implement = host.tasks.presets.find((preset) => preset.name === "Captain Implement · 1");
 
     expect(result.exitCode).toBe(0);
     const [key, threadId, role, state] = result.stdout.trim().split(/\s{2,}/u);
     expect([key, role, state]).toEqual(["BBPLUGINS-1", "Implement", "started"]);
-    expect(delegates(host)).toEqual([
-      {
-        taskId: host.tasks.tasks[0]?.id,
-        presetId: implement?.id,
+    expect(host.tasks.calls.filter((call) => call.method === "delegate")).toEqual([]);
+    expect(crewSpawns(host)).toEqual([
+      expect.objectContaining({
+        projectId: "proj_plugins",
+        environment: {
+          type: "host",
+          hostId: SERVER_HOST,
+          workspace: { type: "managed-worktree", baseBranch: { kind: "default" } },
+        },
         parentThreadId: captainId,
         senderThreadId: captainId,
         parentNotifications: "stuck",
-        reportContract: expect.stringContaining("--notify-parent"),
-        extraInstructions: expect.stringContaining("# Role: Implement"),
-      },
+        providerId: "claude-code",
+        model: "claude-opus-5-5",
+        reasoningLevel: "high",
+        permissionMode: "full",
+        title: "BBPLUGINS-1 · Render PR images",
+        prompt: expect.stringMatching(/--notify-parent[\s\S]*# Role: Implement/u),
+        origin: "plugin",
+        originPluginId: "captain",
+      }),
     ]);
+    expect(host.tasks.calls.find((call) => call.method === "taskThreadsAttach")?.input).toEqual({
+      taskId: host.tasks.tasks[0]?.id,
+      threadId,
+      presetName: "Captain Implement · 1",
+    });
+    expect(host.tasks.tasks[0]?.status).toBe("in_progress");
     expect(host.server.store.crewRole(threadId ?? "")).toEqual({
       threadId,
       captainId,
@@ -93,40 +113,22 @@ describe("bb captain dispatch", () => {
       contractSent: true,
       rung: 1,
       baseBranch: null,
+      attachedAt: host.now(),
     });
     expect(host.pushes).toEqual([
       { method: "threadNotifications.set", input: { threadId, level: "input-only" } },
     ]);
   });
 
-  test("a Tasks that refuses senderThreadId still starts the thread: one retry without it", async () => {
-    const { host, captainId, as } = await crewHost();
-    host.tasks.delegateMode = "no-sender";
-
-    const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-
-    expect(result.exitCode).toBe(0);
-    expect(json(result.stdout).results[0]).toMatchObject({
-      state: "started",
-      thread: lastSpawned(host),
-    });
-    const [first, retry] = delegates(host);
-    expect(delegates(host)).toHaveLength(2);
-    expect(first).toMatchObject({ parentThreadId: captainId, senderThreadId: captainId });
-    expect(retry).toEqual({ ...(first as object), senderThreadId: undefined });
-    expect(retry).not.toHaveProperty("senderThreadId");
-    expect([...host.threads.keys()].filter((id) => id.startsWith("thr_crew"))).toHaveLength(1);
-  });
-
-  test("any other Tasks refusal is not retried", async () => {
+  test("a spawn refusal is not retried", async () => {
     const { host, as } = await crewHost();
-    host.tasks.delegateMode = "refuse";
+    host.spawn.mode = "refuse";
 
     const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
 
     expect(result.exitCode).toBe(1);
     expect(json(result.stdout).results[0]).toMatchObject({ state: "failed" });
-    expect(delegates(host)).toHaveLength(1);
+    expect(crewSpawns(host)).toHaveLength(1);
   });
 
   test("crew stay agent-facing: neither dispatch nor a reload marks them for GenUI", async () => {
@@ -167,7 +169,7 @@ describe("bb captain dispatch", () => {
         fix: "bb captain repo add <project> --tasks RAMP",
       },
     ]);
-    expect(delegates(host)).toHaveLength(0);
+    expect(crewSpawns(host)).toHaveLength(0);
   });
 
   test("refuses Implement and Review in one call, and roles that are not dispatched", async () => {
@@ -180,7 +182,7 @@ describe("bb captain dispatch", () => {
     expect(both.stderr).toContain("dispatch --role Implement first, then --role Review");
     expect(ship.exitCode).toBe(1);
     expect(ship.stderr).toContain("Ship is not started through dispatch");
-    expect(delegates(host)).toHaveLength(0);
+    expect(crewSpawns(host)).toHaveLength(0);
   });
 
   test("Review starts from its Implement thread's worktree branch; --base-branch overrides it", async () => {
@@ -201,12 +203,25 @@ describe("bb captain dispatch", () => {
     expect(review.exitCode).toBe(0);
     expect(override.exitCode).toBe(0);
     expect(branch).toMatch(/^crew\//u);
-    expect(delegates(host).slice(1)).toEqual([
+    expect(crewSpawns(host).slice(1)).toEqual([
       expect.objectContaining({
-        baseBranch: branch,
-        extraInstructions: expect.stringContaining("# Role: Review"),
+        environment: {
+          type: "host",
+          hostId: SERVER_HOST,
+          workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: branch } },
+        },
+        prompt: expect.stringContaining("# Role: Review"),
       }),
-      expect.objectContaining({ baseBranch: "scott/sidebar" }),
+      expect.objectContaining({
+        environment: {
+          type: "host",
+          hostId: SERVER_HOST,
+          workspace: {
+            type: "managed-worktree",
+            baseBranch: { kind: "named", name: "scott/sidebar" },
+          },
+        },
+      }),
     ]);
   });
 
@@ -253,7 +268,7 @@ describe("bb captain dispatch", () => {
         ],
       }),
     ]);
-    expect(delegates(host)).toHaveLength(0);
+    expect(crewSpawns(host)).toHaveLength(0);
   });
 
   test("a rerun reports the live thread as exists; --again starts another", async () => {
@@ -272,7 +287,7 @@ describe("bb captain dispatch", () => {
 
     expect(json(again.stdout).results[0]).toMatchObject({ state: "exists", thread: first });
     expect(json(forced.stdout).results[0]).toMatchObject({ state: "started" });
-    expect(delegates(host)).toHaveLength(2);
+    expect(crewSpawns(host)).toHaveLength(2);
   });
 
   test("two dispatches of one task at once start one thread", async () => {
@@ -285,12 +300,12 @@ describe("bb captain dispatch", () => {
 
     const states = [one, two].map((result) => json(result.stdout).results[0]?.["state"]);
     expect(states.sort()).toEqual(["exists", "started"]);
-    expect(delegates(host)).toHaveLength(1);
+    expect(crewSpawns(host)).toHaveLength(1);
   });
 
-  test("on a deadline it finds the thread Tasks started, and records it", async () => {
+  test("on a deadline it finds the thread Tasks attached, and records it", async () => {
     const { host, captainId, as } = await crewHost({ tasksDeadlineMs: 50 });
-    host.tasks.delegateMode = "hang";
+    host.tasks.attachMode = "hang";
 
     const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
 
@@ -303,30 +318,41 @@ describe("bb captain dispatch", () => {
 
   test("a deadline with no thread on the task yet fails; the retry finds the late thread as exists", async () => {
     const { host, captainId, as } = await crewHost({ tasksDeadlineMs: 50 });
-    host.tasks.delegateMode = "hang-unattached";
+    host.tasks.attachMode = "hang-unattached";
 
     const first = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
     const late = lastSpawned(host);
     const roleAfterFailure = host.server.store.crewRole(late);
-    // Tasks attaches the thread after its spawn returned late.
+    // Tasks attaches the thread after its attach call timed out.
     host.attach(host.tasks.tasks[0]?.id ?? "", late, "Implement");
-    host.tasks.delegateMode = "ok";
+    host.tasks.attachMode = "ok";
     const retry = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
 
     expect(first.exitCode).toBe(1);
     expect(json(first.stdout).results[0]).toMatchObject({ state: "failed" });
     expect(first.stdout).toContain("a thread that started late reports exists");
-    expect(roleAfterFailure).toBeNull();
+    expect(roleAfterFailure).toMatchObject({
+      captainId,
+      role: "implement",
+      rung: 1,
+      baseBranch: null,
+    });
     expect(json(retry.stdout).results[0]).toMatchObject({ state: "exists", thread: late });
-    expect(delegates(host)).toHaveLength(1);
-    // The retry backfilled what the failed dispatch never wrote.
-    expect(host.server.store.crewRole(late)).toMatchObject({ captainId, role: "implement" });
+    expect(crewSpawns(host)).toHaveLength(1);
+    // The retry kept the durable role record and moved the task to in_progress.
+    expect(host.server.store.crewRole(late)).toMatchObject({
+      captainId,
+      role: "implement",
+      rung: 1,
+      baseBranch: null,
+    });
+    expect(host.tasks.tasks[0]?.status).toBe("in_progress");
   });
 
-  test("a session built before Tasks answers gets the pending role; the entry is gone afterwards", async () => {
+  test("a session built before spawn returns gets the pending role; the entry is gone afterwards", async () => {
     const { host, captainId, as } = await crewHost();
     const firstSessions: (string | null | undefined)[] = [];
-    host.tasks.onSpawn = async (threadId) => {
+    host.spawn.onSpawn = async (threadId) => {
       const resolved = await host.harness.behavior.resolveAgentConfiguration(
         makePluginAgentConfigurationContext({
           thread: { id: threadId, parentThreadId: captainId },
@@ -354,9 +380,9 @@ describe("bb captain dispatch", () => {
     let first: string | null = null;
     const pending: { second?: ReturnType<typeof as> } = {};
     const firstSessions: { skills: unknown; instructions: string | null | undefined }[] = [];
-    host.tasks.onSpawn = async (threadId) => {
+    host.spawn.onSpawn = async (threadId) => {
       if (first === null) {
-        // Review A's child exists, A's delegate has not returned: start Review B now.
+        // Review A's child exists, A's spawn has not returned: start Review B now.
         first = threadId;
         pending.second = as(["dispatch", "BBPLUGINS-2", "--role", "Review"]);
         await pending.second;
@@ -387,7 +413,7 @@ describe("bb captain dispatch", () => {
     expect(result.stdout).toBe(
       "BBPLUGINS-1  -  Implement  planned  rung 1 claude-code claude-opus-5-5 high · preset Captain Implement · 1 · machine the repo's source machine · branch the default branch\n",
     );
-    expect(delegates(host)).toHaveLength(0);
+    expect(crewSpawns(host)).toHaveLength(0);
   });
 });
 
@@ -407,7 +433,7 @@ describe("with Tasks unavailable", () => {
       expect(result.exitCode).toBe(1);
       expect(result.stderr).toContain("bb plugin enable scott-tasks");
     }
-    expect(delegates(host)).toHaveLength(1);
+    expect(crewSpawns(host)).toHaveLength(1);
   });
 
   test("with no crew, status still lists the asks from data.db", async () => {

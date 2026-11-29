@@ -3,6 +3,7 @@
  * directory on disk, and in-memory stand-ins for the Tasks and push RPCs that
  * record what they were sent. Not imported by the server.
  */
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   createFakePluginHost,
   makeHostResponse,
@@ -51,12 +52,14 @@ type Thread = ReturnType<typeof makeThreadResponse> & {
 
 export type FakeTask = {
   id: string;
+  projectId?: string;
   key: string;
   title: string;
   status: string;
   updatedAt: string;
   description?: string;
   priority?: string;
+  parentTaskId?: string | null;
   fields: Map<string, { value: string; head: string | null; writtenAt: string }>;
   /** Keys the task had before a move; Tasks still answers them with the new key. */
   formerKeys?: string[];
@@ -80,17 +83,17 @@ export type FakeComment = {
   notifyParent: boolean;
   delivery: { state: string; reason?: string };
   createdAt: string;
+  attachments?: { id: string; fileName: string }[];
 };
-/** How the fake Tasks answers `delegate`. */
-export type DelegateMode =
+/** How the fake Tasks answers `taskThreadsAttach`. */
+export type AttachMode =
   | "ok"
-  /** Spawns and attaches, then never answers. */
+  /** Attaches, then never answers. */
   | "hang"
-  /** Spawns, never attaches, never answers. */
-  | "hang-unattached"
-  | "refuse"
-  /** A Tasks from before `senderThreadId`: its strict schema refuses input that carries one. */
-  | "no-sender";
+  /** Never attaches, never answers. */
+  | "hang-unattached";
+/** How the fake bb answers crew `threads.spawn`. */
+export type SpawnMode = "ok" | "refuse";
 
 const ULID = (n: number) => `01J${String(n).padStart(23, "0")}`;
 
@@ -444,11 +447,10 @@ export async function captainHost(options: FakeOptions = {}) {
     >(),
     unavailablePullRequestThreads: new Map<string, string[]>(),
     listTaskPullRequestsFails: false,
+    attachments: new Map<string, { id: string; fileName: string }[]>(),
     comments: [] as FakeComment[],
     fieldDefinitions: new Map<string, string[]>(),
-    delegateMode: "ok" as DelegateMode,
-    /** Runs after the spawn, before Tasks answers: where bb builds the first session. */
-    onSpawn: undefined as ((threadId: string) => Promise<void> | void) | undefined,
+    attachMode: "ok" as AttachMode,
     /** Runs after a comment is stored, before `createComment` returns. */
     onComment: undefined as ((body: string) => Promise<void> | void) | undefined,
     down: options.tasksDown === true,
@@ -457,6 +459,16 @@ export async function captainHost(options: FakeOptions = {}) {
     staleTaskPages: 0,
     /** `createTask` creates the task, then answers only after Captain's deadline. */
     createTaskHangs: false,
+  };
+  /** Controls crew `threads.spawn` in the fake bb. */
+  const spawn = {
+    mode: "ok" as SpawnMode,
+    /** Custom error thrown when `mode === "refuse"`. */
+    error: null as Error | null,
+    /** Custom error thrown when `sdkFailing.has("projects.branches")`. */
+    branchesError: null as Error | null,
+    /** Runs after the crew thread is created, before `threads.spawn` returns: where bb builds the first session. */
+    onSpawn: undefined as ((threadId: string) => Promise<void> | void) | undefined,
   };
   const pushes: { method: string; input: unknown }[] = [];
   /** Messages sent into threads, in order, with the sender exactly as the send passed it. */
@@ -508,6 +520,8 @@ export async function captainHost(options: FakeOptions = {}) {
   const projectSources = new Map<string, { hostId: string; isDefault: boolean }[]>();
   /** Each bb project's kind, as `projects.get` serves it; `"standard"` by default. */
   const projectKinds = new Map<string, "standard" | "personal">();
+  /** Default worktree base branch per `<projectId>:<hostId>` (or `<projectId>`), as `projects.branches` serves it. */
+  const projectBranches = new Map<string, string | null>();
   /** Machines `hosts.list` reports as connected. */
   const connectedHosts = new Set<string>([SERVER_HOST]);
   /** bb reads that fail while listed: `hosts.list`, `projects.get`. */
@@ -571,12 +585,24 @@ export async function captainHost(options: FakeOptions = {}) {
     return task;
   }
 
+  function liveStatusFor(row: FakeTaskThread): string {
+    if (
+      threads.get(row.threadId)?.status === "error" &&
+      (row.liveStatus === "starting" || row.liveStatus === "working" || row.liveStatus === "idle")
+    ) {
+      return "failed";
+    }
+    return row.liveStatus;
+  }
+
   function attach(taskId: string, threadId: string, presetName: string): void {
     const existing = tasks.taskThreads.find(
       (row) => row.taskId === taskId && row.threadId === threadId,
     );
+    const liveStatus = threads.get(threadId)?.status === "error" ? "failed" : "starting";
     if (existing !== undefined) {
       existing.presetName = presetName;
+      existing.liveStatus = liveStatus;
       existing.updatedAt = iso();
       return;
     }
@@ -584,15 +610,18 @@ export async function captainHost(options: FakeOptions = {}) {
       taskId,
       threadId,
       presetName,
-      liveStatus: "starting",
+      liveStatus,
       attachedAt: iso(),
       updatedAt: iso(),
     });
   }
 
   function snapshotTask(task: FakeTask) {
+    const projectId =
+      task.projectId ?? tasks.projects.find((entry) => task.key.startsWith(`${entry.prefix}-`))?.id;
     return {
       id: task.id,
+      ...(projectId === undefined ? {} : { projectId }),
       key: task.key,
       title: task.title,
       description: task.description,
@@ -600,52 +629,6 @@ export async function captainHost(options: FakeOptions = {}) {
       statusChangedAt: task.updatedAt,
       updatedAt: task.updatedAt,
     };
-  }
-
-  async function delegate(input: Record<string, unknown>, signal: AbortSignal | undefined) {
-    const task = taskById(input["taskId"]);
-    const preset = tasks.presets.find((entry) => entry.id === input["presetId"]);
-    if (preset === undefined) throw new Error("preset not found");
-    if (tasks.delegateMode === "refuse") throw new Error("spawn refused: model not available");
-    if (tasks.delegateMode === "no-sender" && "senderThreadId" in input) {
-      throw Object.assign(new Error("HTTP 400: rpc input validation failed"), {
-        code: "invalid_input",
-      });
-    }
-    const number = ++serial;
-    const thread = withListFields(
-      makeThreadResponse({
-        id: `thr_crew${number}`,
-        projectId: "proj_plugins",
-        providerId: typeof preset["providerId"] === "string" ? preset["providerId"] : "claude-code",
-        title: `${task.key} · ${task.title}`,
-        status: "starting",
-        parentThreadId: (input["parentThreadId"] as string | undefined) ?? null,
-        parentNotifications:
-          (input["parentNotifications"] as Thread["parentNotifications"] | undefined) ?? "auto",
-        createdAt: clock,
-        updatedAt: clock,
-      }),
-      {
-        environmentIsWorktree: preset["environmentKind"] === "new-worktree",
-        environmentBranchName:
-          preset["environmentKind"] === "new-worktree"
-            ? `crew/${task.key.toLowerCase()}-${number}`
-            : "main",
-      },
-    );
-    threads.set(thread.id, thread);
-    await tasks.onSpawn?.(thread.id);
-    if (tasks.delegateMode !== "hang-unattached") {
-      attach(task.id, thread.id, preset.name);
-      if (task.status === "backlog" || task.status === "todo") task.status = "in_progress";
-    }
-    if (tasks.delegateMode === "hang" || tasks.delegateMode === "hang-unattached") {
-      await new Promise((_, reject) => {
-        signal?.addEventListener("abort", () => reject(signal.reason as Error));
-      });
-    }
-    return { threadId: thread.id };
   }
 
   async function tasksRpc(
@@ -711,8 +694,14 @@ export async function captainHost(options: FakeOptions = {}) {
         return {
           taskThreads: tasks.taskThreads
             .filter((row) => row.taskId === input["taskId"])
-            .map(({ threadId, liveStatus, presetName }) => ({ threadId, liveStatus, presetName })),
+            .map((row) => ({
+              threadId: row.threadId,
+              liveStatus: liveStatusFor(row),
+              presetName: row.presetName,
+            })),
         };
+      case "listAttachments":
+        return { attachments: tasks.attachments.get(String(input["taskId"])) ?? [] };
       case "listTaskPullRequests":
         return listFakeTaskPullRequests(tasks, String(input["taskId"]));
       case "createTask": {
@@ -739,8 +728,6 @@ export async function captainHost(options: FakeOptions = {}) {
         task.updatedAt = iso();
         return { ok: true, task: snapshotTask(task) };
       }
-      case "delegate":
-        return await delegate(input, signal);
       case "taskFields": {
         const ids = input["taskIds"] as string[];
         return {
@@ -757,13 +744,21 @@ export async function captainHost(options: FakeOptions = {}) {
             })),
         };
       }
-      case "taskThreadsAttach":
-        attach(
-          taskById(input["taskId"]).id,
-          String(input["threadId"]),
-          String(input["presetName"]),
-        );
+      case "taskThreadsAttach": {
+        if (tasks.attachMode !== "hang-unattached") {
+          attach(
+            taskById(input["taskId"]).id,
+            String(input["threadId"]),
+            String(input["presetName"]),
+          );
+        }
+        if (tasks.attachMode === "hang" || tasks.attachMode === "hang-unattached") {
+          await new Promise((_, reject) => {
+            signal?.addEventListener("abort", () => reject(signal.reason as Error));
+          });
+        }
         return { threadId: input["threadId"] };
+      }
       case "crewSnapshot": {
         if (crewSnapshotHold.gate !== null) await crewSnapshotHold.gate;
         const ids = new Set(input["threadIds"] as string[]);
@@ -777,7 +772,7 @@ export async function captainHost(options: FakeOptions = {}) {
             return {
               threadId: row.threadId,
               presetName: row.presetName,
-              liveStatus: row.liveStatus,
+              liveStatus: liveStatusFor(row),
               liveStatusChangedAt: row.updatedAt,
               attachedAt: row.attachedAt,
               updatedAt: row.updatedAt,
@@ -838,6 +833,7 @@ export async function captainHost(options: FakeOptions = {}) {
             .filter((comment) => comment.taskId === input["taskId"])
             .map((comment) =>
               Object.assign({}, comment, {
+                attachments: comment.attachments ?? [],
                 source:
                   typeof comment.source === "object" && comment.source !== null
                     ? comment.source
@@ -957,13 +953,14 @@ export async function captainHost(options: FakeOptions = {}) {
         list: async () => {
           sdkReads.hostsList += 1;
           if (sdkFailing.has("hosts.list")) throw new Error("hosts.list timed out");
-          return [SERVER_HOST, "host_mac"].map((id) => ({
+          return [SERVER_HOST, MAC_HOST].map((id) => ({
             id,
+            name: id === MAC_HOST ? "Local Mac" : id,
             status: connectedHosts.has(id) ? "connected" : "disconnected",
           })) as never;
         },
         get: async ({ hostId }) => ({
-          ...makeHostResponse({ id: hostId }),
+          ...makeHostResponse({ id: hostId, name: hostId === MAC_HOST ? "Local Mac" : hostId }),
           connectMachineId: null,
           threadStorageRootPath: hostId === SERVER_HOST ? storageRoot : null,
         }),
@@ -980,6 +977,26 @@ export async function captainHost(options: FakeOptions = {}) {
             sources: projectSources.get(projectId) ?? [{ hostId: SERVER_HOST, isDefault: true }],
           } as never;
         },
+        branches: async ({ projectId, hostId }) => {
+          if (sdkFailing.has("projects.branches")) {
+            throw (
+              spawn.branchesError ??
+              Object.assign(new Error("HTTP 409: Host is not connected"), {
+                code: "host_unavailable",
+                status: 409,
+              })
+            );
+          }
+          const keyed =
+            hostId === undefined ? undefined : projectBranches.get(`${projectId}:${hostId}`);
+          const defaultWorktreeBaseBranch =
+            keyed !== undefined
+              ? keyed
+              : projectBranches.has(projectId)
+                ? (projectBranches.get(projectId) ?? null)
+                : "main";
+          return { defaultWorktreeBaseBranch } as never;
+        },
         create: async (args) =>
           ({
             id: "proj_captains",
@@ -989,14 +1006,22 @@ export async function captainHost(options: FakeOptions = {}) {
       },
       threads: {
         spawn: async (args) => {
-          const thread = withListFields(
-            makeThreadResponse({
-              id: `thr_captain${++serial}`,
-              projectId: args.projectId,
-              title: args.title ?? null,
-            }),
-          );
+          const isCrew = !(args.pluginMetadata as Record<string, unknown> | undefined)?.["captain"];
+          if (isCrew && spawn.mode === "refuse") {
+            throw spawn.error ?? new Error("spawn refused: model not available");
+          }
+          const number = ++serial;
+          const thread = makeFakeSpawnedThread(args, isCrew, number, clock, withListFields);
           threads.set(thread.id, thread);
+          if (args.pluginMetadata !== undefined) {
+            const ownerPlugin =
+              (args as { originPluginId?: string | null }).originPluginId ?? "captain";
+            metadata.set(
+              `${thread.id} ${ownerPlugin}`,
+              structuredClone(args.pluginMetadata as Record<string, unknown>),
+            );
+          }
+          if (isCrew) await spawn.onSpawn?.(thread.id);
           if (args.sendAt !== undefined) {
             const waitingOn: { kind: string; pluginId?: string; reason?: string } =
               options.pluginHold === true
@@ -1101,14 +1126,27 @@ export async function captainHost(options: FakeOptions = {}) {
           threads.set(threadId, next);
           return next as never;
         },
-        updatePluginMetadata: async ({ threadId, pluginId, set = {} }) => {
+        getPluginMetadata: async ({ threadId, pluginId }) => {
+          if (!threads.has(threadId))
+            throw Object.assign(new Error(`thread ${threadId} not found`), { status: 404 });
+          return structuredClone(metadata.get(`${threadId} ${pluginId}`) ?? {}) as never;
+        },
+        experimental_listPluginMetadata: async ({ threadIds, pluginId }) => {
+          const rows = threadIds.flatMap((threadId) => {
+            const entry = metadata.get(`${threadId} ${pluginId}`);
+            return entry === undefined ? [] : [{ threadId, metadata: structuredClone(entry) }];
+          });
+          return { threads: rows } as never;
+        },
+        updatePluginMetadata: async ({ threadId, pluginId, set = {}, remove = [] }) => {
           if (options.metadataDown === true) throw new Error("metadata write refused");
           if (options.metadataDelayMs !== undefined)
             await new Promise((resolve) => setTimeout(resolve, options.metadataDelayMs));
           if (!threads.has(threadId))
             throw Object.assign(new Error(`thread ${threadId} not found`), { status: 404 });
           const key = `${threadId} ${pluginId}`;
-          const next = { ...metadata.get(key), ...set };
+          const next: Record<string, unknown> = { ...metadata.get(key), ...set };
+          for (const field of remove) delete next[field];
           metadata.set(key, next);
           return next as never;
         },
@@ -1301,6 +1339,7 @@ export async function captainHost(options: FakeOptions = {}) {
     },
     reload,
     tasks,
+    spawn,
     pushes,
     sent,
     sendFails,
@@ -1319,6 +1358,7 @@ export async function captainHost(options: FakeOptions = {}) {
     providerStates,
     projectSources,
     projectKinds,
+    projectBranches,
     connectedHosts,
     sdkFailing,
     sdkReads,
@@ -1356,7 +1396,13 @@ export type CaptainHost = Awaited<ReturnType<typeof captainHost>>;
 
 function listFakeTasks<
   P extends { id: string; prefix: string },
-  T extends { key: string; status: string; title: string; description?: string | null },
+  T extends {
+    key: string;
+    status: string;
+    title: string;
+    description?: string | null;
+    parentTaskId?: string | null;
+  },
   S,
 >(
   tasks: { staleTaskPages: number; projects: P[]; tasks: T[] },
@@ -1372,11 +1418,20 @@ function listFakeTasks<
       { code: "handler_error" },
     );
   }
-  const project = tasks.projects.find((entry) => entry.id === input["projectId"]);
+  const project =
+    input["projectId"] === undefined
+      ? undefined
+      : tasks.projects.find((entry) => entry.id === input["projectId"]);
   const statuses = input["statuses"] as string[] | undefined;
   const search = input["search"] as string | undefined;
+  const parentTaskId = input["parentTaskId"] as string | null | undefined;
   const matching = tasks.tasks
-    .filter((task) => project !== undefined && task.key.startsWith(`${project.prefix}-`))
+    .filter(
+      (task) =>
+        input["projectId"] === undefined ||
+        (project !== undefined && task.key.startsWith(`${project.prefix}-`)),
+    )
+    .filter((task) => parentTaskId === undefined || (task.parentTaskId ?? null) === parentTaskId)
     .filter((task) => statuses === undefined || statuses.includes(task.status))
     .filter(
       (task) => search === undefined || `${task.title}\n${task.description ?? ""}`.includes(search),
@@ -1404,6 +1459,52 @@ function listFakeTaskPullRequests<T>(
     pullRequests: tasks.pullRequests.get(taskId) ?? [],
     unavailableThreadIds: tasks.unavailablePullRequestThreads.get(taskId) ?? [],
   };
+}
+
+function makeFakeSpawnedThread(
+  args: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0] & { originPluginId?: string | null },
+  isCrew: boolean,
+  number: number,
+  clock: number,
+  withListFields: (
+    thread: ReturnType<typeof makeThreadResponse>,
+    extra?: Partial<Thread>,
+  ) => Thread,
+): Thread {
+  const isWorktree =
+    args.environment.type === "host" && args.environment.workspace.type === "managed-worktree";
+  const slug = (args.title ?? "task").split(" · ")[0]?.toLowerCase() || "task";
+  const base = makeThreadResponse({
+    id: isCrew ? `thr_crew${number}` : `thr_captain${number}`,
+    projectId: args.projectId,
+    providerId: args.providerId ?? "claude-code",
+    title: args.title ?? null,
+    status: isCrew ? "starting" : "idle",
+    parentThreadId: args.parentThreadId ?? null,
+    parentNotifications: args.parentNotifications ?? "auto",
+    originPluginId: args.originPluginId ?? null,
+    createdAt: clock,
+    updatedAt: clock,
+  });
+  return withListFields(
+    base,
+    isCrew
+      ? {
+          environmentIsWorktree: isWorktree,
+          environmentBranchName: isWorktree ? `crew/${slug}-${number}` : "main",
+        }
+      : {},
+  );
+}
+
+/** Crew `threads.spawn` payloads (excluding the Captain thread's own spawn). */
+export function crewSpawns(host: CaptainHost): Record<string, unknown>[] {
+  return host.harness.inspection.sdk
+    .callsTo("threads.spawn")
+    .map(([args]) => args as Record<string, unknown>)
+    .filter(
+      (args) => !(args["pluginMetadata"] as Record<string, unknown> | undefined)?.["captain"],
+    );
 }
 
 /** Run `bb captain new` and return the new Captain's thread id. */
