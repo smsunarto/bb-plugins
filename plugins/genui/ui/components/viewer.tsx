@@ -30,7 +30,8 @@ import { cn } from "@/lib/utils";
 import type { Size } from "../../core/compare";
 import { usePaneBounds } from "../paneBounds";
 import { useUiRuntime } from "../runtime";
-import { IconButton, type IconButtonProps } from "./iconButton";
+import { Button } from "@/components/ui/button";
+import { IconButton, WithTooltip, type IconButtonProps } from "./iconButton";
 import { EASE_OUT_EXPO, reducedMotion, useMotionScope } from "./motion";
 import {
   clampView,
@@ -608,6 +609,24 @@ export function FullScreen({
 const SWIPE_PX = 48;
 
 /**
+ * The window events kitchen-sink's image annotator answers. It keeps the same
+ * two names in `plugins/kitchen-sink/src/app/image-annotator/bridge.ts`;
+ * change both together.
+ */
+export const ANNOTATE_EVENT = "bb-plugins:annotate-image";
+export const ANNOTATE_PROBE_EVENT = "bb-plugins:annotate-image:probe";
+
+/** Whether an annotator is listening: it cancels the probe. */
+export function canAnnotate(view: Window = window): boolean {
+  return !view.dispatchEvent(new Event(ANNOTATE_PROBE_EVENT, { cancelable: true }));
+}
+
+/** Ask the annotator to open a picture. */
+export function requestAnnotation(src: string, alt: string, view: Window = window): void {
+  view.dispatchEvent(new CustomEvent(ANNOTATE_EVENT, { cancelable: true, detail: { src, alt } }));
+}
+
+/**
  * Pictures full screen: the picture fitted, zoomed and panned, its caption
  * (or alt) and credit under it, previous and next by buttons, arrow keys or
  * a swipe while fitted; a swipe down or a tap beside the picture closes it.
@@ -632,6 +651,8 @@ export function ImageViewer({
   const size = natural?.url === item.url ? natural.size : null;
   const text = item.caption ?? (item.alt || null);
   const button = "absolute top-1/2 z-10 -translate-y-1/2 max-sm:hidden";
+  // Asked once per viewer: kitchen-sink's annotator answers while it is enabled.
+  const [annotatable] = useState(canAnnotate);
 
   return (
     <FullScreen
@@ -639,18 +660,38 @@ export function ImageViewer({
       tone="photo"
       status={many ? `${index + 1} / ${items.length}` : null}
       actions={
-        path === undefined || openFile === null ? null : (
-          <ViewerButton
-            tone="photo"
-            label={`Open ${path}`}
-            onClick={async () => {
-              if (await openFile(path)) onClose();
-              else toast.error(`Couldn't open ${path}`);
-            }}
-          >
-            <Icon name="FileText" />
-          </ViewerButton>
-        )
+        <>
+          {annotatable ? (
+            <WithTooltip tip="Annotate and send to the thread" layer={VIEWER_TOOLTIP_LAYER}>
+              <Button
+                type="button"
+                variant="ghost"
+                className={cn("h-10 gap-1.5 rounded-full px-3.5 text-sm font-medium pointer-coarse:h-11 [&_svg]:size-4", TONES.photo.button)}
+                onClick={() => {
+                  const { url, alt } = item;
+                  onClose();
+                  // After the viewer has gone, so its focus trap doesn't pull focus back from the annotator.
+                  requestAnimationFrame(() => requestAnnotation(url, alt));
+                }}
+              >
+                <Icon name="Edit" />
+                Annotate
+              </Button>
+            </WithTooltip>
+          ) : null}
+          {path === undefined || openFile === null ? null : (
+            <ViewerButton
+              tone="photo"
+              label={`Open ${path}`}
+              onClick={async () => {
+                if (await openFile(path)) onClose();
+                else toast.error(`Couldn't open ${path}`);
+              }}
+            >
+              <Icon name="FileText" />
+            </ViewerButton>
+          )}
+        </>
       }
       onClose={onClose}
       onKeyDown={(event) => {

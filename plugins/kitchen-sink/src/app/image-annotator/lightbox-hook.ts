@@ -1,0 +1,190 @@
+/**
+ * DOM hack: an "Annotate" button in bb's image lightbox.
+ *
+ * bb has no slot in its lightbox (`apps/app/src/components/ui/image-lightbox.tsx`),
+ * which every core image surface opens: timeline attachments, markdown images,
+ * image work rows, side-panel image tabs and composer thumbnails. The lightbox
+ * is a `div[role=dialog][aria-modal=true]` portalled straight into `<body>`,
+ * holding one `<img>` and a `Close image preview` button. This script puts an
+ * Annotate button beside that close button and binds `A` while the lightbox
+ * has focus.
+ *
+ * Cost: one `<body>` child-list observer (no subtree; the lightbox is a direct
+ * child of body), one document query at mount, no geometry reads.
+ */
+
+import type { AnnotateRequest } from "./request.ts";
+
+/** bb's lightbox close button; the video lightbox says "Close video preview" and is left alone. */
+const CLOSE = 'button[aria-label="Close image preview"]';
+const MARK = "data-ks-annotate";
+const STYLE_MARK = "data-ks-annotate-style";
+const SVG = "http://www.w3.org/2000/svg";
+
+/**
+ * The button takes bb's close-button classes for colour, radius and hover,
+ * so it follows bb's lightbox chrome. These rules only widen it to fit its
+ * label and set it left of the close button (44px wide, 8px gap).
+ */
+const CSS = `
+[${MARK}] {
+  width: auto;
+  height: 2.75rem;
+  min-width: 2.75rem;
+  padding-inline: 0.875rem 1rem;
+  gap: 0.5rem;
+  right: calc(max(0.5rem, env(safe-area-inset-right)) + 3.25rem);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+[role="dialog"]:has(video) [${MARK}] {
+  display: none;
+}
+`;
+
+/** Lucide's square-pen. */
+const SHAPES: [string, Record<string, string>][] = [
+  ["path", { d: "M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" }],
+  [
+    "path",
+    {
+      d: "M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z",
+    },
+  ],
+];
+
+function penIcon(document: Document): SVGElement {
+  const svg = document.createElementNS(SVG, "svg");
+  const attributes = {
+    "aria-hidden": "true",
+    viewBox: "0 0 24 24",
+    width: "18",
+    height: "18",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "2",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+  };
+  for (const [name, value] of Object.entries(attributes)) svg.setAttribute(name, value);
+  for (const [tag, shape] of SHAPES) {
+    const node = document.createElementNS(SVG, tag);
+    for (const [name, value] of Object.entries(shape)) node.setAttribute(name, value);
+    svg.append(node);
+  }
+  return svg;
+}
+
+function isTyping(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  return (
+    element?.isContentEditable === true || element?.closest?.("input, textarea, select") != null
+  );
+}
+
+/**
+ * Keep the Annotate button on every open image lightbox until `signal`
+ * aborts. `open` receives the shown image after the lightbox has been closed.
+ * Returns the disposer, which removes the button, the style and every listener.
+ */
+export function mountLightboxAnnotate(
+  document: Document,
+  signal: AbortSignal,
+  open: (image: Pick<AnnotateRequest, "src" | "alt">) => void,
+): () => void {
+  const owner = document.defaultView;
+  if (!owner || signal.aborted) return () => {};
+  // Narrowed once here, so the closures below see a window too.
+  const view = owner;
+  /** Each decorated lightbox and the controller that removes its listeners. */
+  const decorated = new Map<Element, AbortController>();
+
+  function annotate(dialog: Element): void {
+    const image = dialog.querySelector("img");
+    const close = dialog.querySelector<HTMLButtonElement>(CLOSE);
+    if (!image || !close) return;
+    const src = image.currentSrc || image.src;
+    if (!src) return;
+    const alt = image.alt;
+    // Close bb's lightbox first: it traps Tab and Escape, so the two dialogs never stack.
+    close.click();
+    open({ src, alt });
+  }
+
+  function decorate(dialog: Element): void {
+    if (decorated.has(dialog)) return;
+    const close = dialog.querySelector<HTMLButtonElement>(CLOSE);
+    if (!close) return;
+    const controller = new view.AbortController();
+    decorated.set(dialog, controller);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute(MARK, "");
+    button.className = close.className;
+    button.setAttribute("aria-keyshortcuts", "A");
+    button.title = "Annotate (A)";
+    button.append(penIcon(document), document.createTextNode("Annotate"));
+    button.addEventListener(
+      "click",
+      (event) => {
+        event.stopPropagation();
+        annotate(dialog);
+      },
+      { signal: controller.signal },
+    );
+    dialog.addEventListener(
+      "keydown",
+      (event) => {
+        const key = event as KeyboardEvent;
+        if (key.defaultPrevented || key.altKey || key.ctrlKey || key.metaKey || key.shiftKey)
+          return;
+        if (key.key.toLowerCase() !== "a" || isTyping(key.target)) return;
+        key.preventDefault();
+        annotate(dialog);
+      },
+      { signal: controller.signal },
+    );
+    close.before(button);
+  }
+
+  /** Undo `decorate`; a lightbox React moves is released and decorated again, so it keeps one button. */
+  function release(dialog: Element): void {
+    decorated.get(dialog)?.abort();
+    decorated.delete(dialog);
+    dialog.querySelector(`:scope > [${MARK}]`)?.remove();
+  }
+
+  function isLightbox(node: Node): node is Element {
+    return node.nodeType === 1 && (node as Element).matches('[role="dialog"][aria-modal="true"]');
+  }
+
+  const observer = new view.MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.removedNodes) if (isLightbox(node)) release(node);
+      for (const node of record.addedNodes) if (isLightbox(node)) decorate(node);
+    }
+  });
+
+  const style = document.createElement("style");
+  style.setAttribute(STYLE_MARK, "");
+  style.textContent = CSS;
+  document.head.append(style);
+
+  let disposed = false;
+  function dispose(): void {
+    if (disposed) return;
+    disposed = true;
+    observer.disconnect();
+    signal.removeEventListener("abort", dispose);
+    for (const dialog of decorated.keys()) release(dialog);
+    for (const button of document.querySelectorAll(`[${MARK}]`)) button.remove();
+    style.remove();
+  }
+  signal.addEventListener("abort", dispose);
+  observer.observe(document.body, { childList: true });
+  for (const child of document.body.children) if (isLightbox(child)) decorate(child);
+  return dispose;
+}
+
+/** The attribute on the injected button. */
+export const LIGHTBOX_MARK = MARK;

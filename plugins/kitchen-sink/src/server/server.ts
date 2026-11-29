@@ -9,10 +9,15 @@ import { registerRpivTodos } from "./lib/rpiv-todos.ts";
 import { mentionProviders } from "./mentions.ts";
 import { projectScripts, projectScriptsContract } from "./rpc/project-scripts.ts";
 import { saveProjectScript, saveProjectScriptContract } from "./rpc/save-project-script.ts";
+import {
+  imageAnnotationPrompt,
+  imageAnnotationPromptContract,
+} from "./rpc/image-annotation-prompt.ts";
 
 export const contract = defineRpcContract({
   projectScripts: projectScriptsContract,
   saveProjectScript: saveProjectScriptContract,
+  imageAnnotationPrompt: imageAnnotationPromptContract,
 });
 
 export default async function plugin(bb: BbPluginApi): Promise<void> {
@@ -23,10 +28,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     {
       projectScripts: (input) => projectScripts(ctx, input),
       saveProjectScript: (input) => saveProjectScript(ctx, input),
+      imageAnnotationPrompt: (input) => imageAnnotationPrompt(input),
     },
     {
       experimental_discoverable: true,
-      experimental_description: "Project scripts for the thread details card.",
+      experimental_description:
+        "Project scripts for the thread details card, and the image annotator's prompt.",
     },
   );
 

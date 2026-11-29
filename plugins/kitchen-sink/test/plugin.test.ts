@@ -20,12 +20,13 @@ test("the plugin loads against the fake host and registers every mention provide
   expect(harness.registrations.rpcMethods).toEqual([
     "projectScripts",
     "saveProjectScript",
+    "imageAnnotationPrompt",
     "exportUnityClaims",
     "getRpivTodos",
   ]);
   expect(
     harness.registrations.experimental_publishedRpcMethods.map((entry) => entry.method),
-  ).toEqual(["projectScripts", "saveProjectScript"]);
+  ).toEqual(["projectScripts", "saveProjectScript", "imageAnnotationPrompt"]);
   expect(harness.registrations.instructionProvider).toBeNull();
   expect(harness.registrations.mentionProviders.map((provider) => provider.id)).toEqual(
     mentionProviders.map((provider) => provider.id),

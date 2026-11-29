@@ -22,6 +22,7 @@ test("the retired manager exports durable claims without registering Unity contr
   expect(harness.registrations.rpcMethods).toEqual([
     "projectScripts",
     "saveProjectScript",
+    "imageAnnotationPrompt",
     "exportUnityClaims",
     "getRpivTodos",
   ]);

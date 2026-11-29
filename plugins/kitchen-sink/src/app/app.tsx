@@ -13,6 +13,8 @@ import { ThreadActivityProbe } from "./timeline-motion/thread-activity-probe.tsx
 import { JUMP_TO_LATEST_COMMAND, jumpToLatestEvent } from "./timeline-motion/jump-to-latest.ts";
 import { HeaderStatusBar } from "./header-bar/status-bar.tsx";
 import { canShareCommandThread, shareCommandThreadLink } from "./lib/share-thread.ts";
+import { AnnotatorOverlay } from "./image-annotator/Annotator.tsx";
+import { mountImageAnnotator } from "./image-annotator/mount.ts";
 
 export default definePluginApp((app) => {
   app.slots.experimental_appOverlay({ id: "completion-sound", component: CompletionSound });
@@ -40,6 +42,12 @@ export default definePluginApp((app) => {
   });
   // The script editor outlives the card rows, which bb unmounts when its popover closes.
   app.slots.experimental_appOverlay({ id: "script-editor", component: ScriptEditorOverlay });
+  // Annotate in bb's image lightbox and genui's viewer; the overlay draws the annotator.
+  app.contentScripts.register({
+    id: "image-annotator",
+    mount: ({ signal }) => mountImageAnnotator(document, signal),
+  });
+  app.slots.experimental_appOverlay({ id: "image-annotator", component: AnnotatorOverlay });
   app.commands.register({
     ...JUMP_TO_LATEST_COMMAND,
     isAvailable: ({ threadId }) => threadId !== null,
