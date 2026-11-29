@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { markCaptainsPersonFacing } from "./audience.ts";
 import { createAutomationsClient } from "./automations-client.ts";
-import { createCheck } from "./check.ts";
+import { createCheck, type CheckOptions } from "./check.ts";
 import { captainCli } from "./cli.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { configure } from "./configure.ts";
@@ -35,6 +35,10 @@ export type StartOptions = {
   driveScanMs?: number;
   /** How long the background check gathers pokes before one pass; tests shorten it. */
   pokeDebounceMs?: number;
+  /** Override one Captain's background check deadline; tests shorten it. */
+  captainDeadlineMs?: number;
+  /** Override fallback check deadlines/budget; tests shorten them. */
+  fallbackCheck?: CheckOptions["fallback"];
   /** How often a watched Overview rechecks Tasks; tests shorten it. */
   tasksPollMs?: number;
 };
@@ -76,10 +80,13 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     taskGuard: createTaskGuard(),
     routines,
   };
-  const check = createCheck(
-    deps,
-    options.pokeDebounceMs === undefined ? {} : { pokeDebounceMs: options.pokeDebounceMs },
-  );
+  const check = createCheck(deps, {
+    ...(options.pokeDebounceMs === undefined ? {} : { pokeDebounceMs: options.pokeDebounceMs }),
+    ...(options.captainDeadlineMs === undefined
+      ? {}
+      : { captainDeadlineMs: options.captainDeadlineMs }),
+    ...(options.fallbackCheck === undefined ? {} : { fallback: options.fallbackCheck }),
+  });
 
   bb.agents.configure((context) => {
     // A thread bb is building a session for can take an instruction notice it refused before.

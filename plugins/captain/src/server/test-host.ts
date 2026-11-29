@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll } from "vitest";
 import type { z } from "zod";
-import { start } from "./server.ts";
+import { start, type StartOptions } from "./server.ts";
 
 export const SERVER_HOST = "host_server";
 export const MAC_HOST = "host_mac";
@@ -114,6 +114,10 @@ export type FakeOptions = {
   /** How often a watched banner rechecks the crew. */
   crewPollMs?: number;
   pokeDebounceMs?: number;
+  /** Override one Captain's background check deadline; tests shorten it. */
+  captainDeadlineMs?: number;
+  /** Override fallback check deadlines/budget; tests shorten them. */
+  fallbackCheck?: StartOptions["fallbackCheck"];
   /** How long one routine maintenance item runs before Captain warns. */
   maintenanceDeadlineMs?: number;
   /** How long a routine fire waits on one bb thread call. */
@@ -429,7 +433,9 @@ export async function captainHost(options: FakeOptions = {}) {
     value: FakeProviderState[] | null;
     byHost: Record<string, FakeProviderState[] | null>;
     reads: { hostId: string | undefined; providerId: string | undefined }[];
-  } = { value: defaultProviderStates(), byHost: {}, reads: [] };
+    /** While set, `system.providerStates` waits for it (ignoring abort, like a hung RPC). */
+    hold: Promise<void> | null;
+  } = { value: defaultProviderStates(), byHost: {}, reads: [], hold: null };
   /** Each bb project's source machines, as `projects.get` serves them; every project lives on the server by default. */
   const projectSources = new Map<string, { hostId: string; isDefault: boolean }[]>();
   /** Each bb project's kind, as `projects.get` serves it; `"standard"` by default. */
@@ -543,6 +549,7 @@ export async function captainHost(options: FakeOptions = {}) {
       makeThreadResponse({
         id: `thr_crew${number}`,
         projectId: "proj_plugins",
+        providerId: typeof preset["providerId"] === "string" ? preset["providerId"] : "claude-code",
         title: `${task.key} · ${task.title}`,
         status: "starting",
         parentThreadId: (input["parentThreadId"] as string | undefined) ?? null,
@@ -801,6 +808,7 @@ export async function captainHost(options: FakeOptions = {}) {
           const hostId = args?.hostId;
           const providerId = args?.providerId;
           providerStates.reads.push({ hostId, providerId });
+          if (providerStates.hold !== null) await providerStates.hold;
           const list =
             hostId !== undefined && Object.hasOwn(providerStates.byHost, hostId)
               ? (providerStates.byHost[hostId] ?? null)
@@ -974,6 +982,22 @@ export async function captainHost(options: FakeOptions = {}) {
           await threadHolds.send;
           if (sendFails.has(args.threadId)) throw new Error(`thread ${args.threadId} is busy`);
           if (threadFaults.send !== null) throw threadFaults.send;
+          const target = threads.get(args.threadId);
+          const catalogEntry =
+            target === undefined
+              ? undefined
+              : providerCatalog.value?.find((entry) => entry.id === target.providerId);
+          if (
+            catalogEntry !== undefined &&
+            (!catalogEntry.enabled || !catalogEntry.pluginEnabled)
+          ) {
+            throw Object.assign(
+              new Error(
+                `HTTP 409: Provider "${target?.providerId}" is disabled. Enable it in Settings → Providers to start a new turn.`,
+              ),
+              { status: 409 },
+            );
+          }
           const [part] = args.input;
           const text = part !== undefined && part.type === "text" ? part.text : "";
           sent.push({
@@ -1113,6 +1137,10 @@ export async function captainHost(options: FakeOptions = {}) {
       : { threadDeadlineMs: options.threadDeadlineMs }),
     crewPollMs: options.crewPollMs ?? 20,
     ...(options.pokeDebounceMs === undefined ? {} : { pokeDebounceMs: options.pokeDebounceMs }),
+    ...(options.captainDeadlineMs === undefined
+      ? {}
+      : { captainDeadlineMs: options.captainDeadlineMs }),
+    ...(options.fallbackCheck === undefined ? {} : { fallbackCheck: options.fallbackCheck }),
     driveScanMs: options.driveScanMs ?? 40,
     tasksPollMs: options.tasksPollMs ?? 40,
   };

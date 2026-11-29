@@ -19,7 +19,12 @@ import {
 } from "./ladder.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
-import { createCheckReader, type CheckReader } from "./rung-checks.ts";
+import {
+  createCheckReader,
+  FALLBACK_CHECK_BUDGET_MS,
+  type CheckReader,
+  type CheckReaderOptions,
+} from "./rung-checks.ts";
 import { ensureRungPreset, spawnCrew } from "./spawn.ts";
 import { reportedSince } from "./status.ts";
 import { NOTICE, type Fallback } from "./store.ts";
@@ -45,18 +50,25 @@ export const RETRY_GRACE_MS = 2 * 60_000;
 /** A provider-retry decision observed this long before the error event still belongs to it. */
 const DECISION_SLACK_MS = 5_000;
 
+export type FallbackOptions = Pick<
+  CheckReaderOptions,
+  "deadlineMs" | "healthDeadlineMs" | "totalBudgetMs"
+>;
+
 export async function runFallbacks(
   deps: CheckDeps,
   captain: Captain,
   threads: readonly ListedThread[],
   now: number,
+  signal?: AbortSignal,
+  options?: FallbackOptions,
 ): Promise<void> {
   const failed = threads.filter((thread) => isCandidate(deps, captain, thread));
   if (failed.length === 0 && deps.store.openFallbacks(captain.threadId).length === 0) return;
 
   const rows = await deps.tasks.crewSnapshot(threads.map((thread) => thread.id));
   const crew = joinCrew(deps, threads, rows);
-  const reads = passReads(deps);
+  const reads = passReads(deps, signal, options);
   for (const member of crew.filter((entry) => failed.includes(entry.thread))) {
     const verdict = await judge(deps, member, now);
     if (verdict === "wait") continue;
@@ -97,13 +109,20 @@ type Reads = {
   checks: CheckReader;
 };
 
-function passReads(deps: CheckDeps): Reads {
+function passReads(deps: CheckDeps, signal?: AbortSignal, options?: FallbackOptions): Reads {
   let pool: Promise<PoolView | null> | undefined;
   let presets: Promise<TasksPreset[]> | undefined;
   return {
     pool: () => (pool ??= readPool(deps.bb)),
     presets: () => (presets ??= deps.tasks.listPresets()),
-    checks: createCheckReader(deps.bb),
+    checks: createCheckReader(deps.bb, {
+      signal,
+      totalBudgetMs: options?.totalBudgetMs ?? FALLBACK_CHECK_BUDGET_MS,
+      ...(options?.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
+      ...(options?.healthDeadlineMs === undefined
+        ? {}
+        : { healthDeadlineMs: options.healthDeadlineMs }),
+    }),
   };
 }
 

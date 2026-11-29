@@ -358,11 +358,15 @@ async function validate(
           fix: refusal.fix,
         });
       } else if (choice.rung === null) {
+        const poolFix = `bb captain dispatch ${entry.task.key} --role ${label} --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset`;
+        const fix = choice.poolSkipped
+          ? [...choice.fixes, poolFix].join("; ")
+          : choice.fixes.length > 0
+            ? `${choice.fixes.join("; ")}; or add a rung in Captain settings`
+            : `add a rung in Captain settings`;
         unit.blockers.push({
           reason: `no rung of ${label}'s ladder can start now: ${choice.skipped.join("; ")}`,
-          fix: choice.poolSkipped
-            ? `bb captain dispatch ${entry.task.key} --role ${label} --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset`
-            : `fix what each rung names, or add a rung in Captain settings`,
+          fix,
         });
       } else unit.choice = choice;
       units.push(unit);

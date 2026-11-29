@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole, Rung } from "../contract/ladder.ts";
+import { withDeadline } from "./deadline.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import type { TasksPreset } from "./tasks-client.ts";
 
@@ -19,31 +20,23 @@ type ProviderState = Awaited<
   ReturnType<BbPluginApi["sdk"]["system"]["providerStates"]>
 >["providers"][number];
 
-/** What bb's provider list says about one provider, as eligibility reads it. */
-export type ProviderView = {
+type ProviderView = {
   available: boolean;
   permissionModes: readonly string[];
   reportsHealth: boolean;
 };
-/** Each provider bb lists on one machine, by id. */
-export type ProviderViews = ReadonlyMap<string, ProviderView>;
+type ProviderViews = ReadonlyMap<string, ProviderView>;
 
-/** What bb's server-wide provider catalog says about one provider. */
-export type CatalogView = Pick<CatalogEntry, "enabled" | "pluginEnabled" | "pluginName">;
-/** Each provider bb's catalog lists server-wide, by id. */
+type CatalogView = Pick<CatalogEntry, "enabled" | "pluginEnabled" | "pluginName">;
 export type CatalogViews = ReadonlyMap<string, CatalogView>;
 
-/** What bb's per-machine readiness probe says about one provider. */
-export type ProviderStateView = Pick<
-  ProviderState,
-  "status" | "loginCommand" | "localLoginCommand" | "statusMessage"
->;
+type ProviderStateView = Pick<ProviderState, "status" | "loginCommand" | "localLoginCommand">;
 
-export type Refusal = { reason: string; fix: string };
+type Refusal = { reason: string; fix: string };
 
 /** What one rung is checked against. */
 export type RungCheck = {
-  /** A read this check needs failed or timed out: the presets, the machine list, the project, the machine's providers, or the provider's readiness. */
+  /** A read this check needs failed or timed out: the presets, the machine list, the project, or the machine's providers. */
   unread: boolean;
   /** Why the rung's machine cannot take the thread, whatever its provider. */
   hostRefusal: Refusal | null;
@@ -51,7 +44,7 @@ export type RungCheck = {
   catalog: CatalogViews | null;
   /** Providers on the machine the thread spawns on; null when that machine is unknown or unread. */
   providers: ProviderViews | null;
-  /** Readiness/auth state for this rung's provider on `hostId`; null when not checked or unread. */
+  /** Readiness/auth state for this rung's provider on `hostId`; null when not checked or unknown. */
   providerState: ProviderStateView | null;
   /** The mode the role preset gives the rung's preset. */
   permissionMode: string | null;
@@ -60,6 +53,47 @@ export type RungCheck = {
   /** The machine the thread spawns on, when known. */
   hostId: string | null;
 };
+
+/**
+ * Why bb would refuse a provider as disabled server-wide, or null when enabled
+ * or unread. Shared by dispatch, rate-limit fallback, and `bb captain tell`.
+ */
+export function disabledProviderRefusal(
+  providerId: string,
+  catalog: CatalogViews | null,
+): Refusal | null {
+  const entry = catalog?.get(providerId);
+  if (entry === undefined || (entry.enabled && entry.pluginEnabled)) return null;
+  const fix = entry.pluginEnabled
+    ? `enable ${providerId} in Settings → Providers, or use another rung`
+    : `enable ${providerId} (plugin ${entry.pluginName}) in Settings → Providers, or use another rung`;
+  return { reason: `${providerId} is disabled`, fix };
+}
+
+function listRefusal(
+  providerId: string,
+  providers: ProviderViews | null,
+  hostId: string | null,
+  permissionMode: string | null,
+  presetName: string,
+): Refusal | null {
+  if (providers === null) return null;
+  const provider = providers.get(providerId);
+  const where = hostId === null ? "" : ` on ${hostId}`;
+  if (provider === undefined || !provider.available) {
+    return {
+      reason: `${providerId} is not available${where}`,
+      fix: `install, enable or sign in to ${providerId}${where}, or use another rung`,
+    };
+  }
+  if (permissionMode !== null && !provider.permissionModes.includes(permissionMode)) {
+    return {
+      reason: `${providerId} does not take permission mode ${permissionMode}`,
+      fix: `set the ${presetName} preset's permission to ${provider.permissionModes.join(" or ")}, or use another rung`,
+    };
+  }
+  return null;
+}
 
 function stateRefusal(spec: Rung, where: string, state: ProviderStateView): Refusal | null {
   switch (state.status) {
@@ -98,39 +132,76 @@ function stateRefusal(spec: Rung, where: string, state: ProviderStateView): Refu
 /** Why bb would refuse to start this rung's thread, or null when nothing stops it or it is unread. */
 export function rungRefusal(spec: Rung, check: RungCheck): Refusal | null {
   if (check.hostRefusal !== null) return check.hostRefusal;
+  const disabled = disabledProviderRefusal(spec.providerId, check.catalog);
+  if (disabled !== null) return disabled;
+  const listed = listRefusal(
+    spec.providerId,
+    check.providers,
+    check.hostId,
+    check.permissionMode,
+    check.presetName,
+  );
+  if (listed !== null) return listed;
   const where = check.hostId === null ? "" : ` on ${check.hostId}`;
-  const catalogEntry = check.catalog?.get(spec.providerId);
-  if (catalogEntry !== undefined && (!catalogEntry.enabled || !catalogEntry.pluginEnabled)) {
-    const fix = catalogEntry.pluginEnabled
-      ? `enable ${spec.providerId} in Settings → Providers, or use another rung`
-      : `enable ${spec.providerId} (plugin ${catalogEntry.pluginName}) in Settings → Providers, or use another rung`;
-    return {
-      reason: `${spec.providerId} is disabled${where}`,
-      fix,
-    };
-  }
-  if (check.providers === null) return null;
-  const provider = check.providers.get(spec.providerId);
-  if (provider === undefined || !provider.available) {
-    return {
-      reason: `${spec.providerId} is not available${where}`,
-      fix: `install, enable or sign in to ${spec.providerId}${where}, or use another rung`,
-    };
-  }
-  const mode = check.permissionMode;
-  if (mode !== null && !provider.permissionModes.includes(mode)) {
-    return {
-      reason: `${spec.providerId} does not take permission mode ${mode}`,
-      fix: `set the ${check.presetName} preset's permission to ${provider.permissionModes.join(" or ")}, or use another rung`,
-    };
-  }
   return check.providerState === null ? null : stateRefusal(spec, where, check.providerState);
 }
 
 const DEADLINE_MS = 5_000;
-const HEALTH_DEADLINE_MS = 10_000;
+/**
+ * Cap one `system.providerStates` probe so a slow remote host stays well under
+ * `check.ts`'s `CAPTAIN_DEADLINE_MS` (20 s) and the 15 s fallback budget.
+ */
+export const HEALTH_DEADLINE_MS = 3_000;
+/** Total wall-clock budget for all rung-check reads in one fallback pass (< 15 s). */
+export const FALLBACK_CHECK_BUDGET_MS = 12_000;
 
 type PresetFields = Pick<TasksPreset, "machineId" | "environmentKind" | "permissionMode">;
+
+type RungCheckInput = {
+  role: LadderRole;
+  rung: number;
+  providerId: string;
+  /** Tasks' presets, or null when they could not be read. */
+  presets: readonly TasksPreset[] | null;
+  /** The bb project the task's thread spawns in; null when not known. */
+  bbProjectId: string | null;
+  rungPresetName: (rung: number) => string;
+};
+
+export type CheckReaderOptions = {
+  signal?: AbortSignal;
+  deadlineMs?: number;
+  healthDeadlineMs?: number;
+  /** Cap total wall-clock time across every read this reader starts. */
+  totalBudgetMs?: number;
+};
+
+/** Read bb's server-wide provider catalog with a deadline, returning null if unread. */
+export function readProviderCatalog(
+  bb: Pick<BbPluginApi, "sdk" | "log">,
+  options: { deadlineMs?: number; signal?: AbortSignal } = {},
+): Promise<CatalogViews | null> {
+  return withDeadline(
+    async () => {
+      const listed = await bb.sdk.providers.catalog();
+      return new Map(
+        listed.map((entry) => [
+          entry.id,
+          {
+            enabled: entry.enabled,
+            pluginEnabled: entry.pluginEnabled,
+            pluginName: entry.pluginName,
+          },
+        ]),
+      ) as CatalogViews;
+    },
+    options.deadlineMs ?? DEADLINE_MS,
+    options.signal,
+  ).catch((error: unknown) => {
+    bb.log.warn(`provider catalog not read: ${(error as Error).message}`);
+    return null;
+  });
+}
 
 function resolvePresetFields(input: RungCheckInput): {
   presetName: string;
@@ -151,25 +222,6 @@ function resolvePresetFields(input: RungCheckInput): {
   return { presetName, preset, permissionMode };
 }
 
-function needsHealthProbe(
-  provider: ProviderView | undefined,
-  permissionMode: string | null,
-): boolean {
-  if (provider === undefined || !provider.available || !provider.reportsHealth) return false;
-  return permissionMode === null || provider.permissionModes.includes(permissionMode);
-}
-
-export type RungCheckInput = {
-  role: LadderRole;
-  rung: number;
-  providerId: string;
-  /** Tasks' presets, or null when they could not be read. */
-  presets: readonly TasksPreset[] | null;
-  /** The bb project the task's thread spawns in; null when not known. */
-  bbProjectId: string | null;
-  rungPresetName: (rung: number) => string;
-};
-
 /**
  * Reads what rung checks need, each at most once for the reader's life (one
  * dispatch call, or one background pass): the machine list, each project, the
@@ -178,50 +230,50 @@ export type RungCheckInput = {
  * read only when asked, so a machine or provider no candidate rung uses is
  * never contacted.
  */
-export function createCheckReader(bb: Pick<BbPluginApi, "sdk" | "log">) {
+export function createCheckReader(
+  bb: Pick<BbPluginApi, "sdk" | "log">,
+  options: CheckReaderOptions = {},
+) {
+  const deadlineMs = options.deadlineMs ?? DEADLINE_MS;
+  const healthDeadlineMs = options.healthDeadlineMs ?? HEALTH_DEADLINE_MS;
+  const budgetEndsAt =
+    options.totalBudgetMs === undefined ? null : Date.now() + options.totalBudgetMs;
   let hosts: Promise<Hosts | null> | undefined;
   let catalogPromise: Promise<CatalogViews | null> | undefined;
   const projects = new Map<string, Promise<Project | null>>();
   const lists = new Map<string, Promise<ProviderViews | null>>();
   const states = new Map<string, Promise<ProviderStateView | null>>();
 
-  const read = <T>(what: string, call: (signal: AbortSignal) => Promise<T>, ms = DEADLINE_MS) =>
-    call(AbortSignal.timeout(ms)).catch((error: unknown) => {
+  const budgetFor = (maxMs: number): number => {
+    if (options.signal?.aborted) return 0;
+    return budgetEndsAt === null ? maxMs : Math.min(maxMs, Math.max(0, budgetEndsAt - Date.now()));
+  };
+  const read = <T>(
+    what: string,
+    call: (signal: AbortSignal) => Promise<T>,
+    maxMs = deadlineMs,
+  ): Promise<T | null> => {
+    const ms = budgetFor(maxMs);
+    if (ms <= 0) {
+      bb.log.warn(`${what} not read: check budget exhausted`);
+      return Promise.resolve(null);
+    }
+    return withDeadline(call, ms, options.signal).catch((error: unknown) => {
       bb.log.warn(`${what} not read: ${(error as Error).message}`);
       return null;
     });
-  const readUntimed = <T>(what: string, call: () => Promise<T>, ms = DEADLINE_MS) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const pending = call();
-    pending.catch(() => undefined);
-    const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
-    });
-    return Promise.race([pending, timeout])
-      .catch((error: unknown) => {
-        bb.log.warn(`${what} not read: ${(error as Error).message}`);
-        return null;
-      })
-      .finally(() => {
-        if (timer !== undefined) clearTimeout(timer);
-      });
   };
   const hostList = () =>
     (hosts ??= read("machine list", (signal) => bb.sdk.hosts.list({ signal })));
   const catalog = () =>
-    (catalogPromise ??= readUntimed("provider catalog", async () => {
-      const listed = await bb.sdk.providers.catalog();
-      return new Map(
-        listed.map((entry) => [
-          entry.id,
-          {
-            enabled: entry.enabled,
-            pluginEnabled: entry.pluginEnabled,
-            pluginName: entry.pluginName,
-          },
-        ]),
-      ) as CatalogViews;
-    }));
+    (catalogPromise ??= (() => {
+      const ms = budgetFor(deadlineMs);
+      if (ms <= 0) {
+        bb.log.warn("provider catalog not read: check budget exhausted");
+        return Promise.resolve(null);
+      }
+      return readProviderCatalog(bb, { deadlineMs: ms, signal: options.signal });
+    })());
   const project = (projectId: string) => {
     let entry = projects.get(projectId);
     if (entry === undefined) {
@@ -264,10 +316,9 @@ export function createCheckReader(bb: Pick<BbPluginApi, "sdk" | "log">) {
             status: found.status,
             loginCommand: found.loginCommand,
             localLoginCommand: found.localLoginCommand,
-            statusMessage: found.statusMessage,
           };
         },
-        HEALTH_DEADLINE_MS,
+        healthDeadlineMs,
       );
       states.set(key, entry);
     }
@@ -294,29 +345,32 @@ export function createCheckReader(bb: Pick<BbPluginApi, "sdk" | "log">) {
       if (input.presets === null) return { ...base, unread: true, permissionMode: null };
       const unread: RungCheck = { ...base, unread: true, permissionMode };
 
-      const place = await spawnPlace(preset, input.bbProjectId, hostList, project);
+      const [place, cat] = await Promise.all([
+        spawnPlace(preset, input.bbProjectId, hostList, project),
+        catalog(),
+      ]);
       if (place.kind === "unread") return unread;
       if (place.kind === "refused") {
         return { ...base, unread: false, permissionMode, hostRefusal: place.refusal };
       }
       const hostId = place.kind === "host" ? place.hostId : null;
-      const cat = await catalog();
-      const catEntry = cat?.get(input.providerId);
-      if (catEntry !== undefined && (!catEntry.enabled || !catEntry.pluginEnabled)) {
+      if (disabledProviderRefusal(input.providerId, cat) !== null) {
         return { ...base, unread: false, permissionMode, hostId, catalog: cat };
       }
       if (hostId === null) {
-        return { ...base, unread: cat === null, permissionMode, catalog: cat };
+        // Unknown spawn machine (e.g. personal project): fail open, unread: false as on main.
+        return { ...base, unread: false, permissionMode, catalog: cat };
       }
       const list = await providers(hostId);
       if (list === null) return { ...unread, hostId, catalog: cat };
-      if (!needsHealthProbe(list.get(input.providerId), permissionMode)) {
+      if (
+        listRefusal(input.providerId, list, hostId, permissionMode, presetName) !== null ||
+        list.get(input.providerId)?.reportsHealth === false
+      ) {
         return { ...base, unread: false, permissionMode, hostId, catalog: cat, providers: list };
       }
+      // Probe error, timeout, or missing row fails open (treated as unknown, unread: false).
       const state = await providerState(hostId, input.providerId);
-      if (state === null) {
-        return { ...unread, hostId, catalog: cat, providers: list };
-      }
       return {
         ...base,
         unread: false,

@@ -13,6 +13,7 @@ import {
 } from "../crew.ts";
 import { guard, Refusal, render, type Blocker, type Item } from "../output.ts";
 import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
+import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
 import { crewState } from "../status.ts";
 import type { CrewRule } from "../store.ts";
 import { adoptionContract } from "./dispatch.ts";
@@ -124,32 +125,22 @@ export function tellCommand(deps: CommandDeps) {
           : message;
         const notes =
           chosen.length === 0 ? [stalled ? "no stalled crew to tell" : "no live crew to tell"] : [];
+        const needsSend = chosen.some(
+          (member) =>
+            rule === null ||
+            (!deps.store.ruleSeen(member.thread.id, rule.id) && isActive(member.thread.status)),
+        );
+        const catalog = needsSend ? await readProviderCatalog(deps.bb) : null;
         items.push(
           ...(await Promise.all(
             chosen.map(async (member): Promise<Item> => {
               const taskKey = member.rows[0]?.task.key ?? "-";
               const label = member.role === null ? "-" : ROLE_SPECS[member.role].label;
               const data = { task: taskKey, role: label };
-              if (rule !== null && deps.store.ruleSeen(member.thread.id, rule.id)) {
-                return {
-                  id: member.thread.id,
-                  ok: true,
-                  state: "kept",
-                  detail: `${taskKey}  ${label}  already has this rule`,
-                  data,
-                };
-              }
-              // Steering an idle thread would start a turn in every idle child;
-              // the rule tops the next message Captain sends it instead.
-              if (rule !== null && !isActive(member.thread.status)) {
-                return {
-                  id: member.thread.id,
-                  ok: true,
-                  state: "queued",
-                  detail: `${taskKey}  ${label}  idle; gets it with its next message`,
-                  data,
-                };
-              }
+              const skipped = skippedRuleItem(deps, member, taskKey, label, rule);
+              if (skipped !== null) return skipped;
+              const disabled = disabledTellItem(member, taskKey, label, catalog);
+              if (disabled !== null) return disabled;
               const owed =
                 member.crewRole !== null && !member.crewRole.contractSent && member.role !== null;
               const body =
@@ -188,6 +179,63 @@ export function tellCommand(deps: CommandDeps) {
       });
     },
   });
+}
+
+function skippedRuleItem(
+  deps: CommandDeps,
+  member: CrewThread,
+  taskKey: string,
+  label: string,
+  rule: CrewRule | null,
+): Item | null {
+  if (rule === null) return null;
+  const data = { task: taskKey, role: label };
+  if (deps.store.ruleSeen(member.thread.id, rule.id)) {
+    return {
+      id: member.thread.id,
+      ok: true,
+      state: "kept",
+      detail: `${taskKey}  ${label}  already has this rule`,
+      data,
+    };
+  }
+  // Steering an idle thread would start a turn in every idle child;
+  // the rule tops the next message Captain sends it instead.
+  if (!isActive(member.thread.status)) {
+    return {
+      id: member.thread.id,
+      ok: true,
+      state: "queued",
+      detail: `${taskKey}  ${label}  idle; gets it with its next message`,
+      data,
+    };
+  }
+  return null;
+}
+
+function disabledTellItem(
+  member: CrewThread,
+  taskKey: string,
+  label: string,
+  catalog: CatalogViews | null,
+): Item | null {
+  const disabled = disabledProviderRefusal(member.thread.providerId, catalog);
+  if (disabled === null) return null;
+  const enableFix = disabled.fix.replace(/, or use another rung$/u, "");
+  const dispatchCmd = `bb captain dispatch ${taskKey === "-" ? "<task>" : taskKey} --role ${member.role === null ? "<role>" : label}`;
+  return {
+    id: member.thread.id,
+    ok: false,
+    state: "refused",
+    detail: `${taskKey}  ${label}`,
+    data: { task: taskKey, role: label, providerId: member.thread.providerId },
+    blockers: [
+      {
+        reason: disabled.reason,
+        fix: `start a new thread with \`${dispatchCmd}\` (archive ${member.thread.id} first, or pass --again), or ${enableFix}`,
+      },
+    ],
+  };
 }
 
 /** Exactly one of targets, `--stalled` and `--all` names the crew; a rule is for all of them. */
