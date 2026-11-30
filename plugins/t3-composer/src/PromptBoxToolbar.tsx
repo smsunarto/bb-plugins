@@ -255,6 +255,9 @@ export function PromptBoxActionRow({
   return (
     <div
       data-promptbox-action-row=""
+      data-prompt-suggestion-offered={
+        offeredPromptSuggestion === null ? undefined : isPointerCoarse ? "tap" : "tab"
+      }
       className="relative flex shrink-0 select-none flex-row flex-wrap items-center gap-3 px-3 pb-2 pt-1"
     >
       <VoiceRecordingOverlay

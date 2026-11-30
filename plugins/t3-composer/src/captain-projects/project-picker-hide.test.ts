@@ -162,6 +162,13 @@ describe("mountProjectPickerHide", () => {
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
       );
     rowIn(popover, CAPTAINS).setAttribute("aria-selected", "true");
+    // An input method's Enter commits its text; it never picks a row, so it passes through.
+    const imeEnter = (init: KeyboardEventInit) =>
+      root.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }),
+      );
+    expect(imeEnter({ keyCode: 229 })).toBe(true);
+    expect(imeEnter({ isComposing: true })).toBe(true);
     expect(enter()).toBe(false);
     rowIn(popover, CAPTAINS).setAttribute("aria-selected", "false");
     rowIn(popover, "proj_a").setAttribute("aria-selected", "true");

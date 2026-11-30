@@ -19,6 +19,23 @@ function coarseRules(): CSSStyleRule[] {
   return out;
 }
 
+/** The style rules inside `@container <condition>` blocks. */
+function containerRules(condition: string): CSSStyleRule[] {
+  const style = document.createElement("style");
+  style.textContent = readFileSync(join(__dirname, "../app.css"), "utf8");
+  document.head.append(style);
+  const out: CSSStyleRule[] = [];
+  for (const rule of style.sheet!.cssRules) {
+    // jsdom parses `@container` but exposes no CSSContainerRule global to test against.
+    if (!rule.cssText.startsWith("@container")) continue;
+    const container = rule as CSSGroupingRule & { conditionText: string };
+    if (container.conditionText !== condition) continue;
+    for (const inner of container.cssRules) if (inner instanceof CSSStyleRule) out.push(inner);
+  }
+  style.remove();
+  return out;
+}
+
 function topLevelRules(): CSSStyleRule[] {
   const style = document.createElement("style");
   style.textContent = readFileSync(join(__dirname, "../app.css"), "utf8");
@@ -35,6 +52,17 @@ function declaredIn(rules: CSSStyleRule[], selectors: string[], property: string
   const matching = rules.filter(
     (rule) =>
       selectors.every((selector) => rule.selectorText.includes(selector)) &&
+      rule.style.getPropertyValue(property) !== "",
+  );
+  return matching.at(-1)?.style.getPropertyValue(property) ?? "";
+}
+
+/** The value the last rule whose whole selector is exactly `selector` declares for `property`. */
+function declaredExactly(rules: CSSStyleRule[], selector: string, property: string): string {
+  const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+  const matching = rules.filter(
+    (rule) =>
+      normalize(rule.selectorText) === normalize(selector) &&
       rule.style.getPropertyValue(property) !== "",
   );
   return matching.at(-1)?.style.getPropertyValue(property) ?? "";
@@ -87,35 +115,59 @@ describe("the action row on touch screens", () => {
     expect(declared(pill, "height")).toBe("40px");
   });
 
-  it("keeps the fine-pointer action row single-line while the accept control shows", () => {
-    const rules = topLevelRules();
+  it("keeps the fine-pointer action row single-line while the Tab hint shows", () => {
+    const rules = containerRules("t3-composer (width > 320px)");
+    const row =
+      '[data-t3-composer][data-promptbox] [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]';
+    expect(declaredExactly(rules, row, "flex-wrap")).toBe("nowrap");
     expect(
-      declaredIn(
+      declaredExactly(
         rules,
-        ["[data-promptbox-action-row]:has([data-prompt-suggestion-accept])"],
+        `${row} > [data-promptbox-expanded-only][data-promptbox-standard-actions]`,
         "flex-wrap",
       ),
     ).toBe("nowrap");
     expect(
-      declaredIn(
+      declaredExactly(
         rules,
-        [
-          "[data-promptbox-action-row]:has([data-prompt-suggestion-accept])",
-          "[data-promptbox-expanded-only][data-promptbox-standard-actions]",
-        ],
-        "flex-wrap",
-      ),
-    ).toBe("nowrap");
-    expect(
-      declaredIn(
-        rules,
-        [
-          "[data-promptbox-action-row]:has([data-prompt-suggestion-accept])",
-          "button[data-t3-model-picker-trigger]",
-        ],
+        `${row} [data-t3-composer-controls] button[data-t3-model-picker-trigger]`,
         "min-width",
       ),
     ).toBe("48px");
-    expect(declaredIn(rules, ["[data-prompt-suggestion-accept]"], "height")).toBe("28px");
+    expect(
+      declaredExactly(
+        topLevelRules(),
+        "[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept]",
+        "height",
+      ),
+    ).toBe("28px");
+  });
+
+  it("hides the Tab hint, rather than reflowing the row, in composers too narrow for one line", () => {
+    const narrow = containerRules("t3-composer (max-width: 320px)");
+    expect(
+      declaredExactly(
+        narrow,
+        '[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept="tab"]',
+        "display",
+      ),
+    ).toBe("none");
+  });
+
+  it("leaves touch screens' 64px model floor and Use button to the coarse rules", () => {
+    // No rule outside the coarse block that keys on the offered row reaches touch screens.
+    const offered = [
+      ...topLevelRules(),
+      ...containerRules("t3-composer (width > 320px)"),
+      ...containerRules("t3-composer (max-width: 320px)"),
+    ].filter((rule) => rule.selectorText.includes("data-prompt-suggestion-offered"));
+    expect(offered).toHaveLength(3);
+    for (const rule of offered) {
+      expect(rule.selectorText).not.toContain(":has(");
+      expect(rule.selectorText).toContain('[data-prompt-suggestion-offered="tab"]');
+    }
+    expect(
+      topLevelRules().some((rule) => rule.selectorText.includes("data-prompt-suggestion-offered")),
+    ).toBe(false);
   });
 });
