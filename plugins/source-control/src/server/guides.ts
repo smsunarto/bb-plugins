@@ -413,16 +413,9 @@ export function createGuides(deps: {
       const listed = yield* deps.files(key, revision);
       if (!listed.ok) return failAt(guideProblem(listed.problem), revision.head);
       // Nothing to guide: no run, and the page shows its empty state. A new head asks again.
+      // The claim that started this already cleared the run's thread, problem and files.
       if (listed.files.length === 0) {
-        store.putGuide(key, {
-          ...row,
-          state: "none",
-          threadId: null,
-          revision: revision.head,
-          problem: null,
-          startedAt: null,
-          files: null,
-        });
+        store.putGuide(key, { ...row, state: "none", revision: revision.head });
         return changed(key);
       }
       const started = yield* Effect.tryPromise({

@@ -2729,9 +2729,20 @@ describe("guide runs on a host that misses range deadlines", () => {
       ];
     await vi.waitFor(async () => expect((await guide()).state).toBe("failed"), { timeout: 3000 });
     const reads = hostCalls("range").length;
+    // A new commit lands and the checkout is read again, hung and not, while the path review
+    // stays open. Each read reaches pathReviewsMoved at a head the failure was not tried at;
+    // the hook starts only a first run, so the failure waits for Try again or the page.
+    world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+      target: { ref: "origin/main", head: "aaa1111", behind: 0, base: null, lastFetched: null },
+      stacks: [{ key: "scott/route-gh", branches: [branch({ head: "d00d1e5" })], assigned: [] }],
+    });
+    for (const hung of [false, true, false]) {
+      world.hosts["host-a"]!.rangeHung = hung;
+      await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    }
     await new Promise((resolve) => setTimeout(resolve, 1500));
     stop();
-    expect((await guide()).state).toBe("failed");
+    expect(await guide()).toMatchObject({ state: "failed", revision: "c0ffee" });
     expect(reads).toBeLessThanOrEqual(2);
     expect(hostCalls("range").length).toBe(reads);
   });

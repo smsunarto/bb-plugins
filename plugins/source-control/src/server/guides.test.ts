@@ -165,6 +165,27 @@ describe("runs on their own", () => {
     expect(guides.open(KEY)).toMatchObject({ state: "running" });
   });
 
+  test("a thread arriving claims a first run for an empty row an earlier version left, but not a settled empty one", () => {
+    const { store, guides } = setup();
+    const empty = {
+      state: "none" as const,
+      threadId: null,
+      revision: null,
+      guide: null,
+      problem: null,
+      queuedAt: 1,
+      startedAt: null,
+      files: null,
+    };
+    // Settled with no files at 0dd0dd: it ran, so the hook leaves it for the page.
+    store.putGuide(KEY, { ...empty, revision: "0dd0dd" });
+    guides.open(KEY, { firstOnly: true });
+    expect(store.guide(KEY)).toMatchObject({ state: "none", revision: "0dd0dd" });
+    // Never tried at any head: a first run.
+    store.putGuide(KEY, empty);
+    expect(guides.open(KEY, { firstOnly: true })).toMatchObject({ state: "running" });
+  });
+
   test("a defect inside a start records the head it tried, so opening again at that head waits", async () => {
     const { store, guides } = setup(() => Effect.die(new Error("boom")));
     guides.open(KEY);

@@ -231,6 +231,13 @@ function render(server: Server, component: () => React.ReactNode = Guided) {
   );
 }
 
+/** The label the callout's button shows: its accessible name, from the one visible cell. */
+const label = (button: HTMLElement) =>
+  [...button.querySelectorAll("span.col-start-1")]
+    .filter((cell) => !cell.classList.contains("invisible"))
+    .map((cell) => cell.textContent)
+    .join("");
+
 function Guided() {
   return <ReviewPanel subPath={reviewPath({ key: KEY, tab: "overview" })} />;
 }
@@ -437,8 +444,16 @@ test("openGuide runs once when the review page opens a Change, and never from th
   ]);
 });
 
-test("openGuide asks once per mount: a new head while open asks nothing, the next open asks again", async () => {
-  const state = server();
+test("openGuide asks once per mount for a failed guide: a new head while open asks nothing, the next open asks again", async () => {
+  const state = server({
+    guide: {
+      ...EMPTY_GUIDE_VIEW,
+      state: "failed",
+      phase: "failed",
+      revision: HEAD,
+      problem: { kind: "failed", site: "bb", detail: "Quota reached." },
+    },
+  });
   const page = render(state);
   await page.findByTestId("sc-guided-cards");
   const opens = () => page.inspection.rpcCalls.filter((call) => call.method === "openGuide");
@@ -453,6 +468,59 @@ test("openGuide asks once per mount: a new head while open asks nothing, the nex
   await waitFor(() =>
     expect(again.inspection.rpcCalls.filter((call) => call.method === "openGuide")).toHaveLength(1),
   );
+});
+
+test("an empty change that gets commits while open asks for its guide once at the new head", async () => {
+  // The server settled the empty Change with no run at its head.
+  const state = server({
+    files: [],
+    guide: { ...EMPTY_GUIDE_VIEW, state: "none", phase: "none", revision: HEAD },
+  });
+  const page = render(state);
+  await page.findByText("This change has no file changes.");
+  const opens = () => page.inspection.rpcCalls.filter((call) => call.method === "openGuide");
+  await waitFor(() => expect(opens()).toHaveLength(1));
+  // The agent commits files: a new head with something to guide.
+  state.head = "d00d1e5";
+  state.files = FILES;
+  await page.experimental_invalidateRpc([changeTag(KEY), guideTag(KEY)]);
+  await waitFor(() => expect(opens()).toHaveLength(2));
+  // More reads at that head ask nothing more.
+  await page.experimental_invalidateRpc([changeTag(KEY), guideTag(KEY)]);
+  await act(async () => {});
+  expect(opens()).toHaveLength(2);
+});
+
+test("an openGuide that fails is asked again on the next guide read", async () => {
+  const state = server();
+  let refuse = true;
+  const page = renderSlot(
+    { component: Guided },
+    {},
+    {
+      experimental_rpcContract: sourceControlContract,
+      pluginId: "source-control",
+      rpc: {
+        ...handlers(state),
+        openGuide: () => {
+          if (refuse) throw new Error("offline");
+          return state.guide;
+        },
+      } as Handlers,
+    },
+  );
+  await page.findByTestId("sc-guided-cards");
+  const opens = () => page.inspection.rpcCalls.filter((call) => call.method === "openGuide");
+  await waitFor(() => expect(opens()).toHaveLength(1));
+  refuse = false;
+  state.guide = { ...state.guide, phase: "waiting" };
+  await page.experimental_invalidateRpc([guideTag(KEY)]);
+  await waitFor(() => expect(opens()).toHaveLength(2));
+  // Answered: later reads ask nothing.
+  state.guide = { ...state.guide, phase: "writing" };
+  await page.experimental_invalidateRpc([guideTag(KEY)]);
+  await act(async () => {});
+  expect(opens()).toHaveLength(2);
 });
 
 test("a change with no files shows only its empty state, whatever the guide's state", async () => {
@@ -567,10 +635,7 @@ test("on a phone a failed guide names why and Try again asks for a rewrite", asy
     "Its last message: “Quota reached.”",
   );
   const busy = within(slot.getByTestId("sc-guide-status")).getByTestId("sc-guide-action");
-  expect([busy.getAttribute("aria-label"), (busy as HTMLButtonElement).disabled]).toEqual([
-    "Writing…",
-    true,
-  ]);
+  expect([label(busy), (busy as HTMLButtonElement).disabled]).toEqual(["Writing…", true]);
   // It fails again: the same frame says why.
   state.guide = {
     ...state.guide,
@@ -599,9 +664,7 @@ test("on a phone a guide for an earlier head shows what changed since and offers
   const slot = render(state);
   const status = await slot.findByTestId("sc-guide-status");
   expect(within(status).getByRole("heading").textContent).toBe("This guide is out of date");
-  expect(within(status).getByTestId("sc-guide-action").getAttribute("aria-label")).toBe(
-    "Regenerate guide",
-  );
+  expect(label(within(status).getByTestId("sc-guide-action"))).toBe("Regenerate guide");
   const groups = slot.getAllByTestId("sc-guide-group");
   expect(groups.map((group) => group.getAttribute("data-group"))).toEqual([
     "client",
@@ -638,9 +701,7 @@ test("a guide for an earlier head whose files are all unchanged still offers Reg
   expect(within(status).getByRole("heading").textContent).toBe("This guide is out of date");
   expect(status.textContent).toContain("It was written for an earlier commit.");
   expect(status.textContent).not.toContain("listed at the end");
-  expect(within(status).getByTestId("sc-guide-action").getAttribute("aria-label")).toBe(
-    "Regenerate guide",
-  );
+  expect(label(within(status).getByTestId("sc-guide-action"))).toBe("Regenerate guide");
 });
 
 test("pressing an outline section lists its files under it, and a file there opens it in the column", async () => {
@@ -727,7 +788,7 @@ test("a run that starts on its own keeps the callout with the latest failure, di
   await waitFor(() => expect(heading(slot)).toBe("Writing the guide"));
   expect(reason(slot).textContent).toBe("Second failure.");
   expect(reason(slot).getAttribute("aria-hidden")).toBe("true");
-  expect(slot.getByTestId("sc-guide-action").getAttribute("aria-label")).toBe("Starting…");
+  expect(label(slot.getByTestId("sc-guide-action"))).toBe("Starting…");
   // It writes the guide: the callout goes.
   state.guide = {
     ...state.guide,
@@ -759,29 +820,57 @@ test("Regenerate guide keeps the out-of-date callout's frame while it rewrites",
   await slot.experimental_invalidateRpc([guideTag(KEY)]);
   await waitFor(() => expect(heading(slot)).toBe("Rewriting the guide"));
   expect(reason(slot).textContent).toBe(text);
-  expect(slot.getByTestId("sc-guide-action").getAttribute("aria-label")).toBe("Writing…");
+  expect(label(slot.getByTestId("sc-guide-action"))).toBe("Writing…");
 });
 
-test("the callout's button is as wide as its longest label, whichever it shows", async () => {
-  const slot = render(
+test("the callout's button is as wide as the longest label it can show, through its run", async () => {
+  const state = server({
+    guide: {
+      ...EMPTY_GUIDE_VIEW,
+      state: "failed",
+      phase: "failed",
+      problem: { kind: "failed", site: "bb", detail: "Quota reached." },
+    },
+  });
+  const slot = render(state);
+  const cells = () =>
+    [...slot.getByTestId("sc-guide-action").querySelectorAll("span.col-start-1")].map((cell) => [
+      cell.textContent,
+      cell.classList.contains("invisible"),
+    ]);
+  await waitFor(() =>
+    expect(cells()).toEqual([
+      ["Try again", false],
+      ["Starting…", true],
+      ["Writing…", true],
+    ]),
+  );
+  // Its run keeps the same cells, so the width holds while it writes.
+  fireEvent.click(slot.getByTestId("sc-guide-action"));
+  await waitFor(() => expect(heading(slot)).toBe("Writing the guide"));
+  expect(cells()).toEqual([
+    ["Try again", true],
+    ["Starting…", true],
+    ["Writing…", false],
+  ]);
+  cleanup();
+  const stale = render(
     server({
       guide: {
         ...EMPTY_GUIDE_VIEW,
-        state: "failed",
-        phase: "failed",
-        problem: { kind: "failed", site: "bb", detail: "Quota reached." },
+        state: "done",
+        phase: "done",
+        revision: "0dd0dd",
+        guide: guideFor("0dd0dd"),
       },
     }),
   );
-  const button = await slot.findByTestId("sc-guide-action");
-  const cells = [...button.querySelectorAll("span.col-start-1")];
-  expect(cells.map((cell) => [cell.textContent, cell.classList.contains("invisible")])).toEqual([
-    ["Regenerate guide", true],
-    ["Try again", false],
-    ["Starting…", true],
-    ["Writing…", true],
+  const button = await stale.findByTestId("sc-guide-action");
+  expect([...button.querySelectorAll("span.col-start-1")].map((cell) => cell.textContent)).toEqual([
+    "Regenerate guide",
+    "Starting…",
+    "Writing…",
   ]);
-  expect(button.getAttribute("aria-label")).toBe("Try again");
 });
 
 test("Try again stays pending until the guide's read shows the run, and comes back if none started", async () => {
@@ -792,27 +881,73 @@ test("Try again stays pending until the guide's read shows the run, and comes ba
     problem: { kind: "failed", site: "bb", detail: "Quota reached." },
   };
   const running: GuideView = { ...failed, state: "running", phase: "waiting", problem: null };
-  const state = server({ guide: failed, rewrite: () => running });
+  // Reads answer only when the test lets them, to hold the gap between the answer and the read.
+  let release = () => {};
+  let gate = Promise.resolve();
+  const state = server({ guide: failed });
+  state.guideRead = async ({ keys }) => {
+    await gate;
+    return Object.fromEntries(keys.map((key) => [key, structuredClone(state.guide)]));
+  };
+  state.rewrite = () => {
+    gate = new Promise((resolve) => (release = resolve));
+    state.guide = running;
+    return running;
+  };
   const slot = render(state);
   const action = () => slot.getByTestId("sc-guide-action") as HTMLButtonElement;
-  await waitFor(() => expect(action().getAttribute("aria-label")).toBe("Try again"));
+  await waitFor(() => expect(label(action())).toBe("Try again"));
   fireEvent.click(action());
   await waitFor(() =>
     expect(slot.inspection.rpcCalls.some((call) => call.method === "rewriteGuide")).toBe(true),
   );
-  // Answered, but the read still says failed: no flash back to Try again.
+  // Answered, but the read has not come back: no flash back to Try again.
   await act(async () => {});
-  expect([action().getAttribute("aria-label"), action().disabled]).toEqual(["Starting…", true]);
-  state.guide = running;
-  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  expect([label(action()), action().disabled]).toEqual(["Starting…", true]);
+  // The shown label is the button's name inside the polite region, so its change is announced.
+  expect(action().getAttribute("aria-label")).toBeNull();
+  expect(
+    within(slot.getByTestId("sc-guide-status")).getByRole("button", { name: "Starting…" }),
+  ).toBe(action());
+  release();
   await waitFor(() => expect(heading(slot)).toBe("Writing the guide"));
+  expect(action().disabled).toBe(true);
   // It fails again, and the next Try again starts nothing: the button comes back.
   state.guide = failed;
   state.rewrite = () => failed;
   await slot.experimental_invalidateRpc([guideTag(KEY)]);
-  await waitFor(() => expect(action().getAttribute("aria-label")).toBe("Try again"));
+  await waitFor(() => expect(label(action())).toBe("Try again"));
+  fireEvent.click(action());
+  await waitFor(() => expect([label(action()), action().disabled]).toEqual(["Try again", false]));
+});
+
+test("Try again comes back when the run fails before the guide's read shows it", async () => {
+  const failed = (detail: string): GuideView => ({
+    ...EMPTY_GUIDE_VIEW,
+    state: "failed",
+    phase: "failed",
+    revision: HEAD,
+    problem: { kind: "failed", site: "bb", detail },
+  });
+  const running: GuideView = { ...failed("x"), state: "running", phase: "waiting", problem: null };
+  const state = server({ guide: failed("Quota reached.") });
+  // The answer says the run is waiting; by the read, it has failed with a new reason.
+  state.rewrite = () => {
+    state.guide = failed("Add acme/api as a bb project first.");
+    return running;
+  };
+  const slot = render(state);
+  const action = () => slot.getByTestId("sc-guide-action") as HTMLButtonElement;
+  await waitFor(() => expect(label(action())).toBe("Try again"));
+  fireEvent.click(action());
+  await waitFor(() => expect(reason(slot).textContent).toBe("Add acme/api as a bb project first."));
+  await waitFor(() => expect([label(action()), action().disabled]).toEqual(["Try again", false]));
+  // The same failure again, word for word: the first read after the answer still frees it.
   fireEvent.click(action());
   await waitFor(() =>
-    expect([action().getAttribute("aria-label"), action().disabled]).toEqual(["Try again", false]),
+    expect(slot.inspection.rpcCalls.filter((call) => call.method === "rewriteGuide")).toHaveLength(
+      2,
+    ),
   );
+  await waitFor(() => expect([label(action()), action().disabled]).toEqual(["Try again", false]));
 });

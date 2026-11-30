@@ -20,7 +20,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   useSyncExternalStore,
 } from "react";
 import type { GuideView, Viewed } from "../core/guide.ts";
@@ -81,7 +80,8 @@ export type GuideRead = {
   /** Undefined until the first read answers. */
   view: GuideView | undefined;
   error: string | null;
-  refetch(): void;
+  /** Reads the guide again; resolves once the read settles, failed or not. */
+  refetch(): Promise<void>;
 };
 
 /** The Change's guide with the reader's unconfirmed viewed marks applied. Never starts a run. */
@@ -103,7 +103,7 @@ export function useGuide(key: ChangeKey | null, enabled = true): GuideRead {
   }, [key, read, pending]);
   const view = useMemo(() => withPending(read, pending), [read, pending]);
   const { refetch } = query;
-  const retry = useCallback(() => void refetch(), [refetch]);
+  const retry = useCallback(() => refetch(), [refetch]);
   return {
     view,
     error: view === undefined && query.error ? query.error.message : null,
@@ -141,11 +141,12 @@ export function useViewedActions(key: ChangeKey): ViewedActions {
 }
 
 /**
- * Starts the Change's one guide run if it has none: the review page calls
- * this for the Change it opens, once per mount, when its head is known. The
- * server starts nothing for a written guide, and runs a failed or empty one
- * again only at another head than it was tried at. A head that lands while
- * the page stays open asks nothing; Try again covers it.
+ * Starts the Change's guide run when it has none: the review page calls this
+ * for the Change it opens, with its head once known. It asks once per mount,
+ * and again only when the head moves on a Change the server left with no run,
+ * as an empty Change that gets commits. A failed run waits for Try again or
+ * the page's next mount; a written guide carries forward. An ask that never
+ * reached the server is made again on the next head or guide read.
  */
 export function useOpenGuide(key: ChangeKey, head: string | null): void {
   const mutation = useRpcMutation({ contract: sourceControlContract, method: "openGuide" });
@@ -153,21 +154,39 @@ export function useOpenGuide(key: ChangeKey, head: string | null): void {
   useLayoutEffect(() => {
     mutate.current = mutation.mutate;
   });
-  const asked = useRef(false);
+  const { view } = useGuide(key);
+  const idle = view?.phase === "none";
+  // The head the server last answered an ask for; whether one is on its way; and the
+  // guide read an ask failed on, so the next read asks again.
+  const asked = useRef<string | null>(null);
+  const asking = useRef(false);
+  const failedOn = useRef<{ view: GuideView | undefined } | null>(null);
   useEffect(() => {
-    if (head === null || asked.current) return;
-    asked.current = true;
-    // The server answers with the run's state and marks the guide's tag stale; reads refresh from that.
-    void mutate.current({ key }).catch(() => undefined);
-  }, [key, head]);
+    if (head === null || asking.current || asked.current === head) return;
+    if (asked.current !== null && !idle) return;
+    if (failedOn.current !== null && failedOn.current.view === view) return;
+    asking.current = true;
+    failedOn.current = null;
+    const ask = async () => {
+      try {
+        // The server answers with the run's state and marks the guide's tag stale; reads refresh from that.
+        await mutate.current({ key });
+        asked.current = head;
+      } catch {
+        failedOn.current = { view };
+      } finally {
+        asking.current = false;
+      }
+    };
+    void ask();
+  }, [key, head, idle, view]);
 }
 
 export type Rewrite = {
-  rewrite(): void;
+  /** Resolves to whether the answer has a run going, or null when the call failed. */
+  rewrite(): Promise<boolean | null>;
   pending: boolean;
   error: string | null;
-  /** Whether the last answer has a run going; null before one. */
-  started: boolean | null;
 };
 
 /** "Regenerate guide" and "Try again": a new run for the Change's current head. */
@@ -177,21 +196,17 @@ export function useRewriteGuide(key: ChangeKey): Rewrite {
   useLayoutEffect(() => {
     mutate.current = mutation.mutate;
   });
-  const [started, setStarted] = useState<boolean | null>(null);
   const rewrite = useMemo(
-    () => () => {
-      setStarted(null);
-      void mutate.current({ key }).then(
-        (view) => setStarted(view.phase === "waiting" || view.phase === "writing"),
-        () => undefined,
-      );
-    },
+    () => () =>
+      mutate.current({ key }).then(
+        (view) => view.phase === "waiting" || view.phase === "writing",
+        () => null,
+      ),
     [key],
   );
   return {
     rewrite,
     pending: mutation.isPending,
     error: mutation.error ? mutation.error.message : null,
-    started,
   };
 }

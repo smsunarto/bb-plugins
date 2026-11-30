@@ -254,17 +254,29 @@ function statusOf(
 
 /**
  * A run that starts while a callout is on show, from Try again, Regenerate
- * guide or a new head, keeps that callout's frame and text, dimmed under a
- * neutral title, so the page below does not jump while it waits and writes.
+ * guide or a new head, keeps that callout's frame, text and button label,
+ * the text dimmed under a neutral title, so the page below does not jump
+ * while it waits and writes.
  */
-function framedRun(found: Status, phase: GuideView["phase"], rewriting: boolean, text: string) {
+function framedRun(found: Status, phase: GuideView["phase"], rewriting: boolean, held: Held) {
   return {
     ...found,
     title: rewriting ? "Rewriting the guide" : "Writing the guide",
-    text,
+    text: held.text,
+    label: held.label,
     busy: phase === "waiting" ? "Starting…" : "Writing…",
     dim: true,
   };
+}
+
+/** The settled callout's text and button label, which a run's callout keeps. */
+type Held = { text: string; label: string };
+
+/** What a Try again waits to see change: the run, its head and its failure. */
+function readMark(view: GuideView | undefined): string {
+  if (!view) return "unread";
+  const why = view.problem ? problemText(view.problem) : "";
+  return [view.phase, view.revision, view.threadId, why].join("\u0000");
 }
 
 function GuideStatus({
@@ -279,27 +291,39 @@ function GuideStatus({
   const phase = read.view?.phase;
   const running = phase === "waiting" || phase === "writing";
   const found = statusOf(read.view, read.error, resolved);
-  // The text of the callout a settled guide shows now; a run keeps the last one (adjusted while rendering).
-  const [held, setHeld] = useState<string | null>(null);
-  const settled = found?.title ? found.text : null;
-  if (!running && held !== settled) setHeld(settled);
-  // A rewrite stays pending past its answer until the guide's read shows the run, or the
-  // answer says none started, so the button never flashes back in between.
-  const shown = phase ?? "unread";
-  const [askedAt, setAskedAt] = useState<string | null>(null);
-  const answered = !rewrite.pending && (rewrite.error !== null || rewrite.started === false);
-  if (askedAt !== null && (shown !== askedAt || answered)) setAskedAt(null);
+  // The callout a settled guide shows now; a run keeps the last one (adjusted while rendering).
+  const [held, setHeld] = useState<Held | null>(null);
+  const settled = found?.title ? found : null;
+  if (!running && (held?.text !== settled?.text || held?.label !== settled?.label))
+    setHeld(settled ? { text: settled.text, label: settled.label } : null);
+  // A rewrite stays pending past its answer until the guide's read shows another run,
+  // head or failure, or the first read after the answer settles, so the button never
+  // flashes back in between and never sticks when the run fails before a read.
+  const mark = readMark(read.view);
+  const [asked, setAsked] = useState<{ id: number; mark: string } | null>(null);
+  const asks = useRef(0);
+  if (asked !== null && asked.mark !== mark) setAsked(null);
   if (!found) return null;
   const status =
     running && held !== null ? framedRun(found, phase, Boolean(read.view?.guide), held) : found;
-  const pending = rewrite.pending || askedAt !== null;
+  const pending = rewrite.pending || asked !== null;
+  const { refetch } = read;
   const run =
     status.action === "refetch"
-      ? read.refetch
+      ? () => void refetch()
       : () => {
-          setAskedAt(shown);
-          rewrite.rewrite();
+          const id = ++asks.current;
+          setAsked({ id, mark });
+          const ask = async () => {
+            try {
+              if (await rewrite.rewrite()) await refetch();
+            } finally {
+              setAsked((now) => (now?.id === id ? null : now));
+            }
+          };
+          void ask();
         };
+  const shown = phase ?? "unread";
   return status.title ? (
     <GuideCallout
       status={status}
@@ -322,8 +346,8 @@ type StatusProps = {
   onAct: () => void;
 };
 
-/** Every label the callout's button shows: it is as wide as the longest, so a label never moves the layout. */
-const CALLOUT_LABELS = ["Regenerate guide", "Try again", "Starting…", "Writing…"] as const;
+/** The labels a callout's button shows while its run starts and writes. */
+const BUSY_LABELS = ["Starting…", "Writing…"] as const;
 
 /** A run that failed or a guide gone stale: a framed note with its action beside or under it. */
 function GuideCallout({
@@ -335,9 +359,9 @@ function GuideCallout({
   onAct,
 }: StatusProps & { title: string }) {
   const label = status.busy ?? (pending ? "Starting…" : status.label);
-  const labels: readonly string[] = CALLOUT_LABELS.includes(label as never)
-    ? CALLOUT_LABELS
-    : [...CALLOUT_LABELS, label];
+  // Every label this callout can show: the button is as wide as the longest, so a label
+  // never moves the layout.
+  const labels = [...new Set([status.label, ...BUSY_LABELS, label])];
   return (
     <section
       aria-label={title}
@@ -381,15 +405,15 @@ function GuideCallout({
           className={cx("shrink-0", COARSE_TARGET_CLASS)}
           disabled={pending || status.busy !== undefined}
           data-testid="sc-guide-action"
-          aria-label={label}
           onClick={onAct}
         >
-          {/* Every label in one cell, only the current one visible: the width of the longest. */}
+          {/* Every label in one cell, only the current one visible: the width of the longest.
+              The shown label is the button's name, so the polite region announces its change. */}
           <span className="grid">
             {labels.map((each) => (
               <span
                 key={each}
-                aria-hidden
+                aria-hidden={each !== label || undefined}
                 className={cx("col-start-1 row-start-1", each !== label && "invisible")}
               >
                 {each}

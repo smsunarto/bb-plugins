@@ -922,8 +922,9 @@ function Review({ location, width }: { location: Here; width: number }) {
   const [focus] = useState(() => new ReviewFocus());
   const ready = detail?.state === "change" ? detail : null;
   const sendControls = useSendControls(key, ready?.row.number ?? null, ready?.head ?? null);
-  // The page's ask for a guide run: once per mount. The server starts only a branch's
-  // first run, when a thread arrives at an open path review's checkout.
+  // The page's ask for a guide run: once per mount, and again at a new head only for a
+  // Change left with no run. The server starts only a branch's first run, when a thread
+  // arrives at an open path review's checkout.
   // A Change with no files is the server's to settle: its count here may be the pull request's.
   useOpenGuide(key, ready?.revision?.head ?? null);
   useLayoutEffect(
