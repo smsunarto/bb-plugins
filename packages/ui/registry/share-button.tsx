@@ -33,7 +33,7 @@ export function ShareIcon({ className }: { className?: string }) {
  * request lost while the app was backgrounded would otherwise block Share until
  * the component remounts; an open share sheet covers the button meanwhile.
  */
-export const SHARE_PENDING_TIMEOUT_MS = 10_000;
+const SHARE_PENDING_TIMEOUT_MS = 10_000;
 
 /**
  * Resolve a share handler once per mount and fit `payload` once. Returns `null`
