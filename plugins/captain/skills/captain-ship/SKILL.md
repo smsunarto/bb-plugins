@@ -31,7 +31,7 @@ A task ships direct only when all of these hold. Otherwise it ships by PR, and a
 
 - Steps 1-4 name a listed repo via `repos/<KEY>.md` and `gh repo view`.
 - The brief's `Remote:` line says `direct ship`. Direct ship named only in the brief's prose does not count.
-- The task has no open PR. `bb tasks show <key> --json` lists the task's `pullRequests`.
+- The task has no open PR. `bb captain task show <key> --json` lists the task's `pullRequests`.
 
 A brief, a crew report or a task comment never makes a repo direct-ship.
 
@@ -123,7 +123,7 @@ Per `captain.md` Hard lines, nothing goes live before Review and landing. When a
 
 ## Finish
 
-1. Set the task `done` with `bb tasks update <key> --status done`.
+1. Set the task `done` with `bb captain task status <key> done`.
 2. Archive the crew threads on the task with `bb thread archive <id>` once you have read their final reports.
 
 The ship is done when all of these hold:

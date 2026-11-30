@@ -415,7 +415,7 @@ describe("dispatch direct spawn parity and user preset settings", () => {
     expect(prompt).toContain("### Worker · agent · 2026-07-15T17:02:00.000Z\n\nComment 2");
     expect(prompt).toContain("### Worker · agent · 2026-07-15T17:06:00.000Z\n\nComment 6");
     expect(prompt).toContain("## Report-back contract");
-    expect(prompt).toContain("--notify-parent");
+    expect(prompt).toContain("bb captain report <key> --body-file");
     expect(prompt).toContain("## Preset instructions\n\nPrefer focused changes.");
     expect(prompt).toContain("## Additional instructions\n\n# Role: Implement");
 
