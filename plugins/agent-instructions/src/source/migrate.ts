@@ -76,6 +76,11 @@ export type LegacyData = {
   deleted: LegacyDeleted[];
 };
 
+/** True when an export of `data` would hold docs, skills, or rules, not an empty catalog. */
+export function hasLegacyCatalog(data: LegacyData): boolean {
+  return data.docs.length > 0 || data.skills.length > 0 || data.rules.length > 0;
+}
+
 export type PlannedFile = {
   relPath: string;
   executable: boolean;

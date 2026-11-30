@@ -40,6 +40,7 @@ import {
 } from "./loader.ts";
 import {
   hasExistingSourceFiles,
+  hasLegacyCatalog,
   hasMigrationMarker,
   openReadOnlySqlite,
   parseLegacyRules,
@@ -268,10 +269,11 @@ class FileSourceStore {
   private booted = false;
   private migrationBlockedReason: string | null = null;
   /**
-   * The block reason while an interrupted swap is unresolved: its backup could not be moved back
-   * to `source/`, or backups no restore marker names sit beside it. Until the operator or a
-   * later boot resolves it, nothing may write or reload `source/`: a missing or stray one would
-   * publish over the live catalog. `restorePendingPath` journals each swap (see `RestoreMarker`).
+   * The block reason while source/ cannot be trusted to hold the catalog: an interrupted swap's
+   * backup could not be moved back, backups no restore marker names sit beside it, or source/ is
+   * missing while data.db remains. Until the operator or a later boot resolves it, nothing may
+   * write or reload `source/`: a missing or stray one would publish over the live catalog.
+   * `restorePendingPath` journals each swap (see `RestoreMarker`).
    */
   private restoreBlockedReason: string | null = null;
   /**
@@ -350,9 +352,14 @@ class FileSourceStore {
     return this.migrationBlockedReason;
   }
 
-  /** Non-null while boot could not move an interrupted swap's backup back to `source/`. */
+  /** Non-null while edits are refused because source/ may not hold the catalog (see `restoreBlockedReason`). */
   restoreBlocked(): string | null {
     return this.restoreBlockedReason;
+  }
+
+  /** True while only data.db is left to restore source/ from, which `migrate --apply` may do. */
+  legacyBlocked(): boolean {
+    return this.restoreBlockKind === "legacy";
   }
 
   /** Why `migrate --apply` is refused: a backup or marker holds the catalog it would replace. */
@@ -397,7 +404,7 @@ class FileSourceStore {
     }
   }
 
-  /** Refuses, as `forbidden`, while an interrupted swap's backup still waits to become `source/` again. */
+  /** Refuses, as `forbidden`, while source/ may not hold the catalog (see `restoreBlockedReason`). */
   private assertSourceWritable(): void {
     if (this.restoreBlockedReason === null) return;
     throw new experimental_PluginRpcRefusal({
@@ -407,8 +414,9 @@ class FileSourceStore {
   }
 
   /**
-   * Blocks writes, reloads, publishing, mirror sync, and migrate. Boot still serves a present
-   * `source/` read-only, so agents keep their rules while the operator decides.
+   * Blocks writes, reloads, publishing, and mirror sync; a `backup` block also refuses migrate,
+   * which a `legacy` block allows. Boot still serves a present `source/` read-only, so agents
+   * keep their rules while the operator decides.
    */
   private blockRecovery(reason: string, kind: "backup" | "legacy" = "backup"): void {
     this.restoreBlockedReason = reason;
@@ -547,18 +555,32 @@ class FileSourceStore {
 
   /**
    * Blocks when source/ is missing although it was exported from a data.db still here: creating
-   * an empty source/ would publish an empty catalog over the published one. The operator starts
-   * empty by moving data.db away.
+   * an empty source/ would publish an empty catalog over the published one. The advice offers
+   * `migrate --apply` only when data.db (or the legacy KV rules) holds a catalog to export; the
+   * operator starts empty by moving data.db away.
    */
   private async blockIfOnlyLegacyLeft(): Promise<void> {
     if (await pathExists(this.sourceDir)) return;
     if (!(await hasMigrationMarker(this.markerPath))) return;
     if (!(await pathExists(this.legacyDbPath))) return;
+    const db = this.legacyDbPath;
+    const startEmpty = `To start empty, move ${db} out of ${this.pluginDir} and reload the plugin.`;
+    const held =
+      "Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one.";
+    let exportable: boolean;
+    let unreadable = "";
+    try {
+      exportable = hasLegacyCatalog(await this.readLegacyData({ lenient: true }));
+    } catch (error) {
+      exportable = false;
+      unreadable = error instanceof Error ? error.message : String(error);
+    }
     this.blockRecovery(
-      `source/ is missing, and ${this.legacyDbPath} still holds the catalog it was exported from. ` +
-        `Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. ` +
-        `Run \`bb agent-instructions migrate --apply\` to export it again; changes made after that export are not in data.db. ` +
-        `To start empty instead, move ${this.legacyDbPath} out of ${this.pluginDir} and reload the plugin.`,
+      exportable
+        ? `source/ is missing, and ${db} still holds the catalog it was exported from. ${held} ` +
+            `Run \`bb agent-instructions migrate --apply\` to export it again; changes made after that export are not in data.db. ` +
+            `To start empty instead, move ${db} out of ${this.pluginDir} and reload the plugin.`
+        : `source/ is missing, and ${db} ${unreadable === "" ? "holds no docs, skills, or rules" : `cannot be read (${unreadable})`}, so there is no catalog to export from it. ${held} ${startEmpty}`,
       "legacy",
     );
   }
@@ -628,8 +650,7 @@ class FileSourceStore {
       this.bb.log.error(this.migrationBlockedReason);
       return;
     }
-    const hasLegacy = legacy.docs.length > 0 || legacy.skills.length > 0 || legacy.rules.length > 0;
-    if (!hasLegacy) return;
+    if (!hasLegacyCatalog(legacy)) return;
 
     if (hasFiles) {
       // Partial source/ exists alongside unmigrated legacy data with no migration.json!
@@ -709,8 +730,9 @@ class FileSourceStore {
   }
 
   /** Re-attaches `fs.watch` to `sourceDir`'s new inode after an atomic directory swap. */
+  /** Restarts the source/ watcher, or starts it when a block kept boot from starting it. */
   restartWatch(): void {
-    if (this.disposed || !this.watching) return;
+    if (this.disposed) return;
     if (this.watchTimer) {
       clearTimeout(this.watchTimer);
       this.watchTimer = null;

@@ -1667,9 +1667,7 @@ test("R5 #1: deleting a drop marker's backup and marker keeps boot blocked until
   await fsPromises.rm(markerPath);
   current = await reboot(dataDir, current);
   const block = await blockOfInstance(current);
-  expect(block.blocked).toStartWith(
-    `source/ is missing, and ${join(pluginDir, "data.db")} still holds`,
-  );
+  expect(block.blocked).toBe(legacyAdvice(pluginDir));
   expect(block.readOnly).toBe(true);
   expect(existsSync(sourceDir)).toBe(false);
   await expectCatalogPublished(dataDir);
@@ -1685,11 +1683,13 @@ test("R5 #1: deleting a drop marker's backup and marker keeps boot blocked until
   expect((await current.harness.behavior.runCli(["add", "a rule"])).exitCode).toBe(0);
   await publishesSettled(dataDir, "agent-instructions");
   await expectCatalogPublished(dataDir);
+  // Lifting the block starts the source/ watcher, so a direct edit publishes.
+  await expectWatcherPublishes(dataDir, sourceDir);
 });
 
-// R5 #2: Every restore-block reason, followed in its printed order, in another order, and
-// stopped part-way with a reload, either stays blocked with the published catalog intact or
-// restores it. Only the explicit start-empty path (moving data.db away) publishes nothing.
+// R5 #2: The unnamed-backup block's start-empty steps, stopped part-way with a reload, stay
+// blocked with the published catalog intact; only moving data.db away as well publishes
+// nothing. R5 #3–#5 follow the other restore-block reasons the same way.
 test("R5 #2: an unnamed backup with source/ missing starts empty only once data.db is moved away", async () => {
   const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated("r5-2-");
   await instance.harness.lifecycle.dispose();
@@ -1802,4 +1802,110 @@ test("R5 #6: a missing source/ without data.db starts empty as before", async ()
   const current = await reboot(dataDir, instance);
   expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
   expect(existsSync(sourceDir)).toBe(true);
+});
+
+/** The legacy block's whole text when data.db holds a catalog to export. */
+function legacyAdvice(pluginDir: string): string {
+  const db = join(pluginDir, "data.db");
+  return (
+    `source/ is missing, and ${db} still holds the catalog it was exported from. ` +
+    "Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. " +
+    "Run `bb agent-instructions migrate --apply` to export it again; changes made after that export are not in data.db. " +
+    `To start empty instead, move ${db} out of ${pluginDir} and reload the plugin.`
+  );
+}
+
+/** A direct edit to a doc in source/ reaches AGENTS.md through the watcher alone. */
+async function expectWatcherPublishes(dataDir: string, sourceDir: string) {
+  const docPath = join(sourceDir, "instructions/doc_1.md");
+  const text = await readFile(docPath, "utf8");
+  await writeFile(docPath, text.replace("Doc 1 body.", "Doc 1 edited on disk."), "utf8");
+  await waitFor(
+    async () =>
+      (await readFile(join(dataDir, "AGENTS.md"), "utf8")).includes("Doc 1 edited on disk."),
+    5_000,
+  );
+}
+
+/** Empties a legacy data.db's catalog tables, keeping its schema. */
+const emptySchemaDb = (dbPath: string) =>
+  createLegacyDb(dbPath, (db) => {
+    db.exec("DELETE FROM skill_files; DELETE FROM skills; DELETE FROM instruction_docs;");
+  });
+
+// R6 #1: data.db that holds no catalog is no copy to restore from: the block says so and offers
+// only the start-empty step, and `migrate --apply` refuses the empty export unless --force.
+const noExportable =
+  /(holds no docs, skills, or rules|cannot be read \(.+\)), so there is no catalog to export from it\./;
+const catalogFreeDbs: Record<string, [RegExp, (dbPath: string) => Promise<void> | void]> = {
+  "an empty schema": [
+    /holds no docs, skills, or rules, so there is no catalog to export from it\./,
+    emptySchemaDb,
+  ],
+  "a zero-byte file": [noExportable, (dbPath) => writeFile(dbPath, "")],
+  "a database with no tables": [
+    noExportable,
+    (dbPath) => {
+      const db = new Database(dbPath);
+      db.exec("CREATE TABLE unrelated (x INTEGER)");
+      db.close();
+    },
+  ],
+};
+for (const [shape, [said, write]] of Object.entries(catalogFreeDbs)) {
+  test(`R6 #1: a data.db with ${shape} never re-exports an empty catalog`, async () => {
+    const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated(
+      `r6-1-${shape.split(" ")[1]}-`,
+    );
+    const dbPath = join(pluginDir, "data.db");
+    await fsPromises.rm(dbPath);
+    await write(dbPath);
+    await fsPromises.rm(sourceDir, { recursive: true });
+    const current = await reboot(dataDir, instance);
+    const { blocked, readOnly } = await blockOfInstance(current);
+    expect(readOnly).toBe(true);
+    expect(blocked).toStartWith(`source/ is missing, and ${dbPath} `);
+    expect(blocked).toMatch(said);
+    expect(blocked).toEndWith(
+      "Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. " +
+        `To start empty, move ${dbPath} out of ${pluginDir} and reload the plugin.`,
+    );
+    expect(blocked).not.toContain("migrate --apply");
+
+    const mig = await current.harness.behavior.runCli(["migrate", "--apply"]);
+    expect(mig.exitCode).not.toBe(0);
+    expect(existsSync(sourceDir)).toBe(false);
+    expect((await blockOfInstance(current)).readOnly).toBe(true);
+    await publishesSettled(dataDir, "agent-instructions");
+    await expectCatalogPublished(dataDir);
+  });
+}
+
+test("R6 #2: --force exports an empty data.db on purpose and lifts the block", async () => {
+  const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated("r6-2-");
+  const dbPath = join(pluginDir, "data.db");
+  await fsPromises.rm(dbPath);
+  emptySchemaDb(dbPath);
+  await fsPromises.rm(sourceDir, { recursive: true });
+  const current = await reboot(dataDir, instance);
+  const refused = await current.harness.behavior.runCli(["migrate", "--apply"]);
+  expect(refused.stderr).toBe(
+    `Refusing to migrate: ${dbPath} holds no docs, skills, or rules, so exporting it would publish an empty catalog. To start empty, move it away and reload the plugin, or pass --force.\n`,
+  );
+  await expectCatalogPublished(dataDir);
+  const forced = await current.harness.behavior.runCli(["migrate", "--apply", "--force"]);
+  expect(forced.exitCode).toBe(0);
+  expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
+});
+
+// R6 #3: The reviewer's watch repro. Before, `migrate --apply` lifted the legacy block but left
+// the watcher unstarted, so direct edits to source/ were never published.
+test("R6 #3: migrate --apply that lifts the legacy block starts the source/ watcher", async () => {
+  const { dataDir, sourceDir, instance } = await bootMigrated("r6-3-");
+  await fsPromises.rm(sourceDir, { recursive: true });
+  const current = await reboot(dataDir, instance);
+  expect((await blockOfInstance(current)).readOnly).toBe(true);
+  expect((await current.harness.behavior.runCli(["migrate", "--apply"])).exitCode).toBe(0);
+  await publishesSettled(dataDir, "agent-instructions");
+  await expectWatcherPublishes(dataDir, sourceDir);
 });
