@@ -122,8 +122,13 @@ export function resolveInvokingThreadId(thread: string | undefined, ctx: PluginC
       code: "missing_required",
     });
   }
+  return assertThreadId("threadId", threadId);
+}
+
+/** The CLI's copy of the contracts' `thr_` rule, since in-process handlers skip schema parsing. */
+export function assertThreadId(field: string, threadId: string): string {
   if (!threadId.startsWith("thr_")) {
-    throw new CliError(`threadId: must start with "thr_"`, { code: "invalid_thread_id" });
+    throw new CliError(`${field}: must start with "thr_"`, { code: "invalid_thread_id" });
   }
   return threadId;
 }

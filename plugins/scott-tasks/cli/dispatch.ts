@@ -4,6 +4,7 @@ import { PARENT_NOTIFICATIONS } from "../delegate/contract";
 import { table } from "./format";
 import {
   CliError,
+  assertThreadId,
   JSON_OPTION,
   KEY_POSITIONAL,
   guard,
@@ -62,11 +63,7 @@ export function dispatchCommands({ bb, store, domain }: CliDeps) {
               code: "missing_required",
             });
           }
-          if (parentThreadId !== undefined && !parentThreadId.startsWith("thr_")) {
-            throw new CliError('parentThreadId: must start with "thr_"', {
-              code: "invalid_thread_id",
-            });
-          }
+          if (parentThreadId !== undefined) assertThreadId("parentThreadId", parentThreadId);
           const rawBaseBranch = input.options["base-branch"];
           const baseBranch = rawBaseBranch === undefined ? undefined : rawBaseBranch.trim();
           if (rawBaseBranch !== undefined && !baseBranch) {
