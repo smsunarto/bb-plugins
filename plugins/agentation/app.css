@@ -6,3 +6,11 @@
 .bb-agentation-toolbar {
   z-index: 60;
 }
+
+/* The toolbar's own `:host` rule pins it 1.25rem from the corner; a rule on the
+   host element from outside the shadow root wins, so lift it clear of a
+   phone's home indicator. */
+.bb-agentation-toolbar {
+  bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  right: calc(1.25rem + env(safe-area-inset-right, 0px));
+}
