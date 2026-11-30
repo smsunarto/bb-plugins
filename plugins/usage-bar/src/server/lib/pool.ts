@@ -33,8 +33,16 @@ const accountSummarySchema = z.object({
     quotaSchema.extend({
       slot: z.string(),
       windowMinutes: z.number().int().positive().nullable().catch(null),
+      /** The provider's verdict: "rejected" means this window refuses requests. */
+      status: z.string().nullable().optional().catch(null),
     }),
   ),
+  /** An account-wide stop no window explains, such as a Codex spend control. */
+  usageRestriction: z
+    .object({ reason: z.string(), resetAt: timestampSchema })
+    .nullable()
+    .optional()
+    .catch(null),
   observedAt: timestampSchema,
   heldUntil: timestampSchema,
   error: z.string().nullable(),
@@ -63,6 +71,17 @@ export interface MenuWindow {
   group?: string | null;
   /** The provider reports this limit hit, whatever its percent says (Antigravity). */
   blocked?: boolean;
+  /** The pool's last verdict refused requests on this window. It names the limit an exhausted account hit. */
+  rejected?: boolean;
+  /** The provider says this limit does not currently apply (agy `disabled`), so the menu bar skips it. */
+  inactive?: boolean;
+}
+
+/** A stop the pool reports for the whole account. Only an exhausted account shows it. */
+export interface MenuRestriction {
+  /** "spend limit reached"; null for a reason this plugin does not know. */
+  reached: string | null;
+  resetAt: number | null;
 }
 
 export interface MenuAccount {
@@ -71,6 +90,13 @@ export interface MenuAccount {
   identity: string;
   plan: string | null;
   status: AccountSummary["status"];
+  /**
+   * The first window reset after the pool reported `status`. A reset may lift an
+   * "exhausted" status, so it holds only until then. Null when no reset was due.
+   */
+  statusUntil?: number | null;
+  /** An account-wide stop the pool reports. */
+  restriction?: MenuRestriction | null;
   /** The best observable guess at the pool's active account. It drives the menu bar percent. */
   current: boolean;
   /** The pool's last recorded use. Null when unknown (built-in fallback, or never used). */
@@ -164,16 +190,42 @@ function codexWindows(account: AccountSummary): MenuWindow[] {
       const { utilization, windowMinutes } = window;
       if (utilization === null || (windowMinutes === null && utilization === 0)) return [];
       return [
-        {
+        withVerdict(window, {
           label: windowMinutes === null ? capitalize(window.slot) : windowLabel(windowMinutes),
           usedPercent: percent(utilization),
           resetAt: window.resetAt,
           windowMinutes,
           model: null,
-        },
+        }),
       ];
     })
     .sort(byWindowLength);
+}
+
+/** Marks a window the pool's verdict refuses, the way the pool's `isRefusedWindow` reads it. */
+function withVerdict(
+  window: AccountSummary["limitWindows"][number],
+  menuWindow: MenuWindow,
+): MenuWindow {
+  return window.status?.toLowerCase() === "rejected"
+    ? { ...menuWindow, rejected: true }
+    : menuWindow;
+}
+
+/** What each pool restriction stops (bb `plugins/account-pool/src/codex-adapter.ts`). */
+const RESTRICTIONS: [RegExp, string][] = [
+  [/^spend_control_reached$/u, "spend limit reached"],
+  [/^workspace_(?:owner|member)_credits_depleted$/u, "workspace credits used up"],
+  [/^workspace_(?:owner|member)_usage_limit_reached$/u, "workspace usage limit reached"],
+];
+
+/** The pool keeps a restriction past its reset, so one that has passed by the read names nothing. */
+function restriction(account: AccountSummary, now: number): MenuRestriction | null {
+  const stop = account.usageRestriction;
+  if (stop === null || stop === undefined || (stop.resetAt !== null && stop.resetAt <= now))
+    return null;
+  const reached = RESTRICTIONS.find(([reason]) => reason.test(stop.reason))?.[1] ?? null;
+  return { reached, resetAt: stop.resetAt };
 }
 
 /**
@@ -184,13 +236,15 @@ function claudeWindows(account: AccountSummary): MenuWindow[] {
   const windows: MenuWindow[] = [];
   const weekly = account.limitWindows.find((window) => window.windowMinutes === WEEK_MINUTES);
   if (weekly !== undefined && weekly.utilization !== null) {
-    windows.push({
-      label: "Weekly",
-      usedPercent: percent(weekly.utilization),
-      resetAt: weekly.resetAt,
-      windowMinutes: WEEK_MINUTES,
-      model: null,
-    });
+    windows.push(
+      withVerdict(weekly, {
+        label: "Weekly",
+        usedPercent: percent(weekly.utilization),
+        resetAt: weekly.resetAt,
+        windowMinutes: WEEK_MINUTES,
+        model: null,
+      }),
+    );
   }
   for (const [family, quota] of Object.entries(account.familyWeekly)) {
     if (quota === null || quota.utilization === null) continue;
@@ -231,7 +285,22 @@ function currentAccountId(accounts: AccountSummary[]): string | null {
   return current?.id ?? null;
 }
 
-export function poolProviders(accounts: AccountSummary[]): MenuProvider<SourceProviderId>[] {
+/**
+ * The first reset after `now` among the limits the pool's status reads, the hidden
+ * Claude session included. It stays the same across reads until that reset passes.
+ */
+function nextReset(account: AccountSummary, now: number): number | null {
+  const resets = [...account.limitWindows, account.usageRestriction].flatMap((limit) =>
+    limit?.resetAt != null && limit.resetAt > now ? [limit.resetAt] : [],
+  );
+  return resets.length > 0 ? Math.min(...resets) : null;
+}
+
+/** `now` is the read time, when the pool computed each account's status. */
+export function poolProviders(
+  accounts: AccountSummary[],
+  now = Date.now(),
+): MenuProvider<SourceProviderId>[] {
   return PROVIDERS.flatMap(({ id, name }) => {
     const owned = accounts
       .filter((account) => account.provider === id)
@@ -247,6 +316,8 @@ export function poolProviders(accounts: AccountSummary[]): MenuProvider<SourcePr
           identity: account.email ?? account.label,
           plan: planName(account),
           status: account.status,
+          statusUntil: nextReset(account, now),
+          restriction: restriction(account, now),
           current: account.id === currentId,
           lastUsedAt: account.lastUsedAt,
           observedAt: account.observedAt,

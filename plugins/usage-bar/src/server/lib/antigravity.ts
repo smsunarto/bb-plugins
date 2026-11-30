@@ -288,7 +288,7 @@ export function parseAntigravityUsage(body: unknown): ParsedUsage {
     const windows = (group.buckets ?? [])
       .map((bucket): MenuWindow => {
         const known = WINDOWS.get(bucket.window ?? "");
-        return {
+        const window: MenuWindow = {
           label: known?.label ?? bucket.name,
           usedPercent: percent(1 - (bucket.remaining_fraction ?? 0)),
           resetAt: resetAt(bucket.reset_time),
@@ -297,13 +297,17 @@ export function parseAntigravityUsage(body: unknown): ParsedUsage {
           model: null,
           group: heading,
         };
+        // A disabled limit "does not currently apply", and has no reset to recover at.
+        if (bucket.disabled === true) window.inactive = true;
+        return window;
       })
       .sort(byWindowLength);
     // agy disables a group's shorter limits while a longer one is hit, so that longer one is blocked.
-    const disabled = (group.buckets ?? []).flatMap((bucket) =>
-      bucket.disabled === true ? [WINDOWS.get(bucket.window ?? "")?.minutes ?? null] : [],
+    const shortest = Math.min(
+      ...(group.buckets ?? [])
+        .filter((bucket) => bucket.disabled === true)
+        .map((bucket) => WINDOWS.get(bucket.window ?? "")?.minutes ?? Number.POSITIVE_INFINITY),
     );
-    const shortest = Math.min(...disabled.map((minutes) => minutes ?? Number.POSITIVE_INFINITY));
     for (const window of windows)
       if (window.windowMinutes !== null && window.windowMinutes > shortest) window.blocked = true;
     return windows;

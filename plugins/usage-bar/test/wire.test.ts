@@ -61,11 +61,15 @@ async function menuBar(snapshot: MenuSnapshot, at: number) {
 }
 
 /** The live pool and agy readings recorded 2026-11-29, identities redacted. */
-async function liveSnapshot(agy: unknown = liveAntigravity, pool: unknown = livePool) {
+async function liveSnapshot(
+  agy: unknown = liveAntigravity,
+  pool: unknown = livePool,
+  readAt = Date.parse("2026-11-29T23:33:00Z"),
+) {
   const state = createMenuState(new AbortController().signal, () => {});
   state.setSource({
     kind: "pool",
-    providers: poolProviders(accountListSchema.parse(pool)),
+    providers: poolProviders(accountListSchema.parse(pool), readAt),
     extras: () => async () => NO_EXTRAS,
   });
   state.setAntigravity(
@@ -145,14 +149,15 @@ test.skipIf(process.platform !== "darwin")(
   "once the used-up weekly resets, the item shows the smallest scope again",
   async () => {
     // Gemini weekly resets 2026-12-03T07:01:47Z; the Claude/GPT session reset has passed too.
+    // Gemini's session is disabled, so it is no candidate until agy reports it again.
     const texts = await menuBar(
       await liveSnapshot(exhaustedAntigravity),
       Date.parse("2026-12-03T08:00:00Z"),
     );
     expect(texts.find((text) => text.id === "antigravity")).toEqual({
       id: "antigravity",
-      title: "24%",
-      tooltip: "Antigravity · Antigravity CLI\nGemini session 24% left",
+      title: "100%",
+      tooltip: "Antigravity · Antigravity CLI\nClaude/GPT session 100% left",
       exhausted: false,
     });
   },
@@ -198,22 +203,94 @@ test.skipIf(process.platform !== "darwin")(
   120_000,
 );
 
+/** Review repro: codex-2 in use, session 40% used (resets T+3h), weekly 99.5% used (resets T), read at T-1m. */
+const RESET_T = Date.parse("2026-11-30T02:00:00Z");
+function exhaustedCodex(weeklyStatus: string | null) {
+  const pool = structuredClone(livePool);
+  const account = pool.find((account) => account.id === "codex-2")!;
+  account.inFlight = 1;
+  account.status = "exhausted";
+  account.limitWindows[0]!.utilization = 0.4;
+  account.limitWindows[0]!.resetAt = RESET_T + 3 * 3_600_000;
+  account.limitWindows[1]!.utilization = 0.995;
+  account.limitWindows[1]!.resetAt = RESET_T;
+  (account.limitWindows[1] as { status: string | null }).status = weeklyStatus;
+  return pool;
+}
+
 test.skipIf(process.platform !== "darwin")(
-  "the pool's exhausted status shows used up before the weekly reads 0%, as menuBarShown says",
+  "the pool's exhausted status names the refused window, or none, and lapses at the next reset",
   async () => {
-    // Review repro: session 60% left, weekly 0.5% left, the pool reports codex-2 exhausted.
+    const codex = async (weeklyStatus: string | null, at: number) =>
+      (
+        await menuBar(
+          await liveSnapshot(liveAntigravity, exhaustedCodex(weeklyStatus), RESET_T - 60_000),
+          at,
+        )
+      ).find((text) => text.id === "codex");
+    expect(await codex("rejected", RESET_T - 1_000)).toEqual({
+      id: "codex",
+      title: "0%",
+      tooltip: "Codex · codex2@example.com\nCodex weekly limit reached, resets in 1m",
+      exhausted: true,
+    });
+    expect(await codex(null, RESET_T - 1_000)).toEqual({
+      id: "codex",
+      title: "0%",
+      tooltip: "Codex · codex2@example.com\nCodex account used up",
+      exhausted: true,
+    });
+    // After the weekly resets, the status from before it no longer marks the session.
+    for (const status of ["rejected", null])
+      expect(await codex(status, RESET_T + 1_000)).toEqual({
+        id: "codex",
+        title: "60%",
+        tooltip: "Codex · codex2@example.com\nSession 60% left",
+        exhausted: false,
+      });
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "the pool's restriction names the account-wide limit and its reset",
+  async () => {
     const pool = structuredClone(livePool);
     const account = pool.find((account) => account.id === "codex-2")!;
     account.inFlight = 1;
     account.status = "exhausted";
-    account.limitWindows[0]!.utilization = 0.4;
-    account.limitWindows[1]!.utilization = 0.995;
+    account.usageRestriction = {
+      reason: "spend_control_reached",
+      resetAt: Date.parse("2026-11-30T23:33:00Z"),
+    } as never;
     const texts = await menuBar(await liveSnapshot(liveAntigravity, pool), LIVE_AT);
     expect(texts.find((text) => text.id === "codex")).toEqual({
       id: "codex",
       title: "0%",
-      tooltip: "Codex · codex2@example.com\nCodex weekly limit reached, resets in 7d",
+      tooltip: "Codex · codex2@example.com\nCodex spend limit reached, resets in 1d",
       exhausted: true,
+    });
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "a disabled agy session at 0% doesn't stay used up after its weekly resets",
+  async () => {
+    const agy = structuredClone(exhaustedAntigravity);
+    agy.command.data.groups[0]!.buckets[1]!.remaining_fraction = 0;
+    const antigravity = async (at: number) =>
+      (await menuBar(await liveSnapshot(agy), at)).find((text) => text.id === "antigravity");
+    expect(await antigravity(EXHAUSTED_AT)).toMatchObject({
+      title: "0%",
+      tooltip: expect.stringMatching(/\nAntigravity Gemini weekly limit reached, resets in /),
+      exhausted: true,
+    });
+    expect(await antigravity(Date.parse("2026-12-03T08:00:00Z"))).toEqual({
+      id: "antigravity",
+      title: "100%",
+      tooltip: "Antigravity · Antigravity CLI\nClaude/GPT session 100% left",
+      exhausted: false,
     });
   },
   120_000,

@@ -55,10 +55,13 @@ function limitLabel(window: MenuWindow): string {
  * candidates and the item shows the lower. When the provider's smallest scope is
  * missing, the next-shortest window stands in and the tooltip says so. Per-model
  * weekly limits only divert that model's requests, so they stand in only when the
- * account reports no shared limit, and never count as a used-up longer limit.
+ * account reports no shared limit, and never count as a used-up longer limit. A limit
+ * the provider says does not currently apply is no candidate.
  */
 export function menuBarPick(provider: MenuProvider["id"], windows: MenuWindow[]): MenuBarPick {
-  const indexed = windows.map((window, index) => ({ window, index }));
+  const indexed = windows.flatMap((window, index) =>
+    window.inactive === true ? [] : [{ window, index }],
+  );
   const shared = indexed.filter(({ window }) => window.model === null);
   const pool = shared.length > 0 ? shared : indexed;
   const length = ({ window }: { window: MenuWindow }) =>
@@ -83,9 +86,15 @@ export function menuBarPick(provider: MenuProvider["id"], windows: MenuWindow[])
   };
 }
 
-/** What the menu bar item draws: one of the account's windows, and whether it stops the account. */
-export interface MenuBarShown extends MenuBarCandidate {
+/** What the menu bar item draws, and whether the account is stopped. */
+export interface MenuBarShown {
+  /** The window drawn. Null when the pool stops the account without naming a window. */
+  candidate: MenuBarCandidate | null;
   exhausted: boolean;
+  /** Why the account stops, after the provider name: "weekly limit reached", "account used up". */
+  reached: string | null;
+  /** When the used-up limit resets, if known. */
+  resetAt: number | null;
 }
 
 /** A window whose reset has passed reads full until the next reading. */
@@ -110,15 +119,19 @@ function stopsLonger(left: MenuWindow, right: MenuWindow): boolean {
  *   provider reports blocked. Of several, the one that holds the account longest
  *   shows: the latest reset first. Any Antigravity group's counts, since agy does not
  *   say which group the account is using.
- * - An account the pool reports exhausted with no used-up window shows its lowest
- *   window as used up.
+ * - An account the pool reports exhausted names the window the pool refused, then
+ *   its restriction ("spend limit reached"), and otherwise names nothing: "account
+ *   used up". The status holds until `statusUntil`, the first reset after the read,
+ *   since that reset may have lifted it; a refused window holds until its own reset.
  * - A passed reset reads full, so the item recovers on its own between snapshots.
  * - Otherwise the item shows the lowest percent left in the smallest scope.
  *
- * The helper draws a used-up window as 0% in orange, with "<Provider> <limitLabel> limit reached".
+ * The helper draws a used-up account as 0% in orange, with "<Provider> <reached>".
  */
 export function menuBarShown(
-  account: Pick<MenuAccount, "status" | "windows"> & { menuBar: MenuBarPick },
+  account: Pick<MenuAccount, "status" | "statusUntil" | "restriction" | "windows"> & {
+    menuBar: MenuBarPick;
+  },
   now: number,
 ): MenuBarShown | null {
   const resolve = (candidates: MenuBarCandidate[]) =>
@@ -128,27 +141,40 @@ export function menuBarShown(
     });
   const smallest = resolve(account.menuBar.windows);
   const all = [...smallest, ...resolve(account.menuBar.limits)];
-  const lowest = (entries: typeof all) =>
-    entries.reduce<(typeof all)[number] | null>(
-      (best, entry) =>
-        best === null || remainingAt(entry.window, now) < remainingAt(best.window, now)
-          ? entry
-          : best,
-      null,
-    );
   const unreset = all.filter(({ window }) => window.resetAt === null || window.resetAt > now);
+  const exhausted = account.status === "exhausted";
   let usedUp = unreset.filter(
     ({ window }) => window.blocked === true || remainingAt(window, now) <= 0,
   );
-  if (usedUp.length === 0 && account.status === "exhausted") {
-    const stopped = lowest(unreset);
-    usedUp = stopped === null ? [] : [stopped];
-  }
+  if (usedUp.length === 0 && exhausted) usedUp = unreset.filter(({ window }) => window.rejected);
   const binding = usedUp.reduce<(typeof all)[number] | null>(
     (best, entry) => (best === null || stopsLonger(entry.window, best.window) ? entry : best),
     null,
   );
-  if (binding !== null) return { ...binding.candidate, exhausted: true };
-  const shown = lowest(smallest);
-  return shown === null ? null : { ...shown.candidate, exhausted: false };
+  if (binding !== null)
+    return {
+      candidate: binding.candidate,
+      exhausted: true,
+      reached: `${binding.candidate.limitLabel} limit reached`,
+      resetAt: binding.window.resetAt,
+    };
+  if (exhausted && (account.statusUntil == null || now < account.statusUntil)) {
+    const restriction = account.restriction ?? null;
+    return {
+      candidate: null,
+      exhausted: true,
+      reached: restriction?.reached ?? "account used up",
+      resetAt: restriction?.resetAt ?? null,
+    };
+  }
+  const shown = smallest.reduce<(typeof all)[number] | null>(
+    (best, entry) =>
+      best === null || remainingAt(entry.window, now) < remainingAt(best.window, now)
+        ? entry
+        : best,
+    null,
+  );
+  return shown === null
+    ? null
+    : { candidate: shown.candidate, exhausted: false, reached: null, resetAt: null };
 }
