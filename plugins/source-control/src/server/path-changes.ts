@@ -14,7 +14,7 @@
  * inbox or listed Change resolves to them.
  */
 import { Effect } from "effect";
-import { findBranch, type Placement, type Problem } from "../core/change.ts";
+import { describeProblem, findBranch, type Placement, type Problem } from "../core/change.ts";
 import { parsePathChangeKey, pathChangeKey } from "../core/checkout-work.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import type { ChangeRow } from "../core/review.ts";
@@ -47,10 +47,12 @@ export type PathState =
 /** Where a Change's new runs (its guide, Review with bb, an agent thread) start. */
 export type RunsAt =
   | { kind: "here" }
+  /** A path Change whose checkout is not read yet, or not there: nothing starts until a read shows it. */
+  | { kind: "unread"; detail: string }
   /** A path Change no thread works in: no agent can start there. */
-  | { kind: "no-thread"; path: string }
+  | { kind: "no-thread"; placement: Placement }
   /** A path Change a thread works in now: its runs are the listed Change's, the branch's one review. */
-  | { kind: "listed"; key: ChangeKey; path: string };
+  | { kind: "listed"; key: ChangeKey; placement: Placement };
 
 const unavailable = (detail: string): Problem => ({ kind: "unavailable", detail });
 
@@ -174,18 +176,22 @@ export function createPathChanges(deps: {
     },
     /** Whether the key names a path Change, reachable yet or not. */
     names: (key: ChangeKey): boolean => resolve(key) !== null,
-    /** The checkout a path Change a card could reach names; null for any other key. */
-    placementOf: (key: ChangeKey): Placement | null => resolve(key)?.placement ?? null,
-    /** Where the key's new runs start: here for any key but a path Change no thread or a listed one has. */
+    /**
+     * Where the key's new runs start: here for any key but a path Change. A
+     * path Change starts nothing until its checkout is read and has the
+     * branch, then only through the listed Change once a thread works there.
+     */
     runsAt(key: ChangeKey): RunsAt {
       const resolved = resolve(key);
-      const placement = resolved?.placement;
-      if (!placement) return { kind: "here" };
-      if (!placedAt(placement)) return { kind: "no-thread", path: placement.path };
+      if (!resolved) return { kind: "here" };
       const now = stateOf(resolved);
-      return now.kind === "match" && now.listed
-        ? { kind: "listed", key: now.listed, path: placement.path }
-        : { kind: "here" };
+      if (now.kind === "pending")
+        return { kind: "unread", detail: `bb is still reading ${resolved.target.path}.` };
+      if (now.kind === "missing") return { kind: "unread", detail: describeProblem(now.problem) };
+      const { placement } = now.match;
+      return now.listed
+        ? { kind: "listed", key: now.listed, placement }
+        : { kind: "no-thread", placement };
     },
     refresh,
     /**

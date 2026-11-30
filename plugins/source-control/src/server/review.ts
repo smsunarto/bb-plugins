@@ -6,7 +6,7 @@
  * with no checkout anywhere opens the same way as one with three; nothing is
  * read once the page is hidden.
  */
-import { changeTag, guideTag, hostTag, type ChangeKey } from "../core/ids.ts";
+import { changeTag, guideTag, hostTag, PAGE_SOURCES_TAG, type ChangeKey } from "../core/ids.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import type { Viewer } from "../core/items.ts";
@@ -97,7 +97,6 @@ export function createReview(deps: {
     items: items.items,
     placementsFor: revision.placementsFor,
     threadsOnChange: deps.threadsOnChange,
-    pathPlacement: deps.paths.placementOf,
     runsAt: deps.paths.runsAt,
     worktreeHost: deps.worktreeHost,
     viewer: (key) => viewer(key)?.login ?? null,
@@ -123,18 +122,19 @@ export function createReview(deps: {
       ],
       { concurrency: "unbounded", discard: true },
     ).pipe(Effect.ignore);
-  /** The listed and path Changes a checkout's read or its threads may have moved. */
-  const readersOf = (hostId: string, path: string) => {
-    const placement = checkoutsOn(deps.store, hostId).find((each) => each.path === path);
-    return {
-      placement,
-      listed: placement ? rowsOf(deps.store, placement).map((row) => row.key) : [],
-      named: deps.paths.keysAt(hostId, path),
-    };
-  };
-  const tell = (host: string | null, listed: ChangeKey[], named: ChangeKey[]) => {
+  /**
+   * The listed and path Changes a checkout's read or its threads may have
+   * moved. Its branches come from its last read, so the Changes a thread
+   * leaving it unlists are told too.
+   */
+  const readersOf = (hostId: string, path: string) => ({
+    placed: checkoutsOn(deps.store, hostId).some((each) => each.path === path),
+    listed: rowsOf(deps.store, { hostId, path }).map((row) => row.key),
+    named: deps.paths.keysAt(hostId, path),
+  });
+  const tell = (lists: readonly string[], listed: ChangeKey[], named: ChangeKey[]) => {
     const tags = [
-      ...(host ? [hostTag(host)] : []),
+      ...lists,
       ...listed.map(changeTag),
       // A path Change's guide says whether a thread works there to write it.
       ...named.flatMap((key) => [changeTag(key), guideTag(key)]),
@@ -175,6 +175,8 @@ export function createReview(deps: {
         for (const [each, at] of retried) if (now - at >= RETRY_MS) retried.delete(each);
         if (retried.has(key)) return Effect.void;
         retried.set(key, now);
+        // The back-off starts over first, so the read's own settle is not held back by it.
+        items.resetBackoff(key);
         return refresh(key).pipe(Effect.andThen(Effect.sync(() => items.settleAgain(key))));
       }),
     /**
@@ -195,20 +197,22 @@ export function createReview(deps: {
      * findings move to a new head, which tells their reviews if anything moved.
      */
     checkoutRead(hostId: string, path: string) {
-      const { placement, listed, named } = readersOf(hostId, path);
-      tell(placement ? hostId : null, listed, named);
-      for (const key of [...listed, ...named]) items.settleIfBehind(key);
+      const { placed, listed, named } = readersOf(hostId, path);
+      // A checkout no thread works in joins no list: its branches are only its path Changes.
+      const lists = placed ? listed : [];
+      tell(placed ? [hostTag(hostId)] : [], lists, named);
+      for (const key of [...lists, ...named]) items.settleIfBehind(key);
     },
     /**
-     * A thread arrived at the checkout or left it, with nothing read: its
-     * host's list and its Changes say again whether bb lists the checkout,
+     * bb started or stopped listing the checkout, as its first thread
+     * arrived or its last left, with nothing read: the page's hosts, the
+     * host's list and the checkout's Changes say again whether bb lists it,
      * and a path review whether it links to the listed Change and can start
      * an agent there.
      */
     threadsMoved(hostId: string, path: string) {
       const { listed, named } = readersOf(hostId, path);
-      // The host lists the checkout only while a thread is placed there.
-      tell(hostId, listed, named);
+      tell([PAGE_SOURCES_TAG, hostTag(hostId)], listed, named);
     },
   };
 }

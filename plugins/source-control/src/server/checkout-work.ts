@@ -183,6 +183,13 @@ export function createCheckoutWork(deps: {
           announce(key, target);
       }
     },
+    /** The thread arrived at a checkout or left it: the cards naming it are told, on screen or not. */
+    threadMoved(threadId: string) {
+      for (const key of announced.keys()) {
+        const target = parseCheckoutWorkKey(key);
+        if (target?.threadId === threadId) announce(key, target);
+      }
+    },
     /** The thread's turn ended, as after Ship it: the cards on screen for it read again at once. */
     turnEnded: (threadId: string) =>
       Effect.forEach(

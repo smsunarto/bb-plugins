@@ -26,6 +26,10 @@ export const checkoutWorkKeySchema = z.string().min(1).max(1600);
 
 export const checkoutWorkTag = (key: string) => `checkout-work:${key}`;
 
+/** Which threads work in the checkout: told whenever one arrives there or leaves. */
+export const checkoutThreadsTag = (hostId: string, path: string) =>
+  `checkout-threads:${JSON.stringify([hostId, path])}`;
+
 export const checkoutWorkKey = ({ threadId, path, branch }: CheckoutTarget): string =>
   JSON.stringify([threadId, path, branch]);
 

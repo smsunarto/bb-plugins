@@ -433,18 +433,27 @@ export function createGuides(deps: {
     };
   };
 
-  /** Why a path Change has no guide of its own: no thread works there, or the listed Change has it. */
-  const whyNone = (runs: RunsAt): string | null =>
-    runs.kind === "no-thread"
-      ? noThreadIn(runs.path)
-      : runs.kind === "listed"
-        ? reviewedByThreadIn(runs.path)
-        : null;
+  /**
+   * Why a path Change has no guide of its own: its checkout is not read yet,
+   * no thread works there, or the listed Change has it.
+   */
+  const whyNone = (runs: RunsAt): string | null => {
+    switch (runs.kind) {
+      case "here":
+        return null;
+      case "unread":
+        return runs.detail;
+      case "no-thread":
+        return noThreadIn(runs.placement.path);
+      case "listed":
+        return reviewedByThreadIn(runs.placement.path);
+    }
+  };
 
-  /** The view, saying why a path Change has no guide. */
-  const shown = (key: ChangeKey, runs = deps.runsAt(key)): GuideView => {
+  /** The view, saying why a path Change has no guide; where runs start is asked only then. */
+  const shown = (key: ChangeKey, runs?: RunsAt): GuideView => {
     const current = view(key);
-    const why = current.state === "none" ? whyNone(runs) : null;
+    const why = current.state === "none" ? whyNone(runs ?? deps.runsAt(key)) : null;
     return why ? { ...current, problem: { kind: "unavailable", detail: why } } : current;
   };
 

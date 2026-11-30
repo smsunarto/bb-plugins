@@ -839,7 +839,12 @@ function ReviewReady({
   const rail = (
     <>
       <RailSections detail={detail} go={go} now={now} />
-      <ReviewSection changeKey={key} repo={detail.row.repo} number={detail.row.number} />
+      <ReviewSection
+        changeKey={key}
+        repo={detail.row.repo}
+        number={detail.row.number}
+        handedOver={detail.listed !== undefined}
+      />
     </>
   );
   const lead = wide ? null : (

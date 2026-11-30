@@ -357,7 +357,7 @@ function registerRpc(
   // Items read from the store only; a watcher brings any behind the Change's head up to it.
   bb.rpc.experimental_whileWatched(
     "reviewForChange",
-    watchWith((key: ChangeKey) => Effect.ignore(items.settle(key))),
+    watchWith((key: ChangeKey) => Effect.sync(() => items.settleIfBehind(key))),
   );
   bb.rpc.experimental_whileWatched("statusForThread", (read, signal) => {
     if (!("key" in read)) return undefined;

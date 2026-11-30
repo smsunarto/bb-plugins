@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { noThreadIn, pathChangeKey } from "../../core/checkout-work.ts";
+import { noThreadIn, pathChangeKey, reviewedByThreadIn } from "../../core/checkout-work.ts";
 import { EMPTY_GUIDE_VIEW } from "../../core/guide.ts";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -414,7 +414,8 @@ test("on a branch named by its checkout's path that no thread works in, Review w
 });
 
 test("once a thread works in the checkout, Review with bb points at the thread's review", async () => {
-  const why = "A thread works in /srv/dotfiles now, so this branch has one review, the thread's.";
+  const key = pathChangeKey({ hostId: "host-a", path: "/srv/dotfiles", branch: "scott/zsh" });
+  const why = reviewedByThreadIn("/srv/dotfiles");
   const slot = render(
     {
       ...reviewServer([]).handlers,
@@ -427,7 +428,7 @@ test("once a thread works in the checkout, Review with bb points at the thread's
         ),
     },
     { ...DETAIL, listed: changeKeySchema.parse("local:host-a:/srv/dotfiles/.git:scott/zsh") },
-    () => <ReviewPanel subPath={reviewPath({ key: KEY })} />,
+    () => <ReviewPanel subPath={reviewPath({ key })} />,
   );
   const start = (await slot.findByTestId("sc-review-start")) as HTMLButtonElement;
   await waitFor(() => expect(start.disabled).toBe(true));
@@ -437,6 +438,19 @@ test("once a thread works in the checkout, Review with bb points at the thread's
   expect((await slot.findByTestId("sc-guide-status")).textContent).toBe(
     `${why} Files stay in path order.`,
   );
+});
+
+test("a handed-over branch review keeps Review with bb off while its guide is still loading", async () => {
+  const key = pathChangeKey({ hostId: "host-a", path: "/srv/dotfiles", branch: "scott/zsh" });
+  const slot = render(
+    { ...reviewServer([]).handlers, guideForChange: () => new Promise(() => undefined) },
+    { ...DETAIL, listed: changeKeySchema.parse("local:host-a:/srv/dotfiles/.git:scott/zsh") },
+    () => <ReviewPanel subPath={reviewPath({ key })} />,
+  );
+  const start = (await slot.findByTestId("sc-review-start")) as HTMLButtonElement;
+  expect(start.disabled).toBe(true);
+  expect(slot.getByTestId("sc-review-run").textContent).toContain("Runs on the thread's review");
+  expect(await reasonOf(start)).toBe(reviewedByThreadIn("/srv/dotfiles"));
 });
 
 test("on a phone, a branch review a thread now works on links to that thread's review", async () => {

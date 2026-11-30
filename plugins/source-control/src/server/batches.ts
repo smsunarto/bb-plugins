@@ -179,6 +179,10 @@ function githubPayload(
 
 // ── Sending ────────────────────────────────────────────────────────────
 
+/** The checkout a path Change's runs start in, once read. */
+const placementOf = (runs: RunsAt): Placement | null =>
+  runs.kind === "listed" || runs.kind === "no-thread" ? runs.placement : null;
+
 export function createBatches(deps: {
   bb: BbPluginApi;
   store: Store;
@@ -190,8 +194,6 @@ export function createBatches(deps: {
   placementsFor: (key: ChangeKey) => ReturnType<Store["checkouts"]>;
   /** Threads whose branch is this Change's. */
   threadsOnChange: (key: ChangeKey) => string[];
-  /** The checkout a branch named by its path is in. Null for other Changes. */
-  pathPlacement: (key: ChangeKey) => Placement | null;
   /** Where the Change's new threads start: none for a path Change no thread works in. */
   runsAt: (key: ChangeKey) => RunsAt;
   worktreeHost: WorktreeHost;
@@ -237,6 +239,37 @@ export function createBatches(deps: {
     if (keys.length > 0) deps.invalidate(keys.map(reviewTag));
   };
 
+  type Relations = Map<string, NonNullable<AgentTarget["relation"]>>;
+
+  /** Threads on a Change's branch, wherever they work. */
+  const branchRelations = (key: ChangeKey): Relations =>
+    new Map(deps.threadsOnChange(key).map((threadId) => [threadId, "branch" as const]));
+
+  /**
+   * A path Change's targets: the threads in its checkout, on its branch
+   * first; else the opener, if it works on the checkout's host. Null for any
+   * other Change; empty while the checkout is unread.
+   */
+  const pathRelations = (runs: RunsAt, opener: string | undefined): Relations | null => {
+    if (runs.kind === "here") return null;
+    const relation: Relations = new Map();
+    const placement = placementOf(runs);
+    if (!placement) return relation;
+    const here = store.threadsAt(placement.hostId, placement.path);
+    const onBranch = new Set(runs.kind === "listed" ? deps.threadsOnChange(runs.key) : []);
+    for (const threadId of here) if (onBranch.has(threadId)) relation.set(threadId, "branch");
+    for (const threadId of here) if (!relation.has(threadId)) relation.set(threadId, "checkout");
+    const openerAt = opener ? store.placement(opener) : null;
+    if (
+      relation.size === 0 &&
+      opener &&
+      openerAt?.state === "checkout" &&
+      openerAt.placement.hostId === placement.hostId
+    )
+      relation.set(opener, "opener");
+    return relation;
+  };
+
   const view = (batch: Batch, head: string | null): BatchView => {
     const agent =
       batch.destination === "agent" && batch.state === "sent" && batch.threadId
@@ -250,7 +283,7 @@ export function createBatches(deps: {
    * outside it. A new thread starts in it, as one already there works in it.
    */
   const checkoutFor = (key: ChangeKey, target: BatchInput["target"]): Placement | null => {
-    const placement = deps.pathPlacement(key);
+    const placement = placementOf(deps.runsAt(key));
     if (!placement || target.kind !== "thread") return null;
     const there = store.threadsAt(placement.hostId, placement.path).includes(target.threadId);
     return there ? null : placement;
@@ -339,9 +372,15 @@ export function createBatches(deps: {
   /** Into the thread, or a new thread in the Change's project; the message is the payload's. */
   const toAgent = (key: ChangeKey, batch: Batch, text: string) => {
     const runs = deps.runsAt(key);
-    // A path Change no thread works in has no checkout a new thread can start in: retrying cannot help.
-    if (runs.kind === "no-thread" && batch.target.kind !== "thread" && !batch.threadId)
-      return Effect.fail<Problem>({ kind: "unavailable", detail: noThreadIn(runs.path) });
+    // A path Change no thread works in, or not read yet, has no checkout a new thread can start in.
+    const newThread = batch.target.kind !== "thread" && !batch.threadId;
+    if (newThread && runs.kind === "no-thread")
+      return Effect.fail<Problem>({
+        kind: "unavailable",
+        detail: noThreadIn(runs.placement.path),
+      });
+    if (newThread && runs.kind === "unread")
+      return Effect.fail<Problem>({ kind: "unavailable", detail: runs.detail });
     return Effect.tryPromise({
       try: async (): Promise<Partial<Batch>> => {
         const marker = batchMarker(batch.id);
@@ -529,37 +568,34 @@ export function createBatches(deps: {
     },
     /**
      * Threads on the Change's branch, then those batches went to before;
-     * titles and status from bb. A path Change offers the threads working in
-     * its checkout, those on its branch first; with none, the thread its
-     * review was opened beside (`opener`) answers instead.
+     * titles and status from bb, hidden threads left out. A path Change
+     * offers only the threads working in its checkout, those on its branch
+     * first; with none, the thread its review was opened beside (`opener`)
+     * answers instead, when it works on the checkout's host.
      */
     async targets(key: ChangeKey, opener?: string): Promise<AgentTarget[]> {
-      const relation = new Map<string, NonNullable<AgentTarget["relation"]>>();
-      const placement = deps.pathPlacement(key);
-      const runs = deps.runsAt(key);
-      const onBranch = runs.kind === "listed" ? runs.key : placement ? null : key;
-      for (const threadId of onBranch ? deps.threadsOnChange(onBranch) : [])
-        relation.set(threadId, "branch");
-      for (const threadId of placement ? store.threadsAt(placement.hostId, placement.path) : [])
-        if (!relation.has(threadId)) relation.set(threadId, "checkout");
-      if (relation.size === 0 && opener && placement) relation.set(opener, "opener");
+      const relation = pathRelations(deps.runsAt(key), opener) ?? branchRelations(key);
       const earlier = store
         .batches(key)
         .flatMap((batch) => (batch.threadId ? [batch.threadId] : []));
       const ids = [...new Set([...relation.keys(), ...earlier])].slice(0, 20);
-      return Promise.all(
-        ids.map(async (threadId): Promise<AgentTarget> => {
+      const all = await Promise.all(
+        ids.map(async (threadId): Promise<AgentTarget | null> => {
           try {
             const thread = await bb.sdk.threads.get({ threadId });
+            if (thread.visibility === "hidden") return null;
             const status = statusOf(thread.status);
             threadStatus(threadId, status);
             const why = relation.get(threadId) ?? null;
             return { threadId, title: thread.title ?? null, status, relation: why };
           } catch {
-            return { threadId, title: null, status: "gone", relation: null };
+            return null;
           }
         }),
-      ).then((all) => all.filter((target) => target.status !== "gone"));
+      );
+      return all.filter(
+        (target): target is AgentTarget => target !== null && target.status !== "gone",
+      );
     },
   };
 }

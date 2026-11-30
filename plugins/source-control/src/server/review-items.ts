@@ -38,8 +38,9 @@ const CONVERSATIONS_KEPT = 50;
 
 /**
  * A settle whose change between heads could not be read for now (its host
- * away or too slow) leaves that checkout's next settles waiting this long,
- * doubling each time up to SETTLE_BACKOFF_MAX_MS. A settle that reads resets it.
+ * away or too slow) leaves that checkout's settles waiting this long, then
+ * tries again in the background, doubling each time up to
+ * SETTLE_BACKOFF_MAX_MS. A settle that reads from the host resets it.
  */
 export const SETTLE_BACKOFF_MS = 60_000;
 export const SETTLE_BACKOFF_MAX_MS = 16 * 60_000;
@@ -89,6 +90,9 @@ function backoffScope(key: ChangeKey, revision: ReviewRevision): string {
     : JSON.stringify(["forge", key]);
 }
 
+/** The set's oldest member, or undefined when it is empty. */
+const first = <T>(set: ReadonlySet<T>): T | undefined => set.values().next().value;
+
 /** A file's edits keyed by its path at the old head, and its path at the new one. */
 type FileEdits = Map<string, { edits: LineEdits; path: string }>;
 
@@ -113,10 +117,114 @@ function moved(anchor: Anchor, edits: FileEdits | null, head: string): Anchor | 
   return next && file ? { ...next, path: file.path } : next;
 }
 
+/** Findings and drafts still anchored at an older head than the Change's. */
+function behind(store: Store, key: ChangeKey, head: string) {
+  return {
+    findings: store
+      .findings(key)
+      .filter((item) => item.state === "open" && item.anchor.head !== head),
+    drafts: store
+      .drafts(key)
+      .filter((draft) => draft.state === "pending" && draft.anchor.head !== head),
+  };
+}
+
+/**
+ * Each checkout's settles, by `backoffScope`: one at a time, so a
+ * checkout's Changes ask its host for one change between heads at once.
+ * Keys asked for meanwhile wait their turn; while the host is away they
+ * wait for the back-off, then try again in the background.
+ */
+function createSettleGates(deps: {
+  now: () => number;
+  fork: (work: Effect.Effect<void>) => void;
+  settle: (key: ChangeKey) => Effect.Effect<"away" | "read" | "moved", unknown>;
+}) {
+  type Gate = {
+    waiting: Set<ChangeKey>;
+    busy: boolean;
+    retrying: boolean;
+    until: number;
+    delayMs: number;
+  };
+  const gates = boundedCache<string, Gate>(BACKOFF_MAX);
+  const gateOf = (scope: string): Gate => {
+    const found = gates.get(scope);
+    if (found) return found;
+    const gate: Gate = { waiting: new Set(), busy: false, retrying: false, until: 0, delayMs: 0 };
+    gates.set(scope, gate);
+    return gate;
+  };
+
+  /** One wave that finds the host away doubles the wait once, however many keys wait. */
+  const backOff = (gate: Gate) => {
+    gate.delayMs = gate.delayMs
+      ? Math.min(gate.delayMs * 2, SETTLE_BACKOFF_MAX_MS)
+      : SETTLE_BACKOFF_MS;
+    gate.until = deps.now() + gate.delayMs;
+    retryLater(gate);
+  };
+
+  /** The gate's waiting keys, one after another, until they are all settled or the host is away. */
+  const drain = (gate: Gate) =>
+    Effect.gen(function* () {
+      for (let key = first(gate.waiting); key; key = first(gate.waiting)) {
+        gate.waiting.delete(key);
+        const outcome = yield* deps.settle(key).pipe(Effect.orElseSucceed(() => "moved" as const));
+        if (outcome === "away") {
+          gate.waiting.add(key);
+          return backOff(gate);
+        }
+        if (outcome === "read") {
+          gate.delayMs = 0;
+          gate.until = 0;
+        }
+      }
+    }).pipe(Effect.ensuring(Effect.sync(() => (gate.busy = false))));
+
+  /** Run the gate's waiting keys, unless one runs already; unless `now`, not before its back-off ends. */
+  function run(gate: Gate, now: boolean): void {
+    if (gate.busy || gate.waiting.size === 0) return;
+    if (!now && deps.now() < gate.until) return retryLater(gate);
+    gate.busy = true;
+    deps.fork(drain(gate));
+  }
+
+  /** Once the back-off ends, the waiting keys try again, with no reader asking. */
+  function retryLater(gate: Gate): void {
+    if (gate.retrying) return;
+    gate.retrying = true;
+    deps.fork(
+      Effect.sleep(Math.max(0, gate.until - deps.now())).pipe(
+        Effect.ensuring(Effect.sync(() => (gate.retrying = false))),
+        Effect.andThen(Effect.sync(() => run(gate, false))),
+      ),
+    );
+  }
+
+  return {
+    /** Settle the key in its checkout's turn; unless `now`, once the checkout's back-off ends. */
+    ask(scope: string, key: ChangeKey, now: boolean): void {
+      const gate = gateOf(scope);
+      gate.waiting.add(key);
+      run(gate, now);
+    },
+    /** The checkout's back-off starts over. */
+    reset(scope: string): void {
+      const gate = gates.get(scope);
+      if (!gate) return;
+      gate.delayMs = 0;
+      gate.until = 0;
+    },
+  };
+}
+
 export function createReviewItems(deps: ReviewItemsDeps) {
   const { store } = deps;
   /** Each Change's last conversation GitHub gave, for the pull request at `pr` ("number:head"). */
-  const conversations = new Map<ChangeKey, { pr: string; at: number; value: Conversation }>();
+  const conversations = boundedCache<ChangeKey, { pr: string; at: number; value: Conversation }>(
+    CONVERSATIONS_KEPT,
+  );
   /** Each Change's last refused conversation read. */
   const refusals = new Map<ChangeKey, { at: number; problem: Problem }>();
 
@@ -124,16 +232,6 @@ export function createReviewItems(deps: ReviewItemsDeps) {
     const detail = deps.detail(key);
     return detail.state === "change" ? detail.revision : null;
   };
-
-  /** Findings and drafts still anchored at an older head than the Change's. */
-  const behind = (key: ChangeKey, head: string) => ({
-    findings: store
-      .findings(key)
-      .filter((item) => item.state === "open" && item.anchor.head !== head),
-    drafts: store
-      .drafts(key)
-      .filter((draft) => draft.state === "pending" && draft.anchor.head !== head),
-  });
 
   /** What changed between `from` and the revision's head, for these paths; null when it cannot be read. */
   const editsSince = (key: ChangeKey, revision: ReviewRevision, from: string, paths: string[]) =>
@@ -180,7 +278,11 @@ export function createReviewItems(deps: ReviewItemsDeps) {
       );
     });
 
-  /** Move what was anchored at `old` to the revision's head; false when that change cannot be read yet. */
+  /**
+   * Move what was anchored at `old` to the revision's head: "read" when the
+   * change between was read, "moved" when nothing needed it, "away" when it
+   * cannot be read yet.
+   */
   const settleFrom = (
     key: ChangeKey,
     revision: ReviewRevision,
@@ -194,7 +296,8 @@ export function createReviewItems(deps: ReviewItemsDeps) {
         if (each.anchor.side === "RIGHT") paths.add(each.anchor.path);
       const read = yield* editsSince(key, revision, old, [...paths]);
       // Away or refused for now: the next read tries again. Only a change that cannot be read at all outdates.
-      if (read !== null && !(read instanceof Map) && TRANSIENT.has(read.kind)) return false;
+      if (read !== null && !(read instanceof Map) && TRANSIENT.has(read.kind))
+        return "away" as const;
       const edits = read instanceof Map ? read : null;
       // The rows are this pass's own copies from the store: changed in place, then written back.
       for (const each of [...items, ...drafts]) {
@@ -204,55 +307,59 @@ export function createReviewItems(deps: ReviewItemsDeps) {
       }
       store.putFindings(key, items);
       for (const draft of drafts) store.putDraft(key, draft);
-      return true;
+      // With no line to move, nothing was asked of the host.
+      return paths.size > 0 ? ("read" as const) : ("moved" as const);
     });
 
   /**
    * Bring every finding and draft to the Change's head. A host that is away
-   * leaves them for the next read; any other failure to read the change
-   * between marks the touched ones outdated rather than guess.
+   * leaves them for the next try, from the first head it could not read;
+   * any other failure to read the change between marks the touched ones
+   * outdated rather than guess.
    */
-  /** Where each settle's change between heads is read, by `backoffScope`, while that read is away. */
-  const backoff = boundedCache<string, { until: number; delayMs: number }>(BACKOFF_MAX);
-
   const settle = (key: ChangeKey) =>
     deps.share(
       `anchors:${key}`,
       Effect.gen(function* () {
         const revision = headOf(key);
-        if (!revision) return;
-        const { findings, drafts } = behind(key, revision.head);
+        if (!revision) return "moved" as const;
+        const { findings, drafts } = behind(store, key, revision.head);
         const olds = new Set([...findings, ...drafts].map((each) => each.anchor.head));
+        let outcome: "away" | "read" | "moved" = "moved";
         let changed = false;
-        let away = false;
         for (const old of olds) {
           const items = findings.filter((item) => item.anchor.head === old);
           const mine = drafts.filter((draft) => draft.anchor.head === old);
-          if (yield* settleFrom(key, revision, old, items, mine)) changed = true;
-          else away = true;
+          const step = yield* settleFrom(key, revision, old, items, mine);
+          if (step === "away") {
+            outcome = "away";
+            break;
+          }
+          changed = true;
+          if (step === "read") outcome = "read";
         }
-        const scope = backoffScope(key, revision);
-        if (away) {
-          const last = backoff.get(scope)?.delayMs;
-          const delayMs = last ? Math.min(last * 2, SETTLE_BACKOFF_MAX_MS) : SETTLE_BACKOFF_MS;
-          backoff.set(scope, { until: deps.now() + delayMs, delayMs });
-        } else if (olds.size > 0) backoff.delete(scope);
         if (changed) deps.invalidate([reviewTag(key)]);
+        return outcome;
       }),
     );
+
+  const gates = createSettleGates({ now: deps.now, fork: deps.fork, settle });
 
   /** Settle in the background when anything is behind its head; unless `now`, not while its checkout backs off. */
   const settleBehind = (key: ChangeKey, now: boolean) => {
     const revision = headOf(key);
     if (!revision) return;
-    const { findings, drafts } = behind(key, revision.head);
+    const { findings, drafts } = behind(store, key, revision.head);
     if (findings.length === 0 && drafts.length === 0) return;
-    const waiting = backoff.get(backoffScope(key, revision));
-    if (!now && waiting && deps.now() < waiting.until) return;
-    deps.fork(Effect.ignore(settle(key)));
+    gates.ask(backoffScope(key, revision), key, now);
   };
   /** Settle the Change in the background when anything is behind its head, unless its checkout backs off. */
   const settleIfBehind = (key: ChangeKey) => settleBehind(key, false);
+  /** Try again: the Change's checkout's back-off starts over. */
+  const resetBackoff = (key: ChangeKey) => {
+    const revision = headOf(key);
+    if (revision) gates.reset(backoffScope(key, revision));
+  };
 
   /**
    * GitHub's threads sit at the pull request's head. A checkout ahead of it
@@ -328,12 +435,11 @@ export function createReviewItems(deps: ReviewItemsDeps) {
         }),
       );
     },
-    settle,
     settleIfBehind,
+    resetBackoff,
     /** Try again: the Change settles now, whatever its checkout's back-off, which starts over. */
     settleAgain(key: ChangeKey): void {
-      const revision = headOf(key);
-      if (revision) backoff.delete(backoffScope(key, revision));
+      resetBackoff(key);
       settleBehind(key, true);
     },
     /** The Change's items as the reader sees them now, dismissed ones left out. */
@@ -479,10 +585,7 @@ export function createReviewItems(deps: ReviewItemsDeps) {
             : { description: null, items: [] };
         const at = deps.now();
         refusals.delete(key);
-        conversations.delete(key);
         conversations.set(key, { pr: id, at, value });
-        if (conversations.size > CONVERSATIONS_KEPT)
-          conversations.delete(conversations.keys().next().value!);
         return { ok: true, readAt: at, stale: null, ...value } satisfies ConversationResult;
       }),
   };
