@@ -872,11 +872,8 @@ function requireContrast(
   }
 }
 
-export function auditTheme(source: string): void {
-  const clean = stripComments(source);
-  const violations: string[] = [];
-  const rules = parseRules(clean, violations);
-
+/** Every hex literal must be a six-digit palette colour, with optional alpha. */
+function auditHexColors(clean: string, violations: string[]): void {
   for (const match of clean.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) {
     const color = match[0].toLowerCase();
     const base = colorBase(color);
@@ -887,6 +884,13 @@ export function auditTheme(source: string): void {
       violations.push(`line ${line}: ${color} is off-contract`);
     }
   }
+}
+
+export function auditTheme(source: string): void {
+  const clean = stripComments(source);
+  const violations: string[] = [];
+  const rules = parseRules(clean, violations);
+  auditHexColors(clean, violations);
 
   const darkRules = rules.filter((rule) => rule.selectors.includes(".dark"));
   if (darkRules.length !== 1) {
