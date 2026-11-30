@@ -19,10 +19,10 @@ import TextBoldIcon from "@hugeicons/core-free-icons/TextBoldIcon";
 import TextItalicIcon from "@hugeicons/core-free-icons/TextItalicIcon";
 import type { SuggestionProps } from "@tiptap/suggestion";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { Textarea } from "@/components/ui/textarea";
-import { Toggle } from "@/components/ui/toggle";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { usePointerCoarse } from "@/components/ui/hooks/use-pointer-coarse";
+import { Textarea } from "@bb-plugins/ui/textarea";
+import { Toggle } from "@bb-plugins/ui/toggle";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { isNonImeKey } from "@/lib/ime-keyboard";
 import { cn } from "@/lib/utils";
 import {

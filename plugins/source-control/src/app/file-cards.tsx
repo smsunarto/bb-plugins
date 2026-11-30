@@ -24,9 +24,9 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { guardCodeSwipe } from "./code-swipe.ts";
 // workaround:source-control/shadow-code-sidebar-swipe end
 import { cx } from "./format.ts";
-import { CompactButton } from "./components/ui/button.tsx";
-import { Skeleton } from "./components/ui/skeleton.tsx";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 
 type ChangeKind = FileChange["kind"];
 

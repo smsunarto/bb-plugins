@@ -12,13 +12,13 @@ import {
   type ReactNode,
 } from "react";
 import { experimental_ProviderIcon as ProviderIcon } from "@get-bb/plugin-sdk/app";
-import { Button } from "@/components/ui/button";
-import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
-import { Icon } from "@/components/ui/icon";
-import { useCloseWhenAnchorDetaches } from "@/components/ui/overlay-anchor";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { MobileTrigger, ResponsiveDrawerShell } from "@/components/ui/responsive-overlay";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Button } from "@bb-plugins/ui/button";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { Icon } from "@bb-plugins/ui/icon";
+import { useCloseWhenAnchorDetaches } from "@bb-plugins/ui/overlay-anchor";
+import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
+import { MobileTrigger, ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 import {
   findCatalogModel,

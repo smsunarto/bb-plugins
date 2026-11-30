@@ -6,17 +6,13 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
-import { Alert, AlertDescription } from "../../components/ui/alert.tsx";
-import { Button } from "../../components/ui/button.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "../../components/ui/collapsible.tsx";
-import { EmptyState } from "../../components/ui/empty-state.tsx";
-import { FieldError } from "../../components/ui/field.tsx";
-import { Input } from "../../components/ui/input.tsx";
-import { Label } from "../../components/ui/label.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Button } from "@bb-plugins/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { FieldError } from "@bb-plugins/ui/field";
+import { Input } from "@bb-plugins/ui/input";
+import { Label } from "@bb-plugins/ui/label";
 import {
   Select,
   SelectContent,
@@ -24,8 +20,8 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "../../components/ui/select.tsx";
-import { useIsCompactViewport } from "../../components/ui/hooks/use-compact-viewport.tsx";
+} from "@bb-plugins/ui/select";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { queryClient } from "../app/query.ts";
 import { queryKey, useRpcMutation, useRpcQuery } from "../app/rpc.ts";
 import {

@@ -3,19 +3,79 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "files": [
+    "src/"
+  ],
+  "bb": {
+    "pluginTailwindContent": [
+      "src/**/*.{ts,tsx}"
+    ]
+  },
   "exports": {
-    "./button": "./src/button.tsx",
-    "./input": "./src/input.tsx",
-    "./textarea": "./src/textarea.tsx",
-    "./utils": "./src/utils.ts",
-    "./motion": "./src/motion.ts",
-    "./card": "./src/card.tsx",
-    "./separator": "./src/separator.tsx",
+    "./alert": "./src/alert.tsx",
+    "./alert-dialog": "./src/alert-dialog.tsx",
+    "./avatar": "./src/avatar.tsx",
     "./badge": "./src/badge.tsx",
-    "./table": "./src/table.tsx",
-    "./surface": "./src/surface.ts",
     "./banner-hover": "./src/banner-hover.ts",
-    "./sidebar-fill": "./src/sidebar-fill.ts"
+    "./breadcrumb": "./src/breadcrumb.tsx",
+    "./button": "./src/button.tsx",
+    "./button-group": "./src/button-group.tsx",
+    "./card": "./src/card.tsx",
+    "./checkbox": "./src/checkbox.tsx",
+    "./chrome-style-tokens": "./src/chrome-style-tokens.ts",
+    "./coarse-pointer-sizing": "./src/coarse-pointer-sizing.ts",
+    "./collapsible": "./src/collapsible.tsx",
+    "./command": "./src/command.tsx",
+    "./context-menu": "./src/context-menu.tsx",
+    "./delayed-loading": "./src/delayed-loading.tsx",
+    "./dialog": "./src/dialog.tsx",
+    "./drawer": "./src/drawer.tsx",
+    "./dropdown-menu": "./src/dropdown-menu.tsx",
+    "./empty": "./src/empty.tsx",
+    "./empty-state": "./src/empty-state.tsx",
+    "./field": "./src/field.tsx",
+    "./hooks/use-compact-viewport": "./src/hooks/use-compact-viewport.tsx",
+    "./hooks/use-media-query": "./src/hooks/use-media-query.ts",
+    "./hooks/use-pointer-coarse": "./src/hooks/use-pointer-coarse.ts",
+    "./icon": "./src/icon.tsx",
+    "./input": "./src/input.tsx",
+    "./input-group": "./src/input-group.tsx",
+    "./item": "./src/item.tsx",
+    "./kbd": "./src/kbd.tsx",
+    "./label": "./src/label.tsx",
+    "./lib/native-shell": "./src/lib/native-shell.ts",
+    "./lib/portal-scope": "./src/lib/portal-scope.ts",
+    "./lib/shared-resize-observer": "./src/lib/shared-resize-observer.ts",
+    "./menu-item-hover": "./src/menu-item-hover.tsx",
+    "./motion": "./src/motion.ts",
+    "./overlay-anchor": "./src/overlay-anchor.ts",
+    "./overlay-trigger": "./src/overlay-trigger.ts",
+    "./pill": "./src/pill.tsx",
+    "./popover": "./src/popover.tsx",
+    "./progress": "./src/progress.tsx",
+    "./radio-group": "./src/radio-group.tsx",
+    "./resource/toolbar": "./src/resource/toolbar.tsx",
+    "./responsive-overlay": "./src/responsive-overlay.tsx",
+    "./select": "./src/select.tsx",
+    "./separator": "./src/separator.tsx",
+    "./share-button": "./src/share-button.tsx",
+    "./sidebar-fill": "./src/sidebar-fill.ts",
+    "./skeleton": "./src/skeleton.tsx",
+    "./slider": "./src/slider.tsx",
+    "./spinner": "./src/spinner.tsx",
+    "./status-dot": "./src/status-dot.tsx",
+    "./surface": "./src/surface.ts",
+    "./switch": "./src/switch.tsx",
+    "./table": "./src/table.tsx",
+    "./tabs": "./src/tabs.tsx",
+    "./textarea": "./src/textarea.tsx",
+    "./toggle": "./src/toggle.tsx",
+    "./toggle-group": "./src/toggle-group.tsx",
+    "./tooltip": "./src/tooltip.tsx",
+    "./truncate-start": "./src/truncate-start.tsx",
+    "./utils": "./src/utils.ts",
+    "./video": "./src/video.tsx",
+    "./video-thumbnail": "./src/video-thumbnail.tsx"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.3.0",
@@ -24,7 +84,93 @@
     "tailwind-merge": "^3.4.0"
   },
   "peerDependencies": {
-    "react": ">=19"
+    "@get-bb/plugin-sdk": ">=0.6.0",
+    "@radix-ui/react-alert-dialog": ">=1",
+    "@radix-ui/react-avatar": ">=1",
+    "@radix-ui/react-checkbox": ">=1",
+    "@radix-ui/react-collapsible": ">=1",
+    "@radix-ui/react-context-menu": ">=1",
+    "@radix-ui/react-dialog": ">=1",
+    "@radix-ui/react-dropdown-menu": ">=1",
+    "@radix-ui/react-label": ">=1",
+    "@radix-ui/react-popover": ">=1",
+    "@radix-ui/react-progress": ">=1",
+    "@radix-ui/react-radio-group": ">=1",
+    "@radix-ui/react-select": ">=1",
+    "@radix-ui/react-slider": ">=1",
+    "@radix-ui/react-tabs": ">=1",
+    "@radix-ui/react-toggle": ">=1",
+    "@radix-ui/react-toggle-group": ">=1",
+    "@radix-ui/react-tooltip": ">=1",
+    "cmdk": ">=1",
+    "react": ">=19",
+    "react-dom": ">=19",
+    "vaul": ">=1"
+  },
+  "peerDependenciesMeta": {
+    "@get-bb/plugin-sdk": {
+      "optional": true
+    },
+    "@radix-ui/react-alert-dialog": {
+      "optional": true
+    },
+    "@radix-ui/react-avatar": {
+      "optional": true
+    },
+    "@radix-ui/react-checkbox": {
+      "optional": true
+    },
+    "@radix-ui/react-collapsible": {
+      "optional": true
+    },
+    "@radix-ui/react-context-menu": {
+      "optional": true
+    },
+    "@radix-ui/react-dialog": {
+      "optional": true
+    },
+    "@radix-ui/react-dropdown-menu": {
+      "optional": true
+    },
+    "@radix-ui/react-label": {
+      "optional": true
+    },
+    "@radix-ui/react-popover": {
+      "optional": true
+    },
+    "@radix-ui/react-progress": {
+      "optional": true
+    },
+    "@radix-ui/react-radio-group": {
+      "optional": true
+    },
+    "@radix-ui/react-select": {
+      "optional": true
+    },
+    "@radix-ui/react-slider": {
+      "optional": true
+    },
+    "@radix-ui/react-tabs": {
+      "optional": true
+    },
+    "@radix-ui/react-toggle": {
+      "optional": true
+    },
+    "@radix-ui/react-toggle-group": {
+      "optional": true
+    },
+    "@radix-ui/react-tooltip": {
+      "optional": true
+    },
+    "cmdk": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    },
+    "vaul": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",

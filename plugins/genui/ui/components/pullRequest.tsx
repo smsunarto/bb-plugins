@@ -5,7 +5,7 @@
 // again when it hasn't lately). Other refs stay plain links: Source Control
 // knows pull requests by thread, not by number.
 import { experimental_useRpcKeyedQuery as useRpcKeyedQuery, UrlLink } from "@get-bb/plugin-sdk/app";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { PR_STATE_LABEL } from "../../core/project";
 import {

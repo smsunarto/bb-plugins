@@ -9,11 +9,11 @@ import {
   type ExperimentalComposerCommandTrigger,
   type ExperimentalComposerThreadRelation,
 } from "@get-bb/plugin-sdk/app";
-import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
-import { Pill } from "@/components/ui/pill";
-import { Spinner } from "@/components/ui/spinner";
-import { TruncateStart } from "@/components/ui/truncate-start";
+import { Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Pill } from "@bb-plugins/ui/pill";
+import { Spinner } from "@bb-plugins/ui/spinner";
+import { TruncateStart } from "@bb-plugins/ui/truncate-start";
 import { cn } from "@/lib/utils";
 import { commandMentionTarget } from "../editor/composer-mentions";
 import {

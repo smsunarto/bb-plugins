@@ -32,9 +32,9 @@ import {
 } from "../contract/ship.ts";
 import { HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
 import { ShipLinksCard } from "./ship-links-card.tsx";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Badge, type BadgeProps } from "./components/ui/badge.tsx";
-import { Button, CompactButton } from "./components/ui/button.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -42,9 +42,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "./components/ui/dialog.tsx";
-import { Icon } from "./components/ui/icon.tsx";
-import { cn } from "./lib/utils.ts";
+} from "@bb-plugins/ui/dialog";
+import { Icon } from "@bb-plugins/ui/icon";
+import { cn } from "@bb-plugins/ui/utils";
 
 const COMMITS_PREVIEW = 4;
 const FILES_PREVIEW = 6;

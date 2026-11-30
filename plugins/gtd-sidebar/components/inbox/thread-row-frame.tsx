@@ -14,7 +14,7 @@ import {
   type PluginSidebarThreadShortcut,
 } from "@get-bb/plugin-sdk/app";
 import { Icon } from "../hugeicon";
-import { cn } from "../../lib/utils";
+import { cn } from "@bb-plugins/ui/utils";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useThreadRename, type ThreadRename } from "./inline-rename";
 import { openMenuFromKeyboard } from "./menu-surface";

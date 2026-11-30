@@ -5,9 +5,9 @@
 // send, waiting, download) with status and size, failures marked. The header
 // gives the total and the critical path, which can dim everything else.
 import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { Button, CompactButton } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
-import { Toggle } from "@/components/ui/toggle";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Toggle } from "@bb-plugins/ui/toggle";
 import { cn } from "@/lib/utils";
 import { formatAmount, formatBytes, formatMs, niceTicks } from "../../core/perf-units";
 import { ancestry, PHASE_LABEL, PHASES, readWaterfall, type PhaseName, type Span, type Waterfall as WaterfallData } from "../../core/waterfall";

@@ -1,7 +1,7 @@
 import type { TaskPullRequest, TaskThread } from "../../shared/contract.js";
-import type { IconName } from "@/components/ui/icon";
+import type { IconName } from "@bb-plugins/ui/icon";
 import type { ComponentProps } from "react";
-import type { StatusDot } from "@/components/ui/status-dot";
+import type { StatusDot } from "@bb-plugins/ui/status-dot";
 
 type StatusDotTone = ComponentProps<typeof StatusDot>["tone"];
 

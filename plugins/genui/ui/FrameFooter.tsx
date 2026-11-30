@@ -4,10 +4,10 @@
 // diagnostics. Chat replies show no chrome under a UI.
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { CompactButton } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Icon } from "@/components/ui/icon";
-import { ShareIcon, useShareAction } from "@/components/ui/share-button";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { Icon } from "@bb-plugins/ui/icon";
+import { ShareIcon, useShareAction } from "@bb-plugins/ui/share-button";
 import { cn } from "@/lib/utils";
 import type { Diagnostic } from "../core/types";
 import { SourceView, viewerPath } from "./components/code";

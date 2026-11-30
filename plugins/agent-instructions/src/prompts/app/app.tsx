@@ -11,13 +11,13 @@ import type {
   SaveResult,
   Tool,
 } from "../shared/schema.ts";
-import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
-import { Badge } from "../../../components/ui/badge.tsx";
-import { Button } from "../../../components/ui/button.tsx";
-import { EmptyState } from "../../../components/ui/empty-state.tsx";
-import { Item, ItemActions, ItemContent, ItemTitle } from "../../../components/ui/item.tsx";
-import { Textarea } from "../../../components/ui/textarea.tsx";
-import { TooltipProvider } from "../../../components/ui/tooltip.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Item, ItemActions, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
+import { Textarea } from "@bb-plugins/ui/textarea";
+import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { Hint, UnsavedDot } from "../../app/hint.tsx";
 import { queryClient } from "./query.ts";
 import { queryKey, useRpcMutation, useRpcQuery } from "./rpc.ts";

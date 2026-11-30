@@ -6,7 +6,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import {
   COLOR_HEX,
   FONT_FAMILY,

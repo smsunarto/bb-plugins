@@ -13,20 +13,20 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge, type BadgeProps } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { EmptyStatePanel } from "@/components/ui/empty-state";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { Card, CardContent } from "@bb-plugins/ui/card";
+import { EmptyStatePanel } from "@bb-plugins/ui/empty-state";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
-} from "@/components/ui/input-group";
-import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+} from "@bb-plugins/ui/input-group";
+import { Separator } from "@bb-plugins/ui/separator";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import { broadcastType, sharedRequest } from "@/lib/shared-request.ts";
 import type { rpcContract } from "@/server.ts";

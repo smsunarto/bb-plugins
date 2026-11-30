@@ -12,7 +12,7 @@ import { useMemo, useRef } from "react";
 import type { ChangeKey } from "../core/ids.ts";
 import { parseReviewPath } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { useIsCompactViewport } from "./components/ui/hooks/use-compact-viewport.tsx";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { useKeepPageOnEscape } from "./escape.ts";
 import { ChangesList } from "./page/changes-nav.tsx";
 import { ReviewPage } from "./page/review-page.tsx";

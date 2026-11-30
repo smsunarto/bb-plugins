@@ -7,7 +7,7 @@
 // that failed to load.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { toast } from "sonner";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   conditionDifferences,
@@ -40,12 +40,12 @@ import { Frame, Heading, Quiet, Segmented, useOpenUrl } from "./kit";
 import { NO_BB_SWIPE, useViewer } from "./viewer";
 import { clampView, FIT_VIEW, panBy, pinchView, placeImage, wheelZoomFactor, zoomAround, type Point, type View } from "./zoomMath";
 import { IconButton } from "./iconButton";
-import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Slider } from "@/components/ui/slider";
-import { Toggle } from "@/components/ui/toggle";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Slider } from "@bb-plugins/ui/slider";
+import { Toggle } from "@bb-plugins/ui/toggle";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@bb-plugins/ui/select";
 
 type Mode = "side" | "wipe" | "overlay" | "difference";
 

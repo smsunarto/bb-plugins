@@ -27,11 +27,11 @@ import {
 import { sourceControlContract } from "../../contract/rpc.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import type { ChangeDetail } from "../../core/review.ts";
-import { Button, CompactButton } from "../components/ui/button.tsx";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useEscapeLayer } from "../escape.ts";
 import { cx } from "../format.ts";
 import { Hint } from "../ui.tsx";
-import { Alert, AlertDescription } from "../components/ui/alert.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 
 /** Where a question comes from: the header's button, or a diff line with its text. */
 export type AskRequest = {

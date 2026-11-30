@@ -3,7 +3,7 @@ import { installDom } from "@bb-plugins/testing";
 
 installDom();
 const { act, cleanup, render } = await import("@testing-library/react");
-const { useMediaQuery } = await import("../registry/hooks/use-media-query");
+const { useMediaQuery } = await import("../src/hooks/use-media-query");
 
 type ChangeListener = (event: MediaQueryListEvent) => void;
 

@@ -56,11 +56,7 @@
       }
     },
     {
-      "files": [
-        "plugins/*/components/ui/**",
-        "plugins/*/src/app/components/ui/**",
-        "packages/ui/registry/**"
-      ],
+      "files": ["packages/ui/src/**"],
       "rules": {
         "jsx-a11y/prefer-tag-over-role": "off",
         "jsx-a11y/interactive-supports-focus": "off",
@@ -212,11 +208,7 @@
       }
     },
     {
-      "files": [
-        "plugins/gtd-sidebar/app/**",
-        "plugins/gtd-sidebar/components/ui/**",
-        "plugins/gtd-sidebar/hooks/useBrowserDimmingModal.ts"
-      ],
+      "files": ["plugins/gtd-sidebar/app/**"],
       "rules": {
         "jsx-a11y/click-events-have-key-events": "off",
         "jsx-a11y/control-has-associated-label": "off",

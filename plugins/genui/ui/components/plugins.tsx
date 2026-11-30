@@ -9,7 +9,7 @@
 // while visible and a plugin is starting.
 import { useMemo } from "react";
 import { experimental_PluginIcon as PluginIcon, useRpc } from "@get-bb/plugin-sdk/app";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   parsePluginClaims,
@@ -34,7 +34,7 @@ import {
   useVisible,
 } from "./kit";
 import { LiveDot } from "./threads";
-import { Badge } from "@/components/ui/badge";
+import { Badge } from "@bb-plugins/ui/badge";
 
 export function Plugins({ props }: { props: Props }) {
   const claims = useMemo(() => parsePluginClaims(props.items), [props.items]);

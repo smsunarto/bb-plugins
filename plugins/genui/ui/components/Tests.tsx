@@ -5,7 +5,7 @@
 import { createContext, useContext, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useSdk } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   ansiLines,
@@ -31,9 +31,9 @@ import { formatNumber, optionalText, type Props } from "../values";
 import { ErrorLine } from "./display";
 import { CAPTION, FOCUS_RING } from "./inputs";
 import { CHART_DRAW_MS, FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import { IconButton, WithTooltip } from "./iconButton";
-import { Badge } from "@/components/ui/badge";
+import { Badge } from "@bb-plugins/ui/badge";
 
 /** Failures shown before "N more failures", and how many each click adds. */
 const FAILURE_PAGE = 20;

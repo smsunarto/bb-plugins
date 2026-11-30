@@ -1,9 +1,9 @@
 import { memo, useId, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { Button } from "../components/ui/button.tsx";
-import { Field, FieldLabel } from "../components/ui/field.tsx";
-import { Icon } from "../components/ui/icon.tsx";
-import { Textarea } from "../components/ui/textarea.tsx";
-import { cn } from "../lib/utils.ts";
+import { Button } from "@bb-plugins/ui/button";
+import { Field, FieldLabel } from "@bb-plugins/ui/field";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Textarea } from "@bb-plugins/ui/textarea";
+import { cn } from "@bb-plugins/ui/utils";
 import {
   COLOR_HEX,
   labelInk,

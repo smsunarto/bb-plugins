@@ -8,8 +8,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 import { experimental_saveFile, useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { Spinner } from "@/components/ui/spinner";
-import { Icon } from "@/components/ui/icon";
+import { Spinner } from "@bb-plugins/ui/spinner";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { processPartialHtml } from "../core/partialHtml";
 import {

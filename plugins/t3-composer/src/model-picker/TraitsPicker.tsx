@@ -8,7 +8,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@bb-plugins/ui/dropdown-menu";
 import {
   useEffect,
   useEffectEvent,
@@ -17,10 +17,10 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { Button } from "@/components/ui/button";
-import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
-import { Icon } from "@/components/ui/icon";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Button } from "@bb-plugins/ui/button";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { AGENT_SWITCH, AgentSwitchRow } from "./AgentSwitchRow";
 import {

@@ -13,7 +13,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { Icon, type IconName } from "../hugeicon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
-import { cn } from "../../lib/utils";
+import { cn } from "@bb-plugins/ui/utils";
 import { SwipeableThreadRow, type SwipeAction } from "./swipe-row";
 import {
   findThreadAction,

@@ -4,8 +4,8 @@ import type {
   HeaderBarTaskStatus,
   HeaderBarTone,
 } from "@bb-plugins/header-bar";
-import { Icon } from "../components/ui/icon.tsx";
-import { cn } from "../lib/utils.ts";
+import { Icon } from "@bb-plugins/ui/icon";
+import { cn } from "@bb-plugins/ui/utils";
 
 const TONE_TEXT: Readonly<Record<HeaderBarTone, string>> = {
   default: "text-foreground",

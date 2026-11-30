@@ -1,6 +1,6 @@
 import { useCommandState } from "cmdk";
-import { CommandGroup, CommandItem } from "@/components/ui/command";
-import { Icon } from "@/components/ui/icon";
+import { CommandGroup, CommandItem } from "@bb-plugins/ui/command";
+import { Icon } from "@bb-plugins/ui/icon";
 
 /** Offers to create the typed label once the query matches no existing label. */
 export function CreateLabelItem({

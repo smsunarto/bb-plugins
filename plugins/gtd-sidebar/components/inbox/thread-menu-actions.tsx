@@ -12,10 +12,10 @@ import {
   ContextMenuItem,
   ContextMenuSub,
   ContextMenuSubTrigger,
-} from "../ui/context-menu";
+} from "@bb-plugins/ui/context-menu";
 import { Icon } from "../hugeicon";
-import { cn } from "../../lib/utils";
-import { haptic } from "../../lib/native-shell";
+import { cn } from "@bb-plugins/ui/utils";
+import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import {
   ARCHIVE_ACTION_KEY,
   SHEET_HIDDEN_ACTION_KEYS,

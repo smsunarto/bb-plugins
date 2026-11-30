@@ -7,8 +7,8 @@ import {
 import type { ExperimentalProviderModelPickerRouting } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import type { ThreadRequest } from "./lib/types";
-import { Button } from "./components/ui/button";
-import { Label } from "./components/ui/label";
+import { Button } from "@bb-plugins/ui/button";
+import { Label } from "@bb-plugins/ui/label";
 import {
   Select,
   SelectContent,
@@ -16,7 +16,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "./components/ui/select";
+} from "@bb-plugins/ui/select";
 
 const targetSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("reuse"), environmentId: z.string() }),

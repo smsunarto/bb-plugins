@@ -14,11 +14,11 @@ import {
 import { useSdk } from "@get-bb/plugin-sdk/app";
 import { notifyManager, QueryClient, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Spinner } from "@/components/ui/spinner";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Spinner } from "@bb-plugins/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import { relativeTime, type ProjectFailure } from "../../core/project";
 import { displayPath, workspacePath } from "../../core/test-results";

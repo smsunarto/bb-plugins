@@ -70,7 +70,6 @@
     "app.css",
     "lib/",
     "components/",
-    "hooks/",
     "vendor/"
   ],
   "dependencies": {

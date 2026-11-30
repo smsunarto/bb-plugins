@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
-import { Button } from "../../../components/ui/button.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Button } from "@bb-plugins/ui/button";
 import { queryKey, useRpcMutation } from "../../app/rpc.ts";
 import type { PublishOutcome } from "../contract.ts";
 

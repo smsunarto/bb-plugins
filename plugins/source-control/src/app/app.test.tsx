@@ -516,7 +516,7 @@ test("the tab omits the Workspace header and This thread heading, moves Pull bes
   expect(slot.queryByTestId("sc-forge-line")).toBeNull();
   expect(slot.queryByTestId("sc-chips")).toBeNull();
   // Unpushed badge uses the kit Badge classes verbatim without cramped padding overrides.
-  const { badgeVariants } = await import("./components/ui/badge.tsx");
+  const { badgeVariants } = await import("@bb-plugins/ui/badge");
   const unpushedBadge = slot.getByText("Unpushed");
   expect(unpushedBadge.className).toBe(badgeVariants({ variant: "outline" }));
   // Pull button lives inside sc-ready beside the branch and dispatches pull with target head.

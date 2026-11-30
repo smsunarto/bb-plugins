@@ -3,9 +3,9 @@ import type { FormEvent } from "react";
 import type { SourceRoot, TraceStatus } from "../shared/schema.ts";
 import { useTracesRpc } from "./rpc.ts";
 import { providerLabel } from "./controls.tsx";
-import { Badge } from "./components/ui/badge.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { Checkbox } from "./components/ui/checkbox.tsx";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { Checkbox } from "@bb-plugins/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -13,11 +13,11 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "./components/ui/dialog.tsx";
-import { Field, FieldError, FieldLabel } from "./components/ui/field.tsx";
-import { Input } from "./components/ui/input.tsx";
-import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from "./components/ui/item.tsx";
-import { Label } from "./components/ui/label.tsx";
+} from "@bb-plugins/ui/dialog";
+import { Field, FieldError, FieldLabel } from "@bb-plugins/ui/field";
+import { Input } from "@bb-plugins/ui/input";
+import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from "@bb-plugins/ui/item";
+import { Label } from "@bb-plugins/ui/label";
 import {
   Select,
   SelectContent,
@@ -25,7 +25,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "./components/ui/select.tsx";
+} from "@bb-plugins/ui/select";
 
 export function Sources({
   hostId,

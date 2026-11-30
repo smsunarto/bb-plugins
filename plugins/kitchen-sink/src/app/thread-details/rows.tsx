@@ -1,6 +1,6 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import type { ComponentPropsWithRef, ComponentPropsWithoutRef, ReactNode, Ref } from "react";
-import { CompactButton } from "../components/ui/button.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,15 +9,10 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "../components/ui/dropdown-menu.tsx";
-import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
-import { useResponsiveOverlayBehavior } from "../components/ui/responsive-overlay.tsx";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "../components/ui/tooltip.tsx";
+} from "@bb-plugins/ui/dropdown-menu";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { useResponsiveOverlayBehavior } from "@bb-plugins/ui/responsive-overlay";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 
 /*
  * bb draws the rows themselves (`experimental_ThreadContextCardRow`); these are

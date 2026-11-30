@@ -25,12 +25,12 @@ import {
 import { createPortal, flushSync } from "react-dom";
 import { experimental_usePluginId } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import type { Size } from "../../core/compare";
 import { usePaneBounds } from "../paneBounds";
 import { useUiRuntime } from "../runtime";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import { IconButton, WithTooltip, type IconButtonProps } from "./iconButton";
 import { EASE_OUT_EXPO, reducedMotion, useMotionScope } from "./motion";
 import {

@@ -9,10 +9,10 @@
 // conditions, the best per metric marked and failed runs kept, grouped by a
 // condition the reader picks.
 import { useId, useMemo, useState, type CSSProperties } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { Label } from "@bb-plugins/ui/label";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@bb-plugins/ui/select";
 import { cn } from "@/lib/utils";
 import {
   formatConditions,

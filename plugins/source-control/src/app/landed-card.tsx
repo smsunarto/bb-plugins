@@ -35,9 +35,9 @@ import {
   type PrRef,
 } from "../core/watch.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { Button, CompactButton } from "./components/ui/button.tsx";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Item } from "./components/ui/item.tsx";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Item } from "@bb-plugins/ui/item";
 
 /** bb's own Archive, which the sidebar calls Settle. */
 const ARCHIVE_KEYS = ["bb--core/archive"];

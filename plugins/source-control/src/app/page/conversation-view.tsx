@@ -17,15 +17,15 @@ import type { Description, TimelineItem } from "../../core/items.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { PatchesProblem } from "../file-cards.tsx";
 import { absoluteTime, cx, plural, shortId } from "../format.ts";
-import { Badge, type BadgeProps } from "../components/ui/badge.tsx";
-import { Button } from "../components/ui/button.tsx";
-import { Card, CardContent } from "../components/ui/card.tsx";
-import { Skeleton } from "../components/ui/skeleton.tsx";
+import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { Card, CardContent } from "@bb-plugins/ui/card";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { PrMarkdown } from "../pr-markdown.tsx";
 import { GitHubAvatar } from "../review-ui.tsx";
 import { useNow } from "./hooks.ts";
 import { ReviewScroller } from "./review-bar.tsx";
-import { EmptyState } from "../components/ui/empty-state.tsx";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
 
 // ── code-review's helpers ──────────────────────────────────────────────
 

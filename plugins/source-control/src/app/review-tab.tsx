@@ -10,8 +10,8 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useMemo } from "react";
 import type { ChangeKey } from "../core/ids.ts";
-import { Button } from "./components/ui/button.tsx";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "./components/ui/empty.tsx";
+import { Button } from "@bb-plugins/ui/button";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
 import { reviewTabParams, setPlace, useOpenReview, useTabPlace } from "./open-review.ts";
 import { RevealRequestContext, ReviewHostContext, type ReviewHost } from "./page/hooks.ts";
 import { PanelReview } from "./page/review-page.tsx";

@@ -1,6 +1,6 @@
 import type { DisplayComment } from "../../shared/contract.js";
 import { commentByline } from "./time.js";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 
 export function CommentAuthor({
   comment,

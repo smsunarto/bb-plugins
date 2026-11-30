@@ -11,9 +11,9 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { isLastInputKeyboard } from "@/components/ui/overlay-trigger";
+import { isLastInputKeyboard } from "@bb-plugins/ui/overlay-trigger";
 import { cn } from "@/lib/utils";
-import { haptic } from "@/lib/native-shell";
+import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import type { TraitOption } from "./traits";
 
 export function EffortSlider(props: {

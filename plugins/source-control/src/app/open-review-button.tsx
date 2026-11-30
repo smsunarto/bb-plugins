@@ -1,6 +1,6 @@
 /** The one "Open review" button, so every surface that opens a Change's review looks the same. */
 import type { ChangeKey } from "../core/ids.ts";
-import { CompactButton } from "./components/ui/button.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { cx } from "./format.ts";
 import { useOpenReview } from "./open-review.ts";
 import { CARD_ACTION_CLASS } from "./ui.tsx";

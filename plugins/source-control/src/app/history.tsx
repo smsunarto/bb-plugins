@@ -16,15 +16,11 @@ import { describeProblem } from "../core/change.ts";
 import type { OplogEntry } from "../core/oplog.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { absoluteTime, shortAge, shortId } from "./format.ts";
-import { CompactButton } from "./components/ui/button.tsx";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "./components/ui/empty.tsx";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { Item } from "./components/ui/item.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./components/ui/collapsible.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Item } from "@bb-plugins/ui/item";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { DISCLOSURE, DisclosureChevron, Hint } from "./ui.tsx";
 
 /**

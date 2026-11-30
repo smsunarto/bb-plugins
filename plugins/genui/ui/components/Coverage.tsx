@@ -4,8 +4,8 @@
 // names its uncovered lines opens to them as range chips; a chip shows those
 // lines of the file, the uncovered ones marked.
 import { useContext, useId, useMemo, useState } from "react";
-import { Progress } from "@/components/ui/progress";
-import { Icon } from "@/components/ui/icon";
+import { Progress } from "@bb-plugins/ui/progress";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   coverageTone,
@@ -43,9 +43,9 @@ import {
 } from "./kit";
 import { ErrorLine } from "./display";
 import { CHART_DRAW_MS, FADE, RISE, useEntrance, type Entrance } from "./motion";
-import { Button } from "@/components/ui/button";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Input } from "@/components/ui/input";
+import { Button } from "@bb-plugins/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
+import { Input } from "@bb-plugins/ui/input";
 import { WithTooltip } from "./iconButton";
 
 /** Files a list or an opened folder shows before "Show N more", and how many each click adds. */

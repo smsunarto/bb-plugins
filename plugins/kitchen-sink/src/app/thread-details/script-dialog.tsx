@@ -1,7 +1,7 @@
 import { useId, useState, type RefObject } from "react";
 
 import type { ProjectScript } from "../../shared/thread-details.ts";
-import { Button } from "../components/ui/button.tsx";
+import { Button } from "@bb-plugins/ui/button";
 import {
   Dialog,
   DialogClose,
@@ -10,10 +10,10 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "../components/ui/dialog.tsx";
-import { Field, FieldLabel } from "../components/ui/field.tsx";
-import { Input } from "../components/ui/input.tsx";
-import { Textarea } from "../components/ui/textarea.tsx";
+} from "@bb-plugins/ui/dialog";
+import { Field, FieldLabel } from "@bb-plugins/ui/field";
+import { Input } from "@bb-plugins/ui/input";
+import { Textarea } from "@bb-plugins/ui/textarea";
 
 export type ScriptDraft = Pick<ProjectScript, "name" | "command">;
 

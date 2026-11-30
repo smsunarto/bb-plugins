@@ -3,9 +3,9 @@
 // (parsing, date math) live in explain-logic.ts.
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
-import { Button as BaseButton } from "@/components/ui/button";
-import { Progress as KitProgress } from "@/components/ui/progress";
-import { Icon as HostIcon } from "@/components/ui/icon";
+import { Button as BaseButton } from "@bb-plugins/ui/button";
+import { Progress as KitProgress } from "@bb-plugins/ui/progress";
+import { Icon as HostIcon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { resolveIconName } from "../icons";
 import { RenderNode } from "../render";
@@ -41,8 +41,8 @@ import {
 import { ActionHint, CAPTION, FOCUS_RING, InMessageLine } from "./inputs";
 import { FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import { keepTyping } from "../keepTyping";
-import { Badge } from "@/components/ui/badge";
-import { Toggle } from "@/components/ui/toggle";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Toggle } from "@bb-plugins/ui/toggle";
 import { IconButton } from "./iconButton";
 import { linkUrls, useReviewLinks } from "../reviewLinks";
 

@@ -4,7 +4,7 @@ import {
   resolveHttpShareUrl,
   share,
   type SharePayload,
-} from "./native-shell.ts";
+} from "@bb-plugins/ui/lib/native-shell";
 
 /**
  * Build a raw thread-link share payload from `PluginSidebarThread.href`.

@@ -8,17 +8,13 @@ import type { TraceRendererRegistry } from "./renderers.tsx";
 import { JsonView } from "./json-view.tsx";
 import { decodeRawPage } from "./raw-text.ts";
 import { experimental_ShortcutHint as ShortcutHint } from "@get-bb/plugin-sdk/app";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Badge } from "./components/ui/badge.tsx";
-import { Button } from "./components/ui/button.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./components/ui/collapsible.tsx";
-import { Icon } from "./components/ui/icon.tsx";
-import { Item, ItemActions, ItemContent, ItemTitle } from "./components/ui/item.tsx";
-import { ToggleGroup, ToggleGroupItem } from "./components/ui/toggle-group.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Item, ItemActions, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 
 function RawRecord({ hostId, eventId }: { hostId: string; eventId: string }) {
   const [offsets, setOffsets] = useState([0]);

@@ -6,7 +6,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
+} from "@bb-plugins/ui/select";
 
 const NO_LINK = "__none__";
 

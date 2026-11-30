@@ -11,15 +11,15 @@ import {
   secretRequestResponseSchema,
   sudoRequestPayloadSchema,
 } from "../shared/schema.ts";
-import { Button } from "./components/ui/button.tsx";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { Field, FieldDescription, FieldError, FieldLabel } from "./components/ui/field.tsx";
+import { Button } from "@bb-plugins/ui/button";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@bb-plugins/ui/field";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
-} from "./components/ui/input-group.tsx";
+} from "@bb-plugins/ui/input-group";
 
 type Busy = "submit" | "cancel" | null;
 

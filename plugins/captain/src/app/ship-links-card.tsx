@@ -23,8 +23,8 @@ import {
   type ShipSummary,
 } from "../contract/ship.ts";
 import { TAP } from "./banner-tokens.ts";
-import { Icon } from "./components/ui/icon.tsx";
-import { cn } from "./lib/utils.ts";
+import { Icon } from "@bb-plugins/ui/icon";
+import { cn } from "@bb-plugins/ui/utils";
 
 /**
  * Derives immediate first-render links from cached `AskItem`/`ShipPreview` data

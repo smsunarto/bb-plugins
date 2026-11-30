@@ -9,8 +9,8 @@
 // put the work still to fix in the user's message. Long reports page in.
 import { useContext, useMemo, type ReactNode } from "react";
 import { Markdown, UrlLink } from "@get-bb/plugin-sdk/app";
-import { Button as BaseButton } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+import { Button as BaseButton } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   countSeverities,
@@ -64,7 +64,7 @@ import { ErrorLine } from "./display";
 import { ActionGlyph, ActionHint, FOCUS_RING } from "./inputs";
 import { CHART_DRAW_MS, FADE, RISE, useEntrance, type Entrance } from "./motion";
 import { keepTyping } from "../keepTyping";
-import { Badge } from "@/components/ui/badge";
+import { Badge } from "@bb-plugins/ui/badge";
 import { IconButton, WithTooltip } from "./iconButton";
 
 /** Findings shown before "Show N more", and how many each click adds. */

@@ -14,7 +14,7 @@ import { useMemo } from "react";
 import { parsePrReference, prKey, prLookup, prUrl } from "../core/watch.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import type { ChangeKey } from "../core/ids.ts";
-import { Skeleton } from "./components/ui/skeleton.tsx";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { ChangeCard } from "./chat-card.tsx";
 import { ChangeGroup, type GroupItem } from "./group-card.tsx";
 

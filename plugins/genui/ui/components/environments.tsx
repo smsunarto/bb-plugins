@@ -7,7 +7,7 @@
 // It polls, with backoff, only while visible and while a thread runs.
 import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
 import { experimental_useRpcKeyedQuery as useRpcKeyedQuery, UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   aheadBehindLabel,
@@ -57,9 +57,9 @@ import {
   useVisible,
 } from "./kit";
 import { LiveDot, statusTone } from "./threads";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@bb-plugins/ui/button";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 /** Thread lines a row lists; the rest are counted. */
 const THREAD_LINES = 3;

@@ -8,15 +8,15 @@ import {
   type ExperimentalSidebarNavigationItem as NavigationItem,
   type ExperimentalSidebarNavigationProps,
 } from "@get-bb/plugin-sdk/app";
-import { cn } from "../../lib/utils";
-import { Badge } from "../ui/badge";
-import { usePointerCoarse } from "../ui/hooks/use-pointer-coarse";
+import { cn } from "@bb-plugins/ui/utils";
+import { Badge } from "@bb-plugins/ui/badge";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import {
   ContextMenu,
   ContextMenuGroup,
   ContextMenuItem,
   ContextMenuTrigger,
-} from "../ui/context-menu";
+} from "@bb-plugins/ui/context-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,7 +24,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "../ui/dropdown-menu";
+} from "@bb-plugins/ui/dropdown-menu";
 import { Icon } from "../hugeicon";
 import { MenuSurface } from "../inbox/menu-surface";
 import { useCaptainAvailable } from "../../hooks/use-captain";

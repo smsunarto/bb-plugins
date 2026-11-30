@@ -3,7 +3,7 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { Icon } from "../hugeicon";
 import { usePointerCoarse } from "../ui/hooks/use-pointer-coarse";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
-import { cn } from "../../lib/utils";
+import { cn } from "@bb-plugins/ui/utils";
 import {
   findThreadAction,
   rowActionPlan,

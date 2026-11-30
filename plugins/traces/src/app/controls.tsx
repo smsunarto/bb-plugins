@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 import type { TraceEvidence } from "../shared/model.ts";
-import { Alert, AlertAction, AlertDescription } from "./components/ui/alert.tsx";
-import { Badge, type BadgeProps } from "./components/ui/badge.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { EmptyStatePanel } from "./components/ui/empty-state.tsx";
-import { Icon } from "./components/ui/icon.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./components/ui/tooltip.tsx";
+import { Alert, AlertAction, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { EmptyStatePanel } from "@bb-plugins/ui/empty-state";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 
 export function focusList(element: HTMLElement | null) {
   const selected = element?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');

@@ -14,7 +14,7 @@ import {
   share,
   type HapticKind,
   type NativeCapability,
-} from "../registry/lib/native-shell.ts";
+} from "../src/lib/native-shell.ts";
 
 installDom();
 

@@ -5,10 +5,10 @@ import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { TAP } from "./banner-tokens.ts";
 import { useStoredThreadState } from "./collapsed-storage.ts";
-import { Badge } from "./components/ui/badge.tsx";
-import { Button, CompactButton } from "./components/ui/button.tsx";
-import { Icon } from "./components/ui/icon.tsx";
-import { cn } from "./lib/utils.ts";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { cn } from "@bb-plugins/ui/utils";
 import { TaskRow } from "./task-status.tsx";
 
 export const CAPTAIN_OVERVIEW_TAB = {

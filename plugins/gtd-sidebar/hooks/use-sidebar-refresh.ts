@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { experimental_useRpcRefresh as useRpcRefresh } from "@get-bb/plugin-sdk/app";
-import { onResume } from "../lib/native-shell";
+import { onResume } from "@bb-plugins/ui/lib/native-shell";
 import { useCommittedEvent } from "./use-committed-event";
 
 /** Grace window for `rpcRefresh.isRefreshing` to flip true after `refresh()`. */

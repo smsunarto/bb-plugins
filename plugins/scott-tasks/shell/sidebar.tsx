@@ -3,12 +3,12 @@ import type { Folder, Preset, Project, SidebarProjectSummary, Task } from "../sh
 import { useTasksRpc } from "./data.js";
 import type { TasksRoute } from "./routes.js";
 import { PresetDialog, savePresetDraft } from "../views/manage/preset-dialog.js";
-import { Icon } from "@/components/ui/icon";
-import { DelayedLoading } from "@/components/ui/delayed-loading";
-import { EmptyState } from "@/components/ui/empty-state";
-import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Icon } from "@bb-plugins/ui/icon";
+import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Separator } from "@bb-plugins/ui/separator";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { Hint } from "../components/hint.js";
 import { cn } from "@/lib/utils";
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
-import { observeSharedResize } from "@/lib/shared-resize-observer";
+import { observeSharedResize } from "@bb-plugins/ui/lib/shared-resize-observer";
 
 export const ROW_WINDOW_THRESHOLD = 120;
 const ROW_WINDOW_OVERSCAN_PX = 800;

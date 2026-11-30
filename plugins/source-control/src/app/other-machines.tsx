@@ -26,16 +26,12 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { cx } from "./format.ts";
 import { useOpenReview } from "./open-review.ts";
 import { StateBadge } from "./page/rail.tsx";
-import { CompactButton } from "./components/ui/button.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./components/ui/collapsible.tsx";
-import { Skeleton } from "./components/ui/skeleton.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { DISCLOSURE, DisclosureChevron, Pending } from "./ui.tsx";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { Item, ItemActions, ItemContent, ItemFooter, ItemMedia } from "./components/ui/item.tsx";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Item, ItemActions, ItemContent, ItemFooter, ItemMedia } from "@bb-plugins/ui/item";
 
 type Checkout = { path: string; repo: string | null };
 type Host = { hostId: string; name: string; checkouts: Checkout[] };

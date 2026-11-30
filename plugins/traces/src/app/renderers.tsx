@@ -3,15 +3,11 @@ import { Markdown } from "@get-bb/plugin-sdk/app";
 import type { TraceBody, TraceEvent } from "../shared/model.ts";
 import { scanInstructions } from "../shared/providers/common.ts";
 import { JsonView } from "./json-view.tsx";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { Card, CardContent } from "./components/ui/card.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./components/ui/collapsible.tsx";
-import { Icon } from "./components/ui/icon.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Button } from "@bb-plugins/ui/button";
+import { Card, CardContent } from "@bb-plugins/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { Icon } from "@bb-plugins/ui/icon";
 
 export interface TraceRendererProps {
   event: TraceEvent;

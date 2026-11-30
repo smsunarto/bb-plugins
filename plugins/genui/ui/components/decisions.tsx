@@ -6,10 +6,10 @@
 import { useContext, useEffect, useId, useState, type ReactNode } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { Button as BaseButton } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Icon } from "@/components/ui/icon";
+import { Button as BaseButton } from "@bb-plugins/ui/button";
+import { Progress } from "@bb-plugins/ui/progress";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@bb-plugins/ui/table";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   acceptEdits,
@@ -52,11 +52,11 @@ import { ActionGlyph, ActionHint, Button, ButtonGroup, CAPTION, FOCUS_RING, InMe
 import { RISE, useEntrance } from "./motion";
 import { Panel, QuietLine, ShowAll } from "./kit";
 import { keepTyping } from "../keepTyping";
-import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Item, ItemGroup } from "@/components/ui/item";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Input } from "@bb-plugins/ui/input";
+import { Label } from "@bb-plugins/ui/label";
+import { Checkbox } from "@bb-plugins/ui/checkbox";
+import { Item, ItemGroup } from "@bb-plugins/ui/item";
 import { IconButton, WithTooltip } from "./iconButton";
 
 /** Rows shown before "Show all N". */

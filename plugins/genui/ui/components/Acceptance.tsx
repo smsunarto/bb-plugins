@@ -10,10 +10,10 @@
 // queries), so a row opens at its final height without measuring first.
 import { useContext, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Markdown, UrlLink } from "@get-bb/plugin-sdk/app";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Icon } from "@/components/ui/icon";
-import { Item } from "@/components/ui/item";
+import { Alert, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@/lib/utils";
 import {
   acceptanceVerdict,
@@ -44,9 +44,9 @@ import { CAPTION, FOCUS_RING } from "./inputs";
 import { useImageUrl } from "./media";
 import { CHART_DRAW_MS, FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
 import { useGroupPicture, ViewerGroup } from "./viewer";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Button } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@bb-plugins/ui/table";
 import { IconButton, WithTooltip } from "./iconButton";
 
 /** Criteria shown before "Show N more", and how many each press adds. */

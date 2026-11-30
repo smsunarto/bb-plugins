@@ -14,8 +14,8 @@ import {
   type RefObject,
 } from "react";
 import type { ChangeKey } from "../../core/ids.ts";
-import { Button } from "../components/ui/button.tsx";
-import { surface } from "../components/ui/surface.ts";
+import { Button } from "@bb-plugins/ui/button";
+import { surface } from "@bb-plugins/ui/surface";
 import { cx, plural } from "../format.ts";
 import { useChangeReview } from "../review-data.ts";
 import { Chevron } from "./icons.tsx";

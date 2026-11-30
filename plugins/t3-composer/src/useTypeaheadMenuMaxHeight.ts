@@ -1,5 +1,5 @@
 import { useLayoutEffect, type RefObject } from "react";
-import { observeSharedResize } from "@/lib/shared-resize-observer";
+import { observeSharedResize } from "@bb-plugins/ui/lib/shared-resize-observer";
 
 const TYPEAHEAD_MENU_MAX_HEIGHT_PROPERTY = "--promptbox-typeahead-max-height";
 const APP_CONTENT_SHELL_SELECTOR = "[data-app-content-shell]";

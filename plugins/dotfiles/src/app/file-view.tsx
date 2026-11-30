@@ -1,9 +1,9 @@
 import { useDeferredValue, useMemo, useState } from "react";
 import type { ReactElement } from "react";
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
-import { Badge, type BadgeProps } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Alert, AlertAction, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { buildDiff } from "./diff.ts";
 import {
   experimental_Diff as Diff,

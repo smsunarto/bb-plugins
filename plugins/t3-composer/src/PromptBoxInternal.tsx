@@ -49,11 +49,14 @@ import {
 import { ComposerPopupHost } from "./ComposerPopupHost";
 import { markComposerHost } from "./composer-host";
 import { useComposerHandle } from "./composer-handle";
-import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
-import { usePointerCoarse } from "@/components/ui/hooks/use-pointer-coarse";
-import { blurActiveKeyboardInputWithin } from "@/components/ui/overlay-trigger";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { blurActiveKeyboardInputWithin } from "@bb-plugins/ui/overlay-trigger";
 import { isImeComposing, isNonImeKey } from "@/lib/ime-keyboard";
-import { observedBorderBoxBlockSize, observeSharedResize } from "@/lib/shared-resize-observer";
+import {
+  observedBorderBoxBlockSize,
+  observeSharedResize,
+} from "@bb-plugins/ui/lib/shared-resize-observer";
 import { cn } from "@/lib/utils";
 import { AttachmentPreview } from "./AttachmentPreview";
 import {

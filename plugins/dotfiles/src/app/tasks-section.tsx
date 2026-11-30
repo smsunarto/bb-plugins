@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -8,9 +8,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { EmptyState } from "@/components/ui/empty-state";
-import { Spinner } from "@/components/ui/spinner";
+} from "@bb-plugins/ui/dialog";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { usePanelOverview } from "./host-picker.tsx";
 import { quickTasks, useTasks } from "./tasks.ts";
 

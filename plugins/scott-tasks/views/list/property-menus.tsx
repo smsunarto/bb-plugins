@@ -21,9 +21,9 @@ import {
   ContextMenuSubContent,
   ContextMenuSubTrigger,
   ContextMenuTrigger,
-} from "@/components/ui/context-menu";
-import { Button, CompactButton } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+} from "@bb-plugins/ui/context-menu";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import type { TaskEdit } from "../../shell/collections.js";
 import { PriorityIcon, StatusIcon } from "./icons.js";

@@ -6,22 +6,22 @@ import {
   type TaskStatus,
 } from "../../shared/contract.js";
 import { TASK_SORTS, type TaskSort } from "../../shared/pagination.js";
-import { Badge } from "@/components/ui/badge";
-import { CompactButton } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Badge } from "@bb-plugins/ui/badge";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Icon, type IconName } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
+} from "@bb-plugins/ui/dropdown-menu";
+import { Icon, type IconName } from "@bb-plugins/ui/icon";
+import { Input } from "@bb-plugins/ui/input";
 import {
   ResourceControlButton,
   ResourceMultiSelectMenuItems,
   ResourceSortMenuItems,
   type ResourceOption,
-} from "@/components/ui/resource/toolbar";
+} from "@bb-plugins/ui/resource/toolbar";
 import { isNonImeKey } from "@/lib/ime-keyboard";
 import { PriorityIcon, StatusIcon } from "./icons.js";
 import { PRIORITY_LABELS, SORT_LABELS, STATUS_LABELS, type LabelFilterOption } from "./lib.js";

@@ -13,7 +13,7 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { Icon } from "../../components/ui/icon.tsx";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "../../lib/utils.ts";
 
 /** Folder paths end in `/`, so a folder never shares an identity with a file. */

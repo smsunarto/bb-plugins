@@ -5,7 +5,7 @@ import { useUiRuntime } from "../runtime";
 import { optionalText, text, type Props } from "../values";
 import { ErrorLine } from "./display";
 import { useHeightHold, useImageUrl } from "./media";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 
 type Playback =
   | { status: "loading" }

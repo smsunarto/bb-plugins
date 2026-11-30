@@ -12,7 +12,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
+} from "@bb-plugins/ui/dialog";
 import {
   Select,
   SelectContent,
@@ -21,11 +21,11 @@ import {
   SelectSeparator,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { Button, CompactButton } from "@/components/ui/button";
-import { FieldError } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Icon } from "@/components/ui/icon";
+} from "@bb-plugins/ui/select";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { FieldError } from "@bb-plugins/ui/field";
+import { Input } from "@bb-plugins/ui/input";
+import { Icon } from "@bb-plugins/ui/icon";
 import {
   ColorSwatchPicker,
   DEFAULT_COLOR,

@@ -47,7 +47,7 @@ import {
   DialogDescription,
   DialogFooter,
   DialogTitle,
-} from "@/components/ui/dialog";
+} from "@bb-plugins/ui/dialog";
 import {
   Select,
   SelectContent,
@@ -55,12 +55,12 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { Button, CompactButton } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+} from "@bb-plugins/ui/select";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Checkbox } from "@bb-plugins/ui/checkbox";
+import { Field, FieldError, FieldLabel } from "@bb-plugins/ui/field";
 import { Hint } from "../../components/hint.js";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { PriorityIcon, StatusIcon } from "../list/icons.js";
 import { formatDueDate, PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";

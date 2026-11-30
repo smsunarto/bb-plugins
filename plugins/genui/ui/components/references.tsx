@@ -15,7 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
-import { Button as BaseButton } from "@/components/ui/button";
+import { Button as BaseButton } from "@bb-plugins/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -24,9 +24,9 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-} from "@/components/ui/dialog";
-import { Icon } from "@/components/ui/icon";
-import { Item } from "@/components/ui/item";
+} from "@bb-plugins/ui/dialog";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@/lib/utils";
 import { CardDepthContext, useUiRuntime } from "../runtime";
 import { list, optionalText, text, type Props } from "../values";
@@ -50,7 +50,7 @@ import {
   type SourceLink,
 } from "../../core/references-model";
 import { ExpandButton, useViewer } from "./viewer";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useReviewLinks } from "../reviewLinks";
 
 // ---------------------------------------------------------------------------

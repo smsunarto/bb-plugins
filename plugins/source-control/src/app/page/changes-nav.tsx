@@ -22,15 +22,15 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
-} from "../components/ui/dropdown-menu.tsx";
-import { Skeleton } from "../components/ui/skeleton.tsx";
+} from "@bb-plugins/ui/dropdown-menu";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { GitHubAvatar } from "../review-ui.tsx";
-import { Badge } from "../components/ui/badge.tsx";
-import { Button } from "../components/ui/button.tsx";
-import { EmptyState } from "../components/ui/empty-state.tsx";
-import { Item } from "../components/ui/item.tsx";
-import { Separator } from "../components/ui/separator.tsx";
-import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group.tsx";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Item } from "@bb-plugins/ui/item";
+import { Separator } from "@bb-plugins/ui/separator";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { TEXT_LINK } from "../ui.tsx";
 import { useGo, useNow } from "./hooks.ts";
 import { Chevron, HostIcon, StackIcon, StateIcon } from "./icons.tsx";

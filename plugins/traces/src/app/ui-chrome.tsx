@@ -3,11 +3,11 @@ import type { RefObject } from "react";
 import { experimental_ShortcutHint as ShortcutHint } from "@get-bb/plugin-sdk/app";
 import { eventKindSchema, topicSchema } from "../shared/model.ts";
 import type { EventQuery, TraceStatus } from "../shared/schema.ts";
-import { Alert, AlertAction, AlertDescription } from "./components/ui/alert.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { Checkbox } from "./components/ui/checkbox.tsx";
-import { Input } from "./components/ui/input.tsx";
-import { Label } from "./components/ui/label.tsx";
+import { Alert, AlertAction, AlertDescription } from "@bb-plugins/ui/alert";
+import { Button } from "@bb-plugins/ui/button";
+import { Checkbox } from "@bb-plugins/ui/checkbox";
+import { Input } from "@bb-plugins/ui/input";
+import { Label } from "@bb-plugins/ui/label";
 import {
   Select,
   SelectContent,
@@ -15,10 +15,10 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "./components/ui/select.tsx";
-import { Toggle } from "./components/ui/toggle.tsx";
-import { ToggleGroup, ToggleGroupItem } from "./components/ui/toggle-group.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./components/ui/tooltip.tsx";
+} from "@bb-plugins/ui/select";
+import { Toggle } from "@bb-plugins/ui/toggle";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 
 export function TraceNotice({ message, retry }: { message: string; retry: () => void }) {
   if (!message) return null;

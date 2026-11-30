@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import type { PropsOf, Scalar } from "../../core/types";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { resolveIconName } from "../icons";
 import { RenderNode } from "../render";
@@ -27,8 +27,8 @@ import { useImageUrl, type ImageState } from "./media";
 import { reducedMotion, RISE, useEntrance } from "./motion";
 import { ExpandButton, useGroupPicture, ViewerGroup } from "./viewer";
 import { keepTyping } from "../keepTyping";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 /** Selectable tiles get an offset ring, so focus never reads as selection. */
 const TILE_FOCUS =

@@ -17,9 +17,9 @@ import type { RulesState } from "../shared/rules.ts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useSidebarColumnFill } from "@bb-plugins/ui/sidebar-fill";
-import { Button } from "../../components/ui/button.tsx";
-import { useIsCompactViewport } from "../../components/ui/hooks/use-compact-viewport.tsx";
-import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs.tsx";
+import { Button } from "@bb-plugins/ui/button";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
 import { cn } from "../../lib/utils.ts";
 import {
   crumbRoute,

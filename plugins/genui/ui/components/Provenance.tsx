@@ -8,7 +8,7 @@
 // log read through runtime.readText, a screenshot, a link.
 import { useContext, useId, useMemo, useState, type CSSProperties } from "react";
 import { UrlLink } from "@get-bb/plugin-sdk/app";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   chainSummary,
@@ -31,10 +31,10 @@ import { FOCUS_RING } from "./inputs";
 import { useImageUrl } from "./media";
 import { FADE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import { useGroupPicture, ViewerGroup } from "./viewer";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import { IconButton, WithTooltip } from "./iconButton";
-import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 /** Past this many stages the chain is a timeline at every width: a row would squeeze them. */
 const MAX_ROW_STAGES = 6;

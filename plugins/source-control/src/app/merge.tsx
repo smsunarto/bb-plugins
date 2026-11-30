@@ -25,7 +25,7 @@ import type { ChangeKey } from "../core/ids.ts";
 import { parseChangeKey, type ChangeDetail } from "../core/review.ts";
 import type { MergeMethod } from "../core/merge.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { CompactButton } from "./components/ui/button.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -33,9 +33,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "./components/ui/dialog.tsx";
+} from "@bb-plugins/ui/dialog";
 import { Pending } from "./ui.tsx";
-import { cn } from "./lib/utils.ts";
+import { cn } from "@bb-plugins/ui/utils";
 
 /** The pull request as the reader saw it when they chose to merge. */
 export type MergeTarget = {

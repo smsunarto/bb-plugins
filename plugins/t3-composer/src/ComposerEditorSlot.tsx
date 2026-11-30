@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
 import { EditorContent, type Editor } from "@tiptap/react";
-import { COARSE_POINTER_TEXT_BASE_CLASS } from "@/components/ui/coarse-pointer-sizing";
+import { COARSE_POINTER_TEXT_BASE_CLASS } from "@bb-plugins/ui/coarse-pointer-sizing";
 import { isNonImeKey } from "@/lib/ime-keyboard";
 import { cn } from "@/lib/utils";
 import {

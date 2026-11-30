@@ -1,10 +1,10 @@
 // Codex's speed bolt, at the top left of the effort panel: each press moves to
 // the next speed, Normal → Fast (→ Ultrafast) → Normal.
 import type { ReactNode } from "react";
-import { Button } from "@/components/ui/button";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { Icon } from "@/components/ui/icon";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Button } from "@bb-plugins/ui/button";
+import { DropdownMenuItem } from "@bb-plugins/ui/dropdown-menu";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { FastBolt } from "./glyphs";
 import { DEFAULT_SERVICE_TIER, type SpeedTrait } from "./traits";
 

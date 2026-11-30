@@ -4,8 +4,8 @@
 // it reads the same state. The rules live in choose-logic.ts.
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import type { PropsOf, Value } from "../../core/types";
-import { Button as BaseButton } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+import { Button as BaseButton } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { useUiRuntime } from "../runtime";
 import { text } from "../values";
@@ -23,9 +23,9 @@ import { ErrorLine } from "./display";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
 import { CAPTION } from "./inputs";
 import { RISE, useEntrance } from "./motion";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@bb-plugins/ui/input";
+import { Label } from "@bb-plugins/ui/label";
+import { Checkbox } from "@bb-plugins/ui/checkbox";
 
 /**
  * Grid track per column type in the table layout; the last track holds the

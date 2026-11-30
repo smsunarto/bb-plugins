@@ -1,4 +1,4 @@
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 
 export interface PromptSuggestionOverlayProps {
   readonly suggestion: string;

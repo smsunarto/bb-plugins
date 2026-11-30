@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
-import { StatusDot } from "../../components/ui/status-dot.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip.tsx";
+import { StatusDot } from "@bb-plugins/ui/status-dot";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 
 /** Shows `label` on hover or keyboard focus of its one child, which must accept a ref. */
 export function Hint({ label, children }: { label: string; children: ReactElement }) {

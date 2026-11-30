@@ -18,8 +18,8 @@
     "lefthook"
   ],
   "scripts": {
-    "postinstall": "cd node_modules/better-sqlite3 && node ../.bin/prebuild-install",
-    "build": "bun run --filter '@smsunarto/bb-plugin-*' --parallel build",
+    "postinstall": "(cd node_modules/better-sqlite3 && node ../.bin/prebuild-install) && bun scripts/link-ui-package.ts",
+    "build": "bun scripts/link-ui-package.ts && bun run --filter '@smsunarto/bb-plugin-*' --parallel build",
     "icons": "bun scripts/plugin-icons.ts",
     "icons:check": "bun scripts/plugin-icons.ts --check",
     "screenshots": "bun scripts/plugin-screenshots.ts",

@@ -18,7 +18,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
+} from "@bb-plugins/ui/dialog";
 import {
   Select,
   SelectContent,
@@ -26,10 +26,10 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { Button } from "@/components/ui/button";
-import { FieldError } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+} from "@bb-plugins/ui/select";
+import { Button } from "@bb-plugins/ui/button";
+import { FieldError } from "@bb-plugins/ui/field";
+import { Input } from "@bb-plugins/ui/input";
 import { Field } from "./shared.js";
 
 type ReasoningLevel = ExperimentalProviderModelPickerValue["reasoningLevel"];

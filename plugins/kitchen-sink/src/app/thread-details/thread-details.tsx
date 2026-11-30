@@ -21,9 +21,9 @@ import {
 import { toast } from "sonner";
 
 import type { ProjectScript, ProjectScriptEdit } from "../../shared/thread-details.ts";
-import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
-import { ShareButton, ShareIcon, useShareAction } from "../components/ui/share-button.tsx";
-import { canShare } from "../lib/native-shell.ts";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { ShareButton, ShareIcon, useShareAction } from "@bb-plugins/ui/share-button";
+import { canShare } from "@bb-plugins/ui/lib/native-shell";
 import { threadSharePayload } from "../lib/share-thread.ts";
 import { queryClient } from "../query.ts";
 import { queryKey, useRpcMutation as usePluginMutation, useRpcQuery } from "../rpc.ts";

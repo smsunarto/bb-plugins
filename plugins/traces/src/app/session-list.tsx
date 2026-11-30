@@ -3,9 +3,9 @@ import type { RefObject } from "react";
 import type { TraceSession } from "../shared/model.ts";
 import { useRpcQuery } from "./rpc.ts";
 import { Empty, Pages, QueryError, moveSelection, providerLabel, shortDate } from "./controls.tsx";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Badge } from "./components/ui/badge.tsx";
-import { Item, ItemContent, ItemTitle } from "./components/ui/item.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Item, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
 const EMPTY_SESSIONS: TraceSession[] = [];
 
 export function SessionList({

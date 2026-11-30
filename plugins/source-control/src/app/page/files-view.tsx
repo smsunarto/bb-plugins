@@ -67,8 +67,8 @@ import { usePatch, usePatchStore, type PatchEntry, type PatchStore } from "./pat
 import { RevealRequestContext } from "./hooks.ts";
 import { ReviewScroller } from "./review-bar.tsx";
 import { FocusContext, type Spot } from "./review-focus.ts";
-import { Skeleton } from "../components/ui/skeleton.tsx";
-import { EmptyState } from "../components/ui/empty-state.tsx";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
 
 // ── Near the viewport ──────────────────────────────────────────────────
 

@@ -11,22 +11,17 @@ import {
 import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
 import { DEVIN_LOGO_PATHS, DEVIN_LOGO_VIEW_BOX } from "../shared/devin-brand.ts";
 import { cloudSessionSettled, DEVIN_PROVIDER_ID } from "../shared/devin.ts";
-import { Badge } from "./components/ui/badge.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { StatusDot } from "./components/ui/status-dot.tsx";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { StatusDot } from "@bb-plugins/ui/status-dot";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
-} from "./components/ui/input-group.tsx";
-import { Toggle } from "./components/ui/toggle.tsx";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "./components/ui/tooltip.tsx";
+} from "@bb-plugins/ui/input-group";
+import { Toggle } from "@bb-plugins/ui/toggle";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { queryClient } from "./query.ts";
 import { queryKey, useRpcMutation, useRpcQuery } from "./rpc.ts";
 import "./devin.css";

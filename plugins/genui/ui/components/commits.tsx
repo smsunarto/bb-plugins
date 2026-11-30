@@ -3,7 +3,7 @@
 // commit opens its own changes, read live (a commit never changes).
 import { useId, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { parseCommitLimit, relativeTime, type CommitInfo, type CommitsResult, type CommitsView } from "../../core/project";
 import type { rpcContract } from "../../server";

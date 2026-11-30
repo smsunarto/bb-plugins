@@ -37,25 +37,25 @@ import { plural, shortRef } from "./format.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
 import { BotIcon } from "./page/ask-panel.tsx";
 import { useNow } from "./page/hooks.ts";
-import { Badge } from "./components/ui/badge.tsx";
-import { Button, CompactButton } from "./components/ui/button.tsx";
-import { Card, CardContent } from "./components/ui/card.tsx";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Card, CardContent } from "@bb-plugins/ui/card";
 import {
   Empty,
   EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
-} from "./components/ui/empty.tsx";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { FieldError } from "./components/ui/field.tsx";
+} from "@bb-plugins/ui/empty";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { FieldError } from "@bb-plugins/ui/field";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "./components/ui/dropdown-menu.tsx";
-import { Skeleton } from "./components/ui/skeleton.tsx";
+} from "@bb-plugins/ui/dropdown-menu";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { HEADER_ACTION_CLASS, OpenOnGitHub, Pending } from "./ui.tsx";
 import { CommitControl } from "./commit.tsx";
 import { BaseCard } from "./base-card.tsx";

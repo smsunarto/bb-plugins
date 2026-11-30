@@ -24,11 +24,11 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { useEscapeLayer } from "./escape.ts";
 import { useHostGate } from "./host-gate.ts";
 import { cx, plural, squashMessage } from "./format.ts";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { CompactButton } from "./components/ui/button.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { Pending, ReasonHint } from "./ui.tsx";
-import { Input } from "./components/ui/input.tsx";
-import { Textarea } from "./components/ui/textarea.tsx";
+import { Input } from "@bb-plugins/ui/input";
+import { Textarea } from "@bb-plugins/ui/textarea";
 
 /** The rename field takes focus, its name selected, when the reader opens it. */
 function focusOnMount(field: HTMLInputElement | null) {

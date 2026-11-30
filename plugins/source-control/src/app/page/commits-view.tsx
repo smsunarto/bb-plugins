@@ -15,8 +15,8 @@ import { absoluteTime, cx, shortAge, shortId } from "../format.ts";
 import { Rail } from "../workspace-lane.tsx";
 import { FilesView } from "./files-view.tsx";
 import { ReviewScroller } from "./review-bar.tsx";
-import { EmptyState } from "../components/ui/empty-state.tsx";
-import { Card } from "../components/ui/card.tsx";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Card } from "@bb-plugins/ui/card";
 
 /**
  * A commit's own changes as a revision: its parent to itself. The host reads

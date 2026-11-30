@@ -6,7 +6,7 @@ import {
   useBbNavigate,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import { Button } from "../ui/button";
+import { CompactButton as Button } from "@bb-plugins/ui/button";
 import { ARCHIVE_ACTION_KEY, toThreadActionTarget } from "../../lib/thread-action-target";
 import { hasSidebarActions, settleThread } from "../../lib/sidebar-actions-bridge";
 import { isLongLivedThread } from "../../lib/long-lived";

@@ -1,5 +1,5 @@
-import { Field as KitField, FieldDescription, FieldLabel } from "@/components/ui/field";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Field as KitField, FieldDescription, FieldLabel } from "@bb-plugins/ui/field";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { errorMessage } from "../../shared/errors.js";
 
 const COLOR_PALETTE = [

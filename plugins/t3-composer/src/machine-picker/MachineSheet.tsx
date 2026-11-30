@@ -4,14 +4,14 @@
 // setting up a machine, a machine an environment creates) stays in BB's picker, one tap away.
 import { memo, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { experimental_ProviderIcon as ProviderIcon, useSdk } from "@get-bb/plugin-sdk/app";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
-import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
-import { Icon } from "@/components/ui/icon";
-import { ResponsiveDrawerShell } from "@/components/ui/responsive-overlay";
-import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { Icon } from "@bb-plugins/ui/icon";
+import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
+import { Separator } from "@bb-plugins/ui/separator";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { usePickerComposer } from "../composer-handle";
 import { applySelection } from "../composer-settings/apply-selection";

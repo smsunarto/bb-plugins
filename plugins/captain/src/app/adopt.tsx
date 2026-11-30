@@ -23,8 +23,8 @@ import {
   type AdoptOptions,
   type AdoptResult,
 } from "../contract/rpc.ts";
-import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.tsx";
-import { Button } from "./components/ui/button.tsx";
+import { Alert, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
+import { Button } from "@bb-plugins/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -32,10 +32,10 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "./components/ui/dialog.tsx";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { FieldDescription, FieldLabel, Field as KitField } from "./components/ui/field.tsx";
-import { Input } from "./components/ui/input.tsx";
+} from "@bb-plugins/ui/dialog";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { FieldDescription, FieldLabel, Field as KitField } from "@bb-plugins/ui/field";
+import { Input } from "@bb-plugins/ui/input";
 import {
   Select,
   SelectContent,
@@ -43,7 +43,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "./components/ui/select.tsx";
+} from "@bb-plugins/ui/select";
 
 /**
  * Adopt into Captain: a thread-menu action that opens a dialog picking the

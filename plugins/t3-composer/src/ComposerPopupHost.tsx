@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode, type RefObject } from "react";
-import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
-import { ResponsiveDrawerShell } from "@/components/ui/responsive-overlay";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { cn } from "@/lib/utils";
 
 interface ComposerPopupHostProps {

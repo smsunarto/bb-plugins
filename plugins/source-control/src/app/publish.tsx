@@ -13,7 +13,7 @@ import { useEffect, useState } from "react";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { useHostGate } from "./host-gate.ts";
 import { useActive } from "./surface-active.ts";
-import { CompactButton } from "./components/ui/button.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { Pending, ReasonHint } from "./ui.tsx";
 
 /** While a child works, the tab looks this often to see it finish. */

@@ -27,8 +27,8 @@ import { hasOpenOverlay } from "../../shell/keyboard.js";
 import { useTasksUi } from "../../shell/ui-store.js";
 import { DispatchControl } from "./threads.js";
 import { BbProjectLinkPicker } from "../manage/bb-project-link.js";
-import { Badge } from "@/components/ui/badge";
-import { Button, CompactButton, type ButtonProps } from "@/components/ui/button";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button, CompactButton, type ButtonProps } from "@bb-plugins/ui/button";
 import {
   Command,
   CommandEmpty,
@@ -36,11 +36,11 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-} from "@/components/ui/command";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Icon } from "@/components/ui/icon";
+} from "@bb-plugins/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
+import { Icon } from "@bb-plugins/ui/icon";
 import { isImeComposing } from "@/lib/ime-keyboard";
-import { StatusDot } from "@/components/ui/status-dot";
+import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { cn } from "@/lib/utils";
 
 export interface TaskPropertyUpdate {

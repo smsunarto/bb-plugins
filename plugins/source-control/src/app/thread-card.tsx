@@ -12,16 +12,16 @@ import {
   useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
 import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { EmptyState } from "./components/ui/empty-state.tsx";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { describeProblem, type ThreadChange } from "../core/change.ts";
 import { canShip, hasWork, summarize, type ChangeSummary } from "../core/status.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { CardNote, CardSkeleton, ChangeCard, useSeen } from "./chat-card.tsx";
 import { cx } from "./format.ts";
-import { CompactButton } from "./components/ui/button.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { CARD_ACTION_CLASS, Pending } from "./ui.tsx";
-import { AlertDescription } from "./components/ui/alert.tsx";
+import { AlertDescription } from "@bb-plugins/ui/alert";
 
 /**
  * Ship it: one message asking the thread's agent to commit and publish its

@@ -10,7 +10,7 @@ import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useReplyIndex, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 const UI_ID = /^[a-z0-9]{10}$/;
 

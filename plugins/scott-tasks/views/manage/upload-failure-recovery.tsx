@@ -1,7 +1,7 @@
 import type { ComponentProps } from "react";
 import type { Task } from "../../shared/contract.js";
 import { AttachmentChip, type StagedAttachment } from "../../components/staged-attachments.js";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
 
 export interface UploadFailureRecoveryProps {
   task: Task;

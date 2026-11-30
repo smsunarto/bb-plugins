@@ -5,8 +5,8 @@
 // nothing runs from here.
 import { useContext, useId, useMemo, useState, type ReactNode } from "react";
 import { UrlLink } from "@get-bb/plugin-sdk/app";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Icon } from "@/components/ui/icon";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   fixMessage,
@@ -30,8 +30,8 @@ import { formatNumber, TONE_BADGE, TONE_DOT, TONE_TEXT, type Props, type Tone } 
 import { ErrorLine } from "./display";
 import { Button, ButtonGroup, FOCUS_RING } from "./inputs";
 import { CHART_DRAW_MS, FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
-import { Button as BaseButton } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { Button as BaseButton } from "@bb-plugins/ui/button";
+import { Badge } from "@bb-plugins/ui/badge";
 
 /** Rows a group or the vulnerable list shows before "N more". */
 const ROW_PAGE = 15;

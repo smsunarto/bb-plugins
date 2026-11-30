@@ -29,7 +29,7 @@ import {
   type PatchFileCommit,
   type PatchFileEntry,
 } from "../core/patch-file.ts";
-import { CompactButton } from "./components/ui/button.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { FileRowsSkeleton, parsePatch } from "./file-cards.tsx";
 import { plural, shortId } from "./format.ts";
 import { PHONE, useWidth } from "./page/hooks.ts";

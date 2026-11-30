@@ -9,8 +9,8 @@ import {
   experimental_ImageLightbox as ImageLightbox,
   experimental_saveFile,
 } from "@get-bb/plugin-sdk/app";
-import { Button, CompactButton } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
 
 let tokenPromise: Promise<string> | null = null;
 

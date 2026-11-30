@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { haptic } from "../lib/native-shell";
+import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import {
   beginPull,
   endPull,

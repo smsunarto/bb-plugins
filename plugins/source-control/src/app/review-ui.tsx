@@ -5,12 +5,12 @@
  */
 import { createContext, useContext, type ReactNode } from "react";
 import type { Viewer } from "../core/items.ts";
-import { Checkbox as UiCheckbox } from "./components/ui/checkbox.tsx";
+import { Checkbox as UiCheckbox } from "@bb-plugins/ui/checkbox";
 import { cx } from "./format.ts";
-import { cn } from "./lib/utils.ts";
-import { Avatar, AvatarFallback, AvatarImage } from "./components/ui/avatar.tsx";
-import { Badge } from "./components/ui/badge.tsx";
-import { Label } from "./components/ui/label.tsx";
+import { cn } from "@bb-plugins/ui/utils";
+import { Avatar, AvatarFallback, AvatarImage } from "@bb-plugins/ui/avatar";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Label } from "@bb-plugins/ui/label";
 
 /** shadcn's Checkbox with its label: `label` names it when no visible `children` follow the mark. */
 export function Checkbox({

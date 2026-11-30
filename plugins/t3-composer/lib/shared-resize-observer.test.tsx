@@ -3,7 +3,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useLayoutEffect, useRef, useState } from "react";
-import { observeSharedResize } from "./shared-resize-observer";
+import { observeSharedResize } from "@bb-plugins/ui/lib/shared-resize-observer";
 
 class ResizeObserverStub implements ResizeObserver {
   static instances: ResizeObserverStub[] = [];

@@ -37,13 +37,13 @@ import { LegacyCards, pullRequestTarget } from "./legacy-card.tsx";
 import { OwnChangeCard, ThreadCard, type ThreadShip } from "./thread-card.tsx";
 import { CheckoutCard } from "./checkout-card.tsx";
 import { checkoutAttributes } from "../core/checkout-work.ts";
-import { Badge } from "./components/ui/badge.tsx";
-import { CompactButton } from "./components/ui/button.tsx";
-import { Skeleton } from "./components/ui/skeleton.tsx";
+import { Badge } from "@bb-plugins/ui/badge";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { CARD_ACTION_CLASS, Pending } from "./ui.tsx";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { FieldError } from "./components/ui/field.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { FieldError } from "@bb-plugins/ui/field";
 
 type Ready = Extract<ChangeDetail, { state: "change" }>;
 

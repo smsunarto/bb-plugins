@@ -4,7 +4,7 @@
 // AggregateError's errors) as its own section. Reads any language's trace
 // (core/stack-trace.ts); the code comes through runtime.readText.
 import { useContext, useMemo, useState } from "react";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { LANGUAGE_NAMES, frameRows, memberPlaces, readTrace, relationLabel, sourcePath, type Trace, type TraceFrame, type TraceSection } from "../../core/stack-trace";
 import { commonDirectory } from "../../core/test-results";
@@ -15,7 +15,7 @@ import { CodeExcerpt, OpenFileButton, ReportFrame, ReportPathsContext, useFileTe
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { FADE, RISE, useEntrance } from "./motion";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import { IconButton } from "./iconButton";
 
 /** Sections shown before "Show N more errors". */

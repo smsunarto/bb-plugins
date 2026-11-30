@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { experimental_useComposerRenderer } from "@get-bb/plugin-sdk/app";
-import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+import { Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
 import { useComposerHandle } from "./composer-handle";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 
 export function SaveDraftAction({ available }: { available: boolean }) {
   const composer = useComposerHandle();

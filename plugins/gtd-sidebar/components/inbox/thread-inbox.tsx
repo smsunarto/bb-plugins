@@ -21,7 +21,7 @@ import {
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { cn } from "../../lib/utils";
+import { cn } from "@bb-plugins/ui/utils";
 import { NeedsYouCount, ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
 import { rowActionPlan, type ActiveThreadShelf, type RowCommand } from "./thread-actions";
@@ -35,7 +35,7 @@ import {
   type SidebarDragApi,
   type SidebarProjectDrop,
 } from "../../hooks/use-nest-drag";
-import { usePortalScopeProps } from "../../lib/portal-scope";
+import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { useLifecycle, type LifecycleApi } from "../../hooks/use-lifecycle";
 import { useHiddenWorkerActivity } from "../../hooks/use-hidden-worker-activity";
 import { useSettledArchivePaging, useUnsettle } from "../../hooks/use-settled-threads";
@@ -83,10 +83,10 @@ import { useCaptainRoster } from "../../hooks/use-captain";
 import { repoChoices } from "../../lib/new-captain";
 import { MachineAppearanceProvider } from "./machine-appearance";
 import { RenameProvider } from "./inline-rename";
-import { CompactViewportOverrideProvider } from "../ui/hooks/use-compact-viewport";
-import { usePointerCoarse } from "../ui/hooks/use-pointer-coarse";
-import { EmptyState } from "../ui/empty-state";
-import { TooltipProvider } from "../ui/tooltip";
+import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import {
   useInboxWindow,
   type HeaderMeasureProps,

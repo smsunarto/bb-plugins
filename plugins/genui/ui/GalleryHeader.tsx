@@ -10,11 +10,11 @@
 // type (name, group, what it shows, an example's variant). Arrows move, Enter
 // opens, Esc closes; "/" opens it from anywhere in the page.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
-import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
-import { Icon } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbSeparator } from "@bb-plugins/ui/breadcrumb";
+import { Button } from "@bb-plugins/ui/button";
+import { Kbd } from "@bb-plugins/ui/kbd";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Input } from "@bb-plugins/ui/input";
 import { cn } from "@/lib/utils";
 import { callSignature, COMPONENTS, type CatalogComponentSpec, type ComponentGroup, type ComponentName } from "../core/catalog";
 import { variantName } from "./FrameFooter";

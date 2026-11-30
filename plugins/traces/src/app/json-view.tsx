@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Button } from "./components/ui/button.tsx";
-import { Item } from "./components/ui/item.tsx";
-import { Icon } from "./components/ui/icon.tsx";
+import { Button } from "@bb-plugins/ui/button";
+import { Item } from "@bb-plugins/ui/item";
+import { Icon } from "@bb-plugins/ui/icon";
 
 function Scalar({ value }: { value: unknown }) {
   const [expanded, setExpanded] = useState(false);

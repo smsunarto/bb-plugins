@@ -1,5 +1,5 @@
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
-import { haptic as nativeHaptic } from "./lib/native-shell.ts";
+import { haptic as nativeHaptic } from "@bb-plugins/ui/lib/native-shell";
 
 /**
  * A light haptic tick when the right panel's active tab changes on a phone:

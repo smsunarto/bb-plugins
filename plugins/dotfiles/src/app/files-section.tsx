@@ -4,14 +4,14 @@ import type { ReactElement } from "react";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { EmptyState } from "@/components/ui/empty-state";
-import { Item, ItemContent, ItemTitle } from "@/components/ui/item";
-import { Icon } from "@/components/ui/icon";
-import { StatusDot } from "@/components/ui/status-dot";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Item, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
+import { Icon } from "@bb-plugins/ui/icon";
+import { StatusDot } from "@bb-plugins/ui/status-dot";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -19,7 +19,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
+} from "@bb-plugins/ui/dialog";
 import { queryClient } from "./query.ts";
 import { HostPicker, usePanelOverview } from "./host-picker.tsx";
 import { queryKey, useRpcMutation, type RPCOutput } from "./rpc.ts";

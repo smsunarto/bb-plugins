@@ -14,7 +14,7 @@ import { croppable, singleBox, tileLayout, type TileLayout } from "./gallery-log
 import { decodedSize, imageSource, imageTarget, useImageUrl, WebOffLine } from "./media";
 import { RISE, useEntrance } from "./motion";
 import { useViewer, type Viewable } from "./viewer";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 /** A Gallery tile's picture, once it can be shown. */
 interface TilePicture {

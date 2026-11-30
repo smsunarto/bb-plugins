@@ -11,11 +11,11 @@ import {
   type PointerEvent,
 } from "react";
 import type { PropsOf, Value } from "../../core/types";
-import { Button as BaseButton } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { Textarea } from "@/components/ui/textarea";
+import { Button as BaseButton } from "@bb-plugins/ui/button";
+import { Input } from "@bb-plugins/ui/input";
+import { Label } from "@bb-plugins/ui/label";
+import { RadioGroup, RadioGroupItem } from "@bb-plugins/ui/radio-group";
+import { Textarea } from "@bb-plugins/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useUiRuntime } from "../runtime";
 import { ACCENT, list, text } from "../values";

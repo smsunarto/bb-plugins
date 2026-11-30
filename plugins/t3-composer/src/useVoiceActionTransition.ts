@@ -1,6 +1,6 @@
 import type { ExperimentalComposerInput } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getMediaQuerySnapshot, REDUCED_MOTION_QUERY } from "@/components/ui/hooks/use-media-query";
+import { getMediaQuerySnapshot, REDUCED_MOTION_QUERY } from "@bb-plugins/ui/hooks/use-media-query";
 import { isNonImeKey } from "@/lib/ime-keyboard";
 
 const VOICE_ACTION_TRANSITION_MS = 180;

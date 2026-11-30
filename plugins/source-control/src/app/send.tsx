@@ -38,15 +38,15 @@ import {
   type StableReview,
 } from "./review-model.ts";
 import { PriorityChip, RunGlyph } from "./review-ui.tsx";
-import { Button, CompactButton } from "./components/ui/button.tsx";
-import { Alert } from "./components/ui/alert.tsx";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { FieldError } from "./components/ui/field.tsx";
-import { Item } from "./components/ui/item.tsx";
-import { Skeleton } from "./components/ui/skeleton.tsx";
-import { Badge } from "./components/ui/badge.tsx";
-import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover.tsx";
-import { ToggleGroup, ToggleGroupItem } from "./components/ui/toggle-group.tsx";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Alert } from "@bb-plugins/ui/alert";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { FieldError } from "@bb-plugins/ui/field";
+import { Item } from "@bb-plugins/ui/item";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Hint, ReasonHint, TEXT_LINK } from "./ui.tsx";
 import { FocusContext, type Spot } from "./page/review-focus.ts";
 import { ReviewHostContext } from "./page/hooks.ts";

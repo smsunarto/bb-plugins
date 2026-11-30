@@ -9,16 +9,16 @@ import {
   type RefObject,
 } from "react";
 import { useSdk, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
-import { Icon } from "@/components/ui/icon";
-import { isAnchorInteractive } from "@/components/ui/overlay-anchor";
+} from "@bb-plugins/ui/dropdown-menu";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { Icon } from "@bb-plugins/ui/icon";
+import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { cn } from "@/lib/utils";
 import { applySelection } from "./composer-settings/apply-selection";
 import {

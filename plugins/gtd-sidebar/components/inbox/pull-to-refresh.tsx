@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
-import { Spinner } from "../ui/spinner";
-import { cn } from "../../lib/utils";
+import { Spinner } from "@bb-plugins/ui/spinner";
+import { cn } from "@bb-plugins/ui/utils";
 import { PULL_REFRESHING_OFFSET_PX } from "../../lib/pull-to-refresh";
 import { usePullToRefresh } from "../../hooks/use-pull-to-refresh";
 

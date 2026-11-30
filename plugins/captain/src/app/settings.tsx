@@ -13,11 +13,11 @@ import {
 import { useCallback } from "react";
 import { MAX_RUNGS, type LadderRole, type Rung } from "../contract/ladder.ts";
 import { captainContract } from "../contract/rpc.ts";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Badge } from "./components/ui/badge.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { Item, ItemGroup } from "./components/ui/item.tsx";
-import { cn } from "./lib/utils.ts";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { Item, ItemGroup } from "@bb-plugins/ui/item";
+import { cn } from "@bb-plugins/ui/utils";
 
 const NO_INPUT = {};
 /** A phone or touch screen gets 44px targets, Apple's minimum. */

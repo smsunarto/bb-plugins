@@ -9,7 +9,7 @@
 // place names and photos come through the backend (web/lookups.ts).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { groupByDay, readPlaces, type MapPlace } from "../../core/map";
 import type { rpcContract } from "../../server";
@@ -37,8 +37,8 @@ import {
 import { EASE_OUT_EXPO, reducedMotion, RISE, useAnimationsOff, useEntrance } from "./motion";
 import { NO_BB_SWIPE } from "./viewer";
 import { Credit, Fill } from "./webMedia";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Button } from "@/components/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Button } from "@bb-plugins/ui/button";
 import { IconButton } from "./iconButton";
 
 /** How long the last place must stay unchanged before its name is looked up (it may still be streaming its lat/lng). */

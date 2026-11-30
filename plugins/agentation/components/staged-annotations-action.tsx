@@ -20,8 +20,8 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/badge";
-import { Button, CompactButton } from "@/components/ui/button";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
 import {
   Item,
   ItemActions,
@@ -29,13 +29,13 @@ import {
   ItemGroup,
   ItemMedia,
   ItemSeparator,
-} from "@/components/ui/item";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Separator } from "@/components/ui/separator";
-import { Spinner } from "@/components/ui/spinner";
-import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
+} from "@bb-plugins/ui/item";
+import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
+import { Separator } from "@bb-plugins/ui/separator";
+import { Spinner } from "@bb-plugins/ui/spinner";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { cn } from "@/lib/utils";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import type { StoredAnnotation } from "@/lib/afs.ts";
 import {
   ANNOTATION_MENTION_PROVIDER,

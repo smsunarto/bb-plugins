@@ -33,12 +33,12 @@ import {
 } from "../contract/routines.ts";
 import { captainContract, type RoutineDraft, type RoutineRow } from "../contract/rpc.ts";
 import { TAP } from "./banner.tsx";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { Card, CardContent } from "./components/ui/card.tsx";
-import { FieldDescription, FieldLabel, Field as KitField } from "./components/ui/field.tsx";
-import { Input } from "./components/ui/input.tsx";
-import { Item } from "./components/ui/item.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Button } from "@bb-plugins/ui/button";
+import { Card, CardContent } from "@bb-plugins/ui/card";
+import { FieldDescription, FieldLabel, Field as KitField } from "@bb-plugins/ui/field";
+import { Input } from "@bb-plugins/ui/input";
+import { Item } from "@bb-plugins/ui/item";
 import {
   Select,
   SelectContent,
@@ -46,10 +46,10 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "./components/ui/select.tsx";
-import { Switch } from "./components/ui/switch.tsx";
-import { Textarea } from "./components/ui/textarea.tsx";
-import { cn } from "./lib/utils.ts";
+} from "@bb-plugins/ui/select";
+import { Switch } from "@bb-plugins/ui/switch";
+import { Textarea } from "@bb-plugins/ui/textarea";
+import { cn } from "@bb-plugins/ui/utils";
 
 export type RoutinesListing = { routines: RoutineRow[]; serverTimezone: string };
 

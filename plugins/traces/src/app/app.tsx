@@ -22,8 +22,8 @@ import { Inspector } from "./inspector.tsx";
 import type { TraceRendererRegistry } from "./renderers.tsx";
 import { Sources } from "./sources.tsx";
 import { TraceToolbar, TraceNotice, ThreadScope } from "./ui-chrome.tsx";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./components/ui/dialog.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@bb-plugins/ui/dialog";
 import {
   Select,
   SelectContent,
@@ -31,8 +31,8 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "./components/ui/select.tsx";
-import { TooltipProvider } from "./components/ui/tooltip.tsx";
+} from "@bb-plugins/ui/select";
+import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import "./traces.css";
 
 const shortcuts = [

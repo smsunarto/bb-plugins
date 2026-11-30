@@ -17,16 +17,13 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
-} from "../components/ui/dropdown-menu.tsx";
-import { COMPACT_VIEWPORT_QUERY } from "../components/ui/hooks/use-compact-viewport.tsx";
-import {
-  getMediaQuerySnapshot,
-  subscribeMediaQuery,
-} from "../components/ui/hooks/use-media-query.ts";
-import { POINTER_COARSE_QUERY } from "../components/ui/hooks/use-pointer-coarse.ts";
-import { Icon } from "../components/ui/icon.tsx";
-import { Separator } from "../components/ui/separator.tsx";
-import { cn } from "../lib/utils.ts";
+} from "@bb-plugins/ui/dropdown-menu";
+import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { getMediaQuerySnapshot, subscribeMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
+import { POINTER_COARSE_QUERY } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Separator } from "@bb-plugins/ui/separator";
+import { cn } from "@bb-plugins/ui/utils";
 import { StatusBarGlyph, toneTextClass } from "./glyphs.tsx";
 import { buildKitchenSinkLineageSegments, resolveKitchenSinkLineage } from "./lineage.ts";
 

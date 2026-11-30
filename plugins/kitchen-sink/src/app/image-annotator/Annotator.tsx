@@ -9,11 +9,11 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { Button } from "../components/ui/button.tsx";
-import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
-import { Icon } from "../components/ui/icon.tsx";
-import { Spinner } from "../components/ui/spinner.tsx";
-import { usePortalScopeProps } from "../lib/portal-scope.ts";
+import { Button } from "@bb-plugins/ui/button";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Spinner } from "@bb-plugins/ui/spinner";
+import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { clampShape } from "./model.ts";
 import { imageName } from "./prompt.ts";
 import { canvasMeasure } from "./render-png.ts";

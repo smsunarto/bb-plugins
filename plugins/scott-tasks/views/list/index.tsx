@@ -15,12 +15,12 @@ import { useActiveThreads, useLabels, useProjects, useTasksRpc } from "../../she
 import type { TaskScope } from "../../shell/routes.js";
 import { useTasksUi } from "../../shell/ui-store.js";
 import { ViewEmptyState } from "../../components/empty-state.js";
-import { Badge } from "@/components/ui/badge";
-import { Button, CompactButton } from "@/components/ui/button";
-import { DelayedLoading } from "@/components/ui/delayed-loading";
-import { Icon } from "@/components/ui/icon";
-import { Item, ItemGroup } from "@/components/ui/item";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Item, ItemGroup } from "@bb-plugins/ui/item";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useListTasks, type ListTasksResult } from "./data.js";
 import {
   EMPTY_FILTERS,

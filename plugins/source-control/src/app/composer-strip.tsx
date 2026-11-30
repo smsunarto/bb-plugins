@@ -28,7 +28,7 @@ import { cx } from "./format.ts";
 import { KEEP_COMPOSER_FOCUS, Pending } from "./ui.tsx";
 import { usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
-import { Button } from "./components/ui/button.tsx";
+import { Button } from "@bb-plugins/ui/button";
 
 /** bb's own changed-files segment, which already counts uncommitted files. */
 const CHANGED_FILES_SEGMENT = "bb--git/changed-files";

@@ -12,16 +12,12 @@ import { describeProblem, type Target } from "../core/change.ts";
 import { BASE_HISTORY_MAX, BASE_HISTORY_PAGE, type BaseCommit } from "../core/history.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { absoluteTime, shortAge, shortId } from "./format.ts";
-import { CompactButton } from "./components/ui/button.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./components/ui/collapsible.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { DISCLOSURE, DisclosureChevron } from "./ui.tsx";
-import { Skeleton } from "./components/ui/skeleton.tsx";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { Item } from "./components/ui/item.tsx";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Item } from "@bb-plugins/ui/item";
 
 /**
  * How many commits to list. The window belongs to the base it was opened on:

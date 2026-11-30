@@ -1,7 +1,7 @@
 // Codex's Daybreak, under the effort slider: a labelled switch that turns the agent option
 // on or off. BB's own picker holds the value; see bb-picker-driver.ts.
 import { useId } from "react";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@bb-plugins/ui/switch";
 import { cn } from "@/lib/utils";
 import { DaybreakGlyph } from "./glyphs";
 import type { AgentSwitchTrait } from "./traits";

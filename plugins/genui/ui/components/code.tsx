@@ -9,7 +9,7 @@ import {
   Markdown,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import type { PropsOf } from "../../core/types";
 import { useCodeHeight } from "../codeHeight";
 import { useUiRuntime } from "../runtime";
@@ -21,8 +21,8 @@ import { ErrorLine } from "./display";
 import { parseDetails } from "./explain-logic";
 import { sketchMermaid } from "./sketch";
 import { usePanZoom } from "./viewer";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { ShareActionButton } from "../share";
 import { IconButton } from "./iconButton";

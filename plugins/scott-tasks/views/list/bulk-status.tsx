@@ -3,13 +3,13 @@ import { TASK_STATUSES, type Task, type TaskStatus } from "../../shared/contract
 import { errorMessage } from "../../shared/errors.js";
 import { editTask, tasksCollection } from "../../shell/collections.js";
 import { useTasksUi } from "../../shell/ui-store.js";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@bb-plugins/ui/dropdown-menu";
 import { StatusIcon } from "./icons.js";
 import { STATUS_LABELS } from "./lib.js";
 

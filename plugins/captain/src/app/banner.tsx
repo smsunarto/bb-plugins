@@ -40,12 +40,12 @@ import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../cont
 import { surface } from "@bb-plugins/ui/surface";
 import { HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
 export { TAP };
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Badge } from "./components/ui/badge.tsx";
-import { Button, CompactButton } from "./components/ui/button.tsx";
-import { useMediaQuery } from "./components/ui/hooks/use-media-query.ts";
-import { Icon } from "./components/ui/icon.tsx";
-import { Input } from "./components/ui/input.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Input } from "@bb-plugins/ui/input";
 import {
   activeTaskNoticeItems,
   CAPTAIN_OVERVIEW_TAB,
@@ -61,7 +61,7 @@ import {
   type InProgressBannerState,
 } from "./in-progress-tasks.tsx";
 export { CAPTAIN_OVERVIEW_TAB };
-import { cn } from "./lib/utils.ts";
+import { cn } from "@bb-plugins/ui/utils";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { ShipAskBody } from "./ship-ask.tsx";
 import { activeWorkTasks } from "./task-status.tsx";

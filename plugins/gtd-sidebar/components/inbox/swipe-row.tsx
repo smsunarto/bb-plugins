@@ -9,9 +9,9 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { cn } from "../../lib/utils";
-import { Icon } from "../ui/icon";
-import { haptic } from "../../lib/native-shell";
+import { cn } from "@bb-plugins/ui/utils";
+import { Icon } from "@bb-plugins/ui/icon";
+import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import {
   beginSwipeDrag,
   computeSwipeBounds,

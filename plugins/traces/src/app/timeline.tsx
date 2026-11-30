@@ -17,10 +17,10 @@ import {
   actionTone,
   BackButton,
 } from "./controls.tsx";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Badge } from "./components/ui/badge.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "./components/ui/item.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@bb-plugins/ui/item";
 
 const EMPTY_EVENTS: TraceEvent[] = [];
 const symbols: Record<string, string> = {

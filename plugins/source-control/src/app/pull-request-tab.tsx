@@ -18,15 +18,15 @@ import type { ChangeKey } from "../core/ids.ts";
 import type { ChangeDetail } from "../core/review.ts";
 import { prKey, prLookup, prUrl, type PrRef } from "../core/watch.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { Button } from "./components/ui/button.tsx";
+import { Button } from "@bb-plugins/ui/button";
 import {
   Empty,
   EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
-} from "./components/ui/empty.tsx";
-import { Spinner } from "./components/ui/spinner.tsx";
+} from "@bb-plugins/ui/empty";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import {
   knownPullRequest,
   RESOLVE_MS,
@@ -35,7 +35,7 @@ import {
   resolvePullRequest,
 } from "./open-pull-request.tsx";
 import { prTabParams, REVIEW_TAB, useOpenReview } from "./open-review.ts";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 
 type Phase =
   | { at: "looking"; key: ChangeKey | null }

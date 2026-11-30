@@ -3,7 +3,7 @@
 // order) live in widget-logic.ts.
 import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import { cn } from "@/lib/utils";
 import { CardDepthContext } from "../runtime";
 import { finiteNumber, optionalText, type Props } from "../values";

@@ -13,13 +13,13 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import {
   COARSE_POINTER_PROMPT_ACTION_BUTTON_CLASS,
   COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS,
-} from "@/components/ui/coarse-pointer-sizing";
-import { Icon } from "@/components/ui/icon";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+} from "@bb-plugins/ui/coarse-pointer-sizing";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { ComposerPermissionControl } from "./ComposerPermissionControl";
 import { NewThreadMachineSheet } from "./machine-picker/MachineSheet";

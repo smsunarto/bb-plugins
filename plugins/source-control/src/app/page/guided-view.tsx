@@ -39,10 +39,10 @@ import type { ReviewItem } from "../../core/items.ts";
 import type { ChangeFile, ReviewRevision } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { FileRowsSkeleton, FileStatus, PatchesProblem } from "../file-cards.tsx";
-import { Badge } from "../components/ui/badge.tsx";
-import { Button } from "../components/ui/button.tsx";
-import { Card, CardContent, CardHeader } from "../components/ui/card.tsx";
-import { surface } from "../components/ui/surface.ts";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import { Card, CardContent, CardHeader } from "@bb-plugins/ui/card";
+import { surface } from "@bb-plugins/ui/surface";
 import { cx, plural } from "../format.ts";
 import { useGuide, useRewriteGuide, type GuideRead, type Rewrite } from "../guide-data.ts";
 import { useChangeReview } from "../review-data.ts";
@@ -65,8 +65,8 @@ import {
 import { usePatchStore } from "./patches.ts";
 import { ReviewBar } from "./review-bar.tsx";
 import { useListWindow } from "./use-window.ts";
-import { EmptyState } from "../components/ui/empty-state.tsx";
-import { FieldError } from "../components/ui/field.tsx";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { FieldError } from "@bb-plugins/ui/field";
 
 const LABEL =
   "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";

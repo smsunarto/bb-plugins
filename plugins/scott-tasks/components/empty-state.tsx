@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { EmptyState } from "@/components/ui/empty-state";
-import type { IconName } from "@/components/ui/icon";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import type { IconName } from "@bb-plugins/ui/icon";
 
 /** A view-sized empty state: the kit's icon and message, then an optional explanation and action. */
 export function ViewEmptyState({

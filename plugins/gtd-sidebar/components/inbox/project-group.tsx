@@ -7,18 +7,18 @@ import {
   ContextMenuGroup,
   ContextMenuItem,
   ContextMenuTrigger,
-} from "../ui/context-menu";
+} from "@bb-plugins/ui/context-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-} from "../ui/dropdown-menu";
-import { usePointerCoarse } from "../ui/hooks/use-pointer-coarse";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+} from "@bb-plugins/ui/dropdown-menu";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { Icon, type IconName } from "../hugeicon";
-import { cn } from "../../lib/utils";
-import { haptic } from "../../lib/native-shell";
+import { cn } from "@bb-plugins/ui/utils";
+import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import { useIosLongPress } from "../../hooks/use-ios-long-press";
 import { FadingText } from "./thread-details";
 import { MenuSurface, openMenuFromKeyboard } from "./menu-surface";

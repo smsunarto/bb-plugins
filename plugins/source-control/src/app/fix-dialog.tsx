@@ -23,16 +23,16 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from "./components/ui/dialog.tsx";
+} from "@bb-plugins/ui/dialog";
 import { useEscapeLayer, useFocusContainment } from "./escape.ts";
-import { usePortalScopeProps } from "./lib/portal-scope.ts";
-import { useResponsiveOverlayBehavior } from "./components/ui/responsive-overlay.tsx";
+import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
+import { useResponsiveOverlayBehavior } from "@bb-plugins/ui/responsive-overlay";
 import { cx } from "./format.ts";
-import { CompactButton } from "./components/ui/button.tsx";
-import { Skeleton } from "./components/ui/skeleton.tsx";
-import { Spinner } from "./components/ui/spinner.tsx";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { FieldError } from "./components/ui/field.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Spinner } from "@bb-plugins/ui/spinner";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { FieldError } from "@bb-plugins/ui/field";
 
 export type FixTarget = { changeKey: ChangeKey; head: string; checks: CheckRow[] };
 

@@ -44,12 +44,12 @@ import {
 } from "../review-ui.tsx";
 import { BatchBanner } from "../send.tsx";
 import { SLOPCOP_PLUGIN_ID, slopCopContract, slopCopInput } from "../slopcop-contract.ts";
-import { Badge } from "../components/ui/badge.tsx";
-import { Item } from "../components/ui/item.tsx";
-import { Button } from "../components/ui/button.tsx";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "../components/ui/empty.tsx";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Item } from "@bb-plugins/ui/item";
+import { Button } from "@bb-plugins/ui/button";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
 import { ReasonHint, TEXT_LINK } from "../ui.tsx";
-import { Skeleton } from "../components/ui/skeleton.tsx";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useNow } from "./hooks.ts";
 import { FocusContext, useIsFocused, type Spot } from "./review-focus.ts";
 

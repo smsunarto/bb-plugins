@@ -17,10 +17,10 @@ import {
   type TodoSnapshot,
 } from "../../shared/rpiv-todo.ts";
 import { surface } from "@bb-plugins/ui/surface";
-import { Button } from "../components/ui/button.tsx";
-import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
-import { Item } from "../components/ui/item.tsx";
-import { Spinner } from "../components/ui/spinner.tsx";
+import { Button } from "@bb-plugins/ui/button";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { Item } from "@bb-plugins/ui/item";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { CheckIcon, ChevronDownIcon, ListTodoIcon, SquareIcon } from "./icons.tsx";
 import { createRefreshScheduler, type RefreshScheduler } from "./refresh-scheduler.ts";
 import type { TodoItem } from "../../shared/rpiv-todo-types.ts";

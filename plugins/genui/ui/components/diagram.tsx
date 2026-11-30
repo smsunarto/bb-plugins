@@ -7,8 +7,8 @@
 // only and re-found by a MutationObserver; events are delegated.
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Icon } from "@/components/ui/icon";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import type { Size } from "../../core/compare";
 import { RenderNodes } from "../render";

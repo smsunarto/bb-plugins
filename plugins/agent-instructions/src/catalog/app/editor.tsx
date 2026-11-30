@@ -11,15 +11,15 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   AlertDialogTrigger,
-} from "../../../components/ui/alert-dialog.tsx";
-import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
-import { Button, buttonVariants } from "../../../components/ui/button.tsx";
-import { EmptyState } from "../../../components/ui/empty-state.tsx";
-import { Input } from "../../../components/ui/input.tsx";
-import { Label } from "../../../components/ui/label.tsx";
-import { Skeleton } from "../../../components/ui/skeleton.tsx";
-import { Switch } from "../../../components/ui/switch.tsx";
-import { Textarea } from "../../../components/ui/textarea.tsx";
+} from "@bb-plugins/ui/alert-dialog";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Button, buttonVariants } from "@bb-plugins/ui/button";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Input } from "@bb-plugins/ui/input";
+import { Label } from "@bb-plugins/ui/label";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Switch } from "@bb-plugins/ui/switch";
+import { Textarea } from "@bb-plugins/ui/textarea";
 import { queryClient } from "../../app/query.ts";
 import { queryKey, useRpcQuery } from "../../app/rpc.ts";
 import type { CatalogChange, CatalogListing } from "../contract.ts";

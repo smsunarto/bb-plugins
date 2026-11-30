@@ -5,15 +5,11 @@
  * commit. After fixing drift, run `bun scripts/style-contract.ts --update
  * plugins/<id>`; a bare `--update` rewrites every entry from this checkout.
  *
- * packages/ui/registry holds the canonical copy of each shadcn kit file that
- * plugins vendor under components/ui (Tailwind scans only the plugin's own
- * tree, so these cannot be imported from the package). A plugin copy must
- * match it byte for byte; `--sync <plugin>` copies it in. The same files are
- * published as the @bb-plugins shadcn registry (scripts/shadcn-registry.ts).
+ * Shared UI components live in `packages/ui/src` and are imported directly from
+ * `@bb-plugins/ui/*`; plugins must not keep local copies of exported kit files.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
 
 export interface Rule {
   id: string;
@@ -108,10 +104,10 @@ export function scanSelectors(file: string, source: string): Violation[] {
   return found;
 }
 
-/** File-level rule: a shared primitive must be a re-export, not a local copy. */
+/** File-level rule: a shared primitive must be imported from @bb-plugins/ui, not copied locally. */
 export const LOCAL_PRIMITIVE = "local-primitive";
 const localPrimitiveFix =
-  "Re-export the component from @bb-plugins/ui instead of keeping a local copy.";
+  "Import the component directly from @bb-plugins/ui instead of keeping a local copy.";
 
 /** The palette owner and the shared package define what this contract enforces. */
 const exemptPrefixes = ["plugins/monokai/", "packages/ui/src/"];
@@ -149,7 +145,7 @@ export function scanFile(file: string, source: string): Violation[] {
   return found;
 }
 
-/** Component names @bb-plugins/ui exports, read from its package exports. */
+/** Component and helper paths @bb-plugins/ui exports, read from its package exports. */
 export function sharedPrimitives(root = "."): Set<string> {
   const pkg = JSON.parse(readFileSync(`${root}/packages/ui/package.json`, "utf8"));
   return new Set(
@@ -161,49 +157,18 @@ export function sharedPrimitives(root = "."): Set<string> {
 
 export function isReExport(source: string): boolean {
   const rest = stripComments(source, "x.tsx").replace(
-    /export\s+(?:type\s+)?(?:\{[^}]*\}|\*)\s*from\s*["']@bb-plugins\/ui\/[\w-]+["'];?/g,
+    /export\s+(?:type\s+)?(?:\{[^}]*\}|\*)\s*from\s*["']@bb-plugins\/ui\/[\w/-]+["'];?/g,
     "",
   );
   return rest.trim() === "" && rest !== stripComments(source, "x.tsx");
 }
 
 export function scanPrimitive(file: string, source: string, shared: Set<string>): Violation[] {
-  if (basename(dirname(file)) !== "ui" || basename(dirname(dirname(file))) !== "components")
-    return [];
-  const name = basename(file).replace(/\.tsx?$/, "");
-  if (!shared.has(name) || isReExport(source)) return [];
+  const ui = /\/components\/ui\/(.+)\.tsx?$/.exec(file)?.[1];
+  const lib = /^plugins\/[^/]+\/(?:src\/app\/|app\/)?(lib\/[^/]+)\.tsx?$/.exec(file)?.[1];
+  const name = ui ?? lib;
+  if (!name || !shared.has(name) || isReExport(source)) return [];
   return [{ file, rule: LOCAL_PRIMITIVE, line: 1, source: name }];
-}
-
-/** File-level rule: a plugin's copy of a registry kit file matches the canonical copy. */
-export const REGISTRY_DRIFT = "registry-drift";
-const registryDriftFix =
-  "Edit packages/ui/registry instead, then copy it into each plugin with bun scripts/style-contract.ts --sync <plugin>.";
-export const registryRoot = "packages/ui/registry";
-
-/** The registry path of a plugin's kit file: components/ui/<rel> keeps its
- * path, such as hooks/use-media-query.ts; a file directly in the plugin's lib
- * or hooks folder maps to lib/<name> or app-hooks/<name>, since registry
- * hooks/ holds the components/ui/hooks files. */
-export function kitPath(file: string): string | undefined {
-  if (!file.startsWith("plugins/")) return undefined;
-  const ui = /\/components\/ui\/(.+)$/.exec(file)?.[1];
-  if (ui) return ui;
-  const folder = /^plugins\/[^/]+\/(?:src\/app\/|app\/)?(lib|hooks)\/([^/]+)$/.exec(file);
-  if (!folder) return undefined;
-  return `${folder[1] === "hooks" ? "app-hooks" : "lib"}/${folder[2]}`;
-}
-
-export function scanRegistry(file: string, source: string, root = "."): Violation[] {
-  const rel = kitPath(file);
-  if (!rel) return [];
-  let canonical: string;
-  try {
-    canonical = readFileSync(`${root}/${registryRoot}/${rel}`, "utf8");
-  } catch {
-    return [];
-  }
-  return canonical === source ? [] : [{ file, rule: REGISTRY_DRIFT, line: 1, source: rel }];
 }
 
 export function scanRepository(root = "."): Violation[] {
@@ -226,7 +191,6 @@ export function scanRepository(root = "."): Violation[] {
       ...scanFile(file, source),
       ...scanSelectors(file, source),
       ...scanPrimitive(file, source, shared),
-      ...scanRegistry(file, source, root),
     );
   }
   return found;
@@ -249,7 +213,6 @@ export function unrecorded<T extends Entry>(actual: readonly T[], baseline: read
 
 export function fixFor(rule: string): string {
   if (rule === LOCAL_PRIMITIVE) return localPrimitiveFix;
-  if (rule === REGISTRY_DRIFT) return registryDriftFix;
   if (rule === UTILITY_ANCHOR) return utilityAnchorFix;
   return rules.find((candidate) => candidate.id === rule)?.fix ?? "";
 }
@@ -263,94 +226,7 @@ function toBaseline(found: readonly Entry[]): Entry[] {
     .sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
 }
 
-interface KitItem {
-  name: string;
-  registryDependencies?: string[];
-  files?: { path: string; type: string }[];
-}
-
-/** Where a registry file lands in a plugin, following its components.json aliases. */
-function installPath(pluginRoot: string, file: { path: string; type: string }, root: string) {
-  const config = JSON.parse(readFileSync(`${root}/${pluginRoot}/components.json`, "utf8"));
-  const alias = (name: string) => join(pluginRoot, config.aliases[name].replace(/^@\//, ""));
-  if (file.type === "registry:lib") return join(alias("lib"), basename(file.path));
-  if (file.type === "registry:hook") return join(alias("hooks"), basename(file.path));
-  return join(alias("ui"), file.path.replace(/^stubs\//, ""));
-}
-
-/** Copy in the registry dependencies a plugin's kit files import but it lacks,
- * since a canonical copy can import a file the plugin's old fork did not. */
-function addMissingDependencies(plugin: string, root: string): string[] {
-  const pluginRoot = `plugins/${plugin}`;
-  if (!existsSync(`${root}/${pluginRoot}/components.json`)) return [];
-  const items: KitItem[] = JSON.parse(
-    readFileSync(`${root}/${registryRoot}/registry.json`, "utf8"),
-  ).items;
-  const byName = new Map(items.map((item) => [item.name, item]));
-  const present = (item: KitItem) =>
-    item.files?.length &&
-    item.files.every((file) => existsSync(`${root}/${installPath(pluginRoot, file, root)}`));
-  const queue = items.filter(present);
-  const seen = new Set(queue.map((item) => item.name));
-  const written: string[] = [];
-  for (let item = queue.shift(); item; item = queue.shift()) {
-    for (const dependency of item.registryDependencies ?? []) {
-      const dep = byName.get(dependency.replace(/^@bb-plugins\//, ""));
-      if (!dep || seen.has(dep.name)) continue;
-      seen.add(dep.name);
-      queue.push(dep);
-      for (const file of dep.files ?? []) {
-        const out = installPath(pluginRoot, file, root);
-        if (existsSync(`${root}/${out}`)) continue;
-        mkdirSync(dirname(`${root}/${out}`), { recursive: true });
-        writeFileSync(`${root}/${out}`, readFileSync(`${root}/${registryRoot}/${file.path}`));
-        written.push(out);
-      }
-    }
-  }
-  return written;
-}
-
-/** Overwrite a plugin's existing kit files with the canonical copies, then add
- * any registry dependencies those copies import that the plugin lacks. */
-export function syncPlugin(plugin: string, root = "."): string[] {
-  const written: string[] = [];
-  // Include untracked files so a freshly vendored copy syncs before its first commit.
-  const files = execFileSync(
-    "git",
-    ["ls-files", "--cached", "--others", "--exclude-standard", `plugins/${plugin}`],
-    {
-      cwd: root,
-      encoding: "utf8",
-    },
-  )
-    .split("\n")
-    .filter(Boolean);
-  for (const file of files) {
-    const rel = kitPath(file);
-    if (!rel) continue;
-    let canonical: string;
-    try {
-      canonical = readFileSync(`${root}/${registryRoot}/${rel}`, "utf8");
-    } catch {
-      continue;
-    }
-    if (!existsSync(`${root}/${file}`)) continue;
-    if (readFileSync(`${root}/${file}`, "utf8") === canonical) continue;
-    writeFileSync(`${root}/${file}`, canonical);
-    written.push(file);
-  }
-  return [...written, ...addMissingDependencies(plugin, root)];
-}
-
 if (import.meta.main) {
-  const syncIndex = process.argv.indexOf("--sync");
-  if (syncIndex !== -1) {
-    const plugin = process.argv[syncIndex + 1];
-    if (!plugin) throw new Error("Expected --sync <plugin>");
-    for (const file of syncPlugin(plugin)) console.log(`synced ${file}`);
-    process.exit(0);
-  }
   const found = scanRepository();
   const updateIndex = process.argv.indexOf("--update");
   if (updateIndex !== -1) {

@@ -22,9 +22,9 @@ import {
 import { Checkbox, FixingMark, PriorityChip } from "./review-ui.tsx";
 import { Hint, TEXT_LINK } from "./ui.tsx";
 import { BatchLine, useFixSelected, type FixSelected } from "./send.tsx";
-import { Button, CompactButton } from "./components/ui/button.tsx";
-import { FieldError } from "./components/ui/field.tsx";
-import { Item } from "./components/ui/item.tsx";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { FieldError } from "@bb-plugins/ui/field";
+import { Item } from "@bb-plugins/ui/item";
 
 /** How many lines a card shows before "Show all N". Board B shows four and says no more. */
 export const CARD_ROWS = 5;

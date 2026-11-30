@@ -5,9 +5,9 @@
 // toggle, and always the screen-reader version) has the same level sorted by
 // size.
 import { Fragment, useCallback, useMemo, useState } from "react";
-import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
-import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@bb-plugins/ui/breadcrumb";
+import { Button } from "@bb-plugins/ui/button";
+import { Progress } from "@bb-plugins/ui/progress";
 import { cn } from "@/lib/utils";
 import { formatAmount, formatShare } from "../../core/perf-units";
 import { findNode, GROUP_HEADER, layoutTreemap, readTreemap, trail, type Tile, type TreeNode } from "../../core/treemap";

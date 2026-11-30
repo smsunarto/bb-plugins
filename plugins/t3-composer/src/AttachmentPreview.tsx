@@ -1,4 +1,4 @@
-import { VideoThumbnail } from "@/components/ui/video-thumbnail";
+import { VideoThumbnail } from "@bb-plugins/ui/video-thumbnail";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   experimental_ImageLightbox as ImageLightbox,
@@ -14,9 +14,9 @@ import {
   withoutMentions,
   type ContextMentionGroup,
 } from "./context-mentions";
-import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 function resolveAttachmentPreviewSrc(

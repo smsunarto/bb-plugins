@@ -3,9 +3,9 @@ import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app
 import type { RefCallback } from "react";
 import type { CaptainTaskItem, CrewState } from "../contract/rpc.ts";
 import { TAP } from "./banner-tokens.ts";
-import { Button, CompactButton } from "./components/ui/button.tsx";
-import { Item } from "./components/ui/item.tsx";
-import { cn } from "./lib/utils.ts";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Item } from "@bb-plugins/ui/item";
+import { cn } from "@bb-plugins/ui/utils";
 
 /** Human-readable state words for a crew thread, used by TaskRow. */
 export const CREW_LABEL: Readonly<Record<CrewState, string>> = {

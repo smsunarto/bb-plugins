@@ -37,17 +37,17 @@ import { MergeButton, mergeTarget, useChangeMerge } from "../merge.tsx";
 import { useChangeReview } from "../review-data.ts";
 import { SendControls, useSendControls } from "../send.tsx";
 import { DETAIL_TONE, ShipPath } from "../status.tsx";
-import { Badge } from "../components/ui/badge.tsx";
-import { Button, CompactButton } from "../components/ui/button.tsx";
-import { Separator } from "../components/ui/separator.tsx";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Separator } from "@bb-plugins/ui/separator";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "../components/ui/dropdown-menu.tsx";
-import { Skeleton } from "../components/ui/skeleton.tsx";
-import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs.tsx";
+} from "@bb-plugins/ui/dropdown-menu";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
 import { COARSE_TARGET_CLASS, Hint, OpenOnGitHub, Pending } from "../ui.tsx";
 import { ChangesList } from "./changes-nav.tsx";
 import { CommitsView } from "./commits-view.tsx";
@@ -69,8 +69,8 @@ import {
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
-} from "../components/ui/empty.tsx";
-import { EmptyState } from "../components/ui/empty-state.tsx";
+} from "@bb-plugins/ui/empty";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
 
 type Ready = Extract<ChangeDetail, { state: "change" }>;
 

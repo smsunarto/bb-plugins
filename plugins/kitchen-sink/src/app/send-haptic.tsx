@@ -1,6 +1,6 @@
 import { useComposer } from "@get-bb/plugin-sdk/app";
 import { useEffect, useRef } from "react";
-import { haptic } from "./lib/native-shell.ts";
+import { haptic } from "@bb-plugins/ui/lib/native-shell";
 
 /**
  * Plays a light native haptic when a composer starts sending, the way a

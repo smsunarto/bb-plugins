@@ -1,6 +1,6 @@
 import { forwardRef, useState, type ReactElement, type ReactNode } from "react";
-import { Button, type ButtonProps } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Button, type ButtonProps } from "@bb-plugins/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 /** How long the pointer rests on a control before its tooltip shows (inputs.tsx's hint delay). */

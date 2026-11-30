@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { experimental_useSidebarThreads as useSidebarThreads } from "@get-bb/plugin-sdk/app";
-import { ShareIcon, useShareAction } from "@/components/ui/share-button";
-import { canShare, resolveHttpShareUrl, type SharePayload } from "@/lib/native-shell";
+import { ShareIcon, useShareAction } from "@bb-plugins/ui/share-button";
+import { canShare, resolveHttpShareUrl, type SharePayload } from "@bb-plugins/ui/lib/native-shell";
 import { appTitle } from "./appDocument";
 import { IconButton, type IconButtonProps } from "./components/iconButton";
 import type { AnswerTarget } from "./LiveUi";

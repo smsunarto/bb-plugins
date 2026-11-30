@@ -1,9 +1,9 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { formFields } from "../../core/form";
 import type { PropsOf } from "../../core/types";
-import { Button as BaseButton } from "@/components/ui/button";
-import { FieldSet } from "@/components/ui/field";
-import { Icon } from "@/components/ui/icon";
+import { Button as BaseButton } from "@bb-plugins/ui/button";
+import { FieldSet } from "@bb-plugins/ui/field";
+import { Icon } from "@bb-plugins/ui/icon";
 import { deferAnswer, flushAnswers } from "../answerSheet";
 import { RenderNodes } from "../render";
 import { NodeKeyContext, questionClosed, sentFor, useAnswers, UiRuntimeContext, useUiRuntime, type UiRuntime } from "../runtime";

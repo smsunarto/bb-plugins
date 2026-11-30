@@ -1,23 +1,19 @@
 import { MarkdownEditor } from "@bb-plugins/markdown-editor";
 import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Alert, AlertDescription } from "../../components/ui/alert.tsx";
-import { Badge } from "../../components/ui/badge.tsx";
-import { Button, CompactButton } from "../../components/ui/button.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "../../components/ui/collapsible.tsx";
-import { EmptyState } from "../../components/ui/empty-state.tsx";
-import { FieldError } from "../../components/ui/field.tsx";
-import { Input } from "../../components/ui/input.tsx";
-import { Item, ItemContent, ItemTitle } from "../../components/ui/item.tsx";
-import { Label } from "../../components/ui/label.tsx";
-import { Skeleton } from "../../components/ui/skeleton.tsx";
-import { Switch } from "../../components/ui/switch.tsx";
-import { Toggle } from "../../components/ui/toggle.tsx";
-import { ToggleGroup, ToggleGroupItem } from "../../components/ui/toggle-group.tsx";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { FieldError } from "@bb-plugins/ui/field";
+import { Input } from "@bb-plugins/ui/input";
+import { Item, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
+import { Label } from "@bb-plugins/ui/label";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Switch } from "@bb-plugins/ui/switch";
+import { Toggle } from "@bb-plugins/ui/toggle";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import {
   ANYWHERE,
   newRuleId,

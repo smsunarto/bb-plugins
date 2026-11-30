@@ -7,7 +7,7 @@ import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import type { CaptainIcon } from "../contract/icon.ts";
 import { captainContract, type CrewRoster, type CrewRosterMember } from "../contract/rpc.ts";
 import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
-import { CompactViewportOverrideProvider } from "./components/ui/hooks/use-compact-viewport.tsx";
+import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { CAPTAIN_HEADER_ROW_ORDER, CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));

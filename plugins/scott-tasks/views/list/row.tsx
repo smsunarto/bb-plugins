@@ -1,11 +1,11 @@
 import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Label, Project, Task, TaskThread } from "../../shared/contract.js";
-import { Badge } from "@/components/ui/badge";
-import { CompactButton } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
-import { StatusDot } from "@/components/ui/status-dot";
-import { Checkbox } from "@/components/ui/checkbox";
-import { observeSharedResize } from "@/lib/shared-resize-observer";
+import { Badge } from "@bb-plugins/ui/badge";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { StatusDot } from "@bb-plugins/ui/status-dot";
+import { Checkbox } from "@bb-plugins/ui/checkbox";
+import { observeSharedResize } from "@bb-plugins/ui/lib/shared-resize-observer";
 import { cn } from "@/lib/utils";
 import { PriorityIcon } from "./icons.js";
 import {

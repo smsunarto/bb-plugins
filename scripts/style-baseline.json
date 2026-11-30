@@ -5,21 +5,6 @@
     "source": "background: color-mix(in oklab, var(--muted) 70%, transparent);"
   },
   {
-    "file": "plugins/agent-instructions/src/app/rules.tsx",
-    "rule": "universal-bucket",
-    "source": "<div className=\"mx-auto w-full max-w-3xl space-y-4\">"
-  },
-  {
-    "file": "plugins/agent-instructions/src/app/rules.tsx",
-    "rule": "universal-bucket",
-    "source": "<div className=\"space-y-3\">"
-  },
-  {
-    "file": "plugins/agent-instructions/src/documents/app.tsx",
-    "rule": "universal-bucket",
-    "source": "<div className=\"space-y-2 text-xs text-muted-foreground\">"
-  },
-  {
     "file": "plugins/agent-instructions/src/prompts/app/prompt-editor.css",
     "rule": "hairline-literal",
     "source": "font-size: 10.5px;"
@@ -48,21 +33,6 @@
     "file": "plugins/agentation/components/staged-annotations-action.tsx",
     "rule": "raw-color",
     "source": "\"h-8 shrink-0 gap-1 rounded-[10px] border border-[color-mix(in_srgb,var(--foreground)_10%,transparent)] bg-background px-2 text-[13px] font-normal text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_6%,var(--background))]\";"
-  },
-  {
-    "file": "plugins/agentation/components/ui/coarse-pointer-sizing.ts",
-    "rule": "registry-drift",
-    "source": "coarse-pointer-sizing.ts"
-  },
-  {
-    "file": "plugins/agentation/components/ui/hooks/use-media-query.ts",
-    "rule": "registry-drift",
-    "source": "hooks/use-media-query.ts"
-  },
-  {
-    "file": "plugins/agentation/components/ui/overlay-trigger.ts",
-    "rule": "registry-drift",
-    "source": "overlay-trigger.ts"
   },
   {
     "file": "plugins/genui/ui/components/Acceptance.tsx",
@@ -1145,11 +1115,6 @@
     "source": ".gtd-thread-row.bg-state-active[data-drop-target=\"true\"] {"
   },
   {
-    "file": "plugins/gtd-sidebar/components/inbox/disc.tsx",
-    "rule": "raw-color",
-    "source": "backgroundColor: thread === null ? \"var(--muted-foreground)\" : `oklch(0.72 0.13 ${hue})`,"
-  },
-  {
     "file": "plugins/gtd-sidebar/components/inbox/menu-surface.tsx",
     "rule": "arbitrary-edge",
     "source": "\"rounded-[15px] p-1\","
@@ -1213,31 +1178,6 @@
     "file": "plugins/scott-tasks/views/detail/attachments.tsx",
     "rule": "raw-color",
     "source": "background: \"color-mix(in oklab, var(--ink) 55%, transparent)\","
-  },
-  {
-    "file": "plugins/slopcop/execution-settings.tsx",
-    "rule": "universal-bucket",
-    "source": "<div className=\"min-w-0 space-y-1\">"
-  },
-  {
-    "file": "plugins/slopcop/execution-settings.tsx",
-    "rule": "universal-bucket",
-    "source": "<div className=\"space-y-1 text-xs text-muted-foreground\">"
-  },
-  {
-    "file": "plugins/slopcop/execution-settings.tsx",
-    "rule": "universal-bucket",
-    "source": "<div className=\"space-y-1\">"
-  },
-  {
-    "file": "plugins/slopcop/execution-settings.tsx",
-    "rule": "universal-bucket",
-    "source": "<div className=\"space-y-3\">"
-  },
-  {
-    "file": "plugins/slopcop/execution-settings.tsx",
-    "rule": "universal-bucket",
-    "source": "<section className=\"min-w-0 space-y-3 border-t border-border pt-4\" aria-label=\"Agent settings\">"
   },
   {
     "file": "plugins/source-control/src/app/changes-tab.tsx",
@@ -1672,22 +1612,12 @@
   {
     "file": "plugins/traces/src/app/traces.css",
     "rule": "raw-color",
-    "source": "--tr-selected: var(--surface-selected, color-mix(in srgb, var(--tr-accent) 11%, var(--tr-bg)));"
-  },
-  {
-    "file": "plugins/traces/src/app/traces.css",
-    "rule": "raw-color",
     "source": "--tr-text: var(--foreground, #e5e7e9);"
   },
   {
     "file": "plugins/traces/src/app/traces.css",
     "rule": "raw-color",
     "source": "--tr-warning: var(--warning-text, #e4b098);"
-  },
-  {
-    "file": "plugins/traces/src/app/traces.css",
-    "rule": "raw-color",
-    "source": "background: color-mix(in srgb, currentColor 6%, transparent);"
   },
   {
     "file": "plugins/traces/src/app/traces.css",
@@ -1712,22 +1642,7 @@
   {
     "file": "plugins/traces/src/app/traces.css",
     "rule": "raw-color",
-    "source": "background: color-mix(in srgb, var(--tr-warning) 10%, transparent);"
-  },
-  {
-    "file": "plugins/traces/src/app/traces.css",
-    "rule": "raw-color",
-    "source": "border-bottom: 1px solid color-mix(in srgb, var(--tr-line) 65%, transparent);"
-  },
-  {
-    "file": "plugins/traces/src/app/traces.css",
-    "rule": "raw-color",
     "source": "border-color: color-mix(in srgb, var(--tr-warning) 45%, transparent);"
-  },
-  {
-    "file": "plugins/traces/src/app/traces.css",
-    "rule": "raw-color",
-    "source": "border: 1px solid color-mix(in srgb, var(--tr-warning) 28%, transparent);"
   },
   {
     "file": "plugins/traces/src/app/traces.css",
@@ -1743,11 +1658,6 @@
     "file": "plugins/traces/src/app/traces.css",
     "rule": "raw-color",
     "source": "color: #d1b894;"
-  },
-  {
-    "file": "plugins/traces/src/app/traces.css",
-    "rule": "raw-color",
-    "source": "color: var(--tr-accent, #78cbb1);"
   },
   {
     "file": "plugins/traces/src/app/traces.css",
@@ -1783,10 +1693,5 @@
     "file": "plugins/vimium/src/app/app.css",
     "rule": "raw-color",
     "source": "color: #b8a25a;"
-  },
-  {
-    "file": "plugins/vimium/src/app/cheatsheet-page.tsx",
-    "rule": "arbitrary-edge",
-    "source": "<kbd className=\"inline-flex h-6 min-w-6 items-center justify-center rounded border border-border bg-muted px-1 font-mono text-xs text-foreground shadow-[0_1px_0] shadow-border\">"
   }
 ]

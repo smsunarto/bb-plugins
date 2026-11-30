@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { COMPACT_VIEWPORT_QUERY } from "@/components/ui/hooks/use-compact-viewport";
+import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import type { Project, Task, TaskMutationResult, TaskThread } from "../../shared/contract.js";
 import { resetTasksCollectionsForTest } from "../../shell/collections.js";
 import { LIST_PREFERENCE_STORAGE_KEY } from "./list-preference.js";

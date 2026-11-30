@@ -11,7 +11,7 @@ import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useReplyIndex, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 export type FenceLanguage = "ui" | "app";
 

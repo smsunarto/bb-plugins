@@ -33,17 +33,13 @@ import {
   usePatches,
 } from "./file-cards.tsx";
 import { absoluteTime, cx, plural, shortAge } from "./format.ts";
-import { Badge, badgeVariants, type BadgeProps } from "./components/ui/badge.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./components/ui/collapsible.tsx";
-import { cn } from "./lib/utils.ts";
+import { Badge, badgeVariants, type BadgeProps } from "@bb-plugins/ui/badge";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { cn } from "@bb-plugins/ui/utils";
 import { Hint, MERGED_BADGE, SectionLabel } from "./ui.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { Separator } from "./components/ui/separator.tsx";
+import { Button } from "@bb-plugins/ui/button";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Separator } from "@bb-plugins/ui/separator";
 
 export const CARD =
   "min-w-0 overflow-hidden rounded-[8px] border border-border-hairline bg-surface-recessed";

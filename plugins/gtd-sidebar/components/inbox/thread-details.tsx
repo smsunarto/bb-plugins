@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import { cn } from "../../lib/utils";
+import { cn } from "@bb-plugins/ui/utils";
 import { experimental_Icon as RegistryIcon } from "@get-bb/plugin-sdk/app";
 import { CAPTAIN_DEFAULT_GLYPH, useCaptainIcon } from "../../lib/captain-icons";
 import { isLongLivedThread } from "../../lib/long-lived";

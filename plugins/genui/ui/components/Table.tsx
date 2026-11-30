@@ -8,7 +8,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@bb-plugins/ui/table";
 import { cn } from "@/lib/utils";
 import { RenderNode } from "../render";
 import { InTableContext } from "../runtime";

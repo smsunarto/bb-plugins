@@ -7,7 +7,7 @@
 // a thread is running or waiting on running workers.
 import { useMemo, useState } from "react";
 import { experimental_ProviderIcon as ProviderIcon, Markdown, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   parseThreadIds,
@@ -45,8 +45,8 @@ import {
   useProjectQuery,
   useVisible,
 } from "./kit";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
 import { WithTooltip } from "./iconButton";
 
 const COLLAPSED_THREADS = 8;

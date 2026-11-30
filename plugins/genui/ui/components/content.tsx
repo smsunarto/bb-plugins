@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "r
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { Value } from "../../core/types";
-import { Icon as HostIcon } from "@/components/ui/icon";
+import { Icon as HostIcon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { resolveIconName } from "../icons";
 import { RenderNode } from "../render";

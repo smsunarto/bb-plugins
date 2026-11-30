@@ -8,8 +8,8 @@
 import { ThreadTitle } from "@get-bb/plugin-sdk/app";
 import { memo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { isReaderReply, type Anchor, type Draft, type ItemReply } from "../../core/items.ts";
-import { Button } from "../components/ui/button.tsx";
-import { Textarea } from "../components/ui/textarea.tsx";
+import { Button } from "@bb-plugins/ui/button";
+import { Textarea } from "@bb-plugins/ui/textarea";
 import { useEscapeLayer } from "../escape.ts";
 import { cx } from "../format.ts";
 import { Hint, TEXT_LINK } from "../ui.tsx";
@@ -27,7 +27,7 @@ import {
   YouMark,
 } from "../review-ui.tsx";
 import { PrMarkdown } from "../pr-markdown.tsx";
-import { FieldError } from "../components/ui/field.tsx";
+import { FieldError } from "@bb-plugins/ui/field";
 
 /** A new comment being written on a line. */
 export type ComposerEntry = { kind: "composer"; id: string; anchor: Anchor };

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CompactViewportOverrideProvider } from "@/components/ui/hooks/use-compact-viewport";
+import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { PermissionPicker } from "./ComposerPermissionControl";
 import { CEILING_REASON, permissionModeOptions } from "./permission-modes";
 

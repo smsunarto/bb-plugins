@@ -4,8 +4,8 @@ import {
   ContextMenuPortal,
   ContextMenuSeparator,
   ContextMenuSubContent,
-} from "../ui/context-menu";
-import { cn } from "../../lib/utils";
+} from "@bb-plugins/ui/context-menu";
+import { cn } from "@bb-plugins/ui/utils";
 
 /**
  * The one material every desktop right-click menu draws on, thread rows and

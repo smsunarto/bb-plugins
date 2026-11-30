@@ -20,8 +20,8 @@ import { ChangeCard, useSeen } from "./chat-card.tsx";
 import { plural } from "./format.ts";
 import { mergeAll, mergeAllText } from "./merge-all.ts";
 import { mergeTarget, readyToMerge, useChangeMerge, type MergeTarget } from "./merge.tsx";
-import { CompactButton } from "./components/ui/button.tsx";
-import { Skeleton } from "./components/ui/skeleton.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Pending } from "./ui.tsx";
 
 /** One place on the card: a Change, or a note for a target that did not resolve. */

@@ -12,6 +12,7 @@ function checkUtils(root: string) {
   expect(source, path).toContain('from "@bb-plugins/ui/utils"');
   expect(source, path).not.toContain("function cn(");
 }
+
 function checkControls(root: string) {
   for (const [name, extension] of [
     ["button", "tsx"],
@@ -26,16 +27,28 @@ function checkControls(root: string) {
     expect(source, path).not.toMatch(/(?:function\s|forwardRef|\bcva\()/);
   }
 }
-test("plugin control entry points remain shared when registry components are regenerated", () => {
+
+test("plugin UI consumers declare @bb-plugins/ui cleanly and never fork shared controls", () => {
   let consumers = 0;
   for (const id of readdirSync("plugins")) {
     const root = join("plugins", id);
     const manifest = join(root, "package.json");
     if (!existsSync(manifest)) continue;
     const pkg = JSON.parse(readFileSync(manifest, "utf8"));
-    if (!pkg.devDependencies?.["@bb-plugins/ui"]) continue;
+    const inDeps = Boolean(pkg.dependencies?.["@bb-plugins/ui"]);
+    const inDevDeps = Boolean(pkg.devDependencies?.["@bb-plugins/ui"]);
+    if (!inDeps && !inDevDeps) continue;
     consumers += 1;
-    expect(pkg.dependencies?.["@bb-plugins/ui"]).toBeUndefined();
+    if (pkg.private === true) {
+      expect(inDeps, `${id}: private plugin should keep @bb-plugins/ui in devDependencies`).toBe(
+        false,
+      );
+    } else {
+      expect(inDeps, `${id}: public plugin must declare @bb-plugins/ui in dependencies`).toBe(true);
+      expect(pkg.bundledDependencies, `${id}: public plugin must bundle @bb-plugins/ui`).toContain(
+        "@bb-plugins/ui",
+      );
+    }
     for (const directory of ["lib", "src/app/lib"]) checkUtils(join(root, directory));
     for (const directory of ["components/ui", "src/app/components/ui"])
       checkControls(join(root, directory));

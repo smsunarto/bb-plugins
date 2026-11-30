@@ -10,16 +10,16 @@ import { useEscapeLayer } from "./escape.ts";
 import { useHostGate } from "./host-gate.ts";
 import { plural } from "./format.ts";
 import type { Dispatch } from "./branch-actions.tsx";
-import { CompactButton } from "./components/ui/button.tsx";
+import { CompactButton } from "@bb-plugins/ui/button";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "./components/ui/select.tsx";
-import { Textarea } from "./components/ui/textarea.tsx";
-import { Field, FieldDescription, FieldLabel } from "./components/ui/field.tsx";
+} from "@bb-plugins/ui/select";
+import { Textarea } from "@bb-plugins/ui/textarea";
+import { Field, FieldDescription, FieldLabel } from "@bb-plugins/ui/field";
 import { Pending, ReasonHint } from "./ui.tsx";
 
 /**

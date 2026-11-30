@@ -10,9 +10,9 @@ import {
 } from "react";
 import { type ComposerSelection, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { usePickerComposer } from "../composer-handle";
-import { isAnchorInteractive } from "@/components/ui/overlay-anchor";
+import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { findCatalogModel, useModelCatalog, type CatalogModel } from "./catalog";
 import { ModelPicker } from "./ModelPicker";
 import { TraitsPicker } from "./TraitsPicker";

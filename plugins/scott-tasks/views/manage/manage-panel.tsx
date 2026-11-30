@@ -19,11 +19,11 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Button, CompactButton } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
-import { FieldError } from "@/components/ui/field";
+} from "@bb-plugins/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { FieldError } from "@bb-plugins/ui/field";
 import {
   Table,
   TableBody,
@@ -31,10 +31,10 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
-import { Input } from "@/components/ui/input";
-import { Icon } from "@/components/ui/icon";
-import { Item, ItemGroup } from "@/components/ui/item";
+} from "@bb-plugins/ui/table";
+import { Input } from "@bb-plugins/ui/input";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Item, ItemGroup } from "@bb-plugins/ui/item";
 import { ConfirmDialog } from "../../components/confirm-dialog.js";
 import {
   PERMISSION_LABELS,

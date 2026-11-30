@@ -7,10 +7,8 @@ const { resetHeaderBarRegistry, setHeaderBarSegments, subscribeHeaderBar } =
   await import("@bb-plugins/header-bar");
 const { act, cleanup, fireEvent } = await import("@testing-library/react");
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-const { COMPACT_VIEWPORT_QUERY } =
-  await import("../src/app/components/ui/hooks/use-compact-viewport.tsx");
-const { POINTER_COARSE_QUERY } =
-  await import("../src/app/components/ui/hooks/use-pointer-coarse.ts");
+const { COMPACT_VIEWPORT_QUERY } = await import("@bb-plugins/ui/hooks/use-compact-viewport");
+const { POINTER_COARSE_QUERY } = await import("@bb-plugins/ui/hooks/use-pointer-coarse");
 const { buildKitchenSinkHeaderSegments } = await import("../src/app/header-bar/lineage.ts");
 const { PHONE_VIEWPORT_QUERY } = await import("../src/app/header-bar/status-bar.tsx");
 const { PROBE_ATTRIBUTE } = await import("../src/app/timeline-motion/thread-activity.ts");

@@ -8,8 +8,8 @@ import { useTasksLiveQuery } from "./data.js";
 import { refreshTasks } from "./sync.js";
 import { useTasksUi } from "./ui-store.js";
 import type { ResolvedTasksRoute, TaskViewMode, TasksRoute } from "./routes.js";
-import { Button, CompactButton } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   Breadcrumb,
@@ -18,8 +18,8 @@ import {
   BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
-} from "@/components/ui/breadcrumb";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+} from "@bb-plugins/ui/breadcrumb";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Hint } from "../components/hint.js";
 
 const REFRESH_TASKS_LABEL = "Refresh tasks";

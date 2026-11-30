@@ -9,15 +9,9 @@ import {
   type CheatsheetSection,
   type KeybindingOverride,
 } from "./cheatsheet.ts";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "./components/ui/card.tsx";
-import { Kbd, KbdGroup } from "./components/ui/kbd.tsx";
-import { Skeleton } from "./components/ui/skeleton.tsx";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@bb-plugins/ui/card";
+import { Kbd, KbdGroup } from "@bb-plugins/ui/kbd";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 const PLATFORM = keybindingPlatform(navigator.platform);
 

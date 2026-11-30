@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
-import { Button } from "../components/ui/button.tsx";
-import { Textarea } from "../components/ui/textarea.tsx";
+import { Button } from "@bb-plugins/ui/button";
+import { Textarea } from "@bb-plugins/ui/textarea";
 
 /** What a phone edits in the text box: a mark's text or comment, or the prompt. */
 export interface TextBoxRequest {

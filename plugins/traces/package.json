@@ -47,6 +47,7 @@
     "LICENSE"
   ],
   "dependencies": {
+    "@bb-plugins/ui": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.157",
     "@radix-ui/react-checkbox": "^1.4.1",
     "@radix-ui/react-collapsible": "^1.2.1",
@@ -64,7 +65,6 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@bb-plugins/ui": "workspace:*",
     "@testing-library/react": "16.3.2",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
@@ -90,5 +90,8 @@
     "./renderers": "./src/app/renderers.tsx",
     "./app": "./src/app/app.tsx",
     "./host": "./src/host/host.ts"
-  }
+  },
+  "bundledDependencies": [
+    "@bb-plugins/ui"
+  ]
 }

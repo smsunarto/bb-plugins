@@ -17,7 +17,7 @@ import {
   type SourceFile,
   type SourceLanguage,
 } from "./FrameFooter";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
 import { RenderNodes } from "./render";
 import { useReservedHeight } from "./reservedHeight";
 import { AnswersContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";

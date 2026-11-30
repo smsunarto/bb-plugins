@@ -3,18 +3,13 @@
  * `./components/ui/*`.
  */
 import { experimental_Icon as Icon, UrlLink } from "@get-bb/plugin-sdk/app";
-import { Button } from "./components/ui/button.tsx";
+import { Button } from "@bb-plugins/ui/button";
 import { GitHubMark } from "./page/icons.tsx";
 import type { ReactElement, ReactNode } from "react";
-import { Spinner } from "./components/ui/spinner.tsx";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { cx } from "./format.ts";
-import { cn } from "./lib/utils.ts";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "./components/ui/tooltip.tsx";
+import { cn } from "@bb-plugins/ui/utils";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 
 const cancelPress = (event: { preventDefault(): void }) => event.preventDefault();
 

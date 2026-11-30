@@ -29,8 +29,8 @@ import { PresetDialog, savePresetDraft } from "../manage/preset-dialog.js";
 import { ConfirmDialog } from "../../components/confirm-dialog.js";
 import { useTasksRpc } from "../../shell/data.js";
 import { useTasksUi } from "../../shell/ui-store.js";
-import { badgeVariants } from "@/components/ui/badge";
-import { Button, CompactButton } from "@/components/ui/button";
+import { badgeVariants } from "@bb-plugins/ui/badge";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Hint } from "../../components/hint.js";
 import {
   DropdownMenu,
@@ -38,9 +38,9 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Icon } from "@/components/ui/icon";
-import { StatusDot } from "@/components/ui/status-dot";
+} from "@bb-plugins/ui/dropdown-menu";
+import { Icon } from "@bb-plugins/ui/icon";
+import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { cn } from "@/lib/utils";
 
 const CHECK_TONE: Record<ThreadPullRequestInfo["checks"][number]["id"], string> = {

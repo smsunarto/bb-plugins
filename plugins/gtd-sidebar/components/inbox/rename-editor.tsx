@@ -3,7 +3,7 @@
 // can fall back to a default. A thread title cannot.
 import { useEffect, useId, useRef, type RefObject, type SyntheticEvent } from "react";
 import { useStore } from "zustand";
-import { cn } from "../../lib/utils";
+import { cn } from "@bb-plugins/ui/utils";
 import type { RenameStore } from "./inline-rename";
 
 function readHttpError(error: unknown): { status: number | null } | null {

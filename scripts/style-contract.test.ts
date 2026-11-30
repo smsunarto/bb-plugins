@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import {
   fixFor,
   isReExport,
-  kitPath,
   readBaseline,
   scanFile,
+  scanPrimitive,
   scanRepository,
   scanned,
-  scanRegistry,
   scanSelectors,
+  sharedPrimitives,
   unrecorded,
 } from "./style-contract";
 
@@ -61,6 +61,48 @@ test("accepts a shared primitive only as a re-export", () => {
   ).toBe(false);
 });
 
+test("flags local copies of shared components, hooks, and helpers", () => {
+  const shared = sharedPrimitives();
+  expect(
+    scanPrimitive("plugins/x/components/ui/dialog.tsx", "export function Dialog() {}", shared),
+  ).toEqual([
+    {
+      file: "plugins/x/components/ui/dialog.tsx",
+      rule: "local-primitive",
+      line: 1,
+      source: "dialog",
+    },
+  ]);
+  expect(
+    scanPrimitive(
+      "plugins/x/src/app/components/ui/hooks/use-media-query.ts",
+      "export function useMediaQuery() {}",
+      shared,
+    ),
+  ).toEqual([
+    {
+      file: "plugins/x/src/app/components/ui/hooks/use-media-query.ts",
+      rule: "local-primitive",
+      line: 1,
+      source: "hooks/use-media-query",
+    },
+  ]);
+  expect(
+    scanPrimitive(
+      "plugins/x/lib/portal-scope.ts",
+      "export function usePortalScopeProps() {}",
+      shared,
+    ),
+  ).toEqual([
+    {
+      file: "plugins/x/lib/portal-scope.ts",
+      rule: "local-primitive",
+      line: 1,
+      source: "lib/portal-scope",
+    },
+  ]);
+});
+
 test("exempts the palette owner, the shared package, tests, and build output", () => {
   expect(scanned("plugins/source-control/src/app/ui.tsx")).toBe(true);
   expect(scanned("plugins/monokai/app/diff-header.css")).toBe(false);
@@ -69,58 +111,21 @@ test("exempts the palette owner, the shared package, tests, and build output", (
   expect(scanned("plugins/genui/ui/Table.test.tsx")).toBe(false);
 });
 
-test("a vendored kit file must match its canonical registry copy", () => {
-  const canonical = "packages/ui/registry/drawer.tsx";
-  const source = readFileSync(canonical, "utf8");
-  expect(scanRegistry("plugins/x/components/ui/drawer.tsx", source)).toEqual([]);
-  expect(scanRegistry("plugins/x/src/app/components/ui/drawer.tsx", source + "\n")).toEqual([
-    {
-      file: "plugins/x/src/app/components/ui/drawer.tsx",
-      rule: "registry-drift",
-      line: 1,
-      source: "drawer.tsx",
-    },
-  ]);
-  expect(scanRegistry("plugins/x/components/ui/not-in-registry.tsx", "x")).toEqual([]);
-});
-
-test("kit paths cover components/ui and the plugin's lib and hooks folders", () => {
-  expect(kitPath("plugins/x/components/ui/hooks/use-media-query.ts")).toBe(
-    "hooks/use-media-query.ts",
-  );
-  expect(kitPath("plugins/x/src/app/lib/portal-scope.ts")).toBe("lib/portal-scope.ts");
-  expect(kitPath("plugins/x/hooks/useBrowserDimmingModal.ts")).toBe(
-    "app-hooks/useBrowserDimmingModal.ts",
-  );
-  expect(kitPath("plugins/x/server/lib/portal-scope.ts")).toBeUndefined();
-  expect(kitPath("packages/ui/registry/lib/portal-scope.ts")).toBeUndefined();
-});
-
-// Every components/ui file is either a canonical kit copy or a stub that
-// re-exports @bb-plugins/ui; anything else is a fork the registry can't update.
-test("every components/ui file comes from the registry", () => {
-  const files = execFileSync(
+test("plugins keep no vendored copies under components/ui", () => {
+  const vendored = execFileSync(
     "git",
     ["ls-files", "--cached", "--others", "--exclude-standard", "plugins"],
-    {
-      encoding: "utf8",
-    },
+    { encoding: "utf8" },
   )
     .split("\n")
     .filter(
       (file) =>
         file.includes("/components/ui/") &&
         !file.includes("/node_modules/") &&
-        !/\.test\.tsx?$/.test(file),
+        !/\.test\.tsx?$/.test(file) &&
+        existsSync(file),
     );
-  const orphans = files.filter((file) => {
-    const rel = kitPath(file);
-    if (!rel || !existsSync(file)) return false;
-    if (existsSync(`packages/ui/registry/${rel}`)) return false;
-    if (existsSync(`packages/ui/registry/stubs/${rel}`)) return false;
-    return !isReExport(readFileSync(file, "utf8"));
-  });
-  expect(orphans).toEqual([]);
+  expect(vendored).toEqual([]);
 });
 
 test("flags hand-written selectors that anchor on Tailwind utilities", () => {

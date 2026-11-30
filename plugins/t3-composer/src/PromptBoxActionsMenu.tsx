@@ -1,5 +1,5 @@
 import { useCallback, useRef } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
@@ -7,17 +7,17 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@bb-plugins/ui/dropdown-menu";
 import {
   experimental_useComposerContributions as useComposerContributions,
   type ExperimentalComposerContributions,
   type ExperimentalComposerMenuSelection,
   type ExperimentalComposerPromptAction as PromptBoxAction,
 } from "@get-bb/plugin-sdk/app";
-import { Icon, type IconName } from "@/components/ui/icon";
-import { COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS } from "@/components/ui/coarse-pointer-sizing";
-import { CHROME_SUBTLE_ICON_BUTTON_FOREGROUND_CLASS } from "@/components/ui/chrome-style-tokens";
-import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
+import { Icon, type IconName } from "@bb-plugins/ui/icon";
+import { COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS } from "@bb-plugins/ui/coarse-pointer-sizing";
+import { CHROME_SUBTLE_ICON_BUTTON_FOREGROUND_CLASS } from "@bb-plugins/ui/chrome-style-tokens";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 
 type PromptBoxActionKind = PromptBoxAction["kind"];
 

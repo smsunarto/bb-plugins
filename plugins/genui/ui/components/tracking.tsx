@@ -6,7 +6,7 @@
 // queries), so a row opens at its final height without measuring first.
 import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { relativeTime } from "../../core/project";
 import {
@@ -46,10 +46,10 @@ import { ErrorLine } from "./display";
 import { ActionHint, FOCUS_RING } from "./inputs";
 import { CHART_DRAW_MS, EASE_OUT_EXPO, FADE, RISE, useEntrance, type Entrance } from "./motion";
 import { QuietLine, ShowAll } from "./kit";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Item, ItemGroup } from "@/components/ui/item";
-import { Progress } from "@/components/ui/progress";
+import { Button } from "@bb-plugins/ui/button";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Item, ItemGroup } from "@bb-plugins/ui/item";
+import { Progress } from "@bb-plugins/ui/progress";
 import { IconButton } from "./iconButton";
 import { useReviewLinks } from "../reviewLinks";
 

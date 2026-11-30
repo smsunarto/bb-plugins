@@ -5,7 +5,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { experimental_Diff as HostDiff, useRpc } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   CHANGE_LABEL,
@@ -41,7 +41,7 @@ import {
   useNow,
   useProjectQuery,
 } from "./kit";
-import { Badge } from "@/components/ui/badge";
+import { Badge } from "@bb-plugins/ui/badge";
 import { IconButton } from "./iconButton";
 
 /** Files listed before "Show all"; a list only a few longer shows whole. */

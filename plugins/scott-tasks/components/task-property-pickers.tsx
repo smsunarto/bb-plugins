@@ -17,7 +17,7 @@ import {
   STATUS_LABELS,
 } from "../views/list/lib.js";
 import { DEFAULT_COLOR } from "../views/manage/shared.js";
-import { Button } from "@/components/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import {
   Command,
   CommandEmpty,
@@ -25,7 +25,7 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-} from "@/components/ui/command";
+} from "@bb-plugins/ui/command";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -34,10 +34,10 @@ import {
   DropdownMenuLabel,
   DropdownMenuShortcut,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Icon } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+} from "@bb-plugins/ui/dropdown-menu";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Input } from "@bb-plugins/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
 
 export const PRIORITY_MENU_ORDER: readonly TaskPriority[] = [
   "none",

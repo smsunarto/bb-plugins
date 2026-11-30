@@ -1,10 +1,10 @@
 import { useContext, useId, useRef, useState, type ReactNode } from "react";
 import { sameCaption, sourceCaption } from "../../core/source";
 import type { UiNode } from "../../core/types";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Icon } from "@/components/ui/icon";
-import { Separator } from "@/components/ui/separator";
-import { Tabs as TabsRoot, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Separator } from "@bb-plugins/ui/separator";
+import { Tabs as TabsRoot, TabsContent, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
 import { cn } from "@/lib/utils";
 import { RenderNode, RenderNodes } from "../render";
 import { CardDepthContext, useUiRuntime } from "../runtime";

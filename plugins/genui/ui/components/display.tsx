@@ -1,7 +1,7 @@
 import { useContext } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { InTableContext, useUiRuntime } from "../runtime";
 import {
@@ -20,10 +20,10 @@ import {
   type Props,
 } from "../values";
 import { CHART_DRAW_MS, EASE_OUT_EXPO, FADE, RISE, useEntrance, type Entrance } from "./motion";
-import { Badge as BadgeView } from "@/components/ui/badge";
-import { Progress as ProgressBar } from "@/components/ui/progress";
-import { Skeleton } from "@/components/ui/skeleton";
-import { StatusDot } from "@/components/ui/status-dot";
+import { Badge as BadgeView } from "@bb-plugins/ui/badge";
+import { Progress as ProgressBar } from "@bb-plugins/ui/progress";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { WithTooltip } from "./iconButton";
 
 export function Text({ props }: { props: Props }) {

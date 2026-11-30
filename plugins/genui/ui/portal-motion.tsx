@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { PortalScopeExtraProvider } from "../lib/portal-scope";
+import { PortalScopeExtraProvider } from "@bb-plugins/ui/lib/portal-scope";
 import { useMotionScope } from "./components/motion";
 
 /**

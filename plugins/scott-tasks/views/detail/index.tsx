@@ -32,12 +32,12 @@ import { sortTasks } from "../../shared/sort.js";
 import { PropertiesRail, type TaskPropertyUpdate } from "./rail.js";
 import { ThreadsSection } from "./threads.js";
 import { DetailToasts, useDetailToasts } from "./toast.js";
-import { DelayedLoading } from "@/components/ui/delayed-loading";
-import { Button, CompactButton } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
-import { Item, ItemGroup } from "@/components/ui/item";
+import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Item, ItemGroup } from "@bb-plugins/ui/item";
 import { Hint } from "../../components/hint.js";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { isNonImeKey } from "@/lib/ime-keyboard";
 
 interface DetailViewProps {

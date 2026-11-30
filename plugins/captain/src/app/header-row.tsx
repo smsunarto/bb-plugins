@@ -30,7 +30,7 @@ import {
   type CrewState,
 } from "../contract/rpc.ts";
 import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
-import { useIsCompactViewport } from "./components/ui/hooks/use-compact-viewport.tsx";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 
 /** Slot registration order kept alongside the shared statusbar host (`kitchen-sink` = 10). */
 export const CAPTAIN_HEADER_ROW_ORDER = 20;

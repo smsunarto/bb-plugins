@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useId, useState } from "react";
 import { evaluateChecks, isFieldRequired } from "../../core/checks";
 import type { Value } from "../../core/types";
-import { FieldError } from "@/components/ui/field";
+import { FieldError } from "@bb-plugins/ui/field";
 
 export interface FormValidationState {
   /** True after the user asks to show all remaining errors (or tries sending an invalid Form). */

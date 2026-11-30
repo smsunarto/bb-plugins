@@ -1,14 +1,9 @@
 import { experimental_ShortcutHint as ShortcutHint } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
-import { Button } from "../components/ui/button.tsx";
-import { Icon } from "../components/ui/icon.tsx";
-import { Separator } from "../components/ui/separator.tsx";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "../components/ui/tooltip.tsx";
+import { Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Separator } from "@bb-plugins/ui/separator";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { COLOR_HEX, COLOR_LABEL, COLORS, type ColorId } from "./model.ts";
 import type { Tool } from "./Stage.tsx";
 import type { Editor } from "./use-editor.ts";

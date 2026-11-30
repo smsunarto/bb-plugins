@@ -22,16 +22,12 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { cx, plural, shortAge, shortId } from "./format.ts";
 import { CheckIcon } from "./page/icons.tsx";
 import { useNow } from "./page/hooks.ts";
-import { Button } from "./components/ui/button.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./components/ui/collapsible.tsx";
+import { Button } from "@bb-plugins/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { Hint, KEEP_COMPOSER_FOCUS } from "./ui.tsx";
 import { surface } from "@bb-plugins/ui/surface";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { Item } from "./components/ui/item.tsx";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Item } from "@bb-plugins/ui/item";
 
 const NO_WATCHES: PrWatchView[] = [];
 

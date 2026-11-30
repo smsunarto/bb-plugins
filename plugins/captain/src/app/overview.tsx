@@ -31,11 +31,11 @@ import { age, isSending, orderQueue, type QueueItem } from "../contract/queue.ts
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { ActionButton, OtherAnswer, TAP, itemActions, useItemCommands, useNow } from "./banner.tsx";
 import { useStoredThreadState } from "./collapsed-storage.ts";
-import { Alert, AlertDescription } from "./components/ui/alert.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { EmptyState } from "./components/ui/empty-state.tsx";
-import { Item } from "./components/ui/item.tsx";
-import { cn } from "./lib/utils.ts";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Button } from "@bb-plugins/ui/button";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Item } from "@bb-plugins/ui/item";
+import { cn } from "@bb-plugins/ui/utils";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
 import { TaskRow } from "./task-status.tsx";

@@ -4,7 +4,7 @@
 // open containers render children, and long ones page in a hundred at a time.
 import { useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { Value } from "../../core/types";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { useUiRuntime } from "../runtime";
 import { formatNumber, optionalText, type Props } from "../values";
