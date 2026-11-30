@@ -76,12 +76,16 @@ export type ReloadOutcome = {
 export type Leftovers = { backups: string[]; strays: string[] };
 
 /** One wording for the folders kept beside `source/`, or null when there are none. */
-export function formatLeftovers({ backups, strays }: Leftovers): string | null {
+export function formatLeftovers(
+  { backups, strays }: Leftovers,
+  advice = "inspect them and delete them by hand",
+): string | null {
   const parts = [
     ...(backups.length === 0 ? [] : [`migration backups: ${backups.join(", ")}`]),
     ...(strays.length === 0 ? [] : [`folders set aside by a restore: ${strays.join(", ")}`]),
   ];
-  return parts.length === 0 ? null : `Kept beside source/: ${parts.join("; ")}`;
+  if (parts.length === 0) return null;
+  return `Kept beside source/: ${parts.join("; ")}${advice === "" ? "" : `; ${advice}`}`;
 }
 
 type MarkerOutcome = {
@@ -419,10 +423,18 @@ class FileSourceStore {
     const outcome = await this.applyRestoreMarker(backups, await pathExists(this.sourceDir));
     if (outcome.blocked) return;
     const unnamed = backups.filter((b) => b !== outcome.settled);
-    await this.reportLeftovers(
+    // Only a marker that acted can have set source/ aside, so only then read the folder again.
+    const strays =
+      outcome.settled === null
+        ? entries
+            .filter((e) => e.startsWith(STRAY_PREFIX))
+            .sort()
+            .map((e) => join(this.pluginDir, e))
+        : (await this.leftovers()).strays;
+    this.reportLeftovers(
       unnamed.map((b) => join(this.pluginDir, b)),
-      outcome.sourcePresent,
-      outcome.kept,
+      strays,
+      outcome,
     );
   }
 
@@ -470,14 +482,13 @@ class FileSourceStore {
   }
 
   /** Blocks on backups no marker names, and names every folder kept beside source/. */
-  private async reportLeftovers(
+  private reportLeftovers(
     unnamed: readonly string[],
-    sourcePresent: boolean,
-    kept: string | null,
-  ): Promise<void> {
-    const { strays } = await this.leftovers();
+    strays: string[],
+    { sourcePresent, kept }: MarkerOutcome,
+  ): void {
     if (unnamed.length > 0) {
-      const listed = formatLeftovers({ backups: [...unnamed], strays });
+      const listed = formatLeftovers({ backups: [...unnamed], strays }, "");
       this.blockRecovery(
         sourcePresent
           ? `Interrupted migration backups sit beside source/ in ${this.pluginDir}, and no ${RESTORE_MARKER_FILE} says which copy holds the catalog. ${listed}. ` +
@@ -489,13 +500,13 @@ class FileSourceStore {
       );
       return;
     }
-    const note = formatLeftovers({ backups: kept === null ? [] : [kept], strays });
-    if (note === null) return;
-    this.bb.log.warn(
+    const note = formatLeftovers(
+      { backups: kept === null ? [] : [kept], strays },
       kept === null
-        ? `${note}; inspect them and delete them by hand`
-        : `${note}; removing the backup failed, and the next boot retries`,
+        ? "inspect them and delete them by hand"
+        : "removing the backup failed, and the next boot retries",
     );
+    if (note !== null) this.bb.log.warn(note);
   }
 
   /** Loads a present `source/` once, read-only, while recovery is blocked. */
@@ -703,7 +714,9 @@ class FileSourceStore {
   ): Promise<ReloadOutcome> {
     // Blocked recovery serves only the read-only snapshot boot took; a walk could pick up a
     // missing or stray source/.
-    if (this.frozenFor(options)) return UNCHANGED_RELOAD;
+    if (this.restoreBlockedReason !== null && options.whileBlocked !== true) {
+      return UNCHANGED_RELOAD;
+    }
     const walked = await walkSyncTree(this.sourceDir, { statCache: this.caches.statCache });
     this.currentLastWalk = walked;
     this.logWalkWarnings(walked);
@@ -803,11 +816,6 @@ class FileSourceStore {
       });
     }
     return { changed, catalogChanged, rulesChanged, manifestChanged };
-  }
-
-  /** True while blocked recovery forbids a walk that `options` does not explicitly allow. */
-  private frozenFor(options: { whileBlocked?: boolean }): boolean {
-    return this.restoreBlockedReason !== null && options.whileBlocked !== true;
   }
 
   private logWalkWarnings(walked: WalkResult): void {
@@ -972,7 +980,7 @@ class FileSourceStore {
 
   listing(): Omit<CatalogListing, "published"> {
     return {
-      ...(this.migrationBlockedReason === null ? {} : { blocked: this.migrationBlockedReason }),
+      ...this.blockState(),
       revision: this.currentRevision,
       sourcePath: this.sourceDir,
       conflicts: [...this.loadedConflicts],
@@ -1016,10 +1024,14 @@ class FileSourceStore {
 
   // --- RuleStore contract ---
   rulesState(): RulesState {
+    return { revision: this.rulesRevision, rules: this.loadedRules, ...this.blockState() };
+  }
+
+  /** `blocked` while publishing is blocked, plus `readOnly` while edits are refused too. */
+  private blockState(): { blocked?: string; readOnly?: boolean } {
     return {
-      revision: this.rulesRevision,
-      rules: this.loadedRules,
       ...(this.migrationBlockedReason === null ? {} : { blocked: this.migrationBlockedReason }),
+      ...(this.restoreBlockedReason === null ? {} : { readOnly: true }),
     };
   }
 
@@ -1029,19 +1041,17 @@ class FileSourceStore {
       const next = change([...this.loadedRules]);
       await this.writeRulesUnlocked(next);
       await this.commitLocal({ rules: true });
-      return { revision: this.rulesRevision, rules: this.loadedRules };
+      return this.rulesState();
     });
   }
 
   saveRules(nextRules: Rule[], expectedRevision: number): Promise<RulesState & { saved: boolean }> {
     return this.withLock(async () => {
       await this.reloadUnlocked("disk");
-      if (expectedRevision !== this.rulesRevision) {
-        return { revision: this.rulesRevision, rules: this.loadedRules, saved: false };
-      }
+      if (expectedRevision !== this.rulesRevision) return { ...this.rulesState(), saved: false };
       await this.writeRulesUnlocked(nextRules);
       await this.commitLocal({ rules: true });
-      return { revision: this.rulesRevision, rules: this.loadedRules, saved: true };
+      return { ...this.rulesState(), saved: true };
     });
   }
 

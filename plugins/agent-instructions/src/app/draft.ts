@@ -16,6 +16,14 @@ export type DraftSnapshot = {
   save: "idle" | "scheduled" | "sending";
 };
 
+/** The block fields of a stored state, so a save reply keeps them. */
+function blockOf(state: RulesState): Pick<RulesState, "blocked" | "readOnly"> {
+  return {
+    ...(state.blocked === undefined ? {} : { blocked: state.blocked }),
+    ...(state.readOnly === undefined ? {} : { readOnly: state.readOnly }),
+  };
+}
+
 /** A draft that shows `stored` with nothing unsaved. */
 function fresh(stored: RulesState): DraftSnapshot {
   return { base: stored, draft: stored.rules, conflict: null, error: null, save: "idle" };
@@ -33,9 +41,12 @@ const emptyDraft = () => fresh({ revision: 0, rules: [] });
 export function createRulesDraft({
   delayMs,
   onStored,
+  onFailed,
 }: {
   delayMs: number;
   onStored: (state: RulesState) => void;
+  /** A save threw; the page refetches, so a store that turned read-only reverts the draft. */
+  onFailed?: () => void;
 }) {
   let snapshot = emptyDraft();
   // The newest stored state seen from any source. Revisions only move forward.
@@ -83,21 +94,26 @@ export function createRulesDraft({
       const result = await saveRules({ rules: draft, revision: base.revision });
       if (startedAt !== epoch) return;
       if (result.saved) {
-        const stored = { revision: result.revision, rules: draft };
+        const stored = { ...blockOf(result), revision: result.revision, rules: draft };
         seen(stored);
         update({ base: stored });
         onStored(stored);
       } else {
-        const stored = { revision: result.revision, rules: result.rules };
+        const stored = { ...blockOf(result), revision: result.revision, rules: result.rules };
         seen(stored);
         update({ conflict: stored });
       }
     } catch (error) {
       if (startedAt !== epoch) return;
-      // A newer edit may already fix what failed, so it saves instead.
-      if (snapshot.draft === draft) {
-        update({ error: error instanceof Error ? error.message : String(error) });
+      const message = error instanceof Error ? error.message : String(error);
+      if (snapshot.base.readOnly === true) {
+        // The store refuses edits: show what is stored, not an edit that never landed.
+        update({ draft: snapshot.base.rules, error: message });
+      } else if (snapshot.draft === draft) {
+        // A newer edit may already fix what failed, so it saves instead.
+        update({ error: message });
       }
+      onFailed?.();
     } finally {
       if (startedAt === epoch) update({ save: "idle" });
     }
@@ -143,6 +159,12 @@ export function createRulesDraft({
      */
     receive(stored: RulesState) {
       seen(stored);
+      if (stored.readOnly === true && snapshot.error !== null) {
+        // A save was refused because the store turned read-only: drop the edit, keep the reason.
+        snapshot = { ...fresh(stored), error: snapshot.error };
+        notify();
+        return;
+      }
       catchUp();
     },
     edit(rules: Rule[]) {

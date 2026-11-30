@@ -207,6 +207,10 @@ class MirrorSyncManager {
     const { hostId, hostSlug, serverBefore, snapshotManifest, plan, fetched } = args;
     const extraConflictPushes: string[] = [];
     const serverAfterPull = await this.store.withLock(async () => {
+      // A block raised while this reconcile fetched (say a failed migrate swap) must stop the
+      // pull before it writes into a source/ that awaits restore.
+      const blocked = this.store.migrationBlocked();
+      if (blocked) throw new Error(`Mirror sync blocked: ${blocked}`);
       await this.store.reloadUnlocked("disk");
       const currentServer = this.store.manifest();
       const classified = classifyServerPulls(currentServer, serverBefore, plan, fetched);

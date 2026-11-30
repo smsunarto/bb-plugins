@@ -1276,9 +1276,8 @@ test("R3 #8b: a backup removal that fails twice and then succeeds is retried to 
 // R3 #10 (round-1 finding 1): an unnamed backup beside a good source/, as an upgrade from main
 // can leave, blocks publishing but keeps serving source/'s rules and catalog, and says so.
 test("R3 #10: a blocked store with source/ present still serves its rules and reports the block", async () => {
-  const dataDir = await makeTemp("r3-10-server-");
-  const pluginDir = join(dataDir, "plugins/agent-instructions");
-  const first = await bootAgain(dataDir);
+  // A migrated catalog (docs doc_1/doc_2, skill alpha) plus one rule.
+  const { dataDir, pluginDir, instance: first } = await bootMigrated("r3-10-server-");
   expect((await first.harness.behavior.runCli(["add", "Always say hi"])).exitCode).toBe(0);
   expect(resolveFor(first)).toContain("Always say hi");
   await first.harness.lifecycle.dispose();
@@ -1294,17 +1293,101 @@ test("R3 #10: a blocked store with source/ present still serves its rules and re
   expect(list.exitCode).toBe(0);
   expect(list.stdout).toContain("Always say hi");
   expect(list.stderr).toContain("Blocked: Interrupted migration backups");
+  // The catalog CLI reads the store's listing: docs and skills are served, with the block.
   const catalog = JSON.parse((await cli.runCli(["catalog", "--json"])).stdout);
   expect(catalog.blocked).toContain(".source-backup-aaaaaa");
+  expect(catalog.docs.map((d: { id: string }) => d.id)).toEqual(["doc_1", "doc_2"]);
+  expect(catalog.skills.map((sk: { name: string }) => sk.name)).toEqual(["alpha"]);
+  const text = await cli.runCli(["catalog"]);
+  expect(text.stdout).toContain("doc   doc_1");
+  expect(text.stderr).toContain("Blocked: Interrupted migration backups");
   expect(JSON.parse((await cli.runCli(["list", "--json"])).stdout).blocked).toContain(
     ".source-backup-aaaaaa",
   );
+  // The app's RPCs carry the block and say edits are refused.
+  const listing = (await next.harness.behavior.callRpc("catalog", null)) as {
+    blocked?: string;
+    readOnly?: boolean;
+    docs: unknown[];
+  };
+  expect(listing.blocked).toContain(".source-backup-aaaaaa");
+  expect(listing.readOnly).toBe(true);
+  expect(listing.docs).toHaveLength(2);
+  const rules = (await next.harness.behavior.callRpc("rules", null)) as { readOnly?: boolean };
+  expect(rules.readOnly).toBe(true);
   // Read-only: writes, publishing, and migrate are refused, and nothing on disk changes.
   expect((await cli.runCli(["add", "another"])).exitCode).not.toBe(0);
   expect((await cli.runCli(["publish"])).exitCode).not.toBe(0);
   expect((await cli.runCli(["migrate", "--apply", "--force"])).exitCode).not.toBe(0);
   expect(await readFile(join(pluginDir, "revisions.json"), "utf8")).toBe(revisionsBefore);
   expect(existsSync(join(pluginDir, ".source-backup-aaaaaa"))).toBe(true);
+});
+
+// R3 #13: while blocked, boot's read-only snapshot is the only walk: it writes no revisions.json
+// even when the rules changed on disk, and a later edit to source/ is not picked up.
+test("R3 #13: a blocked store writes no revisions.json and ignores later edits to source/", async () => {
+  const dataDir = await makeTemp("r3-13-server-");
+  const pluginDir = join(dataDir, "plugins/agent-instructions");
+  const rulesDir = join(pluginDir, "source/rules");
+  const first = await bootAgain(dataDir);
+  expect((await first.harness.behavior.runCli(["add", "First body"])).exitCode).toBe(0);
+  await first.harness.lifecycle.dispose();
+  const revisionsBefore = await readFile(join(pluginDir, "revisions.json"), "utf8");
+  // Change the rule while bb is down, so the blocked boot sees new rules.
+  const [ruleFile] = await fsPromises.readdir(rulesDir);
+  const rulePath = join(rulesDir, ruleFile!);
+  await writeFile(
+    rulePath,
+    (await readFile(rulePath, "utf8")).replace("First body", "Second body"),
+  );
+  await fsPromises.cp(join(pluginDir, "source"), join(pluginDir, ".source-backup-aaaaaa"), {
+    recursive: true,
+  });
+
+  const blocked = await bootAgain(dataDir);
+  const cli = blocked.harness.behavior;
+  expect((await cli.runCli(["list", "--json"])).stdout).toContain("Second body");
+  expect(await readFile(join(pluginDir, "revisions.json"), "utf8")).toBe(revisionsBefore);
+  await writeFile(
+    rulePath,
+    (await readFile(rulePath, "utf8")).replace("Second body", "Stray body"),
+  );
+  const list = await cli.runCli(["list", "--json"]);
+  expect(list.stdout).toContain("Second body");
+  expect(list.stdout).not.toContain("Stray body");
+  expect(await readFile(join(pluginDir, "revisions.json"), "utf8")).toBe(revisionsBefore);
+});
+
+// R3 #14: a startup auto-migrate whose backup removal keeps failing says so at once.
+test("R3 #14: the startup auto-migrate warns when it cannot remove the replaced folder's backup", async () => {
+  const dataDir = await makeTemp("r3-14-server-");
+  const pluginDir = join(dataDir, "plugins/agent-instructions");
+  await mkdir(pluginDir, { recursive: true });
+  createLegacyDb(join(pluginDir, "data.db"));
+  for (const dir of ["instructions", "rules", "skills"]) {
+    await mkdir(join(pluginDir, "source", dir), { recursive: true });
+  }
+  const realRm = fsPromises.rm;
+  const rmSpy = spyOn(fsPromises, "rm").mockImplementation(async (path, options) => {
+    if (String(path).startsWith(join(pluginDir, ".source-backup-"))) throw injected();
+    return realRm(path, options);
+  });
+  cleanup.push(() => rmSpy.mockRestore());
+  const instance = await bootAgain(dataDir);
+  rmSpy.mockRestore();
+  const marker = JSON.parse(await readFile(join(pluginDir, "restore-pending.json"), "utf8"));
+  expect(marker.state).toBe("drop");
+  expect(
+    instance.harness.inspection.logEntries.some(
+      (l) =>
+        l.level === "warn" &&
+        l.message.includes("could not remove the replaced folder's backup") &&
+        l.message.includes(marker.backup),
+    ),
+  ).toBe(true);
+  // The migration itself committed and publishes.
+  await publishesSettled(dataDir, "agent-instructions");
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
 });
 
 // R3 #11: the boot-path twin of R3 #7. A startup auto-migrate whose swap loses both renames keeps

@@ -8,21 +8,20 @@ export function catalogCommand(ctx: AgentInstructionsContext) {
     options: { json: { type: "boolean", description: "Print the catalog as JSON" } },
     async run({ options }) {
       await ctx.store.reloadFromDisk("disk");
-      const skills = ctx.store.skills();
-      const docs = ctx.store.docs().map((d) => ({
-        id: d.id,
-        name: d.name,
-        enabled: d.enabled,
-        characters: d.body.length,
+      const listing = ctx.store.listing();
+      const { revision, sourcePath, conflicts, blocked } = listing;
+      const docs = listing.docs.map(({ id, name, enabled, characters }) => ({
+        id,
+        name,
+        enabled,
+        characters,
       }));
-      const conflicts = ctx.store.conflicts();
-      const revision = ctx.store.revision();
-      const sourcePath = ctx.store.sourceDir;
-      const blocked = ctx.store.migrationBlocked();
-      const note = blocked === null ? {} : { stderr: `Blocked: ${blocked}\n` };
+      // `skills()` adds validity and sizes that the listing leaves to the app.
+      const skills = ctx.store.skills();
+      const note = blocked === undefined ? {} : { stderr: `Blocked: ${blocked}\n` };
       if (options.json) {
         const body = {
-          ...(blocked === null ? {} : { blocked }),
+          ...(blocked === undefined ? {} : { blocked }),
           revision,
           sourcePath,
           docs,

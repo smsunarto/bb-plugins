@@ -68,7 +68,7 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
       return {
         exitCode,
         stdout,
-        ...(kept === null ? {} : { stderr: `${kept}; inspect them and delete them by hand\n` }),
+        ...(kept === null ? {} : { stderr: `${kept}\n` }),
       };
     },
   });

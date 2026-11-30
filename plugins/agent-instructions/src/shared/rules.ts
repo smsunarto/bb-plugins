@@ -55,6 +55,8 @@ export const rulesStateSchema = z.object({
   rules: rulesSchema,
   /** Why publishing and mirror sync are blocked, when they are; rules may still be served. */
   blocked: z.string().optional(),
+  /** Set while edits are refused too: the rules are served read-only. */
+  readOnly: z.boolean().optional(),
 });
 
 /** `saved: false` means the save was based on an old revision. The state is current. */
