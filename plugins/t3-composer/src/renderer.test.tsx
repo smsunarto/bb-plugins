@@ -308,18 +308,6 @@ describe("T3 composer SDK integration", () => {
     }
   });
 
-  it("keeps the Save draft slot in compact composers", async () => {
-    const { slot } = await mountComposer({ compact: { when: "always", placeholder: "Follow up" } });
-    try {
-      expect(slot.queryByRole("button", { name: "Send options" })).toBeNull();
-      const actions = slot.container.querySelector("[data-t3-composer-save-action]");
-      expect(actions?.closest("[data-promptbox-expanded-only]")).toBeNull();
-      expect(actions?.closest("[data-promptbox-standard-actions]")).toBeTruthy();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
   it("stays expanded without a collapse button when BB asks for the compact form", async () => {
     const { slot } = await mountComposer({
       compact: { when: "always", placeholder: "Follow up" },

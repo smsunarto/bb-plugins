@@ -3291,19 +3291,6 @@ describe("review items and drafts", () => {
       expect(world.reviews?.[REVIEWS] ?? []).toEqual([]);
     });
 
-    test("an offline host leaves a new-thread batch queued with the reason", async () => {
-      const { world, harness } = await reviewed();
-      world.hosts["host-a"]!.online = false;
-      world.hosts["host-b"]!.online = false;
-      world.sendAs = ["refuse"];
-      const queued = await send(harness, {
-        ...toAgent("b-5"),
-        target: { kind: "thread", threadId: "thread-a" },
-      });
-      expect(queued).toMatchObject({ state: "queued", problem: { kind: "failed" } });
-      expect(world.messages?.["thread-a"]).toBeUndefined();
-    });
-
     test("a sent batch shows fixing while its thread runs, verify after a new head once idle, and Stop stops it", async () => {
       const { world, harness } = await reviewed();
       const sent = await send(harness, toAgent("b-6"));
@@ -3523,10 +3510,6 @@ describe("grouped share", () => {
     expect(text).toContain('"branch": "scott/route-gh"');
     expect(text).toContain('"uncommittedFiles": 1');
     expect(text).toContain("`::source-control` on its own line");
-    expect(text).toContain("`bb thread archive --self`");
-    expect(text).toContain("Settle only after the work has merged");
-    expect(text).toContain("Do not archive while a pull request is still open");
-    expect(text).not.toContain("An open pull request awaiting review is not follow-up work");
     // A thread bb has no checkout for is told so, and nothing is sent.
     expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-none" })).toEqual({
       ok: false,

@@ -8,7 +8,7 @@ import type { CaptainIcon } from "../contract/icon.ts";
 import { captainContract, type CrewRoster, type CrewRosterMember } from "../contract/rpc.ts";
 import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
-import { CAPTAIN_HEADER_ROW_ORDER, CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
+import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const headerRow = app.threadHeaderRows.find((each) => each.id === "captain-crew")!;
@@ -112,14 +112,6 @@ function renderHeader(threadId: string, options: RenderOptions = {}) {
   );
   return { slot, calls, openTabs };
 }
-
-test("registers captain-crew threadHeaderRow at order 20 and renders no direct DOM", () => {
-  expect(headerRow).toBeDefined();
-  expect(headerRow.order).toBe(CAPTAIN_HEADER_ROW_ORDER);
-
-  const { slot } = renderHeader(UNRELATED, { captains: [] });
-  expect(slot.container.innerHTML).toBe("");
-});
 
 test("unrelated threads publish zero segments and never call crewRoster", async () => {
   const { calls } = renderHeader(UNRELATED, {

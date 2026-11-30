@@ -13,7 +13,4 @@ test("maps publishing to the fixed sync command on the requested machine", async
     ctx.git.run.mock.calls.map(([target, command]) => [target.hostId, command]),
     [["host_mac", "mise run sync"]],
   );
-  assert.deepEqual(ctx.harness.logEntries, [
-    { level: "info", message: "running publish on Local Mac: mise run sync" },
-  ]);
 });

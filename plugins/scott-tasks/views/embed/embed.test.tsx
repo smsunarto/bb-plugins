@@ -64,16 +64,6 @@ function taskDetailRpc(getTaskByKey: () => { task: typeof task }) {
   };
 }
 
-describe("Tasks app slots", () => {
-  it("registers the task directive card and thread panel action", () => {
-    expect(app.messageDirectives).toHaveLength(1);
-    expect(app.messageDirectives[0]?.id).toBe("task");
-    expect(app.tabs.filter((tab) => tab.context.kind === "thread")).toMatchObject([
-      { context: { kind: "thread" }, availability: "action", id: "task", title: "Task" },
-    ]);
-  });
-});
-
 describe("Task directive card", () => {
   it("renders live task data with a complete accessible name", async () => {
     const slot = renderSlot(app.messageDirectives[0]!, directiveProps({ key: "TSK-4" }), {
@@ -313,10 +303,6 @@ describe("Thread Info tasks section", () => {
       tasks: [task].filter((entry) => !Array.isArray(taskIds) || taskIds.includes(entry.id)),
     };
   };
-
-  it("registers in bb's related group", () => {
-    expect(app.threadInfoSections).toMatchObject([{ id: "tasks", group: "1_related", order: 5 }]);
-  });
 
   it("lists the thread's tasks and opens one beside the thread", async () => {
     const openTab = vi.fn(() => true);

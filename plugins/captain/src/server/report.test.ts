@@ -269,22 +269,6 @@ describe("bb captain report", () => {
     expect(host.tasks.comments).toEqual([]);
     expect(host.sent.filter((message) => message.text.startsWith("[tasks]"))).toEqual([]);
   });
-
-  test("--attach is not an option; files stay on bb tasks comment --attach", async () => {
-    const { host, crew } = await reportHost();
-    const result = await run(
-      host,
-      ["report", "BBPLUGINS-1", "--body", "Final: done", "--attach", "/tmp/x.png"],
-      crew,
-    );
-    expect(result.exitCode).not.toBe(0);
-    for (const command of ["report", "milestone"]) {
-      const help = await run(host, [command, "--help"]);
-      expect(help.stdout).toContain(
-        "To attach files, use bb tasks attachment add <key-or-comment-id> --file <path>.",
-      );
-    }
-  });
 });
 
 describe("bb captain milestone", () => {
@@ -492,16 +476,6 @@ describe("bb captain task", () => {
     expect(fromCrew.exitCode).toBe(1);
     expect(fromCrew.stderr).toContain(`${crew} is crew of the Plugins Captain`);
     expect(host.tasks.tasks.find((task) => task.key === "BBPLUGINS-1")?.status).toBe("in_progress");
-  });
-
-  test("task --help lists show and status, and no attachment command", async () => {
-    const { host } = await reportHost();
-    const help = await run(host, ["task", "--help"]);
-    const out = `${help.stdout ?? ""}${help.stderr ?? ""}`;
-    expect(help.exitCode).toBe(0);
-    expect(out).toContain("task show");
-    expect(out).toContain("task status");
-    expect(out).not.toContain("attachment");
   });
 });
 

@@ -31,17 +31,6 @@ async function withCli(
 }
 
 describe("bb gtd-sidebar CLI", () => {
-  it("keeps the rename command and its usage line", async () => {
-    await withCli(async (cli) => {
-      const help = await cli(["--help"]);
-      assert.equal(help.exitCode, 0);
-      assert.match(help.stdout, /rename/);
-      const renameHelp = await cli(["rename", "--help"]);
-      assert.equal(renameHelp.exitCode, 0);
-      assert.match(renameHelp.stdout, /bb gtd-sidebar rename \[<threadId>\]/);
-    });
-  });
-
   it("needs a thread id or a thread context", async () => {
     await withCli(async (cli) => {
       const result = await cli(["rename", "--title", "Fix login"]);

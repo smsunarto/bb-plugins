@@ -9,7 +9,6 @@ import {
   deleteLocalAnnotation,
   isCurrentRouteRequest,
   recordPushAcknowledgement,
-  recordSnapshotAcknowledgement,
   shouldRequeueOperation,
   stableAnnotationSignature,
   toolbarTextFieldIsBusy,
@@ -230,13 +229,6 @@ test("a successful delete stays acknowledged until reconcile consumes it", () =>
   assert.deepEqual(
     [...recordPushAcknowledgement(new Set(["existing"]), ["added"], ["deleted"])],
     ["existing", "added", "deleted"],
-  );
-});
-
-test("a complete snapshot acknowledges annotations from another window", () => {
-  assert.deepEqual(
-    [...recordSnapshotAcknowledgement(new Set(["remote", "local"]))],
-    ["remote", "local"],
   );
 });
 

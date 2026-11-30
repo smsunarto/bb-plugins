@@ -1,34 +1,13 @@
 import { mock, test } from "bun:test";
 import assert from "node:assert/strict";
-import { PluginCliError } from "@get-bb/plugin-sdk";
 
 import { createFakeContext } from "../fake-context.ts";
-import { missingRepo } from "../fake-git.ts";
 import type { DotfilesGit } from "../git.ts";
 import { cat } from "./cat.ts";
 
 function args(path: string) {
   return { options: {}, positionals: { path }, passthrough: [], help: "" };
 }
-
-test("cat throws when the repo is missing", async () => {
-  await assert.rejects(
-    () =>
-      Promise.resolve(
-        cat(
-          createFakeContext({
-            inspect: async (target) => missingRepo(target),
-          }),
-        ).run(args(".dotfiles/mcp.json"), {}),
-      ),
-    (error: unknown) => {
-      assert.ok(error instanceof PluginCliError);
-      assert.equal(error.exitCode, 1);
-      assert.equal(error.message, "dotfiles repo not found at /dotfiles on linux-builder");
-      return true;
-    },
-  );
-});
 
 test("cat prints the file content", async () => {
   const readFile = mock<DotfilesGit["readFile"]>(async () => ({

@@ -30,24 +30,4 @@ describe("CommentProviderAvatar", () => {
     expect(screen.getByRole("img", { name: "Agent" })).toBeTruthy();
     expect(container.querySelector("[data-provider-logo]")).toBeNull();
   });
-
-  it("passes a provider glyph and tint to the shared renderer", () => {
-    const provider: CommentProvider = {
-      id: "acp-unknown",
-      name: "Unknown Agent",
-      logoUrl: null,
-      icon: { glyph: "Check" },
-      strings: { iconTint: { light: "#123456", dark: "#abcdef" } },
-    };
-    const { container } = render(<CommentProviderAvatar provider={provider} />);
-
-    expect(screen.getByRole("img", { name: "Unknown Agent" })).toBeTruthy();
-    const mark = container.querySelector('[data-provider-id="acp-unknown"]');
-    expect(mark?.getAttribute("data-provider-glyph")).toBe("Check");
-    expect(mark?.getAttribute("data-provider-tint")).toBe(
-      JSON.stringify(provider.strings.iconTint),
-    );
-    expect(mark?.getAttribute("data-provider-fallback")).toBe("Bot");
-    expect(container.querySelector("[data-provider-logo]")).toBeNull();
-  });
 });

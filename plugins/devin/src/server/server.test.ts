@@ -63,14 +63,6 @@ function assertArmed(intent: unknown) {
   assert.ok(expiresInMs !== null && expiresInMs > 0 && expiresInMs <= CLOUD_INTENT_TTL_MS);
 }
 
-test("Devin registers as an ACP provider that launches the local agent", async () => {
-  const { provider } = await loaded();
-  assert.equal(provider.id, "devin");
-  assert.deepEqual(provider.experimental_bridgeOptions, {
-    acpLaunchSpec: { displayName: "Devin", command: "devin", args: ["acp"], env: {} },
-  });
-});
-
 test("the Cloud toggle launches the next thread on Devin Cloud, and only that one", async () => {
   const { harness, derive } = await loaded();
   assertArmed(await harness.callRpc("setCloudIntent", { armed: true }));

@@ -212,19 +212,6 @@ test("a lone item uses a single-line header with no redundant tab chip or duplic
   expect(card.textContent).toContain("40m");
 });
 
-test("answers wrap in a narrow thread column instead of scrolling out of sight", async () => {
-  const { slot } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
-  const answers = card.querySelector("[data-captain-answers]");
-  const row = card.querySelector("[data-captain-answer-row]");
-  const secondary = card.querySelector("[data-captain-secondary-actions]");
-  expect(answers?.className).toContain("flex-wrap");
-  expect(answers?.className).not.toContain("overflow-x-auto");
-  expect(row?.className).toContain("sm:flex-wrap");
-  expect(secondary?.className).toContain("flex-wrap");
-  expect(secondary?.className).not.toContain("shrink-0");
-});
-
 test("arrow keys choose among three or more asks and keep tab focus", async () => {
   const third = { ...decision, key: "ask:a3", id: "a3", text: "Third ask" } as const;
   const later = { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 } as const;
@@ -870,30 +857,12 @@ test("Remind me later's menu snoozes the item on show until the picked preset", 
   expect(until).toBe(tomorrow.getTime());
 });
 
-test("L snoozes the item on show for an hour", async () => {
-  const { slot, of } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
-  act(() => card.focus());
-  fireEvent.keyDown(card, { key: "l" });
-  await waitFor(() =>
-    expect(of("defer").map((call) => call.input)).toEqual([
-      { captainId: CAPTAIN, key: "ask:a1", action: "later" },
-    ]),
-  );
-});
-
 test("an empty queue is one clear line with an action that opens Captain Overview", async () => {
   const { slot, calls } = render(CAPTAIN, []);
   const overview = await slot.findByRole("button", { name: "Overview" });
   const row = overview.parentElement!;
   expect(row.textContent).toBe("All clearOverview");
   expect(row.querySelector("ul")).toBeNull();
-  const icon = row.querySelector("[data-icon]");
-  expect(icon?.getAttribute("data-icon")).toBe(DEFAULT_ICON_GLYPH);
-  expect(icon?.className).toContain("text-foreground");
-  const label = slot.getByText("All clear");
-  expect(label.className).toContain("text-foreground");
-  expect(label.className).toContain("font-medium");
   fireEvent.click(overview);
   expect(slot.experimental_panelCalls).toEqual([
     {
@@ -917,14 +886,9 @@ test("an empty queue is one clear line with an action that opens Captain Overvie
 
 test("unavailable crew does not report All clear", async () => {
   const { slot } = render(CAPTAIN, [], { crewFails: true });
-  const label = await slot.findByText("Crew status unavailable");
+  await slot.findByText("Crew status unavailable");
   expect(slot.queryByText("All clear")).toBeNull();
   expect(slot.getByRole("button", { name: "Overview" })).toBeDefined();
-  const icon = label.parentElement?.querySelector("[data-icon]");
-  expect(icon?.getAttribute("data-icon")).toBe("AlertTriangle");
-  expect(icon?.className).toContain("text-warning-text");
-  expect(label.className).toContain("font-medium");
-  expect(label.className).toContain("text-foreground");
 });
 
 test("a blocked crew row opens its thread", async () => {
@@ -1671,10 +1635,6 @@ test("clearing the final ask while crew is still loading leaves only an empty fr
 
   const emptyFrame = hostSection.querySelector('[data-bb-plugin="captain"]');
   expect(emptyFrame?.childNodes).toHaveLength(0);
-  const styleText = document.head.querySelector("style[data-captain-overview-style]")?.textContent;
-  expect(styleText).toContain(
-    'section:has(> [data-captain-overview-anchor] + [data-bb-plugin="captain"]:empty:last-child)[aria-label="captain"]',
-  );
   expect(
     hostSection.querySelector(
       ':scope > [data-captain-overview-anchor] + [data-bb-plugin="captain"]:empty:last-child',

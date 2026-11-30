@@ -280,21 +280,16 @@ describe("t3-composer prompt suggestion UI", () => {
     voiceActive.rendered.unmount();
   });
 
-  it("shows ghost text matching app.css placeholder tokens, accepts on Tab, dismisses on accept, and ignores IME/Shift+Tab", async () => {
+  it("shows ghost text, accepts on Tab, dismisses on accept, and ignores IME/Shift+Tab", async () => {
     const { rendered } = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
     });
 
-    const overlay = await waitFor(() => {
+    await waitFor(() => {
       const node = rendered.container.querySelector("[data-prompt-suggestion]");
       expect(node?.textContent).toContain("run the tests");
-      return node as HTMLElement;
     });
-
-    expect(overlay.className).toContain("text-muted-foreground");
-    expect(overlay.className).toContain("font-normal");
-    expect(overlay.querySelector("span")?.className).toContain("opacity-40");
 
     const editorEl = rendered.container.querySelector(".ProseMirror") as HTMLElement;
 

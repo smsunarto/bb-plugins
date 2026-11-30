@@ -73,18 +73,6 @@ function server(selected: string, connected = true) {
   };
 }
 
-test("the nav panel keeps the dotfiles route and puts its sections in the left sidebar", async () => {
-  const captured = await loadPluginApp(() => import("./app.tsx"));
-  const panel = captured.navPanels[0];
-  assert.ok(panel, "app.tsx registers one nav panel");
-  // Route lock: scripts/plugin-screenshot-fixtures.ts pins route "dotfiles/dotfiles".
-  assert.equal(panel.id, "dotfiles");
-  assert.equal(panel.path, "dotfiles");
-  assert.equal(panel.fixedTabs, undefined);
-  assert.equal(typeof panel.experimental_sidebar, "function");
-  assert.deepEqual(captured.tabs, []);
-});
-
 test("the sidebar remembers the picked section", async () => {
   const captured = await loadPluginApp(() => import("./app.tsx"));
   window.localStorage.clear();

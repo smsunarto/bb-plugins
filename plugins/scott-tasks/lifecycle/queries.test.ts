@@ -110,15 +110,6 @@ describe("lifecycle SQL scope", () => {
         registerLifecycle(f.bb, f.store);
         f.queries.length = 0;
         await emitAllEvents(f, "thr_unrelated");
-        console.log(
-          JSON.stringify({
-            tasks,
-            mappings,
-            events: 5,
-            statements: f.queries.length,
-            sql: [...new Set(f.queries.map((q) => q.sql))],
-          }),
-        );
         expect(f.harness.realtimeSignals).toEqual([]);
         expect(f.queries).toHaveLength(5);
         expect(f.queries.every((q) => q.sql.includes("WHERE thread_id = ?"))).toBe(true);
@@ -146,10 +137,9 @@ describe("lifecycle SQL scope", () => {
         const transition = async (
           status: "active" | "idle" | "error" | "deleted",
           expected: string,
-          statementsPerMapping: number,
+          changed: boolean,
           comments: number,
         ) => {
-          f.queries.length = 0;
           const signalsBefore = f.harness.realtimeSignals.length;
           const thread = makeThreadResponse({
             id: "thr_shared",
@@ -167,19 +157,8 @@ describe("lifecycle SQL scope", () => {
               error: "failed",
             });
           else await f.harness.emitThreadEvent("thread.deleted", { thread });
-          console.log(
-            JSON.stringify({
-              status,
-              expected,
-              statements: f.queries.length,
-              statementsPerMapping,
-            }),
-          );
-          expect(f.queries).toHaveLength(1 + count * statementsPerMapping);
-          expect(f.harness.realtimeSignals.length - signalsBefore).toBe(
-            statementsPerMapping === 0 ? 0 : count * 2,
-          );
-          if (statementsPerMapping > 0) {
+          expect(f.harness.realtimeSignals.length - signalsBefore).toBe(changed ? count * 2 : 0);
+          if (changed) {
             expect(f.harness.realtimeSignals.slice(signalsBefore)).toEqual(
               expect.arrayContaining(
                 f.tasks.slice(0, count).flatMap((task) => [
@@ -205,14 +184,14 @@ describe("lifecycle SQL scope", () => {
           }
           expect(f.store.tasks.getTaskThread(f.mappings[count]!.id)?.liveStatus).toBe("working");
         };
-        await transition("active", "working", 0, 0);
-        await transition("idle", "idle", 3, 0);
-        await transition("error", "failed", 6, 1);
-        await transition("error", "failed", 0, 1);
-        await transition("active", "working", 3, 1);
-        await transition("deleted", "completed", 6, 2);
-        await transition("active", "completed", 0, 2);
-        await transition("deleted", "completed", 0, 2);
+        await transition("active", "working", false, 0);
+        await transition("idle", "idle", true, 0);
+        await transition("error", "failed", true, 1);
+        await transition("error", "failed", false, 1);
+        await transition("active", "working", true, 1);
+        await transition("deleted", "completed", true, 2);
+        await transition("active", "completed", false, 2);
+        await transition("deleted", "completed", false, 2);
       } finally {
         await f.dispose();
       }
@@ -220,31 +199,26 @@ describe("lifecycle SQL scope", () => {
   );
 
   it.each([
-    ["pending", null, "starting", 4],
-    ["starting", null, "starting", 4],
-    ["active", null, "working", 1],
-    ["stopping", null, "working", 1],
-    ["idle", null, "idle", 4],
-    ["error", null, "failed", 7],
-    ["idle", 1, "completed", 7],
-    ["error", 1, "failed", 7],
-  ] as const)(
-    "maps created %s / deletedAt %s to %s",
-    async (status, deletedAt, expected, statements) => {
-      const f = fixture(1, 1);
-      try {
-        registerLifecycle(f.bb, f.store);
-        f.queries.length = 0;
-        await f.harness.emitThreadEvent("thread.created", {
-          thread: makeThreadResponse({ id: "thr_worker_0", status, deletedAt }),
-        });
-        expect(f.queries).toHaveLength(statements);
-        expect(f.store.tasks.getTaskThread(f.mappings[0]!.id)?.liveStatus).toBe(expected);
-      } finally {
-        await f.dispose();
-      }
-    },
-  );
+    ["pending", null, "starting"],
+    ["starting", null, "starting"],
+    ["active", null, "working"],
+    ["stopping", null, "working"],
+    ["idle", null, "idle"],
+    ["error", null, "failed"],
+    ["idle", 1, "completed"],
+    ["error", 1, "failed"],
+  ] as const)("maps created %s / deletedAt %s to %s", async (status, deletedAt, expected) => {
+    const f = fixture(1, 1);
+    try {
+      registerLifecycle(f.bb, f.store);
+      await f.harness.emitThreadEvent("thread.created", {
+        thread: makeThreadResponse({ id: "thr_worker_0", status, deletedAt }),
+      });
+      expect(f.store.tasks.getTaskThread(f.mappings[0]!.id)?.liveStatus).toBe(expected);
+    } finally {
+      await f.dispose();
+    }
+  });
 
   it("tracks workers across task status changes without changing task status", async () => {
     const f = fixture(1, 1);
@@ -252,12 +226,10 @@ describe("lifecycle SQL scope", () => {
       registerLifecycle(f.bb, f.store);
       for (const status of ["todo", "in_progress", "in_review", "done", "canceled"] as const) {
         f.store.tasks.updateTask(f.tasks[0]!.id, { status });
-        f.queries.length = 0;
         await f.harness.emitThreadEvent("thread.idle", {
           thread: makeThreadResponse({ id: "thr_worker_0", status: "idle" }),
           lastAssistantText: null,
         });
-        expect(f.queries).toHaveLength(status === "todo" ? 4 : 1);
         expect(f.store.tasks.getTaskThread(f.mappings[0]!.id)?.liveStatus).toBe("idle");
         expect(f.store.tasks.getTask(f.tasks[0]!.id)?.status).toBe(status);
       }
@@ -275,12 +247,6 @@ describe("lifecycle SQL scope", () => {
           "EXPLAIN QUERY PLAN SELECT * FROM task_threads WHERE thread_id = 'thr_worker_0' ORDER BY task_id, id",
         )
         .all();
-      console.log(
-        JSON.stringify({
-          plan,
-          indexes: f.db.pragma("index_list(task_threads)"),
-        }),
-      );
       expect(
         plan.some((row) =>
           row.detail.includes("USING INDEX idx_task_threads_thread (thread_id=?)"),

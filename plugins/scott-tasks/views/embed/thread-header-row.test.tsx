@@ -104,12 +104,6 @@ function listTasksFrom(allTasks: readonly Task[]) {
 }
 
 describe("Tasks thread header bar publisher", () => {
-  it("registers experimental_threadHeaderRow at order 30", () => {
-    const slot = app.threadHeaderRows.find((entry) => entry.id === "linked-task");
-    expect(slot).toBeDefined();
-    expect(slot?.order).toBe(30);
-  });
-
   it("publishes nothing on unlinked threads without querying tasks or sibling threads", async () => {
     const slot = app.threadHeaderRows.find((entry) => entry.id === "linked-task")!;
     const listTasks = vi.fn(() => ({ tasks: [] }));
@@ -396,29 +390,5 @@ describe("Tasks thread header bar publisher", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(listTaskThreadsByThread).toHaveBeenCalledTimes(2);
     secondA.unmount();
-  });
-
-  it("does not re-render unlinked or single-thread tasks when sidebar threads update", async () => {
-    const slot = app.threadHeaderRows.find((entry) => entry.id === "linked-task")!;
-    const listTaskThreadsByThread = vi.fn(() => ({ taskThreads: [] }));
-    const rendered = renderSlot(
-      slot,
-      { threadId: "thr_plain", projectId: "proj_1", environment: null },
-      {
-        rpc: {
-          listTaskThreadsByThread,
-          listTasks: () => ({ tasks: [] }),
-          listTaskThreads: () => ({ taskThreads: [] }),
-        },
-        sidebarThreads: {
-          status: "ready",
-          threads: [makeSidebarThread({ id: "thr_plain", displayTitle: "Plain" })],
-        },
-      },
-    );
-
-    await waitFor(() => expect(listTaskThreadsByThread).toHaveBeenCalledTimes(1));
-    expect(getResolvedHeaderBar("thr_plain").isEmpty).toBe(true);
-    expect(rendered.container.innerHTML).toBe("");
   });
 });

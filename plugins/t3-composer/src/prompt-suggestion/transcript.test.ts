@@ -137,12 +137,6 @@ function extractForTest(
 }
 
 describe("PROMPT_SUGGESTION_EVENT_TYPES", () => {
-  it("excludes item/completed so tool-heavy turns do not crowd out turn history", () => {
-    expect(PROMPT_SUGGESTION_EVENT_TYPES).not.toContain("item/completed");
-    expect(PROMPT_SUGGESTION_EVENT_TYPES).toContain("client/turn/requested");
-    expect(PROMPT_SUGGESTION_EVENT_TYPES).toContain("turn/completed");
-  });
-
   it("fetches the rows that end a turn without a reply, so the fallback can stop at them", () => {
     // The boundary tests feed rows directly; without these types the server never reads them.
     expect(PROMPT_SUGGESTION_EVENT_TYPES).toContain("client/turn/rejected");

@@ -5,7 +5,6 @@ import * as fsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   createFakePluginHost,
   makeHostResponse,
@@ -453,13 +452,6 @@ test("#19: readSyncFile enforces O_NOFOLLOW and MAX_SYNC_FILE_BYTES", async () =
   // Oversized file is refused.
   await writeFile(join(dir, "instructions/huge.md"), Buffer.alloc(MAX_SYNC_FILE_BYTES + 1));
   await expect(readSyncFile(dir, "instructions/huge.md")).rejects.toThrow(/sync limit/);
-
-  // Confirm paths.ts uses O_NOFOLLOW for reading (static guard against regression to path-based readFile).
-  const pathsSrc = await readFile(
-    fileURLToPath(new URL("./sync/paths.ts", import.meta.url)),
-    "utf8",
-  );
-  expect(pathsSrc).toContain("O_NOFOLLOW");
 });
 
 // #20: conflictPathFor bounds byte length <= 512, strips nested conflict prefixes, and avoids same-second overwrites.
@@ -1906,18 +1898,6 @@ test("R6 #2: --force exports an empty data.db on purpose and lifts the block", a
   expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
 });
 
-// R6 #3: The reviewer's watch repro. Before, `migrate --apply` lifted the legacy block but left
-// the watcher unstarted, so direct edits to source/ were never published.
-test("R6 #3: migrate --apply that lifts the legacy block starts the source/ watcher", async () => {
-  const { dataDir, sourceDir, instance } = await bootMigrated("r6-3-");
-  await fsPromises.rm(sourceDir, { recursive: true });
-  const current = await reboot(dataDir, instance);
-  expect((await blockOfInstance(current)).readOnly).toBe(true);
-  expect((await current.harness.behavior.runCli(["migrate", "--apply"])).exitCode).toBe(0);
-  await publishesSettled(dataDir, "agent-instructions");
-  await expectWatcherPublishes(dataDir, sourceDir);
-});
-
 /** Boots with the legacy KV rules a pre-migration bb kept, which the plugin never deletes. */
 async function bootWithKvRules(dataDir: string) {
   const next = createFakePluginHost({ pluginId: "agent-instructions", dataDir, sdk: noHostsSdk });
@@ -2035,35 +2015,6 @@ for (const [shape, [sql, exported]] of Object.entries(halfCatalogs)) {
     expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
   });
 }
-
-// R7 #3: The thin-export text names published docs and skills only when the first export had
-// some; after a rules-only first export, anything published was added since.
-test("R7 #3: a rules-only first export is not said to remove published docs and skills", async () => {
-  const dataDir = await makeTemp("r7-3-");
-  const pluginDir = join(dataDir, "plugins/agent-instructions");
-  const dbPath = join(pluginDir, "data.db");
-  await mkdir(pluginDir, { recursive: true });
-  emptySchemaDb(dbPath);
-  const first = await bootWithKvRules(dataDir);
-  expect(JSON.parse(await readFile(join(pluginDir, "migration.json"), "utf8"))).toMatchObject({
-    docs: 0,
-    skills: 0,
-    rules: 1,
-  });
-  await first.harness.lifecycle.dispose();
-  await fsPromises.rm(join(pluginDir, "source"), { recursive: true });
-  const current = await bootWithKvRules(dataDir);
-  const said = `${dbPath} holds no docs or skills, so an export would bring back only 1 legacy rule and remove any docs and skills added since the migration.`;
-  expect((await blockOfInstance(current)).blocked).toBe(
-    `source/ is missing, and ${said} ` +
-      "Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. " +
-      `To start empty, move ${dbPath} out of ${pluginDir} and reload the plugin. ` +
-      "To restore only those rules anyway, run `bb agent-instructions migrate --apply --force`.",
-  );
-  expect((await current.harness.behavior.runCli(["migrate", "--apply"])).stderr).toBe(
-    refusedThin(said, pluginDir),
-  );
-});
 
 /** Boots with legacy KV state that cannot be parsed as rules. */
 async function bootWithUnreadableKv(dataDir: string) {

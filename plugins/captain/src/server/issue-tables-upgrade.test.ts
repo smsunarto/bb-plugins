@@ -129,11 +129,6 @@ async function upgradeFromMain(host: CaptainHost): Promise<void> {
 }
 
 describe("upgrading a Captain with in-flight work onto the issue tables", () => {
-  test("without an upgrade, the same work reads as main read it", async () => {
-    const { host, captainId, taskKey } = await seed();
-    expect(await observe(host, captainId, taskKey)).toEqual(MAIN);
-  });
-
   test("an upgrade in place backfills the binding, the verdict and the report, and reads the same", async () => {
     const { host, captainId, taskKey, implThreadId, report } = await seed();
     await upgradeFromMain(host);

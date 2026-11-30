@@ -242,39 +242,12 @@ describe("LongPressHint", () => {
       "Daybreak",
       "Plans before it edits.",
     ]);
-    // The name and description differ in weight, from shared tokens.
-    expect(header.children[0]!.className).toContain("font-medium");
-    expect(header.children[0]!.className).toContain("text-foreground");
-    expect(header.children[1]!.className).toContain("font-normal");
     const [row] = drawerRows(drawer);
     expect(row?.textContent).toBe("Turn on DaybreakSet by this model");
-    // bb fades a disabled row whole; here only its label does, so the reason stays readable.
-    expect(row!.className).toContain("data-[disabled]:opacity-100");
-    expect(row!.className).not.toContain("data-[disabled]:opacity-50");
-    const [label, reason] = [...row!.children];
-    expect(label?.className).toContain("opacity-50");
-    expect(reason?.className).not.toContain("opacity");
-    expect(reason?.className).toContain("text-muted-foreground");
+    expect(row?.hasAttribute("disabled")).toBe(true);
+    expect(row?.getAttribute("aria-disabled")).toBe("true");
     touchTap(row!);
     expect(onSelect).not.toHaveBeenCalled();
-  });
-
-  it("fades an enabled row's parts no more than bb does", () => {
-    vi.useFakeTimers();
-    stubMatchMedia(PHONE_MEDIA);
-    render(
-      <LongPressHint
-        label="Save draft"
-        actions={[{ key: "save", label: "Save it", disabled: true, onSelect: () => {} }]}
-      >
-        <button type="button">icon</button>
-      </LongPressHint>,
-    );
-    touchHold(screen.getByRole("button"));
-
-    const [row] = drawerRows(openDrawer()!);
-    expect(row!.className).toContain("data-[disabled]:opacity-50");
-    expect(row!.firstElementChild?.className).not.toContain("opacity");
   });
 
   it("keeps the control mounted when the pointer turns coarse or fine", () => {

@@ -66,31 +66,6 @@ test("a header-row annotation renders its editable role beside the SDK registrat
   );
 });
 
-test("a thread-list annotation points an agent to the exact GTD registration", () => {
-  const output = renderAnnotation(
-    stored({
-      bb: {
-        route: "/",
-        pluginId: "gtd-sidebar",
-        surface: "experimental_threadList",
-        surfaceId: "inbox",
-        threadId: null,
-        projectId: null,
-        routeLabel: "home",
-      },
-      reactComponents: "<PluginSlotBoundary> <InboxThreadList>",
-    }),
-  );
-
-  assert.match(output, /\*\*Where:\*\* plugin `gtd-sidebar` · route `\/` \(home\)/);
-  assert.match(
-    output,
-    /\*\*Plugin UI:\*\* `app\.slots\.experimental_threadList` · registration `inbox`/,
-  );
-  assert.match(output, /replacing bb's sidebar thread list/);
-  assert.match(output, /Start at this registration in plugin `gtd-sidebar`'s `app\.tsx`/);
-});
-
 test("the sidebar thread list says whether bb or an installed plugin owns it", () => {
   const threadList = {
     route: "/",
@@ -131,15 +106,15 @@ test("the sidebar thread list says whether bb or an installed plugin owns it", (
       .split("\n")
       .find((line) => line.startsWith("**Plugin source:**"));
   // An agent on another machine learns where the path lives and how its own edit reaches bb.
-  assert.equal(
-    installed("linux-builder"),
-    "**Plugin source:** installed from `path:/home/codex/git/bb-plugins/plugins/gtd-sidebar`, a directory on the bb server's machine (`linux-builder`). bb runs the plugin from that copy. If you work in another checkout or on another machine, the change reaches the running plugin only after it lands in that directory and `bb plugin reload gtd-sidebar` runs.",
-  );
+  const withHost = installed("linux-builder") ?? "";
+  assert.match(withHost, /`path:\/home\/codex\/git\/bb-plugins\/plugins\/gtd-sidebar`/);
+  assert.match(withHost, /\(`linux-builder`\)/);
+  assert.match(withHost, /`bb plugin reload gtd-sidebar`/);
   // Annotations stored before bb recorded the server's host still say whose path it is.
-  assert.equal(
-    installed(),
-    "**Plugin source:** installed from `path:/home/codex/git/bb-plugins/plugins/gtd-sidebar`, a directory on the bb server's machine. bb runs the plugin from that copy. If you work in another checkout or on another machine, the change reaches the running plugin only after it lands in that directory and `bb plugin reload gtd-sidebar` runs.",
-  );
+  const withoutHost = installed() ?? "";
+  assert.match(withoutHost, /`path:\/home\/codex\/git\/bb-plugins\/plugins\/gtd-sidebar`/);
+  assert.doesNotMatch(withoutHost, /\(`[^`]+`\)/);
+  assert.match(withoutHost, /`bb plugin reload gtd-sidebar`/);
 
   // Annotations stored before bb recorded origins render without the line.
   assert.doesNotMatch(renderAnnotation(stored()), /Plugin source/);

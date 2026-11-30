@@ -159,17 +159,12 @@ test("an answer, a result and a decision show together, notes after the ask", as
   expect(slot.getByRole("button", { name: "Redis Recommended" })).toBeDefined();
 });
 
-test("a blocker counts as waiting and gets the warning icon; answers stay muted", async () => {
+test("a blocker counts as waiting alongside asks", async () => {
   const { slot } = render([decision], [answer, blocker]);
   const card = await slot.findByTestId("captain-needs-you");
   expect(card.textContent).toContain("2waiting");
   expect(card.textContent).toContain("1update");
   expect(card.getAttribute("aria-label")).toBe("Needs you, 2 items, 1 update");
-  const panelIcon = () => slot.getByRole("tabpanel").firstElementChild!.getAttribute("class");
-  act(() => slot.getByRole("tab", { name: /Dev Mac is offline/u }).click());
-  expect(panelIcon()).toContain("text-warning-text");
-  act(() => slot.getByRole("tab", { name: /Tasks reads use one index/u }).click());
-  expect(panelIcon()).toContain("text-muted-foreground");
 });
 
 test("a note shows its line, its detail, Dismiss then Jump to message, and no answer buttons", async () => {
@@ -184,9 +179,6 @@ test("a note shows its line, its detail, Dismiss then Jump to message, and no an
   const jump = within(row as HTMLElement).getByTestId("note-jump-to-message");
   expect(jump.textContent).toBe("Jump to message");
   expect(jump.getAttribute("href")).toBe("/projects/proj_cap/threads/thr_captain#msg=42");
-  // Between Dismiss and the row's end, the link keeps the row's gap and centres on a phone.
-  expect(jump.className).not.toMatch(/(^|\s)(max-sm:)?-m[lr]-/u);
-  expect(jump.className).toContain("max-sm:justify-center");
   expect(slot.queryByRole("button", { name: /Remind me later/u })).toBeNull();
   expect(slot.queryByRole("button", { name: /Other/u })).toBeNull();
   expect(card.textContent).toContain("1update");

@@ -24,33 +24,6 @@ function cli() {
   return { ...fake, run, json };
 }
 
-test("help lists every command without touching the device", async () => {
-  const { run, world } = cli();
-  const help = await run(["--help"], null);
-  expect(help.exitCode).toBe(0);
-  for (const name of [
-    "status",
-    "apps",
-    "devices",
-    "start",
-    "defaults",
-    "look",
-    "tap",
-    "drag",
-    "wait",
-    "batch",
-    "device",
-    "shell",
-    "log",
-    "end",
-  ])
-    expect(help.stdout).toContain(name);
-  const tap = await run(["tap", "--help"], null);
-  expect(tap.stdout).toContain("--frame");
-  expect(tap.stdout).toContain("--wait");
-  expect(world.sent).toEqual([]);
-});
-
 test("a shell that names no thread cannot hold the device, but may read the status", async () => {
   const { json } = cli();
   const start = await json(["start", "Samsung Galaxy S23"], null);

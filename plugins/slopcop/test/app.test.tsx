@@ -48,7 +48,7 @@ const rule: Rule & { dangerous: boolean } = {
 
 async function mount(
   saveRule = vi.fn(async (_input: unknown) => ({ rule })),
-  _displayedRule = rule,
+  displayedRule = rule,
 ) {
   const app = await loadPluginApp(() => import("../app"));
   const slot = renderSlot(
@@ -56,7 +56,7 @@ async function mount(
     { subPath: "" },
     {
       rpc: {
-        listRules: () => ({ rules: [rule] }),
+        listRules: () => ({ rules: [displayedRule] }),
         listRuns: () => ({ runs: [] }),
         status: () => ({ ghLogin: "test" }),
         saveRule,
@@ -67,7 +67,7 @@ async function mount(
       },
     },
   );
-  fireEvent.click(await slot.findByText("Review checkout"));
+  fireEvent.click(await slot.findByText(displayedRule.name));
   return { slot, saveRule };
 }
 

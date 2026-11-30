@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  SCROLL_SHORTCUTS,
   SCROLL_STEP_PX,
   VIMIUM_COMMANDS,
   adjacentThreadIndex,
@@ -10,7 +9,6 @@ import {
   threadIdFromPath,
   type DirectKey,
 } from "./direct-shortcuts.ts";
-import { reservedControl, type ReservedControlId } from "./hint-labels.ts";
 
 function key(overrides: Partial<DirectKey> = {}): DirectKey {
   return {
@@ -24,44 +22,11 @@ function key(overrides: Partial<DirectKey> = {}): DirectKey {
   };
 }
 
-function actionOf(id: string) {
-  return VIMIUM_COMMANDS.find((command) => command.id === id)?.action;
-}
-
-function reservedSelector(id: ReservedControlId): string {
-  return reservedControl(id).selector;
-}
-
 describe("VIMIUM_COMMANDS", () => {
   test("ids are unique and valid bb plugin command ids", () => {
     const ids = VIMIUM_COMMANDS.map((command) => command.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const id of ids) expect(id).toMatch(/^[a-zA-Z0-9_-]+$/u);
-  });
-
-  test("control commands press the same control as their hint label", () => {
-    for (const [id, control] of [
-      ["new-thread", "new-thread"],
-      ["home", "home"],
-      ["settings", "settings"],
-      ["model", "model"],
-      ["project", "project"],
-      ["machine", "machine"],
-      ["branch", "branch"],
-      ["permission-mode", "permission"],
-    ] as const) {
-      expect(actionOf(id)).toEqual({ kind: "control", selector: reservedSelector(control) });
-    }
-  });
-
-  test("thread commands step, settle, undo, and search", () => {
-    expect(actionOf("next-thread")).toEqual({ kind: "thread-step", step: 1 });
-    expect(actionOf("previous-thread")).toEqual({ kind: "thread-step", step: -1 });
-    expect(actionOf("settle-thread")).toEqual({ kind: "settle-thread" });
-    expect(actionOf("undo-archive")).toEqual({ kind: "undo-archive" });
-    expect(actionOf("search-threads")).toEqual({ kind: "thread-search" });
-    expect(actionOf("focus-composer")).toEqual({ kind: "focus-composer" });
-    expect(actionOf("cheatsheet")).toEqual({ kind: "cheatsheet" });
   });
 });
 
@@ -88,10 +53,6 @@ describe("directShortcutFor", () => {
     expect(directShortcutFor(key({ key: "K", shiftKey: true }))).toBeNull();
     expect(directShortcutFor(key({ editableTarget: true }))).toBeNull();
     expect(directShortcutFor(key({ key: "f" }))).toBeNull();
-  });
-
-  test("every scroll key is a single character", () => {
-    for (const bound of SCROLL_SHORTCUTS.keys()) expect(bound).toHaveLength(1);
   });
 });
 

@@ -75,10 +75,9 @@ async function annotateKitchenSink(clientContext: Record<string, unknown> = {}) 
 }
 
 test("a path source names the bb server's machine it lives on", async () => {
-  assert.equal(
-    await annotateKitchenSink(),
-    "**Plugin source:** installed from `path:/home/codex/git/bb-plugins/plugins/kitchen-sink`, a directory on the bb server's machine (`linux-builder`). bb runs the plugin from that copy. If you work in another checkout or on another machine, the change reaches the running plugin only after it lands in that directory and `bb plugin reload kitchen-sink` runs.",
-  );
+  const line = await annotateKitchenSink();
+  assert.match(line ?? "", /`path:\/home\/codex\/git\/bb-plugins\/plugins\/kitchen-sink`/);
+  assert.match(line ?? "", /\(`linux-builder`\)/);
 });
 
 test("the browser cannot claim a different machine for the source", async () => {

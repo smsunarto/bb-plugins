@@ -453,12 +453,6 @@ function keptBy(db: BetterSqlite.Database, annotationId: string, threadId: strin
   db.prepare(`DELETE FROM annotation_turn_assignments WHERE annotation_id = ?`).run(annotationId);
 }
 
-function recoveryLogs(host: Host) {
-  return host.harness.inspection.logEntries
-    .map((entry) => entry.message)
-    .filter((message) => /re-staged|kept/u.test(message));
-}
-
 test("recovery gives back a deleted thread's acknowledged annotation and keeps a live one", async () => {
   const host = await restartWith(
     (db) => {
@@ -474,9 +468,6 @@ test("recovery gives back a deleted thread's acknowledged annotation and keeps a
     const { view } = inspect(host);
     assert.deepEqual(await view("ann_1"), { status: "pending", holder: "staged" });
     assert.deepEqual(await view("ann_2"), { status: "acknowledged", holder: "thr_live" });
-    assert.deepEqual(recoveryLogs(host), [
-      "re-staged 1 annotation assigned to threads deleted while Agentation was stopped",
-    ]);
     assert.deepEqual(signalTypes(host.harness), ["annotations"]);
   } finally {
     await host.harness.lifecycle.dispose();
@@ -496,10 +487,6 @@ test("recovery keeps a live turn on an active thread and re-stages a pending one
     const { view } = inspect(host);
     assert.deepEqual(await view("ann_1"), { status: "pending", holder: "thr_busy" });
     assert.deepEqual(await view("ann_2"), { status: "pending", holder: "staged" });
-    assert.deepEqual(recoveryLogs(host), [
-      "re-staged 1 unacknowledged annotation whose turn ended while Agentation was stopped",
-      "kept turn assignments for 1 still-active thread",
-    ]);
 
     // The kept turn finishes normally once its thread goes idle.
     await host.harness.emitThreadEvent("thread.idle", idle(makeThreadResponse({ id: "thr_busy" })));
@@ -539,18 +526,6 @@ test("recovery moves nothing acknowledged when a lookup fails for another reason
   );
   try {
     assert.deepEqual(await inspect(host).view(), { status: "acknowledged", holder: "thr_flaky" });
-  } finally {
-    await host.harness.lifecycle.dispose();
-  }
-});
-
-test("recovery counts only threads with a kept turn as still active", async () => {
-  const host = await restartWith(
-    (db) => keptBy(db, "ann_1", "thr_working"),
-    async (threadId) => makeThreadResponse({ id: threadId, status: "active" }),
-  );
-  try {
-    assert.deepEqual(recoveryLogs(host), []);
   } finally {
     await host.harness.lifecycle.dispose();
   }

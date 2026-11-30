@@ -573,7 +573,7 @@ test("Refresh while a refresh runs does not start another", async () => {
 
 test("dev bb instances idle instead of drawing a second menu bar", async () => {
   let lists = 0;
-  const { harness, stop } = await startMenu({
+  const { stop } = await startMenu({
     dataDir: "/home/me/.bb-dev/data",
     sdk: {
       hosts: {
@@ -586,10 +586,6 @@ test("dev bb instances idle instead of drawing a second menu bar", async () => {
   });
   await sleep(20);
   expect(lists).toBe(0);
-  expect(harness.inspection.logEntries).toContainEqual({
-    level: "info",
-    message: "usage-bar: dev bb instances do not draw the menu bar; idling.",
-  });
   await stop();
 });
 

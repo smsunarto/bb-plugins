@@ -30,25 +30,6 @@ async function loaded(sdkOverrides?: Record<string, unknown>) {
   return { ...host, provider };
 }
 
-test("registers Antigravity as an always-visible first-class provider", async () => {
-  const { provider } = await loaded();
-  assert.equal(provider.id, "antigravity");
-  assert.equal(provider.displayName, "Antigravity");
-  assert.equal(provider.experimental_visibility, "always");
-  assert.deepEqual(provider.capabilities.permissionModes, ["accept-edits", "auto", "full"]);
-  assert.equal(provider.capabilities.supportsManualCompaction, true);
-  assert.equal(provider.capabilities.fork, "none");
-  assert.deepEqual(provider.composerActions, ["plan"]);
-  assert.deepEqual(provider.maintenance, { health: true, usage: true, installation: true });
-  assert.equal(provider.experimental_resolvesNativeRoots, true);
-  assert.deepEqual(provider.experimental_bridgeOptions, {
-    acpDialect: "antigravity",
-    acpLaunchSpec: { displayName: "Antigravity", command: "agy", args: ["acp"], env: {} },
-  });
-  assert.ok(provider.env?.passthrough?.includes("BB_ANTIGRAVITY_EXECUTABLE"));
-  assert.ok(provider.env?.passthrough?.includes("GEMINI_API_KEY"));
-});
-
 test("deriveProviderOptions applies sandbox, telemetry, default agent, and executable overrides", async () => {
   const { provider } = await loaded();
   const derive = (

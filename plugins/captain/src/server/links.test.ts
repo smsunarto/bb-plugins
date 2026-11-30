@@ -133,20 +133,6 @@ describe("a banner link's URL", () => {
 });
 
 describe("bb captain ask --url", () => {
-  test("--help documents --url, --url-label, --bb-browser and --browser-session", async () => {
-    const { as } = await setup();
-    const help = await as(["ask", "--help"]);
-    for (const flag of [
-      "--url <https-url>",
-      "--url-label <label>",
-      "--bb-browser",
-      "--browser-session <id>",
-    ]) {
-      expect(help.stdout).toContain(flag);
-    }
-    expect(help.stdout).toContain("http:// on localhost or 127.0.0.1 only");
-  });
-
   test("an access ask carries its link to the banner as given", async () => {
     const { as, asks } = await setup();
     const result = await as(

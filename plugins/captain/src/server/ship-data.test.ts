@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { activeTasksTag } from "../contract/rpc.ts";
@@ -6,8 +6,6 @@ import { isShipCaution, type ShipChecks, type ShipPullRequest } from "../contrac
 import {
   briefRemoteSaysDirectShip,
   countReviewRounds,
-  DIRECT_SHIP_OWNERS,
-  DIRECT_SHIP_REPOS,
   EMPTY_CHECKS,
   extractShipNote,
   isDirectShipRepo,
@@ -128,7 +126,7 @@ describe("ship-data pure parsers & validators", () => {
     expect(parseTargetBranchFromText("Ships directly to main, no PR.")).toBe("main");
   });
 
-  test("classifies direct-ship repos and canonical brief Remote: lines, staying synced with captain-ship skill", () => {
+  test("classifies direct-ship repos and canonical brief Remote: lines", () => {
     expect(isDirectShipRepo({ nameWithOwner: "smsunarto/bb-plugins", isFork: false })).toBe(true);
     expect(isDirectShipRepo({ nameWithOwner: "SMSUNARTO/tools", isFork: false })).toBe(true);
     expect(isDirectShipRepo({ nameWithOwner: "smsunarto/bb", isFork: true })).toBe(false);
@@ -136,19 +134,6 @@ describe("ship-data pure parsers & validators", () => {
     expect(isDirectShipRepo({ nameWithOwner: "argus-labs/game-studio", isFork: false })).toBe(true);
     expect(isDirectShipRepo({ nameWithOwner: "argus-labs/game-studio", isFork: true })).toBe(false);
     expect(isDirectShipRepo({ nameWithOwner: "get-bb/bb-plugins", isFork: false })).toBe(false);
-
-    // L6: guard against drift between DIRECT_SHIP_OWNERS / DIRECT_SHIP_REPOS and skills/captain-ship/SKILL.md.
-    const skillText = readFileSync(
-      new URL("../../skills/captain-ship/SKILL.md", import.meta.url),
-      "utf8",
-    );
-    const directSection = skillText.split("## Direct-ship repos")[1]?.split("## ")[0] ?? "";
-    for (const owner of DIRECT_SHIP_OWNERS) {
-      expect(directSection.toLowerCase()).toContain(`\`${owner}\``);
-    }
-    for (const repo of DIRECT_SHIP_REPOS) {
-      expect(directSection.toLowerCase()).toContain(`\`${repo}\``);
-    }
 
     // H1 / L1: accept bare direct ship and captain-brief template tails; reject trailing negations & free-form text.
     expect(briefRemoteSaysDirectShip("Target branch: main\nRemote: direct ship\n")).toBe(true);

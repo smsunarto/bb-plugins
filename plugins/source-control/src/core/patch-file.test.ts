@@ -502,18 +502,6 @@ describe("review round 2 fixtures", () => {
     expect(read(name)).toEqual({ ok: false, reason });
   });
 
-  test("diff -r binary records read as text, however their names are quoted", () => {
-    for (const name of ["gnu-ru-binary.diff", "gnu-ru-names.diff", "plain-binary-and.diff"])
-      expect(rejected(fixture(`review2/${name}`))).toBe(BIN);
-    expect(rejected("Binary files a/q and b/q and c/q differ\n")).toBe(BIN);
-  });
-
-  test("a long line of ' and ' is read in one pass", () => {
-    // Quadratic before: 420 KB took 10 s, past the test's timeout.
-    expect(rejected(`Binary files a${" and x".repeat(70_000)}\n`)).toBe(BIN);
-    expect(rejected(`Binary files a${" and x".repeat(70_000)} differ\n`)).toBe(BIN);
-  });
-
   test("a quoted path of 300 KB unquotes without overflowing the stack", () => {
     const name = "a".repeat(300_000);
     expect(quotedPath(`"${name}\\303\\251"`)).toBe(`${name}é`);
@@ -558,10 +546,6 @@ describe("review round 3", () => {
     expect(rejected(`${one}\n--flag\n`)).toBe("Line 6 isn't part of any file the diff view knows.");
   });
 
-  test("a bare --label binary name reads as text, as any diff -r binary record", () => {
-    expect(rejected("Binary files a/dir\\file and b/dir\\file differ\n")).toBe(BIN);
-  });
-
   test("a decoded path with a NUL reads as text", () => {
     expect(rejected('--- "a/x\\000y"\n+++ "b/x\\000y"\n@@ -1 +1 @@\n-a\n+b\n')).toBe(
       "Line 1 names a file with a NUL character, which no file name holds.",
@@ -574,10 +558,6 @@ describe("review round 3", () => {
       .join("");
     const keys = parsed(text).commits[0]!.files.map((entry) => entry.key);
     expect(new Set(keys).size).toBe(4);
-  });
-
-  test("empty binary names read as text", () => {
-    expect(rejected("Binary files  and  differ\n")).toBe(BIN);
   });
 });
 

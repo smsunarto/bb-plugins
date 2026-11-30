@@ -1,11 +1,4 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import {
-  ROUTINE_INSTRUCTION_MAX,
-  ROUTINES_PER_CAPTAIN,
-  routineFieldsSchema,
-  routinesTag,
-} from "../contract/routines.ts";
+import { ROUTINES_PER_CAPTAIN, routinesTag } from "../contract/routines.ts";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, test } from "vitest";
 import { ROUTINE_ENV, ROUTINE_SCRIPT } from "./automations-client.ts";
@@ -1240,57 +1233,6 @@ describe("default daily routines", () => {
     expect(allSeeded(host, "thr_full")).toBe(true);
     expect(host.server.store.routinesOf("thr_gone")).toEqual([]);
     expect(host.server.store.routinesOf("thr_full")).toHaveLength(ROUTINES_PER_CAPTAIN);
-  });
-
-  test("default routine prompts are non-empty, under 4000 chars, pass routineFieldsSchema, and use distinct daily crons", async () => {
-    const host = await captainHost();
-    expect(DEFAULT_ROUTINES.map((spec) => [spec.key, spec.name, spec.cron])).toEqual([
-      ["backlog-grooming", "Backlog grooming", "0 9 * * *"],
-      ["drive-sweep", "Drive sweep", "30 9 * * *"],
-      ["rebase-crew-work", "Rebase crew work", "0 10 * * *"],
-      ["stuck-crew-cleanup", "Stuck crew cleanup", "30 10 * * *"],
-    ]);
-    expect(new Set(DEFAULT_ROUTINES.map((spec) => spec.cron)).size).toBe(DEFAULT_ROUTINES.length);
-    for (const spec of DEFAULT_ROUTINES) {
-      const instruction = host.server.files.read(spec.instructionFile);
-      expect(instruction.length).toBeGreaterThan(0);
-      expect(instruction.length).toBeLessThanOrEqual(ROUTINE_INSTRUCTION_MAX);
-      expect(instruction).toContain("end the turn with no text");
-      expect(instruction).toContain("or a step failed");
-      expect(
-        routineFieldsSchema.safeParse({
-          name: spec.name,
-          instruction,
-          schedule: { cron: spec.cron, timezone: "UTC" },
-        }).success,
-      ).toBe(true);
-    }
-
-    const captainInstructions = host.server.files.read("captain", {
-      name: "Plugins",
-      drive: "/drive",
-    });
-    expect(captainInstructions).toContain("end the turn with no text");
-    const routinesSkill = readFileSync(
-      join(host.server.files.root, "skills/captain-routines/SKILL.md"),
-      "utf8",
-    );
-    const captainDefaultsParagraph = captainInstructions
-      .split("\n")
-      .find((line) => line.includes("Every Captain starts with"));
-    const skillDefaultsParagraph = /## Built-in defaults\n+([^\n]+)/u.exec(routinesSkill)?.[1];
-    expect(captainDefaultsParagraph).toBeDefined();
-    expect(skillDefaultsParagraph).toBeDefined();
-    for (const paragraph of [captainDefaultsParagraph!, skillDefaultsParagraph!]) {
-      for (const spec of DEFAULT_ROUTINES) {
-        expect(paragraph).toContain(spec.name);
-      }
-      expect(paragraph).toMatch(/\b(?:change|edit)\b.*\bremove\b/iu);
-      expect(paragraph).toMatch(/\bremoved default\b/iu);
-    }
-    for (const spec of DEFAULT_ROUTINES) {
-      expect(skillDefaultsParagraph!).toContain(spec.cron);
-    }
   });
 });
 

@@ -27,7 +27,8 @@ describe("arguments packed into one config object", () => {
   });
 
   it("never touches data-shaped objects: KeyValue and Json stay as they are", () => {
-    expect(warnings('KeyValue({"Директория": "D:\\\\Science", "Тезисы": "готов"}')).toHaveLength(0);
+    expect(warnings('KeyValue({"Директория": "D:\\\\Science", "Тезисы": "готов"})')).toHaveLength(0);
+    expect(errors('KeyValue({"Директория": "D:\\\\Science", "Тезисы": "готов"})')).toHaveLength(0);
     expect(errors('KeyValue({"Директория": "D:\\\\Science"})')).toHaveLength(0);
     expect(warnings('Json({"price": 5, "qty": 2})')).toHaveLength(0);
     expect(errors('Json({"price": 5, "qty": 2})')).toHaveLength(0);

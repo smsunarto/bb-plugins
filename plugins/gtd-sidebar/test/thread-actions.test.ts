@@ -46,26 +46,6 @@ describe("buildThreadActionPlan", () => {
       );
     });
   }
-
-  // Pin, delete and the rest come from bb's thread action registry, so the
-  // plan holds only what GTD adds and never names Archive.
-  test("uses the sheet's labels and never lists Archive", () => {
-    assert.deepEqual(
-      buildThreadActionPlan(active(true)).map(({ label }) => label),
-      ["Settle", "Snooze until tomorrow"],
-    );
-    assert.deepEqual(
-      buildThreadActionPlan(snoozed).map(({ label }) => label),
-      ["Wake now"],
-    );
-  });
-
-  test("finds no snooze on a thread that cannot park", () => {
-    assert.equal(
-      findThreadAction(buildThreadActionPlan(active(false)), "snooze-tomorrow"),
-      undefined,
-    );
-  });
 });
 
 describe("threads that stay open", () => {

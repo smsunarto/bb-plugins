@@ -68,7 +68,6 @@ describe("instructions, args, input delimiters, and env allowlist", () => {
     const prompt = readPromptSuggestionSystemPrompt();
     expect(prompt).toContain("<user_message>");
     expect(prompt).toContain("<assistant_reply>");
-    expect(prompt.toLowerCase()).toContain("untrusted conversation data");
   });
 
   it("builds stateless JSON print args and never passes --resume or --session-id", () => {

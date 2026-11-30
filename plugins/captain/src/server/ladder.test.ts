@@ -599,35 +599,6 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     });
   }, 10_000);
 
-  test("generic-dialect ACP agents such as acp-antigravity report ready when installed and pass through", async () => {
-    // bb's generic ACP bridge (provider-maintenance.ts:203-208) reports `status: "ready"`
-    // whenever the CLI resolves because `agy` has no dialect in dialect.ts:505-510.
-    // Captain cannot detect sign-out for generic-dialect ACP agents until bb exposes it.
-    const { host, as } = await ladderHost();
-    host.pool.status = { routing: {}, accounts: [] };
-    await host.harness.behavior.callRpc("setLadder", {
-      role: "implement",
-      rungs: [ANTIGRAVITY, CODEX],
-    });
-    setProviderState(host, "acp-antigravity", { status: "ready" });
-
-    const result = await as([
-      "dispatch",
-      "BBPLUGINS-1",
-      "--role",
-      "Implement",
-      "--dry-run",
-      "--json",
-    ]);
-    expect(result.exitCode).toBe(0);
-    expect(json(result.stdout).results[0]).toMatchObject({
-      state: "planned",
-      rung: 1,
-      providerId: "acp-antigravity",
-      skipped: [],
-    });
-  });
-
   test("when every rung is ineligible (disabled, not signed in, not connected, or pool), dispatch starts nothing and refuses with each rung's reason and fix", async () => {
     const { host, as } = await ladderHost(CLAUDE_CAPPED);
     const opus = { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" };

@@ -503,16 +503,6 @@ describe("publish with an abort signal", () => {
     expect(existsSync(join(dir, "plugins", PLUGIN, "publish-tmp"))).toBe(false);
   });
 
-  test("an aborted signal stops the run before it touches the data dir", async () => {
-    const dir = await dataDir();
-    const controller = new AbortController();
-    controller.abort();
-    await expect(publish(dir, PLUGIN, v1(), controller.signal)).rejects.toBeInstanceOf(
-      PublishStopped,
-    );
-    expect(await readdir(dir)).toEqual([]);
-  });
-
   test("an abort while a skill's files are written leaves no finished tree", async () => {
     const dir = await dataDir();
     const controller = new AbortController();

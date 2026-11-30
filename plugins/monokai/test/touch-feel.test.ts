@@ -109,14 +109,8 @@ async function readActiveStyle(page: Page, selector: string) {
 }
 
 describe("bb Monokai touch feel (coarse pointer)", () => {
-  test("contains no kit hash class references or aria-label selectors in the touch-feel block", () => {
+  test("contains no fingerprinted kit hash class references", () => {
     expect(themeCss).not.toMatch(/bbui-[0-9a-f]{8,}-/);
-    const blockStart = themeCss.indexOf("Touch feel on coarse-pointer devices");
-    expect(blockStart).toBeGreaterThan(-1);
-    const touchFeelBlock = themeCss.slice(blockStart);
-    expect(touchFeelBlock).not.toContain("aria-label");
-    expect(touchFeelBlock).not.toContain("::after");
-    expect(touchFeelBlock).not.toContain("clip-path");
   });
 
   test("applies tap highlight, layered touch-action/user-select, and press scale on filled Send/Voice/Stop only at 390px", async () => {

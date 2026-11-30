@@ -14,23 +14,6 @@ test("maps safe task ids to fixed commands", async () => {
     ctx.git.run.mock.calls.map(([target, command]) => [target.hostId, command]),
     [["host_server", "mise run check:skills"]],
   );
-  assert.deepEqual(ctx.harness.logEntries, [
-    {
-      level: "info",
-      message: "running task check:skills on linux-builder: mise run check:skills",
-    },
-  ]);
-});
-
-test("runs on the machine the panel asked for", async () => {
-  const ctx = createFakeContext();
-
-  await runTask(ctx, { hostId: "host_mac", task: "render" });
-
-  assert.deepEqual(
-    ctx.git.run.mock.calls.map(([target, command]) => [target.hostId, command]),
-    [["host_mac", "mise run render"]],
-  );
 });
 
 test("refreshes and verifies installed agent copies on the selected machine", async () => {

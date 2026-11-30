@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  type InstalledPluginRecord,
-  isUsableInstalledTarget,
-  searchInstalledPlugins,
-} from "./installed-catalog";
+import { type InstalledPluginRecord, searchInstalledPlugins } from "./installed-catalog";
 import { decodeInstalledItemId, utf8ByteLength } from "./mention-context";
 
 function installed(overrides: Partial<InstalledPluginRecord> = {}): InstalledPluginRecord {
@@ -50,14 +46,6 @@ function capability(
 }
 
 describe("Installed eligibility", () => {
-  it("accepts running CLI, skill, and agent-tool plugins", () => {
-    const cli = installed({ cliCommand: { name: "example", summary: "Run it" } });
-    const skill = installed({ capabilities: [capability("skill")] });
-    const tool = installed({ capabilities: [capability("agent-tool")] });
-
-    expect([cli, skill, tool].every((plugin) => isUsableInstalledTarget(plugin))).toBe(true);
-  });
-
   it("rejects every non-running status", () => {
     const statuses: InstalledPluginRecord["status"][] = [
       "needs-configuration",

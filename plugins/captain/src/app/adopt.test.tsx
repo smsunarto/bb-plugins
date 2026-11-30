@@ -31,11 +31,6 @@ const data = (crewOf: Record<string, string | null> = {}): AdoptData => ({
 const item = (thread: never, value: AdoptData | null) =>
   registration.item({ thread, data: value } as never);
 
-test("the action is registered for every thread menu", () => {
-  expect(registration).toMatchObject({ title: "Adopt into Captain…", icon: "UserRoundPlus" });
-  expect(registration.placement ?? "menu").toBe("menu");
-});
-
 test("hidden with no live Captain and on a Captain; disabled on crew on a task and archived", () => {
   expect(item(target(), null)).toBeNull();
   expect(item(target(), { captains: new Set(), crewOf: {} })).toBeNull();

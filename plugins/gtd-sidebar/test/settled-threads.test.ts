@@ -84,8 +84,10 @@ describe("isWithinSettledWindow", () => {
     assert.equal(isWithinSettledWindow(now + SETTLED_WINDOW_MS, now), true);
   });
 
-  it("is a day by default", () => {
-    assert.equal(SETTLED_WINDOW_MS, 24 * 60 * 60 * 1000);
+  it("defaults to a 24-hour window", () => {
+    const reference = Date.UTC(2026, 0, 2, 12, 0, 0);
+    assert.equal(isWithinSettledWindow(Date.UTC(2026, 0, 1, 12, 1, 0), reference), true);
+    assert.equal(isWithinSettledWindow(Date.UTC(2026, 0, 1, 11, 59, 0), reference), false);
   });
 });
 

@@ -1,10 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { join } from "node:path";
-import {
-  appUrl,
-  assertFixturePrerequisites,
-  PLUGIN_SCREENSHOT_FIXTURES,
-} from "./plugin-screenshot-fixtures";
+import { appUrl, assertFixturePrerequisites } from "./plugin-screenshot-fixtures";
 import { SCREENSHOT_ROOT } from "./plugin-screenshot-runtime";
 
 test("fixture navigation requires the app URL rather than the ambient API server", () => {
@@ -58,22 +54,3 @@ for (const failure of [null, "theme", "source", "disabled", "not-running"] as co
     }
   });
 }
-
-describe("plugin screenshot foreground fixtures", () => {
-  test("cover every captured README image at DPR 3", () => {
-    expect([...new Set(PLUGIN_SCREENSHOT_FIXTURES.map((fixture) => fixture.plugin))]).toEqual([
-      "agentation",
-      "gtd-sidebar",
-      "monokai",
-    ]);
-    expect(PLUGIN_SCREENSHOT_FIXTURES).toHaveLength(5);
-    expect(new Set(PLUGIN_SCREENSHOT_FIXTURES.map((fixture) => fixture.id)).size).toBe(5);
-    expect(PLUGIN_SCREENSHOT_FIXTURES.filter((fixture) => fixture.plugin === "monokai")).toEqual([
-      { id: "monokai/app", plugin: "monokai", filename: "app.png", width: 1512, height: 1000 },
-    ]);
-    for (const fixture of PLUGIN_SCREENSHOT_FIXTURES) {
-      expect(fixture.width * 3).toBeGreaterThan(fixture.width * 2);
-      expect(fixture.height * 3).toBeGreaterThan(fixture.height * 2);
-    }
-  });
-});

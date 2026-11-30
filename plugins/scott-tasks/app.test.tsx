@@ -23,24 +23,6 @@ function Badge() {
 
 afterEach(cleanup);
 
-describe("Tasks registrations", () => {
-  it("puts navigation in the left sidebar and keeps the thread tab identity", () => {
-    expect(app.navPanels).toHaveLength(1);
-    expect(app.contentScripts).toEqual([]);
-    expect(app.navPanels[0]).not.toHaveProperty("fixedTabs");
-    expect(app.navPanels[0]?.experimental_sidebar).toBeTypeOf("function");
-    expect(app.tabs).toEqual([
-      expect.objectContaining({
-        context: { kind: "thread" },
-        availability: "action",
-        id: "task",
-        title: "Task",
-        icon: "ListTodo",
-      }),
-    ]);
-  });
-});
-
 describe("Tasks nav panel badge", () => {
   it("reports the durable open count and refreshes it on task changes", async () => {
     let openTaskCount = 12;

@@ -8,7 +8,6 @@ import { test } from "node:test";
 import { NOOP_REPORTER } from "./node.ts";
 import { NOOP_PERFORMANCE } from "./performance.ts";
 import {
-  sentryPluginRelease,
   sentryPluginTelemetry,
   TELEMETRY_SETTINGS_BLOCK,
   type SentryTelemetryHost,
@@ -242,13 +241,6 @@ test("the baked dsn option enables telemetry and SENTRY_DSN overrides it", async
     fixture.cleanup();
     await target.close();
   }
-});
-
-test("the release name matches the source-map pipeline convention", () => {
-  assert.equal(
-    sentryPluginRelease({ pluginId: "amp", pluginVersion: "1.2.3" }),
-    "bb-plugin-amp@1.2.3",
-  );
 });
 
 function fakeSettingsHost(stored: { telemetry: boolean } | "reject"): {

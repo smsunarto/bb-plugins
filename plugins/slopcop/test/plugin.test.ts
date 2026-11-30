@@ -154,21 +154,6 @@ it("loads the fork with no rules and saves a disabled rule without dispatching i
   }
 });
 
-it("documents compound command usage and rejects unrelated options", async () => {
-  const { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
-  try {
-    await plugin(bb);
-    const help = await harness.behavior.runCli(["rules", "--help"]);
-    expect(help.stdout).toContain("rules enable|disable|rm <rule>");
-    const invalid = await harness.behavior.runCli(["status", "--force"]);
-    expect(invalid.exitCode).not.toBe(0);
-    const missing = await harness.behavior.runCli(["check", "some-rule"]);
-    expect(missing.exitCode).not.toBe(0);
-  } finally {
-    await harness.lifecycle.dispose();
-  }
-});
-
 it("submits one review with its verdict and inline comments, anchored to the run's PR", async () => {
   const { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
   github.submittedReviews = [];

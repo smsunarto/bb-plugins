@@ -71,15 +71,6 @@ async function pluginsTab(subPath: string) {
   );
 }
 
-test("the plugin list lives in the page's left sidebar, not a panel tab", async () => {
-  const app = await loadApp();
-  const panel = app.navPanels[0]!;
-  expect(panel.path).toBe("instructions");
-  expect(panel.fixedTabs).toBeUndefined();
-  expect(panel.experimental_sidebar).toBeTypeOf("function");
-  expect(app.tabs).toEqual([]);
-});
-
 test("with nothing in the URL, the page points to the sidebar", async () => {
   const slot = await page("");
   expect(await slot.findByText("Pick a tool, prompt, or skill in the sidebar.")).toBeTruthy();

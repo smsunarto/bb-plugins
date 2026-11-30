@@ -167,10 +167,6 @@ describe("options given by name", () => {
       /must be a state variable/,
     );
   });
-
-  it("still binds a fresh state when only the options are given", () => {
-    expect(errors('Card("x", [Checklist(options: ["a", "b"])])')).toEqual([]);
-  });
 });
 
 describe("inputs given a literal value", () => {

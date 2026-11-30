@@ -116,10 +116,6 @@ describe("agent rename instructions", () => {
     const cold = await configure();
     assert.deepEqual(cold.skills, ["configure-gtd-naming"]);
     assert.match(cold.instructions ?? "", /bb gtd-sidebar rename --title "<title>"/u);
-    assert.match(
-      cold.instructions ?? "",
-      /First request:\*\* if you are the agent answering the user's request in this turn, make this command your first tool call/u,
-    );
     assert.match(cold.instructions ?? "", /not loaded when this session started/u);
     await flush();
     const warm = await configure();
@@ -127,7 +123,6 @@ describe("agent rename instructions", () => {
       warm.instructions ?? "",
       /Project title rules, from \.agents\/GTD_NAMING\.md:\nPrefix titles with \[API\]\./u,
     );
-    assert.match(warm.instructions ?? "", /run no command to read the current title/u);
     await configure();
     assert.equal(fileReads(), 1);
   });

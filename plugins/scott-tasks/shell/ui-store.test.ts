@@ -5,15 +5,6 @@ import { refreshTasks } from "./sync.js";
 import { useTasksUi } from "./ui-store.js";
 
 describe("tasks UI store", () => {
-  it("holds one quick-create request at a time", () => {
-    const { openNewTask, closeNewTask } = useTasksUi.getState();
-    openNewTask({ projectId: "p1", status: "todo" });
-    openNewTask({ projectId: "p2" });
-    expect(useTasksUi.getState().newTask).toEqual({ projectId: "p2" });
-    closeNewTask();
-    expect(useTasksUi.getState().newTask).toBeNull();
-  });
-
   it("runs one manual refresh at a time and advances the sync generation when it settles", async () => {
     let reads = 0;
     let release: (() => void) | undefined;

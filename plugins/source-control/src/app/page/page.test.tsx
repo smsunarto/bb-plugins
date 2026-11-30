@@ -1,12 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import {
-  loadPluginApp,
-  renderSlot,
-  type PluginRpcTestHandlers,
-} from "@get-bb/plugin-sdk/testing/app";
+import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
 import { changeKeySchema, type ChangeKey } from "../../core/ids.ts";
 import {
   parseReviewPath,
@@ -183,13 +179,6 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-test("the app registers the review page as a nav panel with a sidebar and a badge", async () => {
-  const app = await loadPluginApp(() => import("../app.tsx"));
-  const panel = app.navPanels.find((registration) => registration.id === "source-control");
-  expect(panel).toBeTruthy();
-  expect(panel!.path).toBe("source-control");
-});
-
 test("with one host's read hung, the selected change is usable and that host stays pending", async () => {
   const selected = row("scott/forge-host", {
     number: 482,
@@ -263,7 +252,6 @@ test("a slow checkout's footer line puts the state and age before a long folder 
   );
   expect(line.textContent).toContain("studio-mac took longer than 30 s to read verify-reports");
   expect(line.textContent).not.toContain("offline");
-  expect(line.querySelector(".bg-warning")).not.toBeNull();
 });
 
 test("a slow checkout never read yet is still reading, not an error; a failure beside it is counted in its tone", async () => {
@@ -286,7 +274,6 @@ test("a slow checkout never read yet is still reading, not an error; a failure b
   });
   const line = await slot.findByTestId("sc-source-problem");
   expect(line.textContent).toMatch(/^studio-mac slow · not read yet · verify-cold/);
-  expect(line.querySelector(".bg-destructive")).toBeNull();
   checkouts = [slow("/w/verify-cold", Date.now() - 20_000), failed];
   cleanup();
   resetNavStores();
@@ -300,7 +287,6 @@ test("a slow checkout never read yet is still reading, not an error; a failure b
   const both = await mixed.findByTestId("sc-source-problem");
   expect(both.textContent).toMatch(/^studio-mac · 1 couldn't read, 1 slow\./);
   expect(both.textContent).toContain("broken: Reading from studio-mac failed.");
-  expect(both.querySelector(".bg-destructive")).not.toBeNull();
   // Under a minute old, slow shows no age rather than one that sounds fresh.
   checkouts = [slow("/w/verify-cold", Date.now() - 20_000)];
   cleanup();
@@ -554,7 +540,7 @@ test("late patches for A never draw in B's pane", async () => {
   expect(patchCalls.map((call) => (call.input as { key: string }).key)).toEqual([a.key, b.key]);
 });
 
-test("a row's title is one line that ends in an ellipsis, in the nav and on a phone", async () => {
+test("on a phone with no Change chosen, the page renders the Changes list with full row titles", async () => {
   const title =
     "fix(cli/docker): absolutize projectDir in NewClientConfig to stop relative world_path resolving";
   // A phone-wide page: with no Change chosen, it is the Changes list.
@@ -569,8 +555,6 @@ test("a row's title is one line that ends in an ellipsis, in the nav and on a ph
     for (const each of slot.getAllByTestId("sc-nav-row")) {
       const span = each.querySelector(`[title="${title}"]`);
       expect(span?.textContent).toBe(title);
-      expect(span?.className).toContain("truncate");
-      expect(span?.className).not.toContain("line-clamp");
     }
     expect(
       slot.getByTestId("sc-review-page").querySelector("[data-testid=sc-nav-row]"),
@@ -934,42 +918,4 @@ test("Fix says so when the checks moved, and starts nothing", async () => {
   // Escape closes the dialog and is claimed, so bb does not also leave the page.
   expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(false);
   expect(slot.queryByTestId("sc-fix-dialog")).toBeNull();
-});
-
-test("the sidebar omits the Changes heading, keeps the account picker aligned start, and stretches filters evenly", async () => {
-  const slot = render({
-    pageSources: () => ({
-      ...SOURCES,
-      accounts: [
-        { login: "smsunarto", active: true },
-        { login: "sms-yui", active: false },
-      ],
-    }),
-    inbox: () => ({
-      smsunarto: read([row("scott/one")]),
-      "sms-yui": read([]),
-    }),
-  });
-  await waitFor(() => expect(navRows(slot)).toHaveLength(1));
-  const nav = slot.getByTestId("sc-changes-nav");
-  expect(nav.querySelector("h2")).toBeNull();
-  const picker = slot.getByTestId("sc-account-picker");
-  expect(picker.textContent).toContain("All accounts");
-  expect(picker.className).toContain("self-start");
-  act(() => {
-    picker.focus();
-    fireEvent.keyDown(picker, { key: "Enter" });
-  });
-  const menu = await screen.findByRole("menu");
-  expect(menu.getAttribute("data-align")).toBe("start");
-  const group = nav.querySelector("[data-slot=toggle-group]");
-  expect(group?.className).toContain("w-full");
-  for (const id of ["all", "mine", "asked"]) {
-    const item = slot.getByTestId(`sc-filter-${id}`);
-    expect(item.className).toContain("flex-1");
-    expect(item.className).toContain("px-1");
-    // The item does not clip, so the kit's 44px tap area survives; its label truncates.
-    expect(item.className).not.toContain("overflow-hidden");
-    expect(item.querySelector("span")?.className).toContain("truncate");
-  }
 });

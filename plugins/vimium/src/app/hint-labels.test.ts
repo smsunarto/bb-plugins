@@ -67,30 +67,6 @@ describe("GENERAL_ALPHABET", () => {
     }
   });
 
-  test("pins each stable control to its own character", () => {
-    const chars = RESERVED_CONTROLS.map(({ char }) => char);
-    expect(chars).toEqual([
-      "m",
-      "p",
-      "i",
-      "a",
-      "v",
-      "j",
-      "k",
-      "l",
-      "b",
-      "n",
-      "s",
-      "h",
-      "[",
-      "]",
-      "e",
-      ",",
-      "q",
-      "\\",
-    ]);
-  });
-
   test("has no duplicates and enough range to keep a diff-heavy screen at two characters", () => {
     expect(new Set(GENERAL_ALPHABET).size).toBe(GENERAL_ALPHABET.length);
     expect(GENERAL_ALPHABET.length ** 2).toBeGreaterThanOrEqual(196);

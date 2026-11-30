@@ -208,8 +208,8 @@ describe("ShipLinksCard behavior in ship-ask banner", () => {
     ]);
   });
 
-  test("uses GitPullRequest icon for PR ask even when preview is null (unavailable snapshot)", async () => {
-    const slot = renderShipBanner({
+  test("shows GitHub heading (not GitHub compare) for PR ask even when preview is null (unavailable snapshot)", async () => {
+    const prSlot = renderShipBanner({
       summary: null,
       itemOverrides: { shipPath: "pr" },
       links: {
@@ -226,9 +226,32 @@ describe("ShipLinksCard behavior in ship-ask banner", () => {
       },
     });
 
-    const scLink = await slot.findByTestId("ship-source-control-link");
-    expect(scLink.querySelector('[data-icon="GitPullRequest"]')).not.toBeNull();
-    expect(scLink.querySelector('[data-icon="GitBranch"]')).toBeNull();
+    const prLink = await prSlot.findByTestId("ship-source-control-link");
+    expect(prLink.textContent).toContain("GitHub");
+    expect(prLink.textContent).not.toContain("GitHub compare");
+    expect(prLink.textContent).toContain("PR #297");
+    cleanup();
+
+    const directSlot = renderShipBanner({
+      summary: null,
+      itemOverrides: { shipPath: "direct" },
+      links: {
+        sourceControl: {
+          kind: "external",
+          href: `https://github.com/smsunarto/bb-plugins/compare/main...${HEAD}`,
+          label: `main...${HEAD.slice(0, 7)}`,
+        },
+        review: {
+          kind: "task",
+          taskKey: "BBP-185",
+          href: "/plugins/scott-tasks/tasks/task/BBP-185",
+        },
+      },
+    });
+
+    const directLink = await directSlot.findByTestId("ship-source-control-link");
+    expect(directLink.textContent).toContain("GitHub compare");
+    expect(directLink.textContent).toContain(`main...${HEAD.slice(0, 7)}`);
   });
 
   test("omits review link when null and hides whole card when both links are null", async () => {

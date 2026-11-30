@@ -28,7 +28,6 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT_PATH = resolve(HERE, "../../skills/captain-ship/scripts/direct-ship.mjs");
-const SKILL_PATH = resolve(HERE, "../../skills/captain-ship/SKILL.md");
 
 const REPO_SLUG = "smsunarto/demo-repo";
 const roots: string[] = [];
@@ -390,21 +389,7 @@ function setupScratchRepo() {
 // single cases took up to 3s at load 25 and up to 19s at load 70, past vitest's 5s default.
 // The file-level timeout keeps them passing under load without raising the suite-wide default.
 describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
-  test("SKILL.md documents script, status table, caveats, and buildRepoUrl constructs GitHub URLs from --repo alone", () => {
-    const skill = readFileSync(SKILL_PATH, "utf8");
-    expect(skill).toContain("<skill-dir>/scripts/direct-ship.mjs");
-    expect(skill).toContain("status: stale-clone");
-    expect(skill).toContain("status: target-moved");
-    expect(skill).toContain("status: landing-uncertain");
-    expect(skill).toContain("status: partially-cleaned");
-    expect(skill).toContain("replacing any existing `Repo:` lines");
-    expect(skill).toContain("machine git credentials");
-    expect(skill).toContain("stop after `status: ready`");
-    expect(skill).toContain("never trust `<workdir>/bare.git` or `<workdir>/checks`");
-    expect(skill).toContain("every script exit (not signal kills)");
-    expect(skill).toContain("Crew or target branch moved after `clone`");
-    expect(skill).toContain("from outside `<workdir>`");
-
+  test("buildRepoUrl constructs GitHub URLs from --repo alone", () => {
     expect(buildRepoUrl("smsunarto/bb-plugins")).toBe(
       "https://github.com/smsunarto/bb-plugins.git",
     );

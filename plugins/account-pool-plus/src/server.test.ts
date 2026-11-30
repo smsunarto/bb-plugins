@@ -294,7 +294,6 @@ async function createFixture(args: {
   source?: "api-key" | "oauth";
   apiKey?: string;
   priority?: number;
-  beforePlugin?: (host: Fixture["host"]) => void;
 }): Promise<Fixture> {
   const dataDir = await mkdtemp(path.join(tmpdir(), "bb-account-pool-"));
   const host = createFakePluginHost({
@@ -312,7 +311,6 @@ async function createFixture(args: {
     usageUrl: "data:application/json,{}",
     ...pluginOptions,
   });
-  args.beforePlugin?.(host);
   await plugin(host.bb);
   const accountMetadata =
     args.source === "oauth"
@@ -6865,16 +6863,8 @@ it("drains a streamed response before disposing the owned transport", async () =
     response.end("last");
   });
   cleanups.push(upstream.close);
-  const hooks: Array<() => void | Promise<void>> = [];
   const fixture = await createFixture({
     upstreamUrl: upstream.url,
-    beforePlugin(host) {
-      const register = host.bb.onDispose.bind(host.bb);
-      vi.spyOn(host.bb, "onDispose").mockImplementation((hook) => {
-        hooks.push(hook);
-        register(hook);
-      });
-    },
   });
   const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
     headers: authHeaders(fixture.key),
@@ -6883,8 +6873,6 @@ it("drains a streamed response before disposing the owned transport", async () =
   const reader = response.body?.getReader();
   if (reader === undefined) throw new Error("Expected a stream");
   expect(new TextDecoder().decode((await reader.read()).value)).toBe("first");
-  const disposeTransport = hooks[0];
-  if (disposeTransport === undefined) throw new Error("Expected transport disposal");
   const tail = reader.read().then(
     (result) => ({
       kind: "chunk",
@@ -6892,13 +6880,26 @@ it("drains a streamed response before disposing the owned transport", async () =
     }),
     () => ({ kind: "error", text: "" }),
   );
-  const disposing = disposeTransport();
+  let disposed = false;
+  const disposing = (async () => {
+    await fixture.host.harness.lifecycle.dispose();
+    disposed = true;
+  })();
   try {
+    await vi.waitFor(async () => {
+      const rejected = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+        headers: authHeaders(fixture.key),
+        body: "{}",
+      });
+      expect(rejected.status).toBe(503);
+    });
     await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(disposed).toBe(false);
     finish.resolve();
     expect(await tail).toEqual({ kind: "chunk", text: "last" });
     expect((await reader.read()).done).toBe(true);
     await disposing;
+    expect(disposed).toBe(true);
   } finally {
     finish.resolve();
     await reader.cancel().catch(() => undefined);

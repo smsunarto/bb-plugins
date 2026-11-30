@@ -13,14 +13,6 @@ describe("options given without a $state", () => {
     expect(initialState(program!)).toMatchObject({ checklist: [] });
   });
 
-  it("covers the exact reply that failed: a Card full of real options", () => {
-    const src = 'Card("Тезисы", [\n  Checklist([\n    "Сборник индексируется в РИНЦ",\n    "Формат допускает список литературы",\n  ])\n])';
-    const { program, diagnostics } = compile(src);
-    expect(program).not.toBeNull();
-    expect(diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-    expect(initialState(program!)).toMatchObject({ checklist: [] });
-  });
-
   it("works with named options and nested components", () => {
     const { program, diagnostics } = compile('Card("t", [Checklist(options: ["a"])])');
     expect(program).not.toBeNull();

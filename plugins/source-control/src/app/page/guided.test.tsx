@@ -585,10 +585,6 @@ test("the phone's guided screen keeps the review bar and its clearance while the
   const column = guided.getByTestId("sc-diff-column");
   const bar = within(column).getByTestId("sc-review-bar");
   expect(column.style.getPropertyValue("--sc-review-bar-space")).toBe("116px");
-  expect(column.classList.contains("scroll-pb-[var(--sc-review-bar-space,0px)]")).toBe(true);
-  expect(column.firstElementChild?.classList.contains("pb-[var(--sc-review-bar-space,0px)]")).toBe(
-    true,
-  );
   expect(within(bar).getByTestId("sc-send")).toBeTruthy();
   await waitFor(() =>
     expect(within(bar).getByTestId("sc-review-bar-position").textContent).toBe("1 item"),

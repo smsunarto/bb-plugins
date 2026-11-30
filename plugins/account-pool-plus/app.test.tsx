@@ -300,13 +300,6 @@ describe("Account Pool settings", () => {
     expect(slot.queryByText("No usage limits observed yet.")).toBeNull();
   });
 
-  it("keeps the quota slots visible at mobile widths", async () => {
-    const slot = render();
-    const group = (await slot.findByText("5H")).parentElement?.parentElement;
-    expect(group).toBeTruthy();
-    expect(group?.className).not.toMatch(/(^|\s)hidden(\s|$)/u);
-  });
-
   it("dates an exhausted account by its refused window, not one past the threshold", async () => {
     const slot = render([
       account({

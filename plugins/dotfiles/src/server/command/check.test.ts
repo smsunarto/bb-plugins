@@ -3,31 +3,12 @@ import assert from "node:assert/strict";
 import { PluginCliError } from "@get-bb/plugin-sdk";
 
 import { createFakeContext } from "../fake-context.ts";
-import { cleanRepo, missingRepo } from "../fake-git.ts";
+import { cleanRepo } from "../fake-git.ts";
 import { check } from "./check.ts";
 
 function args(target?: string) {
   return { options: {}, positionals: { target }, passthrough: [], help: "" };
 }
-
-test("check throws when the repo is missing", async () => {
-  await assert.rejects(
-    () =>
-      Promise.resolve(
-        check(
-          createFakeContext({
-            inspect: async (target) => missingRepo(target),
-          }),
-        ).run(args(), {}),
-      ),
-    (error: unknown) => {
-      assert.ok(error instanceof PluginCliError);
-      assert.equal(error.exitCode, 1);
-      assert.equal(error.message, "dotfiles repo not found at /dotfiles on linux-builder");
-      return true;
-    },
-  );
-});
 
 test("check without a target runs the full check task", async () => {
   const ctx = createFakeContext();

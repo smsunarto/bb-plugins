@@ -165,12 +165,9 @@ test("an access ask's link is its primary button, showing the host it opens", as
     "Remind me later",
     "Other…",
   ]);
-  expect(link.className).toContain("bg-(--foreground)");
   expect(link.getAttribute("aria-keyshortcuts")).toBe("O");
   expect(link.getAttribute("aria-description")).toBe("Opens linear.app");
   const done = slot.getByRole("button", { name: "Done Recommended" });
-  // The recommended answer keeps its star and number, but is no longer the filled button.
-  expect(done.className).not.toContain("bg-(--foreground)");
   expect(done.getAttribute("aria-keyshortcuts")).toBe("1");
   expect(slot.getByRole("button", { name: "Can't now" }).getAttribute("aria-keyshortcuts")).toBe(
     "2",
@@ -236,9 +233,6 @@ test("an access ask without a link keeps its first option as the primary button"
   const { slot } = render({ asks: [plainAccess as QueueItem] });
   const card = await slot.findByTestId("captain-needs-you");
   expect(buttonNames(card)).toEqual(["DoneRecommended", "Can't now", "Remind me later", "Other…"]);
-  expect(slot.getByRole("button", { name: "Done Recommended" }).className).toContain(
-    "bg-(--foreground)",
-  );
 });
 
 test("a blocker note's link comes before Dismiss", async () => {
@@ -618,7 +612,7 @@ test("a link labelled like an answer still renders both buttons, with distinct k
   expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
 });
 
-test("a long look-alike host clips from the left, so its end and TLD always show", async () => {
+test("a long look-alike host renders its full host text and title tooltip", async () => {
   const ask = {
     ...signIn,
     link: {
@@ -629,13 +623,7 @@ test("a long look-alike host clips from the left, so its end and TLD always show
   const { slot } = render({ asks: [ask] });
   await slot.findByTestId("captain-needs-you");
   const chip = document.querySelector<HTMLElement>("[data-captain-link-host]")!;
-  // One run of text: clipping at its start drops the subdomains before the domain.
   expect(chip.textContent).toBe("linear.app.accounts-signin.verify.example-evil.com");
-  expect(chip.children).toHaveLength(1);
-  expect(chip.className).toContain("[direction:rtl]");
-  expect(chip.className).toContain("truncate");
-  expect(chip.className).not.toContain("shrink-0");
-  expect(chip.className).toContain("max-w-[60%]");
   expect(chip.getAttribute("title")).toBe("linear.app.accounts-signin.verify.example-evil.com");
 });
 

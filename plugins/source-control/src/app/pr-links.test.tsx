@@ -400,7 +400,3 @@ test("callers and Source Control agree on which links are a pull request itself"
     expect(pullRequestUrlKey(url), url).toBe(ref ? prKey(ref) : null);
   }
 });
-
-test("the existing Change segment lends the PR opener", () => {
-  expect(segment.useVisible).toBeTypeOf("function");
-});

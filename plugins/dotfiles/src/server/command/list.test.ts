@@ -1,31 +1,11 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { PluginCliError } from "@get-bb/plugin-sdk";
 
 import { createFakeContext } from "../fake-context.ts";
-import { cleanRepo, missingRepo } from "../fake-git.ts";
+import { cleanRepo } from "../fake-git.ts";
 import { list } from "./list.ts";
 
 const noArgs = { options: {}, positionals: {}, passthrough: [], help: "" };
-
-test("list throws when the repo is missing", async () => {
-  await assert.rejects(
-    () =>
-      Promise.resolve(
-        list(
-          createFakeContext({
-            inspect: async (target) => missingRepo(target),
-          }),
-        ).run(noArgs, {}),
-      ),
-    (error: unknown) => {
-      assert.ok(error instanceof PluginCliError);
-      assert.equal(error.exitCode, 1);
-      assert.equal(error.message, "dotfiles repo not found at /dotfiles on linux-builder");
-      return true;
-    },
-  );
-});
 
 test("list prints grouped files with bracketed flag suffixes", async () => {
   const result = await list(

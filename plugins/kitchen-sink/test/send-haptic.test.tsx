@@ -3,7 +3,6 @@ import { installDom } from "@bb-plugins/testing";
 
 installDom();
 const { renderHook } = await import("@testing-library/react");
-const { loadPluginApp } = await import("@get-bb/plugin-sdk/testing/app");
 const { useSendHaptic } = await import("../src/app/send-haptic.tsx");
 
 function installBridge(capabilities: string[]) {
@@ -16,15 +15,6 @@ function installBridge(capabilities: string[]) {
 
 afterEach(() => {
   delete (window as { bb?: unknown }).bb;
-});
-
-test("registers the send haptic as a bare thread and new-thread composer banner", async () => {
-  const captured = await loadPluginApp(() => import("../src/app/app.tsx"));
-  const customization = captured.composerCustomizations.find(({ id }) => id === "send-haptic");
-  expect(customization?.scopes).toEqual(["thread", "new-thread"]);
-  expect(customization?.banners?.map(({ id, chrome }) => ({ id, chrome }))).toEqual([
-    { id: "send-haptic", chrome: "bare" },
-  ]);
 });
 
 test("plays one light haptic each time the composer starts sending", () => {

@@ -75,17 +75,6 @@ function turnRows(
 }
 
 describe("bb captain post", () => {
-  test("--help names the three kinds and needs no option or task", async () => {
-    const { as } = await setup();
-    const help = await as(["post", "--help"]);
-    const text = `${help.stdout ?? ""}${help.stderr ?? ""}`;
-    expect(text).toContain("answer");
-    expect(text).toContain("result");
-    expect(text).toContain("blocker");
-    expect(text).toContain("--task");
-    expect(text).not.toContain("--option");
-  });
-
   test("posts one answer, one result and one blocker, with no --option and no --task", async () => {
     const { as, banner } = await setup();
     const answer = await as(post("answer", "Tasks reads use one index", "--detail", "**Why**: …"));

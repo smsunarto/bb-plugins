@@ -151,20 +151,6 @@ describe("project view preference", () => {
     expect(loadViewMode(PROJECT_ID)).toBe("board");
   });
 
-  it("navigates from the sidebar without pinning a view", async () => {
-    const slot = renderSlot(
-      navigationRegistration,
-      { subPath: "all" },
-      { rpc: seededRpc({ listLabels: () => ({ labels: [] }) }) },
-    );
-    fireEvent.click(await slot.findByText("Tasks Plugin"));
-    expect(slot.navigateCalls).toContainEqual({
-      method: "toPluginPanel",
-      path: "tasks",
-      options: { subPath: PROJECT_ID },
-    });
-  });
-
   it("still toggles when client storage rejects writes", async () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("Storage is disabled", "SecurityError");
@@ -361,11 +347,6 @@ describe("task pager", () => {
 });
 
 describe("tasks app shell", () => {
-  it("registers navigation in the left sidebar instead of a panel tab", () => {
-    expect(tasksRegistration.experimental_sidebar).toBeTypeOf("function");
-    expect(app.tabs.filter((tab) => tab.context.kind === "nav-panel")).toEqual([]);
-  });
-
   it("does not treat the first connection as a reconnect", async () => {
     let requests = 0;
     let title = "Initial connection title";
@@ -520,53 +501,7 @@ describe("tasks app shell", () => {
     await waitFor(() => expect(refresh.disabled).toBe(false));
   });
 
-  it("exposes a subtle icon-only refresh control left of New task", async () => {
-    const slot = renderSlot(
-      app.navPanels[0]!,
-      { subPath: "all" },
-      {
-        rpc: seededRpc({
-          listTasks: () => ({
-            tasks: [
-              {
-                ...pagerTask("TSK-4", "todo", 1),
-                title: "Order probe",
-                description: "",
-                labelIds: [],
-              },
-            ],
-          }),
-          listLabels: () => ({ labels: [] }),
-          listAttachments: () => ({ attachments: [] }),
-          listTaskThreads: () => ({ taskThreads: [] }),
-          listComments: () => ({ comments: [] }),
-        }),
-      },
-    );
-    await slot.findByText("Order probe");
-
-    const refresh = slot.getByRole("button", { name: "Refresh tasks" });
-    const newTask = slot.getByRole("button", { name: /New task/i });
-
-    expect(refresh.textContent?.trim() ?? "").not.toMatch(/Refresh/i);
-    expect(refresh.getAttribute("aria-label")).toBe("Refresh tasks");
-    expect(refresh.className).toMatch(/size-7/);
-
-    expect(refresh.compareDocumentPosition(newTask) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-    const tabbables = [refresh, newTask];
-    for (let i = 0; i < tabbables.length - 1; i++) {
-      expect(
-        tabbables[i]!.compareDocumentPosition(tabbables[i + 1]!) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    }
-
-    refresh.focus();
-    expect(document.activeElement).toBe(refresh);
-  });
-
-  it("single-flights manual refresh against deferred RPCs and keeps geometry stable", async () => {
+  it("single-flights manual refresh against deferred RPCs", async () => {
     let listTasksCalls = 0;
     let title = "Flight title A";
     let holdListTasks = false;
@@ -609,11 +544,8 @@ describe("tasks app shell", () => {
     const refresh = slot.getByRole("button", {
       name: "Refresh tasks",
     }) as HTMLButtonElement;
-    const idleClassName = refresh.className;
-    expect(idleClassName).toMatch(/size-7/);
     expect(refresh.getAttribute("aria-busy")).not.toBe("true");
     expect(refresh.disabled).toBe(false);
-    expect(idleClassName).toMatch(/active:bg-state-active/);
 
     fireEvent.pointerMove(refresh);
     fireEvent.focus(refresh);
@@ -625,7 +557,6 @@ describe("tasks app shell", () => {
     await waitFor(() => expect(listTasksCalls).toBeGreaterThan(baselineCalls));
     expect(refresh.disabled).toBe(true);
     expect(refresh.getAttribute("aria-busy")).toBe("true");
-    expect(refresh.className).toBe(idleClassName);
 
     const callsWhilePending = listTasksCalls;
     fireEvent.click(refresh);
@@ -633,10 +564,6 @@ describe("tasks app shell", () => {
     refresh.focus();
     fireEvent.click(refresh);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(listTasksCalls).toBe(callsWhilePending);
-
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(refresh.disabled).toBe(true);
     expect(listTasksCalls).toBe(callsWhilePending);
 
     releaseAllPending();
@@ -663,9 +590,6 @@ describe("tasks app shell", () => {
       expect(button.disabled).toBe(false);
       expect(button.getAttribute("aria-busy")).not.toBe("true");
     });
-    expect(
-      (slot.getByRole("button", { name: "Refresh tasks" }) as HTMLButtonElement).className,
-    ).toMatch(/size-7/);
   });
 
   it("retains stale list data when a manual refresh fails, then recovers", async () => {

@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  AGENTATION_THEME_STORAGE_KEY,
-  oppositeTheme,
-  seedAgentationThemeDefault,
-} from "../lib/theme.ts";
+import { AGENTATION_THEME_STORAGE_KEY, seedAgentationThemeDefault } from "../lib/theme.ts";
 
 function memoryStorage(initial?: string) {
   const values = new Map<string, string>();
@@ -25,11 +21,6 @@ function memoryStorage(initial?: string) {
     },
   };
 }
-
-test("the Agentation default is opposite the resolved bb theme", () => {
-  assert.equal(oppositeTheme(true), "light");
-  assert.equal(oppositeTheme(false), "dark");
-});
 
 test("a dark bb theme seeds a light Agentation default", () => {
   const storage = memoryStorage();

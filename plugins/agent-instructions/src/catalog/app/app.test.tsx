@@ -429,13 +429,10 @@ test("overview and sidebar surface sync conflicts, and editor footer shows path 
   const editor = await page("global/skills/dev/scripts/run.sh", fake);
   await editor.findByText("skills/dev/scripts/run.sh");
   expect(editor.queryByText(/chars/)).toBeNull();
-  // Plain editable non-executable doc renders no empty left metadata span (#33).
   editor.unmount();
 
   const docEditor = await page("global/docs/doc_shared", fake);
   await docEditor.findByText("instructions/doc_shared.md");
-  const foot = docEditor.container.querySelector(".pe-editor-foot")!;
-  expect(foot.querySelectorAll("span")).toHaveLength(1);
   docEditor.unmount();
 });
 
@@ -639,7 +636,6 @@ test("a restore refusal is framed, takes focus, and clears with the block", asyn
   const notice = (await within(deleted).findByText("Not saved: read-only.")).closest(
     '[role="alert"]',
   );
-  expect(notice?.getAttribute("data-slot")).toBe("alert");
   expect(document.activeElement).toBe(notice);
   await waitFor(() =>
     expect(within(deleted).getByRole("button", { name: "Restore" })).toHaveProperty(

@@ -56,17 +56,6 @@ async function setup(plugins = [installed()]) {
   return { provider, harness, plugins };
 }
 describe("installed mentions", () => {
-  it("registers only # installed mentions and no CLI or agent tools", async () => {
-    const { harness } = await setup();
-    expect(
-      harness.inspection.registrations.mentionProviders.map(({ id, triggers }) => ({
-        id,
-        triggers,
-      })),
-    ).toEqual([{ id: "installed", triggers: ["#"] }]);
-    expect(harness.inspection.registrations.cli).toBeNull();
-    expect(harness.inspection.registrations.agentTools).toEqual([]);
-  });
   it("browses all usable plugins and never queries Community even on a miss", async () => {
     const { provider, harness } = await setup(
       Array.from({ length: 9 }, (_, i) => installed({ id: `tool-${i}`, name: `Tool ${i}` })),

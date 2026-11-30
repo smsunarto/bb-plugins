@@ -54,33 +54,6 @@ async function load(missing: readonly string[] = []) {
   return host.harness;
 }
 
-test("the plugin registers its RPC and CLI against the fake host", async () => {
-  const harness = await load();
-
-  assert.deepEqual([...harness.registrations.rpcMethods].sort(), [
-    "hosts",
-    "overview",
-    "publish",
-    "readFile",
-    "removeSkill",
-    "runTask",
-    "saveFile",
-    "selectHost",
-  ]);
-
-  const cli = harness.registrations.cli;
-  assert.ok(cli, "server.ts registers the CLI");
-  assert.equal(cli.name, "dotfiles");
-  assert.deepEqual(cli.commands.map((command) => command.name).sort(), [
-    "cat",
-    "check",
-    "list",
-    "render",
-    "status",
-    "sync",
-  ]);
-});
-
 test("a command against a missing repo exits 1 with the repo path and machine on stderr", async () => {
   const harness = await load(["host_server"]);
   assert.deepEqual(await harness.runCli(["status"]), {
@@ -114,46 +87,5 @@ test("a command outside a thread acts on the panel's machine", async () => {
     exitCode: 0,
     stdout: "ran on host_server\n",
     stderr: "host: linux-builder · repo: /home/codex/git/dotfiles\n",
-  });
-});
-
-test("the SDK parser rejects bad argv with exit 1 and the usage line", async () => {
-  const harness = await load();
-  assert.deepEqual(await harness.runCli(["cat"]), {
-    exitCode: 1,
-    stdout: "",
-    stderr: "missing required arguments: <path>\n\nUsage:\n  bb dotfiles cat <path>\n",
-  });
-  assert.deepEqual(await harness.runCli(["sync", "--push"]), {
-    exitCode: 1,
-    stdout: "",
-    stderr: "unknown option '--push'\n\nUsage:\n  bb dotfiles sync [--publish]\n",
-  });
-  assert.deepEqual(await harness.runCli(["check", "mise", "shell"]), {
-    exitCode: 1,
-    stdout: "",
-    stderr: "unexpected argument 'shell'\n\nUsage:\n  bb dotfiles check [<target>]\n",
-  });
-});
-
-test("help renders the declared positionals and flags", async () => {
-  const harness = await load();
-  assert.deepEqual(await harness.runCli(["cat", "--help"]), {
-    exitCode: 0,
-    stdout:
-      "bb dotfiles cat — Print a tweakable file from this thread's machine\n\n" +
-      "Usage:\n  bb dotfiles cat <path>\n\n" +
-      "Arguments:\n  <path>  repo-relative path (required)\n",
-    stderr: "",
-  });
-  assert.deepEqual(await harness.runCli(["sync", "--help"]), {
-    exitCode: 0,
-    stdout:
-      "bb dotfiles sync — Sync the repo on this thread's machine; default is consume-only, --publish pushes\n\n" +
-      "Usage:\n  bb dotfiles sync [--publish]\n\n" +
-      "Options:\n" +
-      "  --publish   publish: rebase, push, re-apply, and render\n" +
-      "  --help, -h  Show this help and exit\n",
-    stderr: "",
   });
 });

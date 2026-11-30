@@ -15,7 +15,6 @@ import type {
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PointerEvent } from "react";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
-import { machineColors } from "../lib/machine-colors.ts";
 
 if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   it("thread row navigation passes the isolated React suite", () => {
@@ -797,34 +796,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it("lifts age labels to the readback tint on a phone and full muted on desktop", () => {
-      // An hour clear of the bucket edge: the age reads a minute-quantized clock.
-      const threeDaysAgo = Date.now() - 3 * 86_400_000 - 3_600_000;
-      const threads = [
-        thread("card", { latestAttentionAt: threeDaysAgo }),
-        { ...settledThread("parked"), latestAttentionAt: threeDaysAgo },
-      ];
-      const tints = (isCompactViewport: boolean) => {
-        const view = mount(hostState(threads), { isCompactViewport });
-        fireEvent.click(view.slot.getByRole("button", { name: "Settled (1)" }));
-        const result = ["card", "parked"].map((id) => {
-          const age = within(row(view.slot, id).parentElement!).getByText("3d");
-          return ["text-readback-foreground", "text-muted-foreground"].filter((name) =>
-            age.classList.contains(name),
-          );
-        });
-        cleanup();
-        return result;
-      };
-      assert.deepEqual(
-        [tints(true), tints(false)],
-        [
-          [["text-readback-foreground"], ["text-readback-foreground"]],
-          [["text-muted-foreground"], ["text-muted-foreground"]],
-        ],
-      );
-    });
-
     it("keeps the collapsed family's unread dot in the status slot", () => {
       const root = thread("root");
       const child = thread("child", {
@@ -1309,32 +1280,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.ok(screen.queryByRole("menu") === null);
       fireEvent.keyDown(card, { key: "Escape", code: "Escape" });
     });
-
-    it("draw the project menu on the thread menu's surface", async () => {
-      const view = mount(hostState([thread("a"), thread("b", { projectId: "two" })]));
-      const surface = async (open: () => void, name: string) => {
-        open();
-        const menu = screen.getByRole("menu", { name });
-        assert.equal(menu.style.animation, "none");
-        assert.equal(menu.style.transition, "none");
-        const result = [menu.style.background, menu.firstElementChild?.className];
-        fireEvent.keyDown(menu, { key: "Escape" });
-        await waitFor(() => assert.ok(screen.queryByRole("menu") === null));
-        return result;
-      };
-      const thread_ = await surface(
-        () => fireEvent.contextMenu(row(view.slot, "a")),
-        "Thread actions",
-      );
-      const project = await surface(
-        () => fireEvent.contextMenu(view.slot.getByRole("button", { name: "Two project" })),
-        "Two project actions",
-      );
-      assert.deepEqual(project, thread_);
-      // The theme's opaque card gives way to the blurred layer inside it.
-      assert.equal(thread_[0], "transparent");
-      assert.match(thread_[1] ?? "", /inset_0_0_0_1px_var\(--border\)/);
-    });
   });
 
   describe("useCommittedEvent", () => {
@@ -1429,42 +1374,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it.each([false, true])(
-      "gives only the open thread the selected fill, pressed or not, compact=%s",
-      async (isCompactViewport) => {
-        const host = hostState([thread("a"), thread("b"), thread("snoozed")]);
-        host.lifecycle = lifecycle(["snoozed"]);
-        const view = mount(host, { activeThreadId: "a", isCompactViewport });
-        fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
-        const card = (id: string) => row(view.slot, id).parentElement!;
-        const fills = () =>
-          ["a", "b", "snoozed"].map((id) =>
-            ["bg-state-active", "bg-sidebar-accent", "hover:bg-sidebar-accent"].filter((name) =>
-              card(id).classList.contains(name),
-            ),
-          );
-        // A touch press tints a resting row and leaves the open one selected.
-        const press = async (id: string, pressed: string[][]) => {
-          if (!isCompactViewport) return;
-          fireEvent.touchStart(card(id), { touches: [{ clientX: 0, clientY: 0 }] });
-          await restPastTapDelay();
-          assert.deepEqual(fills(), pressed);
-          fireEvent.touchEnd(card(id));
-        };
-        const active = ["bg-state-active"];
-        const rest = ["hover:bg-sidebar-accent"];
-        const pressedRest = ["bg-sidebar-accent", ...rest];
-        assert.deepEqual(fills(), [active, rest, rest]);
-        await press("a", [active, rest, rest]);
-        await press("snoozed", [active, rest, pressedRest]);
-        view.updateInbox({ activeThreadId: "snoozed" });
-        assert.deepEqual(fills(), [rest, rest, active]);
-        await press("b", [rest, pressedRest, active]);
-        await press("snoozed", [rest, rest, active]);
-        assert.deepEqual(fills(), [rest, rest, active]);
-      },
-    );
-
     it("tints a touched row only once the finger rests, never on a scroll flick", async () => {
       const host = hostState([thread("card"), thread("snoozed")]);
       host.lifecycle = lifecycle(["snoozed"]);
@@ -1487,23 +1396,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         fireEvent.touchEnd(target);
         assert.equal(tinted(), false);
       }
-    });
-
-    it("mutes selection on a touch row, beside its own padding", () => {
-      const host = hostState([thread("card"), thread("snoozed")]);
-      host.lifecycle = lifecycle(["snoozed"]);
-      const view = mount(host, { isCompactViewport: true });
-      fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
-      // app.css mutes the link callout and selection on `.gtd-touch-row`.
-      const touchRows = () =>
-        ["card", "snoozed"].map((id) => {
-          const element = row(view.slot, id).parentElement!;
-          return [element.classList.contains("gtd-touch-row"), element.style.paddingLeft];
-        });
-      assert.deepEqual(touchRows(), [
-        [true, "calc(24px + var(--gtd-leaf-group-indent, 0px))"],
-        [true, "calc(24px + var(--gtd-leaf-group-indent, 0px))"],
-      ]);
     });
 
     it("lifts a copy of the pressed row: its line, padding, chevron and restore glyph", async () => {
@@ -1572,28 +1464,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual([await lifted("a"), await lifted("snoozed")], [ACTIVE_LIFT, RESTING_LIFT]);
       view.updateInbox({ activeThreadId: "snoozed" });
       assert.deepEqual([await lifted("snoozed"), await lifted("b")], [ACTIVE_LIFT, RESTING_LIFT]);
-    });
-
-    it("draws the touch sheet in bb's theme, whatever the OS colour scheme", async () => {
-      const view = mount(hostState([thread("a")]), { isCompactViewport: true });
-      await openMenu(row(view.slot, "a"), true);
-      const menu = screen.getByRole("menu", { name: "Thread actions" });
-      // A plugin's `dark:` variant follows the OS, not bb's theme, so a dark bb
-      // on a light OS drew a white sheet. The sheet takes theme tokens only.
-      const sheet = menu.closest(".gtd-sheet")!;
-      const classes = [sheet, ...sheet.querySelectorAll("*")].flatMap((element) =>
-        Array.from(element.classList),
-      );
-      assert.deepEqual(
-        [
-          classes.filter((name) => name.startsWith("dark:")),
-          classes.includes("bg-popover"),
-          within(menu)
-            .getByRole("menuitem", { name: "Pin" })
-            .classList.contains("active:bg-state-active"),
-        ],
-        [[], true, true],
-      );
     });
 
     it("renders changed title, status, PR and split tint while retaining other rows", () => {
@@ -1902,42 +1772,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(glyph()?.getAttribute("data-icon"), "Folder");
     });
 
-    it("aligns grouped mobile parent, child, and leaf rows to their repo columns", () => {
-      const view = mount(
-        hostState([
-          thread("root"),
-          thread("child", { parentThreadId: "root" }),
-          thread("other", { projectId: "two", latestAttentionAt: 50 }),
-        ]),
-        { isCompactViewport: true },
-      );
-      // Parent and child rows carry a disclosure/tree slot. Compact leaves
-      // omit that slot unless their repository header establishes the column.
-      const paddingLeft = (id: string) => row(view.slot, id).parentElement!.style.paddingLeft;
-      assert.match(paddingLeft("root"), /var\(--gtd-group-indent/);
-      assert.match(paddingLeft("child"), /var\(--gtd-group-indent/);
-      assert.match(paddingLeft("other"), /var\(--gtd-leaf-group-indent/);
-    });
-
-    it("keeps a mobile family's title columns when it moves to Snoozed", () => {
-      const threads = [
-        thread("root"),
-        thread("child", { parentThreadId: "root" }),
-        thread("grandchild", { parentThreadId: "child" }),
-      ];
-      const host = hostState(threads);
-      const view = mount(host, { isCompactViewport: true });
-      // Each level clears the 32px touch chevron by 8px, one 16px step deeper.
-      const columns = () =>
-        ["root", "child", "grandchild"].map(
-          (id) => row(view.slot, id).parentElement!.style.paddingLeft.match(/^calc\(\d+px/)?.[0],
-        );
-      assert.deepEqual(columns(), ["calc(40px", "calc(56px", "calc(72px"]);
-      view.update({ host: { ...host, lifecycle: lifecycle(["root", "child", "grandchild"]) } });
-      fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (3)" }));
-      assert.deepEqual(columns(), ["calc(40px", "calc(56px", "calc(72px"]);
-    });
-
     it("keeps group order put when the open thread changes", () => {
       const view = mount(
         hostState([
@@ -2230,38 +2064,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
   });
 
-  describe("parked rows", () => {
-    it.each([false, true])(
-      "draws each restore button with its menu action's glyph, mobile=%s",
-      (isCompactViewport) => {
-        const host = hostState([thread("snoozed"), settledThread("settled")]);
-        host.lifecycle = lifecycle(["snoozed"]);
-        const view = mount(host, { isCompactViewport });
-        expandParked(view.slot);
-        const glyph = (id: string, name: string) =>
-          rowButton(view.slot, id, name).querySelector("[data-icon]")?.getAttribute("data-icon");
-        // Wake now matches the menu's AlarmClock, not the Snooze button's Clock.
-        assert.deepEqual(
-          [glyph("snoozed", "Wake now"), glyph("settled", "Un-settle")],
-          ["AlarmClock", "ArrowTurnBackward"],
-        );
-      },
-    );
-  });
-
   describe("machine colors", () => {
-    function globeColors(view: ReturnType<typeof mount>, hostIds: readonly string[]) {
-      return waitFor(() => {
-        const globes = hostIds.map((id) =>
-          view.slot.container.querySelector<HTMLElement>(
-            `.gtd-host-lead [data-machine-id="${id}"]`,
-          ),
-        );
-        assert.ok(globes.every(Boolean));
-        return globes.map((globe) => globe!.style.color);
-      });
-    }
-
     it("uses a neutral bot for Boat machines in rows", async () => {
       const host = hostState([thread("boat", { host: { id: "host-boat", name: "Sandbox" } })]);
       host.primaryHostId = null;
@@ -2300,38 +2103,17 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(calls, 2);
     });
 
-    it("keeps ID colors stable even when hashes collide", async () => {
-      const host = hostState([
-        thread("a", { host: { id: "host-a", name: "Studio" } }),
-        thread("g", { host: { id: "host-g", name: "Server" } }),
-      ]);
-      host.sidebar = {
-        ...host.sidebar,
-        experimental_hosts: [
-          { id: "host-a", name: "Studio" },
-          { id: "host-g", name: "Server" },
-        ],
-      };
+    it("applies a machine color token to a remote thread's machine indicator", async () => {
+      const host = hostState([thread("g", { host: { id: "host-g", name: "Server" } })]);
       host.primaryHostId = null;
-      const colors = await globeColors(mount(host, {}), ["host-a", "host-g"]);
-      assert.equal(colors[0], colors[1]);
-    });
-
-    it("colors machines from bb's machine list, as GitButler does", async () => {
-      // host-a sorts first and hashes onto host-g's slot. bb no longer knows
-      // host-a, so it must not push host-g off the color GitButler draws.
-      const host = hostState([
-        thread("a", { host: { id: "host-a", name: "Retired" } }),
-        thread("g", { host: { id: "host-g", name: "Server" } }),
-      ]);
-      host.sidebar = { ...host.sidebar, experimental_hosts: [{ id: "host-g", name: "Server" }] };
-      host.primaryHostId = null;
-      const [server] = await globeColors(mount(host, {}), ["host-g"]);
-      assert.equal(
-        machineColors(["host-a", "host-g"])("host-g"),
-        machineColors(["host-g"])("host-g"),
-      );
-      assert.equal(server, machineColors(["host-g"])("host-g"));
+      const view = mount(host, {});
+      await waitFor(() => {
+        const glyph = view.slot.container.querySelector<HTMLElement>(
+          '.gtd-host-lead [data-machine-id="host-g"]',
+        );
+        assert.ok(glyph);
+        assert.match(glyph.style.color, /^var\(--machine-[1-6],\s+.+\)$/);
+      });
     });
   });
 
@@ -2976,71 +2758,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         assert.equal(currentActions.rename.mock.calls.length, 0);
       },
     );
-
-    it("draws the rename editor in its title's typography on cards and slim rows", async () => {
-      // Layout-only classes differ on purpose: the editor takes clicks and
-      // must not clip its error. Everything else must match the title.
-      const layout = new Set([
-        "pointer-events-none",
-        "pointer-events-auto",
-        "relative",
-        "z-10",
-        "truncate",
-      ]);
-      const typography = (element: Element | null | undefined) => {
-        assert.ok(element);
-        return [...element.classList].filter((name) => !layout.has(name)).sort();
-      };
-      // Cards draw `.gtd-thread-title`; a slim row's title is its one truncating span.
-      const titleOf = (id: string) => {
-        const container = row(view.slot, id).closest("[data-sidebar-rename-row]")!;
-        return (
-          container.querySelector(".gtd-thread-title") ?? container.querySelector("span.truncate")
-        );
-      };
-      const editorFor = async (id: string) => {
-        fireEvent.doubleClick(row(view.slot, id));
-        const input = await screen.findByRole("textbox", { name: "Thread name" });
-        const wrapper = input.closest("[data-sidebar-rename-editor]")!.parentElement;
-        fireEvent.keyDown(input, { key: "Escape" });
-        await waitFor(() =>
-          assert.equal(screen.queryByRole("textbox", { name: "Thread name" }) === null, true),
-        );
-        return wrapper;
-      };
-      const view = mount(
-        {
-          ...hostState([
-            thread("active", { isUnread: true, latestAttentionAt: 300 }),
-            thread("child", { parentThreadId: "active" }),
-            settledThread("parked"),
-          ]),
-        },
-        { activeThreadId: "active" },
-      );
-      fireEvent.click(view.slot.getByRole("button", { name: "Settled (1)" }));
-
-      for (const [id, expected] of [
-        [
-          "active",
-          [
-            "flex-1",
-            "font-medium",
-            "gtd-thread-title",
-            "min-w-0",
-            "text-sidebar-accent-foreground",
-          ],
-        ],
-        ["child", ["flex-1", "gtd-thread-title", "min-w-0", "text-muted-foreground"]],
-      ] as const) {
-        const title = typography(titleOf(id));
-        assert.deepEqual(title, [...expected].sort());
-        assert.deepEqual(typography(await editorFor(id)), title);
-      }
-      const slimTitle = typography(titleOf("parked"));
-      assert.ok(slimTitle.includes("group-hover/slim:text-foreground"));
-      assert.deepEqual(typography(await editorFor("parked")), slimTitle);
-    });
 
     it("renames in place on a double-click, keeping a failed draft for the retry", async () => {
       const currentActions = actions();

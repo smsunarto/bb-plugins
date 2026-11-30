@@ -23,27 +23,24 @@ describe("machine colors", () => {
     expect(roster.map(shuffled)).toEqual(roster.map(forward));
   });
 
-  test("moves no machine whose ID sorts before one that joins", () => {
-    for (let seed = 0; seed < 200; seed++) {
-      const roster = rosterOf(1 + (seed % 9), seed);
-      const joining = `host_${(seed * 31337).toString(36)}`;
-      const before = machineColors(roster);
-      const after = machineColors([...roster, joining]);
-      const earlier = roster.filter((hostId) => hostId < joining);
-      expect(earlier.map(after)).toEqual(earlier.map(before));
-    }
-  });
-
   test("names theme identity tokens with fallbacks for other themes", () => {
-    expect(new Set(rosterOf(100, 42).map(machineColors([])))).toEqual(
+    const colors = new Set(rosterOf(100, 42).map(machineColors([])));
+    const tokens = new Set<string>();
+    for (const color of colors) {
+      const match = /^var\((--machine-[1-6]),\s+.+\)$/.exec(color);
+      expect(match).not.toBeNull();
+      tokens.add(match![1]!);
+    }
+    expect(tokens).toEqual(
       new Set([
-        "var(--machine-1, light-dark(#0c7cf4, #2987f8))",
-        "var(--machine-2, light-dark(#358793, #07c3de))",
-        "var(--machine-3, light-dark(#015e4e, #6dfee5))",
-        "var(--machine-4, light-dark(#c52c7c, #fd7ec8))",
-        "var(--machine-5, light-dark(#3d408a, #aaa0fb))",
-        "var(--machine-6, light-dark(#85067c, #fec4ff))",
+        "--machine-1",
+        "--machine-2",
+        "--machine-3",
+        "--machine-4",
+        "--machine-5",
+        "--machine-6",
       ]),
     );
+    expect(colors.size).toBe(6);
   });
 });

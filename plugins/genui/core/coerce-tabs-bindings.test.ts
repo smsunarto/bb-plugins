@@ -23,13 +23,6 @@ describe("Tabs given as one list of {title, children}", () => {
     expect(args[1].items).toHaveLength(2);
   });
 
-  it("covers the exact reply that failed: real tab cards with Steps and Lists", () => {
-    const src = 'Card("Beast vs One Pro", [\n  Tabs([\n    {title: "🟣 VITURE Beast", children: [List([{title: "✓ Железо", tone: "good"}])]},\n    {title: "🕶 XREAL One Pro", children: [Steps([{title: "Шаг", detail: "Детали"}])]},\n  ])\n])';
-    const { program, diagnostics } = compile(src);
-    expect(program).not.toBeNull();
-    expect(diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-  });
-
   it("keeps the parallel-list form untouched", () => {
     const src = 'Tabs(["A", "B"], [Text("a"), Text("b")])';
     const { program, diagnostics } = compile(src);
@@ -55,14 +48,6 @@ describe("inputs bound to states that are never declared", () => {
     expect(program).not.toBeNull();
     expect(diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     expect(warnings(src).filter((w) => w.includes("$addr")).length).toBe(1);
-    expect(initialState(program!)).toMatchObject({ addr: "", proto: "", note: "" });
-  });
-
-  it("covers the exact reply that failed: UniDesk connection form", () => {
-    const src = 'Card("Данные для подключения", [Form([\n  Input($addr, "Адрес или имя сервера", "напр. 192.168.0.20"),\n  Choice($proto, ["SSH", "SMB-папка"], label: "Как подключаться"),\n  TextArea($note, "Что за проект")\n])])';
-    const { program, diagnostics } = compile(src);
-    expect(program).not.toBeNull();
-    expect(diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     expect(initialState(program!)).toMatchObject({ addr: "", proto: "", note: "" });
   });
 

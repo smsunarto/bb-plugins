@@ -951,18 +951,6 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
     expect(adopted.exitCode).toBe(0);
     expect(host.tasks.calls.filter((call) => call.method === "listPresets")).toHaveLength(0);
   });
-
-  test("L7: test-host defaults originPluginId to null when omitted and detects crew by captain metadata", async () => {
-    const host = await captainHost();
-    const spawned = await host.bb.sdk.threads.spawn({
-      projectId: "proj_plugins",
-      environment: { type: "project-default" },
-      prompt: "hello",
-    });
-    // SDK harness stamps originPluginId: "captain" for plugin calls; verify crewSpawns sees unparented non-captain spawns.
-    expect(crewSpawns(host)).toHaveLength(1);
-    expect(host.threads.get(spawned.id)?.id).toMatch(/^thr_crew/u);
-  });
 });
 
 describe("BBP-168 review round 2 repros", () => {
@@ -1353,17 +1341,6 @@ describe("BBP-168 review round 2 repros", () => {
     expect(storeFallbackCallsAfterAbort).toBe(0);
     expect(origFallback(failedId)?.newThreadId).toBeNull();
     expect(host.sent.filter((message) => message.threadId === captainId)).toEqual([]);
-  });
-
-  test("R2-6b: test-host defaults originPluginId to null on origin cli spawn", async () => {
-    const host = await captainHost();
-    const spawned = await host.bb.sdk.threads.spawn({
-      projectId: "proj_plugins",
-      environment: { type: "project-default" },
-      origin: "cli",
-      prompt: "hello",
-    });
-    expect(host.threads.get(spawned.id)?.originPluginId).toBeNull();
   });
 });
 

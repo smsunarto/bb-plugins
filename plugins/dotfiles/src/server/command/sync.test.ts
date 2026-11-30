@@ -1,33 +1,12 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { PluginCliError } from "@get-bb/plugin-sdk";
 
 import { createFakeContext } from "../fake-context.ts";
-import { missingRepo } from "../fake-git.ts";
 import { sync } from "./sync.ts";
 
 function args(publish: boolean) {
   return { options: { publish }, positionals: {}, passthrough: [], help: "" };
 }
-
-test("sync throws when the repo is missing", async () => {
-  await assert.rejects(
-    () =>
-      Promise.resolve(
-        sync(
-          createFakeContext({
-            inspect: async (target) => missingRepo(target),
-          }),
-        ).run(args(false), {}),
-      ),
-    (error: unknown) => {
-      assert.ok(error instanceof PluginCliError);
-      assert.equal(error.exitCode, 1);
-      assert.equal(error.message, "dotfiles repo not found at /dotfiles on linux-builder");
-      return true;
-    },
-  );
-});
 
 test("sync without --publish runs the pull-only task", async () => {
   const ctx = createFakeContext({

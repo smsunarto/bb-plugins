@@ -1,13 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { makeThreadResponse, PluginContextStaleError } from "@get-bb/plugin-sdk/testing";
-import {
-  asksTag,
-  CAPTAINS_TAG,
-  captainContract,
-  crewTag,
-  sinceTag,
-  type RoutineRow,
-} from "../contract/rpc.ts";
+import { asksTag, CAPTAINS_TAG, crewTag, sinceTag, type RoutineRow } from "../contract/rpc.ts";
 import { routinesTag } from "../contract/routines.ts";
 import { ROUTINE_ENV } from "./automations-client.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
@@ -462,13 +455,6 @@ describe("the sidebar's Needs you count", () => {
     host.tasks.down = true;
     // Tasks only names the crew rows' tasks; the health row still reads from bb.
     expect(await rpc("needsYou", { keys: [captainId] })).toEqual({ [captainId]: 2 });
-  });
-
-  test("each row refreshes with its Captain's banner reads", () => {
-    expect(captainContract.needsYou.keyTags?.("thr_c1", 0)).toEqual([
-      asksTag("thr_c1"),
-      crewTag("thr_c1"),
-    ]);
   });
 
   test("a crew thread's new interaction refreshes its Captain's crew read", async () => {

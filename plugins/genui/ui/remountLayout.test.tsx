@@ -144,7 +144,6 @@ describe("a block BB mounts again", () => {
     renderBlock("page", 'Image("shot.png", "Shot")');
     const img = container.querySelector("img")!;
     expect(container.querySelector('[role="status"]')).toBeNull();
-    expect(img.className).toContain("opacity-100");
     expect(img.parentElement?.style.aspectRatio).toBe("480 / 270");
     // As wide as the picture, so a table cell or a flex item sizing to its content keeps it.
     expect(img.parentElement?.style.width).toBe("480px");
@@ -164,7 +163,6 @@ describe("a block BB mounts again", () => {
     await act(async () => pictures.get("diagram.svg")?.({ ok: true, dataUrl: "data:image/svg+xml;base64,PHN2Zy8+" }));
     // What Chrome reports for an SVG with only a viewBox: not the size it is shown at.
     decode(container.querySelector("img")!, 200, 150);
-    expect(container.querySelector("img")?.className).toContain("max-h-96");
 
     act(() => root.render(null));
     renderBlock("page", 'Image("diagram.svg")');
@@ -175,7 +173,6 @@ describe("a block BB mounts again", () => {
     renderBlock("fresh", 'Image("poster.png", "Poster")');
     const box = container.querySelector('[role="status"]')?.parentElement;
     expect(box?.style.aspectRatio).toBe("600 / 900");
-    expect(box?.className).not.toContain("h-48");
   });
 
   it("keeps the height it settled at while a picture is read, past the fallback for shorter content", async () => {

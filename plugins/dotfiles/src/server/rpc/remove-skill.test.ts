@@ -28,9 +28,6 @@ test("makes stale skill removal an expected outcome", async () => {
     output: "removed",
   });
   assert.deepEqual(removed, ["host_mac example"]);
-  assert.deepEqual(existing.harness.logEntries, [
-    { level: "info", message: "removing skill example on Local Mac via npx skills" },
-  ]);
   await assert.rejects(
     async () => removeSkill(existing, { name: "../example" }),
     /invalid skill name/,

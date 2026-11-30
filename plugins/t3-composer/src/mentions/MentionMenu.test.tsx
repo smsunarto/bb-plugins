@@ -90,8 +90,8 @@ describe("MentionMenu", () => {
       />,
     );
 
-    expect(screen.getByText("three").closest("button")?.className).toContain("bg-state-active");
-    expect(screen.getByText("two").closest("button")?.className).not.toContain("bg-state-active");
+    expect(screen.getByText("three").closest("button")?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("two").closest("button")?.getAttribute("aria-selected")).toBe("false");
   });
 
   it("scrolls only when a later row is selected, not as results change under the first row", () => {

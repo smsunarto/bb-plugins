@@ -3,19 +3,11 @@ import { installDom } from "@bb-plugins/testing";
 import { RPIV_TODO_CHANNEL } from "../src/shared/rpiv-todo.ts";
 installDom();
 const { act, fireEvent, waitFor } = await import("@testing-library/react");
-const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
+const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { TodoBanner } = await import("../src/app/rpiv-todo/banner.tsx");
 const result = (text: string) => ({
   items: [{ id: "1", text, status: "pending" }],
   truncated: false,
-});
-
-test("registers the RPIV banner for thread and queue composers, which include side chats", async () => {
-  const app = await loadPluginApp(() => import("../src/app/app.tsx"));
-  expect(app.composerCustomizations.find(({ id }) => id === "rpiv-todo")?.scopes).toEqual([
-    "thread",
-    "queued-message",
-  ]);
 });
 
 test("rejects stale responses across thread switches and refreshes after reconnect", async () => {

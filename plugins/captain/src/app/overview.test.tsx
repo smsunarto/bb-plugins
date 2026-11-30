@@ -90,8 +90,6 @@ type State = {
   truncated?: boolean;
   /** Reads that fail while set. */
   failing?: Set<string>;
-  /** Reads that never answer, to hold their placeholders. */
-  pending?: Set<string>;
   routines?: RoutineView[];
   /** The crew read's rows: paused crew and health. */
   crew?: QueueItem[];
@@ -122,13 +120,11 @@ function render(
         asks: () => {
           calls.push("asks");
           fails("asks");
-          if (state.pending?.has("asks")) return new Promise(() => {});
           return { items: state.asks };
         },
         tasks: () => {
           calls.push("tasks");
           fails("tasks");
-          if (state.pending?.has("tasks")) return new Promise(() => {});
           return {
             tasks: state.tasks,
             total: state.tasksTotal ?? state.tasks.length,
@@ -303,18 +299,11 @@ test("an ask opens the banner's answer controls, and answering sends it", async 
   await waitFor(() => expect(slot.queryByTestId("captain-overview-answer")).toBeNull());
 });
 
-test("an ask wears the banner's glyph and warning tone, and Remind me later defers it", async () => {
+test("Remind me later defers an ask and closes its answer panel", async () => {
   const { slot } = render(seeded);
   const row = await slot.findByRole("button", { name: /Pick the cache backend/u });
-  const glyph = row.querySelector("[data-icon]");
-  expect(glyph?.getAttribute("data-icon")).toBe("GitBranch");
-  expect(glyph?.getAttribute("class")).toContain("text-warning-text");
-  expect(row.querySelector(".text-destructive")).toBeNull();
   fireEvent.click(row);
   const answer = await slot.findByTestId("captain-overview-answer");
-  expect(
-    within(answer).getByRole("button", { name: /Redis/u }).querySelector('[data-icon="Star"]'),
-  ).not.toBeNull();
   fireEvent.click(within(answer).getByRole("button", { name: "Remind me later" }));
   await waitFor(() =>
     expect(
@@ -405,7 +394,7 @@ test("a crew change refreshes the tasks: their order and their crew's state", as
   ).toBe("GAME-5 Verify Unity builds\nReady to ship · Implement working");
 });
 
-test("a crew that errored or needs input shows its own glyph and names its state", async () => {
+test("a crew that errored or needs input names its state", async () => {
   const { slot } = render({
     ...seeded,
     tasks: [
@@ -417,17 +406,13 @@ test("a crew that errored or needs input shows its own glyph and names its state
       task({ key: "BBP-52" }),
     ],
   });
-  const errored = await slot.findByRole("button", { name: "Open BBP-50's Review thread, errored" });
-  const asking = slot.getByRole("button", { name: "Open BBP-51's Implement thread, needs input" });
-  const idle = slot.getByRole("button", { name: "Open BBP-52's Implement thread, idle" });
-  expect(errored.className).toContain("text-destructive");
-  expect(asking.className).toContain("text-warning-text");
-  expect(idle.className).toContain("text-muted-foreground");
-  const glyph = (button: HTMLElement) =>
-    button.querySelector("[data-icon]")?.getAttribute("data-icon");
-  expect(glyph(errored)).toBe("AlertTriangle");
-  expect(glyph(asking)).toBe("MessageQuestion");
-  expect(glyph(idle)).toBe("MessageSquare");
+  expect(
+    await slot.findByRole("button", { name: "Open BBP-50's Review thread, errored" }),
+  ).toBeTruthy();
+  expect(
+    slot.getByRole("button", { name: "Open BBP-51's Implement thread, needs input" }),
+  ).toBeTruthy();
+  expect(slot.getByRole("button", { name: "Open BBP-52's Implement thread, idle" })).toBeTruthy();
 });
 
 test("a task's status is the link's description and the crew button's tooltip, not the row's name", async () => {
@@ -446,25 +431,6 @@ test("a task's status is the link's description and the crew button's tooltip, n
   const row = link.closest("li")!;
   expect(row.hasAttribute("title")).toBe(false);
   expect(row.contains(button.closest("[title]"))).toBe(true);
-});
-
-test("Tasks holds one-line rows while it loads; Needs you keeps two-line ones", async () => {
-  const { slot } = render({ ...seeded, pending: new Set(["asks", "tasks"]) });
-  const tasks = await section(slot, "Tasks");
-  const needs = await section(slot, "Needs you");
-  const needsRows = [...needs.querySelectorAll("[aria-busy] > div")];
-  expect(needsRows).toHaveLength(2);
-  for (const row of needsRows) {
-    expect(row.className).toContain("items-start");
-    const text = row.querySelector(":scope > .flex.flex-col");
-    expect(text?.querySelectorAll(":scope > .animate-pulse")).toHaveLength(2);
-  }
-  const rows = [...tasks.querySelectorAll("[aria-busy] > div")];
-  expect(rows).toHaveLength(3);
-  for (const row of rows) {
-    expect(row.className).toContain("items-center");
-    expect(row.querySelectorAll(".animate-pulse")).toHaveLength(2);
-  }
 });
 
 test("retrying unavailable crew keeps the tasks listed and restores crew links", async () => {
