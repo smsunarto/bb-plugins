@@ -890,6 +890,10 @@
     );
   }
 
+  [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu],
+  [data-t3-composer][data-promptbox] [data-t3-composer-voice]:not([data-promptbox-submit-action]),
+  [data-t3-composer][data-promptbox] [data-t3-composer-save-draft],
+  [data-t3-composer][data-promptbox] [data-promptbox-submit-action],
   [data-t3-composer][data-promptbox] [data-promptbox-voice-controls] button {
     width: 36px;
     min-width: 36px;
@@ -911,6 +915,19 @@
   [data-t3-composer][data-promptbox] [data-promptbox-submit-action] > svg {
     width: 14px;
     height: 14px;
+  }
+
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
+  [data-t3-composer][data-promptbox] [data-t3-permission] button,
+  [data-t3-composer][data-promptbox] [data-plugin-composer-action] {
+    height: 36px;
+    min-height: 36px;
+    max-height: 36px;
+  }
+
+  [data-t3-composer][data-promptbox] [data-plugin-composer-action] button {
+    min-width: 36px;
+    min-height: 36px;
   }
 
   [data-t3-composer-menu] [role="menuitem"] {
