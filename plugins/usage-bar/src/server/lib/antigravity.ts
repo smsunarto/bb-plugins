@@ -77,6 +77,11 @@ const ENV_KEYS = new Set([
   "https_proxy",
   "no_proxy",
   "all_proxy",
+  // Where a version manager's `agy` shim finds a non-default install.
+  "MISE_DATA_DIR",
+  "MISE_CONFIG_DIR",
+  "ASDF_DATA_DIR",
+  "VOLTA_HOME",
 ]);
 const ENV_PREFIXES = ["LC_", "XDG_", "AGY_", "GEMINI_", "GOOGLE_"];
 
@@ -315,9 +320,25 @@ interface Run {
   timedOut: boolean;
 }
 
+/** Signal agy's process group. No pid means the spawn failed: `process.kill(-0)` would signal ours. */
+function killGroup(pid: number | undefined, sig: NodeJS.Signals): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, sig);
+  } catch {
+    // Every process in the group has exited.
+  }
+}
+
 /**
  * One agy run, settled by `deadline` plus at most KILL_GRACE_MS + DRAIN_MS even
  * when agy ignores SIGTERM or a descendant keeps its pipes open.
+ *
+ * agy leads its own process group, so a stop also reaches what it started, such
+ * as the real CLI behind a shell wrapper. The group is SIGKILLed when the run
+ * settles, however it ended, so nothing it started outlives the read. Being its
+ * own group puts agy outside the bb server's, so a server exit during a run
+ * SIGKILLs the group too.
  */
 function run(
   binary: string,
@@ -333,7 +354,10 @@ function run(
       env: childEnv(options.path ?? process.env.PATH),
       cwd: options.cwd,
       stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
     });
+    const killOnExit = () => killGroup(child.pid, "SIGKILL");
+    process.once("exit", killOnExit);
     let stdout = "";
     let stderr = "";
     let signedOut = false;
@@ -347,6 +371,10 @@ function run(
       settled = true;
       for (const timer of timers) clearTimeout(timer);
       signal.removeEventListener("abort", stop);
+      process.off("exit", killOnExit);
+      // A wrapper that died on SIGTERM, or an agy that exited on its own, can leave
+      // a member behind, such as one that ignores SIGTERM and holds the pipes.
+      killGroup(child.pid, "SIGKILL");
       child.stdout.destroy();
       child.stderr.destroy();
       resolve({ code, stdout, signedOut, timedOut });
@@ -355,9 +383,9 @@ function run(
     function stop() {
       if (stopping || settled) return;
       stopping = true;
-      child.kill("SIGTERM");
+      killGroup(child.pid, "SIGTERM");
       later(KILL_GRACE_MS, () => {
-        child.kill("SIGKILL");
+        killGroup(child.pid, "SIGKILL");
         later(DRAIN_MS, () => settle(exitCode));
       });
     }
@@ -415,7 +443,8 @@ async function withoutBrowser<A>(read: (dir: string, path: string) => Promise<A>
 async function supportedAgy(binary: string, signal: AbortSignal, deadline: number) {
   // `--version` signs nothing in, so it needs no browser guard.
   const version = await run(binary, ["--version"], signal, deadline, { cwd: tmpdir() });
-  if (version.timedOut || signal.aborted) return null;
+  // No exit code means agy did not start or was killed: a failure, not an old CLI.
+  if (version.timedOut || signal.aborted || version.code === null) return null;
   return version.code === 0 && supportedVersion(version.stdout);
 }
 
@@ -433,6 +462,8 @@ export async function probeAntigravity(
   if (supported === null || signal.aborted) return { status: "failed" };
   // An older CLI would send "/usage" to the model as a prompt and spend a turn.
   if (!supported) return { status: "absent" };
+  // `--version` may have used the whole deadline; then skip the temp dir and the run.
+  if (Date.now() >= deadline) return { status: "failed" };
   return withoutBrowser(async (cwd, path) => {
     const usage = await run(
       binary,
@@ -574,7 +605,10 @@ export function createAntigravityReader(
   };
   const start = (signal: AbortSignal, onUpdate?: (provider: MenuProvider | null) => void) =>
     (pending ??= settle(signal, onUpdate));
-  /** 5 minutes, then 10, 20 and 40 after definite misses, then hourly. */
+  /**
+   * 5 minutes, also after the first definite miss. Each further miss in a row
+   * doubles it, to 10, 20 and 40 minutes, then an hour.
+   */
   const due = () =>
     at === null ||
     now() - at >= Math.min(FRESH_MS * 2 ** Math.max(0, Math.min(misses, 5) - 1), QUIET_MAX_MS);

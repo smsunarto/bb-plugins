@@ -771,6 +771,41 @@ test("a background Antigravity read is drawn as soon as it lands", async () => {
   }
 });
 
+test("until a host list arrives, polls never run agy", async () => {
+  jest.useFakeTimers();
+  let reads = 0;
+  let listed = false;
+  const menu = await startMenu(
+    {
+      dataDir: "/srv/bb",
+      sdk: {
+        hosts: {
+          list: async () => {
+            if (!listed) throw new Error("hosts unavailable");
+            return [mac];
+          },
+        },
+        plugins: pool(async () => null),
+      },
+      experimental_callHostRpc: () => ({ status: "ok" }),
+    },
+    async () => {
+      reads += 1;
+      return null;
+    },
+  );
+  try {
+    await settle();
+    expect(reads).toBe(0);
+    listed = true;
+    await advance(15_000);
+    expect(reads).toBe(1);
+  } finally {
+    await menu.stop();
+    jest.useRealTimers();
+  }
+});
+
 test("with no Mac that can draw the menu, polls never run agy", async () => {
   jest.useFakeTimers();
   let reads = 0;
