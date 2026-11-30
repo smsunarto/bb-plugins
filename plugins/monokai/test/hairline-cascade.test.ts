@@ -12,6 +12,15 @@ const theme = await readFile(
   "utf8",
 );
 
+// bb 0.50.1's thread-context card rules a section off from populated rows or a
+// populated section before it (PluginThreadContextCard.tsx SECTION_DIVIDER_CLASS).
+const CONTEXT_CARD_DIVIDER =
+  "[:is([data-thread-context-card-rows],[data-thread-context-card-section]):has([data-thread-context-card-body]_:not([data-bb-plugin-root]))~&]:border-t";
+// Tailwind's selector for it, verbatim from bb 0.50.1's stylesheet.
+const CONTEXT_CARD_DIVIDER_RULE = String.raw`:is([data-thread-context-card-rows],[data-thread-context-card-section]):has([data-thread-context-card-body] :not([data-bb-plugin-root]))~.\[\:is\(\[data-thread-context-card-rows\]\,\[data-thread-context-card-section\]\)\:has\(\[data-thread-context-card-body\]_\:not\(\[data-bb-plugin-root\]\)\)\~\&\]\:border-t{border-top-style:var(--tw-border-style);border-top-width:1px;}`;
+// Source Control's PR description, verbatim from its plugin-scoped app.css.
+const PR_DESCRIPTION_H2_RULE = String.raw`:where([data-bb-plugin=source-control],[data-bb-plugin-root]:not([data-bb-plugin])) .\[\&_h2\]\:border-b h2,:where([data-bb-plugin=source-control],[data-bb-plugin-root]:not([data-bb-plugin])).\[\&_h2\]\:border-b h2{border-bottom-style:var(--tw-border-style);border-bottom-width:1px;}`;
+
 // The Tailwind v4 utilities the fixtures carry, as bb and the plugins ship them.
 const tailwind = `
 @layer utilities {
@@ -49,6 +58,8 @@ const tailwind = `
   @container plugin-detail (width >= 28rem) {
     .\\@min-\\[28rem\\]\\/plugin-detail\\:border-b-0 { border-bottom-width: 0px; }
   }
+  ${CONTEXT_CARD_DIVIDER_RULE}
+  ${PR_DESCRIPTION_H2_RULE}
 }`;
 
 type Rule = { selector: string; atRules: string[]; body: string; sheet: number; order: number };
@@ -78,26 +89,35 @@ function styleRules(css: string, sheet: number): Rule[] {
   return rules;
 }
 
-/** Selector specificity as [ids, classes, types]; :where adds nothing. */
+/**
+ * Selector specificity as [ids, classes, types]. :where adds nothing; :is,
+ * :not, and :has add their most specific argument, nested at any depth.
+ */
 function specificity(selector: string): [number, number, number] {
-  let rest = selector;
+  let rest = selector.replace(/\\./g, "_");
   const total: [number, number, number] = [0, 0, 0];
   const add = (s: [number, number, number]) => {
     total[0] += s[0];
     total[1] += s[1];
     total[2] += s[2];
   };
-  // Functional pseudo-classes, innermost first.
+  // Outermost functional pseudo-classes first, each to its balanced paren.
   for (;;) {
-    const match = /:(where|is|not)\(([^()]*)\)/.exec(rest);
+    const match = /:(where|is|not|has)\(/.exec(rest);
     if (!match) break;
+    let depth = 1;
+    let end = match.index + match[0].length;
+    for (; end < rest.length && depth > 0; end++) {
+      if (rest[end] === "(") depth++;
+      else if (rest[end] === ")") depth--;
+    }
     if (match[1] !== "where") {
-      const parts = (match[2] ?? "").split(",").map((part) => specificity(part.trim()));
+      const inner = rest.slice(match.index + match[0].length, end - 1);
+      const parts = selectorList(inner).map((part) => specificity(part));
       add(parts.reduce((max, s) => (compare(s, max) > 0 ? s : max), [0, 0, 0]));
     }
-    rest = rest.slice(0, match.index) + " " + rest.slice(match.index + match[0].length);
+    rest = rest.slice(0, match.index) + " " + rest.slice(end);
   }
-  rest = rest.replace(/\\./g, "_");
   add([
     (rest.match(/#[\w-]+/g) ?? []).length,
     (rest.match(/\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+/g) ?? []).length,
@@ -141,6 +161,7 @@ const LONGHANDS: Record<string, string[]> = {
     "border-bottom",
     "border",
   ],
+  "border-top-style": ["border-top-style", "border-style", "border-top", "border"],
   "box-shadow": ["box-shadow"],
   "--monokai-edge": ["--monokai-edge"],
   "border-block-end-width": ["border-block-end-width"],
@@ -369,6 +390,56 @@ describe("bb Monokai hairline cascade", () => {
     side.setAttribute("data-sidebar", "panel");
     side.setAttribute("data-vaul-drawer-direction", "left");
     expect(cascade(side, "border-right-width", { ...AT_2X, viewport: 402 })).toBe("0");
+  });
+
+  test("sizes the thread-context card's section rule and keeps it conditional", () => {
+    let card = element("div", "contents");
+    const block = (tag: string, marker: string, populated: boolean) => {
+      const node = document.createElement(tag);
+      node.setAttribute(marker, "");
+      if (marker === "data-thread-context-card-section") node.className = CONTEXT_CARD_DIVIDER;
+      const body = document.createElement("div");
+      body.setAttribute("data-thread-context-card-body", "");
+      body.className = "contents";
+      // A plugin row whose slot rendered nothing leaves only its mount root.
+      const child = document.createElement("div");
+      if (!populated) child.setAttribute("data-bb-plugin-root", "");
+      body.append(child);
+      node.append(body);
+      card.append(node);
+      return node;
+    };
+    block("div", "data-thread-context-card-rows", false);
+    const first = block("section", "data-thread-context-card-section", true);
+    const second = block("section", "data-thread-context-card-section", false);
+    const third = block("section", "data-thread-context-card-section", true);
+    for (const context of [AT_2X, AT_3X]) {
+      // No populated block precedes the first section, so it draws no rule.
+      expect(cascade(first, "border-top-style", context)).toBe("none");
+      for (const section of [second, third]) {
+        expect(cascade(section, "border-top-style", context)).toBe("var(--tw-border-style)");
+        expect(cascade(section, "border-top-width", context)).toBe("var(--hairline-width)");
+      }
+    }
+
+    // Populated rows rule off the first section.
+    card = element("div", "contents");
+    block("div", "data-thread-context-card-rows", true);
+    const afterRows = block("section", "data-thread-context-card-section", false);
+    expect(cascade(afterRows, "border-top-style", AT_2X)).toBe("var(--tw-border-style)");
+    expect(cascade(afterRows, "border-top-width", AT_2X)).toBe("var(--hairline-width)");
+  });
+
+  test("sizes the rule under a Source Control PR description's h2", () => {
+    const root = element("div", "", { "data-bb-plugin": "source-control" });
+    const wrapper = document.createElement("div");
+    wrapper.className = "[&_h2]:border-b [&_h2]:border-solid [&_h2]:border-border-hairline";
+    const heading = document.createElement("h2");
+    wrapper.append(heading);
+    root.append(wrapper);
+    expect(cascade(heading, "border-bottom-width", AT_2X)).toBe("var(--hairline-width)");
+    expect(cascade(heading, "border-bottom-width", AT_3X)).toBe("var(--hairline-width)");
+    expect(cascade(wrapper, "border-bottom-width", AT_2X)).toBeUndefined();
   });
 
   test("leaves the border width of a responsive Input to Tailwind", () => {
