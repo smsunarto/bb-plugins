@@ -10,26 +10,24 @@ import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useReplyIndex, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 const UI_ID = /^[a-z0-9]{10}$/;
 
-export function UiDirective({ attributes, source, message, openWorkspaceFile }: PluginMessageDirectiveProps) {
+export function UiDirective({ attributes, message, openWorkspaceFile }: PluginMessageDirectiveProps) {
   const id = attributes.id;
-  if (id === undefined || !UI_ID.test(id)) {
-    return (
-      <Notice>
-        Invalid UI directive: <code className="font-mono">{source}</code>
-      </Notice>
-    );
-  }
+  // The directive's syntax is the agent's, never the person's: a retired or broken one reads as one quiet line.
+  const [attempt, setAttempt] = useState(0);
+  if (id === undefined || !UI_ID.test(id)) return <Notice>This UI isn&apos;t available.</Notice>;
   return (
     <StoredUi
-      key={id}
+      // A retry mounts a fresh load.
+      key={`${id}:${attempt}`}
       id={id}
+      retry={() => setAttempt((count) => count + 1)}
       threadId={message.threadId}
       messageId={message.id}
-      directive={source}
       openWorkspaceFile={openWorkspaceFile}
     />
   );
@@ -44,15 +42,16 @@ function StoredUi({
   id,
   threadId,
   messageId,
-  directive,
   openWorkspaceFile,
+  retry,
 }: {
   id: string;
   threadId: string;
   /** The assistant message holding the directive. */
   messageId: string;
-  directive: string;
   openWorkspaceFile: PluginMessageDirectiveProps["openWorkspaceFile"];
+  /** Loads it again, after a failure that may pass. */
+  retry: () => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const sdk = useSdk();
@@ -102,9 +101,20 @@ function StoredUi({
         <Skeleton {...motion} role="status" aria-label="Loading UI" className="not-prose my-3 h-28 rounded-lg border border-border" />
       );
     case "failed":
-      return (
+      // Stored UIs belong to the retired show_ui tool: one that is gone stays gone; anything else may pass.
+      return load.message.endsWith("not found") ? (
+        <Notice>This UI is no longer available.</Notice>
+      ) : (
         <Notice>
-          UI unavailable ({load.message}): <code className="font-mono">{directive}</code>
+          This UI couldn&apos;t be loaded.{" "}
+          <CompactButton
+            variant="plain"
+            size="xs"
+            onClick={retry}
+            className="-my-1 h-auto px-1 py-0 text-xs text-foreground underline underline-offset-3 [@media(pointer:coarse)]:min-h-11"
+          >
+            Try again
+          </CompactButton>
         </Notice>
       );
     case "ready":
@@ -132,7 +142,7 @@ function StoredUi({
 
 function Notice({ children }: { children: ReactNode }) {
   return (
-    <p className="not-prose my-3 rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+    <p className="not-prose my-3 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
       {children}
     </p>
   );

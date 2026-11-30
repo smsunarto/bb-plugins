@@ -398,9 +398,7 @@ function AppFrame({
           style={full ? undefined : { height }}
         />
         {error === null ? null : (
-          <p className="mt-2 truncate text-xs text-destructive/80" title={error}>
-            {error}
-          </p>
+          <p className="mt-2 text-xs text-destructive [overflow-wrap:anywhere]">{error}</p>
         )}
         {note === null ? null : (
           <p role="status" className="mt-2 text-xs text-muted-foreground">

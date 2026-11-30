@@ -248,9 +248,8 @@ export function Steps({ props }: { props: Props }) {
 
 export function ErrorLine({ message }: { message: string }) {
   return (
-    <p className="truncate text-xs text-destructive" title={message}>
-      {message}
-    </p>
+    // Wraps rather than truncates: the recovery is often in the second half, and a phone has no hover.
+    <p className="m-0 text-xs text-destructive [overflow-wrap:anywhere]">{message}</p>
   );
 }
 
