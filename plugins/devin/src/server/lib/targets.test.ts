@@ -48,6 +48,17 @@ test("an armed toggle expires after ten minutes", () => {
   assert.equal(targets.claim("thr_late"), "local");
 });
 
+test("an armed toggle reports how long it has left", () => {
+  const { clock, targets } = store();
+  assert.equal(targets.cloudIntentRemainingMs(), null);
+  targets.setCloudArmed(true);
+  assert.equal(targets.cloudIntentRemainingMs(), CLOUD_INTENT_TTL_MS);
+  clock.now += 60_000;
+  assert.equal(targets.cloudIntentRemainingMs(), CLOUD_INTENT_TTL_MS - 60_000);
+  clock.now += CLOUD_INTENT_TTL_MS;
+  assert.equal(targets.cloudIntentRemainingMs(), null);
+});
+
 test("disarming and forgetting clear the stored state", () => {
   const { targets } = store();
   targets.setCloudArmed(true);

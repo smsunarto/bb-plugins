@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import plugin from "./server.ts";
+import { CLOUD_INTENT_TTL_MS } from "./lib/targets.ts";
 
 const hosts: { lifecycle: { dispose(): Promise<void> } }[] = [];
 after(async () => {
@@ -55,6 +56,13 @@ async function loaded() {
   return { ...host, provider, derive };
 }
 
+/** An armed intent reports how long it has left, at most the 10-minute TTL. */
+function assertArmed(intent: unknown) {
+  const { armed, expiresInMs } = intent as { armed: boolean; expiresInMs: number | null };
+  assert.equal(armed, true);
+  assert.ok(expiresInMs !== null && expiresInMs > 0 && expiresInMs <= CLOUD_INTENT_TTL_MS);
+}
+
 test("Devin registers as an ACP provider that launches the local agent", async () => {
   const { provider } = await loaded();
   assert.equal(provider.id, "devin");
@@ -65,8 +73,8 @@ test("Devin registers as an ACP provider that launches the local agent", async (
 
 test("the Cloud toggle launches the next thread on Devin Cloud, and only that one", async () => {
   const { harness, derive } = await loaded();
-  assert.deepEqual(await harness.callRpc("setCloudIntent", { armed: true }), { armed: true });
-  assert.deepEqual(await harness.callRpc("cloudIntent"), { armed: true });
+  assertArmed(await harness.callRpc("setCloudIntent", { armed: true }));
+  assertArmed(await harness.callRpc("cloudIntent"));
 
   const cloud = {
     acpLaunchSpec: {
@@ -78,7 +86,7 @@ test("the Cloud toggle launches the next thread on Devin Cloud, and only that on
   };
   assert.deepEqual(derive("thr_cloud"), cloud);
   assert.deepEqual(derive("thr_cloud"), cloud);
-  assert.deepEqual(await harness.callRpc("cloudIntent"), { armed: false });
+  assert.deepEqual(await harness.callRpc("cloudIntent"), { armed: false, expiresInMs: null });
   assert.deepEqual(derive("thr_local"), {});
 });
 
@@ -128,7 +136,7 @@ test("a Cloud thread opens with the project's repository, a local thread with no
     await harness.resolveAgentConfiguration(configuration("thr_other", "codex")),
     empty,
   );
-  assert.deepEqual(await harness.callRpc("cloudIntent"), { armed: true });
+  assertArmed(await harness.callRpc("cloudIntent"));
 
   // Resolving the configuration pins the thread, so the launch that follows agrees with it.
   assert.deepEqual(await harness.resolveAgentConfiguration(configuration("thr_cloud")), {

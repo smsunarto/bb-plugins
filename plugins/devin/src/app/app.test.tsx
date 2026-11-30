@@ -6,7 +6,7 @@ import type { CloudSessionView } from "../shared/devin.ts";
 installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { useComposer } = await import("@get-bb/plugin-sdk/app");
-const { act, cleanup, fireEvent } = await import("@testing-library/react");
+const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
 beforeEach(() => queryClient.clear());
 afterEach(cleanup);
@@ -153,8 +153,11 @@ async function cloudToggleBanner() {
 }
 
 const TOGGLE_RPC = {
-  cloudIntent: () => ({ armed: false }),
-  setCloudIntent: (input: unknown) => input,
+  cloudIntent: () => ({ armed: false, expiresInMs: null }),
+  setCloudIntent: (input: unknown) => {
+    const { armed } = input as { armed: boolean };
+    return { armed, expiresInMs: armed ? 10 * 60_000 : null };
+  },
 };
 
 test("the Cloud toggle shows only while the composer's selected provider is Devin", async () => {
@@ -200,7 +203,7 @@ test("pressing Cloud arms the thread for a Devin Cloud VM", async () => {
         ...TOGGLE_RPC,
         setCloudIntent: (input: unknown) => {
           sent.push(input);
-          return input;
+          return TOGGLE_RPC.setCloudIntent(input);
         },
       },
     },
@@ -211,6 +214,65 @@ test("pressing Cloud arms the thread for a Devin Cloud VM", async () => {
   await act(async () => fireEvent.click(button));
   expect(button.getAttribute("aria-pressed")).toBe("true");
   expect(sent).toEqual([{ armed: true }]);
+  // The intent is server-wide and expires, so the row says so in words.
+  await waitFor(() =>
+    expect(slot.getByText("Next new Devin thread runs in Cloud · 10 min left")).toBeTruthy(),
+  );
+  expect(slot.getByRole("status").textContent).toBe("Devin Cloud on for the next new Devin thread");
+  await act(async () => fireEvent.click(button));
+  expect(slot.queryByText(/Next new Devin thread runs in Cloud/)).toBeNull();
+  slot.unmount();
+});
+
+test("an armed intent read from the server shows its time left", async () => {
+  const toggle = await cloudToggleBanner();
+  const slot = renderSlot(
+    toggle,
+    {},
+    {
+      pluginId: "devin",
+      composer: {
+        scope: { kind: "new-thread", projectId: "prj_1" },
+        selection: { providerId: "devin", model: "swe-1.6" },
+      },
+      rpc: { ...TOGGLE_RPC, cloudIntent: () => ({ armed: true, expiresInMs: 4 * 60_000 + 1 }) },
+    },
+  );
+  await waitFor(() =>
+    expect(slot.getByText("Next new Devin thread runs in Cloud · 5 min left")).toBeTruthy(),
+  );
+  expect(slot.getByRole("button", { name: "Cloud" }).getAttribute("aria-pressed")).toBe("true");
+  slot.unmount();
+});
+
+test("a failed arm reverts the toggle and says the thread will run locally", async () => {
+  const toggle = await cloudToggleBanner();
+  const slot = renderSlot(
+    toggle,
+    {},
+    {
+      pluginId: "devin",
+      composer: {
+        scope: { kind: "new-thread", projectId: "prj_1" },
+        selection: { providerId: "devin", model: "swe-1.6" },
+      },
+      rpc: {
+        ...TOGGLE_RPC,
+        setCloudIntent: () => {
+          throw new Error("offline");
+        },
+      },
+    },
+  );
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  const button = slot.getByRole("button", { name: "Cloud" });
+  await act(async () => fireEvent.click(button));
+  await waitFor(() =>
+    expect(slot.getByRole("alert").textContent).toBe(
+      "Couldn't turn on Devin Cloud. The next thread will run locally.",
+    ),
+  );
+  expect(button.getAttribute("aria-pressed")).toBe("false");
   slot.unmount();
 });
 

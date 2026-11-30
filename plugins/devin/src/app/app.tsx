@@ -120,12 +120,18 @@ function markIntentStale(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: queryKey("cloudIntent"), refetchType: "none" });
 }
 
+/** Whole minutes left on an armed intent, rounded up so it never reads 0 while still armed. */
+function minutesLeft(deadline: number, now: number): number {
+  return Math.max(1, Math.ceil((deadline - now) / 60_000));
+}
+
 /** New-thread banner, shown while Devin is selected. It is a banner rather
  *  than an action so that, while hidden, it does not hold one of bb's three
  *  inline action slots. Pressing it arms Devin
  *  Cloud for the next thread on the server; the thread's first command claims
  *  it. The server owns the armed state; a reappearance re-reads it once the
- *  last read is stale or a submit may have consumed it. */
+ *  last read is stale or a submit may have consumed it. While armed, the row
+ *  says so in words, with the time left, because the intent is server-wide. */
 function CloudToggle() {
   const composer = useComposer();
   // The composer reports its picker's provider, so split panes each gate on
@@ -138,6 +144,10 @@ function CloudToggle() {
   });
   const setIntent = useRpcMutation("setCloudIntent");
   const [pressed, setPressed] = useState(false);
+  /** Local-clock time the armed intent ends, from the server's relative expiry. */
+  const [deadline, setDeadline] = useState<number | null>(null);
+  const [failed, setFailed] = useState<"arm" | "disarm" | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   /** A read fetched before the latest press describes the state that press
    *  replaced, so only a newer read may overwrite the button. */
   const pressedAt = useRef(0);
@@ -145,23 +155,51 @@ function CloudToggle() {
   useEffect(() => {
     if (intent.data !== undefined && intent.dataUpdatedAt > pressedAt.current) {
       setPressed(intent.data.armed);
+      setDeadline(
+        intent.data.expiresInMs === null ? null : intent.dataUpdatedAt + intent.data.expiresInMs,
+      );
+      setNow(intent.dataUpdatedAt);
     }
   }, [intent.data, intent.dataUpdatedAt]);
   const submitting = composer.isSubmitting;
   useEffect(() => {
     if (submitting) markIntentStale(queryClient);
   }, [submitting, queryClient]);
+  // Tick while armed so the minutes count down, and drop the armed look once it expires.
+  const armedUntil = visible && pressed ? deadline : null;
+  useEffect(() => {
+    if (armedUntil === null) return;
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= armedUntil) {
+        setPressed(false);
+        setDeadline(null);
+        markIntentStale(queryClient);
+      }
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [armedUntil, queryClient]);
   const toggle = () => {
     const next = !pressed;
     const seq = ++pressSeq.current;
     pressedAt.current = Date.now();
     setPressed(next);
+    setFailed(null);
     markIntentStale(queryClient);
     setIntent.mutate(
       { armed: next },
       {
+        onSuccess: (result) => {
+          if (seq !== pressSeq.current) return;
+          const current = Date.now();
+          setNow(current);
+          setDeadline(result.expiresInMs === null ? null : current + result.expiresInMs);
+        },
         onError: () => {
-          if (seq === pressSeq.current) setPressed(!next);
+          if (seq !== pressSeq.current) return;
+          setPressed(!next);
+          setFailed(next ? "arm" : "disarm");
         },
       },
     );
@@ -169,12 +207,12 @@ function CloudToggle() {
   };
   if (!visible) return null;
   return (
-    <div className="mb-2 flex">
+    <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <TooltipProvider delayDuration={200}>
         <Tooltip>
           <TooltipTrigger asChild>
             <Toggle
-              className="h-6 gap-1 rounded-full px-2 text-xs"
+              className="h-6 gap-1 rounded-full px-2 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-3"
               disabled={submitting}
               onPressedChange={toggle}
               pressed={pressed}
@@ -185,9 +223,27 @@ function CloudToggle() {
               Cloud
             </Toggle>
           </TooltipTrigger>
-          <TooltipContent>Run this thread on a Devin Cloud VM</TooltipContent>
+          <TooltipContent>
+            Run the next new Devin thread on this server in Devin Cloud
+          </TooltipContent>
         </Tooltip>
       </TooltipProvider>
+      {failed !== null ? (
+        <span className="min-w-0 text-xs text-destructive" role="alert">
+          {failed === "arm"
+            ? "Couldn't turn on Devin Cloud. The next thread will run locally."
+            : "Couldn't turn off Devin Cloud. The next new Devin thread may still run in Cloud."}
+        </span>
+      ) : pressed ? (
+        <span className="min-w-0 text-xs text-muted-foreground" data-devin-cloud-armed="">
+          Next new Devin thread runs in Cloud
+          {deadline === null ? null : ` · ${minutesLeft(deadline, now)} min left`}
+        </span>
+      ) : null}
+      {/* Focus returns to the editor after a press, so announce the change. */}
+      <output className="sr-only">
+        {pressed ? "Devin Cloud on for the next new Devin thread" : ""}
+      </output>
     </div>
   );
 }
