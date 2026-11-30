@@ -1,10 +1,13 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { captainComment } from "../asks.ts";
+import { crewTag, sinceTag } from "../../contract/rpc.ts";
+import { captainCommentOnce, supersedeShipAsksOnClose } from "../asks.ts";
 import { actingFor } from "../caller.ts";
 import { resolveTask, tasksOrRefuse } from "../crew.ts";
 import { guard, Refusal, render } from "../output.ts";
+import { firstLine } from "../owners.ts";
 import type { CrewReport } from "../store.ts";
 import { TrackerError, type TrackerComment, type TrackerTaskPullRequests } from "../tracker.ts";
+import { oneLine } from "./create.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** Statuses `task status` sets; the rest follow dispatch, verdicts and shipping. */
@@ -36,6 +39,23 @@ function reportJson(report: CrewReport) {
     createdAt: new Date(report.createdAt).toISOString(),
     delivery: report.delivery === null ? null : { ...report.delivery },
   };
+}
+
+/** Reports with each first line read from the comment it was posted as, kept once known. */
+function withFirstLines(
+  deps: CommandDeps,
+  reports: readonly CrewReport[],
+  comments: readonly TrackerComment[],
+): CrewReport[] {
+  const bodies = new Map(comments.map((comment) => [comment.id, comment.body]));
+  return reports.map((report) => {
+    if (report.firstLine !== null || report.commentId === null) return report;
+    const body = bodies.get(report.commentId);
+    if (body === undefined) return report;
+    const line = firstLine(body);
+    deps.store.setReportFirstLine(report.id, line);
+    return { ...report, firstLine: line };
+  });
 }
 
 const NO_PULL_REQUESTS: TrackerTaskPullRequests = { pullRequests: [], unavailableThreadIds: [] };
@@ -70,9 +90,14 @@ export function taskShowCommand(deps: CommandDeps) {
               notes.push(`warning: pull requests not read: ${error.message}`);
               return NO_PULL_REQUESTS;
             }),
+            // Carry the attached crew's reports from Tasks first, as status does,
+            // so a bb tasks comment --notify-parent report shows at once.
+            deps.tasks
+              .taskThreads(task.id)
+              .then((threads) => deps.issues.read(threads.map((thread) => thread.threadId))),
           ]),
         );
-        const reports = deps.store.reportsOfTask(task.id);
+        const reports = withFirstLines(deps, deps.store.reportsOfTask(task.id), comments);
         if (json) {
           return {
             exitCode: 0,
@@ -89,28 +114,29 @@ export function taskShowCommand(deps: CommandDeps) {
           };
         }
         const lines = [
-          `${task.key}  ${task.status}  ${task.title}`,
+          `${task.key}  ${task.status}  ${oneLine(task.title)}`,
           "",
           task.description?.trim() || "(no description)",
           "",
           `Comments (${comments.length})`,
           ...comments.map((comment) => {
-            const first = comment.body.split("\n").find((line) => line.trim() !== "") ?? "";
-            const files = (comment.attachments ?? []).map((file) => `${file.id} ${file.fileName}`);
-            return `  ${comment.createdAt ?? ""}  ${comment.authorName}  ${first.trim()}${files.length === 0 ? "" : `  [${files.join(", ")}]`}`;
+            const files = (comment.attachments ?? []).map(
+              (file) => `${file.id} ${oneLine(file.fileName)}`,
+            );
+            return `  ${comment.createdAt ?? ""}  ${oneLine(comment.authorName)}  ${oneLine(firstLine(comment.body))}${files.length === 0 ? "" : `  [${files.join(", ")}]`}`;
           }),
           `Reports (${reports.length})`,
           ...reports.map(
             (report) =>
-              `  ${new Date(report.createdAt).toISOString()}  ${report.threadId}  ${report.notify ? (report.delivery?.state ?? "") : "milestone"}  ${report.firstLine ?? ""}`,
+              `  ${new Date(report.createdAt).toISOString()}  ${report.threadId}  ${report.notify ? (report.delivery?.state ?? "") : "milestone"}  ${oneLine(report.firstLine ?? "")}`,
           ),
           `Pull requests (${prs.pullRequests.length})`,
-          ...prs.pullRequests.map((pr) => `  ${pr.state}  ${pr.url}  ${pr.title}`),
+          ...prs.pullRequests.map((pr) => `  ${pr.state}  ${pr.url}  ${oneLine(pr.title)}`),
           ...(attachments.length === 0
             ? []
             : [
                 `Attachments (${attachments.length})`,
-                ...attachments.map((file) => `  ${file.id}  ${file.fileName}`),
+                ...attachments.map((file) => `  ${file.id}  ${oneLine(file.fileName)}`),
               ]),
         ];
         return {
@@ -174,9 +200,16 @@ export function taskStatusCommand(deps: CommandDeps) {
         const reason = input.options.reason?.trim() || null;
         if (reason !== null) {
           const label = status === "done" ? "Done" : "Canceled";
-          const warning = await captainComment(deps, captain, task.id, `${label}: ${reason}`);
-          if (warning !== null) notes.push(`warning: ${warning}`);
+          const warning = await captainCommentOnce(deps, captain, task.id, `${label}: ${reason}`);
+          if (warning !== null) notes.push(warning);
         }
+        // A closed task has nothing left to ship.
+        notes.push(...(await supersedeShipAsksOnClose(deps, captain, task, status)));
+        deps.bb.rpc.experimental_invalidate(
+          status === "done"
+            ? [crewTag(captain.threadId), sinceTag(captain.threadId)]
+            : [crewTag(captain.threadId)],
+        );
         return render(
           [
             {

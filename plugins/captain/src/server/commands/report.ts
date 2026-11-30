@@ -1,8 +1,7 @@
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
-import { actingFor, readCallerFile } from "../caller.ts";
-import { resolveTask, tasksOrRefuse } from "../crew.ts";
-import { DETACHED } from "../issues.ts";
-import { guard, Refusal, render, type Item } from "../output.ts";
+import { actingFor } from "../caller.ts";
+import { listCrewMetadata, resolveTask, tasksOrRefuse } from "../crew.ts";
+import { guard, Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import {
   deliverReport,
@@ -11,65 +10,63 @@ import {
   reportFirstLine,
   wakeLine,
 } from "../reports.ts";
-import type { IssueThread, ReportDelivery } from "../store.ts";
+import type { ReportDelivery } from "../store.ts";
 import { TrackerError, type TrackerTask } from "../tracker.ts";
+import { textOption } from "./ask.ts";
 import { JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** Files stay on `bb tasks`, which uploads them on the caller's machine. */
-const ATTACH_HINT = "To attach files, use bb tasks comment <key> --attach <path>.";
+const ATTACH_HINT =
+  "To attach files, use bb tasks attachment add <key-or-comment-id> --file <path>.";
 
-/** The calling crew thread, its Captain, the task and its binding, or a refusal. */
+type Kind = { command: "report" | "milestone"; posts: string };
+const REPORT: Kind = { command: "report", posts: "report" };
+const MILESTONE: Kind = { command: "milestone", posts: "post milestones" };
+
+/** The calling crew thread, its Captain, its task and the preset Tasks shows it under, or a refusal. */
 async function boundCrew(
   deps: CommandDeps,
   ctx: PluginCliContext,
   address: string,
-  action: "report" | "post a milestone",
-): Promise<{ threadId: string; captain: Captain; task: TrackerTask; binding: IssueThread }> {
+  kind: Kind,
+): Promise<{ threadId: string; captain: Captain; task: TrackerTask; presetName: string | null }> {
+  const key = address.trim().toUpperCase();
+  const fix = `run this from a crew thread bound to ${key}`;
+  const refuse = (reason: string) => new Refusal([{ reason, fix }]);
   const threadId = ctx.threadId;
-  if (threadId === undefined) {
-    throw new Refusal([
-      {
-        reason: "not run from a bb thread; only a crew thread reports",
-        fix: `run it in the crew thread on ${address}`,
-      },
-    ]);
+  if (threadId === undefined) throw refuse("not run from a bb thread");
+  let acting;
+  try {
+    acting = await actingFor(deps, ctx, { crew: true, action: kind.posts });
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    throw new Refusal(error.blockers.map((blocker): Blocker => ({ reason: blocker.reason, fix })));
   }
-  const { captain, crew } = await actingFor(deps, ctx, { crew: true, action });
-  if (!crew) {
-    throw new Refusal([
-      {
-        reason: `${threadId} is the ${captain.name} Captain; only its crew ${action === "report" ? "report" : "post milestones"}`,
-        fix: `note it on the task with bb tasks comment ${address} --body "<text>"`,
-      },
-    ]);
-  }
-  const resolved = await tasksOrRefuse(() => resolveTask(deps, captain, address));
+  const { captain, crew } = acting;
+  if (!crew)
+    throw refuse(`${threadId} is the ${captain.name} Captain; only its crew ${kind.posts}`);
+  const resolved = await tasksOrRefuse(() => resolveTask(deps, captain, key));
   if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
   const { task } = resolved;
-  const find = () =>
-    deps.store.issueThreadsOf([threadId]).filter((binding) => binding.liveStatus !== DETACHED);
-  let bindings = find();
-  if (!bindings.some((binding) => binding.taskId === task.id)) {
-    // A binding Tasks holds but Captain has not read yet, such as an attach just made.
-    await deps.issues.carryCrew([threadId]).catch((error: unknown) => {
-      if (!(error instanceof TrackerError)) throw error;
-    });
-    bindings = find();
+  // The thread's own crew stamp is the binding; a bare Tasks attachment grants nothing.
+  const meta = (await listCrewMetadata(deps.bb, captain.threadId, [threadId])).get(threadId);
+  if (meta === undefined) throw refuse(`${threadId} is not crew of the ${captain.name} Captain`);
+  if (meta.taskId !== task.id) {
+    throw refuse(`${threadId} is not crew on ${task.key}; it works on ${meta.taskKey}`);
   }
-  const binding = bindings.find((entry) => entry.taskId === task.id);
-  if (binding === undefined) {
-    const own = bindings.map((entry) => entry.taskKey);
-    throw new Refusal([
-      {
-        reason: `${threadId} is not crew on ${task.key}${own.length === 0 ? "" : `; it works on ${own.join(", ")}`}`,
-        fix:
-          own.length === 0
-            ? `report the need to the ${captain.name} Captain (${captain.threadId})`
-            : `bb captain ${action === "report" ? "report" : "milestone"} ${own[0]} …`,
-      },
-    ]);
+  const role = deps.store.crewRole(threadId);
+  const bound = deps.store.issueThreadsOf([threadId]).find((entry) => entry.taskId === task.id);
+  const owner = role?.captainId ?? bound?.captainId ?? null;
+  if (owner !== null && owner !== captain.threadId) {
+    throw refuse(`${threadId} works on ${task.key} for another Captain (${owner})`);
   }
-  return { threadId, captain, task, binding };
+  // Attached crew stay crew while the task still lists them; crew not yet attached count too.
+  const attached = await tasksOrRefuse(() => deps.tasks.taskThreads(task.id));
+  const row = attached.find((entry) => entry.threadId === threadId);
+  if (row === undefined && !(role !== null && role.attachedAt === null)) {
+    throw refuse(`${threadId} was detached from ${task.key}`);
+  }
+  return { threadId, captain, task, presetName: row?.presetName ?? bound?.presetName ?? null };
 }
 
 /** Post the body to the task as the crew thread, as `bb tasks comment` does from it. */
@@ -95,10 +92,6 @@ async function postComment(
   }
 }
 
-function blankRefusal(): Refusal {
-  return new Refusal([{ reason: "the body is blank", fix: "write the report first" }]);
-}
-
 /** The line the command prints for where a wake stands. */
 function deliveryDetail(delivery: ReportDelivery | null, captainId: string): string {
   switch (delivery?.state) {
@@ -122,27 +115,36 @@ export function reportCommand(deps: CommandDeps) {
       "body-file": {
         type: "string",
         placeholder: "path",
-        description: "The report, read from the calling machine; the first line is the summary",
+        description: "Read the report from this UTF-8 file on the calling machine",
       },
-      body: { type: "string", placeholder: "text", description: "A one-line report instead" },
+      body: {
+        type: "string",
+        stdin: true,
+        placeholder: "text",
+        description: "A one-line report instead",
+      },
       json: JSON_OPTION,
     },
     constraints: [{ kind: "exactly-one", options: ["body", "body-file"] }],
     run(input, ctx) {
       const json = input.options.json;
       return guard("captain report", json, async () => {
-        const { threadId, captain, task, binding } = await boundCrew(
+        const { threadId, captain, task, presetName } = await boundCrew(
           deps,
           ctx,
           input.positionals.task,
-          "report",
+          REPORT,
         );
-        const path = input.options["body-file"];
-        const body =
-          path === undefined
-            ? (input.options.body ?? "")
-            : await readCallerFile(deps.bb, ctx, path);
-        if (body.trim() === "") throw blankRefusal();
+        const body = await textOption(
+          deps,
+          ctx,
+          input.options.body,
+          input.options["body-file"],
+          "--body-stdin",
+        );
+        if (body.trim() === "") {
+          throw new Refusal([{ reason: "the report is blank", fix: "pass the report's text" }]);
+        }
         const commentId = await postComment(deps, task, threadId, body);
         const firstLine = reportFirstLine(body);
         const report = deps.store.postReport({
@@ -154,20 +156,15 @@ export function reportCommand(deps: CommandDeps) {
           createdAt: deps.now(),
           wake: {
             captainId: captain.threadId,
-            text: wakeLine({
-              taskKey: task.key,
-              body,
-              threadId,
-              presetName: binding.presetName,
-            }),
+            text: wakeLine({ taskKey: task.key, body, threadId, presetName }),
           },
         });
-        refreshReportReads(deps.bb, captain.threadId);
         // Not tied to the caller: a send cut off by a disconnect may still land,
         // and a retry the check then sends would wake the Captain twice.
         const delivery = isOwnedReport(report)
           ? await deliverReport(deps, report)
           : report.delivery;
+        refreshReportReads(deps.bb, captain.threadId);
         const undeliverable = delivery?.state === "undeliverable";
         const item: Item = {
           id: task.key,
@@ -202,21 +199,27 @@ export function milestoneCommand(deps: CommandDeps) {
       { name: "task", required: true, description: "Your task's key, such as PLUG-14" },
     ],
     options: {
-      body: { type: "string", required: true, placeholder: "text", description: "One line" },
+      body: {
+        type: "string",
+        required: true,
+        stdin: true,
+        placeholder: "text",
+        description: "One line",
+      },
       json: JSON_OPTION,
     },
     run(input, ctx) {
       const json = input.options.json;
       return guard("captain milestone", json, async () => {
+        const { threadId, task } = await boundCrew(deps, ctx, input.positionals.task, MILESTONE);
         const body = input.options.body;
-        if (body.trim() === "") throw blankRefusal();
-        const { threadId, captain, task } = await boundCrew(
-          deps,
-          ctx,
-          input.positionals.task,
-          "post a milestone",
-        );
+        if (body.trim() === "") {
+          throw new Refusal([
+            { reason: "the milestone is blank", fix: "pass --body with one line" },
+          ]);
+        }
         const commentId = await postComment(deps, task, threadId, body);
+        // A milestone changes no read: crew and task reads count notifying reports only.
         deps.store.postReport({
           threadId,
           taskId: task.id,
@@ -226,7 +229,6 @@ export function milestoneCommand(deps: CommandDeps) {
           createdAt: deps.now(),
           wake: null,
         });
-        refreshReportReads(deps.bb, captain.threadId);
         return render(
           [
             {

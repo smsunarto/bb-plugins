@@ -264,6 +264,25 @@ export async function supersedeShipAsks(
   return notes;
 }
 
+/** Supersede every open ship ask on a task closed as `status`: there is nothing left to ship. */
+export async function supersedeShipAsksOnClose(
+  deps: CommandDeps,
+  captain: Captain,
+  task: TrackerTask,
+  status: string,
+): Promise<string[]> {
+  const notes: string[] = [];
+  const owners = new Set<string>();
+  for (const ask of deps.store.openAsksOnTask(task.key).filter((a) => a.kind === "ship")) {
+    const result = await supersedeOneShipAsk(deps, captain, task.id, ask, `status ${status}`);
+    if (!result.superseded) continue;
+    owners.add(ask.captainId);
+    notes.push(...result.notes);
+  }
+  if (owners.size > 0) deps.bb.rpc.experimental_invalidate([...owners].map(asksTag));
+  return notes;
+}
+
 function findMatchingExistingAsk(
   deps: CommandDeps,
   captainId: string,
@@ -416,6 +435,26 @@ export async function captainComment(
     if (!(error instanceof TrackerError)) throw error;
     return `comment not posted: ${error.message}`;
   }
+}
+
+/**
+ * Post a Captain comment unless the task already has the same one from this
+ * Captain, so a rerun posts no duplicate. Returns a `warning:` note, or null.
+ */
+export async function captainCommentOnce(
+  deps: CommandDeps,
+  captain: Captain,
+  taskId: string,
+  body: string,
+): Promise<string | null> {
+  const author = `${captain.name} Captain`;
+  const posted = await deps.tracker
+    .listComments(taskId)
+    .then((comments) => comments.some((c) => c.body === body && c.authorName === author))
+    .catch(() => false);
+  if (posted) return null;
+  const warning = await captainComment(deps, captain, taskId, body);
+  return warning === null ? null : `warning: ${warning}`;
 }
 
 /** Sends of an answer before it becomes a health row; the same cap Tasks gives wake lines. */
