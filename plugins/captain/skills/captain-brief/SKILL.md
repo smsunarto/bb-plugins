@@ -19,7 +19,7 @@ A brief is the task's description. Every role dispatched on the task reads the s
    - **For bug hunts:** use functional or QA wording, phrase known security issues neutrally, and require every repro to go through the real entry path.
 4. Create the task: `bb captain create --project <KEY> --title "<title>" --description-file <Drive>/briefs/<slug>.md`. It prints the new key and lists the task on your Overview.
 5. Dispatch it: `bb captain dispatch <key> --role Implement`. Implement plans its own work before it builds.
-   - **If the task is research or design only:** still dispatch Implement, and say "no code" in the brief. Implement then attaches its result to its `Final:` report, with no commit, push or PR. Write done-means you can check from that attachment. When the report arrives, check the attachment, set the task `done` with `bb captain task status <key> done`, and archive the crew thread with `bb thread archive <id>`. Record no review verdict and open no ship ask.
+   - **If the task is research or design only:** still dispatch Implement, and say "no code" in the brief. Implement then attaches its result to the task and lists the id in its `Final:` report, with no commit, push or PR. Write done-means you can check from that attachment. When the report arrives, check the attachment, set the task `done` with `bb captain task status <key> done`, and archive the crew thread with `bb thread archive <id>`. Record no review verdict and open no ship ask.
 
 The brief is done when every section is filled and each done-means item names a check.
 
