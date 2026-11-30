@@ -11,5 +11,5 @@ export const BANNER_HOVER = {
   darkShadow: "none",
   lightBorder: "var(--input)",
   lightPrimaryBg: "color-mix(in oklab, var(--foreground) 88%, var(--background))",
-  darkPrimaryBg: "color-mix(in oklab, var(--foreground) 55%, white)",
+  darkPrimaryBg: "color-mix(in oklab, var(--foreground) 55%, var(--color-white))",
 } as const;
