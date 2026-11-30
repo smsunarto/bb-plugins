@@ -29,7 +29,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { cn } from "@bb-plugins/ui/utils";
-import { clampShape, type Shape, type Size } from "./model.ts";
+import { clampShape, type Size } from "./model.ts";
 import { imageName } from "./prompt.ts";
 import {
   annotateRequest,
@@ -41,8 +41,7 @@ import {
 import { canvasMeasure } from "./raster.ts";
 import { sendAnnotation } from "./send.ts";
 import { AnnotatorSidebar, PromptField, promptEdit } from "./sidebar.tsx";
-import { MarkPreview } from "./MarkPreview.tsx";
-import { handleEditorBack, TextBox, type TextBoxRequest } from "./TextBox.tsx";
+import { handleEditorBack, TextBox } from "./TextBox.tsx";
 import { Toolbar } from "./toolbar.tsx";
 import {
   useEditor,
@@ -309,14 +308,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
               <StackedLayout {...layout} area={area} />
             )}
           </div>
-          {textBox.request ? (
-            <MarkTextBox
-              request={textBox.request}
-              onClose={textBox.close}
-              loaded={loaded}
-              shapes={editor.shapes}
-            />
-          ) : null}
+          {textBox.request ? <TextBox request={textBox.request} onClose={textBox.close} /> : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
@@ -516,25 +508,6 @@ function PromptBar({ actions, children }: { actions: Actions; children: ReactNod
       </div>
     </div>
   );
-}
-
-/** The phone's text box, showing the image around the mark it edits. */
-function MarkTextBox({
-  request,
-  onClose,
-  loaded,
-  shapes,
-}: {
-  request: TextBoxRequest;
-  onClose: () => void;
-  loaded: Loaded;
-  shapes: readonly Shape[];
-}) {
-  const preview =
-    request.at && loaded.state === "ready" ? (
-      <MarkPreview source={loaded.blob} image={loaded.image} shapes={shapes} at={request.at} />
-    ) : null;
-  return <TextBox request={request} onClose={onClose} preview={preview} />;
 }
 
 /** Once a text box took a history entry, back with no box open closes the editor, asking first. */

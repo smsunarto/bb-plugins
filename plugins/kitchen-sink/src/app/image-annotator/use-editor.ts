@@ -393,15 +393,13 @@ export function fieldRequest(
   placed = false,
 ): TextBoxRequest {
   const save = (value: string) => commit({ id: shape.id, kind: shape.kind, value });
-  const at = { x: shape.x, y: shape.y };
   return shape.kind === "text"
-    ? { label: "Text", value: shape.text, maxLength: MAX_TEXT_LENGTH, selectAll: placed, save, at }
+    ? { label: "Text", value: shape.text, maxLength: MAX_TEXT_LENGTH, selectAll: placed, save }
     : {
         label: `Comment ${number}`,
         value: shape.comment,
         maxLength: MAX_COMMENT_LENGTH,
         placeholder: "Comment",
         save,
-        at,
       };
 }

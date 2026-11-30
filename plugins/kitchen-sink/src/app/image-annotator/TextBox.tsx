@@ -1,5 +1,6 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
 import { Textarea } from "@bb-plugins/ui/textarea";
 
 /** What a phone edits in the text box: a mark's text or comment, or the prompt. */
@@ -12,8 +13,6 @@ export interface TextBoxRequest {
   readonly selectAll?: boolean;
   /** Called with the edited value on Done. */
   readonly save: (value: string) => void;
-  /** Where the mark being written about sits, in image pixels; none for the prompt. */
-  readonly at?: { readonly x: number; readonly y: number };
 }
 
 /** Marks the history entry a phone's editor takes, so back acts in the editor, not the page. */
@@ -65,24 +64,33 @@ export function releaseTextBoxHistory(): void {
 }
 
 /**
- * A full-screen text editor over the annotator, for phones. A keyboard then never shares the
- * screen with the image and the sheet, so their layout never changes while the user types.
+ * A phone's text editor: one row at the bottom of the annotator, as the prompt bar is, which bb
+ * sizes to the space above the keyboard. The editor stays in view above it, its mark selected,
+ * so the image keeps its context; it takes no taps while the box is open.
  * Done saves; Cancel, Escape (handled by the annotator) and back discard only this edit.
- * The box fills the annotator, which bb sizes to the space above the keyboard.
  */
 export function TextBox({
   request,
   onClose,
-  preview,
 }: {
   request: TextBoxRequest;
   /** Called once, after Done saved or when the edit is discarded. */
   onClose: () => void;
-  /** The image around the mark, so the image stays in view while the keyboard is up. */
-  preview?: ReactNode;
 }) {
   const [value, setValue] = useState(request.value);
-  const id = useId();
+  const field = useRef<HTMLTextAreaElement>(null);
+
+  // Focus and select once, as the box opens. Every render re-renders the box while the keyboard
+  // rises and the shell resizes; taking focus or the selection again then fights the user's own
+  // caret, and on iOS the keyboard.
+  const selectAll = request.selectAll;
+  useEffect(() => {
+    const node = field.current;
+    if (!node) return;
+    node.focus();
+    if (selectAll) node.select();
+    else node.setSelectionRange(node.value.length, node.value.length);
+  }, [selectAll]);
 
   // Back discards the edit: the box takes the editor's history entry.
   useEffect(() => {
@@ -104,42 +112,30 @@ export function TextBox({
     <dialog
       open
       aria-label={`Edit ${request.label}`}
-      className="absolute inset-0 z-10 m-0 flex size-full max-h-none max-w-none flex-col border-0 bg-background p-0 text-foreground"
+      className="absolute inset-0 z-10 m-0 flex size-full max-h-none max-w-none flex-col justify-end border-0 bg-black/40 p-0 pr-[max(0.5rem,env(safe-area-inset-right))] pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.5rem,env(safe-area-inset-left))] text-foreground"
     >
-      {/* The crop gives way first when the keyboard leaves little room. */}
-      <div className="flex shrink-0 flex-col gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))]">
-        {preview ? (
-          <div className="flex max-h-[clamp(0rem,calc(var(--bb-shell-height,100dvh)-20rem),10rem)] flex-col justify-center overflow-hidden">
-            {preview}
-          </div>
-        ) : null}
-        <label htmlFor={id} className="truncate text-sm font-medium">
-          {request.label}
-        </label>
-      </div>
-      <div className="flex min-h-0 flex-1 pt-2 pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))]">
+      <div className="mx-auto flex w-full max-w-md items-end gap-1.5 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-11 shrink-0"
+          aria-label="Cancel"
+          onClick={onClose}
+        >
+          <Icon name="X" aria-hidden />
+        </Button>
         <Textarea
-          id={id}
+          aria-label={request.label}
           value={value}
+          rows={1}
           maxLength={request.maxLength}
           placeholder={request.placeholder}
           onChange={(event) => setValue(event.currentTarget.value)}
-          ref={(node) => {
-            if (!node || node.ownerDocument.activeElement === node) return;
-            node.focus();
-            if (request.selectAll) node.select();
-            else node.setSelectionRange(node.value.length, node.value.length);
-          }}
-          className="size-full min-h-0 resize-none text-base"
+          ref={field}
+          className="max-h-40 min-h-11 min-w-0 flex-1 resize-none py-2.5 text-base [field-sizing:content]"
         />
-      </div>
-      {/* At the bottom, by the thumb and just above the keyboard. */}
-      <div className="flex shrink-0 gap-2 pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))]">
-        <Button variant="ghost" className="flex-1 pointer-coarse:h-11" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button className="flex-1 pointer-coarse:h-11" onClick={done}>
-          Done
+        <Button size="icon" className="size-11 shrink-0" aria-label="Done" onClick={done}>
+          <Icon name="Check" aria-hidden />
         </Button>
       </div>
     </dialog>

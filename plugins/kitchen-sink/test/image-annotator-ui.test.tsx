@@ -443,22 +443,41 @@ test("the panel lists every mark; a rectangle is selected from its row and moved
   expect(screen.getByRole("status").textContent).toBe("Rectangle 1 removed");
 });
 
-test("on a phone the text box shows the image around its mark, with Done by the thumb", async () => {
+test("on a phone the text box is one row at the bottom, with the editor still in view", async () => {
   coarse = true;
   render();
   const stage = await openImage();
   tool("Numbered comment");
   await press(stage, { x: 20, y: 20 });
   const box = textBox()!;
-  // The crop is drawn with the marks, as the agent will see them.
-  await waitFor(() => expect(box.querySelector("canvas")).not.toBeNull());
-  const field = within(box).getByRole("textbox");
-  const doneButton = within(box).getByRole("button", { name: "Done" });
-  expect(field.compareDocumentPosition(doneButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Cancel, the field, then Done, as the prompt bar is; no label or crop takes the screen.
+  const [cancel, done_] = within(box).getAllByRole("button");
+  const field = within(box).getByRole("textbox", { name: "Comment 1" });
+  expect(cancel!.getAttribute("aria-label")).toBe("Cancel");
+  expect(done_!.getAttribute("aria-label")).toBe("Done");
+  expect(cancel!.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(field.compareDocumentPosition(done_!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(box.querySelector("label, canvas")).toBeNull();
+  // The image stays behind the box, its new pin selected.
+  expect(stage.isConnected).toBe(true);
   done();
-  // The prompt has no mark, so its box shows no crop.
-  fireEvent.click(screen.getByRole("textbox", { name: "Prompt" }));
-  expect(textBox()!.querySelector("canvas")).toBeNull();
+});
+
+test("on a phone the text box takes focus and selects once; a re-render leaves the caret alone", async () => {
+  coarse = true;
+  render();
+  const stage = await openImage();
+  tool("Text");
+  await press(stage, { x: 85, y: 30 });
+  const field = within(textBox()!).getByRole("textbox") as HTMLTextAreaElement;
+  await waitFor(() => expectFocus(field));
+  expect([field.selectionStart, field.selectionEnd]).toEqual([0, 4]);
+  // The user places the caret, then iOS blurs the field as its keyboard settles and bb re-renders.
+  field.setSelectionRange(2, 2);
+  act(() => field.blur());
+  fireEvent.change(field, { target: { value: "Te" } });
+  expect(document.activeElement).not.toBe(field);
+  expect(field.selectionStart).toBe(field.selectionEnd);
 });
 
 test("on a phone the editor is one-row bars around the image, with no labels", async () => {

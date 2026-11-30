@@ -225,7 +225,7 @@ export function renderAnnotated(
 }
 
 /** `region` of the image (in image pixels) with `shapes` drawn on it, `scale` times its size. */
-export function renderRegion(
+function renderRegion(
   source: CanvasImageSource,
   image: Size,
   shapes: readonly Shape[],
