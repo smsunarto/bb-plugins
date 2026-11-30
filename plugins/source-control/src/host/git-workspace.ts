@@ -26,6 +26,8 @@ import {
   subjectOf,
   type PatchSet,
 } from "./parse.ts";
+import { configValues, defaultRemote, REMOTE_URLS, remotesOf } from "./config.ts";
+import { findFork, type Fork, type ParentOf } from "./fork.ts";
 import { countSides, splitRemoteRef } from "./upstream.ts";
 
 export const MAX_PATCH_CHARS = 1_500_000;
@@ -39,6 +41,7 @@ export type GitDetails = {
   tracking: GitRemoteBranch | null;
   pushRemote: string | null;
   configuredTracking: { remote: string; name: string } | null;
+  upstream: Upstream;
   /** The branch's merge-base with the target. */
   base: string | null;
   status: GitFileStatus;
@@ -67,41 +70,25 @@ function literal(text: string): string {
 /**
  * Every setting the branch's remotes depend on, in one `git config` read:
  * its own push remote, remote, and merge ref, the default push remote,
- * GitButler's push remote, and the configured remotes' names. Git writes a
- * key's section and name in lower case and its subsection as it is.
+ * GitButler's push remote, and the configured remotes with their URLs.
  */
 async function remoteSettings(cwd: string, branch: string, signal: AbortSignal) {
   const own = `branch\\.${literal(branch)}\\.(pushremote|remote|merge)`;
-  const result = await runGitCommand(
+  const values = await configValues(
     cwd,
-    [
-      "config",
-      "-z",
-      "--get-regexp",
-      `^(${own}|remote\\..+\\.url|remote\\.pushdefault|gitbutler\\.project\\.pushremote)$`,
-    ],
+    `^(${own}|${REMOTE_URLS}|remote\\.pushdefault|gitbutler\\.project\\.pushremote)$`,
     signal,
   );
-  if (result.code !== 0 && result.code !== 1)
-    throw new CommandFailedError(result.stderr.trim() || "Git could not read this repository.");
-  const values = new Map<string, string>();
-  const remotes = new Set<string>();
-  for (const entry of result.stdout.split("\0")) {
-    const newline = entry.indexOf("\n");
-    if (newline === -1) continue;
-    const key = entry.slice(0, newline);
-    if (key.startsWith("remote.") && key.endsWith(".url")) remotes.add(key.slice(7, -4));
-    // A key set more than once takes its last value, as `git config --get` does.
-    values.set(key, entry.slice(newline + 1));
-  }
   const value = (key: string) => values.get(key) || null;
+  // A push remote of "." names this repository, never a remote to publish to.
+  const pushTo = (key: string) => (value(key) === "." ? null : value(key));
   return {
-    configuredPush: value(`branch.${branch}.pushremote`),
+    configuredPush: pushTo(`branch.${branch}.pushremote`),
     branchRemote: value(`branch.${branch}.remote`),
     branchMerge: value(`branch.${branch}.merge`),
-    defaultPush: value("remote.pushdefault"),
+    defaultPush: pushTo("remote.pushdefault"),
     projectPush: value("gitbutler.project.pushremote"),
-    remotes: [...remotes],
+    remotes: remotesOf(values),
   };
 }
 
@@ -121,55 +108,135 @@ async function trackingRefOf(cwd: string, branch: string, signal: AbortSignal) {
 }
 
 /**
- * Where the branch publishes, from its settings alone: its push remote, and
- * its upstream's remote when the upstream has the branch's own name. An
- * upstream naming another branch, as `git switch -c fix origin/main`
- * records, is never the branch's remote: Source Control never publishes a
- * branch onto another branch's name.
+ * How a branch's upstream stands against publishing it under its own name
+ * on its push remote, and so what a push must write first or after:
+ * - `own`: it tracks its own name on a remote.
+ * - `none`: no upstream yet; its first push sets one.
+ * - `other`: it names another branch, as `git switch -c fix origin/main`
+ *   records (where the branch was cut from, never where it publishes), or
+ *   names no remote.
+ * - `fork`: a fork's default branch, as the forge says (see fork.ts),
+ *   tracking the upstream project's to pull from it. Its upstream stays, and
+ *   `branch.<b>.pushRemote` sends git's push to the fork.
  */
-function publication(settings: Awaited<ReturnType<typeof remoteSettings>>, branch: string) {
-  const ownUpstream = settings.branchMerge === `refs/heads/${branch}`;
-  const branchRemote = ownUpstream ? settings.branchRemote : null;
-  const available = settings.remotes;
-  const defaultRemote = available.includes("origin")
-    ? "origin"
-    : available.length === 1
-      ? available[0]!
-      : null;
-  const pushRemote =
-    settings.configuredPush ||
-    settings.defaultPush ||
-    settings.projectPush ||
-    (branchRemote !== "." ? branchRemote : null) ||
-    defaultRemote;
-  return { ownUpstream, branchRemote, defaultRemote, pushRemote };
+export type Upstream = "own" | "none" | "other" | "fork";
+
+type Settings = Awaited<ReturnType<typeof remoteSettings>>;
+
+/**
+ * The remote whose repository `origin` may be a fork of, before a write, or
+ * null: the branch tracks its own name there, and nothing configured sends
+ * git's push elsewhere. `findFork` asks GitHub only when that remote is not
+ * `origin` and both are on GitHub.
+ */
+function forkQuestion(settings: Settings, branch: string): string | null {
+  const remote = settings.branchRemote;
+  const asks =
+    settings.branchMerge === `refs/heads/${branch}` &&
+    remote !== null &&
+    remote !== "." &&
+    !settings.configuredPush &&
+    !settings.defaultPush;
+  return asks ? remote : null;
 }
 
-/** The remote the branch publishes to, from one `git config` read; null when none is configured. */
-export async function pushRemoteOf(
+/**
+ * Where the branch publishes, from its settings and whether `origin` is a
+ * fork of the remote it tracks (null when not, or nobody asked): its push
+ * remote, and its upstream's remote when the upstream has the branch's own
+ * name. An upstream naming another branch is never the branch's remote:
+ * Source Control never publishes a branch onto another branch's name. Nor
+ * is a fork's default branch's upstream, on the upstream project: it
+ * publishes to `origin`, the fork. A push remote other than its upstream's
+ * remote (`branch.<b>.pushRemote` or `remote.pushDefault`) is git's own
+ * triangular push: it pulls from the upstream and publishes to that remote.
+ */
+function publication(settings: Settings, branch: string, fork: Fork | null) {
+  const tracked = settings.branchMerge === `refs/heads/${branch}` ? settings.branchRemote : null;
+  // `fork` was asked about the remote `tracked` names.
+  const forkDefault = fork !== null && branch === fork.defaultBranch;
+  const gitPush = settings.configuredPush || settings.defaultPush;
+  const triangular = tracked !== null && gitPush !== null && gitPush !== tracked;
+  const branchRemote = forkDefault || triangular ? null : tracked;
+  const pushRemote = forkDefault
+    ? "origin"
+    : gitPush ||
+      settings.projectPush ||
+      (branchRemote !== "." ? branchRemote : null) ||
+      defaultRemote(settings.remotes.keys());
+  let upstream: Upstream = "other";
+  if (settings.branchMerge === null) upstream = "none";
+  else if (forkDefault) upstream = "fork";
+  else if (tracked !== null) upstream = "own";
+  return { branchRemote, pushRemote, upstream };
+}
+
+/** Whether `origin` is a fork of the remote the branch tracks, asking GitHub only when it may be. */
+async function forkFor(
+  settings: Settings,
+  branch: string,
+  parentOf: ParentOf | undefined,
+  signal: AbortSignal,
+): Promise<Fork | null> {
+  if (!parentOf) return null;
+  const upstream = forkQuestion(settings, branch);
+  return upstream ? findFork(settings.remotes, upstream, parentOf, signal) : null;
+}
+
+/**
+ * Whether `origin` is a fork of the remote `branch` tracks, as a write on
+ * it would ask: GitHub is asked only when the answer can change where the
+ * branch publishes.
+ */
+export async function branchFork(
   cwd: string,
   branch: string,
+  parentOf: ParentOf,
   signal: AbortSignal,
-): Promise<string | null> {
-  return publication(await remoteSettings(cwd, branch, signal), branch).pushRemote;
+): Promise<Fork | null> {
+  return forkFor(await remoteSettings(cwd, branch, signal), branch, parentOf, signal);
+}
+
+/**
+ * Where the branch publishes and how its upstream stands, from one `git
+ * config` read, and the forge when the branch may be a fork's default branch.
+ */
+export async function publicationOf(
+  cwd: string,
+  branch: string,
+  parentOf: ParentOf,
+  signal: AbortSignal,
+) {
+  const settings = await remoteSettings(cwd, branch, signal);
+  const fork = await forkFor(settings, branch, parentOf, signal);
+  const { pushRemote, upstream } = publication(settings, branch, fork);
+  return { pushRemote, upstream };
 }
 
 /**
  * The branch's remote, as git pushes and pulls it: the branch of the same
  * name on its configured upstream's remote, else on the push remote. The
  * target is the default branch of `origin` (or the only remote), from its
- * `refs/remotes/<remote>/HEAD`.
+ * `refs/remotes/<remote>/HEAD`. A write passes `parentOf` to learn whether
+ * the checkout is a fork; a read never asks the forge.
  */
-async function remotes(cwd: string, branch: string, signal: AbortSignal) {
+async function remotes(
+  cwd: string,
+  branch: string,
+  parentOf: ParentOf | undefined,
+  signal: AbortSignal,
+) {
   const [settings, configuredRef] = await Promise.all([
     remoteSettings(cwd, branch, signal),
     trackingRefOf(cwd, branch, signal),
   ]);
-  const { ownUpstream, branchRemote, defaultRemote, pushRemote } = publication(settings, branch);
-  const defaultTarget = defaultRemote
-    ? await optionalGit(cwd, ["symbolic-ref", "-q", `refs/remotes/${defaultRemote}/HEAD`], signal)
-    : null;
-  const trackingRef = ownUpstream ? configuredRef : null;
+  const home = defaultRemote(settings.remotes.keys());
+  const [defaultTarget, fork] = await Promise.all([
+    home ? optionalGit(cwd, ["symbolic-ref", "-q", `refs/remotes/${home}/HEAD`], signal) : null,
+    forkFor(settings, branch, parentOf, signal),
+  ]);
+  const { branchRemote, pushRemote, upstream } = publication(settings, branch, fork);
+  const trackingRef = branchRemote ? configuredRef : null;
   const [target, tracking] = await Promise.all([
     remoteBranch(cwd, defaultTarget, signal),
     remoteBranch(
@@ -179,7 +246,7 @@ async function remotes(cwd: string, branch: string, signal: AbortSignal) {
     ),
   ]);
   const configuredTracking = branchRemote ? { remote: branchRemote, name: branch } : null;
-  return { target, tracking, pushRemote, configuredTracking };
+  return { target, tracking, pushRemote, configuredTracking, upstream };
 }
 
 export type GitFileStatus = { changes: FileChange[]; conflicts: string[]; untracked: string[] };
@@ -274,16 +341,22 @@ function nativePush(
   return status === "ahead" || status === "unpushed" ? "push" : "none";
 }
 
-export async function readGitDetails(checkout: Checkout, signal: AbortSignal): Promise<GitDetails> {
+/** The checkout as a write needs it; `parentOf`, given only by a push, lets it learn whether it is a fork. */
+export async function readGitDetails(
+  checkout: Checkout,
+  signal: AbortSignal,
+  parentOf?: ParentOf,
+): Promise<GitDetails> {
   if (checkout.branch === null) throw new CommandFailedError("The checkout has no branch.");
   const { path, head } = checkout;
-  const [{ target, tracking, pushRemote, configuredTracking }, status] = await Promise.all([
-    remotes(path, checkout.branch, signal),
+  const [found, status] = await Promise.all([
+    remotes(path, checkout.branch, parentOf, signal),
     readGitStatus(path, signal),
   ]);
+  const { target } = found;
   const base =
     head && target ? await optionalGit(path, ["merge-base", head, target.head], signal) : null;
-  return { checkout, target, tracking, pushRemote, configuredTracking, base, status };
+  return { checkout, ...found, base, status };
 }
 
 /** When the repository last fetched, from `FETCH_HEAD`, which every fetch rewrites. */

@@ -771,6 +771,18 @@ test("Rename asks for a valid new name, then renames pinned to the head the read
   expect(of("vcsAction")).toHaveLength(1);
 });
 
+test("Rename of a pushed plain-git branch says its remote branch and pull request keep the old name (BBP-198)", async () => {
+  const { slot } = renderRow(plainGit());
+  await act(async () =>
+    (await slot.findByRole("button", { name: "Rename scott/forge-host" })).click(),
+  );
+  expect(
+    await slot.findByText(
+      /The remote branch and its pull request keep the old name: the next push publishes the new name as a branch of its own\./,
+    ),
+  ).toBeTruthy();
+});
+
 type Answer = { status: "done" } | Extract<ForgeResult, { status: "failed" | "conflict" }>;
 
 async function confirmMerge(slot: ReturnType<typeof renderRow>["slot"]) {

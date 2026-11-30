@@ -145,9 +145,12 @@ test("Push first points every branch it publishes at its own name (BBP-198)", as
   const both = [sha["scott/top@remote"]!, sha["scott/bottom@remote"]!];
   const push = { kind: "push", branch: "scott/top", force: true, acceptedLoss: both } as const;
   const config = (key: string) => git(repository, "config", "--get", key).trim();
-  // Cut from origin/main: `but push` would follow these upstreams onto main.
-  for (const branch of ["scott/top", "scott/bottom"]) {
-    git(repository, "config", `branch.${branch}.remote`, "origin");
+  // Cut from main: `but push` would follow these upstreams onto main, scott/bottom a fork's.
+  for (const [branch, remote] of [
+    ["scott/top", "origin"],
+    ["scott/bottom", "upstream"],
+  ] as const) {
+    git(repository, "config", `branch.${branch}.remote`, remote);
     git(repository, "config", `branch.${branch}.merge`, "refs/heads/main");
   }
   cleanup.push(async () => {
@@ -165,6 +168,39 @@ test("Push first points every branch it publishes at its own name (BBP-198)", as
   expect(config("branch.scott/top.merge")).toBe("refs/heads/scott/top");
   expect(config("branch.scott/bottom.merge")).toBe("refs/heads/scott/bottom");
   expect(config("branch.scott/bottom.remote")).toBe("origin");
+});
+
+test("Tracking a stack's lower branch tracks the branches above it too: any of them may be pushed (BBP-215)", async () => {
+  for (const branch of ["scott/top", "scott/bottom"]) {
+    git(repository, "config", `branch.${branch}.remote`, "origin");
+    git(repository, "config", `branch.${branch}.merge`, "refs/heads/main");
+  }
+  cleanup.push(async () => {
+    for (const branch of ["scott/top", "scott/bottom"])
+      git(repository, "config", "--remove-section", `branch.${branch}`);
+  });
+  await script({ status: statusWith(0) });
+  const track = { kind: "track", branch: "scott/bottom" } as const;
+  expect(await runButWrite(repository, track, signal)).toEqual({ status: "done" });
+  for (const branch of ["scott/top", "scott/bottom"])
+    expect(git(repository, "config", "--get", `branch.${branch}.merge`).trim()).toBe(
+      `refs/heads/${branch}`,
+    );
+  expect(await runButWrite(repository, track, signal)).toEqual({ status: "upToDate" });
+});
+
+test("Tracking a branch this checkout no longer has refuses and writes nothing (BBP-215)", async () => {
+  git(repository, "config", "branch.scott/gone.merge", "refs/heads/main");
+  cleanup.push(async () => {
+    git(repository, "config", "--remove-section", "branch.scott/gone");
+  });
+  await script({ status: statusWith(0) });
+  await expect(
+    runButWrite(repository, { kind: "track", branch: "scott/gone" }, signal),
+  ).rejects.toThrow("scott/gone is no longer in this checkout.");
+  expect(git(repository, "config", "--get", "branch.scott/gone.merge").trim()).toBe(
+    "refs/heads/main",
+  );
 });
 
 const update = (accepted: ActionRisk | null = null) => ({ kind: "pull", accepted }) as const;

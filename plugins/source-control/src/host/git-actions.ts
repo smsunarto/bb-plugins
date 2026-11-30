@@ -14,12 +14,14 @@ import { readCheckout, unchanged, type Checkout } from "./checkout.ts";
 import { CommandFailedError, optionalGit, runBut, runGit, runGitCommand } from "./cli.ts";
 import {
   countCommits,
-  pushRemoteOf,
+  publicationOf,
   readGitDetails,
   readGitStatus,
   type GitDetails,
+  type Upstream,
 } from "./git-workspace.ts";
-import { setOwnUpstream, trackOwnName } from "./own-name.ts";
+import { hostForge, type ParentOf } from "./fork.ts";
+import { setOwnUpstream, setPushRemote } from "./own-name.ts";
 import { parseWorkspace } from "./parse.ts";
 
 const DONE: VcsResult = { status: "done" };
@@ -251,33 +253,51 @@ async function publish(
 }
 
 /**
- * Before an agent publishes `branch`: an upstream naming another branch is
- * pointed at its own name on its push remote. It writes only config, so it
- * reads only config, and needs neither the branch checked out nor its head
- * unchanged.
+ * Before an agent publishes `branch`: its upstream is pointed so that git's
+ * own push publishes it under its own name on its push remote. It writes
+ * only config, so it reads only config, and needs neither the branch
+ * checked out nor its head unchanged. A GitButler workspace tracks a branch
+ * it does not apply, such as its target, here too.
  */
-async function track(cwd: string, branch: string, signal: AbortSignal): Promise<VcsResult> {
-  if (
-    (await optionalGit(
-      cwd,
-      ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`],
-      signal,
-    )) === null
-  )
-    throw new CommandFailedError(`${branch} is no longer in this checkout.`);
-  const remote = await pushRemoteOf(cwd, branch, signal);
-  if (!remote) throw new CommandFailedError("This branch has no configured push remote.");
-  const changed = await trackOwnName(cwd, [branch], remote, signal);
-  return changed.length > 0 ? DONE : UP_TO_DATE;
+export async function trackBranch(
+  cwd: string,
+  branch: string,
+  parentOf: ParentOf,
+  signal: AbortSignal,
+): Promise<VcsResult> {
+  const [exists, { pushRemote, upstream }] = await Promise.all([
+    optionalGit(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], signal),
+    publicationOf(cwd, branch, parentOf, signal),
+  ]);
+  if (exists === null) throw new CommandFailedError(`${branch} is no longer in this checkout.`);
+  if (!pushRemote) throw new CommandFailedError("This branch has no configured push remote.");
+  // A branch with no upstream is left: its first push sets one.
+  if (upstream === "own" || upstream === "none") return UP_TO_DATE;
+  await pointUpstream(cwd, branch, pushRemote, upstream, signal);
+  return DONE;
+}
+
+/** Writes what `upstream` lacks for git's own push to publish `branch` as `remote`'s branch of its name. */
+function pointUpstream(
+  cwd: string,
+  branch: string,
+  remote: string,
+  upstream: Exclude<Upstream, "own">,
+  signal: AbortSignal,
+): Promise<void> {
+  return upstream === "fork"
+    ? setPushRemote(cwd, branch, remote, signal)
+    : setOwnUpstream(cwd, branch, remote, signal);
 }
 
 async function push(
   action: Extract<VcsAction, { kind: "push" }>,
   before: Checkout,
+  parentOf: ParentOf,
   signal: AbortSignal,
 ): Promise<VcsResult> {
   const cwd = before.path;
-  const details = await readGitDetails(before, signal);
+  const details = await readGitDetails(before, signal, parentOf);
   const remote = details.pushRemote;
   if (!remote || !before.head || !before.branch)
     throw new CommandFailedError("This branch has no commit or configured push remote.");
@@ -321,22 +341,14 @@ async function push(
   }
   await unchanged(before, signal);
   await publish(cwd, remote, ref, before.head, expected, signal);
-  // The upstream is set only after publication: a first one, or one naming
-  // another branch, which is where this branch was cut from and would send
-  // the next push there. Written as config, so it holds without a fetch
-  // refspec that covers the branch, as a single-branch clone has.
-  const merge = await optionalGit(
-    cwd,
-    ["config", "--get", `branch.${before.branch}.merge`],
-    signal,
-  );
-  const tracked = await optionalGit(
-    cwd,
-    ["config", "--get", `branch.${before.branch}.remote`],
-    signal,
-  );
-  if (merge !== ref || tracked !== remote)
-    await setOwnUpstream(cwd, before.branch, remote, signal).catch((error: unknown) => {
+  // The upstream is set only after publication: a first one, one naming
+  // another branch (where this branch was cut from, which would take the
+  // next push), or one naming no remote; a fork's default branch gets its
+  // push remote. Written as config, so it holds without a fetch refspec that
+  // covers the branch, as a single-branch clone has.
+  const { upstream } = details;
+  if (upstream !== "own")
+    await pointUpstream(cwd, before.branch, remote, upstream, signal).catch((error: unknown) => {
       throw new CommandFailedError(
         `Published ${before.branch}, but its upstream could not be configured. ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -553,13 +565,19 @@ async function land(
   return DONE;
 }
 
-/** Runs one write in the plain checkout at `cwd`. Callers serialize writes per Git directory. */
+/**
+ * Runs one write in the plain checkout at `cwd`. Callers serialize writes
+ * per Git directory. `parentOf` answers whether the checkout is a fork, and
+ * never waits on GitHub: the host passes what its question before the
+ * write's queue found (`primed` in fork.ts).
+ */
 export async function runGitWrite(
   cwd: string,
   action: VcsAction,
   signal: AbortSignal,
+  parentOf: ParentOf = hostForge.known,
 ): Promise<VcsResult> {
-  if (action.kind === "track") return track(cwd, action.branch, signal);
+  if (action.kind === "track") return trackBranch(cwd, action.branch, parentOf, signal);
   const before = await readCheckout(cwd, signal);
   if (!before?.branch)
     throw new CommandFailedError("Check out a named branch before running this action.");
@@ -573,7 +591,7 @@ export async function runGitWrite(
   await notApplied(before, before.branch, signal);
   switch (action.kind) {
     case "push":
-      return push(action, before, signal);
+      return push(action, before, parentOf, signal);
     case "pull":
       return rebase(action, before, signal);
     case "land":

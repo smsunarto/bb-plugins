@@ -359,9 +359,13 @@ function previewCommits(previewPayload: unknown): {
  * `fi`, so a branch named like another item's id could send the write there.
  * Throws for a branch that left the workspace or whose name is such an id.
  */
-export function namedBranch(statusPayload: unknown, name: string): ButBranch {
-  const found = parseWorkspace(statusPayload)
-    .stacks.flatMap((stack) => stack.branches)
+export function namedBranch(
+  statusPayload: unknown,
+  name: string,
+  workspace: ButBoard = parseWorkspace(statusPayload),
+): ButBranch {
+  const found = workspace.stacks
+    .flatMap((stack) => stack.branches)
     .find((candidate) => candidate.name === name);
   if (found === undefined) throw new Error(`${name} is no longer in the workspace.`);
   if (cliIdElsewhere(statusPayload, name)) {

@@ -60,7 +60,18 @@ export function normalizeOrigin(url: string): string | null {
 export function githubRepo(url: string | null): Repo | null {
   const origin = url === null ? null : normalizeOrigin(url);
   const match = origin === null ? null : /^github\.com\/([^/]+)\/([^/]+)$/.exec(origin);
-  return match ? { owner: match[1]!, name: match[2]! } : null;
+  // Names GitHub could hold: never `.` or `..`, a query, or another path.
+  const valid = (part: string) => /^[A-Za-z0-9_.-]+$/.test(part) && part !== "." && part !== "..";
+  return match && valid(match[1]!) && valid(match[2]!)
+    ? { owner: match[1]!, name: match[2]! }
+    : null;
+}
+
+/** Whether two names are the same GitHub repository, which GitHub matches without case. */
+export function sameRepo(a: Repo, b: Repo): boolean {
+  return (
+    a.owner.toLowerCase() === b.owner.toLowerCase() && a.name.toLowerCase() === b.name.toLowerCase()
+  );
 }
 
 /**

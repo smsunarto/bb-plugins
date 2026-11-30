@@ -15,7 +15,7 @@ import {
 } from "../contract/host.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import type { ChangeKey } from "../core/ids.ts";
-import { createShipGroup, createShipThread, shipMatch } from "./ship-group.ts";
+import { createShipGroup, createShipThread } from "./ship-group.ts";
 import { parsePrReference, prLookup } from "../core/watch.ts";
 import { groupDirective, MAX_GROUP, shareDirective, type GroupEntry } from "../core/directive.ts";
 import { execGh } from "../forge/exec-gh.ts";
@@ -710,7 +710,7 @@ export function createSourceControl(deps: SourceControlDeps) {
         group: createShipGroup({
           bb,
           detail: changes.review.detail,
-          match: (key) => shipMatch(store, key),
+          store,
           track,
         }),
         thread: createShipThread({

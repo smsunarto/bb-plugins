@@ -56,9 +56,15 @@ export type LocalMatch = {
 };
 
 /** The checkout that has the Change, if the placement table knows one. */
-export function localMatch(store: Store, key: ChangeKey): LocalMatch | null {
+export function localMatch(
+  store: Store,
+  key: ChangeKey,
+  /** Which checkouts may answer, when not every one. */
+  accepts: (placement: Placement) => boolean = () => true,
+): LocalMatch | null {
   // Only the checkouts whose read holds the key, from the store's index: no scan of every checkout.
   for (const placement of store.checkoutsWith(key)) {
+    if (!accepts(placement)) continue;
     const facet = store.local(placement.hostId, placement.path);
     if (!facet.read) continue;
     const rows = rowsOf(store, placement, { workspace: facet.read.value });
