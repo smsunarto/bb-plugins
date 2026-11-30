@@ -25,12 +25,28 @@ function locationOf(annotation: StoredAnnotation): string {
   return `plugin \`${pluginId}\` · route${routeContext}`;
 }
 
-function pluginUiOf(annotation: StoredAnnotation): string | null {
+/**
+ * Role text by role file, read once per render. A batch shares one map so ten
+ * header-row annotations read `thread-header-row.md` once; each render starts
+ * a new map, so an edit shows on the next one.
+ */
+type RoleReads = Map<string, string>;
+
+function roleOf(roleFile: string, roles: RoleReads): string {
+  let role = roles.get(roleFile);
+  if (role === undefined) {
+    role = files.read(roleFile);
+    roles.set(roleFile, role);
+  }
+  return role;
+}
+
+function pluginUiOf(annotation: StoredAnnotation, roles: RoleReads): string | null {
   const { pluginId, surface, surfaceId } = annotation.bb;
   if (!pluginId || !surface) return null;
 
   const context = pluginUiSurfacePromptContext(surface);
-  const role = "roleFile" in context ? files.read(context.roleFile) : context.role;
+  const role = "roleFile" in context ? roleOf(context.roleFile, roles) : context.role;
   const registrationId = surfaceId ? ` · registration \`${surfaceId}\`` : "";
   return `\`${context.registration}\`${registrationId} — ${role}. Start at this registration in plugin \`${pluginId}\`'s \`app.tsx\`, then follow its component or run handler.`;
 }
@@ -86,6 +102,15 @@ export function renderAnnotation(
   index?: number,
   options: { status?: boolean } = {},
 ): string {
+  return renderSection(annotation, index, options, new Map());
+}
+
+function renderSection(
+  annotation: StoredAnnotation,
+  index: number | undefined,
+  options: { status?: boolean },
+  roles: RoleReads,
+): string {
   const heading =
     index === undefined
       ? `### ${annotation.element} — ${annotation.id}`
@@ -93,7 +118,7 @@ export function renderAnnotation(
 
   let out = `${heading}\n`;
   out += line("Where", locationOf(annotation));
-  out += line("Plugin UI", pluginUiOf(annotation));
+  out += line("Plugin UI", pluginUiOf(annotation, roles));
   out += line("Plugin source", pluginSourceOf(annotation));
   out += line("Sidebar row", navigationRowOf(annotation));
   out += line("Selector", `\`${annotation.elementPath}\``);
@@ -140,6 +165,7 @@ export function renderAnnotations(
   }
 
   const sessionsById = new Map((options.sessions ?? []).map((session) => [session.id, session]));
+  const roles: RoleReads = new Map();
 
   let out = `## ${options.title ?? "bb UI feedback"}\n\n`;
   out += `${annotations.length} annotation${annotations.length === 1 ? "" : "s"} across ${bySession.size} page${bySession.size === 1 ? "" : "s"}. For plugin UI, start from the named SDK registration in the owning plugin's \`app.tsx\`, then use the selector and React path to narrow the rendered component.\n`;
@@ -149,7 +175,7 @@ export function renderAnnotations(
     const label = session ? `${session.route} (${sessionId})` : sessionId;
     out += `\n---\n\n## Page: ${label}\n\n`;
     sessionAnnotations.forEach((annotation, index) => {
-      out += `${renderAnnotation(annotation, index + 1)}\n`;
+      out += `${renderSection(annotation, index + 1, {}, roles)}\n`;
     });
   }
 
