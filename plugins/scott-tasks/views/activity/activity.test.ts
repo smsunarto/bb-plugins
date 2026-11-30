@@ -48,6 +48,12 @@ describe("splitSystemBody", () => {
     expect(prefix?.text).not.toContain("2026-11-28");
     expect(prefix?.text).toContain("Nov");
     expect(author).toEqual({ text: "Command line", bold: true });
+    expect(splitSystemBody("Thread 2026-11-28 retro attached by You", "You")[0]?.text).toBe(
+      "Thread 2026-11-28 retro attached by ",
+    );
+    expect(splitSystemBody("Due date changed to 2026-13-45 by You", "You")[0]?.text).toBe(
+      "Due date changed to 2026-13-45 by ",
+    );
     expect(splitSystemBody("Status changed to Done by agent (thr_1)", "agent (thr_1)")[1]).toEqual({
       text: "Agent",
       bold: true,

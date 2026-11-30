@@ -24,11 +24,14 @@ export function authorDisplayName(authorName: string): string {
   return authorName;
 }
 
-const ISO_DATE = /\b(\d{4}-\d{2}-\d{2})\b/gu;
+const DUE_DATE_CHANGE = /^Due date changed to (\d{4}-\d{2}-\d{2}) /u;
 
-/** Shows the ISO dates stored in system comments ("Due date changed to 2026-11-28") as the UI's dates. */
+/** Shows the ISO date the server stores in "Due date changed to 2026-11-28 by …" as the UI's dates. */
 function formatSystemText(text: string): string {
-  return text.replace(ISO_DATE, (iso) => formatDueDate(iso));
+  const iso = DUE_DATE_CHANGE.exec(text)?.[1];
+  if (iso === undefined) return text;
+  const formatted = formatDueDate(iso);
+  return formatted === "Invalid Date" ? text : text.replace(iso, formatted);
 }
 
 export function formatRelativeTime(iso: string, nowMs: number): string {
