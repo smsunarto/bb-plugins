@@ -74,14 +74,14 @@ function LabelEditorRow({
 }) {
   const [name, setName] = useState(initialName);
   const [color, setColor] = useState(initialColor);
-  const submit = () => {
-    void onSubmit(name.trim(), color).then(() => {
-      if (!onCancel) {
-        setName("");
-        setColor(DEFAULT_COLOR);
-      }
-    });
+  const submitAndReset = async () => {
+    await onSubmit(name.trim(), color);
+    if (!onCancel) {
+      setName("");
+      setColor(DEFAULT_COLOR);
+    }
   };
+  const submit = () => void submitAndReset();
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Input
