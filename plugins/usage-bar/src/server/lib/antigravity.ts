@@ -43,8 +43,6 @@ const TIMEOUT_MS = 30_000;
 const KILL_GRACE_MS = 1_000;
 /** How long a descendant may hold agy's pipes after agy exits before the read settles anyway. */
 const DRAIN_MS = 500;
-/** Windows has no process groups to signal; bb supports macOS and Linux servers. */
-const GROUP_KILL = process.platform !== "win32";
 /** A signed-out CLI prints this on stderr, then waits for a browser sign-in. */
 const SIGNED_OUT = "Authentication required";
 /** What a signed-out agy runs to open its sign-in page: `open` on macOS, the rest on Linux. */
@@ -79,22 +77,13 @@ const ENV_KEYS = new Set([
   "https_proxy",
   "no_proxy",
   "all_proxy",
+  // Where a version manager's `agy` shim finds a non-default install.
+  "MISE_DATA_DIR",
+  "MISE_CONFIG_DIR",
+  "ASDF_DATA_DIR",
+  "VOLTA_HOME",
 ]);
-/**
- * Locale, XDG and agy's own settings, plus the version managers that may supply
- * `agy` (mise, asdf, Volta) so a shim finds a non-default install.
- */
-const ENV_PREFIXES = [
-  "LC_",
-  "XDG_",
-  "AGY_",
-  "ANTIGRAVITY_",
-  "GEMINI_",
-  "GOOGLE_",
-  "MISE_",
-  "ASDF_",
-  "VOLTA_",
-];
+const ENV_PREFIXES = ["LC_", "XDG_", "AGY_", "GEMINI_", "GOOGLE_"];
 
 function childEnv(
   path: string | undefined,
@@ -331,11 +320,25 @@ interface Run {
   timedOut: boolean;
 }
 
+/** Signal agy's process group. No pid means the spawn failed: `process.kill(-0)` would signal ours. */
+function killGroup(pid: number | undefined, sig: NodeJS.Signals): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, sig);
+  } catch {
+    // Every process in the group has exited.
+  }
+}
+
 /**
  * One agy run, settled by `deadline` plus at most KILL_GRACE_MS + DRAIN_MS even
- * when agy ignores SIGTERM or a descendant keeps its pipes open. agy leads its
- * own process group, so a stop also reaches what it started, such as the real
- * CLI behind a shell wrapper.
+ * when agy ignores SIGTERM or a descendant keeps its pipes open.
+ *
+ * agy leads its own process group, so a stop also reaches what it started, such
+ * as the real CLI behind a shell wrapper. The group is SIGKILLed when the run
+ * settles, however it ended, so nothing it started outlives the read. Being its
+ * own group puts agy outside the bb server's, so a server exit during a run
+ * SIGKILLs the group too.
  */
 function run(
   binary: string,
@@ -351,8 +354,10 @@ function run(
       env: childEnv(options.path ?? process.env.PATH),
       cwd: options.cwd,
       stdio: ["ignore", "pipe", "pipe"],
-      detached: GROUP_KILL,
+      detached: true,
     });
+    const killOnExit = () => killGroup(child.pid, "SIGKILL");
+    process.once("exit", killOnExit);
     let stdout = "";
     let stderr = "";
     let signedOut = false;
@@ -366,25 +371,21 @@ function run(
       settled = true;
       for (const timer of timers) clearTimeout(timer);
       signal.removeEventListener("abort", stop);
+      process.off("exit", killOnExit);
+      // A wrapper that died on SIGTERM, or an agy that exited on its own, can leave
+      // a member behind, such as one that ignores SIGTERM and holds the pipes.
+      killGroup(child.pid, "SIGKILL");
       child.stdout.destroy();
       child.stderr.destroy();
       resolve({ code, stdout, signedOut, timedOut });
-    };
-    const kill = (sig: NodeJS.Signals) => {
-      try {
-        if (GROUP_KILL && child.pid !== undefined) return void process.kill(-child.pid, sig);
-      } catch {
-        // The group is gone; agy itself may still be reaped below.
-      }
-      child.kill(sig);
     };
     let stopping = false;
     function stop() {
       if (stopping || settled) return;
       stopping = true;
-      kill("SIGTERM");
+      killGroup(child.pid, "SIGTERM");
       later(KILL_GRACE_MS, () => {
-        kill("SIGKILL");
+        killGroup(child.pid, "SIGKILL");
         later(DRAIN_MS, () => settle(exitCode));
       });
     }
@@ -604,7 +605,10 @@ export function createAntigravityReader(
   };
   const start = (signal: AbortSignal, onUpdate?: (provider: MenuProvider | null) => void) =>
     (pending ??= settle(signal, onUpdate));
-  /** 5 minutes, also after the first definite miss; each further miss in a row doubles it to 10, 20 and 40, then an hour. */
+  /**
+   * 5 minutes, also after the first definite miss. Each further miss in a row
+   * doubles it, to 10, 20 and 40 minutes, then an hour.
+   */
   const due = () =>
     at === null ||
     now() - at >= Math.min(FRESH_MS * 2 ** Math.max(0, Math.min(misses, 5) - 1), QUIET_MAX_MS);

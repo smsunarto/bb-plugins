@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -761,8 +762,11 @@ function agyProbeTests() {
       SSH_CONNECTION: "1.2.3.4 1234 5.6.7.8 22",
       BROWSER: "firefox",
       BB_TEST_SECRET: "x",
-      MISE_DATA_DIR: "/opt/mise",
-      ANTIGRAVITY_GEMINI_DIR: "/opt/gemini",
+      MISE_DATA_DIR: "/opt/mise-data",
+      MISE_CONFIG_DIR: "/opt/mise-config",
+      ASDF_DATA_DIR: "/opt/asdf",
+      VOLTA_HOME: "/opt/volta",
+      MISE_GITHUB_TOKEN: "secret",
     });
     await writeFile(join(dir, "usage.json"), JSON.stringify(recorded));
     await fakeAgy(`
@@ -771,7 +775,11 @@ if [ "$1" = "--version" ]; then echo 1.5.17; exit 0; fi
 open "https://accounts.google.com/o/oauth2/auth" || exit 6
 xdg-open "https://accounts.google.com/o/oauth2/auth" || exit 6
 [ -z "$SSH_CONNECTION$BROWSER$BB_TEST_SECRET" ] || exit 5
-[ "$MISE_DATA_DIR:$ANTIGRAVITY_GEMINI_DIR" = /opt/mise:/opt/gemini ] || exit 7
+[ "$MISE_DATA_DIR" = /opt/mise-data ] || exit 7
+[ "$MISE_CONFIG_DIR" = /opt/mise-config ] || exit 7
+[ "$ASDF_DATA_DIR" = /opt/asdf ] || exit 7
+[ "$VOLTA_HOME" = /opt/volta ] || exit 7
+[ -z "$MISE_GITHUB_TOKEN" ] || exit 5
 [ -n "$HOME" ] || exit 4
 [ "$(pwd -P)" != "$(cd "${process.cwd()}" && pwd -P)" ] || exit 3
 [ "$*" = "-p /usage --output-format json --log-file /dev/null" ] || exit 8
@@ -803,20 +811,70 @@ sleep 4`);
     expect(Date.now() - started).toBeLessThan(3_000);
   });
 
+  /** Probe, abort once the fake agy has written its child's pid, and return that pid. */
+  const probeUntilChild = async (pidFile: string) => {
+    const controller = new AbortController();
+    const result = probe(controller.signal);
+    while (!existsSync(pidFile)) await new Promise((resolve) => setTimeout(resolve, 20));
+    const pid = Number(await readFile(pidFile, "utf8"));
+    controller.abort();
+    expect(await result).toStrictEqual({ status: "failed" });
+    expect(Number.isInteger(pid) && pid > 0).toBe(true);
+    return pid;
+  };
+
   test("probe: a stop reaches what a shell wrapper around agy started", async () => {
     const pidFile = join(dir, "child.pid");
     await fakeAgy(`
 if [ "$1" = "--version" ]; then echo 1.5.17; exit 0; fi
 trap "" TERM
 sleep 30 &
-echo $! > "${pidFile}"
+echo $! > "${pidFile}.tmp" && mv "${pidFile}.tmp" "${pidFile}"
 wait`);
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(), 200);
-    expect(await probe(controller.signal)).toStrictEqual({ status: "failed" });
-    const pid = Number(await readFile(pidFile, "utf8"));
-    expect(Number.isInteger(pid) && pid > 0).toBe(true);
-    expect(await alive(pid)).toBe(false);
+    expect(await alive(await probeUntilChild(pidFile))).toBe(false);
+  });
+
+  test("probe: a child that ignores SIGTERM dies when its wrapper dies on it", async () => {
+    const pidFile = join(dir, "child.pid");
+    await fakeAgy(`
+if [ "$1" = "--version" ]; then echo 1.5.17; exit 0; fi
+sh -c 'trap "" TERM; echo $$ > "${pidFile}.tmp" && mv "${pidFile}.tmp" "${pidFile}"; exec sleep 30'`);
+    expect(await alive(await probeUntilChild(pidFile))).toBe(false);
+  });
+
+  test("probe: a server that exits mid-run takes agy's group with it", async () => {
+    const pidFile = join(dir, "child.pid");
+    await fakeAgy(`
+if [ "$1" = "--version" ]; then echo 1.5.17; exit 0; fi
+trap "" TERM
+echo $$ > "${pidFile}.tmp" && mv "${pidFile}.tmp" "${pidFile}"
+exec sleep 30`);
+    const server = join(dir, "server.ts");
+    const module = new URL("../src/server/lib/antigravity.ts", import.meta.url).pathname;
+    await writeFile(
+      server,
+      `import { existsSync } from "node:fs";
+import { probeAntigravity } from ${JSON.stringify(module)};
+void probeAntigravity(new AbortController().signal, () => ${JSON.stringify(agy)});
+while (!existsSync(${JSON.stringify(pidFile)})) await new Promise((r) => setTimeout(r, 20));
+process.exit(0);`,
+    );
+    const exited = await new Promise<number | null>((resolve) =>
+      spawn(process.execPath, [server], { stdio: "ignore" }).on("close", resolve),
+    );
+    expect(exited).toBe(0);
+    expect(await alive(Number(await readFile(pidFile, "utf8")))).toBe(false);
+  });
+
+  test("probe: what agy leaves running after it answers is stopped", async () => {
+    const pidFile = join(dir, "child.pid");
+    await writeFile(join(dir, "usage.json"), JSON.stringify(recorded));
+    await fakeAgy(`
+if [ "$1" = "--version" ]; then echo 1.5.17; exit 0; fi
+sh -c 'trap "" TERM; echo $$ > "${pidFile}"; exec sleep 30' &
+cat "${dir}/usage.json"`);
+    expect(await probe()).toStrictEqual({ status: "ok", body: recorded });
+    expect(await alive(Number(await readFile(pidFile, "utf8")))).toBe(false);
   });
 
   test("probe: an agy whose --version did not run is a failure, not absent", async () => {

@@ -112,7 +112,8 @@ export const menuBar = Effect.fn("menuBar")(function* (
   const pending = new Set<string>();
   /**
    * Whether a connected Mac can draw the menu, so background agy reads have a reader.
-   * False until a host list arrives, so a failing `hosts.list` never runs agy.
+   * False until the first host list arrives, so agy never runs while `hosts.list`
+   * has not yet answered. A later failed list keeps the last answer.
    */
   const hosts = { drawable: false };
 
