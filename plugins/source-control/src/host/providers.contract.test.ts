@@ -15,7 +15,7 @@ import { findBranch, type Revision, type VcsAction, type WorkspaceValue } from "
 import { isolate } from "../../test/isolate.ts";
 import { githubRemote, stubForge, type Parents } from "../../test/forge.ts";
 import { BRANCH, but, buildRepos, git, ref, type Repos } from "../../test/repos.ts";
-import { runButWrite } from "./actions.ts";
+import { projectFork, runButWrite } from "./actions.ts";
 import hostEntry from "./host.ts";
 
 const env = await isolate("source-control-contract");
@@ -556,6 +556,15 @@ describe.skipIf(env.but === null)("a GitButler project in a fork (BBP-215)", () 
       stubForge(parents),
     );
 
+  test("before a write takes the queue, GitHub is asked about origin: the target tracks upstream", async () => {
+    const forge = stubForge(FORK);
+    expect(await projectFork(gb, forge, signal)).toEqual({
+      upstream: "upstream",
+      defaultBranch: "main",
+    });
+    expect(forge.asked).toEqual(["me/app"]);
+  });
+
   test("a new branch publishes to the fork, never upstream", async () => {
     const head = await newBranch("nb");
     expect(await pushOf("nb", FORK)).toEqual({ status: "done" });
@@ -628,7 +637,8 @@ describe.skipIf(env.but === null)("a GitButler project with a contributor's fork
     expect(ref(project, "refs/heads/nb")).toBe(head);
     expect(ref(alice, "refs/heads/nb")).toBeNull();
     expect(git(gb, "config", "--get", "branch.nb.remote").trim()).toBe("origin");
-    // main tracks origin: there is nothing to ask GitHub.
+    // main tracks origin: there is nothing to ask GitHub, before the write or in it.
+    expect(await projectFork(gb, forge, new AbortController().signal)).toBeNull();
     expect(forge.asked).toEqual([]);
   }, 60_000);
 });

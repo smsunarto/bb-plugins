@@ -80,11 +80,13 @@ async function remoteSettings(cwd: string, branch: string, signal: AbortSignal) 
     signal,
   );
   const value = (key: string) => values.get(key) || null;
+  // A push remote of "." names this repository, never a remote to publish to.
+  const pushTo = (key: string) => (value(key) === "." ? null : value(key));
   return {
-    configuredPush: value(`branch.${branch}.pushremote`),
+    configuredPush: pushTo(`branch.${branch}.pushremote`),
     branchRemote: value(`branch.${branch}.remote`),
     branchMerge: value(`branch.${branch}.merge`),
-    defaultPush: value("remote.pushdefault"),
+    defaultPush: pushTo("remote.pushdefault"),
     projectPush: value("gitbutler.project.pushremote"),
     remotes: remotesOf(values),
   };
@@ -157,7 +159,7 @@ function publication(settings: Settings, branch: string, fork: Fork | null) {
   const triangular = tracked !== null && gitPush !== null && gitPush !== tracked;
   const branchRemote = forkDefault || triangular ? null : tracked;
   const pushRemote = forkDefault
-    ? fork.fork
+    ? "origin"
     : gitPush ||
       settings.projectPush ||
       (branchRemote !== "." ? branchRemote : null) ||
@@ -179,6 +181,20 @@ async function forkFor(
   if (!parentOf) return null;
   const upstream = forkQuestion(settings, branch);
   return upstream ? findFork(settings.remotes, upstream, parentOf, signal) : null;
+}
+
+/**
+ * Whether `origin` is a fork of the remote `branch` tracks, as a write on
+ * it would ask: GitHub is asked only when the answer can change where the
+ * branch publishes.
+ */
+export async function branchFork(
+  cwd: string,
+  branch: string,
+  parentOf: ParentOf,
+  signal: AbortSignal,
+): Promise<Fork | null> {
+  return forkFor(await remoteSettings(cwd, branch, signal), branch, parentOf, signal);
 }
 
 /**

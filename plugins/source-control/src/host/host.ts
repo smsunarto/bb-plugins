@@ -26,7 +26,9 @@ import type { Checkout } from "./checkout.ts";
 import { runBut } from "./cli.ts";
 import { readBaseHistory } from "./history.ts";
 import { parseOplog } from "./parse.ts";
-import { hostParentOf, primeFork } from "./fork.ts";
+import { projectFork } from "./actions.ts";
+import { hostForge } from "./fork.ts";
+import { branchFork } from "./git-workspace.ts";
 import { forget, share } from "./memo.ts";
 import { act, hostFailure, problemOf, providers, resolveCheckout } from "./providers.ts";
 import { rangeCommits, rangeFiles, rangePatches, resolveBase } from "./range.ts";
@@ -257,10 +259,17 @@ export default experimental_defineHostEntry({
         return { status: "conflict" as const, detail: "The checkout has no branch checked out." };
       const { commonDir } = resolved.checkout;
       const configOnly = action.kind === "track";
-      // Push and track may ask GitHub whether the checkout is a fork: asked here, bounded and
-      // remembered, so a slow GitHub never holds the repository's write queue.
-      if (action.kind === "push" || configOnly)
-        await primeFork(resolved.checkout.path, hostParentOf, signal).catch(() => undefined);
+      // Push and track may need GitHub's word on whether the checkout is a fork. It is asked
+      // here, bounded and remembered, and only when the answer can change the write; inside
+      // the write queue they read only what this left, so no write there waits on GitHub.
+      if (action.kind === "push" || action.kind === "track") {
+        const cwd = resolved.checkout.path;
+        await (
+          resolved.provider === "gitbutler"
+            ? projectFork(cwd, hostForge.ask, signal)
+            : branchFork(cwd, action.branch, hostForge.ask, signal)
+        ).catch(() => null);
+      }
       return oneAtATime(commonDir, async () => {
         let current = resolved;
         if (!configOnly) {

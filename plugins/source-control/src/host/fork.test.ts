@@ -76,7 +76,7 @@ function turns(...answers: (ForgeParent | null | undefined | "hang")[]) {
 test("a definite answer is kept for KNOWN_MS; a refusal is asked again after UNKNOWN_MS", async () => {
   let now = 0;
   const forge = turns(undefined, PARENT, null);
-  const parentOf = cachedParentOf(forge.parentOf, { now: () => now });
+  const parentOf = cachedParentOf(forge.parentOf, { now: () => now }).ask;
   expect(await parentOf(REPO, signal)).toBeUndefined();
   now += UNKNOWN_MS - 1;
   expect(await parentOf(REPO, signal)).toBeUndefined();
@@ -94,7 +94,7 @@ test("a definite answer is kept for KNOWN_MS; a refusal is asked again after UNK
 test("a question that never answers gives up within its bound, and is asked again after RETRY_MS", async () => {
   let now = 0;
   const forge = turns("hang", PARENT);
-  const parentOf = cachedParentOf(forge.parentOf, { now: () => now, timeoutMs: 50 });
+  const parentOf = cachedParentOf(forge.parentOf, { now: () => now, timeoutMs: 50 }).ask;
   const start = performance.now();
   expect(await parentOf(REPO, signal)).toBeUndefined();
   expect(performance.now() - start).toBeLessThan(1_000);
@@ -110,7 +110,7 @@ test("callers asking at once share one question, and one who gives up leaves no 
   const parentOf = cachedParentOf(() => {
     asked += 1;
     return new Promise((resolve) => (answer = resolve));
-  });
+  }).ask;
   const cancel = new AbortController();
   const leaving = parentOf(REPO, cancel.signal);
   const staying = parentOf(REPO, signal);
@@ -120,11 +120,35 @@ test("callers asking at once share one question, and one who gives up leaves no 
   expect(await staying).toEqual(PARENT);
   expect(await parentOf(REPO, signal)).toEqual(PARENT);
   expect(asked).toBe(1);
-  // One who had given up before asking is answered nothing, and leaves nothing behind either.
+  // One who had given up before asking is answered nothing, and puts no question to GitHub.
   const other = { owner: "me", name: "other" };
   expect(await parentOf(other, AbortSignal.abort())).toBeUndefined();
+  expect(asked).toBe(1);
+});
+
+test("known reads only what is remembered: nothing is asked, and an unanswered or expired question cannot say", async () => {
+  let now = 0;
+  let answer: (value: ForgeParent) => void = () => {};
+  let asked = 0;
+  const forge = cachedParentOf(
+    () => {
+      asked += 1;
+      return new Promise((resolve) => (answer = resolve));
+    },
+    { now: () => now },
+  );
+  // Never asked.
+  expect(await forge.known(REPO, signal)).toBeUndefined();
+  // Being asked, not yet answered.
+  const asking = forge.ask(REPO, signal);
+  expect(await forge.known(REPO, signal)).toBeUndefined();
   answer(PARENT);
-  expect(await parentOf(other, signal)).toEqual(PARENT);
+  await asking;
+  expect(await forge.known({ owner: "ME", name: "app" }, signal)).toEqual(PARENT);
+  // Past its time.
+  now += KNOWN_MS;
+  expect(await forge.known(REPO, signal)).toBeUndefined();
+  expect(asked).toBe(1);
 });
 
 test("only origin is asked about, and only a fork of the tracked remote's repository counts", async () => {
@@ -139,7 +163,6 @@ test("only origin is asked about, and only a fork of the tracked remote's reposi
     "alice/app": { parent: "project/app", defaultBranch: "main" },
   });
   expect(await findFork(remotes, "upstream", forge, signal)).toEqual({
-    fork: "origin",
     upstream: "upstream",
     defaultBranch: "trunk",
   });

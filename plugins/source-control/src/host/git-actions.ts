@@ -20,7 +20,7 @@ import {
   type GitDetails,
   type Upstream,
 } from "./git-workspace.ts";
-import { hostParentOf, type ParentOf } from "./fork.ts";
+import { hostForge, type ParentOf } from "./fork.ts";
 import { setOwnUpstream, setPushRemote } from "./own-name.ts";
 import { parseWorkspace } from "./parse.ts";
 
@@ -567,14 +567,15 @@ async function land(
 
 /**
  * Runs one write in the plain checkout at `cwd`. Callers serialize writes
- * per Git directory. `parentOf` answers whether the checkout is a fork; the
- * host asks GitHub.
+ * per Git directory. `parentOf` answers whether the checkout is a fork: on
+ * the host, only what `branchFork` left remembered before the write took the
+ * repository's write queue.
  */
 export async function runGitWrite(
   cwd: string,
   action: VcsAction,
   signal: AbortSignal,
-  parentOf: ParentOf = hostParentOf,
+  parentOf: ParentOf = hostForge.known,
 ): Promise<VcsResult> {
   if (action.kind === "track") return trackBranch(cwd, action.branch, parentOf, signal);
   const before = await readCheckout(cwd, signal);

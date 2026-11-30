@@ -11,7 +11,6 @@
 import { execGh } from "../forge/exec-gh.ts";
 import type { Exec } from "../forge/github.ts";
 import { githubRepo, sameRepo, type Repo } from "../core/ids.ts";
-import { configValues, REMOTE_URLS, remotesOf } from "./config.ts";
 
 /** A fork's parent: the upstream project, and its default branch. */
 export type ForgeParent = { repo: Repo; defaultBranch: string };
@@ -23,7 +22,7 @@ export type ForgeParent = { repo: Repo; defaultBranch: string };
 export type ParentOf = (repo: Repo, signal: AbortSignal) => Promise<ForgeParent | null | undefined>;
 
 /** `origin` is a fork of `upstream`'s repository, whose default branch is `defaultBranch`. */
-export type Fork = { fork: "origin"; upstream: string; defaultBranch: string };
+export type Fork = { upstream: string; defaultBranch: string };
 
 /** Asks github.com with `gh`, signed in as its active account there. */
 export function ghParentOf(exec: Exec): ParentOf {
@@ -68,18 +67,32 @@ export const RETRY_MS = 10_000;
 type Entry = { answer: ForgeParent | null | undefined; until: number };
 
 /**
+ * The forge, two ways: `ask` puts a question to it when no answer is
+ * remembered; `known` only reads what is remembered, and never waits.
+ */
+export type Forge = { ask: ParentOf; known: ParentOf };
+
+/**
  * `inner`, bounded to `LOOKUP_MS` and remembered: a definite answer for
  * `KNOWN_MS`, a refusal for `UNKNOWN_MS`, a timeout for `RETRY_MS`. Callers
- * asking at once share one question. A caller that gives up stops waiting;
- * the question runs on to its own bound, so no caller's cancel is remembered.
+ * asking at once share one question, and one who has already given up
+ * starts none. A caller that gives up stops waiting; the question runs on to
+ * its own bound, so no caller's cancel is remembered. `known` answers
+ * undefined, "GitHub cannot say", for a question not yet answered or an
+ * answer past its time.
  */
 export function cachedParentOf(
   inner: ParentOf,
   { now = Date.now, timeoutMs = LOOKUP_MS }: { now?: () => number; timeoutMs?: number } = {},
-): ParentOf {
+): Forge {
   const answers = new Map<string, Entry>();
   const asking = new Map<string, Promise<ForgeParent | null | undefined>>();
-  const ask = (key: string, repo: Repo) => {
+  const keyOf = (repo: Repo) => `${repo.owner}/${repo.name}`.toLowerCase();
+  const remembered = (key: string) => {
+    const entry = answers.get(key);
+    return entry && now() < entry.until ? entry : undefined;
+  };
+  const start = (key: string, repo: Repo) => {
     const bound = AbortSignal.timeout(timeoutMs);
     const question = Promise.race([
       inner(repo, bound),
@@ -95,23 +108,30 @@ export function cachedParentOf(
     asking.set(key, question);
     return question;
   };
-  return (repo, signal) => {
-    const key = `${repo.owner}/${repo.name}`.toLowerCase();
-    const known = answers.get(key);
-    if (known && now() < known.until) return Promise.resolve(known.answer);
-    const question = asking.get(key) ?? ask(key, repo);
-    if (signal.aborted) return Promise.resolve(undefined);
-    return Promise.race([
-      question,
-      new Promise<undefined>((resolve) =>
-        signal.addEventListener("abort", () => resolve(undefined), { once: true }),
-      ),
-    ]);
+  return {
+    ask: (repo, signal) => {
+      const key = keyOf(repo);
+      const entry = remembered(key);
+      if (entry) return Promise.resolve(entry.answer);
+      if (signal.aborted) return Promise.resolve(undefined);
+      const question = asking.get(key) ?? start(key, repo);
+      return Promise.race([
+        question,
+        new Promise<undefined>((resolve) =>
+          signal.addEventListener("abort", () => resolve(undefined), { once: true }),
+        ),
+      ]);
+    },
+    known: (repo) => Promise.resolve(remembered(keyOf(repo))?.answer),
   };
 }
 
-/** The host's: `gh` against github.com, bounded and remembered. */
-export const hostParentOf: ParentOf = cachedParentOf(ghParentOf(execGh));
+/**
+ * The host's: `gh` against github.com, bounded and remembered. A write asks
+ * (`ask`) before it takes the repository's write queue, and inside the queue
+ * reads only what that left (`known`), so no write in the queue runs `gh`.
+ */
+export const hostForge: Forge = cachedParentOf(ghParentOf(execGh));
 
 /**
  * Whether `origin` is a fork of `upstream`'s repository, from `remotes`
@@ -130,23 +150,6 @@ export async function findFork(
   if (!project || !origin) return null;
   const parent = await parentOf(origin, signal);
   return parent && sameRepo(parent.repo, project)
-    ? { fork: "origin", upstream, defaultBranch: parent.defaultBranch }
+    ? { upstream, defaultBranch: parent.defaultBranch }
     : null;
-}
-
-/**
- * Asks GitHub about the checkout's `origin` ahead of a write, so the write,
- * once it holds the repository's write queue, finds the answer remembered
- * and never waits on GitHub there. Asks only when `origin` is on GitHub and
- * another remote could be its parent.
- */
-export async function primeFork(
-  cwd: string,
-  parentOf: ParentOf,
-  signal: AbortSignal,
-): Promise<void> {
-  const remotes = remotesOf(await configValues(cwd, `^${REMOTE_URLS}$`, signal));
-  const origin = githubRepo(remotes.get("origin") ?? null);
-  const others = [...remotes].filter(([name, url]) => name !== "origin" && githubRepo(url));
-  if (origin && others.length > 0) await parentOf(origin, signal);
 }

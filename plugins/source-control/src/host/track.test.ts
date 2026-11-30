@@ -2,7 +2,9 @@
  * The host's `track` step (BBP-198): it writes only config, so one with
  * nothing to point lets a read already running answer the reader who asks
  * after it, and tells no reader the checkout changed. One that writes does
- * neither: the next reader waits for a read of its own.
+ * neither: the next reader waits for a read of its own. That wait comes from
+ * the change signal, which forgets the shared read; the host's own forget
+ * after a write is a fallback for a signal that fails, and is not exercised here.
  */
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";

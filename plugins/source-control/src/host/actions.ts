@@ -16,7 +16,7 @@ import {
   uncommittedKinds,
   type ButBranch,
 } from "./parse.ts";
-import { findFork, hostParentOf, type ParentOf } from "./fork.ts";
+import { findFork, hostForge, type Fork, type ParentOf } from "./fork.ts";
 import { trackBranch } from "./git-actions.ts";
 import { trackOwnName } from "./own-name.ts";
 import { compareWithRemotes, projectRemotes, upstreamLoss } from "./upstream.ts";
@@ -26,13 +26,14 @@ const UP_TO_DATE: VcsResult = { status: "upToDate" };
 
 /**
  * Runs one write in the GitButler workspace at `cwd`. `parentOf` answers
- * whether the project is a fork; the host asks GitHub.
+ * whether the project is a fork: on the host, only what `projectFork` left
+ * remembered before the write took the repository's write queue.
  */
 export async function runButWrite(
   cwd: string,
   action: VcsAction,
   signal: AbortSignal,
-  parentOf: ParentOf = hostParentOf,
+  parentOf: ParentOf = hostForge.known,
 ): Promise<VcsResult> {
   if (action.kind === "pull") return updateWorkspace(cwd, action.accepted, signal);
   if (action.kind === "delete") return deleteBranch(cwd, action, signal);
@@ -100,16 +101,35 @@ async function publishUnderOwnNames(
   branches: readonly string[],
   { parentOf, signal }: { parentOf: ParentOf; signal: AbortSignal },
 ): Promise<string[]> {
-  const { remotes, targetRemote, pushRemote } = await projectRemotes(cwd, signal);
+  const project = await projectRemotes(cwd, signal);
   // No remote is clearly the push remote (none, or several and none `origin`): nothing is
   // written, and `but push` goes where GitButler's own settings send it, or refuses.
-  if (!pushRemote) return [];
-  let fork: Promise<string | null> | undefined;
-  const forkRemote = () =>
-    (fork ??= targetRemote
-      ? findFork(remotes, targetRemote, parentOf, signal).then((found) => found?.fork ?? null)
-      : Promise.resolve(null));
-  return trackOwnName(cwd, branches, pushRemote, forkRemote, signal);
+  if (!project.pushRemote) return [];
+  const forkRemote = async () =>
+    (await targetFork(project, parentOf, signal)) === null ? null : "origin";
+  return trackOwnName(cwd, branches, project.pushRemote, forkRemote, signal);
+}
+
+/** Whether `origin` is a fork of the remote the project's target tracks. */
+function targetFork(
+  { remotes, targetRemote }: Awaited<ReturnType<typeof projectRemotes>>,
+  parentOf: ParentOf,
+  signal: AbortSignal,
+): Promise<Fork | null> {
+  return targetRemote ? findFork(remotes, targetRemote, parentOf, signal) : Promise.resolve(null);
+}
+
+/**
+ * Whether `origin` is a fork of the remote the project's target tracks, as
+ * a push or track in the workspace would ask: GitHub is asked only when that
+ * remote is not `origin`.
+ */
+export async function projectFork(
+  cwd: string,
+  parentOf: ParentOf,
+  signal: AbortSignal,
+): Promise<Fork | null> {
+  return targetFork(await projectRemotes(cwd, signal), parentOf, signal);
 }
 
 /**
