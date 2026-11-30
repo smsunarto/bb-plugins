@@ -25,7 +25,10 @@ function useCanShare(): boolean {
  */
 function useThreadSharePayload(title: string | null, threadId: string): SharePayload | null {
   const { threads } = useSidebarThreads();
-  const href = threads.find((candidate) => candidate.id === threadId)?.href;
+  const href = useMemo(
+    () => threads.find((candidate) => candidate.id === threadId)?.href,
+    [threads, threadId],
+  );
   return useMemo(() => {
     const url = resolveHttpShareUrl(href);
     return title && url !== undefined ? { title, url } : null;
