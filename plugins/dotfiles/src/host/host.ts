@@ -238,9 +238,10 @@ function git(
 async function gitStatus(
   repoPath: string,
   signal: AbortSignal,
-): Promise<{ branch: string; entries: GitEntry[] }> {
+): Promise<{ branch: string | null; entries: GitEntry[] }> {
   const output = await git(repoPath, ["status", "--porcelain=v1", "-b"], signal);
-  if (output === null) return { branch: "unknown", entries: [] };
+  // A failed status is unknown, not clean: `null` lets the UI say so.
+  if (output === null) return { branch: null, entries: [] };
   const lines = output.split("\n").filter(Boolean);
   const branchLine = lines.find((line) => line.startsWith("## "));
   const branch = branchLine?.slice(3).split("...")[0] ?? "unknown";

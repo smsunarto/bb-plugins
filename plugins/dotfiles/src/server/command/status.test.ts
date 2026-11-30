@@ -55,3 +55,16 @@ test("status prints clean when there are no entries", async () => {
     stderr: "host: linux-builder · repo: /dotfiles\n",
   });
 });
+
+test("status fails instead of printing clean when git status failed", async () => {
+  const result = await status(
+    createFakeContext({
+      inspect: async (target) => cleanRepo(target, { branch: null }),
+    }),
+  ).run(noArgs, {});
+  assert.deepEqual(result, {
+    exitCode: 1,
+    stdout: "",
+    stderr: "git status failed in the dotfiles checkout.\nhost: linux-builder · repo: /dotfiles\n",
+  });
+});

@@ -11,8 +11,9 @@ import {
 } from "@bb-plugins/ui/dialog";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Spinner } from "@bb-plugins/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { usePanelOverview } from "./host-picker.tsx";
-import { quickTasks, useTasks } from "./tasks.ts";
+import { quickTaskInfo, quickTasks, useTasks, type TaskRun } from "./tasks.ts";
 
 /** Quick task buttons and the latest task's output. */
 export function TasksSection(): ReactElement {
@@ -28,27 +29,25 @@ export function TasksSection(): ReactElement {
       <div className="border-b border-border p-3">
         <div className="flex flex-wrap gap-1">
           {quickTasks.map((task) => {
-            const label = task === "publish" ? "sync" : task;
-            const isRunning = running && tasks.current?.id === label;
+            const info = quickTaskInfo[task];
+            const isRunning = running && tasks.current?.task === task;
             return (
-              <Button
-                key={task}
-                size="sm"
-                variant={task === "publish" ? "destructive" : "outline"}
-                disabled={disabled}
-                onClick={() => {
-                  if (task === "publish") setConfirmingPublish(true);
-                  else if (ready !== null) tasks.run(task, ready.host);
-                }}
-              >
-                {task === "install:agent-plugins"
-                  ? isRunning
-                    ? "Refreshing agent skills…"
-                    : "Refresh agent skills"
-                  : isRunning
-                    ? `${label}…`
-                    : label}
-              </Button>
+              <Tooltip key={task}>
+                <TooltipTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant={task === "publish" ? "destructive" : "outline"}
+                    disabled={disabled}
+                    onClick={() => {
+                      if (task === "publish") setConfirmingPublish(true);
+                      else if (ready !== null) tasks.run(task, ready.host);
+                    }}
+                  >
+                    {isRunning ? `${info.label.replace(/…$/, "")}…` : info.label}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{`${info.summary} (mise ${info.id})`}</TooltipContent>
+              </Tooltip>
             );
           })}
         </div>
@@ -67,18 +66,20 @@ export function TasksSection(): ReactElement {
           <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
             <Spinner />
             <span>
-              {tasks.current.id} on {tasks.current.host} — running…
+              <RunName run={tasks.current} /> on {tasks.current.host} — running…
             </span>
           </div>
         ) : tasks.current.status === "failed" ? (
-          <div className="p-4 text-sm text-destructive">
-            {tasks.current.id} on {tasks.current.host} — failed: {tasks.current.message}
+          <div role="alert" className="p-4 text-sm text-destructive">
+            <RunName run={tasks.current} /> on {tasks.current.host} — failed:{" "}
+            {tasks.current.message}
           </div>
         ) : (
           <>
             <div className="flex min-h-11 items-center justify-between px-4 py-1">
               <span className="text-xs font-medium text-muted-foreground">
-                {tasks.current.id} on {tasks.current.host} — exit {tasks.current.exitCode}
+                <RunName run={tasks.current} /> on {tasks.current.host} — exit{" "}
+                {tasks.current.exitCode}
               </span>
               <Button size="sm" variant="ghost" onClick={tasks.dismiss}>
                 Dismiss
@@ -94,9 +95,9 @@ export function TasksSection(): ReactElement {
         <Dialog open onOpenChange={setConfirmingPublish}>
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>Publish</DialogTitle>
+              <DialogTitle>Publish from {ready.host.name}?</DialogTitle>
               <DialogDescription>
-                Publish from {ready.host.name}? This rebases onto origin/main and pushes.
+                Runs mise sync: rebases onto origin/main, pushes, re-applies, and renders.
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
@@ -116,6 +117,16 @@ export function TasksSection(): ReactElement {
           </DialogContent>
         </Dialog>
       )}
+    </>
+  );
+}
+
+/** A run's task by its label, with the mise id as secondary text. */
+function RunName({ run }: { readonly run: TaskRun }): ReactElement {
+  const info = quickTaskInfo[run.task];
+  return (
+    <>
+      {info.label.replace(/…$/, "")} <span className="font-mono">({info.id})</span>
     </>
   );
 }

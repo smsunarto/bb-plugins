@@ -40,7 +40,8 @@ export const overviewContract = {
         state: z.literal("ready"),
         host,
         repoPath: z.string(),
-        branch: z.string(),
+        /** null when git status failed on the machine; `gitEntries` is then empty, not clean. */
+        branch: z.string().nullable(),
         groups: z.array(
           z
             .object({

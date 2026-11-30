@@ -1,5 +1,6 @@
-import type { ReactElement } from "react";
+import { useEffect, type ReactElement } from "react";
 import { toast } from "sonner";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import {
   Select,
   SelectContent,
@@ -9,7 +10,7 @@ import {
   SelectValue,
 } from "@bb-plugins/ui/select";
 import { queryClient } from "./query.ts";
-import { queryKey, useRpcMutation, useRpcQuery } from "./rpc.ts";
+import { queryKey, useRpcMutation, useRpcQuery, type RPCOutput } from "./rpc.ts";
 import { errorMessage } from "./tasks.ts";
 
 /**
@@ -24,13 +25,85 @@ export function usePanelOverview() {
   return useRpcQuery("overview", { hostId }, { enabled: !hosts.isPending });
 }
 
-export function HostPicker(): ReactElement | null {
+type Overview = RPCOutput<"overview">;
+export type ReadyOverview = Extract<Overview, { state: "ready" }>;
+
+/** Why the shown overview may be out of date. */
+export interface OverviewStaleness {
+  /** `offline`: the machine dropped after a good read. `error`: a refresh failed. */
+  readonly reason: "offline" | "error";
+  readonly message: string;
+}
+
+/**
+ * The overview to render, kept usable through a failed refresh or a machine
+ * dropping offline. `data` is the latest result, or the machine's last ready
+ * one while `stale` says why it may be old; `error` is set only when there is
+ * nothing to show at all. An open editor therefore stays mounted, with its
+ * draft, while the connection recovers.
+ */
+export interface PanelOverview {
+  readonly data: Overview | undefined;
+  readonly isPending: boolean;
+  readonly stale: OverviewStaleness | null;
+  readonly error: Error | null;
+  readonly retry: () => void;
+}
+
+/** Where the last ready overview of each machine lives; `queryClient.clear()` drops it too. */
+function lastReadyKey(hostId: string) {
+  return ["overview:last-ready", hostId] as const;
+}
+
+export function usePanelView(): PanelOverview {
+  const overview = usePanelOverview();
+  const data = overview.data;
+  useEffect(() => {
+    if (data?.state === "ready") queryClient.setQueryData(lastReadyKey(data.host.id), data);
+  }, [data]);
+  const retry = () => void overview.refetch();
+  if (data === undefined) {
+    return {
+      data: undefined,
+      isPending: overview.isPending,
+      stale: null,
+      error: overview.isError ? overview.error : null,
+      retry,
+    };
+  }
+  if (data.state === "offline") {
+    const lastReady = queryClient.getQueryData<ReadyOverview>(lastReadyKey(data.host.id));
+    if (lastReady !== undefined) {
+      return {
+        data: lastReady,
+        isPending: false,
+        stale: { reason: "offline", message: `${data.host.name} is not connected.` },
+        error: null,
+        retry,
+      };
+    }
+  }
+  return {
+    data,
+    isPending: false,
+    stale: overview.isError
+      ? { reason: "error", message: `Couldn't refresh: ${errorMessage(overview.error)}` }
+      : null,
+    error: null,
+    retry,
+  };
+}
+
+export function HostPicker(): ReactElement {
   const hosts = useRpcQuery("hosts");
   const select = useRpcMutation("selectHost", {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKey("hosts") }),
     onError: (error) => toast.error(`Switching machine failed: ${errorMessage(error)}`),
   });
-  if (hosts.data === undefined) return null;
+  if (hosts.data === undefined) {
+    // Holds the trigger's place so the repo path beside it does not jump when hosts load.
+    return <Skeleton aria-hidden="true" className="h-6 w-24 shrink-0 max-md:pointer-coarse:h-11" />;
+  }
   const { selectedHostId } = hosts.data;
   return (
     <Select
@@ -40,7 +113,7 @@ export function HostPicker(): ReactElement | null {
     >
       <SelectTrigger
         aria-label="Machine"
-        className="h-6 w-auto max-w-40 shrink-0 gap-1 px-1 py-0 text-xs max-md:pointer-coarse:h-9"
+        className="h-6 w-auto max-w-40 shrink-0 gap-1 px-1 py-0 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-2"
       >
         <SelectValue placeholder="Choose a machine" />
       </SelectTrigger>

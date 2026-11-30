@@ -3,51 +3,108 @@ import { UrlLink } from "@get-bb/plugin-sdk/app";
 import type { ReactElement } from "react";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
-import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState, EmptyStatePanel } from "@bb-plugins/ui/empty-state";
 import { FileView } from "./file-view.tsx";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "./query.ts";
-import { usePanelOverview } from "./host-picker.tsx";
+import { usePanelView, type OverviewStaleness } from "./host-picker.tsx";
+import { GitStatusBadge } from "./git-status-badge.tsx";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import type { RPCOutput } from "./rpc.ts";
 import { useDotfilesRoute } from "./route.ts";
 import { errorMessage } from "./tasks.ts";
 
 function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
   const nav = useDotfilesRoute(props.subPath);
-  const overview = usePanelOverview();
+  const overview = usePanelView();
 
-  if (overview.isPending) {
-    return <div className="h-full" aria-busy="true" aria-label="Loading dotfiles" />;
+  if (overview.data === undefined) {
+    if (overview.error !== null) {
+      return (
+        <div className="flex h-full items-center justify-center p-6">
+          <Alert variant="destructive" className="max-w-md">
+            <AlertTitle>Failed to load dotfiles</AlertTitle>
+            <AlertDescription>{errorMessage(overview.error)}</AlertDescription>
+            <AlertAction>
+              <Button size="sm" variant="outline" onClick={overview.retry}>
+                Retry
+              </Button>
+            </AlertAction>
+          </Alert>
+        </div>
+      );
+    }
+    return <PageSkeleton />;
   }
-  if (overview.isError) {
+  return (
+    <>
+      {overview.stale !== null && <StaleBanner stale={overview.stale} retry={overview.retry} />}
+      <PageContent overview={overview.data} path={nav.path} />
+    </>
+  );
+}
+
+/** Reserves the file header and editor while the first overview loads. */
+function PageSkeleton(): ReactElement {
+  return (
+    <div className="flex h-full flex-col" aria-busy="true" aria-label="Loading dotfiles">
+      <div className="flex items-center gap-2 border-b border-border px-4 py-2">
+        <Skeleton className="h-5 w-64 max-w-full" />
+      </div>
+      <div className="flex flex-col gap-2 p-4">
+        <Skeleton className="h-4 w-3/4" />
+        <Skeleton className="h-4 w-1/2" />
+        <Skeleton className="h-4 w-2/3" />
+      </div>
+    </div>
+  );
+}
+
+/** Says why the page shows older data, without taking the open file away. */
+function StaleBanner({
+  stale,
+  retry,
+}: {
+  readonly stale: OverviewStaleness;
+  readonly retry: () => void;
+}): ReactElement {
+  return (
+    <output className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 text-xs text-warning-text">
+      <span className="min-w-0 flex-1">
+        {stale.message}{" "}
+        {stale.reason === "offline"
+          ? "Showing its last known state; changes cannot be saved until it reconnects."
+          : "Showing the last loaded state."}
+      </span>
+      <Button size="sm" variant="outline" onClick={retry}>
+        Retry
+      </Button>
+    </output>
+  );
+}
+
+function PageContent({
+  overview,
+  path,
+}: {
+  readonly overview: RPCOutput<"overview">;
+  readonly path: string | null;
+}): ReactElement {
+  if (overview.state === "offline") {
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <Alert variant="destructive" role="none" className="max-w-md">
-          <AlertTitle>Failed to load dotfiles</AlertTitle>
-          <AlertDescription>{errorMessage(overview.error)}</AlertDescription>
-          <AlertAction>
-            <Button size="sm" variant="outline" onClick={() => void overview.refetch()}>
-              Retry
-            </Button>
-          </AlertAction>
-        </Alert>
+        <EmptyState message={`${overview.host.name} is not connected.`} />
       </div>
     );
   }
-  if (overview.data.state === "offline") {
-    return (
-      <div className="flex h-full items-center justify-center p-6">
-        <EmptyState message={`${overview.data.host.name} is not connected.`} />
-      </div>
-    );
-  }
-  if (overview.data.state === "noRepository") {
+  if (overview.state === "noRepository") {
     return (
       <div className="flex h-full items-center justify-center p-6">
         <EmptyStatePanel className="flex max-w-md flex-col gap-2">
           <p className="text-foreground">
-            No dotfiles repository at {overview.data.repoPath} on {overview.data.host.name}.
+            No dotfiles repository at {overview.repoPath} on {overview.host.name}.
           </p>
           <p>
             Pick another machine in the sidebar's Files section, or set repoPath in the Dotfiles
@@ -57,24 +114,28 @@ function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
       </div>
     );
   }
-  if (nav.path === null) {
+  if (path === null) {
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <EmptyState message="Select a file in the sidebar's Files or Workflows section." />
+        <EmptyState message="Select a file in the sidebar's Files section to edit it here." />
       </div>
     );
   }
-  const { host: machine } = overview.data;
-  const instructionHref = instructionLink(nav.path, machine.id, overview.data.repoPath);
+  const { host: machine } = overview;
+  const instructionHref = instructionLink(path, machine.id, overview.repoPath);
   if (instructionHref)
     return (
       <div className="p-6 text-sm">
-        <UrlLink className="text-primary underline" href={instructionHref}>
+        <UrlLink
+          className="inline-flex items-center gap-1 text-primary underline"
+          href={instructionHref}
+        >
           Edit instructions and skills in Agent Instructions
+          <Icon name="ArrowUpRight" className="size-3.5" aria-hidden="true" />
         </UrlLink>
       </div>
     );
-  return <FileView key={`${machine.id}:${nav.path}`} host={machine} path={nav.path} />;
+  return <FileView key={`${machine.id}:${path}`} host={machine} path={path} />;
 }
 
 export function DotfilesPage(props: PluginNavPanelProps): ReactElement {
@@ -89,9 +150,9 @@ export function DotfilesPage(props: PluginNavPanelProps): ReactElement {
 }
 
 function RepoStatusBadgeBody(): ReactElement | null {
-  const overview = usePanelOverview();
+  const overview = usePanelView();
   if (overview.data === undefined) return null;
-  if (overview.data.state === "offline") {
+  if (overview.data.state === "offline" || overview.stale?.reason === "offline") {
     return (
       <span className="truncate text-xs text-muted-foreground">
         {overview.data.host.name} · offline
@@ -105,11 +166,13 @@ function RepoStatusBadgeBody(): ReactElement | null {
       </span>
     );
   }
-  const dirtyCount = overview.data.gitEntries.length;
   return (
-    <span className="truncate text-xs text-muted-foreground">
-      {overview.data.host.name} · {overview.data.branch}{" "}
-      <Badge variant="count">{dirtyCount === 0 ? "clean" : `${dirtyCount} dirty`}</Badge>
+    <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground max-md:me-2">
+      {/* The phone header has room for the badge only; Files repeats the machine and branch. */}
+      <span className="truncate max-md:hidden">
+        {overview.data.host.name} · {overview.data.branch ?? "git status unavailable"}
+      </span>
+      <GitStatusBadge overview={overview.data} className="shrink-0" />
     </span>
   );
 }

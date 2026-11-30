@@ -23,7 +23,8 @@ export const dotfilesHostContract = defineRpcContract({
           repo: z.literal("found"),
           /** Absolute, with `~` expanded on the host. */
           repoPath: z.string(),
-          branch: z.string(),
+          /** null when git status failed, so the checkout's state is unknown, not clean. */
+          branch: z.string().nullable(),
           entries: z.array(gitEntrySchema),
           skills: z.array(z.object({ path: z.string(), title: z.string() }).strict()),
           /** Fixed file-list paths absent from the checkout. */

@@ -342,3 +342,18 @@ test("a cancelled task that exits on SIGTERM leaves no timer holding the host op
     recorded.dispose();
   }
 }, 15_000);
+
+test("a directory git cannot read reports an unknown branch, not a clean one", async () => {
+  const plain = join(scratch, "not-a-repo");
+  await mkdir(plain, { recursive: true });
+  // Stop git from finding a repository above the scratch directory.
+  const ceiling = process.env.GIT_CEILING_DIRECTORIES;
+  process.env.GIT_CEILING_DIRECTORIES = scratch;
+  try {
+    const result = await host.experimental_call("inspect", { repoPath: plain });
+    expect(result).toMatchObject({ repo: "found", branch: null, entries: [] });
+  } finally {
+    if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+    else process.env.GIT_CEILING_DIRECTORIES = ceiling;
+  }
+});
