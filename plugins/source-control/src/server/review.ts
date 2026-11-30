@@ -6,7 +6,7 @@
  * with no checkout anywhere opens the same way as one with three; nothing is
  * read once the page is hidden.
  */
-import { changeTag, guideTag, hostTag, PAGE_SOURCES_TAG, type ChangeKey } from "../core/ids.ts";
+import { changeTag, guideTag, hostTag, type ChangeKey } from "../core/ids.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import type { Viewer } from "../core/items.ts";
@@ -194,24 +194,25 @@ export function createReview(deps: {
      * A checkout was read and changed: its host's list, its listed Changes
      * and the path Changes naming it read again, and their drafts and
      * findings move to a new head, which tells their reviews if anything moved.
-     *
-     * Or, as `arrived` or `threads`, bb started or stopped listing it, as
-     * its first thread arrived or its last left, with nothing read: the page's hosts,
-     * the host's list and the checkout's Changes say again whether bb lists
-     * it, and a path review whether it links to the listed Change.
      */
-    checkoutRead(hostId: string, path: string, why: CheckoutNews = "read") {
+    checkoutRead(hostId: string, path: string) {
       const { placed, listed, named } = readersOf(hostId, path);
-      if (why !== "read") return tell([PAGE_SOURCES_TAG, hostTag(hostId)], listed, named);
       // A checkout no thread works in joins no list: its branches are only its path Changes.
       const onList = placed ? listed : [];
       tell(placed ? [hostTag(hostId)] : [], onList, named);
       for (const key of [...onList, ...named]) items.settleIfBehind(key);
     },
+    /**
+     * bb started or stopped listing the checkout, as its first thread arrived
+     * or its last left, with nothing read: its Changes say again whether bb
+     * lists them, and a path review whether it links to the listed Change.
+     * The page's and the host's lists hear at the move itself.
+     */
+    listingMoved(hostId: string, path: string) {
+      const { listed, named } = readersOf(hostId, path);
+      tell([], listed, named);
+    },
   };
 }
 
 export type Review = ReturnType<typeof createReview>;
-
-/** What moved at a checkout: its read, or a thread arrived there or the last one left. */
-export type CheckoutNews = "read" | "arrived" | "threads";

@@ -9,11 +9,18 @@ import {
 } from "./settle-gates.ts";
 
 const key = (name: string) => `local:host-a:/work:${name}` as ChangeKey;
+/** A test key's scope: its name up to the first dash. */
+const scopeOf = (each: ChangeKey) => each.slice(each.lastIndexOf(":") + 1).split("-")[0];
+/** The minute each call came at. Effect's clock may land a millisecond past the wait. */
+const minutes = (calls: readonly { at: number }[]) =>
+  calls.map((call) => Math.round(call.at / 60_000));
 const SCOPE = "host-a /work";
 
 /** Gates over a fake settle: each call takes `takesMs`, then answers what `answer` says now. */
 function gates(answer: (key: ChangeKey) => SettleOutcome, takesMs = 10_000) {
   const calls: { key: ChangeKey; at: number }[] = [];
+  const running = new Set<ChangeKey>();
+  let overlapped = false;
   let inFlight = 0;
   let maxInFlight = 0;
   const fibers: Fiber.Fiber<unknown, unknown>[] = [];
@@ -23,10 +30,13 @@ function gates(answer: (key: ChangeKey) => SettleOutcome, takesMs = 10_000) {
     settle: (each) =>
       Effect.gen(function* () {
         calls.push({ key: each, at: Date.now() });
+        overlapped ||= [...running].some((other) => scopeOf(other) === scopeOf(each));
+        running.add(each);
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
         yield* Effect.sleep(takesMs);
         inFlight -= 1;
+        running.delete(each);
         return answer(each);
       }),
   });
@@ -34,6 +44,8 @@ function gates(answer: (key: ChangeKey) => SettleOutcome, takesMs = 10_000) {
     ...built,
     calls,
     maxInFlight: () => maxInFlight,
+    /** Whether two keys of one scope, by `scopeOf`, ever settled at once. */
+    overlapped: () => overlapped,
     stop: () => Effect.runPromise(Fiber.interruptAll(fibers)),
   };
 }
@@ -145,6 +157,40 @@ test("Try again cuts a pending back-off short: the next try is a minute after it
   await gate.stop();
 });
 
+test("a reset with keys waiting tries at once, without anyone asking", async () => {
+  const gate = gates(() => "away", 0);
+  gate.ask(SCOPE, key("a"), false);
+  // Calls at minutes 0, 1, 3, 7, 15: the next would be at 31.
+  await vi.advanceTimersByTimeAsync(20 * 60_000);
+  expect(gate.calls).toHaveLength(5);
+  gate.reset(SCOPE);
+  await vi.advanceTimersByTimeAsync(60_000 + 1_000);
+  expect(minutes(gate.calls).slice(5)).toEqual([20, 21]);
+  await gate.stop();
+});
+
+test("a read between aways does not leave the next try waiting out the old capped wait", async () => {
+  let away = true;
+  const gate = gates(() => (away ? "away" : "read"), 0);
+  gate.ask(SCOPE, key("a"), false);
+  // Away at minutes 0, 1, 3, 7, 15 and 31: the next try is due at 47.
+  await vi.advanceTimersByTimeAsync(32 * 60_000);
+  away = false;
+  gate.ask(SCOPE, key("a"), true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  away = true;
+  gate.ask(SCOPE, key("b"), false);
+  await vi.advanceTimersByTimeAsync(0);
+  // Away again at 33, after the read: a minute's wait, not until 47.
+  await vi.advanceTimersByTimeAsync(60_000 + 1_000);
+  expect(minutes(gate.calls).slice(6)).toEqual([32, 33, 34]);
+  // Then 36, 40 and 48: the try that was due at 47 wakes and does nothing, so one try is pending, not two.
+  await vi.advanceTimersByTimeAsync(13.5 * 60_000);
+  expect(minutes(gate.calls).slice(9)).toEqual([36, 40]);
+  expect(vi.getTimerCount()).toBe(1);
+  await gate.stop();
+});
+
 test("asked for now while a settle runs, a key goes right after it, even when that one finds the host away", async () => {
   const gate = gates(() => "away");
   gate.ask(SCOPE, key("a"), false);
@@ -177,6 +223,20 @@ test("a gate forgotten past the cap stops trying, and its scope gets one gate ag
   gate.ask("old", key("old"), false);
   await vi.advanceTimersByTimeAsync(7 * 60_000 + 1_000);
   expect(old()).toBe(6);
+  await gate.stop();
+});
+
+test("a scope asked again while its forgotten gate still settles waits for that settle", async () => {
+  const gate = gates(() => "moved");
+  gate.ask("old", key("old-a"), false);
+  await vi.advanceTimersByTimeAsync(5_000);
+  for (let index = 0; index < 256; index += 1) gate.ask(`s${index}`, key(`s${index}-a`), false);
+  gate.ask("old", key("old-b"), true);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(gate.calls.filter((call) => scopeOf(call.key) === "old").map((call) => call.at)).toEqual([
+    0, 10_000,
+  ]);
+  expect(gate.overlapped()).toBe(false);
   await gate.stop();
 });
 

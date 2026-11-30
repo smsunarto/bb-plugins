@@ -41,25 +41,26 @@ export function createSettleGates(deps: {
     busy: boolean;
     /** Asked for now while a settle ran: one more turn right after it. */
     again: boolean;
-    /** When the pending background try wakes, and which try is current. */
+    /** When the pending background try wakes; a wake at another time is stale. */
     retryAt: number | null;
-    retryTurn: number;
     until: number;
     delayMs: number;
   };
   const gates = boundedCache<string, Gate>(BACKOFF_MAX);
+  /** Gates settling now, kept past eviction so a scope never settles twice at once. */
+  const draining = new Map<string, Gate>();
   /** The scope's gate, made the newest so the one in use is not the one forgotten. */
   const gateOf = (scope: string): Gate => {
-    const gate: Gate = gates.get(scope) ?? {
-      scope,
-      waiting: new Set(),
-      busy: false,
-      again: false,
-      retryAt: null,
-      retryTurn: 0,
-      until: 0,
-      delayMs: 0,
-    };
+    const gate: Gate = gates.get(scope) ??
+      draining.get(scope) ?? {
+        scope,
+        waiting: new Set(),
+        busy: false,
+        again: false,
+        retryAt: null,
+        until: 0,
+        delayMs: 0,
+      };
     gates.set(scope, gate);
     return gate;
   };
@@ -94,6 +95,7 @@ export function createSettleGates(deps: {
       Effect.ensuring(
         Effect.sync(() => {
           gate.busy = false;
+          draining.delete(gate.scope);
           if (!gate.again) return;
           gate.again = false;
           run(gate, true);
@@ -114,20 +116,21 @@ export function createSettleGates(deps: {
     }
     if (!now && deps.now() < gate.until) return retryLater(gate);
     gate.busy = true;
+    draining.set(gate.scope, gate);
     deps.fork(drain(gate));
   }
 
   /** Once the back-off ends, the waiting keys try again, with no reader asking. */
   function retryLater(gate: Gate): void {
-    // One pending try at a time; a reset cancels it, so the next back-off schedules its own.
-    if (gate.retryAt !== null) return;
-    gate.retryAt = gate.until;
-    const turn = ++gate.retryTurn;
+    // One pending try at a time: a sooner back-off, after a read or a reset, replaces it.
+    if (gate.retryAt !== null && gate.retryAt <= gate.until) return;
+    const at = gate.until;
+    gate.retryAt = at;
     deps.fork(
-      Effect.sleep(Math.max(0, gate.until - deps.now())).pipe(
+      Effect.sleep(Math.max(0, at - deps.now())).pipe(
         Effect.andThen(
           Effect.sync(() => {
-            if (turn !== gate.retryTurn) return;
+            if (gate.retryAt !== at) return;
             gate.retryAt = null;
             if (live(gate)) run(gate, false);
           }),
@@ -149,9 +152,7 @@ export function createSettleGates(deps: {
       if (!gate) return;
       gate.delayMs = 0;
       gate.until = 0;
-      gate.retryAt = null;
-      gate.retryTurn += 1;
-      // Keys still waiting try at once, rather than when the cancelled try would have woken.
+      // Keys still waiting try at once, rather than when the pending try would have woken.
       if (gate.waiting.size > 0) retryLater(gate);
     },
   };

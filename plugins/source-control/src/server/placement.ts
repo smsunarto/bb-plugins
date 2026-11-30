@@ -59,20 +59,22 @@ export function createPlacements(deps: {
     const changed = store.setPlacement(threadId, where, deps.now());
     const after = checkoutOf(where);
     if (before?.hostId === after?.hostId && before?.path === after?.path) return changed;
-    const move = (placement: Placement, arrived: boolean) => {
+    const move = (placement: Placement, arrived: boolean, other: Placement | null) => {
       const here = store.threadsAt(placement.hostId, placement.path).length;
       const onHost = store.checkouts().filter((each) => each.hostId === placement.hostId).length;
       const first = arrived ? 1 : 0;
+      const listing = here === first;
       moves.push({
         threadId,
         placement,
         arrived,
-        listing: here === first,
-        hostListing: onHost === first,
+        listing,
+        // The host's only thread, at its only checkout, and not a move within the host.
+        hostListing: listing && onHost === first && other?.hostId !== placement.hostId,
       });
     };
-    if (before) move(before, false);
-    if (after) move(after, true);
+    if (before) move(before, false, after);
+    if (after) move(after, true, before);
     return changed;
   };
   const tellMoved = (moves: readonly ThreadMove[]) => {

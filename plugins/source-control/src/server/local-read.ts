@@ -80,7 +80,10 @@ export function createLocalReads(deps: {
     return was !== found;
   };
 
-  /** Read one checkout for every thread on it, unless its host is known to be away. */
+  /**
+   * Read one checkout for every thread on it, unless its host is known to be
+   * away; whether the read moved anything, and so told the checkout's readers.
+   */
   const readCheckout = (placement: Placement) =>
     deps.share(
       `checkout:${checkoutId(placement)}`,
@@ -112,14 +115,16 @@ export function createLocalReads(deps: {
               ? "This thread's checkout is not a git repository."
               : "This thread's checkout has no branch checked out.";
             announce(placements.clear(threads, reason));
-            if (see(id, notGit ? "not-git" : "detached")) deps.checkoutRead?.(hostId, path);
-            return;
+            const moved = see(id, notGit ? "not-git" : "detached");
+            if (moved) deps.checkoutRead?.(hostId, path);
+            return moved;
           }
         }
         const foundMoved = see(id, found);
         const changed = store.setLocal(hostId, path, next);
         if (changed) announce(threads);
         if (changed || foundMoved) deps.checkoutRead?.(hostId, path);
+        return changed || foundMoved;
       }),
     );
 

@@ -315,8 +315,13 @@ export function createGuides(deps: {
   /** Starts one waiting run: resolves the revision, lists its files, spawns the hidden thread. */
   const start = (key: ChangeKey, row: GuideRow) =>
     Effect.gen(function* () {
+      let runs = deps.runsAt(key);
+      // Its checkout unread, as just after a restart: read it, to know whose Change this is.
+      if (runs.kind === "unread") {
+        yield* deps.refresh(key);
+        runs = deps.runsAt(key);
+      }
       // A run an earlier version left waiting on a path Change: the listed Change's starts instead.
-      const runs = deps.runsAt(key);
       const why = whyNone(runs);
       if (why) {
         if (runs.kind === "listed") claim(runs.key, false);
