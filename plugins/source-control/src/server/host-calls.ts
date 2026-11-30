@@ -138,10 +138,9 @@ const slow = (placement: Placement, deadlineMs: number): Problem => ({
 function timedOut(error: HostDeadline | HostCallFailed): boolean {
   if (error._tag === "HostDeadline") return true;
   const cause = error.cause;
-  return (
-    cause instanceof Error &&
-    (cause.name === "TimeoutError" || /timed? ?out|exceeded its deadline/i.test(cause.message))
-  );
+  if (cause instanceof Error && cause.name === "TimeoutError") return true;
+  // Matched on the text the failure carries, whatever shape the SDK hands it over in.
+  return /timed? ?out|exceeded its deadline/i.test(message(cause));
 }
 
 /**

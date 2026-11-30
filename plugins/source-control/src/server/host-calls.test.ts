@@ -47,3 +47,12 @@ test("any other rejection from a connected host is a failed read there", () => {
     detail: "boom",
   });
 });
+
+test("bb's host daemon running out of time is slow, however the SDK hands its failure over", () => {
+  const text = "host plugin call 73e1a224-3226-4fa7-943e-8afffe0589b6 exceeded its deadline";
+  for (const cause of [new Error(text), text])
+    expect(callProblem(PLACEMENT, new HostCallFailed({ cause }), true, 30_000)).toMatchObject({
+      kind: "host-slow",
+      host: "Dev PC",
+    });
+});

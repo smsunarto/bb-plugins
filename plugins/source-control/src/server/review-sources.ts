@@ -180,9 +180,10 @@ export function createReviewSources(deps: {
       while (true) {
         // A permit per checkout, not per host: a slow checkout holds one for at most its
         // deadline, and the other hosts' reads go between this host's.
-        // A checkout that stays slow waits out its back-off.
+        // Every checkout, slow ones too: the list's Retry only refetches these rows,
+        // so this once-a-minute pass is what clears a checkout that recovered.
         yield* Effect.forEach(
-          checkoutsOn(store, hostId).filter((each) => deps.local.due(each)),
+          checkoutsOn(store, hostId),
           (each) => hosts.withPermit(deps.local.readCheckout(each)),
           { discard: true },
         );
