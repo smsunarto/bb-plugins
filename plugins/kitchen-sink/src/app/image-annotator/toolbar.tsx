@@ -139,6 +139,8 @@ function ToolButton({
       <TooltipTrigger asChild>
         <Button
           variant="ghost"
+          // Grey at rest, so the pressed tool's ink and fill stand out.
+          tone="muted"
           size="icon"
           className="pointer-coarse:size-11"
           aria-label={label}
@@ -178,7 +180,7 @@ function Swatches({ color, onColor }: { color: ColorId; onColor: (color: ColorId
           />
           <span
             aria-hidden
-            className="size-5 rounded-full border border-border peer-checked:ring-2 peer-checked:ring-ring peer-checked:ring-offset-2 peer-checked:ring-offset-background peer-focus-visible:outline-2 peer-focus-visible:outline-offset-4 peer-focus-visible:outline-foreground pointer-coarse:size-6"
+            className="size-5 rounded-full border border-border peer-checked:ring-2 peer-checked:ring-ring peer-checked:ring-offset-2 peer-checked:ring-offset-background peer-focus-visible:outline-2 peer-focus-visible:outline-offset-4 peer-focus-visible:outline-ring pointer-coarse:size-6"
             style={{ background: COLOR_HEX[id] }}
           />
         </label>

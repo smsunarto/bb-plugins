@@ -68,6 +68,12 @@ const Stage = lazy(loadStage);
 const FLOATING_QUERY = "(min-width: 900px) and (min-height: 560px)";
 /** A card floating over bb: the surface bb's menus and popovers use. */
 const CARD = "rounded-xl border border-border bg-popover text-popover-foreground";
+/**
+ * The card the image sits on: its border and padding, in CSS pixels, on each side. It sets the
+ * image off the dimmed app, however dark the screenshot, as the toolbar and panel cards are. The
+ * frames' padding holds its room, so the image keeps the size it fits at.
+ */
+const MAT = 7;
 /** The space held for an image still loading, or one that failed. */
 const PLACEHOLDER: Size = { width: 480, height: 300 };
 /** A small image grows until its long side reaches this, so its marks stay workable. */
@@ -228,7 +234,6 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
   const layout: LayoutProps = {
     setFrame,
     fit,
-    ready,
     stage: <StageArea loaded={loaded} alt={request.alt} editor={editor} fit={fit} />,
     toolbar: <Toolbar editor={editor} />,
     panel: (
@@ -309,7 +314,6 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
 interface LayoutProps {
   setFrame: (frame: HTMLDivElement | null) => void;
   fit: Size | null;
-  ready: boolean;
   stage: ReactNode;
   toolbar: ReactNode;
   panel: ReactNode;
@@ -318,14 +322,16 @@ interface LayoutProps {
 /** The image's place: an edge once it shows; while it loads or failed, `stage` fills it. */
 function ImageBox({
   fit,
-  ready,
   stage,
   children,
 }: Omit<LayoutProps, "setFrame" | "toolbar" | "panel"> & { children?: ReactNode }) {
   if (!fit) return null;
   return (
-    <div className="relative shrink-0" style={fit}>
-      <div className={cn("size-full", ready && "outline outline-border")}>{stage}</div>
+    <div
+      className={cn(CARD, "relative shrink-0 p-1.5")}
+      style={{ width: fit.width + 2 * MAT, height: fit.height + 2 * MAT }}
+    >
+      <div className="size-full overflow-hidden rounded-sm">{stage}</div>
       {children}
     </div>
   );
@@ -339,20 +345,20 @@ function FloatingLayout({
   setFrame,
   area,
   fit,
-  ready,
   stage,
   toolbar,
   panel,
 }: LayoutProps & { area: Size | null }) {
-  // The panel starts at the image's top and may reach the bottom of the frame's content box.
+  // The panel starts at the image card's top and may reach the bottom of the frame's content box
+  // and the card's room below it.
   const panelHeight: CSSProperties | undefined =
-    area && fit ? { maxHeight: (area.height + fit.height) / 2 } : undefined;
+    area && fit ? { maxHeight: (area.height + fit.height) / 2 + 2 * MAT } : undefined;
   return (
     <div
       ref={setFrame}
-      className="flex size-full items-center justify-center pt-[calc(max(2rem,6vh)+3.75rem)] pr-[calc(max(2rem,5vw)+21rem)] pb-[max(2rem,6vh)] pl-[max(2rem,5vw)]"
+      className="flex size-full items-center justify-center pt-[calc(max(2rem,6vh)+3.75rem+7px)] pr-[calc(max(2rem,5vw)+21rem+7px)] pb-[calc(max(2rem,6vh)+7px)] pl-[calc(max(2rem,5vw)+7px)]"
     >
-      <ImageBox fit={fit} ready={ready} stage={stage}>
+      <ImageBox fit={fit} stage={stage}>
         <div className={cn(CARD, "absolute bottom-full left-1/2 mb-3 w-max -translate-x-1/2 p-1")}>
           {toolbar}
         </div>
@@ -368,12 +374,15 @@ function FloatingLayout({
 }
 
 /** A phone's or narrow window's layout: toolbar on top, the image, then the panel as a sheet. */
-function StackedLayout({ setFrame, fit, ready, stage, toolbar, panel }: LayoutProps) {
+function StackedLayout({ setFrame, fit, stage, toolbar, panel }: LayoutProps) {
   return (
     <div className="flex size-full flex-col gap-2 pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.5rem,env(safe-area-inset-left))]">
       <div className={cn(CARD, "max-w-full shrink-0 self-center p-1")}>{toolbar}</div>
-      <div ref={setFrame} className="flex min-h-16 min-w-0 flex-1 items-center justify-center">
-        <ImageBox fit={fit} ready={ready} stage={stage} />
+      <div
+        ref={setFrame}
+        className="flex min-h-16 min-w-0 flex-1 items-center justify-center p-[7px]"
+      >
+        <ImageBox fit={fit} stage={stage} />
       </div>
       <div className={cn(CARD, "flex max-h-[45%] shrink-0 flex-col overflow-hidden")}>{panel}</div>
     </div>
@@ -402,7 +411,8 @@ function PanelFooter({
       <TargetLine target={target} />
       <div className="flex gap-2">
         <Button
-          variant={warnedBy ? "destructive" : "outline"}
+          // Quiet beside Add to composer, the one filled action; red once it would discard.
+          variant={warnedBy ? "destructive" : "ghost"}
           className="flex-1 pointer-coarse:h-11"
           onClick={onCancel}
         >
@@ -479,10 +489,7 @@ function StageArea({
     return (
       <div
         role="alert"
-        className={cn(
-          CARD,
-          "flex size-full flex-col items-center justify-center gap-3 p-6 text-center text-sm",
-        )}
+        className="flex size-full flex-col items-center justify-center gap-3 p-6 text-center text-sm"
       >
         <Icon name="AlertCircle" className="size-6 text-muted-foreground" aria-hidden />
         <p className="m-0 max-w-sm">{loaded.message}</p>
@@ -491,7 +498,7 @@ function StageArea({
   }
   const loading = (
     <output className="block size-full">
-      <Skeleton className="size-full rounded-xl" />
+      <Skeleton className="size-full" />
       <span className="sr-only">Loading image…</span>
     </output>
   );

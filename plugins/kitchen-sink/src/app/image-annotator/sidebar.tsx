@@ -354,6 +354,7 @@ function MarkRow({
       </div>
       <Button
         variant="ghost"
+        tone="danger"
         size="icon"
         className="shrink-0 pointer-coarse:size-11"
         aria-label={`Delete ${shape.kind === "pin" ? `comment ${number}` : label.toLowerCase()}`}

@@ -333,7 +333,8 @@ test("on a wide screen the toolbar and panel float with the image, and work the 
   const stage = await openImage();
   // The image keeps its own size, and the toolbar and panel are placed with it, not the screen.
   const box = stage.closest<HTMLElement>("[style]")!;
-  expect(box.style.width).toBe(`${IMAGE.width}px`);
+  // The image keeps its size inside its 7px card.
+  expect(box.style.width).toBe(`${IMAGE.width + 14}px`);
   expect(box.contains(screen.getByRole("toolbar"))).toBe(true);
   expect(box.contains(screen.getByRole("button", { name: "Cancel" }))).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Rectangle" }));
