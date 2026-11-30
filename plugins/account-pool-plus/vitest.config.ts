@@ -1,7 +1,6 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
-  resolve: { tsconfigPaths: true },
   define: { __BB_PLUGIN_ID__: JSON.stringify("account-pool-plus") },
   test: {
     silent: "passed-only",

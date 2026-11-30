@@ -23,8 +23,8 @@ import {
   useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
-import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Button } from "@bb-plugins/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import {
   Dialog,
   DialogClose,
@@ -32,18 +32,18 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
+} from "@bb-plugins/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Icon } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
-import { Switch } from "@/components/ui/switch";
+} from "@bb-plugins/ui/dropdown-menu";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Input } from "@bb-plugins/ui/input";
+import { cn } from "@bb-plugins/ui/utils";
+import { Switch } from "@bb-plugins/ui/switch";
 import type {
   AccountSummary,
   AccountPoolConfig,

@@ -9,10 +9,7 @@
     "useUnknownInCatchVariables": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
-    "noImplicitReturns": true,
-    "paths": {
-      "@/*": ["./*"]
-    }
+    "noImplicitReturns": true
   },
   "exclude": ["dist", "node_modules"]
 }
