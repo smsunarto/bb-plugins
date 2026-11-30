@@ -35,19 +35,22 @@ export function useSidebarRefresh(
     const rpcDone = refreshRpc();
     refreshWorkers();
     const captainDone = refetchCaptain().catch(() => undefined);
+    // Neither part rejects, and this is the whole refresh's only deadline.
     await settleWithin(Promise.all([rpcDone, captainDone]), SIDEBAR_REFRESH_MAX_WAIT_MS);
   });
   useEffect(() => onResume(() => void refresh()), [refresh]);
   return refresh;
 }
 
+// workaround:gtd-sidebar/rpc-refresh-promise
+// workaround:gtd-sidebar/rpc-refresh-promise begin
 /**
  * Refreshes this plugin's RPC queries and resolves when they have landed.
  *
  * SDK `experimental_useRpcRefresh().refresh()` drops the `invalidateTags`
  * promise, so completion is inferred from `isRefreshing`: it must turn true
- * within the start grace and then back to false. Each wait also ends after
- * `SIDEBAR_REFRESH_MAX_WAIT_MS` and on unmount, so none is left pending.
+ * within the start grace and then back to false. The caller caps the wait; a
+ * waiter still pending ends when `isRefreshing` next falls, or on unmount.
  */
 function useRpcRefreshAndWait(): () => Promise<void> {
   const rpcRefresh = useRpcRefresh();
@@ -68,7 +71,6 @@ function useRpcRefreshAndWait(): () => Promise<void> {
   useEffect(
     () => () => {
       for (const waiter of waitersRef.current) waiter.finish();
-      waitersRef.current.clear();
     },
     [],
   );
@@ -76,14 +78,10 @@ function useRpcRefreshAndWait(): () => Promise<void> {
   const { refresh } = rpcRefresh;
   return useCallback(() => {
     const done = new Promise<void>((resolve) => {
-      let settled = false;
       const waiter = {
         sawActive: isRefreshingRef.current,
         finish: () => {
-          if (settled) return;
-          settled = true;
           clearTimeout(graceTimer);
-          clearTimeout(maxTimer);
           waitersRef.current.delete(waiter);
           resolve();
         },
@@ -91,15 +89,13 @@ function useRpcRefreshAndWait(): () => Promise<void> {
       const graceTimer = setTimeout(() => {
         if (!waiter.sawActive && !isRefreshingRef.current) waiter.finish();
       }, RPC_REFRESH_START_GRACE_MS);
-      const maxTimer = setTimeout(() => waiter.finish(), SIDEBAR_REFRESH_MAX_WAIT_MS);
       waitersRef.current.add(waiter);
     });
     refresh();
     return done;
   }, [refresh]);
 }
-
-function noop(): void {}
+// workaround:gtd-sidebar/rpc-refresh-promise end
 
 /** Resolves when `work` settles or `ms` passes, whichever is first. */
 async function settleWithin(work: Promise<unknown>, ms: number): Promise<void> {
@@ -108,7 +104,7 @@ async function settleWithin(work: Promise<unknown>, ms: number): Promise<void> {
     timer = setTimeout(resolve, ms);
   });
   try {
-    await Promise.race([work.then(noop, noop), deadline]);
+    await Promise.race([work, deadline]);
   } finally {
     clearTimeout(timer);
   }

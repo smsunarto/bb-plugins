@@ -124,6 +124,18 @@
       },
       "afterRemoval": ["cd plugins/t3-composer && bun run typecheck && bun run test"],
       "verify": "Open a thread with Captain, Source Control, bb--git changed files, Plan, Active child threads, and 1-item/2-item background agents across bb Monokai dark, default dark, and default light: every banner shares the same 32px height, crisp hairline, flat rest surface, disclosure divider, medium foreground labels, muted values (keeping 10px text-2xs badges), lightening hover without wiping :focus-visible rings or styling body buttons, and un-animated leading icons (preserving PluginAssetIcon masks)."
+    },
+    {
+      "id": "gtd-sidebar/rpc-refresh-promise",
+      "defect": "SDK experimental_useRpcRefresh().refresh() returns void and drops the invalidateTags promise, so a caller cannot await its plugin's RPC refresh. gtd-sidebar's pull-to-refresh infers completion from isRefreshing turning true and back to false.",
+      "verifiedOn": "0.50.1",
+      "probe": {
+        "needed": "isRefreshing:\\w+\\(\\{queryKey:\\[`plugin-rpc`,\\w+\\]\\},\\w+\\.queryClient\\)>0,refresh:\\(\\)=>\\{\\w+\\(",
+        "fixed": null
+      },
+      "manual": "When refresh() returns the refresh promise, delete useRpcRefreshAndWait from plugins/gtd-sidebar/hooks/use-sidebar-refresh.ts and await useRpcRefresh().refresh() in useSidebarRefresh. Keep the SIDEBAR_REFRESH_MAX_WAIT_MS cap: an offline refetch stays pending.",
+      "afterRemoval": ["cd plugins/gtd-sidebar && bun run typecheck && bun run test"],
+      "verify": "On a phone-sized window, pull the thread list to refresh. The spinner stays until gtd-sidebar's snooze and fold reads land (hold one with a slow server), then closes; offline it closes after 10s."
     }
   ]
 }

@@ -8,6 +8,7 @@ import {
   estimateInboxItemSize,
   pinnedRowIndexes,
   windowSegments,
+  type InboxWindowItem,
 } from "../lib/inbox-window.ts";
 
 function row(id: string, projectId = "p1"): VisibleInboxRow {
@@ -200,9 +201,9 @@ describe("encodeWindowedNav", () => {
 });
 
 describe("estimateInboxItemSize", () => {
-  const card = { kind: "row", shelf: "nextAction" } as Parameters<typeof estimateInboxItemSize>[0];
-  const slim = { kind: "row", shelf: "snoozed" } as Parameters<typeof estimateInboxItemSize>[0];
-  const header = { kind: "group" } as Parameters<typeof estimateInboxItemSize>[0];
+  const card: InboxWindowItem = { kind: "row", key: "card", row: row("card"), shelf: "nextAction" };
+  const slim: InboxWindowItem = { kind: "row", key: "slim", row: row("slim"), shelf: "snoozed" };
+  const header: InboxWindowItem = { kind: "group", key: "group:p1" };
 
   it("sizes compact cards and project headers to 44px plus the gap on a coarse pointer", () => {
     const coarse = { isCompactViewport: true, isCoarsePointer: true };

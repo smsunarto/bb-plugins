@@ -220,10 +220,12 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
     // until", unless a newer snooze of the thread has taken the toast over.
     // Sonner merges an update into the toast it replaces, so the Undo is
     // cleared explicitly.
-    void failure.then(
-      (reason) =>
-        reason !== null && undo.fail() && toast.error(reason, { id: toastId, action: undefined }),
-    );
+    void (async () => {
+      const reason = await failure;
+      if (reason === null) return;
+      const isNewest = undo.fail();
+      if (isNewest) toast.error(reason, { id: toastId, action: undefined });
+    })();
     toast(`Snoozed until ${formatWakeTime(snoozedUntil, new Date())}`, {
       id: toastId,
       duration: SNOOZE_TOAST_MS,
