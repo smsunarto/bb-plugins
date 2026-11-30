@@ -146,6 +146,69 @@ export function trackBlock(before: string, after: DraftText<MentionRange>, block
   return left;
 }
 
+/**
+ * The draft without what is left of `block`, a block the sheet wrote that
+ * the user then edited: its lines that still stand whole and unchanged in the
+ * draft, outside mention pills, and no more often than the block held them.
+ * Those the sheet can prove it wrote and the user left alone, so the fresh block that follows replaces them instead of
+ * repeating them beside a newer answer. Lines the user changed stay theirs.
+ * Each dropped line takes its line break; mentions after it move with the
+ * text. The same draft when nothing is dropped.
+ */
+export function dropWrittenLines<M extends MentionRange>(draft: DraftText<M>, block: string): DraftText<M> {
+  const { text, mentions } = draft;
+  const spans = lineSpans(text).filter(({ from, to }) => !mentions.some((mention) => mention.from < to && mention.to > from));
+  // A line the draft holds more often than the block did may be the user's own copy: then none of them is provably ours.
+  const ours = countLines(block.split("\n").filter((line) => line.trim() !== ""));
+  const drafted = countLines(spans.map(({ from, to }) => text.slice(from, to)));
+  const cuts = mergeCuts(
+    spans
+      .filter(({ from, to }) => {
+        const line = text.slice(from, to);
+        return (ours.get(line) ?? 0) > 0 && (drafted.get(line) ?? 0) <= ours.get(line)!;
+      })
+      // With the break after it, or before it on the draft's last line.
+      .map(({ from, to }) => (to < text.length ? { from, to: to + 1 } : { from: Math.max(0, from - 1), to })),
+  );
+  if (cuts.length === 0) return draft;
+  const removedBefore = (at: number) => cuts.reduce((sum, cut) => sum + (cut.to <= at ? cut.to - cut.from : 0), 0);
+  const kept = cuts.map((cut, index) => text.slice(index === 0 ? 0 : cuts[index - 1].to, cut.from));
+  return {
+    text: kept.join("") + text.slice(cuts.at(-1)!.to),
+    mentions: mentions.map((mention) => {
+      const shift = removedBefore(mention.from);
+      return shift === 0 ? mention : Object.assign({}, mention, { from: mention.from - shift, to: mention.to - shift });
+    }),
+  };
+}
+
+function countLines(lines: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const line of lines) counts.set(line, (counts.get(line) ?? 0) + 1);
+  return counts;
+}
+
+/** Each line of `text` as offsets, without its line break. */
+function lineSpans(text: string): { from: number; to: number }[] {
+  let from = 0;
+  return text.split("\n").map((line) => {
+    const span = { from, to: from + line.length };
+    from = span.to + 1;
+    return span;
+  });
+}
+
+/** Ordered ranges with overlapping or touching ones joined. */
+function mergeCuts(cuts: readonly { from: number; to: number }[]): { from: number; to: number }[] {
+  const merged: { from: number; to: number }[] = [];
+  for (const cut of cuts) {
+    const last = merged.at(-1);
+    if (last !== undefined && last.to >= cut.from) last.to = Math.max(last.to, cut.to);
+    else merged.push({ ...cut });
+  }
+  return merged;
+}
+
 /** A draft after writing the block, and where the block now stands (null: none). */
 export interface Written<M extends MentionRange> {
   readonly text: string;

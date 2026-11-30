@@ -338,8 +338,8 @@ export function useBlockAnswerTarget(
     [sheet, stateKey, mode, target, position],
   );
   return useMemo<Answers>(
-    () => ({ staged: block.staged, sent: block.sent, target: mode, stage }),
-    [block.staged, block.sent, mode, stage],
+    () => ({ staged: block.staged, sent: block.sent, target: mode, inMessage: block.inMessage, stage }),
+    [block.staged, block.sent, mode, block.inMessage, stage],
   );
 }
 

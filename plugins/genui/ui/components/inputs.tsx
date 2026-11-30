@@ -515,7 +515,9 @@ export function SentLine({ text }: { text: string | null }) {
  * message, and goes when they send it. In the gallery, where it would go.
  */
 export function InMessageLine() {
-  const { target } = useAnswers();
+  const { target, inMessage } = useAnswers();
+  // The draft emptied with the answer in it: not in the message, and not known sent yet.
+  if (!inMessage) return null;
   return (
     <p role="status" className="m-0 flex min-w-0 items-center gap-1 text-xs leading-4 text-muted-foreground">
       <Icon name="CornerDownRight" aria-hidden className="size-3.5 shrink-0" />

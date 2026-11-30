@@ -280,6 +280,30 @@ describe("the composer is the answer sheet", () => {
     expect(fake.composer.draft.text).toBe("Pro, unless Basic has SSO\n\nPro\nProject name: —\nWhich formats? XLSX (not: CSV, JSON)");
   });
 
+  it("replaces what the user left untouched of an edited block instead of repeating it beside the newer answer", () => {
+    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
+    fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));
+    expect(fake.composer.draft.text).toBe("Pro\nProject name: —\nWhich formats? CSV (not: JSON, XLSX)");
+    act(() => fake.edit(({ text }) => ({ text: text.replace("Project name: —", "Project name: Orbit, maybe") })));
+    fireEvent.click(within(block2).getByRole("checkbox", { name: "JSON" }));
+    // The user's line stays; the sheet's untouched lines give way to the fresh block: one "Which formats?" line.
+    expect(fake.composer.draft.text).toBe("Project name: Orbit, maybe\n\nPro\nProject name: —\nWhich formats? CSV, JSON (not: XLSX)");
+  });
+
+  it("never takes back a line the user typed identical to the block's", () => {
+    fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
+    act(() => fake.edit(({ text }) => ({ text: `${text}\n\nPro` })));
+    fireEvent.click(within(block1).getByRole("button", { name: "Basic" }));
+    expect(fake.composer.draft.text).toBe("Pro\n\nPro\n\nBasic");
+  });
+
+  it("stops saying the answers are in the message once the user clears the draft", () => {
+    fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));
+    expect(within(block2).getByText("In your message")).toBeTruthy();
+    act(() => fake.edit(() => ({ text: "" })));
+    expect(within(block2).queryByText("In your message")).toBeNull();
+  });
+
   it("folds both blocks into their sent answers once the user sends the draft", async () => {
     fireEvent.click(within(block1).getByRole("button", { name: "Pro" }));
     fireEvent.click(within(block2).getByRole("checkbox", { name: "CSV" }));

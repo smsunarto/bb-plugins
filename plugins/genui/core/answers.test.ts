@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answersText, orderEntries, sameBlock, trackBlock, writeBlock, type StagedEntry, type Tracked, type WrittenBlock } from "./answers";
+import { answersText, dropWrittenLines, orderEntries, sameBlock, trackBlock, writeBlock, type StagedEntry, type Tracked, type WrittenBlock } from "./answers";
 
 function entry(text: string, at: Partial<StagedEntry> = {}): StagedEntry {
   return { message: "m1", reply: 3, fence: 0, position: 0, seq: 0, text, ...at };
@@ -142,5 +142,36 @@ describe("following the block through the user's edits", () => {
     expect(trackBlock(before, { text: "Hi\n\nPro\nNotes: first\nsecond\n\nBye", mentions: [] }, block)).toEqual({ kind: "edited" });
     expect(sameBlock("Pro\n\nNotes: first\n\n\nsecond", "Pro\nNotes: first\n\nsecond")).toBe(true);
     expect(sameBlock("Pro\nNotes: first\nsecond", "Pro\nNotes: first\n\nsecond")).toBe(false);
+  });
+});
+
+describe("taking back a block the user edited", () => {
+  const block = "Pro\nName: Ada\nFormats: CSV (not: JSON)";
+
+  it("drops the block's lines the user left alone and keeps the one they changed", () => {
+    const draft = { text: "Hi\n\nPro\nName: Ada L.\nFormats: CSV (not: JSON)", mentions: [] };
+    expect(dropWrittenLines(draft, block).text).toBe("Hi\n\nName: Ada L.");
+  });
+
+  it("moves mentions after a dropped line and never drops a line under a mention pill", () => {
+    const text = "Pro\nAsk @Sam\nName: Ada";
+    const draft = { text, mentions: [mention(8, 12, "@Sam"), mention(13, 22, "Name")] };
+    const next = dropWrittenLines(draft, block);
+    expect(next.text).toBe("Ask @Sam\nName: Ada");
+    expect(next.mentions.map((item) => next.text.slice(item.from, item.to))).toEqual(["@Sam", "Name: Ada"]);
+  });
+
+  it("keeps a line the user typed identical to one of the block's: neither copy is provably the sheet's", () => {
+    const draft = { text: "Pro\n\nPro", mentions: [] };
+    expect(dropWrittenLines(draft, "Pro")).toBe(draft);
+  });
+
+  it("leaves a draft holding none of the block as it is", () => {
+    const draft = { text: "Pro, unless Basic has SSO", mentions: [] };
+    expect(dropWrittenLines(draft, block)).toBe(draft);
+  });
+
+  it("drops consecutive last lines and keeps the paragraph break the fresh block goes after", () => {
+    expect(dropWrittenLines({ text: "Hi\n\nPro\nName: Ada", mentions: [] }, block).text).toBe("Hi\n\n");
   });
 });

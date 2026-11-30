@@ -8,7 +8,7 @@
 // edits) are in core/answers.ts.
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { answersText, trackBlock, writeBlock, type StagedEntry, type WrittenBlock } from "../core/answers";
+import { answersText, dropWrittenLines, trackBlock, writeBlock, type StagedEntry, type WrittenBlock } from "../core/answers";
 
 /** What a question's control shows as picked: a button's key, a row's index, `true` for a touched Form or an approved Plan. */
 export type Selection = string | number | boolean;
@@ -36,6 +36,12 @@ export interface BlockAnswers {
   readonly sent: readonly SentAnswer[] | null;
   /** The thread's composer takes the answers; without one they are sent at once. */
   readonly composer: boolean;
+  /**
+   * Whether its staged answers stand in the draft. False while the draft
+   * emptied with them in it and the sheet can't yet tell a send from a
+   * deletion: no block then says they are in the message.
+   */
+  readonly inMessage: boolean;
 }
 
 /** The sheet as kept in localStorage: read once on load, written on every change. */
@@ -45,6 +51,8 @@ interface Saved {
   /** The draft text `written` stands in. */
   readonly base: string | null;
   readonly sending: boolean;
+  /** The text of a block the user edited, until the sheet's next write takes back its untouched lines. */
+  readonly handed: string | null;
 }
 
 const EMPTY: ReadonlyMap<string, SheetEntry> = new Map();
@@ -78,7 +86,7 @@ function readSaved(raw: string | null): Saved | null {
     return null;
   }
   if (typeof saved !== "object" || saved === null) return null;
-  const { entries, written, base, sending } = saved as Record<string, unknown>;
+  const { entries, written, base, sending, handed } = saved as Record<string, unknown>;
   if (!Array.isArray(entries)) return null;
   const block = readWritten(written);
   return {
@@ -86,6 +94,8 @@ function readSaved(raw: string | null): Saved | null {
     written: block,
     base: block !== null && typeof base === "string" ? base : null,
     sending: sending === true,
+    // Absent from sheets saved before it existed.
+    handed: typeof handed === "string" ? handed : null,
   };
 }
 
@@ -150,6 +160,12 @@ export class AnswerSheet {
    * makes it a deletion.
    */
   private sending = false;
+  /**
+   * The text of the sheet's last block when the user edited it and made it
+   * theirs; the next write drops the lines of it they left untouched
+   * (dropWrittenLines), so an answer is never in the message twice.
+   */
+  private handed: string | null = null;
   private seq = 0;
   /** Whether BB was submitting when the sheet last looked, so a send that starts is seen once, draft change or not. */
   private submitting = false;
@@ -174,6 +190,7 @@ export class AnswerSheet {
     this.written = saved.written;
     this.base = saved.base;
     this.sending = saved.sending;
+    this.handed = saved.handed;
     this.seq = Math.max(0, ...this.entries.map((entry) => entry.seq + 1));
   }
 
@@ -192,6 +209,7 @@ export class AnswerSheet {
         staged: own.length === 0 ? EMPTY : new Map(own.map((entry) => [entry.question, entry])),
         sent: this.sent.get(block) ?? null,
         composer: this.composer() !== null,
+        inMessage: !this.sending,
       };
       this.snapshots.set(block, snapshot);
     }
@@ -283,6 +301,7 @@ export class AnswerSheet {
       this.persist();
       return;
     }
+    this.handed = tracked.kind === "edited" ? this.written.text : null;
     this.written = null;
     this.base = null;
     if (tracked.kind === "edited") {
@@ -309,6 +328,7 @@ export class AnswerSheet {
     this.entries = [];
     this.written = null;
     this.base = null;
+    this.handed = null;
     this.sending = false;
     this.pendingBefore = null;
     const blocks = [...new Set(sent.map((entry) => entry.block))];
@@ -387,8 +407,12 @@ export class AnswerSheet {
         if (this.written !== null && this.base !== null) {
           const tracked = trackBlock(this.base, draft, this.written);
           if (tracked.kind === "present") at = { from: tracked.from, to: tracked.to };
+          else if (tracked.kind === "edited") this.handed = this.written.text;
         }
-        const result = writeBlock(draft, at, next);
+        // A fresh block after one the user edited: what is left of the old one untouched goes.
+        const source = at === null && next !== null && this.handed !== null ? dropWrittenLines(draft, this.handed) : draft;
+        if (at !== null || next !== null) this.handed = null;
+        const result = writeBlock(source, at, next);
         if (result === null) {
           this.written = at === null || next === null ? null : { text: next, ...at };
           this.base = this.written === null ? null : draft.text;
@@ -406,7 +430,7 @@ export class AnswerSheet {
 
   private persist(): void {
     if (this.storageKey === null) return;
-    const saved: Saved = { entries: this.entries, written: this.written, base: this.base, sending: this.sending };
+    const saved: Saved = { entries: this.entries, written: this.written, base: this.base, sending: this.sending, handed: this.handed };
     writeItem(this.storageKey, saved);
   }
 }
