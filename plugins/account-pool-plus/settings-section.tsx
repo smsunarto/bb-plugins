@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   closestCenter,
   DndContext,
@@ -23,6 +23,7 @@ import {
   useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
+import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import {
@@ -42,6 +43,13 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Input } from "@bb-plugins/ui/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  InputGroupText,
+} from "@bb-plugins/ui/input-group";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
 import { Switch } from "@bb-plugins/ui/switch";
 import type {
@@ -147,11 +155,16 @@ function httpUrlError(value: string): string | null {
   }
 }
 
+// The stored threshold is a 0-1 fraction; the UI edits it as a percent, like every other quota value.
+function thresholdPercentText(fraction: number): string {
+  return String(Number((fraction * 100).toFixed(2)));
+}
+
 function configDrafts(config: AccountPoolConfig): Record<ConfigField, string> {
   return {
     anthropicUpstreamBaseUrl: config.anthropicUpstreamBaseUrl,
     codexUpstreamBaseUrl: config.codexUpstreamBaseUrl,
-    switchThreshold: String(config.switchThreshold),
+    switchThreshold: thresholdPercentText(config.switchThreshold),
   };
 }
 function parentHost(baseUrl: string): string {
@@ -207,7 +220,8 @@ function windowLongLabel(window: LimitWindow): string {
 }
 function resetLabel(timestamp: number | null): string {
   if (timestamp === null) return "";
-  const minutes = Math.max(1, Math.round((timestamp - Date.now()) / 60_000));
+  const minutes = Math.ceil((timestamp - Date.now()) / 60_000);
+  if (minutes <= 0) return "resetting now";
   if (minutes < 1_440)
     return `resets in ${minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`}`;
   return `resets ${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(timestamp)}`;
@@ -261,10 +275,19 @@ function secondaryEmail(account: AccountSummary): string | null {
 }
 function SettingsBadge({ children }: { children: ReactNode }) {
   return (
-    <span className="shrink-0 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-2xs leading-none text-subtle-foreground">
+    <Badge variant="outline" size="sm" className="text-muted-foreground">
       {children}
-    </span>
+    </Badge>
   );
+}
+
+// Re-renders the settings page each minute so "used 3 min ago" and "resets in 12m" stay true.
+function useMinuteTick(): void {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const interval = window.setInterval(() => setTick((tick) => tick + 1), 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
 }
 
 function SettingsSection({
@@ -283,7 +306,7 @@ function SettingsSection({
       <div className="flex flex-col gap-3 @min-[36rem]/pool-section:flex-row @min-[36rem]/pool-section:items-start @min-[36rem]/pool-section:justify-between @min-[36rem]/pool-section:gap-4">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-          <p className="mt-0.5 text-xs leading-snug text-subtle-foreground/75">{description}</p>
+          <p className="mt-0.5 text-xs leading-snug text-muted-foreground">{description}</p>
         </div>
         <div className="shrink-0 self-start">{action}</div>
       </div>
@@ -363,7 +386,7 @@ function quotaToneClass(slot: QuotaSlot, threshold: number): string {
   )
     return "text-destructive-text";
   if (slot.utilization !== null && slot.utilization >= threshold - 0.1) return "text-warning-text";
-  return slot.utilization === null ? "text-subtle-foreground/75" : "text-foreground";
+  return slot.utilization === null ? "text-muted-foreground" : "text-foreground";
 }
 
 function QuotaValue({
@@ -382,7 +405,7 @@ function QuotaValue({
         refreshing && "opacity-50",
       )}
     >
-      <div className="text-2xs uppercase tracking-wide text-subtle-foreground/75">{slot.label}</div>
+      <div className="text-xs uppercase tracking-wide text-muted-foreground">{slot.label}</div>
       <div className={cn("text-xs font-semibold", quotaToneClass(slot, threshold))}>
         {percent(slot.utilization)}
       </div>
@@ -416,6 +439,7 @@ function AccountRow({
   const status = statusPresentation(account);
   const slots = quotaSlots(account);
   const email = secondaryEmail(account);
+  const summaryId = useId();
   const {
     attributes,
     isDragging,
@@ -439,7 +463,7 @@ function AccountRow({
         type="button"
         variant="ghost"
         size="icon"
-        className="size-8 shrink-0 touch-none text-muted-foreground enabled:cursor-grab enabled:active:cursor-grabbing"
+        className="size-8 shrink-0 touch-none text-muted-foreground enabled:cursor-grab enabled:active:cursor-grabbing max-md:pointer-coarse:size-11"
         disabled={pending || reorderDisabled}
         aria-label={`Reorder ${account.label}`}
         {...attributes}
@@ -449,28 +473,33 @@ function AccountRow({
       </Button>
       <div
         className={cn(
-          "group relative -mx-2 flex min-w-0 flex-1 select-none items-center gap-2 rounded-md px-2 py-2.5 transition-colors hover:bg-state-hover focus-within:bg-state-hover",
+          "group relative -mx-2 flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-2.5 transition-colors hover:bg-state-hover focus-within:bg-state-hover",
+          isDragging && "select-none",
           !account.enabled && "opacity-55",
         )}
       >
         <button
           type="button"
           className="grid min-w-0 flex-1 grid-cols-1 items-center gap-y-1.5 rounded-md text-left outline-none after:absolute after:inset-0 after:rounded-md after:content-[''] focus-visible:ring-2 focus-visible:ring-ring @min-[32rem]/account-row:grid-cols-[minmax(0,1fr)_auto] @min-[32rem]/account-row:gap-y-0"
-          aria-label={`Open ${account.label}`}
+          aria-label={`Open ${account.label} details`}
+          aria-describedby={summaryId}
           onClick={onOpen}
         >
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{account.label}</span>
               {email === null ? null : (
-                <span className="min-w-0 truncate text-xs text-subtle-foreground/75">{email}</span>
+                <span className="min-w-0 truncate text-xs text-muted-foreground">{email}</span>
               )}
               <SettingsBadge>{tier(account)}</SettingsBadge>
               {account.extraUsage?.status === "allowed" ? (
                 <SettingsBadge>Extra usage available</SettingsBadge>
               ) : null}
             </div>
-            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-subtle-foreground/75">
+            <div
+              id={summaryId}
+              className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground"
+            >
               <span className="inline-flex shrink-0 items-center gap-1.5">
                 <span className={cn("size-1.5 rounded-full", status.dot)} />
                 {status.label}
@@ -479,6 +508,9 @@ function AccountRow({
                 <span>used {relative(account.lastUsedAt)}</span>
               )}
               {refreshing ? <span>refreshing usage…</span> : null}
+              <span className="sr-only">
+                {slots.map((slot) => `${slot.label} ${percent(slot.utilization)}`).join(", ")}
+              </span>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 @min-[32rem]/account-row:flex-nowrap @min-[32rem]/account-row:gap-1">
@@ -497,7 +529,7 @@ function AccountRow({
             <Button
               variant="ghost"
               size="icon"
-              className="relative h-7 w-7 shrink-0 data-[state=open]:bg-state-active"
+              className="relative h-7 w-7 shrink-0 data-[state=open]:bg-state-active max-md:pointer-coarse:size-11"
               aria-label={`${account.label} actions`}
             >
               <Icon name="MoreHorizontal" className="size-4" />
@@ -533,14 +565,8 @@ function AccountRow({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <button
-          type="button"
-          aria-label={`Open ${account.label} details`}
-          className="relative"
-          onClick={onOpen}
-        >
-          <ResourceRowDetailChevron />
-        </button>
+        {/* Decorative: the row button's overlay already opens the details here. */}
+        <ResourceRowDetailChevron />
       </div>
     </div>
   );
@@ -599,10 +625,12 @@ function AddAccountMenu({
 
 function StepIndicator({ step }: { step: 1 | 2 | 3 }) {
   return (
-    <div className="flex gap-1.5" aria-label={`Step ${step} of 3`}>
+    <div className="flex gap-1.5">
+      <span className="sr-only">{`Step ${step} of 3`}</span>
       {[1, 2, 3].map((value) => (
         <span
           key={value}
+          aria-hidden="true"
           className={cn("h-1 flex-1 rounded-full", value <= step ? "bg-primary" : "bg-muted")}
         />
       ))}
@@ -664,7 +692,8 @@ function useCopyToClipboard(text: string, selectFallback: () => void) {
   );
 
   const copy = useCallback(() => {
-    void experimental_copyToClipboard({ text }).then((copied) => {
+    const copyText = async () => {
+      const copied = await experimental_copyToClipboard({ text });
       if (!copied) {
         selectFallback();
         setCopyRecord({ text, state: "manual" });
@@ -673,7 +702,8 @@ function useCopyToClipboard(text: string, selectFallback: () => void) {
       setCopyRecord({ text, state: "copied" });
       if (timerRef.current !== null) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => setCopyRecord({ text, state: "idle" }), 1500);
-    });
+    };
+    void copyText();
   }, [text, selectFallback]);
 
   const copyState: CopyState = copyRecord.text === text ? copyRecord.state : "idle";
@@ -708,7 +738,7 @@ function UserCodeBlock({ userCode }: { userCode: string }) {
           type="button"
           variant="ghost"
           aria-label="Copy Codex sign-in code"
-          className="col-start-3 size-9 justify-self-start text-muted-foreground hover:text-foreground max-sm:pointer-coarse:size-11"
+          className="col-start-3 size-9 justify-self-start text-muted-foreground hover:text-foreground max-md:pointer-coarse:size-11"
           onClick={copy}
         >
           <Icon name={copyState === "copied" ? "Check" : "Copy"} />
@@ -771,13 +801,38 @@ function DialogFrame({
   title,
   children,
   footer,
+  footerClassName,
+  error = null,
+  onSubmit,
   className,
 }: {
   title: string;
   children: ReactNode;
   footer: ReactNode;
+  footerClassName?: string;
+  /** An action error raised by this dialog, shown inside it rather than on the page behind. */
+  error?: string | null;
+  /** Makes the body and footer a form, so Enter in a field submits it. */
+  onSubmit?: () => void;
   className?: string;
 }) {
+  const body = (
+    <>
+      <div className="flex min-h-0 flex-col gap-5 overflow-y-auto">
+        {children}
+        {error === null ? null : (
+          <p role="alert" className="text-sm text-destructive-text">
+            {error}
+          </p>
+        )}
+      </div>
+      {footer === null ? null : (
+        <DialogFooter className={cn("gap-2 sm:items-center", footerClassName)}>
+          {footer}
+        </DialogFooter>
+      )}
+    </>
+  );
   return (
     <DialogContent
       hideCloseButton
@@ -785,14 +840,23 @@ function DialogFrame({
     >
       <DialogHeader className="flex-row items-start justify-between gap-4">
         <DialogTitle>{title}</DialogTitle>
-        <DialogClose className="-mr-1 shrink-0 cursor-pointer rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2">
+        <DialogClose className="-mr-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 max-md:pointer-coarse:-my-2.5 max-md:pointer-coarse:-mr-2.5 max-md:pointer-coarse:size-11">
           <Icon name="X" className="size-4" />
           <span className="sr-only">Close</span>
         </DialogClose>
       </DialogHeader>
-      <div className="flex min-h-0 flex-col gap-5 overflow-y-auto">{children}</div>
-      {footer === null ? null : (
-        <DialogFooter className="flex-row items-center gap-2">{footer}</DialogFooter>
+      {onSubmit === undefined ? (
+        body
+      ) : (
+        <form
+          className="contents"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onSubmit();
+          }}
+        >
+          {body}
+        </form>
       )}
     </DialogContent>
   );
@@ -810,18 +874,20 @@ function ConfigFieldRow({
   children: ReactNode;
 }) {
   return (
-    <div className="flex items-start justify-between gap-4 py-2.5">
-      <div className="min-w-0">
-        <div className="text-sm text-foreground">{label}</div>
-        <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>
-      </div>
-      <div className="w-80 max-w-[50%] shrink-0">
-        {children}
-        {error === null ? null : (
-          <p className="mt-1 text-xs text-destructive-text" role="alert">
-            {error}
-          </p>
-        )}
+    <div className="@container/config-row">
+      <div className="flex flex-col gap-2 py-2.5 @min-[32rem]/config-row:flex-row @min-[32rem]/config-row:items-start @min-[32rem]/config-row:justify-between @min-[32rem]/config-row:gap-4">
+        <div className="min-w-0">
+          <div className="text-sm text-foreground">{label}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>
+        </div>
+        <div className="w-full shrink-0 @min-[32rem]/config-row:w-80 @min-[32rem]/config-row:max-w-[50%]">
+          {children}
+          {error === null ? null : (
+            <p className="mt-1 text-xs text-destructive-text" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -844,7 +910,13 @@ export function AccountPoolSettings() {
     switchThreshold: null,
   });
   const [dialog, setDialog] = useState<DialogState>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Errors are kept per surface so a background refresh failure never blocks or leaks into sign-in.
+  const [statusLoadError, setStatusLoadError] = useState<string | null>(null);
+  const [configLoadError, setConfigLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [codexPollNotice, setCodexPollNotice] = useState<string | null>(null);
+  useMinuteTick();
   const [pending, setPending] = useState<ReadonlyMap<string, boolean | null>>(() => new Map());
   const configSaving = CONFIG_FIELDS.some((field) => pending.has(`config-${field}`));
   const [optimisticOrder, setOptimisticOrder] = useState<{
@@ -878,16 +950,19 @@ export function AccountPoolSettings() {
       if (!mounted.current) return;
       setStatus(next);
       setStatusIsCached(false);
+      setStatusLoadError(null);
     } catch (loadError) {
-      if (mounted.current) setError(errorText(loadError));
+      if (mounted.current) setStatusLoadError(errorText(loadError));
     }
   }, [rpc]);
   const refreshConfig = useCallback(async () => {
     try {
       const next = await rpc.call("config.get", null);
-      if (mounted.current) applyConfig(next);
+      if (!mounted.current) return;
+      applyConfig(next);
+      setConfigLoadError(null);
     } catch (loadError) {
-      if (mounted.current) setError(errorText(loadError));
+      if (mounted.current) setConfigLoadError(errorText(loadError));
     }
   }, [applyConfig, rpc]);
   useEffect(() => {
@@ -918,22 +993,38 @@ export function AccountPoolSettings() {
     if (codexStep === null || loginDone !== null) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let failures = 0;
     const poll = async () => {
       try {
         const result = await rpc.call("codexLogin.poll", {
           sessionId: codexStep.sessionId,
         });
         if (cancelled) return;
+        failures = 0;
+        setCodexPollNotice(null);
         if (result.status === "complete") {
           setLoginDone(result.account.label);
           setCodexStep(null);
           await refresh();
         } else if (result.status === "error") {
           setCodexStep(null);
-          setError(result.message);
+          setLoginError(result.message);
         } else timer = setTimeout(() => void poll(), codexStep.intervalMs);
       } catch (pollError) {
-        if (!cancelled) setError(errorText(pollError));
+        if (cancelled) return;
+        if (Date.now() >= codexStep.expiresAt) {
+          setCodexPollNotice(null);
+          setCodexStep(null);
+          setLoginError("The sign-in code expired before bb could confirm it.");
+          return;
+        }
+        // A dropped connection is usually brief: keep the code alive and retry with backoff.
+        failures += 1;
+        const delayMs = Math.min(codexStep.intervalMs * 2 ** failures, 30_000);
+        setCodexPollNotice(
+          `Can't reach bb to check the sign-in (${errorText(pollError)}). Retrying in ${Math.ceil(delayMs / 1_000)}s…`,
+        );
+        timer = setTimeout(() => void poll(), delayMs);
       }
     };
     timer = setTimeout(() => void poll(), codexStep.intervalMs);
@@ -969,15 +1060,17 @@ export function AccountPoolSettings() {
     key: string,
     action: () => Promise<void>,
     target: boolean | null = null,
+    surface: "action" | "login" = "action",
   ): Promise<void> {
     if (pending.has(key)) return;
+    const setSurfaceError = surface === "login" ? setLoginError : setActionError;
     markPending(key, target);
-    setError(null);
+    setSurfaceError(null);
     try {
       await action();
       await refresh();
-    } catch (actionError) {
-      setError(errorText(actionError));
+    } catch (failure) {
+      setSurfaceError(errorText(failure));
     } finally {
       clearPending(key);
     }
@@ -997,16 +1090,22 @@ export function AccountPoolSettings() {
     let update: AccountPoolConfigSetInput;
     if (field === "switchThreshold") {
       const raw = drafts.switchThreshold.trim();
-      const value = Number(raw);
-      if (raw.length === 0 || !Number.isFinite(value) || value <= 0 || value > 1) {
+      const percentValue = Number(raw);
+      if (
+        raw.length === 0 ||
+        !Number.isFinite(percentValue) ||
+        percentValue <= 0 ||
+        percentValue > 100
+      ) {
         setConfigErrors((current) => ({
           ...current,
-          switchThreshold: "Must be greater than 0 and at most 1.",
+          switchThreshold: "Enter a percent greater than 0 and at most 100.",
         }));
         return;
       }
-      if (value === config.switchThreshold) return;
-      update = { switchThreshold: value };
+      if (thresholdPercentText(config.switchThreshold) === thresholdPercentText(percentValue / 100))
+        return;
+      update = { switchThreshold: percentValue / 100 };
     } else {
       const value = drafts[field].trim();
       const validationError = httpUrlError(value);
@@ -1039,27 +1138,43 @@ export function AccountPoolSettings() {
   async function startClaude(target: LoginTarget): Promise<void> {
     setDialog({ kind: "claude-login", target });
     setLoginDone(null);
-    await run("claude-login", async () => {
-      const started = await rpc.call("login.start", target);
-      setLoginStep(started);
-      setPastedCode("");
-    });
+    await run(
+      "claude-login",
+      async () => {
+        const started = await rpc.call("login.start", target);
+        setLoginStep(started);
+        setPastedCode("");
+      },
+      null,
+      "login",
+    );
   }
   async function startCodex(target: LoginTarget): Promise<void> {
     setDialog({ kind: "codex-login", target });
     setLoginDone(null);
-    await run("codex-login", async () => {
-      setCodexStep(await rpc.call("codexLogin.start", target));
-    });
+    setCodexPollNotice(null);
+    await run(
+      "codex-login",
+      async () => {
+        setCodexStep(await rpc.call("codexLogin.start", target));
+      },
+      null,
+      "login",
+    );
   }
   async function startAntigravity(target: LoginTarget): Promise<void> {
     setDialog({ kind: "antigravity-login", target });
     setLoginDone(null);
-    await run("antigravity-login", async () => {
-      const started = await rpc.call("antigravityLogin.start", target);
-      setAntigravityStep(started);
-      setPastedCode("");
-    });
+    await run(
+      "antigravity-login",
+      async () => {
+        const started = await rpc.call("antigravityLogin.start", target);
+        setAntigravityStep(started);
+        setPastedCode("");
+      },
+      null,
+      "login",
+    );
   }
   async function startLogin(provider: PoolProvider, target: LoginTarget): Promise<void> {
     if (provider === "claude") await startClaude(target);
@@ -1131,12 +1246,17 @@ export function AccountPoolSettings() {
     setCodexStep(null);
     setAntigravityStep(null);
     setLoginDone(null);
-    setError(null);
+    setLoginError(null);
+    setActionError(null);
+    setCodexPollNotice(null);
   }
+  const loadError =
+    statusLoadError ?? (configLoadError === null ? null : `Settings: ${configLoadError}`);
   const hubHosts =
     status?.hosts.map((host) => host.hostName ?? host.hostId).join(", ") || "no machines";
   const parent = status?.parent ?? null;
   const proxying = parent !== null && parent.mode === "proxy";
+  const priorityValid = priority.trim().length > 0 && Number.isInteger(Number(priority));
   return (
     <div data-bb-plugin="account-pool-plus" className="flex w-full flex-col gap-6">
       {parent === null ? null : (
@@ -1172,17 +1292,40 @@ export function AccountPoolSettings() {
         className={proxying ? "flex flex-col gap-6 opacity-50" : "flex flex-col gap-6"}
         inert={proxying ? true : undefined}
       >
-        <p className="text-xs text-subtle-foreground/75">
-          Hub {status?.accepting ? "accepting" : "not accepting"} · {status?.inFlight ?? 0} in
-          flight · used by {hubHosts}
-          {statusIsCached ? " · refreshing…" : null}
-        </p>
-        {error === null ? null : (
+        {status === null ? (
+          <Skeleton className="h-4 w-64 max-w-full" aria-hidden="true" />
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Hub {status.accepting ? "accepting" : "not accepting"} · {status.inFlight} in flight ·
+            used by {hubHosts}
+            {statusIsCached
+              ? statusLoadError === null
+                ? " · refreshing…"
+                : " · showing saved status, couldn't refresh"
+              : null}
+          </p>
+        )}
+        {loadError === null ? null : (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md border border-destructive/40 bg-surface-destructive px-3 py-2 text-sm text-destructive-text"
+          >
+            <span className="min-w-0">Couldn&apos;t load the Account Pooler. {loadError}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void Promise.all([refresh(), refreshConfig()])}
+            >
+              Retry
+            </Button>
+          </div>
+        )}
+        {actionError === null || dialog !== null ? null : (
           <div
             role="alert"
             className="rounded-md border border-destructive/40 bg-surface-destructive px-3 py-2 text-sm text-destructive-text"
           >
-            {error}
+            {actionError}
           </div>
         )}
         {status !== null && !statusIsCached && accounts.length === 0 ? (
@@ -1248,7 +1391,10 @@ export function AccountPoolSettings() {
               }
             >
               {status === null ? (
-                <p className="py-2.5 text-sm text-muted-foreground">Loading…</p>
+                <div aria-busy="true" className="flex flex-col gap-2 py-2.5">
+                  <span className="sr-only">Loading…</span>
+                  <Skeleton className="h-11 w-full" aria-hidden="true" />
+                </div>
               ) : providerAccounts.length === 0 ? (
                 <p className="py-2.5 text-sm text-subtle-foreground">No accounts yet.</p>
               ) : (
@@ -1301,7 +1447,7 @@ export function AccountPoolSettings() {
             <div className="flex flex-col border-t border-border [&>div+div]:border-t [&>div+div]:border-border">
               <ConfigFieldRow
                 label="Anthropic upstream base URL"
-                description="QA override for Anthropic traffic."
+                description="Where pooled Claude requests are sent. Change it only to test against a proxy."
                 error={configErrors.anthropicUpstreamBaseUrl}
               >
                 <Input
@@ -1320,7 +1466,7 @@ export function AccountPoolSettings() {
               </ConfigFieldRow>
               <ConfigFieldRow
                 label="Codex upstream base URL"
-                description="QA override for ChatGPT Codex traffic."
+                description="Where pooled Codex requests are sent. Change it only to test against a proxy."
                 error={configErrors.codexUpstreamBaseUrl}
               >
                 <Input
@@ -1339,24 +1485,30 @@ export function AccountPoolSettings() {
               </ConfigFieldRow>
               <ConfigFieldRow
                 label="Quota switch threshold"
-                description="Prefer accounts below this quota fraction. Accounts above it still serve while the provider accepts them."
+                description="Prefer accounts below this share of their quota. Accounts above it still serve while the provider accepts them."
                 error={configErrors.switchThreshold}
               >
-                <Input
-                  type="number"
-                  min="0.01"
-                  max="1"
-                  step="0.01"
-                  aria-label="Quota switch threshold"
-                  aria-invalid={configErrors.switchThreshold === null ? undefined : true}
-                  disabled={config === null || configSaving}
-                  value={drafts.switchThreshold}
-                  onChange={(event) => updateConfigDraft("switchThreshold", event.target.value)}
-                  onBlur={() => void saveConfigField("switchThreshold")}
-                  onKeyDown={(event) => {
-                    if (isNonImeKey(event, "Enter")) event.currentTarget.blur();
-                  }}
-                />
+                <InputGroup>
+                  <InputGroupInput
+                    type="number"
+                    inputMode="decimal"
+                    min="1"
+                    max="100"
+                    step="1"
+                    aria-label="Quota switch threshold"
+                    aria-invalid={configErrors.switchThreshold === null ? undefined : true}
+                    disabled={config === null || configSaving}
+                    value={drafts.switchThreshold}
+                    onChange={(event) => updateConfigDraft("switchThreshold", event.target.value)}
+                    onBlur={() => void saveConfigField("switchThreshold")}
+                    onKeyDown={(event) => {
+                      if (isNonImeKey(event, "Enter")) event.currentTarget.blur();
+                    }}
+                  />
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupText>%</InputGroupText>
+                  </InputGroupAddon>
+                </InputGroup>
               </ConfigFieldRow>
               <div className="flex items-start justify-between gap-4">
                 <div className="py-2.5">
@@ -1396,32 +1548,33 @@ export function AccountPoolSettings() {
           <AccountDialog
             account={selectedAccount}
             threshold={threshold}
+            error={actionError}
             act={(action) => void accountAction(selectedAccount, action)}
           />
         ) : null}
         {dialog?.kind === "priority" && selectedAccount !== null ? (
           <DialogFrame
             title="Set priority"
+            error={actionError}
+            onSubmit={() => {
+              if (!priorityValid || pending.has(`priority-${selectedAccount.id}`)) return;
+              void run(`priority-${selectedAccount.id}`, async () => {
+                await rpc.call("account.setPriority", {
+                  accountId: selectedAccount.id,
+                  priority: Number(priority),
+                });
+                setDialog(null);
+              });
+            }}
             footer={
               <>
                 <span className="flex-1" />
-                <Button variant="outline" onClick={closeDialog}>
+                <Button type="button" variant="outline" onClick={closeDialog}>
                   Cancel
                 </Button>
                 <Button
-                  disabled={
-                    !Number.isInteger(Number(priority)) ||
-                    pending.has(`priority-${selectedAccount.id}`)
-                  }
-                  onClick={() =>
-                    void run(`priority-${selectedAccount.id}`, async () => {
-                      await rpc.call("account.setPriority", {
-                        accountId: selectedAccount.id,
-                        priority: Number(priority),
-                      });
-                      setDialog(null);
-                    })
-                  }
+                  type="submit"
+                  disabled={!priorityValid || pending.has(`priority-${selectedAccount.id}`)}
                 >
                   Save
                 </Button>
@@ -1443,26 +1596,29 @@ export function AccountPoolSettings() {
         {dialog?.kind === "api-key" ? (
           <DialogFrame
             title="Add an Anthropic API key"
+            error={actionError}
+            onSubmit={() => {
+              if (apiKey.trim().length === 0 || pending.has("api-key")) return;
+              void run("api-key", async () => {
+                await rpc.call("account.add", {
+                  provider: "claude",
+                  apiKey: apiKey.trim(),
+                  label: null,
+                  priority: 100,
+                });
+                setApiKey("");
+                setDialog(null);
+              });
+            }}
             footer={
               <>
                 <span className="flex-1" />
-                <Button variant="outline" onClick={closeDialog}>
+                <Button type="button" variant="outline" onClick={closeDialog}>
                   Cancel
                 </Button>
                 <Button
+                  type="submit"
                   disabled={apiKey.trim().length === 0 || pending.has("api-key")}
-                  onClick={() =>
-                    void run("api-key", async () => {
-                      await rpc.call("account.add", {
-                        provider: "claude",
-                        apiKey: apiKey.trim(),
-                        label: null,
-                        priority: 100,
-                      });
-                      setApiKey("");
-                      setDialog(null);
-                    })
-                  }
                 >
                   Add API key
                 </Button>
@@ -1485,6 +1641,7 @@ export function AccountPoolSettings() {
         {dialog?.kind === "remove" && selectedAccount !== null ? (
           <DialogFrame
             title={`Remove ${selectedAccount.label}?`}
+            error={actionError}
             footer={
               <>
                 <span className="flex-1" />
@@ -1525,20 +1682,25 @@ export function AccountPoolSettings() {
             pending={pending.has("claude-login") || pending.has("complete-claude")}
             pastedCode={pastedCode}
             countdown={0}
-            error={error}
+            error={loginError}
             close={closeDialog}
             openUrl={navigate.openUrl}
             setPastedCode={setPastedCode}
             complete={() =>
-              void run("complete-claude", async () => {
-                if (loginStep === null) return;
-                const added = await rpc.call("login.complete", {
-                  sessionId: loginStep.sessionId,
-                  pasted: pastedCode,
-                });
-                setLoginDone(added.label);
-                setLoginStep(null);
-              })
+              void run(
+                "complete-claude",
+                async () => {
+                  if (loginStep === null) return;
+                  const added = await rpc.call("login.complete", {
+                    sessionId: loginStep.sessionId,
+                    pasted: pastedCode,
+                  });
+                  setLoginDone(added.label);
+                  setLoginStep(null);
+                },
+                null,
+                "login",
+              )
             }
             restart={() => void startClaude(dialog.target)}
             addAnother={() => void startClaude(NEW_LOGIN)}
@@ -1555,7 +1717,8 @@ export function AccountPoolSettings() {
             pending={pending.has("codex-login")}
             pastedCode=""
             countdown={countdown}
-            error={error}
+            notice={codexPollNotice}
+            error={loginError}
             close={closeDialog}
             openUrl={navigate.openUrl}
             setPastedCode={() => {}}
@@ -1575,20 +1738,25 @@ export function AccountPoolSettings() {
             pending={pending.has("antigravity-login") || pending.has("complete-antigravity")}
             pastedCode={pastedCode}
             countdown={0}
-            error={error}
+            error={loginError}
             close={closeDialog}
             openUrl={navigate.openUrl}
             setPastedCode={setPastedCode}
             complete={() =>
-              void run("complete-antigravity", async () => {
-                if (antigravityStep === null) return;
-                const added = await rpc.call("antigravityLogin.complete", {
-                  sessionId: antigravityStep.sessionId,
-                  pasted: pastedCode,
-                });
-                setLoginDone(added.label);
-                setAntigravityStep(null);
-              })
+              void run(
+                "complete-antigravity",
+                async () => {
+                  if (antigravityStep === null) return;
+                  const added = await rpc.call("antigravityLogin.complete", {
+                    sessionId: antigravityStep.sessionId,
+                    pasted: pastedCode,
+                  });
+                  setLoginDone(added.label);
+                  setAntigravityStep(null);
+                },
+                null,
+                "login",
+              )
             }
             restart={() => void startAntigravity(dialog.target)}
             addAnother={() => void startAntigravity(NEW_LOGIN)}
@@ -1602,10 +1770,12 @@ export function AccountPoolSettings() {
 function AccountDialog({
   account,
   threshold,
+  error,
   act,
 }: {
   account: AccountSummary;
   threshold: number;
+  error: string | null;
   act: (action: "toggle" | "refresh" | "relogin" | "remove") => void;
 }) {
   const windows = displayWindows(account);
@@ -1619,6 +1789,8 @@ function AccountDialog({
     <DialogFrame
       title={account.label}
       className="sm:max-w-xl"
+      error={error}
+      footerClassName="max-sm:flex-col"
       footer={
         <>
           <Button size="sm" variant="outline" onClick={() => act("toggle")}>
@@ -1747,6 +1919,7 @@ function LoginDialog({
   pending,
   pastedCode,
   countdown,
+  notice = null,
   error,
   close,
   openUrl,
@@ -1764,6 +1937,8 @@ function LoginDialog({
   pending: boolean;
   pastedCode: string;
   countdown: number;
+  /** A recoverable problem the dialog is already retrying, such as a dropped poll. */
+  notice?: string | null;
   error: string | null;
   close: () => void;
   openUrl: (url: string) => boolean;
@@ -1814,7 +1989,7 @@ function LoginDialog({
         ) : null
       }
     >
-      <StepIndicator step={loginDone === null ? 2 : 3} />
+      <StepIndicator step={loginDone !== null ? 3 : url === undefined ? 1 : 2} />
       {loginDone !== null ? (
         relogin === null ? (
           <div>
@@ -1866,10 +2041,16 @@ function LoginDialog({
               {error === null ? null : <LoginError message={error} restart={restart} />}
             </>
           ) : (
-            <p className="text-center text-sm text-muted-foreground">
-              Waiting for you to authorize… expires in {Math.floor(countdown / 60)}:
-              {String(countdown % 60).padStart(2, "0")}
-            </p>
+            <>
+              <p className="text-center text-sm text-muted-foreground">
+                Waiting for you to authorize… expires in {Math.floor(countdown / 60)}:
+                {String(countdown % 60).padStart(2, "0")}
+              </p>
+              <p aria-live="polite" className="text-center text-sm text-warning-text empty:hidden">
+                {notice}
+              </p>
+              {error === null ? null : <LoginError message={error} restart={restart} />}
+            </>
           )}
         </>
       )}
