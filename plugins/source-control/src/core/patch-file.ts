@@ -429,6 +429,8 @@ class Parser {
     if (separator < this.at || this.lines[separator] !== "---") separator = -1;
     const messageEnd = separator < 0 ? end : separator;
     for (; this.at < messageEnd; this.at++) {
+      if (COMBINED_DIFF.test(this.now()!))
+        this.fail("is part of a combined merge diff, which the diff view doesn't draw");
       if (PATCH_LIKE.test(this.now()!) || this.startsFileHeader())
         this.fail("reads as part of a patch inside the mail's message, before its --- line");
     }
@@ -529,8 +531,11 @@ class Parser {
     if (renaming !== null) this.fail(`has a ${renaming} from line with no to line`);
     if (draft.added && draft.deleted)
       this.fail("says its file is both new and deleted", draft.start);
-    if (draft.deleted && (draft.renameFrom !== null || draft.renameTo !== null))
+    const movedFrom = draft.renameFrom !== null || draft.renameTo !== null;
+    if (draft.deleted && movedFrom)
       this.fail("says its file is both deleted and renamed or copied", draft.start);
+    if (draft.added && movedFrom)
+      this.fail("says its file is both new and renamed or copied", draft.start);
   }
 
   private stepExtendedHeader(

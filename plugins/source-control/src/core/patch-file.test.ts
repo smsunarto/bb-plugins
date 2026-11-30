@@ -889,4 +889,34 @@ describe("review round 6", () => {
     ].join("\n");
     expect(readPatchFile(deletedRename).ok).toBe(false);
   });
+
+  test("rejects @@@ among diffstat lines and new+rename contradictions", () => {
+    const statCombined = [
+      "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001",
+      "From: Alice <a@example.com>",
+      "Date: Thu, 19 Nov 2026 20:35:53 -0800",
+      "Subject: [PATCH] demo",
+      "",
+      "---",
+      " a.txt | 2 +-",
+      "@@@ -1 -1 +1 @@@",
+      " 1 file changed, 1 insertion(+), 1 deletion(-)",
+      "",
+      "diff --git a/a.txt b/a.txt",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    ].join("\n");
+    expect(readPatchFile(statCombined).ok).toBe(false);
+
+    const newRename = [
+      "diff --git a/a.txt b/b.txt",
+      "new file mode 100644",
+      "rename from a.txt",
+      "rename to b.txt",
+    ].join("\n");
+    expect(readPatchFile(newRename).ok).toBe(false);
+  });
 });
