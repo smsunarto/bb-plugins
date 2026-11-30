@@ -91,7 +91,7 @@ export async function trackingRefs(
   for (const name of names) {
     const configured = upstreamOf.get(`refs/heads/${name}`) ?? "";
     // An upstream naming another branch is where the branch was cut from, never its remote.
-    const own = configured.startsWith("refs/remotes/") && remoteName(configured) === name;
+    const own = splitRemoteRef(configured)?.name === name;
     const ref = (own ? configured : "") || (pushRemote ? `refs/remotes/${pushRemote}/${name}` : "");
     if (ref.startsWith("refs/remotes/")) wanted.set(name, ref);
   }
@@ -105,10 +105,14 @@ export async function trackingRefs(
   return tracking;
 }
 
-/** The branch name `refs/remotes/<remote>/<name>` names on its remote. */
-function remoteName(ref: string): string {
-  const rest = ref.slice("refs/remotes/".length);
-  return rest.slice(rest.indexOf("/") + 1);
+/** `refs/remotes/origin/scott/x` as its remote `origin` and branch `scott/x`; null for any other ref. */
+export function splitRemoteRef(
+  ref: string | null | undefined,
+): { remote: string; name: string } | null {
+  const rest = ref?.startsWith("refs/remotes/") ? ref.slice("refs/remotes/".length) : null;
+  const slash = rest?.indexOf("/") ?? -1;
+  if (!rest || slash < 1 || slash === rest.length - 1) return null;
+  return { remote: rest.slice(0, slash), name: rest.slice(slash + 1) };
 }
 
 /**

@@ -11,9 +11,15 @@ import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
 import type { VcsAction, VcsResult } from "../core/change.ts";
 import { readCheckout, unchanged, type Checkout } from "./checkout.ts";
-import { CommandFailedError, runBut, runGit, runGitCommand } from "./cli.ts";
-import { countCommits, readGitDetails, readGitStatus, type GitDetails } from "./git-workspace.ts";
-import { refuseDefault, remoteDefaultBranch, trackOwnName } from "./own-name.ts";
+import { CommandFailedError, optionalGit, runBut, runGit, runGitCommand } from "./cli.ts";
+import {
+  countCommits,
+  pushRemoteOf,
+  readGitDetails,
+  readGitStatus,
+  type GitDetails,
+} from "./git-workspace.ts";
+import { setOwnUpstream, trackOwnName } from "./own-name.ts";
 import { parseWorkspace } from "./parse.ts";
 
 const DONE: VcsResult = { status: "done" };
@@ -244,13 +250,24 @@ async function publish(
   }
 }
 
-/** Before an agent publishes the branch: its upstream names its own branch, and it is not the default. */
-async function track(before: Checkout, signal: AbortSignal): Promise<VcsResult> {
-  const remote = (await readGitDetails(before, signal)).pushRemote;
-  if (!remote || !before.branch)
-    throw new CommandFailedError("This branch has no configured push remote.");
-  refuseDefault(before.branch, remote, await remoteDefaultBranch(before.path, remote, signal));
-  const changed = await trackOwnName(before.path, [before.branch], remote, signal);
+/**
+ * Before an agent publishes `branch`: an upstream naming another branch is
+ * pointed at its own name on its push remote. It writes only config, so it
+ * reads only config, and needs neither the branch checked out nor its head
+ * unchanged.
+ */
+async function track(cwd: string, branch: string, signal: AbortSignal): Promise<VcsResult> {
+  if (
+    (await optionalGit(
+      cwd,
+      ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`],
+      signal,
+    )) === null
+  )
+    throw new CommandFailedError(`${branch} is no longer in this checkout.`);
+  const remote = await pushRemoteOf(cwd, branch, signal);
+  if (!remote) throw new CommandFailedError("This branch has no configured push remote.");
+  const changed = await trackOwnName(cwd, [branch], remote, signal);
   return changed.length > 0 ? DONE : UP_TO_DATE;
 }
 
@@ -269,12 +286,10 @@ async function push(
       "The push remote differs from this branch's upstream. Choose a matching upstream before pushing here.",
     );
   }
-  // Published only under its own name, never as the remote's default branch.
-  refuseDefault(before.branch, remote, await remoteDefaultBranch(cwd, remote, signal));
   await fetchRemote(cwd, remote, signal);
   await unchanged(before, signal);
-  const destination = before.branch;
-  const ref = `refs/heads/${destination}`;
+  // Never onto another branch's name, whatever the upstream says.
+  const ref = `refs/heads/${before.branch}`;
   const expected = await remoteTip(cwd, remote, ref, signal);
   if (expected === before.head) return UP_TO_DATE;
   if (expected) {
@@ -306,26 +321,26 @@ async function push(
   }
   await unchanged(before, signal);
   await publish(cwd, remote, ref, before.head, expected, signal);
-  // Git updates a configured remote-tracking ref on push. The upstream is set
-  // only after publication: a first one, or one naming another branch, which
-  // is where this branch was cut from and would send the next push there.
-  const upstream = await runGit(
+  // The upstream is set only after publication: a first one, or one naming
+  // another branch, which is where this branch was cut from and would send
+  // the next push there. Written as config, so it holds without a fetch
+  // refspec that covers the branch, as a single-branch clone has.
+  const merge = await optionalGit(
     cwd,
-    ["for-each-ref", "--format=%(refname)%00%(upstream)", `refs/heads/${before.branch}`],
+    ["config", "--get", `branch.${before.branch}.merge`],
     signal,
   );
-  const own = `refs/remotes/${remote}/${destination}`;
-  if (!upstream.split("\n").some((line) => line === `refs/heads/${before.branch}\0${own}`)) {
-    await runGit(
-      cwd,
-      ["branch", `--set-upstream-to=${remote}/${destination}`, before.branch],
-      signal,
-    ).catch((error: unknown) => {
+  const tracked = await optionalGit(
+    cwd,
+    ["config", "--get", `branch.${before.branch}.remote`],
+    signal,
+  );
+  if (merge !== ref || tracked !== remote)
+    await setOwnUpstream(cwd, before.branch, remote, signal).catch((error: unknown) => {
       throw new CommandFailedError(
         `Published ${before.branch}, but its upstream could not be configured. ${error instanceof Error ? error.message : String(error)}`,
       );
     });
-  }
   return DONE;
 }
 
@@ -544,6 +559,7 @@ export async function runGitWrite(
   action: VcsAction,
   signal: AbortSignal,
 ): Promise<VcsResult> {
+  if (action.kind === "track") return track(cwd, action.branch, signal);
   const before = await readCheckout(cwd, signal);
   if (!before?.branch)
     throw new CommandFailedError("Check out a named branch before running this action.");
@@ -554,13 +570,10 @@ export async function runGitWrite(
   if (action.kind !== "pull" && action.branch !== before.branch)
     throw new CommandFailedError(`${action.branch} is no longer checked out here.`);
   await idle(before.path, signal);
-  // `track` writes only the branch's upstream config, which GitButler's workspace shares, never its ref.
-  if (action.kind !== "track") await notApplied(before, before.branch, signal);
+  await notApplied(before, before.branch, signal);
   switch (action.kind) {
     case "push":
       return push(action, before, signal);
-    case "track":
-      return track(before, signal);
     case "pull":
       return rebase(action, before, signal);
     case "land":
@@ -577,6 +590,16 @@ export async function runGitWrite(
     case "rename":
       await runGit(before.path, ["check-ref-format", "--branch", action.name], signal);
       await runGit(before.path, ["branch", "-m", before.branch, action.name], signal);
+      // Its upstream still names the old branch, which is never its remote: the
+      // next push publishes the new name, and the old remote branch keeps its PR.
+      if (
+        (await optionalGit(
+          before.path,
+          ["config", "--get", `branch.${action.name}.merge`],
+          signal,
+        )) !== null
+      )
+        await runGit(before.path, ["branch", "--unset-upstream", action.name], signal);
       return DONE;
   }
 }

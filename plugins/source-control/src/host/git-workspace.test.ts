@@ -244,12 +244,73 @@ test("a fork's branch cut from upstream/main pushes to its own push remote, orig
   expect(upstreamOf()).toBe(`origin/${name}`);
 });
 
-test("the remote's default branch is never pushed", async () => {
-  await commit(main, "local.txt", "local\n", "feat: on main");
-  await expect(
-    runGitWrite(main, { kind: "push", branch: "main", force: false, acceptedLoss: [] }, signal),
-  ).rejects.toThrow("default branch");
+test("the default branch pushes under its own name, a first push to an empty remote included (BBP-198)", async () => {
+  const moved = await commit(main, "local.txt", "local\n", "feat: on main");
+  const push = {
+    kind: "push",
+    branch: "main",
+    force: false,
+    acceptedLoss: [] as string[],
+  } as const;
+  expect(await runGitWrite(main, push, signal)).toEqual({ status: "done" });
+  expect(ref(remote, "main")).toBe(moved);
+  const empty = join(scratch, "empty.git");
+  git(main, "init", "--bare", "--quiet", "--initial-branch=main", empty);
+  git(main, "remote", "set-url", "origin", empty);
+  git(main, "branch", "--quiet", "--unset-upstream", "main");
+  expect(await runGitWrite(main, push, signal)).toEqual({ status: "done" });
+  expect(ref(empty, "main")).toBe(moved);
+  expect(upstreamOf(main)).toBe("origin/main");
+});
+
+test("a fork branch cut from upstream/main is tracked onto origin under its own name (BBP-198)", async () => {
+  git(main, "remote", "add", "upstream", join(scratch, "missing.git"));
+  git(main, "config", `branch.${name}.remote`, "upstream");
+  git(main, "config", `branch.${name}.merge`, "refs/heads/main");
+  // Tracking writes config only: a head that moved since the card read it does not stop it.
+  expect(await act({ kind: "track", branch: name })).toEqual({ status: "done" });
+  expect(git(isolated, "config", "--get", `branch.${name}.remote`).trim()).toBe("origin");
+  expect(git(isolated, "config", "--get", `branch.${name}.merge`).trim()).toBe(
+    `refs/heads/${name}`,
+  );
+  expect(await act({ kind: "track", branch: name })).toEqual({ status: "upToDate" });
+});
+
+test("a branch with no upstream is left untracked until its first push", async () => {
+  expect(await act({ kind: "track", branch: name })).toEqual({ status: "upToDate" });
+  expect(() => upstreamOf()).toThrow();
+});
+
+test("Rename leaves the old remote branch and its pull request alone: the next push publishes the new name (BBP-198)", async () => {
+  await push();
+  const published = ref(remote, `refs/heads/${name}`);
+  expect(await act({ kind: "rename", branch: name, name: "scott/renamed" })).toEqual({
+    status: "done",
+  });
+  expect(() => upstreamOf()).toThrow();
+  const next = await commit(isolated, "third.txt", "third\n", "feat: third");
+  const pushed = {
+    kind: "push",
+    branch: "scott/renamed",
+    force: false,
+    acceptedLoss: [] as string[],
+  } as const;
+  expect(await runGitWrite(isolated, pushed, signal)).toEqual({ status: "done" });
+  expect(ref(remote, "refs/heads/scott/renamed")).toBe(next);
+  expect(ref(remote, `refs/heads/${name}`)).toBe(published);
+  expect(upstreamOf()).toBe("origin/scott/renamed");
+});
+
+test("with a single-branch fetch refspec, Push still records the branch's own upstream (BBP-198)", async () => {
+  git(main, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main");
+  git(isolated, "branch", "--quiet", "--set-upstream-to=origin/main", name);
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
   expect(ref(remote, "main")).toBe(base);
+  expect(git(isolated, "config", "--get", `branch.${name}.merge`).trim()).toBe(
+    `refs/heads/${name}`,
+  );
+  expect(git(isolated, "config", "--get", `branch.${name}.remote`).trim()).toBe("origin");
 });
 
 test("a force push asks about the upstream commits it would delete, then publishes the read tip", async () => {

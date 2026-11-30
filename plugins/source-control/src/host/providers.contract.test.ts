@@ -256,23 +256,32 @@ describe.each(cases)(
       );
     }, 60_000);
     const path = () => (provider === "git" ? own.plain : own.gitbutler!);
-    const track = (branch: string, head: string) =>
+    // Config only, so a head that moved since the card read it does not stop it.
+    const track = (branch: string) =>
       host.experimental_call("vcsAction", {
         path: path(),
         readAs: "auto",
         action: { kind: "track", branch },
-        expected: { head, target: own.base },
+        expected: { head: STALE, target: STALE },
       });
 
     test("an agent's own push after it publishes refs/heads/X, never origin/main", async () => {
       git(path(), "config", `branch.${BRANCH}.merge`, "refs/heads/main");
-      expect(await track(BRANCH, own.unpushed)).toEqual({ status: "done" });
-      expect(await track(BRANCH, own.unpushed)).toEqual({ status: "upToDate" });
+      expect(await track(BRANCH)).toEqual({ status: "done" });
+      expect(await track(BRANCH)).toEqual({ status: "upToDate" });
       if (provider === "git") git(path(), "push", "--quiet");
       else but(path(), env.root, "push", BRANCH);
       expect(ref(own.origin, "refs/heads/main")).toBe(own.base);
       expect(ref(own.origin, `refs/heads/${BRANCH}`)).toBe(own.unpushed);
     });
+
+    test.skipIf(provider !== "git")(
+      "Ship it on the default branch is let through: main tracks main",
+      async () => {
+        expect(await track("main")).toEqual({ status: "upToDate" });
+        expect(git(path(), "config", "--get", "branch.main.merge").trim()).toBe("refs/heads/main");
+      },
+    );
   },
 );
 

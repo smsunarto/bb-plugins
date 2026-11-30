@@ -101,11 +101,10 @@ export function createRemembered(deps: {
       repo &&
       parsed?.kind === "gh" &&
       identity(repo, recorded.branchName) === identity(parsed.repo, parsed.branch);
-    const found = repo
+    // A Change on the repository's own default branch may be remembered here: `last` never shows it.
+    const key = repo
       ? store.knownBranchChange(repo, recorded.branchName, sameBranch ? prior?.key : undefined)
       : null;
-    const known = found ? parseChangeKey(found) : null;
-    const key = known?.kind === "gh" && ownDefault(known) ? null : found;
     if (!key) {
       if (store.forgetInference(threadId)) deps.announce([threadId]);
       return;

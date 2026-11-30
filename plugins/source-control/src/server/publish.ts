@@ -17,9 +17,7 @@ import {
   type Placement,
   type WorkspaceValue,
 } from "../core/change.ts";
-import type { ChangeKey } from "../core/ids.ts";
 import { message, type HostCalls } from "./host-calls.ts";
-import { localMatch } from "./review-change.ts";
 import { fenced, quote } from "./review-start.ts";
 import { isNotFound } from "./placement.ts";
 import type { Store } from "./store.ts";
@@ -64,22 +62,19 @@ git remote`),
 }
 
 /**
- * Before an agent publishes a branch (Create PR, Ship it), the checkout's
- * host points it at the branch of its own name on its push remote, so the
- * `but pr new` or `git push` the agent runs never moves another remote
- * branch, and refuses the remote's default branch. Null when it is ready,
- * else why not.
+ * Before an agent publishes a branch (Create PR, Ship it, Ship all), the
+ * checkout's host points an upstream naming another branch at the branch's
+ * own name on its push remote, so the `but pr new` or `git push` the agent
+ * runs never publishes it onto another branch's name. It writes only
+ * config, so a head that moved since the last read does not stop it. Null
+ * when it is ready, else why not.
  */
 export function createTrackOwnName(deps: {
   store: Store;
   host: Pick<HostCalls, "vcsAction">;
   actionDeadlineMs: number;
 }) {
-  return async function track(
-    placement: Placement,
-    branch: string,
-    head: string | null,
-  ): Promise<string | null> {
+  return async function track(placement: Placement, branch: string): Promise<string | null> {
     const readAs = deps.store.readAs(placement.hostId, placement.path);
     try {
       const result = await deps.host.vcsAction(
@@ -88,7 +83,7 @@ export function createTrackOwnName(deps: {
           path: placement.path,
           readAs,
           action: { kind: "track", branch },
-          expected: { head, target: null },
+          expected: { head: null, target: null },
         },
         { signal: AbortSignal.timeout(deps.actionDeadlineMs), timeoutMs: deps.actionDeadlineMs },
       );
@@ -183,15 +178,6 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
   }
 
   return {
-    track: deps.track,
-    /** Where a Change's branch is checked out, for Ship all to track it first. */
-    match(key: ChangeKey) {
-      const found = localMatch(store, key);
-      const branch = found ? findBranch(found.workspace, found.row.branch) : null;
-      return found && branch
-        ? { placement: found.placement, branch: branch.name, head: branch.head }
-        : null;
-    },
     /** The Create PR children still around for the thread's checkout. */
     async requests(threadId: string): Promise<PublishRequest[]> {
       const where = store.placement(threadId);
@@ -216,7 +202,7 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
               (request) => request.branch === branch && request.running,
             );
             if (running) return { ok: true, threadId: running.threadId };
-            const refused = await deps.track(placement, branch, head);
+            const refused = await deps.track(placement, branch);
             if (refused !== null) return { ok: false, message: refused };
             return { ok: true, threadId: await spawn(threadId, placement, workspace, branch) };
           } catch (error) {

@@ -729,7 +729,7 @@ async function start(world: World, options: { hostDeadlineMs?: number } = {}) {
     next.runService("activation");
     return next;
   };
-  return { harness, read, checkout, hostCalls, invalidations, restart };
+  return { bb, harness, read, checkout, hostCalls, invalidations, restart };
 }
 
 function twoHosts(): World {
@@ -4249,6 +4249,20 @@ describe("ask agent", () => {
   });
 });
 
+/** The checkouts and branches the server had the host point at their own names before an agent published. */
+function tracked(calls: readonly { input: unknown }[]): { path: string; branch: string }[] {
+  return calls.flatMap(({ input }) => {
+    const { path, action, expected } = input as {
+      path: string;
+      action: { kind: string; branch: string };
+      expected: { head: string | null };
+    };
+    // Config only: no head is ever pinned.
+    expect(expected.head).toBeNull();
+    return action.kind === "track" ? [{ path, branch: action.branch }] : [];
+  });
+}
+
 describe("create PR", () => {
   test("Create PR starts one visible child with the checkout's own prompt, pinned to the head seen", async () => {
     const world = twoHosts();
@@ -4334,14 +4348,10 @@ describe("create PR", () => {
     world.hosts["host-a"]!.action = { status: "done" };
     expect(await harness.behavior.callRpc("createPullRequest", input)).toMatchObject({ ok: true });
     expect(world.spawned).toHaveLength(1);
-    expect(hostCalls("vcsAction").map((call) => call.input)).toEqual([
-      expect.objectContaining({
-        path: "/Users/scott/bb-plugins",
-        action: { kind: "track", branch: "scott/route-gh" },
-        expected: { head: branch().head, target: null },
-      }),
-      expect.objectContaining({ action: { kind: "track", branch: "scott/route-gh" } }),
-    ]);
+    expect(tracked(hostCalls("vcsAction"))).toContainEqual({
+      path: "/Users/scott/bb-plugins",
+      branch: "scott/route-gh",
+    });
   });
 
   test("a stopped child no longer counts, so Create PR starts a new one", async () => {
@@ -4905,10 +4915,10 @@ test("Ship it first has the host point the branch at its own name, and a refusal
     ok: true,
   });
   expect(world.messages!["thread-a"]).toHaveLength(1);
-  expect(hostCalls("vcsAction").map((call) => (call.input as any).action)).toEqual([
-    { kind: "track", branch: "scott/route-gh" },
-    { kind: "track", branch: "scott/route-gh" },
-  ]);
+  expect(tracked(hostCalls("vcsAction"))).toContainEqual({
+    path: "/Users/scott/bb-plugins",
+    branch: "scott/route-gh",
+  });
 });
 
 test("Ship all first has each checkout's branch point at its own name, and one refusal sends nothing (BBP-198)", async () => {
@@ -4942,11 +4952,8 @@ test("Ship all first has each checkout's branch point at its own name, and one r
     ok: true,
   });
   expect(world.messages!["thread-a"]).toHaveLength(1);
-  expect(hostCalls("vcsAction").map((call) => (call.input as any).action)).toEqual([
-    { kind: "track", branch: "scott/route-gh" },
-    { kind: "track", branch: "scott/route-gh" },
-    { kind: "track", branch: "scott/second" },
-  ]);
+  const branches = tracked(hostCalls("vcsAction")).map((each) => each.branch);
+  expect(new Set(branches)).toEqual(new Set(["scott/route-gh", "scott/second"]));
 });
 
 test("Ship it from a card naming another checkout tracks the branch in that checkout (BBP-198)", async () => {
@@ -4977,16 +4984,119 @@ test("Ship it from a card naming another checkout tracks the branch in that chec
   expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a", at })).toEqual({
     ok: true,
   });
-  expect(hostCalls("vcsAction").map((call) => [call.hostId, call.input])).toEqual([
-    [
-      "host-a",
-      expect.objectContaining({
-        path,
-        action: { kind: "track", branch: "simplify/audit" },
-        expected: { head: "3359f619", target: null },
-      }),
-    ],
-  ]);
+  expect(tracked(hostCalls("vcsAction"))).toEqual([{ path, branch: "simplify/audit" }]);
   expect(world.messages!["thread-a"]![0]).toContain('"branch": "simplify/audit"');
   stop();
+});
+
+test("the public vcsAction refuses `track`, the server's own step, and asks no host (BBP-198)", async () => {
+  const world = twoHosts();
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  const result = await harness.behavior.callRpc("vcsAction", {
+    threadId: "thread-a",
+    action: { kind: "track", branch: "scott/route-gh" },
+    expected: { head: null, target: null },
+  });
+  expect(result).toMatchObject({ status: "failed", problem: { kind: "unavailable" } });
+  expect(hostCalls("vcsAction")).toHaveLength(0);
+});
+
+test("Ship all refuses a branch no listed checkout has, and ships a pull request with none (BBP-198)", async () => {
+  const world = twoHosts();
+  delete world.threads["thread-b"];
+  world.pullRequests["scott/elsewhere"] = [
+    {
+      ...PR,
+      number: 501,
+      headRefName: "scott/elsewhere",
+      url: "https://github.com/smsunarto/bb-plugins/pull/501",
+    },
+  ];
+  const { harness } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  const pr = "gh:smsunarto/bb-plugins:smsunarto:scott/elsewhere";
+  await harness.behavior.callRpc("changeDetail", { keys: [pr], prNumber: 501 });
+  const orphan = "local:host-b:/gone/.git:scott/orphan";
+  expect(
+    await harness.behavior.callRpc("shipGroup", {
+      threadId: "thread-a",
+      changes: [
+        { key: pr, revision: null },
+        { key: orphan, revision: null },
+      ],
+    }),
+  ).toMatchObject({
+    ok: false,
+    message: expect.stringContaining("no checkout bb lists has this branch"),
+  });
+  expect(world.messages?.["thread-a"] ?? []).toHaveLength(0);
+  expect(
+    await harness.behavior.callRpc("shipGroup", {
+      threadId: "thread-a",
+      changes: [
+        { key: pr, revision: null },
+        { key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: null },
+      ],
+    }),
+  ).toEqual({ ok: true });
+  expect(world.messages!["thread-a"]![0]).toContain("only to the remote branch of its own name");
+});
+
+test("Ship it on the repository's default branch is sent: main publishes as main (BBP-198)", async () => {
+  const world = twoHosts();
+  const main = branch({
+    name: "main",
+    status: "ahead",
+    push: "push",
+    ahead: 1,
+    remote: { ref: "origin/main", name: "main" },
+  });
+  world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+    checkedOut: "main",
+    stacks: [{ key: "main", branches: [main], assigned: [] }],
+  });
+  world.hosts["host-a"]!.action = { status: "upToDate" };
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a" })).toEqual({
+    ok: true,
+  });
+  expect(tracked(hostCalls("vcsAction"))).toContainEqual({
+    path: "/Users/scott/bb-plugins",
+    branch: "main",
+  });
+  expect(world.messages!["thread-a"]![0]).toContain('"branch": "main"');
+});
+
+test("a thread remembered on its repository's default branch before BBP-198 shows and reads nothing from it", async () => {
+  const world = twoHosts();
+  world.pullRequests["main"] = [
+    { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
+  ];
+  world.threads["thread-c"] = {
+    hostId: "host-a",
+    path: "/Users/scott/gone",
+    removed: true,
+    branchName: "scott/route-gh",
+  };
+  const { bb, harness } = await start(world);
+  const main = "gh:smsunarto/bb-plugins:smsunarto:main";
+  // #299's read is stored under main's key, and an old forge read remembered the thread there.
+  await harness.behavior.callRpc("changeDetail", { keys: [main], prNumber: 299 });
+  bb.storage
+    .database()
+    .prepare(
+      "INSERT INTO thread_change (thread_id, change_key, host_id, host_name, inferred) VALUES (?, ?, ?, ?, 0)",
+    )
+    .run("thread-c", main, "host-a", "studio-mac");
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  const reads = world.ghCalls.length;
+  const status = async () =>
+    ((await harness.behavior.callRpc("statusForThread", { keys: ["thread-c"] })) as any)[
+      "thread-c"
+    ];
+  expect(await status()).toEqual({ state: "none" });
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  expect(world.ghCalls.length).toBe(reads);
 });

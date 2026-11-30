@@ -29,7 +29,7 @@ import {
   type ButCommit,
   type PatchSet,
 } from "./parse.ts";
-import { compareWithRemotes, trackingRefs } from "./upstream.ts";
+import { compareWithRemotes, splitRemoteRef, trackingRefs } from "./upstream.ts";
 
 function commitOf(commit: ButCommit): Commit {
   return {
@@ -42,10 +42,8 @@ function commitOf(commit: ButCommit): Commit {
 
 /** `refs/remotes/origin/scott/x` as the ref `origin/scott/x` and the remote's name `scott/x`. */
 function remoteOf(ref: string | undefined): Branch["remote"] {
-  const rest = ref?.startsWith("refs/remotes/") ? ref.slice("refs/remotes/".length) : null;
-  const slash = rest?.indexOf("/") ?? -1;
-  if (!rest || slash < 1 || slash === rest.length - 1) return null;
-  return { ref: rest, name: rest.slice(slash + 1) };
+  const split = splitRemoteRef(ref);
+  return split ? { ref: `${split.remote}/${split.name}`, name: split.name } : null;
 }
 
 /** Commits on each side of `branch...remote`, which `but status` does not count. */
@@ -86,7 +84,7 @@ function branchOf(branch: ButBranch, remote: string | undefined, counts: [number
  * push remote, older versions as `refs/remotes/<remote>/<name>`; without
  * either, it is `origin`'s default branch.
  */
-export async function targetRef(cwd: string, signal: AbortSignal): Promise<string> {
+async function targetRef(cwd: string, signal: AbortSignal): Promise<string> {
   const settings =
     (await optionalGit(
       cwd,
