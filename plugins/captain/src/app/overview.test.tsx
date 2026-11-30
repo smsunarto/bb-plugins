@@ -206,8 +206,8 @@ test("Needs you, Tasks and Drive list their items with counts and sublines", asy
   const needs = await section(slot, "Needs you");
   await within(needs).findByText("Pick the cache backend");
   expect(needs.textContent).toContain("Needs you2");
-  expect(needs.textContent).toContain("BBP-43 · decision");
-  expect(needs.textContent).toContain("BBP-44 · ship");
+  expect(needs.textContent).toContain("BBP-43 · Decision");
+  expect(needs.textContent).toContain("BBP-44 · Ready to ship");
   expect(needs.textContent).toContain("3d");
 
   const tasks = await section(slot, "Tasks");
@@ -287,6 +287,27 @@ test("an ask opens the banner's answer controls, and answering sends it", async 
     ).toEqual([{ askId: "a1", answer: "SQLite" }]),
   );
   fireEvent.click(slot.getByRole("button", { name: /Pick the cache backend/u }));
+  await waitFor(() => expect(slot.queryByTestId("captain-overview-answer")).toBeNull());
+});
+
+test("an ask wears the banner's glyph and warning tone, and Remind me later defers it", async () => {
+  const { slot } = render(seeded);
+  const row = await slot.findByRole("button", { name: /Pick the cache backend/u });
+  const glyph = row.querySelector("[data-icon]");
+  expect(glyph?.getAttribute("data-icon")).toBe("GitBranch");
+  expect(glyph?.getAttribute("class")).toContain("text-warning-text");
+  expect(row.querySelector(".text-destructive")).toBeNull();
+  fireEvent.click(row);
+  const answer = await slot.findByTestId("captain-overview-answer");
+  expect(
+    within(answer).getByRole("button", { name: /Redis/u }).querySelector('[data-icon="Star"]'),
+  ).not.toBeNull();
+  fireEvent.click(within(answer).getByRole("button", { name: "Remind me later" }));
+  await waitFor(() =>
+    expect(
+      slot.inspection.rpcCalls.filter((call) => call.method === "defer").map((c) => c.input),
+    ).toEqual([{ captainId: CAPTAIN, key: "ask:a1", action: "later" }]),
+  );
   await waitFor(() => expect(slot.queryByTestId("captain-overview-answer")).toBeNull());
 });
 
@@ -652,7 +673,7 @@ test("the Drive says how many files the cards leave out, with + past the walk's 
 test("each section has an empty state", async () => {
   const { slot } = render({ asks: [], tasks: [], files: [] });
   await slot.findByText("Nothing needs you.");
-  await slot.findByText(/No open tasks for this Captain\..*bb captain claim/u);
+  await slot.findByText(/No open tasks for this Captain\..*take over one made elsewhere/u);
   await slot.findByText("The Drive is empty.");
   await slot.findByText(/Ask the Captain to set a routine/u);
 });

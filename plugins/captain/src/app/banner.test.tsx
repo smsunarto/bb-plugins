@@ -195,6 +195,19 @@ test("a lone item uses a single-line header with no redundant tab chip or duplic
   expect(card.textContent).toContain("40m");
 });
 
+test("answers wrap in a narrow thread column instead of scrolling out of sight", async () => {
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const answers = card.querySelector("[data-captain-answers]");
+  const row = card.querySelector("[data-captain-answer-row]");
+  const secondary = card.querySelector("[data-captain-secondary-actions]");
+  expect(answers?.className).toContain("flex-wrap");
+  expect(answers?.className).not.toContain("overflow-x-auto");
+  expect(row?.className).toContain("sm:flex-wrap");
+  expect(secondary?.className).toContain("flex-wrap");
+  expect(secondary?.className).not.toContain("shrink-0");
+});
+
 test("arrow keys choose among three or more asks and keep tab focus", async () => {
   const third = { ...decision, key: "ask:a3", id: "a3", text: "Third ask" } as const;
   const later = { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 } as const;

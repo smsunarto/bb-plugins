@@ -43,7 +43,7 @@ import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
-import { HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
+import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
 export { TAP };
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
@@ -358,8 +358,7 @@ function QueueBody({
  * until core's PluginComposerBanners wrapper adds overflow-hidden.
  */
 // A size container, so the counts row stacks by the banner's width (`@max-lg`).
-const FRAME_CLASS_NAME =
-  "@container flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground outline-none focus-visible:outline-1";
+const FRAME_CLASS_NAME = `@container flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground ${FOCUS_OUTLINE}`;
 
 function QueueEmptyContent({
   id,
@@ -881,12 +880,7 @@ function QueueAskSections({
         <Icon
           name={BANNER_ICONS[model.kind]}
           aria-hidden
-          className={cn(
-            "mt-px size-3.5 shrink-0",
-            item.kind === "note" && item.noteKind !== "blocker"
-              ? "text-muted-foreground"
-              : "text-warning-text",
-          )}
+          className={cn("mt-px size-3.5 shrink-0", bannerIcon(item).tone)}
         />
         <Heading item={item} asksError={asksError} crewError={crewError} />
         <QueueBody
@@ -1056,6 +1050,11 @@ function useRecordedAnswers(items: readonly QueueItem[]) {
 }
 
 const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
+/**
+ * Answers wrap rather than scroll: in a thread column narrowed by a wide side
+ * panel, a scroller beside Later and Other… shrank to nothing.
+ */
+const ANSWERS_WRAP = "min-w-0 flex-wrap";
 const ANSWERS_MOBILE_GRID =
   "max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1 max-sm:overflow-visible max-sm:p-0";
 
@@ -1075,12 +1074,12 @@ function AnswerChoices({
   if (actions.length === 0 && !plan) return null;
   const oddLastAction = !singleInlineRow && !compactShipRow && actions.length % 2 === 1 && !plan;
   const layoutClass = compactShipRow
-    ? `${ANSWERS_BASE} shrink-0`
+    ? `${HORIZONTAL_SCROLL} ${ANSWERS_BASE} shrink-0`
     : singleInlineRow
-      ? `${ANSWERS_BASE} min-w-0 max-sm:contents`
-      : `${ANSWERS_BASE} min-w-0 ${ANSWERS_MOBILE_GRID}`;
+      ? `${ANSWERS_BASE} ${ANSWERS_WRAP} max-sm:contents`
+      : `${ANSWERS_BASE} ${ANSWERS_WRAP} ${ANSWERS_MOBILE_GRID}`;
   return (
-    <div data-captain-answers="" className={cn(HORIZONTAL_SCROLL, layoutClass)}>
+    <div data-captain-answers="" className={layoutClass}>
       {actions.map((action, index) => (
         <ActionButton
           key={action.label}
@@ -1160,7 +1159,7 @@ function SecondaryActions({
   return (
     <div
       data-captain-secondary-actions=""
-      className={cn("flex shrink-0 items-center gap-1.5", mobileLayout)}
+      className={cn("flex min-w-0 flex-wrap items-center gap-1.5", mobileLayout)}
     >
       {laterButton}
       {showOther ? (
@@ -1230,8 +1229,8 @@ function AnswerRow({
   const rowLayout = compactShipRow
     ? "flex-nowrap items-center"
     : singleInlineRow
-      ? "sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1"
-      : "sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
+      ? "sm:flex-wrap sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1"
+      : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
   return (
     <div data-captain-answer-row="" className={cn(ANSWER_ROW, rowLayout)}>
       <AnswerChoices
@@ -1402,8 +1401,37 @@ const BANNER_ICONS = {
 
 type BannerKind = keyof typeof BANNER_ICONS;
 
+/** Each kind in the words a person uses, for a row that names it. */
+export const BANNER_KIND_LABEL: Record<BannerKind, string> = {
+  decision: "Decision",
+  ship: "Ready to ship",
+  access: "Access request",
+  improve: "Suggestion",
+  plan: "Plan review",
+  blocked: "Crew blocked",
+  health: "Captain problem",
+  answer: "Answer",
+  result: "Result",
+  blocker: "Blocker",
+};
+
+/** The item's glyph and tone, shared by the banner and the Overview: warning, or muted for an update. */
+export function bannerIcon(item: QueueItem): {
+  name: (typeof BANNER_ICONS)[BannerKind];
+  tone: string;
+} {
+  const kind = bannerKind(item);
+  return {
+    name: BANNER_ICONS[kind],
+    tone:
+      item.kind === "note" && item.noteKind !== "blocker"
+        ? "text-muted-foreground"
+        : "text-warning-text",
+  };
+}
+
 /** Plan requests use the ordinary decision payload. Keep generic decisions on their own template. */
-function bannerKind(item: QueueItem): BannerKind {
+export function bannerKind(item: QueueItem): BannerKind {
   if (item.kind === "note") return item.noteKind;
   if (item.kind !== "ask") return item.kind;
   if (
@@ -1477,7 +1505,7 @@ function QueueTabs({
       className={cn(
         "flex min-h-8 min-w-0 items-center gap-x-1.5 px-3 py-1 max-sm:px-2.5",
         showTabStrip
-          ? "flex-wrap pointer-coarse:pt-0"
+          ? "flex-wrap pointer-coarse:pt-1"
           : "pointer-coarse:py-0 max-sm:min-h-7 max-sm:py-0.5",
       )}
     >
@@ -1488,7 +1516,7 @@ function QueueTabs({
           <span aria-hidden className="shrink-0 opacity-60">
             ·
           </span>
-          <span className="shrink-0 tabular-nums opacity-75">{age(now, selected.since)}</span>
+          <span className="shrink-0 tabular-nums">{age(now, selected.since)}</span>
         </span>
       ) : null}
       {!showTabStrip && laterCount > 0 ? (
@@ -1548,7 +1576,7 @@ function QueueTabs({
                 className={cn(
                   TAP,
                   !active && surface.bannerHover,
-                  "max-w-42 gap-1.5 max-sm:h-auto max-sm:max-w-52 max-sm:py-1.5 max-sm:leading-4",
+                  "max-w-42 gap-1.5 @3xl:max-w-64 max-sm:h-auto max-sm:max-w-52 max-sm:py-1.5 max-sm:leading-4",
                   active && "bg-(--surface-selected) text-foreground",
                 )}
                 onClick={() => onSelect(entry)}
@@ -1561,7 +1589,7 @@ function QueueTabs({
                   {tabTitle(entry)}
                 </span>
                 {entry.since === null ? null : (
-                  <span className="shrink-0 font-normal opacity-75">{age(now, entry.since)}</span>
+                  <span className="shrink-0 font-normal">{age(now, entry.since)}</span>
                 )}
               </Button>
             );
@@ -1704,17 +1732,21 @@ export function ActionButton({
               bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
             )
           : "h-auto min-h-8 max-w-full py-1.5 text-start whitespace-normal",
-        bannerKind && action.primary && "bg-(--foreground) text-background",
+        bannerKind &&
+          action.primary &&
+          // The theme insets every focus outline (`.dark :focus-visible`); on a white
+          // button that hides it, so this one sits outside.
+          "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
         className,
       )}
       aria-keyshortcuts={shortcuts && index < 9 ? String(index + 1) : undefined}
       {...(bannerKind && action.tooltip !== undefined ? { title: action.tooltip } : {})}
       onClick={action.run}
     >
-      {bannerKind && action.recommended ? (
+      {action.recommended ? (
         <Icon
           name={bannerKind === "ship" ? "GitMerge" : "Star"}
-          className={cn("size-3!", bannerKind !== "ship" && "fill-current")}
+          className={cn("size-3! shrink-0", bannerKind !== "ship" && "fill-current")}
           aria-hidden
           data-icon="inline-start"
         />
