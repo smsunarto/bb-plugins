@@ -627,11 +627,12 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     dom.window.close();
   });
 
-  it("tracks clipped pixels on compact list layout, scroll jumps and resize", async () => {
+  it("tracks clipped pixels on compact list layout, scroll jumps, resize and row changes", async () => {
     const OriginalIntersectionObserver = globalThis.IntersectionObserver;
     const OriginalResizeObserver = globalThis.ResizeObserver;
     let refreshIntersection: (() => void) | undefined;
     let refreshSize: (() => void) | undefined;
+    let refreshContent: (() => void) | undefined;
     let height = 200;
     let stripHeight = 32;
     let stripBottom = 190;
@@ -689,6 +690,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         if (target.matches('[data-gtd-thread-scroll="compact"]')) {
           refreshSize = () => this.notify([], this);
         }
+        if (target.matches("[data-gtd-pull-content]")) {
+          refreshContent = () => this.notify([], this);
+        }
       }
     };
     try {
@@ -732,6 +736,13 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       refreshSize?.();
       await nextFrame();
       assert.equal(depth(), "22px", "the full fade grows even with no intersection");
+
+      // Hiding the last row lifts the strip from below the port to above it
+      // at the same scrollTop, with the ratio zero at both ends.
+      stripBottom = -4;
+      refreshContent?.();
+      await nextFrame();
+      assert.equal(hasFade(), false, "a shorter list clears the fade without scrolling");
       view.updateInbox({ isCompactViewport: false });
       assert.equal(hasFade(), false, "desktop clears the compact fade");
       assert.equal(depth(), "", "desktop clears the compact depth");
