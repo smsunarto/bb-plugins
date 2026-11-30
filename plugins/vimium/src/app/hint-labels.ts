@@ -44,7 +44,7 @@ export const RESERVED_CONTROLS = [
   },
   { selector: "[data-app-composer] [data-promptbox-submit-action]", id: "send", char: "j" },
   {
-    selector: '[data-app-composer] button[aria-label="Permission mode"]',
+    selector: '[data-app-composer] button[aria-label^="Permission mode"]',
     id: "permission",
     char: "k",
   },

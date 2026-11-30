@@ -27,11 +27,19 @@ import {
 interface MentionMenuProps {
   state: TypeaheadMenuState;
   selectedIndex: number;
+  /** The listbox id the editor names in `aria-controls`; rows take ids from it. */
+  listboxId: string;
   onApply: (item: TypeaheadSuggestion) => void;
   onDismiss?: () => void;
 }
 
+/** The DOM id of a typeahead row, for the editor's `aria-activedescendant`. */
+export function typeaheadOptionId(listboxId: string, index: number): string {
+  return `${listboxId}-option-${index}`;
+}
+
 interface MentionResultsProps {
+  listboxId: string;
   groups: readonly MenuMentionGroup[];
   refreshing: boolean;
   selectedIndex: number;
@@ -41,6 +49,7 @@ interface MentionResultsProps {
 }
 
 interface CommandResultsProps {
+  listboxId: string;
   groups: readonly ExperimentalComposerCommandSuggestionGroup[];
   refreshing: boolean;
   trigger: ExperimentalComposerCommandTrigger;
@@ -154,6 +163,7 @@ function MutedTrailingPath({ children }: { children: string }) {
 }
 
 interface SuggestionRowProps {
+  listboxId: string;
   index: number;
   selectedIndex: number;
   icon: ReactNode;
@@ -166,6 +176,7 @@ interface SuggestionRowProps {
 }
 
 function SuggestionRow({
+  listboxId,
   index,
   selectedIndex,
   icon,
@@ -178,17 +189,23 @@ function SuggestionRow({
 }: SuggestionRowProps) {
   const isSelected = index === selectedIndex;
   return (
+    // The editor keeps focus and points at the highlighted row through aria-activedescendant.
     <button
       ref={(element) => {
         registerItem(index, element);
       }}
+      id={typeaheadOptionId(listboxId, index)}
       type="button"
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- a native <option> cannot hold the icon, pill and trailing text.
+      role="option"
+      aria-selected={isSelected}
+      tabIndex={-1}
       onMouseDown={(event) => {
         event.preventDefault();
         onApply();
       }}
       className={cn(
-        "grid min-h-7 w-full scroll-mt-7 content-center rounded px-2 py-1 text-left text-xs",
+        "grid min-h-7 w-full scroll-mt-7 content-center rounded px-2 py-1 text-left text-xs pointer-coarse:min-h-11 pointer-coarse:scroll-mt-11",
         isSelected ? "bg-state-active text-foreground" : "hover:bg-state-hover",
       )}
       title={title}
@@ -266,10 +283,12 @@ function MenuStatusRow({
 }
 
 function MenuSectionHeader({
+  id,
   label,
   refreshing = false,
   onDismiss,
 }: {
+  id: string;
   label: string;
   refreshing?: boolean;
   onDismiss?: () => void;
@@ -284,7 +303,7 @@ function MenuSectionHeader({
       )}
     >
       <span className="flex min-w-0 items-center gap-1">
-        <span>{label}</span>
+        <span id={id}>{label}</span>
         <output
           aria-label={refreshing ? "Updating results" : undefined}
           className={cn("flex", !refreshing && "invisible")}
@@ -304,6 +323,7 @@ function groupStartIndexes(groups: readonly { suggestions: readonly unknown[] }[
 }
 
 function MentionResults({
+  listboxId,
   groups,
   refreshing,
   selectedIndex,
@@ -321,12 +341,19 @@ function MentionResults({
 
   const startIndexes = groupStartIndexes(groups);
   return (
-    <div className="pb-1">
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- rows are rich buttons, not native options.
+    <div id={listboxId} role="listbox" aria-label="Mentions" className="pb-1">
       {groups.map((group, groupIndex) => {
         const startIndex = startIndexes[groupIndex]!;
         return (
-          <div key={group.key}>
+          <div
+            key={group.key}
+            // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- a listbox groups options with role="group"; a fieldset is for form controls.
+            role="group"
+            aria-labelledby={`${listboxId}-group-${groupIndex}`}
+          >
             <MenuSectionHeader
+              id={`${listboxId}-group-${groupIndex}`}
               label={group.label}
               refreshing={groupIndex === 0 && refreshing}
               onDismiss={groupIndex === 0 ? onDismiss : undefined}
@@ -352,6 +379,7 @@ function MentionResults({
                 }
 
                 const rowProps = {
+                  listboxId,
                   index,
                   selectedIndex,
                   icon: <PromptMentionIcon mention={item.mention} className={ROW_ICON_CLASS} />,
@@ -394,6 +422,7 @@ function MentionResults({
 }
 
 function CommandResults({
+  listboxId,
   groups,
   refreshing,
   trigger,
@@ -408,12 +437,19 @@ function CommandResults({
 
   const startIndexes = groupStartIndexes(groups);
   return (
-    <div className="pb-1">
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- rows are rich buttons, not native options.
+    <div id={listboxId} role="listbox" aria-label="Commands" className="pb-1">
       {groups.map((group, groupIndex) => {
         const startIndex = startIndexes[groupIndex]!;
         return (
-          <div key={group.key}>
+          <div
+            key={group.key}
+            // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- a listbox groups options with role="group"; a fieldset is for form controls.
+            role="group"
+            aria-labelledby={`${listboxId}-group-${groupIndex}`}
+          >
             <MenuSectionHeader
+              id={`${listboxId}-group-${groupIndex}`}
               label={group.label}
               refreshing={groupIndex === 0 && refreshing}
               onDismiss={groupIndex === 0 ? onDismiss : undefined}
@@ -422,6 +458,7 @@ function CommandResults({
               {group.suggestions.map((item, itemIndex) => (
                 <SuggestionRow
                   key={typeaheadSuggestionKey(item)}
+                  listboxId={listboxId}
                   index={startIndex + itemIndex}
                   selectedIndex={selectedIndex}
                   icon={getCommandIcon(item, trigger)}
@@ -462,7 +499,25 @@ function typeaheadResultsLength(state: TypeaheadMenuState): number {
     : 0;
 }
 
-export function MentionMenu({ state, selectedIndex, onApply, onDismiss }: MentionMenuProps) {
+/** What a screen reader hears as the menu's state changes; the composer keeps the live region. */
+export function typeaheadAnnouncement(state: TypeaheadMenuState): string {
+  const resultsLength = typeaheadResultsLength(state);
+  const inner = state.state;
+  const noun = state.trigger === "command" ? "command" : "mention";
+  if (inner.kind === "loading") return `Searching ${noun}s`;
+  if (inner.kind === "error") return `Failed to load ${noun}s`;
+  if (inner.kind !== "results") return "";
+  if (resultsLength === 0) return `No ${noun}s found`;
+  return `${resultsLength} ${resultsLength === 1 ? noun : `${noun}s`}`;
+}
+
+export function MentionMenu({
+  state,
+  selectedIndex,
+  listboxId,
+  onApply,
+  onDismiss,
+}: MentionMenuProps) {
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const registerItem = useCallback((index: number, element: HTMLButtonElement | null) => {
     itemRefs.current[index] = element;
@@ -488,7 +543,8 @@ export function MentionMenu({ state, selectedIndex, onApply, onDismiss }: Mentio
   return (
     <div className="@container/mention-menu flex max-h-(--promptbox-typeahead-max-height) flex-col overflow-hidden rounded-md border border-border bg-popover text-popover-foreground">
       <div
-        className="max-h-48 min-h-0 overflow-y-auto"
+        // 44px touch rows need more room than the 192px desktop list; the outer max height still bounds it.
+        className="max-h-48 min-h-0 overflow-y-auto pointer-coarse:max-h-80"
         onScroll={(event) => {
           scrolledRef.current = event.currentTarget.scrollTop > 0;
         }}
@@ -511,6 +567,7 @@ export function MentionMenu({ state, selectedIndex, onApply, onDismiss }: Mentio
         ) : state.trigger === "command" ? (
           state.state.kind === "results" ? (
             <CommandResults
+              listboxId={listboxId}
               groups={state.state.groups}
               refreshing={state.state.refreshing}
               trigger={state.char}
@@ -522,6 +579,7 @@ export function MentionMenu({ state, selectedIndex, onApply, onDismiss }: Mentio
           ) : null
         ) : state.state.kind === "results" ? (
           <MentionResults
+            listboxId={listboxId}
             groups={state.state.groups}
             refreshing={state.state.refreshing}
             selectedIndex={selectedIndex}

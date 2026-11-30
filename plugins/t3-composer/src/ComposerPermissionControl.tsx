@@ -215,7 +215,8 @@ export function PermissionPicker(props: {
       type="button"
       variant="ghost"
       size="sm"
-      aria-label="Permission mode"
+      // The visible label shrinks to "Auto" or "Full" when narrow; the name keeps the whole mode.
+      aria-label={`Permission mode: ${label}`}
       disabled={!interactive}
       className={cn(
         "h-8 w-fit min-w-0 max-w-full items-center justify-start gap-1 border-none bg-transparent px-1 text-xs leading-tight shadow-none",

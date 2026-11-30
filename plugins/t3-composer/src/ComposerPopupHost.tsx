@@ -71,6 +71,7 @@ function ComposerPopupContent({
       firstInput?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frame);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- popupKey re-focuses the first field when another popup replaces this one.
   }, [interactive, open, popupKey, popupRef]);
   return (
     <div

@@ -1472,11 +1472,6 @@
   {
     "file": "plugins/t3-composer/app.css",
     "rule": "raw-color",
-    "source": "color: color-mix(in srgb, var(--foreground) 40%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
     "source": "color: color-mix(in srgb, var(--foreground) 50%, transparent);"
   },
   {
@@ -1563,11 +1558,6 @@
     "file": "plugins/t3-composer/src/model-picker/ModelPicker.tsx",
     "rule": "edge-opacity",
     "source": "<div className=\"shrink-0 border-t border-border/70 px-3 py-2 text-xs leading-snug text-muted-foreground\">"
-  },
-  {
-    "file": "plugins/t3-composer/src/model-picker/model-picker.css",
-    "rule": "raw-color",
-    "source": "color: color-mix(in srgb, var(--foreground) 48%, transparent);"
   },
   {
     "file": "plugins/traces/src/app/traces.css",

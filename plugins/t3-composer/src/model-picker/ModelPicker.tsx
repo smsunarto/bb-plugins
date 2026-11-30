@@ -396,7 +396,7 @@ function ModelPickerContent(props: {
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   onKeyDown={onSearchKeyDown}
-                  className="h-6 w-full bg-transparent ps-5 font-sans text-sm leading-6 text-foreground outline-none placeholder:text-muted-foreground/70"
+                  className="h-6 w-full bg-transparent ps-5 font-sans text-sm leading-6 text-foreground outline-none placeholder:text-muted-foreground"
                 />
                 <span id={hintId} className="sr-only">
                   Up and Down to move, Enter to choose, {isMacPlatform() ? "Command" : "Control"}+D
@@ -451,6 +451,13 @@ function ModelPickerContent(props: {
             emptyLabel={
               tab === "favorites" && !isSearching ? "No favorites yet" : "No models found"
             }
+            emptyHint={
+              tab === "favorites" && !isSearching
+                ? sheet
+                  ? "Tap the star on a model to pin it here."
+                  : `Press ${isMacPlatform() ? "⌘" : "Ctrl+"}D on a model, or click its star, to pin it here.`
+                : null
+            }
             onRetry={() => catalog.loadAll({ force: true })}
           />
         </div>
@@ -463,6 +470,7 @@ function ListNotice(props: {
   visibleCount: number;
   tabCatalog: ReturnType<ModelCatalog["catalogFor"]> | null;
   emptyLabel: string;
+  emptyHint: string | null;
   onRetry(): void;
 }) {
   const { tabCatalog } = props;
@@ -483,10 +491,14 @@ function ListNotice(props: {
     );
   }
   if (props.visibleCount > 0) return null;
+  if (tabCatalog?.status === "loading") {
+    return <p className="p-2 text-center text-sm text-muted-foreground">Loading models…</p>;
+  }
   return (
-    <p className="p-2 text-center text-sm text-muted-foreground">
-      {tabCatalog?.status === "loading" ? "Loading models…" : props.emptyLabel}
-    </p>
+    <div className="flex flex-col gap-1 p-2 text-center text-sm text-muted-foreground">
+      <p>{props.emptyLabel}</p>
+      {props.emptyHint ? <p className="text-xs leading-snug">{props.emptyHint}</p> : null}
+    </div>
   );
 }
 
@@ -661,7 +673,8 @@ function ProviderRail(props: {
   return (
     <div
       data-t3-model-picker-rail=""
-      className={cn("w-11 shrink-0 overflow-hidden", !props.sheet && "bg-muted/30")}
+      // The sheet's 52px rail gives each provider a 44px touch target.
+      className={cn("shrink-0 overflow-hidden", props.sheet ? "w-13" : "w-11 bg-muted/30")}
     >
       <div className="h-full overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div ref={contentRef} className="relative flex min-h-full flex-col gap-1 p-1">

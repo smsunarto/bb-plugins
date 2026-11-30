@@ -26,6 +26,7 @@ import { nanoid } from "nanoid";
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -90,7 +91,7 @@ import {
   type PromptEditorValue,
 } from "./editor/prompt-editor-serialization";
 import { removeEmptyBlockquotes } from "./editor/prompt-editor-blockquote";
-import { MentionMenu } from "./mentions/MentionMenu";
+import { MentionMenu, typeaheadAnnouncement, typeaheadOptionId } from "./mentions/MentionMenu";
 import { inlinePromptMentionTarget, useInlinePromptNames } from "./inline-prompts/useInlinePrompts";
 import { useTypeaheadMenuMaxHeight } from "./useTypeaheadMenuMaxHeight";
 import {
@@ -1203,6 +1204,33 @@ export function PromptBoxInternal({
 
   useTypeaheadMenuMaxHeight(typeaheadMenuRef, showTypeaheadMenu && mentionMenuPlacement === "top");
 
+  // The editor keeps focus while the `/`, `@` and `#` menu is open, so it names the menu and its
+  // highlighted row the way the model picker's search box does.
+  const typeaheadListboxId = useId();
+  const typeaheadHasResults =
+    showTypeaheadMenu &&
+    composerMenu?.kind !== "plugin" &&
+    typeaheadMenuState.state.kind === "results" &&
+    activeSuggestions.length > 0;
+  const typeaheadActiveOptionId = typeaheadHasResults
+    ? typeaheadOptionId(typeaheadListboxId, selectedIndex)
+    : null;
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const dom = editor.view.dom;
+    dom.setAttribute("aria-autocomplete", "list");
+    if (typeaheadHasResults) {
+      dom.setAttribute("aria-controls", typeaheadListboxId);
+    } else {
+      dom.removeAttribute("aria-controls");
+    }
+    if (typeaheadActiveOptionId === null) {
+      dom.removeAttribute("aria-activedescendant");
+    } else {
+      dom.setAttribute("aria-activedescendant", typeaheadActiveOptionId);
+    }
+  }, [editor, typeaheadActiveOptionId, typeaheadHasResults, typeaheadListboxId]);
+
   const contributions = useComposerContributions();
   const popups = contributions.popups;
   const popupContribution =
@@ -2114,6 +2142,12 @@ export function PromptBoxInternal({
             menuRef={typeaheadMenuRef}
             menuOpen={composerMenuOpen}
           />
+          {/* Mounted with the composer, so a menu that opens with results is still announced. */}
+          <p className="sr-only" aria-live="polite" aria-atomic="true">
+            {showTypeaheadMenu && composerMenu?.kind !== "plugin"
+              ? typeaheadAnnouncement(typeaheadMenuState)
+              : ""}
+          </p>
           <ComposerPopupHost
             open={composerMenuOpen}
             placement={mentionMenuPlacement}
@@ -2134,6 +2168,7 @@ export function PromptBoxInternal({
               <MentionMenu
                 state={typeaheadMenuState}
                 selectedIndex={selectedIndex}
+                listboxId={typeaheadListboxId}
                 onApply={chooseSuggestion}
                 onDismiss={isPointerCoarse ? dismissComposerMenu : undefined}
               />
