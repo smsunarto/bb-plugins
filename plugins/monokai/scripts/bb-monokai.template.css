@@ -932,6 +932,23 @@
   :where(.dark .\[\:not\(\:has\(\[data-info-section\]\)\)\>\&\]\:border-b) {
     border-bottom-style: none;
   }
+
+  /* The thread-context card rules a section off from populated rows or a
+   * populated section before it, behind :has() at (0,4,0). As on the Info
+   * tab, the width here is unconditional and outranks bb's 1px, and the style
+   * is none at zero weight, so only bb's matched style paints the rule. */
+  :where(.dark)
+    [data-thread-context-card-section].\[\:is\(\[data-thread-context-card-rows\]\,\[data-thread-context-card-section\]\)\:has\(\[data-thread-context-card-body\]_\:not\(\[data-bb-plugin-root\]\)\)\~\&\]\:border-t.\[\:is\(\[data-thread-context-card-rows\]\,\[data-thread-context-card-section\]\)\:has\(\[data-thread-context-card-body\]_\:not\(\[data-bb-plugin-root\]\)\)\~\&\]\:border-t.\[\:is\(\[data-thread-context-card-rows\]\,\[data-thread-context-card-section\]\)\:has\(\[data-thread-context-card-body\]_\:not\(\[data-bb-plugin-root\]\)\)\~\&\]\:border-t:not(z) {
+    border-top-width: var(--hairline-width);
+  }
+  :where(.dark .\[\:is\(\[data-thread-context-card-rows\]\,\[data-thread-context-card-section\]\)\:has\(\[data-thread-context-card-body\]_\:not\(\[data-bb-plugin-root\]\)\)\~\&\]\:border-t) {
+    border-top-style: none;
+  }
+
+  /* Source Control's PR description rules each Markdown h2 from its wrapper. */
+  :where(.dark) .\[\&_h2\]\:border-b h2:not(z) {
+    border-bottom-width: var(--hairline-width);
+  }
 }
 
 /* Hairline rings. On a 3x screen WebKit cannot draw a one-device-pixel border
