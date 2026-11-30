@@ -755,7 +755,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
   describe("unread activity in the status slot", () => {
     it.each([false, true])(
-      "shows unread dots on every shelf with mobile=%s and clears on read",
+      "shows unread dots with mobile=%s, keeps a snoozed row's wake time, and clears on read",
       (mobile) => {
         const unread = { isUnread: true, indicator: "unread-success" as const };
         const threads = [
@@ -767,13 +767,18 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         const host = { ...hostState(threads), lifecycle: lifecycle(["snoozed"]) };
         const view = mount(host, { isCompactViewport: mobile });
         expandParked(view.slot);
-        for (const id of ["finished", "snoozed", "settled"]) {
+        for (const id of ["finished", "settled"]) {
           const container = row(view.slot, id).parentElement!;
           const dot = statusGlyph(container, "unread-success");
           assert.ok(dot?.closest(".w-7"));
           // Said once: the slot's dot is the whole description.
           assert.equal(description(view.slot, id), "Unread response");
         }
+        // A snoozed row keeps saying when it wakes; the title and the note
+        // carry the unread state.
+        const snoozed = row(view.slot, "snoozed").parentElement!;
+        assert.equal(statusGlyph(snoozed, "unread-success"), null);
+        assert.match(description(view.slot, "snoozed"), /^\d+[mh] Unread response$/);
         assert.ok(statusGlyph(row(view.slot, "working").parentElement!, "runtime"));
         // The glyph takes the slot, so the note follows it.
         assert.equal(description(view.slot, "working"), "runtime Unread response");
@@ -931,7 +936,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         // The snoozed row says its wake time, not the "Wake now" button beside it.
         assert.deepEqual(
           ["asks", "quiet", "snoozed", "settled"].map((id) => description(view.slot, id)),
-          ["waiting-for-input", "3d", "4d", "3d"],
+          ["waiting-for-input", "3d", "3d", "3d"],
         );
         assert.deepEqual(
           ["snoozed", "settled", "asks"].map((id) =>

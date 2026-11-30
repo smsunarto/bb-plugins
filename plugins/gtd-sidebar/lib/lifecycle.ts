@@ -102,8 +102,12 @@ const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
 /**
- * Compact "wakes in" label: "5m", "2h", "3d". Minutes round up so a snooze
+ * Compact "wakes in" label: "5m", "32h", "3d". Minutes round up so a snooze
  * never reads "0m" while the thread is still hidden.
+ *
+ * Hours run up to two days, so a "tomorrow, 9:00 AM" snooze set before 9:00
+ * — more than 24 hours out — reads "32h", not a "2d" that contradicts the
+ * toast. Past that, whole days round down: 60 hours is "2d", never "3d".
  */
 export function snoozeWakeLabel(snoozedUntil: number, now: number): string {
   const remaining = snoozedUntil - now;
@@ -111,8 +115,8 @@ export function snoozeWakeLabel(snoozedUntil: number, now: number): string {
   if (remaining < HOUR_MS) {
     return `${Math.max(1, Math.ceil(remaining / MINUTE_MS))}m`;
   }
-  if (remaining < DAY_MS) return `${Math.ceil(remaining / HOUR_MS)}h`;
-  return `${Math.ceil(remaining / DAY_MS)}d`;
+  if (remaining < 2 * DAY_MS) return `${Math.ceil(remaining / HOUR_MS)}h`;
+  return `${Math.floor(remaining / DAY_MS)}d`;
 }
 
 const MORNING_HOUR = 9;

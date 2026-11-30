@@ -66,8 +66,15 @@ const SlimRowBody = memo(function SlimRowBody({
 }: SlimRowProps & {
   onSplitPointerDown?: (event: PointerEvent<HTMLElement>) => void;
 }) {
-  const rowState = useThreadRowState(thread, thread, isUnread);
-  const { title, rename, menuState, shortcut, statusId } = rowState;
+  const baseRowState = useThreadRowState(thread, thread, isUnread);
+  const { title, rename, menuState, shortcut, statusId, unreadId } = baseRowState;
+  // A snoozed row keeps its wake time in the slot even while unread, so the
+  // title carries the unread signal and the link names both.
+  const showsWake = shelf === "snoozed" && wakeAt !== null && shortcut === null;
+  const rowState =
+    showsWake && isUnread
+      ? { ...baseRowState, describedBy: `${statusId} ${unreadId}` }
+      : baseRowState;
   const restoreAction = findThreadAction(
     rowActionPlan(shelf, thread.id, false, command),
     shelf === "snoozed" ? "wake-now" : "unsettle",
@@ -166,13 +173,10 @@ function SlimRowStatusLabel({
   isCompactViewport: boolean;
 }) {
   const now = useMinuteClock();
-  if (isUnread)
-    return <StatusOrTime thread={thread} isUnread isCompactViewport={isCompactViewport} />;
-  return shelf === "snoozed" && wakeAt !== null ? (
-    snoozeWakeLabel(wakeAt, now)
-  ) : (
-    <StatusOrTime thread={thread} isCompactViewport={isCompactViewport} />
-  );
+  // When the thread comes back outranks the unread dot: the bolder title
+  // already says it is unread.
+  if (shelf === "snoozed" && wakeAt !== null) return snoozeWakeLabel(wakeAt, now);
+  return <StatusOrTime thread={thread} isUnread={isUnread} isCompactViewport={isCompactViewport} />;
 }
 
 function SlimRowStatus({
