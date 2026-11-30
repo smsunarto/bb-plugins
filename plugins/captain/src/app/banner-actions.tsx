@@ -612,7 +612,7 @@ export function BrowserPreview({
       aria-label={`Browser preview: ${label}`}
       className="m-0 flex min-w-0 flex-col gap-1"
     >
-      {open ? (
+      {open && (frame !== null || status === "connecting") ? (
         <div className="relative w-full max-w-md overflow-hidden rounded-md border border-border bg-muted aspect-video">
           {frame ? (
             <img
@@ -622,9 +622,9 @@ export function BrowserPreview({
               height={frame.height}
               className={live ? "size-full object-contain" : "size-full object-contain opacity-60"}
             />
-          ) : status === "connecting" ? (
+          ) : (
             <Skeleton aria-hidden className="size-full rounded-none" />
-          ) : null}
+          )}
         </div>
       ) : null}
       <figcaption className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">

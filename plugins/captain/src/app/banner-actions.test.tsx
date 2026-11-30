@@ -498,12 +498,17 @@ test("an ended session says so, drops Open browser, and asks its crew to reopen"
   expect(slot.queryByRole("button", { name: "Open browser" })).toBeNull();
   expect(slot.getByRole("figure").textContent).toContain("Session ended");
   expect(slot.queryByRole("status", { name: "Loading browser preview" })).toBeNull();
+  // No frame was ever read, so no empty or pulsing view box stays behind.
+  expect(card.querySelector("[data-captain-browser-preview] .aspect-video")).toBeNull();
   act(() => slot.getByRole("button", { name: "Ask crew to reopen" }).click());
   await waitFor(() =>
     expect(of("reopenBrowser")).toEqual([
       { captainId: CAPTAIN, threadId: "thr_crew", sessionId: SESSION },
     ]),
   );
+  // The outcome is a note, not an error.
+  const sent = await slot.findByText("Asked the crew thread to open a new browser session.");
+  expect(sent.closest("[data-slot=alert]")?.getAttribute("data-variant")).toBe("default");
 });
 
 const desktopTabs = (controlled: number) => ({
