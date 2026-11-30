@@ -1,21 +1,36 @@
+/** How long a snooze toast shows before Sonner closes it, unless hovered. */
+export const SNOOZE_TOAST_MS = 4_000;
+
+/**
+ * How long a snooze's Undo stays on offer. Sonner holds a hovered or
+ * backgrounded toast open past its duration, so the ledger closes the toast
+ * once this passes: an Undo on screen always has its entry.
+ */
+export const UNDO_WINDOW_MS = SNOOZE_TOAST_MS + 10_000;
+
 interface Entry {
   threadId: string;
   family: ReadonlySet<string>;
   wrote: Promise<boolean>;
   /** Whether its toast still offers Undo. */
-  open: boolean;
+  offered: boolean;
+  /** Whether its toast is still its thread's newest snooze toast. */
+  latest: boolean;
 }
 
-/** One snooze's place in the ledger, from its click until its Undo is gone. */
+/** One snooze's place in the ledger, from its click until its window ends. */
 export interface SnoozeUndo {
-  /** Its toast closed or lost its Undo. Safe to call again. */
-  close(): void;
   /**
-   * Takes the toast's Undo and closes it. Returns whether the wake should
-   * still be sent, to run on the Undo's turn in the write queue; null when
-   * the Undo was already gone.
+   * Takes the toast's Undo. Returns whether the wake should still be sent, to
+   * run on the Undo's turn in the write queue; null when the Undo is no longer
+   * on offer.
    */
   undo(): (() => Promise<boolean>) | null;
+  /**
+   * The snooze wrote nothing, so its Undo is withdrawn. Returns whether its
+   * toast is still the thread's newest, the place to say why.
+   */
+  fail(): boolean;
 }
 
 /**
@@ -25,45 +40,63 @@ export interface SnoozeUndo {
  * of an overlapping family, clicked before the Undo, also wrote. A snooze
  * clicked after the Undo queues behind it and parks the family again itself.
  *
- * A snooze is kept while its own Undo can be clicked or while an older
- * snooze's can, and dropped after that.
+ * Each snooze is kept for `UNDO_WINDOW_MS` from its click, whatever happens
+ * to its toast. Every window has the same length, so a snooze clicked after
+ * an open Undo's own snooze is still kept when that Undo is taken.
  */
 export class SnoozeUndos {
-  readonly #entries: Entry[] = [];
+  #entries: Entry[] = [];
+  readonly #timers = new Set<ReturnType<typeof setTimeout>>();
 
   /**
    * Records a snooze on its click. `wrote` resolves once the write answers:
    * true when it parked the family, false when it was refused or failed. The
-   * snooze replaces the same thread's toast, so that toast's Undo closes.
+   * snooze replaces the same thread's toast, whose Undo is withdrawn. When
+   * the window ends with the Undo still on offer, `onExpire` closes the toast.
    */
-  add(threadId: string, family: Iterable<string>, wrote: Promise<boolean>): SnoozeUndo {
-    const replaced = this.#entries.find((entry) => entry.open && entry.threadId === threadId);
-    if (replaced) this.#close(replaced);
-    const entry: Entry = { threadId, family: new Set(family), wrote, open: true };
+  add(
+    threadId: string,
+    family: Iterable<string>,
+    wrote: Promise<boolean>,
+    onExpire: () => void,
+  ): SnoozeUndo {
+    const replaced = this.#entries.find((entry) => entry.latest && entry.threadId === threadId);
+    if (replaced) replaced.latest = replaced.offered = false;
+    const entry: Entry = { threadId, family: new Set(family), wrote, offered: true, latest: true };
     this.#entries.push(entry);
-    return { close: () => this.#close(entry), undo: () => this.#undo(entry) };
+    const timer = setTimeout(() => {
+      this.#timers.delete(timer);
+      this.#entries = this.#entries.filter((other) => other !== entry);
+      if (!entry.offered) return;
+      entry.offered = false;
+      onExpire();
+    }, UNDO_WINDOW_MS);
+    this.#timers.add(timer);
+    return {
+      undo: () => this.#undo(entry),
+      fail: () => {
+        entry.offered = false;
+        return entry.latest;
+      },
+    };
   }
 
-  /** How many snoozes are kept. */
-  get size(): number {
-    return this.#entries.length;
+  /** Forgets every snooze and stops their windows, when the sidebar unmounts. */
+  dispose() {
+    for (const timer of this.#timers) clearTimeout(timer);
+    this.#timers.clear();
+    this.#entries = [];
   }
 
   #undo(entry: Entry): (() => Promise<boolean>) | null {
-    if (!entry.open) return null;
-    // Every snooze after an open one is still kept.
+    if (!entry.offered) return null;
+    entry.offered = false;
     const later = this.#entries
       .slice(this.#entries.indexOf(entry) + 1)
       .filter((other) => [...other.family].some((id) => entry.family.has(id)));
-    this.#close(entry);
     // The later snoozes sit ahead of the Undo in the queue, so they have
     // answered by the time this runs.
     return async () =>
       (await entry.wrote) && !(await Promise.all(later.map((other) => other.wrote))).includes(true);
-  }
-
-  #close(entry: Entry) {
-    entry.open = false;
-    while (this.#entries[0]?.open === false) this.#entries.shift();
   }
 }

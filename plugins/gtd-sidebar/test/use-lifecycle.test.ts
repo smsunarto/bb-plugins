@@ -49,7 +49,7 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
   const { createElement, Fragment } = await import("react");
   const { Toaster } = await import("sonner");
   const { useLifecycle } = await import("../hooks/use-lifecycle.ts");
-  const { SnoozeUndos } = await import("../lib/snooze-undos.ts");
+  const { SNOOZE_TOAST_MS, UNDO_WINDOW_MS } = await import("../lib/snooze-undos.ts");
   const { useHiddenWorkerActivity } = await import("../hooks/use-hidden-worker-activity.ts");
   const { buildInboxTree } = await import("../lib/inbox-tree.ts");
   const { makeThreadResponse } = await import("@get-bb/plugin-sdk/testing");
@@ -582,50 +582,80 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
     };
   }
 
-  describe("useLifecycle snooze ledger", () => {
-    // Only a snooze whose Undo can still be clicked is kept.
-    it.each([true, false])("forgets a snooze once its toast closes (ok=%s)", async (ok) => {
+  describe("useLifecycle snooze toast", () => {
+    const toastUndo = () => screen.queryByRole("button", { name: "Undo" });
+
+    // Sonner holds a hovered toast open; its Undo goes once the window ends.
+    it("closes a hovered toast when its Undo window ends", async () => {
       const until = snoozeUntilTomorrow(new Date());
-      const ledgers = new Set<InstanceType<typeof SnoozeUndos>>();
-      const add = SnoozeUndos.prototype.add;
-      SnoozeUndos.prototype.add = function (this: InstanceType<typeof SnoozeUndos>, ...args) {
-        ledgers.add(this);
-        return add.apply(this, args);
-      };
-      try {
-        const slot = renderSlot(
-          { component: SnoozeProbe },
-          { until },
-          {
-            rpc: {
-              listLifecycle: () => ({ rows: [] }),
-              snooze: () =>
-                ok
-                  ? {
-                      ok: true,
-                      rows: [{ threadId: "t", snoozedUntil: until, snoozedAt: Date.now() }],
-                    }
-                  : { ok: false, reason: "Refused", rows: [] },
-              unsnooze: () => ({ ok: true, rows: [] }),
-            } as never,
-          },
-        );
-        await flush();
-        fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
-        const [ledger] = ledgers;
-        assert.ok(ledger);
-        assert.equal(ledger.size, 1);
-        await settle();
-        assert.equal(ledger.size, ok ? 1 : 0, "a refused snooze offers no Undo");
-        // Sonner closes a toast after its duration.
-        await act(async () => {
-          jest.advanceTimersByTime(10_000);
-        });
-        await settle();
-        assert.equal(ledger.size, 0);
-      } finally {
-        SnoozeUndos.prototype.add = add;
-      }
+      const slot = mountSnooze(until);
+      await flush();
+      fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
+      await settle();
+      const toaster = document.querySelector("[data-sonner-toaster]");
+      assert.ok(toaster);
+      fireEvent.mouseEnter(toaster);
+      await act(async () => {
+        jest.advanceTimersByTime(SNOOZE_TOAST_MS + 1_000);
+      });
+      assert.ok(toastUndo(), "a hovered toast stays past its duration");
+      await act(async () => {
+        jest.advanceTimersByTime(UNDO_WINDOW_MS - SNOOZE_TOAST_MS);
+      });
+      await settle();
+      await act(async () => {
+        jest.advanceTimersByTime(1_000);
+      });
+      assert.equal(toastUndo(), null);
+      assert.deepEqual(toastTitles(), []);
+    });
+
+    it("keeps a re-snooze's toast and Undo when the earlier snooze then fails", async () => {
+      const until = snoozeUntilTomorrow(new Date());
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      let calls = 0;
+      const slot = renderSlot(
+        { component: SnoozeProbe },
+        { until },
+        {
+          rpc: {
+            listLifecycle: () => ({ rows: [] }),
+            snooze: async () => {
+              if (++calls > 1) {
+                return {
+                  ok: true,
+                  rows: [{ threadId: "t", snoozedUntil: until, snoozedAt: Date.now() }],
+                };
+              }
+              await pending;
+              return { ok: false, reason: "Refused", rows: [] };
+            },
+            unsnooze: () => ({ ok: true, rows: [] }),
+          } as never,
+        },
+      );
+      await flush();
+      fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
+      await settle();
+      fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
+      await settle();
+      finish();
+      await settle();
+      await settle();
+      assert.deepEqual(toastTitles(), ["Snoozed until tomorrow, 9:00 AM"]);
+      const undo = toastUndo();
+      assert.ok(undo, "the newer toast keeps its Undo");
+      fireEvent.click(undo);
+      await settle();
+      assert.deepEqual(
+        slot.inspection.rpcCalls
+          .filter(({ method }) => method !== "listLifecycle")
+          .map(({ method }) => method),
+        ["snooze", "snooze", "unsnooze"],
+      );
     });
   });
 

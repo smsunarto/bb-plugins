@@ -1,61 +1,104 @@
 import assert from "node:assert/strict";
-import { describe, it } from "bun:test";
-import { SnoozeUndos } from "../lib/snooze-undos.ts";
+import { afterEach, beforeEach, describe, it, jest } from "bun:test";
+import { SnoozeUndos, UNDO_WINDOW_MS } from "../lib/snooze-undos.ts";
 
 const wrote = Promise.resolve(true);
 const refused = Promise.resolve(false);
+const noop = () => {};
 
 describe("SnoozeUndos", () => {
-  it("forgets a snooze once its toast closes", () => {
-    const undos = new SnoozeUndos();
-    for (const id of ["a", "b", "c"]) undos.add(id, [id], wrote).close();
-    assert.equal(undos.size, 0);
+  beforeEach(() => {
+    jest.useFakeTimers();
   });
 
-  it("forgets a snooze once its Undo is taken, and takes it only once", async () => {
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  // bb's toast X and its notification center close a toast without Sonner's
+  // callbacks, so nothing tells the ledger. Its window still ends.
+  it("withdraws an Undo when its window ends, whatever happened to its toast", () => {
     const undos = new SnoozeUndos();
-    const undo = undos.add("a", ["a"], wrote);
-    const canWake = undo.undo();
-    assert.equal(undos.size, 0);
-    assert.equal(await canWake?.(), true);
+    const expired: string[] = [];
+    const dismissed = undos.add("a", ["a"], wrote, () => expired.push("a"));
+    const later = ["b", "c", "d"].map((id) => undos.add(id, [id], wrote, () => expired.push(id)));
+    jest.advanceTimersByTime(UNDO_WINDOW_MS - 1);
+    assert.deepEqual(expired, []);
+    jest.advanceTimersByTime(1);
+    assert.equal(dismissed.undo(), null);
+    for (const undo of later) assert.equal(undo.undo(), null);
+    assert.deepEqual(expired, ["a", "b", "c", "d"]);
+  });
+
+  it("takes an Undo once, and closes no toast for it afterwards", async () => {
+    const undos = new SnoozeUndos();
+    let expired = 0;
+    const undo = undos.add("a", ["a"], wrote, () => expired++);
+    assert.equal(await undo.undo()?.(), true);
     assert.equal(undo.undo(), null);
+    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    assert.equal(expired, 0);
   });
 
-  it("closes the Undo of the toast a re-snooze replaces", () => {
+  it("withdraws the Undo of a toast a re-snooze replaces and leaves the new toast alone", () => {
     const undos = new SnoozeUndos();
-    const first = undos.add("a", ["a"], wrote);
-    undos.add("a", ["a"], wrote);
+    const expired: string[] = [];
+    const first = undos.add("a", ["a"], wrote, () => expired.push("first"));
+    jest.advanceTimersByTime(1);
+    undos.add("a", ["a"], wrote, () => expired.push("second"));
     assert.equal(first.undo(), null);
-    assert.equal(undos.size, 1);
+    assert.equal(first.fail(), false, "a late failure leaves the newer toast alone");
+    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    assert.deepEqual(expired, ["second"]);
   });
 
-  it("keeps a closed later snooze while an older Undo can still be clicked", async () => {
+  it("withdraws the Undo of a snooze that failed, and lets its toast say why", () => {
     const undos = new SnoozeUndos();
-    const child = undos.add("child", ["child"], wrote);
-    undos.add("parent", ["parent", "child"], wrote).close();
-    assert.equal(undos.size, 2);
-    assert.equal(await child.undo()?.(), false, "the parent snooze wrote over the child");
-    assert.equal(undos.size, 0);
+    let expired = 0;
+    const undo = undos.add("a", ["a"], refused, () => expired++);
+    assert.equal(undo.fail(), true);
+    assert.equal(undo.undo(), null);
+    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    assert.equal(expired, 0, "the error toast stays");
+  });
+
+  it("yields to an overlapping later snooze that wrote, even once its toast is gone", async () => {
+    const undos = new SnoozeUndos();
+    const child = undos.add("child", ["child"], wrote, noop);
+    // The parent's toast was closed and its thread re-snoozed elsewhere.
+    undos.add("parent", ["parent", "child"], wrote, noop);
+    undos.add("parent", ["parent"], refused, noop);
+    assert.equal(await child.undo()?.(), false);
   });
 
   it("wakes unless an overlapping later snooze wrote", async () => {
     const undos = new SnoozeUndos();
-    const child = undos.add("child", ["child"], wrote);
-    undos.add("parent", ["parent", "child"], refused);
-    undos.add("other", ["other"], wrote);
+    const child = undos.add("child", ["child"], wrote, noop);
+    undos.add("parent", ["parent", "child"], refused, noop);
+    undos.add("other", ["other"], wrote, noop);
     assert.equal(await child.undo()?.(), true);
   });
 
   it("wakes nothing when its own snooze did not write", async () => {
     const undos = new SnoozeUndos();
-    assert.equal(await undos.add("a", ["a"], refused).undo()?.(), false);
+    assert.equal(await undos.add("a", ["a"], refused, noop).undo()?.(), false);
   });
 
   it("ignores snoozes clicked after the Undo", async () => {
     const undos = new SnoozeUndos();
-    const child = undos.add("child", ["child"], wrote);
+    const child = undos.add("child", ["child"], wrote, noop);
     const canWake = child.undo();
-    undos.add("parent", ["parent", "child"], wrote);
+    undos.add("parent", ["parent", "child"], wrote, noop);
     assert.equal(await canWake?.(), true);
+  });
+
+  it("stops every window on dispose", () => {
+    const undos = new SnoozeUndos();
+    let expired = 0;
+    undos.add("a", ["a"], wrote, () => expired++);
+    undos.dispose();
+    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    assert.equal(expired, 0);
   });
 });
