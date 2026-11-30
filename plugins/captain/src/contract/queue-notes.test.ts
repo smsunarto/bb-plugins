@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   collapseNotes,
+  needsUser,
   nextWake,
   NOTE_SEEN_TTL_MS,
   NOTE_TAB_LIMIT,
@@ -96,7 +97,8 @@ describe("notes in the queue", () => {
     const collapsed = collapseNotes(items, { expanded: false });
     expect(keys(collapsed.shown)).toEqual(["ask:a1", "note:n2", "note:n3", "note:n4"]);
     expect(collapsed.hidden).toBe(2);
-    expect(collapseNotes(items, { expanded: true })).toEqual({ shown: items, hidden: 0 });
+    expect(collapsed.notes).toBe(5);
+    expect(collapseNotes(items, { expanded: true })).toEqual({ shown: items, hidden: 0, notes: 5 });
     // A selected note past the limit stays on show.
     const selected = collapseNotes(items, { expanded: false, selected: "note:n6" });
     expect(keys(selected.shown)).toContain("note:n6");
@@ -109,7 +111,11 @@ describe("notes in the queue", () => {
       ],
       10,
     );
-    expect(collapseNotes(three, { expanded: false })).toEqual({ shown: three, hidden: 0 });
+    expect(collapseNotes(three, { expanded: false })).toEqual({
+      shown: three,
+      hidden: 0,
+      notes: 3,
+    });
   });
 });
 
@@ -151,5 +157,14 @@ describe("notes leave on their own", () => {
     const asks = [ask("a1", "decision", 0), ask("a2", "ship", 0), ask("a3", "access", 0)];
     expect(keys(orderQueue(asks, far))).toEqual(["ask:a3", "ask:a2", "ask:a1"]);
     expect(nextWake(asks, far)).toBeNull();
+  });
+});
+
+describe("what needs the user", () => {
+  test("asks and blockers need the user; answers and results only inform", () => {
+    expect(needsUser(ask("a1", "decision", 0))).toBe(true);
+    expect(needsUser(note("n1", "blocker", 0))).toBe(true);
+    expect(needsUser(note("n2", "answer", 0))).toBe(false);
+    expect(needsUser(note("n3", "result", 0))).toBe(false);
   });
 });

@@ -8,7 +8,6 @@ import {
 } from "../contract/routines.ts";
 import {
   activeTasksTag,
-  asksTag,
   captainContract,
   crewOfTag,
   crewTag,
@@ -20,7 +19,8 @@ import {
 } from "../contract/rpc.ts";
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
 import { resolveAsk } from "./asks.ts";
-import { createNoteLinker, dismissNote, noteItems, seeNote } from "./notes.ts";
+import { createIdleLinker } from "./idle-links.ts";
+import { dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { listChildren } from "./crew.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
@@ -28,7 +28,6 @@ import { createOwnerBackfill, type OwnerBackfill } from "./owners.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { Refusal } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
-import { resolveAndPersistShipAskMessages } from "./ship-links.ts";
 import { startCaptain } from "./commands/new.ts";
 import { captainIcons, setCaptainIcon } from "./icon.ts";
 import {
@@ -62,10 +61,6 @@ export const TASKS_POLL_MS = 30_000;
 const ROUTINE_RUNS_SHOWN = 5;
 
 /**
- * The banner's RPCs. Logic lives in `queue.ts` and `asks.ts`, shared with the
- * CLI; this file maps it onto the contract and keeps the reads fresh.
- */
-/**
  * A banner write only the user makes, from a bb client; another plugin never
  * acts for them. A refusal reaches the app as its message.
  */
@@ -94,7 +89,7 @@ function noteHandlers(deps: CommandDeps) {
       { experimental_caller: caller }: { experimental_caller: { kind: string } },
     ) =>
       asUserOnly(caller, "dismiss", () => ({
-        dismissedAt: dismissNote(deps, captainId, noteId, "user").dismissedAt ?? deps.now(),
+        dismissedAt: dismissNote(deps, captainId, noteId, "user").note.dismissedAt ?? deps.now(),
       })),
     seeNote: (
       { captainId, noteId }: { captainId: string; noteId: string },
@@ -103,6 +98,10 @@ function noteHandlers(deps: CommandDeps) {
   };
 }
 
+/**
+ * The banner's RPCs. Logic lives in `queue.ts` and `asks.ts`, shared with the
+ * CLI; this file maps it onto the contract and keeps the reads fresh.
+ */
 export function registerRpc(
   deps: CommandDeps,
   crewPollMs: number = CREW_POLL_MS,
@@ -394,7 +393,6 @@ async function watchTasks(
         (error) => {
           recovery = undefined;
           if (!signal.aborted && error === null) crewRecovered(captainId);
-          return undefined;
         },
         () => {
           recovery = undefined;
@@ -559,53 +557,7 @@ function registerEvents(
       captain === null ? [crewOfTag(thread.id)] : [crewTag(captain.threadId), crewOfTag(thread.id)],
     );
   };
-  const linkNotesOnIdle = createNoteLinker(deps);
-  /** Coalesces concurrent `thread.idle` timeline scans per Captain; `again` runs one more pass. */
-  const shipLinkPasses = new Map<string, { again: boolean; promise: Promise<void> }>();
-  const resolveShipLinksOnIdle = (captainId: string): Promise<void> => {
-    if (signal.aborted) return Promise.resolve();
-    const pendingShipAsks = () =>
-      deps.store
-        .pendingAsksOf(captainId)
-        .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
-    if (pendingShipAsks().length === 0) return Promise.resolve();
-
-    const running = shipLinkPasses.get(captainId);
-    if (running !== undefined) {
-      running.again = true;
-      return running.promise;
-    }
-
-    const pass = { again: false, promise: Promise.resolve() };
-    pass.promise = (async () => {
-      try {
-        do {
-          pass.again = false;
-          if (signal.aborted) return;
-          const shipAsks = pendingShipAsks();
-          if (shipAsks.length === 0) return;
-          const { linked } = await resolveAndPersistShipAskMessages(
-            bb,
-            deps.store,
-            captainId,
-            shipAsks,
-            signal,
-          );
-          if (signal.aborted) return;
-          if (linked.length > 0) {
-            for (const askId of linked) deps.ship.evict(askId);
-            bb.rpc.experimental_invalidate([asksTag(captainId)]);
-          }
-        } while (pass.again && !signal.aborted);
-      } catch {
-        // Best-effort; next idle retries any asks still unresolved.
-      } finally {
-        if (shipLinkPasses.get(captainId) === pass) shipLinkPasses.delete(captainId);
-      }
-    })();
-    shipLinkPasses.set(captainId, pass);
-    return pass.promise;
-  };
+  const linkOnIdle = createIdleLinker(deps, signal);
   for (const event of [
     "thread.created",
     "thread.active",
@@ -621,10 +573,7 @@ function registerEvents(
       if (event !== "thread.idle") return;
       const ownCaptain = deps.registry.get(payload.thread.id);
       if (ownCaptain === null) return;
-      return Promise.all([
-        resolveShipLinksOnIdle(ownCaptain.threadId),
-        linkNotesOnIdle(ownCaptain.threadId, signal),
-      ]).then(() => undefined);
+      return linkOnIdle(ownCaptain.threadId);
     });
   }
 }

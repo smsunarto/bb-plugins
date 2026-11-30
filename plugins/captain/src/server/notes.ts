@@ -1,12 +1,20 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { NOTE_KINDS, noteExpiresAt, type NoteItem, type NoteKind } from "../contract/queue.ts";
+import {
+  NOTE_KINDS,
+  NOTE_SEEN_TTL_MS,
+  NOTE_TTL_MS,
+  noteExpiresAt,
+  type NoteItem,
+  type NoteKind,
+} from "../contract/queue.ts";
 import { notesTag } from "../contract/rpc.ts";
 import { ASK_TEXT_MAX } from "./asks.ts";
+import { CREW_TASK_KEY } from "./crew.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
 import {
-  extractCompletedTimelineTurns,
-  type CompletedTimelineTurn,
+  extractTimelineTurns,
   type TimelineSnapshotLike,
+  type TimelineTurn,
 } from "./ship-links.ts";
 import { MESSAGE_SEQ_NONE, visibleMessageSeq } from "./store.ts";
 
@@ -33,7 +41,6 @@ export type Note = {
   messageSeq: number | null;
   seenAt: number | null;
   dismissedAt: number | null;
-  dismissedBy: NoteDismisser | null;
 };
 
 type NoteRecord = {
@@ -47,12 +54,10 @@ type NoteRecord = {
   message_seq: number | null;
   seen_at: number | null;
   dismissed_at: number | null;
-  dismissed_by: NoteDismisser | null;
 };
 
-/** Notes are pruned this long after posting; the banner never shows one this old. */
+/** Dismissed and expired notes are pruned this long after posting; open blockers never are. */
 export const NOTE_KEEP_MS = 30 * 24 * 60 * 60_000;
-const TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/u;
 
 const toNote = (row: NoteRecord): Note => ({
   id: row.id,
@@ -65,8 +70,15 @@ const toNote = (row: NoteRecord): Note => ({
   messageSeq: row.message_seq,
   seenAt: row.seen_at,
   dismissedAt: row.dismissed_at,
-  dismissedBy: row.dismissed_by,
 });
+
+/**
+ * On the banner at `now`: undismissed, and a blocker, or an answer or result
+ * not yet expired (see `noteExpiresAt`). Binds `now - NOTE_TTL_MS` and
+ * `now - NOTE_SEEN_TTL_MS`, in that order.
+ */
+const ON_BANNER = `dismissed_at IS NULL AND (kind = 'blocker'
+  OR (posted_at > ? AND (seen_at IS NULL OR seen_at > ?)))`;
 
 /**
  * The `notes` table in `captain/data.db`. Created on its own, like
@@ -89,79 +101,96 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
   );
   CREATE INDEX IF NOT EXISTS notes_on_banner ON notes (captain_id, posted_at)
     WHERE dismissed_at IS NULL`);
-  const select = db.prepare<[string], NoteRecord>("SELECT * FROM notes WHERE id = ?");
+  const windows = (now: number) => [now - NOTE_TTL_MS, now - NOTE_SEEN_TTL_MS] as const;
+  const q = {
+    select: db.prepare<[string], NoteRecord>("SELECT * FROM notes WHERE id = ?"),
+    onBanner: db.prepare<[string, number, number], NoteRecord>(
+      `SELECT * FROM notes WHERE captain_id = ? AND ${ON_BANNER} ORDER BY posted_at, rowid`,
+    ),
+    unlinked: db.prepare<[string, number, number], NoteRecord>(
+      `SELECT * FROM notes WHERE captain_id = ? AND message_seq IS NULL AND ${ON_BANNER}
+       ORDER BY posted_at, rowid`,
+    ),
+    findOnBanner: db.prepare<[string, NoteKind, string | null, string, number, number], NoteRecord>(
+      `SELECT * FROM notes WHERE captain_id = ? AND kind = ? AND task_key IS ? AND text = ?
+         AND ${ON_BANNER} ORDER BY rowid DESC LIMIT 1`,
+    ),
+    last: db.prepare<[], { last: number | null }>(
+      "SELECT MAX(CAST(substr(id, 2) AS INTEGER)) AS last FROM notes",
+    ),
+    insert: db.prepare(
+      `INSERT INTO notes (id, captain_id, kind, task_key, text, detail, posted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    // The newest row stays, so ids never repeat; an open blocker stays until cleared.
+    prune: db.prepare(
+      `DELETE FROM notes WHERE posted_at < ? AND id != ?
+         AND NOT (kind = 'blocker' AND dismissed_at IS NULL)`,
+    ),
+    setDetail: db.prepare("UPDATE notes SET detail = ? WHERE id = ? AND dismissed_at IS NULL"),
+    dismiss: db.prepare(
+      "UPDATE notes SET dismissed_at = ?, dismissed_by = ? WHERE id = ? AND dismissed_at IS NULL",
+    ),
+    see: db.prepare("UPDATE notes SET seen_at = ? WHERE id = ? AND seen_at IS NULL"),
+    setSeq: db.prepare("UPDATE notes SET message_seq = ? WHERE id = ? AND message_seq IS NULL"),
+  };
   return {
     note(id: string): Note | null {
-      const row = select.get(id.trim().toLowerCase());
+      const row = q.select.get(id.trim().toLowerCase());
       return row === undefined ? null : toNote(row);
     },
-    /** Undismissed notes posted since `since`, oldest first. */
-    openNotesOf(captainId: string, since: number): Note[] {
-      return db
-        .prepare<[string, number], NoteRecord>(
-          `SELECT * FROM notes WHERE captain_id = ? AND dismissed_at IS NULL AND posted_at >= ?
-           ORDER BY posted_at, rowid`,
-        )
-        .all(captainId, since)
-        .map(toNote);
+    /** This Captain's notes on the banner at `now`, oldest first. */
+    onBannerOf(captainId: string, now: number): Note[] {
+      return q.onBanner.all(captainId, ...windows(now)).map(toNote);
     },
-    /** The undismissed note with this kind, task and text, so a rerun posts nothing twice. */
-    findOpen(captainId: string, kind: NoteKind, taskKey: string | null, text: string): Note | null {
-      const row = db
-        .prepare<[string, NoteKind, string | null, string], NoteRecord>(
-          `SELECT * FROM notes WHERE captain_id = ? AND kind = ? AND task_key IS ? AND text = ?
-             AND dismissed_at IS NULL ORDER BY rowid DESC LIMIT 1`,
-        )
-        .get(captainId, kind, taskKey, text);
+    /** Notes on the banner at `now` with no message decided yet, oldest first. */
+    unlinkedOf(captainId: string, now: number): Note[] {
+      return q.unlinked.all(captainId, ...windows(now)).map(toNote);
+    },
+    /** The note on the banner with this kind, task and text, so a rerun posts nothing twice. */
+    findOnBanner(
+      captainId: string,
+      kind: NoteKind,
+      taskKey: string | null,
+      text: string,
+      now: number,
+    ): Note | null {
+      const row = q.findOnBanner.get(captainId, kind, taskKey, text, ...windows(now));
       return row === undefined ? null : toNote(row);
     },
-    /** Insert under the next short id, `n1`, `n2`, …, and prune notes past `NOTE_KEEP_MS`. */
+    /** Insert under the next short id, `n1`, `n2`, …, and prune old closed notes. */
     post(
       note: Pick<Note, "captainId" | "kind" | "taskKey" | "text" | "detail" | "postedAt">,
     ): Note {
       return db.transaction(() => {
-        const { last } = db
-          .prepare<[], { last: number | null }>(
-            "SELECT MAX(CAST(substr(id, 2) AS INTEGER)) AS last FROM notes",
-          )
-          .get() ?? { last: null };
-        const id = `n${(last ?? 0) + 1}`;
-        db.prepare(
-          `INSERT INTO notes (id, captain_id, kind, task_key, text, detail, posted_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        ).run(id, note.captainId, note.kind, note.taskKey, note.text, note.detail, note.postedAt);
-        // The newest row stays, so ids never repeat.
-        db.prepare("DELETE FROM notes WHERE posted_at < ? AND id != ?").run(
-          note.postedAt - NOTE_KEEP_MS,
+        const id = `n${(q.last.get()?.last ?? 0) + 1}`;
+        q.insert.run(
           id,
+          note.captainId,
+          note.kind,
+          note.taskKey,
+          note.text,
+          note.detail,
+          note.postedAt,
         );
-        return toNote(select.get(id) as NoteRecord);
+        q.prune.run(note.postedAt - NOTE_KEEP_MS, id);
+        return toNote(q.select.get(id) as NoteRecord);
       })();
+    },
+    setDetail(id: string, detail: string): void {
+      q.setDetail.run(detail, id);
     },
     /** True only when this call dismissed it. */
     dismiss(id: string, by: NoteDismisser, at: number): boolean {
-      return (
-        db
-          .prepare(
-            "UPDATE notes SET dismissed_at = ?, dismissed_by = ? WHERE id = ? AND dismissed_at IS NULL",
-          )
-          .run(at, by, id).changes === 1
-      );
+      return q.dismiss.run(at, by, id).changes === 1;
     },
     /** True only when this call recorded the first sight. */
     see(id: string, at: number): boolean {
-      return (
-        db.prepare("UPDATE notes SET seen_at = ? WHERE id = ? AND seen_at IS NULL").run(at, id)
-          .changes === 1
-      );
+      return q.see.run(at, id).changes === 1;
     },
     /** True only when this call wrote the seq. */
     setMessageSeqOnce(id: string, messageSeq: number): boolean {
-      return (
-        db
-          .prepare("UPDATE notes SET message_seq = ? WHERE id = ? AND message_seq IS NULL")
-          .run(messageSeq, id).changes === 1
-      );
+      return q.setSeq.run(messageSeq, id).changes === 1;
     },
   };
 }
@@ -184,7 +213,7 @@ export function noteBlockers(draft: { text: string; taskKey: string | null }): B
       fix: 'shorten it, such as "The share button shipped"; put the rest in --detail',
     });
   }
-  if (draft.taskKey !== null && !TASK_KEY.test(draft.taskKey)) {
+  if (draft.taskKey !== null && !CREW_TASK_KEY.test(draft.taskKey)) {
     blockers.push({
       reason: `${JSON.stringify(draft.taskKey)} is not a task key`,
       fix: "pass --task <key>, such as BBP-12, or leave it out",
@@ -193,29 +222,39 @@ export function noteBlockers(draft: { text: string; taskKey: string | null }): B
   return blockers;
 }
 
+export type PostState = "posted" | "exists" | "updated";
+
 /**
- * Post a note to the Captain's banner, or return the undismissed one with the
- * same kind, task and text, so a rerun posts nothing twice. Sends no push:
- * notes inform. Throws a Refusal.
+ * Post a note to the Captain's banner. A rerun with the kind, task and text of
+ * a note still on the banner returns that note, and takes its new detail when
+ * the detail changed (`updated`); once a note has expired or been dismissed,
+ * the same line posts a new one. Sends no push: notes inform. Throws a Refusal.
  */
 export function postNote(
   deps: NoteDeps,
   captainId: string,
   draft: { kind: NoteKind; text: string; taskKey: string | null; detail: string },
-): { note: Note; state: "posted" | "exists" } {
+): { note: Note; state: PostState } {
   const text = draft.text.trim();
   const taskKey = draft.taskKey?.trim().toUpperCase() || null;
+  const detail = draft.detail.trim();
   const blockers = noteBlockers({ text, taskKey });
   if (blockers.length > 0) throw new Refusal(blockers);
-  const existing = deps.notes.findOpen(captainId, draft.kind, taskKey, text);
-  if (existing !== null) return { note: existing, state: "exists" };
+  const now = deps.now();
+  const existing = deps.notes.findOnBanner(captainId, draft.kind, taskKey, text, now);
+  if (existing !== null) {
+    if (existing.detail === detail) return { note: existing, state: "exists" };
+    deps.notes.setDetail(existing.id, detail);
+    deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
+    return { note: { ...existing, detail }, state: "updated" };
+  }
   const note = deps.notes.post({
     captainId,
     kind: draft.kind,
     taskKey,
     text,
-    detail: draft.detail.trim(),
-    postedAt: deps.now(),
+    detail,
+    postedAt: now,
   });
   deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
   return { note, state: "posted" };
@@ -231,18 +270,17 @@ export function noteOrRefuse(notes: Pick<Notes, "note">, captainId: string, addr
   return note;
 }
 
-/** Take a note off the banner for good; a second dismiss changes nothing. */
+/** Take a note off the banner for good; `changed` is false when it was already gone. */
 export function dismissNote(
   deps: NoteDeps,
   captainId: string,
   address: string,
   by: NoteDismisser,
-): Note {
+): { note: Note; changed: boolean } {
   const note = noteOrRefuse(deps.notes, captainId, address);
-  if (deps.notes.dismiss(note.id, by, deps.now())) {
-    deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
-  }
-  return deps.notes.note(note.id) ?? note;
+  const changed = deps.notes.dismiss(note.id, by, deps.now());
+  if (changed) deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
+  return { note: deps.notes.note(note.id) ?? note, changed };
 }
 
 /** Record the user's first sight of a note, which starts its seen expiry. */
@@ -279,11 +317,9 @@ export function noteItems(
   captainId: string,
   captainProjectId: string | null,
 ): NoteItem[] {
-  const now = deps.now();
   return deps.notes
-    .openNotesOf(captainId, now - NOTE_KEEP_MS)
-    .map((note) => toNoteItem(note, captainProjectId))
-    .filter((item) => item.expiresAt === null || item.expiresAt > now);
+    .onBannerOf(captainId, deps.now())
+    .map((note) => toNoteItem(note, captainProjectId));
 }
 
 export function noteCliItem(note: Note, state: string): Item {
@@ -307,82 +343,32 @@ export function noteCliItem(note: Note, state: string): Item {
 
 /**
  * The Captain message a note links to: the final assistant message of the
- * first completed Captain turn that finished at or after the note was posted,
- * which is the turn that ran `bb captain post` (or the next, when a background
- * subagent posted it).
- * - `number >= 0`: that message's seq.
- * - `MESSAGE_SEQ_NONE`: that turn has no final message after the post, or the
- *   note predates the timeline window; the note shows no link.
- * - `null`: no completed turn has finished since; wait for the next idle.
+ * Captain turn that was running when the note was posted, the turn that ran
+ * `bb captain post`. A note posted between turns, or in a turn that failed or
+ * was interrupted, never links, so it can never point at a later, unrelated
+ * answer.
+ * - `number >= 0`: that turn completed with a final message after the post.
+ * - `MESSAGE_SEQ_NONE`: that turn ended otherwise, or the note was posted
+ *   outside a turn and a later turn has started, or it predates the timeline
+ *   window. The note shows no message link.
+ * - `null`: that turn is still running, or no turn has started since; wait.
  */
 export function resolveNoteMessageFromTimeline(
   timeline: TimelineSnapshotLike,
   note: Pick<Note, "postedAt">,
-  completedTurns: readonly CompletedTimelineTurn[] = extractCompletedTimelineTurns(timeline),
+  turns: readonly TimelineTurn[] = extractTimelineTurns(timeline),
 ): number | null {
   if (timeline.timelinePage?.olderCursor != null && timeline.rows.length > 0) {
     let earliest = Number.POSITIVE_INFINITY;
     for (const row of timeline.rows) earliest = Math.min(earliest, row.startedAt, row.createdAt);
     if (earliest > note.postedAt) return MESSAGE_SEQ_NONE;
   }
-  const turn = completedTurns.find((entry) => entry.completedAt >= note.postedAt);
-  if (turn === undefined) return null;
-  const message = turn.terminalMessage;
-  return message !== null && message.createdAt >= note.postedAt ? message.seq : MESSAGE_SEQ_NONE;
-}
-
-/**
- * Link each of this Captain's unlinked notes on `thread.idle`, one timeline
- * read for all of them. Passes for one Captain coalesce; `again` runs one more.
- */
-export function createNoteLinker(deps: {
-  bb: Pick<BbPluginApi, "sdk" | "rpc">;
-  notes: Notes;
-  now: () => number;
-}) {
-  const passes = new Map<string, { again: boolean; promise: Promise<void> }>();
-  const unlinked = (captainId: string) =>
-    deps.notes
-      .openNotesOf(captainId, deps.now() - NOTE_KEEP_MS)
-      .filter((note) => note.messageSeq === null);
-  const once = async (captainId: string, signal: AbortSignal): Promise<void> => {
-    const pending = unlinked(captainId);
-    if (pending.length === 0) return;
-    const timeline = (await deps.bb.sdk.threads.timeline({
-      threadId: captainId,
-      includeNestedRows: "false",
-      signal,
-    })) as TimelineSnapshotLike;
-    if (signal.aborted) return;
-    const turns = extractCompletedTimelineTurns(timeline);
-    let changed = false;
-    for (const note of pending) {
-      const seq = resolveNoteMessageFromTimeline(timeline, note, turns);
-      if (seq !== null && deps.notes.setMessageSeqOnce(note.id, seq) && seq >= 0) changed = true;
-    }
-    if (changed) deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
-  };
-  return (captainId: string, signal: AbortSignal): Promise<void> => {
-    if (signal.aborted || unlinked(captainId).length === 0) return Promise.resolve();
-    const running = passes.get(captainId);
-    if (running !== undefined) {
-      running.again = true;
-      return running.promise;
-    }
-    const pass = { again: false, promise: Promise.resolve() };
-    pass.promise = (async () => {
-      try {
-        do {
-          pass.again = false;
-          await once(captainId, signal);
-        } while (pass.again && !signal.aborted);
-      } catch {
-        // Best-effort; the next idle retries notes still unlinked.
-      } finally {
-        if (passes.get(captainId) === pass) passes.delete(captainId);
-      }
-    })();
-    passes.set(captainId, pass);
-    return pass.promise;
-  };
+  const turn = turns.findLast((entry) => entry.startedAt <= note.postedAt);
+  if (turn !== undefined && (turn.status === "pending" || turn.completedAt >= note.postedAt)) {
+    if (turn.status === "pending") return null;
+    if (turn.status !== "completed") return MESSAGE_SEQ_NONE;
+    const message = turn.terminalMessage;
+    return message !== null && message.createdAt >= note.postedAt ? message.seq : MESSAGE_SEQ_NONE;
+  }
+  return turns.some((entry) => entry.startedAt > note.postedAt) ? MESSAGE_SEQ_NONE : null;
 }

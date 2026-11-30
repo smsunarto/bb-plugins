@@ -5,6 +5,7 @@ import {
   CAPTAINS_TAG,
   captainContract,
   crewTag,
+  notesTag,
   sinceTag,
   type RoutineRow,
 } from "../contract/rpc.ts";
@@ -332,6 +333,7 @@ describe("the sidebar's Needs you count", () => {
     expect(captainContract.needsYou.keyTags?.("thr_c1", 0)).toEqual([
       asksTag("thr_c1"),
       crewTag("thr_c1"),
+      notesTag("thr_c1"),
     ]);
   });
 

@@ -106,15 +106,35 @@ function SourceControlLinkItem({
   );
 }
 
-function ReviewLinkItem({ review, hasLeading }: { review: ShipReviewLink; hasLeading: boolean }) {
+/**
+ * Jump to the Captain's message, or open the task when no message is known.
+ * Ship asks label the jump `Jump to review`; banner notes pass their own label
+ * and test id.
+ */
+export function ReviewLinkItem({
+  review,
+  hasLeading,
+  label = "Jump to review",
+  testId = "ship-jump-to-review",
+  title = "Jump to the Captain’s review message",
+  onClick,
+}: {
+  review: ShipReviewLink;
+  hasLeading: boolean;
+  label?: string;
+  testId?: string;
+  title?: string;
+  onClick?: () => void;
+}) {
   const edgeClass = hasLeading ? "ml-auto -mr-1.5 max-sm:-mr-1" : "-ml-1.5 max-sm:-ml-1";
   if (review.kind === "message") {
     return (
       <UrlLink
         href={threadMessageUrl(review.projectId, review.threadId, review.seq)}
-        data-testid="ship-jump-to-review"
+        data-testid={testId}
         data-review-kind="message"
-        title="Jump to the Captain’s review message"
+        title={title}
+        onClick={onClick}
         className={cn(
           TAP,
           surface.bannerHover,
@@ -123,15 +143,16 @@ function ReviewLinkItem({ review, hasLeading }: { review: ShipReviewLink; hasLea
         )}
       >
         <Icon name="MessageSquare" aria-hidden className="size-3.5 shrink-0" />
-        <span>Jump to review</span>
+        <span>{label}</span>
       </UrlLink>
     );
   }
   return (
     <UrlLink
       href={review.href}
-      data-testid="ship-jump-to-review"
+      data-testid={testId}
       data-review-kind="task"
+      onClick={onClick}
       title={`Open ${review.taskKey} in Tasks`}
       className={cn(
         TAP,

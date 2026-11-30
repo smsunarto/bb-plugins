@@ -245,42 +245,20 @@ function toStandaloneTurn(row: TimelineRowLike): TurnAccumulator | null {
   };
 }
 
-function finalizeCompletedTurns(
-  groups: readonly TurnAccumulator[],
-  activeTurnIds: ReadonlySet<string>,
-  hasActiveThinking: boolean,
-): CompletedTimelineTurn[] {
-  if (hasActiveThinking) {
-    const last = groups.at(-1);
-    if (last !== undefined && !last.hasSummaryTurnRow) last.status = "pending";
-  }
-  const completed: CompletedTimelineTurn[] = [];
-  for (const group of groups) {
-    if (activeTurnIds.has(group.turnId)) continue;
-    if (!group.hasAgentActivity || group.status !== "completed") continue;
-    const completedAt = group.completedAt ?? group.latestCreatedAt;
-    if (!Number.isFinite(completedAt) || !Number.isFinite(group.startedAt)) continue;
-    completed.push({
-      turnId: group.turnId,
-      startedAt: group.startedAt,
-      completedAt,
-      terminalMessage: group.terminalMessage,
-    });
-  }
-  return completed;
-}
+/** A top-level Captain turn with how it ended; `pending` while it still runs. */
+export type TimelineTurn = CompletedTimelineTurn & {
+  status: "completed" | "error" | "interrupted" | "pending";
+};
 
 /**
- * Extracts completed top-level Captain turns in chronological order from BB's
- * rendered timeline (`bb.sdk.threads.timeline`).
+ * Extracts top-level Captain turns with agent activity in chronological order
+ * from BB's rendered timeline (`bb.sdk.threads.timeline`), each with its
+ * status. `completedAt` is when a finished turn ended, or its latest row so far.
  *
  * Only top-level rows are inspected (nested `children` / `childRows` are never
- * traversed), subagent and suppressed rows are filtered out, and turns whose
- * status is `"error"`, `"interrupted"`, or `"pending"` are excluded.
+ * traversed), and subagent and suppressed rows are filtered out.
  */
-export function extractCompletedTimelineTurns(
-  timeline: TimelineSnapshotLike,
-): CompletedTimelineTurn[] {
+export function extractTimelineTurns(timeline: TimelineSnapshotLike): TimelineTurn[] {
   const ordered = timeline.rows
     .map((row, index) => ({ row, index }))
     .sort(
@@ -307,11 +285,40 @@ export function extractCompletedTimelineTurns(
     applyRowToTurn(group, row);
   }
 
-  return finalizeCompletedTurns(
-    groups,
-    collectActiveTurnIds(timeline),
-    timeline.activeThinking != null,
-  );
+  if (timeline.activeThinking != null) {
+    const last = groups.at(-1);
+    if (last !== undefined && !last.hasSummaryTurnRow) last.status = "pending";
+  }
+  const activeTurnIds = collectActiveTurnIds(timeline);
+  return groups.flatMap((group): TimelineTurn[] => {
+    if (!group.hasAgentActivity) return [];
+    const completedAt = group.completedAt ?? group.latestCreatedAt;
+    if (!Number.isFinite(completedAt) || !Number.isFinite(group.startedAt)) return [];
+    return [
+      {
+        turnId: group.turnId,
+        status: activeTurnIds.has(group.turnId) ? "pending" : group.status,
+        startedAt: group.startedAt,
+        completedAt,
+        terminalMessage: group.terminalMessage,
+      },
+    ];
+  });
+}
+
+/**
+ * Extracts completed top-level Captain turns in chronological order from BB's
+ * rendered timeline (`bb.sdk.threads.timeline`).
+ *
+ * Only top-level rows are inspected (nested `children` / `childRows` are never
+ * traversed), subagent and suppressed rows are filtered out, and turns whose
+ * status is `"error"`, `"interrupted"`, or `"pending"` are excluded.
+ */
+export function extractCompletedTimelineTurns(
+  timeline: TimelineSnapshotLike,
+  turns: readonly TimelineTurn[] = extractTimelineTurns(timeline),
+): CompletedTimelineTurn[] {
+  return turns.flatMap(({ status, ...turn }) => (status === "completed" ? [turn] : []));
 }
 
 /**

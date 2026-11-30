@@ -78,7 +78,7 @@ export type HealthItem = {
 export const NOTE_KINDS = ["answer", "result", "blocker"] as const;
 export type NoteKind = (typeof NOTE_KINDS)[number];
 /** Notes that only inform: they leave the banner on their own (see `noteExpiresAt`). */
-export const INFORM_KINDS: ReadonlySet<NoteKind> = new Set(["answer", "result"]);
+const INFORM_KINDS: ReadonlySet<NoteKind> = new Set(["answer", "result"]);
 /** An informing note leaves the banner this long after it was posted… */
 export const NOTE_TTL_MS = 24 * 60 * 60_000;
 /** …or this long after the user first saw it, whichever comes first. */
@@ -194,24 +194,29 @@ export function nextWake(items: readonly QueueItem[], now: number): number | nul
 
 /**
  * The tabs the banner shows: every item that is not a note, then the first
- * `limit` notes unless `expanded`, plus the selected note wherever it sits.
- * `hidden` is how many notes the `+N more` chip stands for.
+ * `NOTE_TAB_LIMIT` notes unless `expanded`, plus the selected note wherever it
+ * sits. `hidden` is how many notes the `+N more` chip stands for; `notes` is
+ * how many there are in all.
  */
 export function collapseNotes(
   items: readonly QueueItem[],
-  options: { expanded: boolean; selected?: string | null; limit?: number },
-): { shown: QueueItem[]; hidden: number } {
-  const limit = options.limit ?? NOTE_TAB_LIMIT;
-  if (options.expanded) return { shown: [...items], hidden: 0 };
-  let notes = 0;
+  options: { expanded: boolean; selected?: string | null },
+): { shown: QueueItem[]; hidden: number; notes: number } {
+  const notes = items.filter(isNote).length;
+  if (options.expanded) return { shown: [...items], hidden: 0, notes };
+  let seen = 0;
   const shown = items.filter((item) => {
     if (item.kind !== "note") return true;
-    notes += 1;
-    return notes <= limit || item.key === options.selected;
+    seen += 1;
+    return seen <= NOTE_TAB_LIMIT || item.key === options.selected;
   });
-  return { shown, hidden: items.length - shown.length };
+  return { shown, hidden: items.length - shown.length, notes };
 }
 
+/** Whether an item needs the user: everything but answer and result notes, which inform. */
+export function needsUser(item: QueueItem): boolean {
+  return item.kind !== "note" || item.noteKind === "blocker";
+}
 /** `2h`, `40m`: an item's age. */
 export function age(now: number, since: number): string {
   const seconds = Math.max(0, Math.floor((now - since) / 1000));

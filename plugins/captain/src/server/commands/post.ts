@@ -23,7 +23,7 @@ export function postCommand(deps: CommandDeps) {
         values: NOTE_KINDS,
         required: true,
         description:
-          "answer (to the user's question), result (finished work) or blocker (stopped, nothing to click). Answers and results leave the banner 24 hours after posting or 1 hour after the user sees them; a blocker stays until dismissed or cleared",
+          "answer (to the user's question), result (finished work) or blocker (stopped, nothing to click). Answers and results leave the banner 24 hours after posting or 1 hour after the user opens them; a blocker stays until dismissed or cleared. Posting a line still on the banner again updates its detail",
       },
       task: {
         type: "string",
@@ -77,10 +77,13 @@ export function postClearCommand(deps: CommandDeps) {
       const json = input.options.json;
       return guard("captain post clear", json, async () => {
         const { captain } = await actingFor(deps, ctx, { captain: input.options.captain });
-        const before = deps.notes.note(input.positionals.id.trim().toLowerCase());
-        const note = dismissNote(deps, captain.threadId, input.positionals.id, "captain");
-        const state = before?.dismissedAt == null ? "cleared" : "already-gone";
-        return render([noteCliItem(note, state)], json);
+        const { note, changed } = dismissNote(
+          deps,
+          captain.threadId,
+          input.positionals.id,
+          "captain",
+        );
+        return render([noteCliItem(note, changed ? "cleared" : "already-gone")], json);
       });
     },
   });
