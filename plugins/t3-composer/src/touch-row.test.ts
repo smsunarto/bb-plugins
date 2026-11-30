@@ -5,46 +5,82 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-function coarseRules(): CSSStyleRule[] {
+/** A style rule and the at-rule preludes around it, outermost first, such as
+ * `["@media (pointer: coarse)", "@container t3-composer (max-width: 340px)"]`. */
+interface ScopedRule {
+  readonly rule: CSSStyleRule;
+  readonly scope: readonly string[];
+}
+
+let parsed: ScopedRule[] | undefined;
+
+/** Every style rule in app.css, however deeply its grouping rules nest. */
+function allRules(): ScopedRule[] {
+  if (parsed) return parsed;
   const style = document.createElement("style");
   style.textContent = readFileSync(join(__dirname, "../app.css"), "utf8");
   document.head.append(style);
-  const out: CSSStyleRule[] = [];
-  for (const rule of style.sheet!.cssRules) {
-    if (rule instanceof CSSMediaRule && rule.media.mediaText === "(pointer: coarse)") {
-      for (const inner of rule.cssRules) if (inner instanceof CSSStyleRule) out.push(inner);
+  const out: ScopedRule[] = [];
+  const walk = (rules: CSSRuleList, scope: readonly string[]) => {
+    for (const rule of rules) {
+      if (rule instanceof CSSStyleRule) out.push({ rule, scope });
+      // @media, @container, @supports and @layer blocks all hold `cssRules`.
+      else if ("cssRules" in rule) {
+        const prelude = rule.cssText.slice(0, rule.cssText.indexOf("{")).trim();
+        walk((rule as CSSGroupingRule).cssRules, [...scope, prelude]);
+      }
+    }
+  };
+  walk(style.sheet!.cssRules, []);
+  style.remove();
+  parsed = out;
+  return out;
+}
+
+/** The style rules whose at-rule scope is exactly `scope`. */
+function rulesIn(...scope: string[]): CSSStyleRule[] {
+  return allRules()
+    .filter((entry) => entry.scope.join("\n") === scope.join("\n"))
+    .map((entry) => entry.rule);
+}
+
+const COARSE = "@media (pointer: coarse)";
+const coarseRules = () => rulesIn(COARSE);
+const containerRules = (condition: string) => rulesIn(`@container ${condition}`);
+const topLevelRules = () => rulesIn();
+
+const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/** A selector list's members, split at its top-level commas only. */
+function selectorMembers(selectorText: string): string[] {
+  const members: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < selectorText.length; i++) {
+    const char = selectorText[i];
+    if (char === "(" || char === "[") depth++;
+    else if (char === ")" || char === "]") depth--;
+    else if (char === "," && depth === 0) {
+      members.push(normalize(selectorText.slice(start, i)));
+      start = i + 1;
     }
   }
-  style.remove();
-  return out;
+  members.push(normalize(selectorText.slice(start)));
+  return members;
 }
 
-/** The style rules inside `@container <condition>` blocks. */
-function containerRules(condition: string): CSSStyleRule[] {
-  const style = document.createElement("style");
-  style.textContent = readFileSync(join(__dirname, "../app.css"), "utf8");
-  document.head.append(style);
-  const out: CSSStyleRule[] = [];
-  for (const rule of style.sheet!.cssRules) {
-    // jsdom parses `@container` but exposes no CSSContainerRule global to test against.
-    if (!rule.cssText.startsWith("@container")) continue;
-    const container = rule as CSSGroupingRule & { conditionText: string };
-    if (container.conditionText !== condition) continue;
-    for (const inner of container.cssRules) if (inner instanceof CSSStyleRule) out.push(inner);
+/** The arguments of each `:has(…)` in `selector`, nested ones included. */
+function hasArguments(selector: string): string[] {
+  const out: string[] = [];
+  for (let at = selector.indexOf(":has("); at !== -1; at = selector.indexOf(":has(", at + 1)) {
+    let depth = 1;
+    let i = at + ":has(".length;
+    for (; i < selector.length && depth > 0; i++) {
+      if (selector[i] === "(") depth++;
+      else if (selector[i] === ")") depth--;
+    }
+    out.push(selector.slice(at + ":has(".length, i - 1));
   }
-  style.remove();
-  return out;
-}
-
-function topLevelRules(): CSSStyleRule[] {
-  const style = document.createElement("style");
-  style.textContent = readFileSync(join(__dirname, "../app.css"), "utf8");
-  document.head.append(style);
-  const out: CSSStyleRule[] = [];
-  for (const rule of style.sheet!.cssRules) {
-    if (rule instanceof CSSStyleRule) out.push(rule);
-  }
-  style.remove();
   return out;
 }
 
@@ -57,12 +93,11 @@ function declaredIn(rules: CSSStyleRule[], selectors: string[], property: string
   return matching.at(-1)?.style.getPropertyValue(property) ?? "";
 }
 
-/** The value the last rule whose whole selector is exactly `selector` declares for `property`. */
+/** The value the last rule with `selector` as one member of its selector list declares. */
 function declaredExactly(rules: CSSStyleRule[], selector: string, property: string): string {
-  const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
   const matching = rules.filter(
     (rule) =>
-      normalize(rule.selectorText) === normalize(selector) &&
+      selectorMembers(rule.selectorText).includes(normalize(selector)) &&
       rule.style.getPropertyValue(property) !== "",
   );
   return matching.at(-1)?.style.getPropertyValue(property) ?? "";
@@ -100,7 +135,29 @@ describe("the action row on touch screens", () => {
     const model = ["button[data-t3-model-picker-trigger]"];
     expect(declared(model, "min-width")).toBe("64px");
     expect(declared(model, "max-width")).toBe("200px");
-    expect(declared(model, "flex-shrink")).toBe("1");
+  });
+
+  it("truncates the effort word only after the model name reaches its floor", () => {
+    const controls = "[data-t3-composer][data-promptbox] [data-t3-composer-controls]";
+    const rules = topLevelRules();
+    // A factor below 1 would apply only that share of the overflow to effort, so it would
+    // still overlap the permission pill.
+    expect(
+      declaredExactly(rules, `${controls} button[data-t3-model-picker-trigger]`, "flex-shrink"),
+    ).toBe("100000");
+    expect(
+      declaredExactly(rules, `${controls} button[data-t3-traits-trigger]`, "flex-shrink"),
+    ).toBe("1");
+    // Fine pointers floor it at the glyph-only pill's own 28px; touch keeps its 44px target.
+    expect(declaredExactly(rules, `${controls} button[data-t3-traits-trigger]`, "min-width")).toBe(
+      "28px",
+    );
+    expect(
+      declaredExactly(coarseRules(), `${controls} button[data-t3-traits-trigger]`, "min-width"),
+    ).toBe("44px");
+    // No touch rule outranks either factor.
+    expect(declared(["button[data-t3-model-picker-trigger]"], "flex-shrink")).toBe("");
+    expect(declared(["button[data-t3-traits-trigger]"], "flex-shrink")).toBe("");
   });
 
   it("keeps the row on one line", () => {
@@ -115,25 +172,33 @@ describe("the action row on touch screens", () => {
     expect(declared(pill, "height")).toBe("40px");
   });
 
-  it("keeps the fine-pointer action row single-line while the Tab hint shows", () => {
-    const rules = containerRules("t3-composer (width > 320px)");
-    const row =
+  it("keeps the fine-pointer action row single-line exactly where the Tab hint shows", () => {
+    const tab =
       '[data-t3-composer][data-promptbox] [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]';
-    expect(declaredExactly(rules, row, "flex-wrap")).toBe("nowrap");
-    expect(
-      declaredExactly(
-        rules,
-        `${row} > [data-promptbox-expanded-only][data-promptbox-standard-actions]`,
-        "flex-wrap",
-      ),
-    ).toBe("nowrap");
-    expect(
-      declaredExactly(
-        rules,
-        `${row} [data-t3-composer-controls] button[data-t3-model-picker-trigger]`,
-        "min-width",
-      ),
-    ).toBe("48px");
+    const plainRow = `${tab}:not( :has([data-t3-traits-trigger] > :is([data-t3-traits-speed], [data-t3-traits-agent-switch])) )`;
+    // Above 340px for rows without effort glyphs, above 376px for every row: the inverse
+    // of where the hint hides (next test), so a hidden hint leaves the row as it was.
+    for (const [condition, row] of [
+      ["t3-composer (width > 340px)", plainRow],
+      ["t3-composer (width > 376px)", tab],
+    ] as const) {
+      const rules = containerRules(condition);
+      expect(declaredExactly(rules, row, "flex-wrap")).toBe("nowrap");
+      expect(
+        declaredExactly(
+          rules,
+          `${row} > [data-promptbox-expanded-only][data-promptbox-standard-actions]`,
+          "flex-wrap",
+        ),
+      ).toBe("nowrap");
+      expect(
+        declaredExactly(
+          rules,
+          `${row} [data-t3-composer-controls] button[data-t3-model-picker-trigger]`,
+          "min-width",
+        ),
+      ).toBe("48px");
+    }
     expect(
       declaredExactly(
         topLevelRules(),
@@ -144,30 +209,68 @@ describe("the action row on touch screens", () => {
   });
 
   it("hides the Tab hint, rather than reflowing the row, in composers too narrow for one line", () => {
-    const narrow = containerRules("t3-composer (max-width: 320px)");
+    const hint = '[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept="tab"]';
+    // The hint hides exactly where the one-line rules stop, so no width gets both or neither.
+    expect(declaredExactly(containerRules("t3-composer (max-width: 340px)"), hint, "display")).toBe(
+      "none",
+    );
+    // Fast and Daybreak glyphs widen the effort pill, so the hint gives way sooner beside them.
     expect(
       declaredExactly(
-        narrow,
-        '[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept="tab"]',
+        containerRules("t3-composer (max-width: 376px)"),
+        '[data-t3-composer][data-promptbox] [data-promptbox-action-row]:has( [data-t3-traits-trigger] > :is([data-t3-traits-speed], [data-t3-traits-agent-switch]) ) [data-prompt-suggestion-accept="tab"]',
         "display",
       ),
     ).toBe("none");
   });
 
-  it("leaves touch screens' 64px model floor and Use button to the coarse rules", () => {
-    // No rule outside the coarse block that keys on the offered row reaches touch screens.
-    const offered = [
-      ...topLevelRules(),
-      ...containerRules("t3-composer (width > 320px)"),
-      ...containerRules("t3-composer (max-width: 320px)"),
-    ].filter((rule) => rule.selectorText.includes("data-prompt-suggestion-offered"));
-    expect(offered).toHaveLength(3);
-    for (const rule of offered) {
-      expect(rule.selectorText).not.toContain(":has(");
-      expect(rule.selectorText).toContain('[data-prompt-suggestion-offered="tab"]');
-    }
+  it("narrows touch screens' Use button on the narrowest phones instead of hiding it", () => {
     expect(
-      topLevelRules().some((rule) => rule.selectorText.includes("data-prompt-suggestion-offered")),
+      declaredExactly(
+        rulesIn(COARSE, "@container t3-composer (max-width: 340px)"),
+        '[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept="tap"] [data-prompt-suggestion-accept-pill]',
+        "padding",
+      ),
+    ).toBe("0 6px");
+    expect(
+      allRules().some(
+        ({ rule }) =>
+          rule.selectorText.includes('[data-prompt-suggestion-accept="tap"]') &&
+          rule.style.getPropertyValue("display") === "none",
+      ),
     ).toBe(false);
+  });
+
+  it("leaves touch screens' 64px model floor and Use button to the coarse rules", () => {
+    const model =
+      "[data-t3-composer][data-promptbox] [data-t3-composer-controls] button[data-t3-model-picker-trigger]";
+    expect(declaredExactly(coarseRules(), model, "min-width")).toBe("64px");
+    // The walk reaches rules nested in a grouping rule inside another.
+    expect(
+      declaredExactly(
+        rulesIn(COARSE, "@container t3-composer (max-width: 340px)"),
+        model,
+        "min-width",
+      ),
+    ).toBe("48px");
+
+    // Every rule keyed on an offered suggestion, at any depth, is for fine pointers only:
+    // touch rows are marked "tap", and only the Tab hint is marked "tab".
+    const keyed = allRules().flatMap(({ rule }) =>
+      selectorMembers(rule.selectorText).filter(
+        (member) =>
+          member.includes("data-prompt-suggestion-offered") ||
+          hasArguments(member).some((argument) =>
+            argument.includes("data-prompt-suggestion-accept"),
+          ),
+      ),
+    );
+    expect(keyed.length).toBeGreaterThan(0);
+    for (const member of keyed) {
+      expect(member).not.toMatch(/\[data-prompt-suggestion-offered(?!="tab"\])/);
+      for (const argument of hasArguments(member)) {
+        expect(argument).not.toMatch(/\[data-prompt-suggestion-accept(?!="tab"\])/);
+      }
+    }
   });
 });

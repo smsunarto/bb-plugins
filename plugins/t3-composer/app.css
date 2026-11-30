@@ -217,7 +217,6 @@
 /* Accept hint beside Send while a ghost prompt suggestion is shown. The outer
    button stays rectangular for corner hit-testing; the inner span paints the pill. */
 [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept] {
-  flex-shrink: 0;
   height: 28px;
   min-height: 28px;
   padding: 0;
@@ -702,14 +701,39 @@
 }
 
 /* While a fine pointer's Tab hint shows, keep the action row on one line and let the
-   model label truncate, so an arriving suggestion never changes the composer's height.
+   model label truncate, so the hint never adds a row. The hint shows only where the row
+   would be one line without it: above 340px, or above 376px once the effort pill carries
+   Fast or Daybreak glyphs (up to 28px more). Both hold the widest labels, "Extra High"
+   beside "Edits", plus a 4px gap for one empty plugin action (Agentation's anchor), with
+   3px to spare. Where the hint hides these rules lapse too, so the row lays out as with
+   no suggestion; Tab still accepts.
    PromptBoxToolbar marks the row "tab" only for fine pointers; touch keeps its own rules. */
-@container t3-composer (width > 320px) {
+@container t3-composer (width > 340px) {
   [data-t3-composer][data-promptbox]
-    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"] {
+    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]:not(
+      :has([data-t3-traits-trigger] > :is([data-t3-traits-speed], [data-t3-traits-agent-switch]))
+    ),
+  [data-t3-composer][data-promptbox]
+    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]:not(
+      :has([data-t3-traits-trigger] > :is([data-t3-traits-speed], [data-t3-traits-agent-switch]))
+    )
+    > [data-promptbox-expanded-only][data-promptbox-standard-actions] {
     flex-wrap: nowrap;
   }
 
+  [data-t3-composer][data-promptbox]
+    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]:not(
+      :has([data-t3-traits-trigger] > :is([data-t3-traits-speed], [data-t3-traits-agent-switch]))
+    )
+    [data-t3-composer-controls]
+    button[data-t3-model-picker-trigger] {
+    min-width: 48px;
+  }
+}
+
+@container t3-composer (width > 376px) {
+  [data-t3-composer][data-promptbox]
+    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"],
   [data-t3-composer][data-promptbox]
     [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]
     > [data-promptbox-expanded-only][data-promptbox-standard-actions] {
@@ -724,13 +748,38 @@
   }
 }
 
-/* Narrower, wide labels such as "Extra High" can already wrap the row: one line would
-   collapse it and overlap effort with permission, and the hint alone would add a row.
-   The hint gives way instead; Tab still accepts. */
-@container t3-composer (max-width: 320px) {
+@container t3-composer (max-width: 340px) {
   [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept="tab"] {
     display: none;
   }
+}
+
+@container t3-composer (max-width: 376px) {
+  [data-t3-composer][data-promptbox]
+    [data-promptbox-action-row]:has(
+      [data-t3-traits-trigger] > :is([data-t3-traits-speed], [data-t3-traits-agent-switch])
+    )
+    [data-prompt-suggestion-accept="tab"] {
+    display: none;
+  }
+}
+
+/* Once the model name is at its floor, the effort word truncates rather than running
+   into the permission pill. The model's far larger shrink factor makes it give way first,
+   leaving effort under 1/64px of the shortfall, so no stray ellipsis; at 1000 it lost
+   enough to show one. Effort keeps 1, since below 1 flexbox would apply only that share
+   of the overflow to it once it is the last item still shrinking. */
+[data-t3-composer][data-promptbox]
+  [data-t3-composer-controls]
+  button[data-t3-model-picker-trigger] {
+  flex-shrink: 100000;
+}
+
+/* Its floor is the glyph-only pill's own width, so no pill grows; touch screens raise it
+   to their 44px target. */
+[data-t3-composer][data-promptbox] [data-t3-composer-controls] button[data-t3-traits-trigger] {
+  min-width: 28px;
+  flex-shrink: 1;
 }
 
 /* On the narrowest phones the name alone identifies the model. */
@@ -1019,8 +1068,9 @@
   /* The model, effort and permission pills. Each is at least a 44px target, and its 8px
      padding puts 16px between neighbouring labels, with no gap, so the shortest labels
      ("Full", "Low") centre in 44px within 2px of that spacing. Effort and permission fit
-     their longest labels ("Extra High" with both glyphs, "Approve for me") and never shrink;
-     the model name takes what is left and truncates only once the row is full. */
+     their longest labels ("Extra High" with both glyphs, "Approve for me"); the model name
+     takes what is left and truncates once the row is full. Only past the model's floor
+     does the effort word truncate (see the shrink factors above the coarse rules). */
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
   [data-t3-composer][data-promptbox] [data-t3-permission] button {
     min-width: 44px;
@@ -1038,7 +1088,10 @@
     button[data-t3-model-picker-trigger] {
     min-width: 64px;
     max-width: 200px;
-    flex-shrink: 1;
+  }
+
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] button[data-t3-traits-trigger] {
+    min-width: 44px;
   }
 
   /* The pills' padding separates them, and + from the model, as the circles' 2px inset
@@ -1121,6 +1174,14 @@
       [data-t3-composer-controls]
       button[data-t3-model-picker-trigger] {
       min-width: 48px;
+    }
+
+    /* Use is the only way to accept on touch, so it stays and narrows to its 44px target.
+       Six 44px targets then fit a 320px phone's row, with the effort word truncated. */
+    [data-t3-composer][data-promptbox]
+      [data-prompt-suggestion-accept="tap"]
+      [data-prompt-suggestion-accept-pill] {
+      padding: 0 6px;
     }
   }
 }
