@@ -83,6 +83,26 @@ function asUserOnly<T>(caller: { kind: string }, verb: string, run: () => T): T 
   }
 }
 
+/** The banner's note reads and writes. */
+function noteHandlers(deps: CommandDeps) {
+  return {
+    notes: ({ captainId }: { captainId: string }) => ({
+      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null),
+    }),
+    dismissNote: (
+      { captainId, noteId }: { captainId: string; noteId: string },
+      { experimental_caller: caller }: { experimental_caller: { kind: string } },
+    ) =>
+      asUserOnly(caller, "dismiss", () => ({
+        dismissedAt: dismissNote(deps, captainId, noteId, "user").dismissedAt ?? deps.now(),
+      })),
+    seeNote: (
+      { captainId, noteId }: { captainId: string; noteId: string },
+      { experimental_caller: caller }: { experimental_caller: { kind: string } },
+    ) => asUserOnly(caller, "see", () => ({ seenAt: seeNote(deps, captainId, noteId).seenAt })),
+  };
+}
+
 export function registerRpc(
   deps: CommandDeps,
   crewPollMs: number = CREW_POLL_MS,
@@ -126,15 +146,7 @@ export function registerRpc(
       projectIds: [...new Set(deps.store.liveCaptains().map((captain) => captain.homeProjectId))],
     }),
     asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
-    notes: ({ captainId }) => ({
-      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null),
-    }),
-    dismissNote: ({ captainId, noteId }, { experimental_caller: caller }) =>
-      asUserOnly(caller, "dismiss", () => ({
-        dismissedAt: dismissNote(deps, captainId, noteId, "user").dismissedAt ?? deps.now(),
-      })),
-    seeNote: ({ captainId, noteId }, { experimental_caller: caller }) =>
-      asUserOnly(caller, "see", () => ({ seenAt: seeNote(deps, captainId, noteId).seenAt })),
+    ...noteHandlers(deps),
     crew: async ({ captainId }) => {
       live(captainId);
       return { items: await crewItems(deps, captainId, readCrew) };
@@ -382,6 +394,7 @@ async function watchTasks(
         (error) => {
           recovery = undefined;
           if (!signal.aborted && error === null) crewRecovered(captainId);
+          return undefined;
         },
         () => {
           recovery = undefined;
