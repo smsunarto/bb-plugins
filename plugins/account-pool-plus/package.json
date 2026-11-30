@@ -20,7 +20,11 @@
     "name": "Account Pooler+",
     "description": "Routes Claude and Codex API traffic and Antigravity (Gemini) OAuth profiles across provider account pools.",
     "branding": {
-      "icon": "Layers"
+      "icon": "./assets/icon.svg",
+      "logo": {
+        "light": "./assets/logo.svg",
+        "dark": "./assets/logo-dark.svg"
+      }
     },
     "server": "./src/server.ts",
     "host": "./src/host.ts",
@@ -34,6 +38,7 @@
     "dist/*.css",
     "dist/*.json",
     "dist/*.map",
+    "assets/",
     "skills/",
     "src/",
     "!src/**/*.test.ts",
