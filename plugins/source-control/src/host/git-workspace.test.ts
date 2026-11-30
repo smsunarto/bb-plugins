@@ -376,6 +376,13 @@ test("a branch GitButler's metadata records is not changed from a plain checkout
   await writeFile(join(storage, "virtual_branches.toml"), metadata(name));
   await expect(push()).rejects.toThrow("recorded in GitButler metadata");
   expect(git(remote, "for-each-ref", "--format=%(refname)", `refs/heads/${name}`).trim()).toBe("");
+  // Before an agent pushes it, its upstream may still be pointed at its own name: config only.
+  git(isolated, "branch", "--quiet", "--set-upstream-to=origin/main", name);
+  expect(await act({ kind: "track", branch: name })).toEqual({ status: "done" });
+  expect(git(isolated, "config", "--get", `branch.${name}.merge`).trim()).toBe(
+    `refs/heads/${name}`,
+  );
+  expect(ref(isolated, name)).toBe(tip);
   // Another branch's record does not hold this one back.
   await writeFile(join(storage, "virtual_branches.toml"), metadata("scott/other"));
   expect(await push()).toEqual({ status: "done" });

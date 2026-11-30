@@ -554,7 +554,8 @@ export async function runGitWrite(
   if (action.kind !== "pull" && action.branch !== before.branch)
     throw new CommandFailedError(`${action.branch} is no longer checked out here.`);
   await idle(before.path, signal);
-  await notApplied(before, before.branch, signal);
+  // `track` writes only the branch's upstream config, which GitButler's workspace shares, never its ref.
+  if (action.kind !== "track") await notApplied(before, before.branch, signal);
   switch (action.kind) {
     case "push":
       return push(action, before, signal);
