@@ -582,6 +582,51 @@ describe("T3 Code model picker", () => {
     }
   });
 
+  it("leaves Enter to an input method composing in the search box", async () => {
+    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
+    try {
+      const search = await openModelPicker(slot);
+      fireEvent.change(search, { target: { value: "luna" } });
+      expect(await slot.findByText("GPT-6-Luna")).toBeTruthy();
+      expect(fireEvent.keyDown(search, { key: "Enter", keyCode: 229 })).toBe(true);
+      expect(fireEvent.keyDown(search, { key: "Enter", isComposing: true })).toBe(true);
+      expect(slot.composer.selections).toHaveLength(0);
+      fireEvent.keyDown(search, { key: "Enter" });
+      await waitFor(() =>
+        expect(slot.composer.selections.at(-1)).toMatchObject({ model: "gpt-6-luna" }),
+      );
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("does not cycle the model while an input method composes", async () => {
+    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
+    try {
+      await slot.findByRole("button", { name: "Effort: High" });
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
+      );
+      const editor = document.activeElement as HTMLElement;
+      // BB's bindings load asynchronously; a working shortcut proves they have.
+      await waitFor(() => {
+        fireEvent.keyDown(editor, { key: "ArrowUp", ctrlKey: true, altKey: true });
+        expect(slot.composer.selections.at(-1)).toMatchObject({ reasoningLevel: "max" });
+      });
+      const picks = slot.composer.selections.length;
+      const cycleDown = { key: "ArrowDown", ctrlKey: true, altKey: true };
+      fireEvent.keyDown(editor, { ...cycleDown, keyCode: 229 });
+      fireEvent.keyDown(editor, { ...cycleDown, isComposing: true });
+      expect(slot.composer.selections).toHaveLength(picks);
+      fireEvent.keyDown(editor, cycleDown);
+      await waitFor(() =>
+        expect(slot.composer.selections.at(-1)).toMatchObject({ reasoningLevel: "high" }),
+      );
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
   it("exposes the list as a combobox whose highlight screen readers follow", async () => {
     const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
     try {
@@ -768,6 +813,37 @@ describe("T3 Code model picker", () => {
     }
   });
 
+  it("leaves Enter on a phone sheet's focused row to a composing input method", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as unknown as typeof window.matchMedia;
+    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
+    try {
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
+      );
+      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
+      const row = await slot.findByRole("option", { name: /Sonnet 5\.5/ });
+      row.focus();
+      expect(fireEvent.keyDown(row, { key: "Enter", keyCode: 229 })).toBe(true);
+      expect(fireEvent.keyDown(row, { key: "Enter", isComposing: true })).toBe(true);
+      expect(slot.composer.selections).toHaveLength(0);
+      fireEvent.keyDown(row, { key: "Enter" });
+      await waitFor(() =>
+        expect(slot.composer.selections.at(-1)).toMatchObject({ model: "claude-sonnet-5-5" }),
+      );
+    } finally {
+      slot.lifecycle.unmount();
+      window.matchMedia = original;
+    }
+  });
+});
+
+describe("T3 Code effort, Daybreak and fallback pickers", () => {
   it("sets effort from the effort panel", async () => {
     // jsdom has no PointerEvent, and Radix opens menus on a primary-button pointerdown.
     window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;

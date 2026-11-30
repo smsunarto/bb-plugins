@@ -217,10 +217,7 @@
 /* Accept hint beside Send while a ghost prompt suggestion is shown. The outer
    button stays rectangular for corner hit-testing; the inner span paints the pill. */
 [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept] {
-  display: inline-flex;
   flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
   height: 28px;
   min-height: 28px;
   padding: 0;
@@ -228,10 +225,6 @@
   border-radius: 2px;
   background-color: transparent;
   box-shadow: none;
-}
-
-[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept]:hover {
-  background-color: transparent;
 }
 
 [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept-pill] {
@@ -708,36 +701,25 @@
   }
 }
 
-/* While the prompt-suggestion accept control shows, keep the fine-pointer action
-   row on one line and let the model label truncate so the composer never changes height. */
+/* While a fine pointer's Tab hint shows, keep the action row on one line and let the
+   model label truncate, so an arriving suggestion never changes the composer's height.
+   PromptBoxToolbar marks the row "tab" only for fine pointers; touch keeps its own rules. */
 [data-t3-composer][data-promptbox]
-  [data-promptbox-action-row]:has([data-prompt-suggestion-accept]) {
+  [data-promptbox-action-row][data-prompt-suggestion-offered="tab"] {
   flex-wrap: nowrap;
 }
 
 [data-t3-composer][data-promptbox]
-  [data-promptbox-action-row]:has([data-prompt-suggestion-accept])
+  [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]
   > [data-promptbox-expanded-only][data-promptbox-standard-actions] {
   flex-wrap: nowrap;
 }
 
 [data-t3-composer][data-promptbox]
-  [data-promptbox-action-row]:has([data-prompt-suggestion-accept])
+  [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]
   [data-t3-composer-controls]
   button[data-t3-model-picker-trigger] {
   min-width: 48px;
-  flex-shrink: 1;
-}
-
-[data-t3-composer][data-promptbox]
-  [data-promptbox-action-row]:has([data-prompt-suggestion-accept])
-  [data-t3-composer-controls]
-  button[data-t3-traits-trigger],
-[data-t3-composer][data-promptbox]
-  [data-promptbox-action-row]:has([data-prompt-suggestion-accept])
-  [data-t3-permission]
-  button {
-  flex-shrink: 0;
 }
 
 /* On the narrowest phones the name alone identifies the model. */

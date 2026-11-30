@@ -40,6 +40,17 @@ function declaredIn(rules: CSSStyleRule[], selectors: string[], property: string
   return matching.at(-1)?.style.getPropertyValue(property) ?? "";
 }
 
+/** The value the last rule whose whole selector is exactly `selector` declares for `property`. */
+function declaredExactly(rules: CSSStyleRule[], selector: string, property: string): string {
+  const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+  const matching = rules.filter(
+    (rule) =>
+      normalize(rule.selectorText) === normalize(selector) &&
+      rule.style.getPropertyValue(property) !== "",
+  );
+  return matching.at(-1)?.style.getPropertyValue(property) ?? "";
+}
+
 /** The value the last touch-screen rule naming every `selectors` declares for `property`. */
 function declared(selectors: string[], property: string): string {
   return declaredIn(coarseRules(), selectors, property);
@@ -87,35 +98,47 @@ describe("the action row on touch screens", () => {
     expect(declared(pill, "height")).toBe("40px");
   });
 
-  it("keeps the fine-pointer action row single-line while the accept control shows", () => {
+  it("keeps the fine-pointer action row single-line while the Tab hint shows", () => {
     const rules = topLevelRules();
+    const row =
+      '[data-t3-composer][data-promptbox] [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]';
+    expect(declaredExactly(rules, row, "flex-wrap")).toBe("nowrap");
     expect(
-      declaredIn(
+      declaredExactly(
         rules,
-        ["[data-promptbox-action-row]:has([data-prompt-suggestion-accept])"],
+        `${row} > [data-promptbox-expanded-only][data-promptbox-standard-actions]`,
         "flex-wrap",
       ),
     ).toBe("nowrap");
     expect(
-      declaredIn(
+      declaredExactly(
         rules,
-        [
-          "[data-promptbox-action-row]:has([data-prompt-suggestion-accept])",
-          "[data-promptbox-expanded-only][data-promptbox-standard-actions]",
-        ],
-        "flex-wrap",
-      ),
-    ).toBe("nowrap");
-    expect(
-      declaredIn(
-        rules,
-        [
-          "[data-promptbox-action-row]:has([data-prompt-suggestion-accept])",
-          "button[data-t3-model-picker-trigger]",
-        ],
+        `${row} [data-t3-composer-controls] button[data-t3-model-picker-trigger]`,
         "min-width",
       ),
     ).toBe("48px");
-    expect(declaredIn(rules, ["[data-prompt-suggestion-accept]"], "height")).toBe("28px");
+    expect(
+      declaredExactly(
+        rules,
+        "[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept]",
+        "height",
+      ),
+    ).toBe("28px");
+  });
+
+  it("leaves touch screens' 64px model floor to the coarse rules", () => {
+    // Every rule that sets the model's min-width outside the coarse block is fine-pointer only.
+    const fine = topLevelRules().filter(
+      (rule) =>
+        rule.selectorText.includes("data-prompt-suggestion-offered") ||
+        rule.selectorText.includes("data-prompt-suggestion-accept"),
+    );
+    expect(fine.length).toBeGreaterThan(0);
+    for (const rule of fine) {
+      expect(rule.selectorText).not.toContain(":has(");
+      if (rule.selectorText.includes("data-prompt-suggestion-offered")) {
+        expect(rule.selectorText).toContain('[data-prompt-suggestion-offered="tab"]');
+      }
+    }
   });
 });
