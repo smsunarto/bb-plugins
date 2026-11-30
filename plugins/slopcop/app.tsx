@@ -9,6 +9,8 @@ import {
 import { toast } from "sonner";
 import type { rpcContract } from "./server";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Button } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { Input } from "@bb-plugins/ui/input";
@@ -27,13 +29,17 @@ import { Textarea } from "@bb-plugins/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { ExecutionSettings } from "./execution-settings";
 import {
+  DRAFT_ERROR_FIELDS,
   draftFromRule,
   draftToRuleInput,
   excludedAuthorsValidationError,
   isDraftDirty,
   listensForPullRequests,
   usesKeywordTrigger,
+  validateDraft,
   type ConditionView,
+  type DraftErrorField,
+  type DraftErrors,
   type RuleDraft,
   type RuleView,
 } from "./lib/rule-draft";
@@ -63,17 +69,19 @@ function keyedItems<T>(
   });
 }
 
+/** Card chip text for a PR-author trust level, worded as the editor's options are. */
 const TRUST_LABEL: Record<string, string> = {
   org_members: "organization members only",
-  write_access: "trusted authors only",
-  past_contributors: "+ past contributors",
+  write_access: "write access only",
+  past_contributors: "write access + past contributors",
   anyone: "any author",
 };
 
+// In-progress runs share the neutral tone; a shadow review keeps the accent.
 const STATUS_TONE: Record<RunStatus, string> = {
   commented: "text-success-foreground bg-success/15",
   shadowed: "text-timeline-accent bg-timeline-accent/15",
-  reviewing: "text-timeline-accent bg-timeline-accent/15",
+  reviewing: "text-muted-foreground bg-surface-recessed",
   dispatched: "text-muted-foreground bg-surface-recessed",
   commented_partial: "text-warning-text bg-surface-attention",
   commented_unmarked: "text-warning-text bg-surface-attention",
@@ -81,6 +89,19 @@ const STATUS_TONE: Record<RunStatus, string> = {
   no_comment: "text-warning-text bg-surface-attention",
   skipped: "text-muted-foreground bg-surface-recessed",
   failed: "text-destructive-text bg-surface-destructive",
+};
+
+const STATUS_LABEL: Record<RunStatus, string> = {
+  dispatched: "Dispatched",
+  reviewing: "Reviewing",
+  commented: "Commented",
+  commented_partial: "Commented (partial)",
+  commented_unmarked: "Commented (unmarked)",
+  commented_unattributed: "Commented (unattributed)",
+  shadowed: "Shadow review",
+  no_comment: "No comment",
+  skipped: "Skipped",
+  failed: "Failed",
 };
 
 function relative(timestamp: number): string {
@@ -208,7 +229,7 @@ function RulesList({
         <p className="text-sm font-medium">No rules yet</p>
         <p className="mt-1 text-xs text-muted-foreground">
           A rule watches one repo for pull requests or issues. New rules start in shadow mode — they
-          run but post nothing until you promote them.
+          run but post nothing until you switch their review mode to Live.
         </p>
         <Button size="sm" className="mt-4" onClick={onNew}>
           Create a rule
@@ -222,7 +243,7 @@ function RulesList({
       {rules.map((rule) => (
         <div
           key={rule.id}
-          className={`cursor-pointer rounded-lg border border-border bg-card p-3 text-left shadow-xs transition-colors hover:bg-state-hover ${
+          className={`rounded-lg border border-border bg-card p-3 text-left shadow-xs ${
             rule.enabled ? "" : "opacity-60"
           }`}
         >
@@ -366,7 +387,7 @@ function RunOnTarget({ rule }: { rule: RuleView }) {
               ["pull_request", "PR"],
               ["issue", "Issue"],
             ]}
-            className="h-7 w-24 text-xs"
+            className="h-7 w-24 text-xs max-md:pointer-coarse:h-11"
           />
         ) : null}
         <Input
@@ -376,7 +397,8 @@ function RunOnTarget({ rule }: { rule: RuleView }) {
             setBlocked(null);
           }}
           placeholder={`${targetLabel} #`}
-          className="h-7 w-24"
+          aria-label={`${targetLabel} number`}
+          className="h-7 w-24 max-md:pointer-coarse:h-11"
         />
         <Button
           size="sm"
@@ -397,7 +419,7 @@ function RunOnTarget({ rule }: { rule: RuleView }) {
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(true)}>
               Run anyway
             </Button>
-            <span className="text-subtle-foreground">
+            <span className="text-muted-foreground">
               {rule.mode === "live"
                 ? "This action can write to GitHub."
                 : "The agent will process this target without a public post."}
@@ -412,42 +434,103 @@ function RunOnTarget({ rule }: { rule: RuleView }) {
 // BB remounts nav panels when crossing its mobile layout breakpoint. Keep this
 // browser's in-progress editor until Save or Cancel, without writing the rule.
 const ruleDrafts = new Map<string, RuleDraft>();
+/** Which collapsible sections each open draft shows, kept across the same remounts. */
+const ruleSections = new Map<string, { filters: boolean; agent: boolean }>();
 let openRule: RuleView | null | "new" = null;
 
 type DraftUpdater = <K extends keyof RuleDraft>(field: K, value: RuleDraft[K]) => void;
 
+const FIELD_LABEL = "text-xs font-semibold text-muted-foreground";
+
+/** The id of the element that owns a field's validation message and takes focus for it. */
+function fieldElementId(fieldId: string, field: DraftErrorField): string {
+  return `${fieldId}-${field}`;
+}
+
+function errorElementId(fieldId: string, field: DraftErrorField): string {
+  return `${fieldId}-${field}-error`;
+}
+
+function RequiredMark() {
+  return (
+    <span aria-hidden="true" className="ml-0.5 text-muted-foreground">
+      *
+    </span>
+  );
+}
+
+function FieldError({ id, message }: { id: string; message: string | undefined }) {
+  if (message === undefined) return null;
+  return (
+    <p id={id} className="text-xs text-destructive-text">
+      {message}
+    </p>
+  );
+}
+
+/** aria wiring for a field input: invalid state plus its hint and error descriptions. */
+function fieldAria(
+  fieldId: string,
+  field: DraftErrorField,
+  errors: DraftErrors,
+  hintId?: string,
+): { "aria-invalid": boolean; "aria-describedby": string | undefined } {
+  const ids = [hintId, errors[field] === undefined ? undefined : errorElementId(fieldId, field)];
+  const describedBy = ids.filter(Boolean).join(" ");
+  return {
+    "aria-invalid": errors[field] !== undefined,
+    "aria-describedby": describedBy === "" ? undefined : describedBy,
+  };
+}
+
+function SectionTrigger({ children }: { children: React.ReactNode }) {
+  return (
+    <CollapsibleTrigger className="group/section flex cursor-pointer items-center gap-1.5 text-sm font-semibold max-md:pointer-coarse:min-h-11">
+      <Icon
+        name="ChevronRight"
+        aria-hidden="true"
+        className="size-4 text-muted-foreground transition-transform group-data-[state=open]/section:rotate-90"
+      />
+      {children}
+    </CollapsibleTrigger>
+  );
+}
+
 function RuleKeywordFields({
   fieldId,
   draft,
+  errors,
   onUpdate,
 }: {
   fieldId: string;
   draft: RuleDraft;
+  errors: DraftErrors;
   onUpdate: DraftUpdater;
 }) {
   if (!usesKeywordTrigger(draft.triggers)) return null;
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
       <div className="flex min-w-0 flex-col gap-1">
-        <Label
-          htmlFor={`${fieldId}-keywords`}
-          className="text-xs font-semibold text-muted-foreground"
-        >
+        <Label htmlFor={fieldElementId(fieldId, "commentKeywords")} className={FIELD_LABEL}>
           Match keywords
+          <RequiredMark />
         </Label>
         <Input
-          id={`${fieldId}-keywords`}
+          id={fieldElementId(fieldId, "commentKeywords")}
+          aria-required
+          {...fieldAria(fieldId, "commentKeywords", errors)}
           value={draft.commentKeywords}
           onChange={(event) => onUpdate("commentKeywords", event.target.value)}
           placeholder="@slopcop, slop check"
         />
+        <FieldError
+          id={errorElementId(fieldId, "commentKeywords")}
+          message={errors.commentKeywords}
+        />
       </div>
       {draft.triggers.includes("comment_matches") ? (
         <div className="flex min-w-0 flex-col gap-1">
-          <Label
-            htmlFor={`${fieldId}-requester`}
-            className="text-xs font-semibold text-muted-foreground"
-          >
+          <Label htmlFor={`${fieldId}-requester`} className={FIELD_LABEL}>
             Who can request a review
           </Label>
           <OptionSelect
@@ -466,27 +549,36 @@ function RuleKeywordFields({
 function RuleFiltersSection({
   fieldId,
   draft,
-  excludedAuthorsError,
+  errors,
+  open,
+  onOpenChange,
   onUpdate,
 }: {
   fieldId: string;
   draft: RuleDraft;
-  excludedAuthorsError: string | null;
+  errors: DraftErrors;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onUpdate: DraftUpdater;
 }) {
-  const excludedAuthorsId = useId();
+  const excludedAuthorsId = fieldElementId(fieldId, "excludedAuthors");
+  const filterCount = [draft.pathGlobs, draft.baseBranch, draft.excludedAuthors].filter(
+    (value) => value.trim() !== "",
+  ).length;
   return (
-    <Collapsible className="border-t border-border pt-4">
-      <CollapsibleTrigger className="cursor-pointer text-sm font-semibold max-md:pointer-coarse:py-2">
+    <Collapsible open={open} onOpenChange={onOpenChange} className="border-t border-border pt-4">
+      <SectionTrigger>
         Filters &amp; author exclusions
-      </CollapsibleTrigger>
+        {filterCount > 0 ? (
+          <Badge variant="count" aria-label={`${filterCount} set`}>
+            {filterCount}
+          </Badge>
+        ) : null}
+      </SectionTrigger>
       <CollapsibleContent className="mt-3 flex flex-col gap-3">
         <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
           <div className="flex min-w-0 flex-col gap-1">
-            <Label
-              htmlFor={`${fieldId}-paths`}
-              className="text-xs font-semibold text-muted-foreground"
-            >
+            <Label htmlFor={`${fieldId}-paths`} className={FIELD_LABEL}>
               Changed paths match (PR only)
             </Label>
             <Input
@@ -497,10 +589,7 @@ function RuleFiltersSection({
             />
           </div>
           <div className="flex min-w-0 flex-col gap-1">
-            <Label
-              htmlFor={`${fieldId}-branch`}
-              className="text-xs font-semibold text-muted-foreground"
-            >
+            <Label htmlFor={`${fieldId}-branch`} className={FIELD_LABEL}>
               Base branch (PR only)
             </Label>
             <Input
@@ -513,16 +602,12 @@ function RuleFiltersSection({
         </div>
 
         <div className="flex min-w-0 flex-col gap-1">
-          <Label
-            htmlFor={excludedAuthorsId}
-            className="text-xs font-semibold text-muted-foreground"
-          >
+          <Label htmlFor={excludedAuthorsId} className={FIELD_LABEL}>
             Exclude PR authors
           </Label>
           <Input
             id={excludedAuthorsId}
-            aria-describedby={`${excludedAuthorsId}-hint`}
-            aria-invalid={excludedAuthorsError !== null}
+            {...fieldAria(fieldId, "excludedAuthors", errors, `${excludedAuthorsId}-hint`)}
             value={draft.excludedAuthors}
             onChange={(event) => onUpdate("excludedAuthors", event.target.value)}
             placeholder="username, dependabot[bot]"
@@ -531,11 +616,10 @@ function RuleFiltersSection({
             Comma-separated GitHub usernames, with or without @. Matches ignore case. Leave empty to
             review all qualifying authors.
           </span>
-          {excludedAuthorsError !== null ? (
-            <span role="alert" className="text-xs text-destructive-text">
-              {excludedAuthorsError}
-            </span>
-          ) : null}
+          <FieldError
+            id={errorElementId(fieldId, "excludedAuthors")}
+            message={errors.excludedAuthors}
+          />
         </div>
       </CollapsibleContent>
     </Collapsible>
@@ -563,14 +647,16 @@ function RuleAuthorTrustSection({
           value={trust}
           onValueChange={onTrustChange}
           options={TRUST_OPTIONS}
-          className="h-7 w-auto text-xs"
+          className="h-7 w-auto text-xs max-md:pointer-coarse:h-11"
         />
       </div>
-      <p className="text-xs text-muted-foreground">
-        Past contributors have had a commit merged into the repository.
-      </p>
+      {trust === "past_contributors" ? (
+        <p className="text-xs text-muted-foreground">
+          Past contributors have had a commit merged into the repository.
+        </p>
+      ) : null}
       {trust === "anyone" ? (
-        <p className="mt-2 rounded-md bg-surface-attention p-2 text-xs leading-relaxed">
+        <p className="rounded-md bg-surface-attention p-2 text-xs leading-relaxed">
           <b className="text-warning-text">!</b> Pull request rules can check out unvetted code from
           strangers. Issue text can also carry prompt injection. Use the narrowest suitable
           permission mode below.
@@ -584,6 +670,7 @@ function RuleEditorFooter({
   rule,
   saving,
   saveError,
+  invalidCount,
   dangerous,
   onDelete,
   onCancel,
@@ -591,13 +678,22 @@ function RuleEditorFooter({
   rule: RuleView | null;
   saving: boolean;
   saveError: string | null;
+  invalidCount: number;
   dangerous: boolean;
   onDelete: () => void;
   onCancel: () => void;
 }) {
   return (
-    <div className="sticky bottom-0 -mx-1 flex flex-wrap items-center gap-2 border-t border-border bg-background px-1 py-3">
-      {saveError ? (
+    // The scroller leaves its bottom edge unpadded so this bar sits flush with it; the bar pads
+    // itself past bb Monokai's phone home indicator instead.
+    <div className="sticky bottom-0 -mx-1 flex flex-wrap items-center gap-2 border-t border-border bg-background px-1 pt-3 pb-[calc(0.75rem+var(--plugin-page-bottom-inset,0px))]">
+      {invalidCount > 0 ? (
+        <p role="alert" className="w-full text-sm text-destructive-text">
+          {invalidCount === 1
+            ? "1 field needs attention before saving."
+            : `${invalidCount} fields need attention before saving.`}
+        </p>
+      ) : saveError ? (
         <p role="alert" className="w-full text-sm text-destructive-text">
           {saveError}
         </p>
@@ -631,51 +727,52 @@ function RuleEditorFooter({
 function RuleCoreFields({
   fieldId,
   draft,
+  errors,
   onUpdate,
 }: {
   fieldId: string;
   draft: RuleDraft;
+  errors: DraftErrors;
   onUpdate: DraftUpdater;
 }) {
   return (
     <>
       <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-1">
-          <Label
-            htmlFor={`${fieldId}-name`}
-            className="text-xs font-semibold text-muted-foreground"
-          >
+          <Label htmlFor={fieldElementId(fieldId, "name")} className={FIELD_LABEL}>
             Rule name
+            <RequiredMark />
           </Label>
           <Input
-            id={`${fieldId}-name`}
+            id={fieldElementId(fieldId, "name")}
+            aria-required
+            {...fieldAria(fieldId, "name", errors)}
             value={draft.name}
             onChange={(event) => onUpdate("name", event.target.value)}
             placeholder="security-sweep"
           />
+          <FieldError id={errorElementId(fieldId, "name")} message={errors.name} />
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <Label
-            htmlFor={`${fieldId}-repo`}
-            className="text-xs font-semibold text-muted-foreground"
-          >
+          <Label htmlFor={fieldElementId(fieldId, "repo")} className={FIELD_LABEL}>
             Repository
+            <RequiredMark />
           </Label>
           <Input
-            id={`${fieldId}-repo`}
+            id={fieldElementId(fieldId, "repo")}
+            aria-required
+            {...fieldAria(fieldId, "repo", errors)}
             value={draft.repo}
             onChange={(event) => onUpdate("repo", event.target.value)}
             placeholder="owner/repo"
           />
+          <FieldError id={errorElementId(fieldId, "repo")} message={errors.repo} />
         </div>
       </div>
 
       <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-1">
-          <Label
-            htmlFor={`${fieldId}-mode`}
-            className="text-xs font-semibold text-muted-foreground"
-          >
+          <Label htmlFor={`${fieldId}-mode`} className={FIELD_LABEL}>
             Review mode
           </Label>
           <OptionSelect
@@ -689,10 +786,7 @@ function RuleCoreFields({
           />
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <Label
-            htmlFor={`${fieldId}-visibility`}
-            className="text-xs font-semibold text-muted-foreground"
-          >
+          <Label htmlFor={`${fieldId}-visibility`} className={FIELD_LABEL}>
             Review threads
           </Label>
           <OptionSelect
@@ -707,108 +801,249 @@ function RuleCoreFields({
         </div>
       </div>
       <div className="flex min-w-0 flex-col gap-1">
-        <h3 className="text-sm font-semibold">Run when</h3>
+        <h3 id={`${fieldId}-triggers-label`} className="text-sm font-semibold">
+          Run when
+          <RequiredMark />
+        </h3>
         <ToggleGroup
+          id={fieldElementId(fieldId, "triggers")}
           type="multiple"
           size="sm"
           variant="outline"
+          aria-labelledby={`${fieldId}-triggers-label`}
+          {...fieldAria(fieldId, "triggers", errors)}
           value={draft.triggers}
           onValueChange={(value) => onUpdate("triggers", value)}
           className="flex-wrap justify-start"
         >
           {Object.entries(TRIGGER_LABEL).map(([trigger, text]) => (
-            <ToggleGroupItem key={trigger} value={trigger} className="text-xs">
+            <ToggleGroupItem
+              key={trigger}
+              value={trigger}
+              className="text-xs max-md:pointer-coarse:h-11"
+            >
               {text}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
+        <FieldError id={errorElementId(fieldId, "triggers")} message={errors.triggers} />
       </div>
     </>
   );
 }
 
-function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => void }) {
-  const rpc = useRpc<typeof rpcContract>();
-  const fieldId = useId();
-  const draftKey = rule?.id ?? "new";
-  const [draft, setDraft] = useState<RuleDraft>(
-    () => ruleDrafts.get(draftKey) ?? draftFromRule(rule),
+/** Moves focus to a field's control, or the first control inside a group. */
+function focusField(elementId: string) {
+  const element = document.getElementById(elementId);
+  if (element === null) return;
+  const target =
+    element.matches("input, textarea, button, [tabindex]") && !element.matches("[role=group]")
+      ? element
+      : (element.querySelector<HTMLElement>("input, textarea, button, [tabindex]") ?? element);
+  target.scrollIntoView?.({ block: "center" });
+  target.focus({ preventScroll: true });
+}
+
+/**
+ * Escape closes the editor and Ctrl/Cmd+Enter saves it. A DOM listener on the editor, so keys
+ * from portalled menus (selects, pickers), which bubble through React but not the DOM, never
+ * reach it. While `keepOnEscape` (the draft holds typed work), Escape is swallowed but does not
+ * close, so a stray key never discards a draft; Cancel stays the explicit way out.
+ */
+function useEditorKeys(saving: boolean, keepOnEscape: boolean, onDone: () => void) {
+  const editorRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (editor === null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || saving) return;
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        // Handled here, so bb's own Escape shortcut must not also act on it.
+        event.preventDefault();
+        event.stopPropagation();
+        if (!keepOnEscape) onDone();
+      } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        editor.querySelector("form")?.requestSubmit();
+      }
+    };
+    editor.addEventListener("keydown", onKeyDown);
+    return () => editor.removeEventListener("keydown", onKeyDown);
+  }, [keepOnEscape, onDone, saving]);
+  return editorRef;
+}
+
+/** Focuses the field put in the returned ref once the render that shows its error commits. */
+function useFocusFieldAfterRender(fieldId: string) {
+  const focusTargetRef = useRef<DraftErrorField | null>(null);
+  useEffect(() => {
+    const target = focusTargetRef.current;
+    if (target === null) return;
+    focusTargetRef.current = null;
+    focusField(
+      target === "request"
+        ? `${fieldElementId(fieldId, "request")}-project`
+        : fieldElementId(fieldId, target),
+    );
+  });
+  return focusTargetRef;
+}
+
+/** Live reviews of pull requests from any author: the riskiest configuration. */
+function isDangerousDraft(draft: RuleDraft): boolean {
+  return (
+    draft.trust === "anyone" && draft.mode === "live" && listensForPullRequests(draft.triggers)
   );
+}
+
+function initialDraft(draftKey: string, rule: RuleView | null): RuleDraft {
+  return ruleDrafts.get(draftKey) ?? draftFromRule(rule);
+}
+
+function savedMessage(draft: RuleDraft): string {
+  return draft.mode === "shadow"
+    ? `Saved '${draft.name}' in shadow mode — it reviews but posts nothing.`
+    : `Saved '${draft.name}' — it will post reviews to ${draft.repo}.`;
+}
+
+/** Errors to show: all of them after a save attempt, before that only the live author check. */
+function visibleDraftErrors(draft: RuleDraft, rule: RuleView | null, attempted: boolean) {
+  if (attempted) return validateDraft(draft, rule);
+  const excludedError = excludedAuthorsValidationError(draft.excludedAuthors);
+  return excludedError === null ? {} : { excludedAuthors: excludedError };
+}
+
+/** Saves or deletes the rule, holding the busy flag and the server's error message. */
+function useRuleWrites(rule: RuleView | null, onDone: () => void) {
+  const rpc = useRpc<typeof rpcContract>();
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const run = useCallback(
+    async (write: () => Promise<void>, fallback: string) => {
+      setSaving(true);
+      try {
+        await write();
+        onDone();
+      } catch (error: unknown) {
+        setSaveError(errorMessage(error, fallback));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [onDone],
+  );
+
+  const save = useCallback(
+    (draft: RuleDraft) =>
+      run(async () => {
+        await rpc.call("saveRule", { id: rule?.id ?? null, rule: draftToRuleInput(draft, rule) });
+        toast.success(savedMessage(draft));
+      }, "Could not save the rule. Try again."),
+    [rpc, rule, run],
+  );
+
+  const remove = useCallback(async () => {
+    if (rule === null) return;
+    await run(async () => {
+      await rpc.call("deleteRule", { id: rule.id });
+    }, "Could not delete the rule.");
+  }, [rpc, rule, run]);
+
+  return { saving, saveError, setSaveError, save, remove };
+}
+
+function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => void }) {
+  const fieldId = useId();
+  const draftKey = rule?.id ?? "new";
+  const [draft, setDraft] = useState<RuleDraft>(() => initialDraft(draftKey, rule));
+  const [sections, setSections] = useState(
+    () =>
+      ruleSections.get(draftKey) ?? {
+        filters: false,
+        agent: !initialDraft(draftKey, rule).request.model,
+      },
+  );
+  const { saving, saveError, setSaveError, save, remove } = useRuleWrites(rule, onDone);
+  // Field errors appear after the first save attempt and then track the draft live.
+  const [attempted, setAttempted] = useState(false);
+  const focusTargetRef = useFocusFieldAfterRender(fieldId);
+
   useEffect(() => {
     ruleDrafts.set(draftKey, draft);
-  }, [draftKey, draft]);
+    ruleSections.set(draftKey, sections);
+  }, [draftKey, draft, sections]);
 
   const updateDraft = useCallback<DraftUpdater>((field, value) => {
     setDraft((current) => ({ ...current, [field]: value }));
   }, []);
 
-  const excludedAuthorsError = excludedAuthorsValidationError(draft.excludedAuthors);
-  const dangerous =
-    draft.trust === "anyone" && draft.mode === "live" && listensForPullRequests(draft.triggers);
+  const errors: DraftErrors = visibleDraftErrors(draft, rule, attempted);
+  const invalidCount = attempted ? Object.keys(errors).length : 0;
+  const dangerous = isDangerousDraft(draft);
   const hasUnsavedChanges = isDraftDirty(draft, rule);
-
-  const handleSubmit = useCallback(async () => {
-    const input = draftToRuleInput(draft, rule);
-    await rpc.call("saveRule", { id: rule?.id ?? null, rule: input });
-    toast.success(
-      draft.mode === "shadow"
-        ? `Saved '${draft.name}' in shadow mode — it reviews but posts nothing.`
-        : `Saved '${draft.name}' — it will post reviews to ${draft.repo}.`,
-    );
-    onDone();
-  }, [draft, onDone, rpc, rule]);
 
   const onFormSubmit = useCallback(
     async (event: React.FormEvent) => {
       event.preventDefault();
       if (saving) return;
-      setSaving(true);
       setSaveError(null);
-      try {
-        await handleSubmit();
-      } catch (error: unknown) {
-        setSaveError(
-          error instanceof Error ? error.message : "Could not save the rule. Try again.",
-        );
-      } finally {
-        setSaving(false);
+      const found = validateDraft(draft, rule);
+      const first = DRAFT_ERROR_FIELDS.find((field) => found[field] !== undefined);
+      if (first !== undefined) {
+        setAttempted(true);
+        setSections((current) => ({
+          filters: current.filters || found.excludedAuthors !== undefined,
+          agent: current.agent || found.request !== undefined,
+        }));
+        focusTargetRef.current = first;
+        return;
       }
+      await save(draft);
     },
-    [handleSubmit, saving],
+    [draft, focusTargetRef, rule, save, saving, setSaveError],
   );
 
-  const handleDelete = useCallback(async () => {
-    if (rule === null) return;
-    setSaving(true);
-    try {
-      await rpc.call("deleteRule", { id: rule.id });
-      onDone();
-    } catch (error: unknown) {
-      setSaveError(error instanceof Error ? error.message : "Could not delete the rule.");
-    } finally {
-      setSaving(false);
-    }
-  }, [onDone, rpc, rule]);
+  const hasTypedWork = rule
+    ? hasUnsavedChanges
+    : [draft.name, draft.repo, draft.prompt, draft.commentKeywords, draft.pathGlobs].some(
+        (value) => value.trim() !== "",
+      );
+  const editorRef = useEditorKeys(saving, hasTypedWork, onDone);
 
   return (
-    <div className="@container min-w-0">
-      <form className="flex min-w-0 flex-col gap-5" onSubmit={(event) => void onFormSubmit(event)}>
+    <section aria-labelledby={`${fieldId}-heading`} ref={editorRef} className="@container min-w-0">
+      <form
+        className="flex min-w-0 flex-col gap-5"
+        noValidate
+        onSubmit={(event) => void onFormSubmit(event)}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold">{rule ? "Edit rule" : "New rule"}</h2>
+          <h2 id={`${fieldId}-heading`} className="text-base font-semibold">
+            {rule ? "Edit rule" : "New rule"}
+          </h2>
           <span className="text-xs text-muted-foreground">
             {rule?.enabled === false ? "Disabled" : "Enabled"}
           </span>
         </div>
+        <p className="-mt-3 text-xs text-muted-foreground">
+          Fields marked <span aria-hidden="true">*</span>
+          <span className="sr-only">with an asterisk</span> are required.
+        </p>
         <fieldset disabled={saving} className="contents">
-          <RuleCoreFields fieldId={fieldId} draft={draft} onUpdate={updateDraft} />
-          <RuleKeywordFields fieldId={fieldId} draft={draft} onUpdate={updateDraft} />
+          <RuleCoreFields fieldId={fieldId} draft={draft} errors={errors} onUpdate={updateDraft} />
+          <RuleKeywordFields
+            fieldId={fieldId}
+            draft={draft}
+            errors={errors}
+            onUpdate={updateDraft}
+          />
           <RuleFiltersSection
             fieldId={fieldId}
             draft={draft}
-            excludedAuthorsError={excludedAuthorsError}
+            errors={errors}
+            open={sections.filters}
+            onOpenChange={(filters) => setSections((current) => ({ ...current, filters }))}
             onUpdate={updateDraft}
           />
           <RuleAuthorTrustSection
@@ -818,7 +1053,13 @@ function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => voi
           />
 
           <ExecutionSettings
+            fieldId={fieldElementId(fieldId, "request")}
             value={draft.request}
+            savedRequest={rule?.request ?? null}
+            open={sections.agent}
+            onOpenChange={(agent) => setSections((current) => ({ ...current, agent }))}
+            error={errors.request}
+            errorId={errorElementId(fieldId, "request")}
             onChange={(value) => updateDraft("request", value)}
           />
           <div className="flex min-w-0 flex-col gap-2">
@@ -840,16 +1081,15 @@ function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => voi
           rule={rule}
           saving={saving}
           saveError={saveError}
+          invalidCount={invalidCount}
           dangerous={dangerous}
-          onDelete={() => void handleDelete()}
+          onDelete={() => void remove()}
           onCancel={onDone}
         />
       </form>
       {rule ? (
         <Collapsible className="mt-4 border-t border-border pt-4">
-          <CollapsibleTrigger className="cursor-pointer text-sm font-semibold max-md:pointer-coarse:py-2">
-            Test this rule
-          </CollapsibleTrigger>
+          <SectionTrigger>Test this rule</SectionTrigger>
           <CollapsibleContent className="mt-3">
             {hasUnsavedChanges ? (
               <p className="text-xs text-muted-foreground">
@@ -861,20 +1101,41 @@ function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => voi
           </CollapsibleContent>
         </Collapsible>
       ) : null}
-    </div>
+    </section>
   );
 }
+
+// Browsers word a dropped connection differently; none of them say what happened.
+const NETWORK_ERROR = /failed to fetch|networkerror|load failed|network request failed/i;
+
 function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.length > 0 ? error.message : fallback;
+  if (!(error instanceof Error) || error.message.length === 0) return fallback;
+  return NETWORK_ERROR.test(error.message)
+    ? "Can't reach bb. Check the connection."
+    : error.message;
 }
 
-function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+function LoadError({
+  message,
+  onRetry,
+  staleNote,
+}: {
+  message: string;
+  onRetry: () => void;
+  /** Set when older data stays on screen below the error. */
+  staleNote?: string;
+}) {
   return (
     <div
       role="alert"
       className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-destructive p-3 text-xs text-destructive-text"
     >
-      <span className="min-w-0 flex-1">{message}</span>
+      <span className="min-w-0 flex-1">
+        {message}
+        {staleNote === undefined ? null : (
+          <span className="block text-muted-foreground">{staleNote}</span>
+        )}
+      </span>
       <Button type="button" size="sm" variant="outline" onClick={onRetry}>
         Retry
       </Button>
@@ -882,7 +1143,7 @@ function LoadError({ message, onRetry }: { message: string; onRetry: () => void 
   );
 }
 
-function Activity({ runs }: { runs: Run[] }) {
+function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
   const navigate = useBbNavigate();
   const rpc = useRpc<typeof rpcContract>();
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -939,7 +1200,9 @@ function Activity({ runs }: { runs: Run[] }) {
   if (runs.length === 0) {
     return (
       <p className="py-8 text-center text-xs text-muted-foreground">
-        No runs yet. Rules dispatch for new issues or matching pull requests.
+        {ruleCount === 0
+          ? "No runs yet. Create a rule on the Rules tab; its runs show up here."
+          : "No runs yet. Rules dispatch for new issues or matching pull requests."}
       </p>
     );
   }
@@ -950,23 +1213,23 @@ function Activity({ runs }: { runs: Run[] }) {
         <div key={run.id} className="min-h-10 border-b border-border py-2 last:border-0">
           <div className="flex gap-3">
             <span
-              className={`inline-flex h-5 min-w-[104px] items-center justify-center rounded-md px-1 text-xs font-semibold ${
+              className={`inline-flex h-5 min-w-[104px] shrink-0 items-center justify-center rounded-md px-1.5 text-xs font-semibold whitespace-nowrap ${
                 STATUS_TONE[run.status]
               }`}
             >
-              {run.status.replace(/_/g, " ")}
+              {STATUS_LABEL[run.status]}
             </span>
             <div className="min-w-0 flex-1">
               <p className="text-sm wrap-break-word">
-                <span className="font-mono text-pr-merged">
+                <span className="font-mono text-muted-foreground">
                   {run.targetKind === "issue" ? "issue" : "PR"} #{run.prNumber}
                 </span>{" "}
                 <span className="font-medium">{run.prTitle}</span>
               </p>
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
-                <span className="text-muted-foreground">{run.ruleName}</span>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span className="text-foreground">{run.ruleName}</span>
                 {run.mode === "shadow" ? <span>shadow</span> : null}
-                <span>{run.trigger.replace(/_/g, " ")}</span>
+                <span>{TRIGGER_LABEL[run.trigger] ?? run.trigger.replace(/_/g, " ")}</span>
                 <span>{relative(run.startedAt)}</span>
                 {run.threadId !== null ? (
                   <Button
@@ -996,7 +1259,7 @@ function Activity({ runs }: { runs: Run[] }) {
               {expanded === run.id ? (
                 <div className="mt-2 flex flex-col gap-2 border-l-2 border-border pl-3 @container">
                   {commentsLoading[run.id] && comments[run.id] === undefined ? (
-                    <p className="text-xs text-muted-foreground">Loading comments…</p>
+                    <output className="text-xs text-muted-foreground">Loading comments…</output>
                   ) : null}
                   {commentsError[run.id] ? (
                     <LoadError
@@ -1013,7 +1276,7 @@ function Activity({ runs }: { runs: Run[] }) {
                     // Below 480px the path and the excerpt each take a full line; wider,
                     // the excerpt drops below a long path rather than shrink to a sliver.
                     <div key={key} className="flex flex-wrap gap-x-2 gap-y-1 text-xs">
-                      <span className="min-w-[56px] shrink-0 rounded border border-border px-1 text-center font-mono text-subtle-foreground">
+                      <span className="min-w-[56px] shrink-0 rounded border border-border px-1 text-center font-mono text-muted-foreground">
                         {comment.kind}
                       </span>
                       {comment.path !== null ? (
@@ -1064,7 +1327,7 @@ function GhStatusLabel({
   onRetry: () => void;
 }) {
   if (statusState === "loading") {
-    return <span className={`${ACCOUNT_LABEL} text-subtle-foreground`}>Checking gh…</span>;
+    return <span className={`${ACCOUNT_LABEL} text-muted-foreground`}>Checking gh…</span>;
   }
   if (statusState === "error") {
     return (
@@ -1086,7 +1349,7 @@ function GhStatusLabel({
     return <span className={`${ACCOUNT_LABEL} text-warning-text`}>gh not authenticated</span>;
   }
   return (
-    <span className={`${ACCOUNT_LABEL} text-subtle-foreground`} title={`gh: ${ghLogin}`}>
+    <span className={`${ACCOUNT_LABEL} text-muted-foreground`} title={`gh: ${ghLogin}`}>
       gh: {ghLogin}
     </span>
   );
@@ -1252,12 +1515,15 @@ function RulesTabBody({
 }) {
   return (
     <>
-      {error !== null ? <LoadError message={error} onRetry={onRetry} /> : null}
-      {!loaded && loading ? (
-        <output className="block py-8 text-center text-xs text-muted-foreground">
-          Loading rules…
-        </output>
+      <h2 className="sr-only">Rules</h2>
+      {error !== null ? (
+        <LoadError
+          message={error}
+          onRetry={onRetry}
+          staleNote={loaded ? "Showing rules from the last successful load." : undefined}
+        />
       ) : null}
+      {!loaded && loading ? <ListSkeleton label="Loading rules…" rowClassName="h-24" /> : null}
       {loaded ? (
         <RulesList rules={rules} onNew={onNew} onEdit={onEdit} onToggle={onToggle} />
       ) : null}
@@ -1267,12 +1533,14 @@ function RulesTabBody({
 
 function ActivityTabBody({
   runs,
+  ruleCount,
   loaded,
   loading,
   error,
   onRetry,
 }: {
   runs: Run[];
+  ruleCount: number;
   loaded: boolean;
   loading: boolean;
   error: string | null;
@@ -1280,14 +1548,29 @@ function ActivityTabBody({
 }) {
   return (
     <>
-      {error !== null ? <LoadError message={error} onRetry={onRetry} /> : null}
-      {!loaded && loading ? (
-        <output className="block py-8 text-center text-xs text-muted-foreground">
-          Loading runs…
-        </output>
+      <h2 className="sr-only">Activity</h2>
+      {error !== null ? (
+        <LoadError
+          message={error}
+          onRetry={onRetry}
+          staleNote={loaded ? "Showing runs from the last successful load." : undefined}
+        />
       ) : null}
-      {loaded ? <Activity runs={runs} /> : null}
+      {!loaded && loading ? <ListSkeleton label="Loading runs…" rowClassName="h-12" /> : null}
+      {loaded ? <Activity runs={runs} ruleCount={ruleCount} /> : null}
     </>
+  );
+}
+
+/** Placeholder rows shaped like the list that replaces them, so the page does not jump. */
+function ListSkeleton({ label, rowClassName }: { label: string; rowClassName: string }) {
+  return (
+    <output className="flex flex-col gap-2">
+      <span className="sr-only">{label}</span>
+      {[0, 1, 2].map((row) => (
+        <Skeleton key={row} aria-hidden="true" className={rowClassName} />
+      ))}
+    </output>
   );
 }
 
@@ -1351,6 +1634,7 @@ function SlopCopPanel() {
     async (rule: RuleView, enabled: boolean) => {
       try {
         await rpc.call("setRuleEnabled", { id: rule.id, enabled });
+        toast.success(enabled ? `Enabled '${rule.name}'` : `Disabled '${rule.name}'`);
         void loadRules();
       } catch (error: unknown) {
         toast.error(errorMessage(error, "Could not update rule."));
@@ -1369,8 +1653,10 @@ function SlopCopPanel() {
     };
     return (
       // Under bb Monokai on a phone the page runs under the home indicator and pads its end by it.
-      <div className="h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] overflow-y-auto p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))]">
-        <div className="mx-auto w-full max-w-3xl">
+      // The end padding sits inside the scroller's content, not on the scroller: sticky
+      // positioning stops short of scroller padding, which would float the editor's save bar.
+      <div className="h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] overflow-y-auto px-4 pt-4">
+        <div className="mx-auto w-full max-w-3xl pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))]">
           <RuleEditor rule={editingRule} onDone={closeEditor} />
         </div>
       </div>
@@ -1382,15 +1668,22 @@ function SlopCopPanel() {
     <div className="flex h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] flex-col @container/panel">
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
         <Tabs value={tab} onValueChange={(value) => setTab(value as "rules" | "activity")}>
-          <TabsList>
-            {(["rules", "activity"] as const).map((value) => (
-              <TabsTrigger key={value} value={value} className="capitalize">
-                {value}
-                <Badge variant="count" className="ml-1">
-                  {value === "rules" ? rulesData.rules.length : runsData.runs.length}
-                </Badge>
-              </TabsTrigger>
-            ))}
+          <TabsList aria-label="SlopCop views" className="max-md:pointer-coarse:h-11">
+            {(["rules", "activity"] as const).map((value) => {
+              const data = value === "rules" ? rulesData : runsData;
+              const count = value === "rules" ? rulesData.rules.length : runsData.runs.length;
+              return (
+                <TabsTrigger key={value} value={value} className="capitalize">
+                  {value}
+                  {/* No count until the list has loaded once: 0 would read as empty. */}
+                  {data.loaded ? (
+                    <Badge variant="count" className="ml-1">
+                      {count}
+                    </Badge>
+                  ) : null}
+                </TabsTrigger>
+              );
+            })}
           </TabsList>
         </Tabs>
         {/* The account label sits between the tabs and "New rule", truncating
@@ -1401,9 +1694,12 @@ function SlopCopPanel() {
           ghLogin={statusData.ghLogin}
           onRetry={statusData.retry}
         />
-        <Button size="sm" className="ml-auto" onClick={() => openEditor("new")}>
-          New rule
-        </Button>
+        {/* An empty Rules tab offers its own "Create a rule"; one call to action is enough. */}
+        {tab === "rules" && rulesData.loaded && rulesData.rules.length === 0 ? null : (
+          <Button size="sm" className="ml-auto" onClick={() => openEditor("new")}>
+            New rule
+          </Button>
+        )}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))]">
@@ -1422,6 +1718,7 @@ function SlopCopPanel() {
           ) : (
             <ActivityTabBody
               runs={runsData.runs}
+              ruleCount={rulesData.rules.length}
               loaded={runsData.loaded}
               loading={runsData.loading}
               error={runsData.error}

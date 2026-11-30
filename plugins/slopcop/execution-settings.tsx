@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   experimental_PermissionModePicker as PermissionModePicker,
   experimental_ProviderModelPicker as ProviderModelPicker,
@@ -7,6 +7,7 @@ import {
 import type { ExperimentalProviderModelPickerRouting } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import type { ThreadRequest } from "./lib/types";
+import { missingAgentSettings } from "./lib/rule-draft";
 import { Button } from "@bb-plugins/ui/button";
 import { Label } from "@bb-plugins/ui/label";
 import {
@@ -48,7 +49,7 @@ const permissionSchema = z.enum(["auto", "full", "accept-edits"]);
 function describeTarget(environment: unknown) {
   const target = targetSchema.safeParse(environment);
   let routing: ExperimentalProviderModelPickerRouting | undefined;
-  let label = environment ? "Saved workspace configuration" : "Choose a machine";
+  let label = environment ? "Saved workspace configuration" : "No workspace chosen";
   if (target.success) {
     switch (target.data.type) {
       case "reuse":
@@ -72,16 +73,64 @@ function describeTarget(environment: unknown) {
   return { routing, label };
 }
 
-export function ExecutionSettings({
+/** What the section is set to, and what it still needs. */
+function AgentSummary({
   value,
-  onChange,
+  targetLabel,
+  missing,
+  error,
+  errorId,
 }: {
   value: ThreadRequest;
+  targetLabel: string;
+  missing: readonly string[];
+  error: string | undefined;
+  errorId: string;
+}) {
+  const model = value.model
+    ? `${value.providerId} · ${value.model} · ${String(value.reasoningLevel ?? "default")} reasoning`
+    : "No model chosen.";
+  return (
+    <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+      <p className="break-words">{model}</p>
+      <p className="wrap-anywhere">{targetLabel}</p>
+      {error !== undefined ? (
+        <p id={errorId} className="text-destructive-text">
+          {error}
+        </p>
+      ) : missing.length > 0 ? (
+        <p className="text-warning-text">Not set: choose a {missing.join(", ")}.</p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The rule's agent settings. The caller owns whether the section is open, so the
+ * choice survives bb remounting the panel, and owns the save-time `error`.
+ */
+export function ExecutionSettings({
+  fieldId,
+  value,
+  savedRequest,
+  open: editing,
+  onOpenChange: setEditing,
+  error: validationError,
+  errorId,
+  onChange,
+}: {
+  /** Prefix for control ids; the project picker is `${fieldId}-project`. */
+  fieldId: string;
+  value: ThreadRequest;
+  /** The saved rule's settings, whose workspace an unchanged project keeps. */
+  savedRequest: ThreadRequest | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  error?: string;
+  errorId: string;
   onChange: (value: ThreadRequest) => void;
 }) {
   const sdk = useSdk();
-  const fieldId = useId();
-  const [editing, setEditing] = useState(!value.model);
   const [machines, setMachines] = useState<Awaited<ReturnType<typeof sdk.hosts.list>>>([]);
   const [projects, setProjects] = useState<Awaited<ReturnType<typeof sdk.projects.list>>>([]);
   const [error, setError] = useState<string | null>(null);
@@ -174,14 +223,13 @@ export function ExecutionSettings({
           {editing ? "Close agent settings" : "Change agent settings"}
         </Button>
       </div>
-      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-        <p className="break-words">
-          {value.model
-            ? `${value.providerId} · ${value.model} · ${String(value.reasoningLevel ?? "default")} reasoning`
-            : "Select an agent and model below."}
-        </p>
-        <p className="break-all">{targetLabel}</p>
-      </div>
+      <AgentSummary
+        value={value}
+        targetLabel={targetLabel}
+        missing={missingAgentSettings(value, savedRequest)}
+        error={validationError}
+        errorId={errorId}
+      />
       {editing ? (
         <div className="flex flex-col gap-3">
           <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
@@ -193,7 +241,12 @@ export function ExecutionSettings({
                 value={value.projectId || undefined}
                 onValueChange={(projectId) => void changeProject(projectId)}
               >
-                <SelectTrigger id={`${fieldId}-project`} className="min-w-0">
+                <SelectTrigger
+                  id={`${fieldId}-project`}
+                  className="min-w-0"
+                  aria-invalid={validationError !== undefined && !value.projectId}
+                  aria-describedby={validationError === undefined ? undefined : errorId}
+                >
                   <SelectValue placeholder="Choose a project" />
                 </SelectTrigger>
                 <SelectContent>
@@ -251,8 +304,9 @@ export function ExecutionSettings({
             </div>
           </div>
           <p className="text-xs text-muted-foreground">
-            Saved checkout settings are preserved. Fresh worktrees create a separate checkout for
-            each review.
+            {value.projectId
+              ? "Saved checkout settings are preserved. Fresh worktrees create a separate checkout for each review."
+              : "Choose a project first. Workspace, model, and permissions depend on it."}
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex min-w-0 flex-col gap-1">

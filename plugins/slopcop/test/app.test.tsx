@@ -61,6 +61,10 @@ async function mount(
         status: () => ({ ghLogin: "test" }),
         saveRule,
       },
+      sdk: {
+        hosts: { list: async () => [] },
+        projects: { list: async () => [] },
+      },
     },
   );
   fireEvent.click(await slot.findByText("Review checkout"));
@@ -166,15 +170,67 @@ it("does not mark reordered saved filters as unsaved changes", async () => {
   expect(slot.getByRole("button", { name: "Dry run" })).toBeTruthy();
 });
 
-it("shows actionable inline validation instead of internal error codes", async () => {
+it("shows every validation error under its field and focuses the first", async () => {
   const { slot, saveRule } = await mount();
-  fireEvent.change(slot.getByLabelText("Rule name"), { target: { value: "" } });
+  const name = slot.getByLabelText(/Rule name/);
+  const repo = slot.getByLabelText(/Repository/);
+  fireEvent.change(name, { target: { value: "" } });
+  fireEvent.change(repo, { target: { value: "not a repo" } });
   fireEvent.click(slot.getByRole("button", { name: "Save rule" }));
   expect(await slot.findByRole("alert")).toHaveProperty(
     "textContent",
-    "Give the rule a name first",
+    "2 fields need attention before saving.",
   );
+  expect(name.getAttribute("aria-invalid")).toBe("true");
+  expect(repo.getAttribute("aria-invalid")).toBe("true");
+  const nameError = document.getElementById(name.getAttribute("aria-describedby") ?? "");
+  expect(nameError?.textContent).toBe("Give the rule a name.");
+  expect(slot.getByText("Enter the repository as owner/repo.")).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(name));
   expect(saveRule).not.toHaveBeenCalled();
+
+  // Errors track the draft once shown.
+  fireEvent.change(name, { target: { value: "Fixed name" } });
+  expect(name.getAttribute("aria-invalid")).toBe("false");
+  expect(slot.getByRole("alert").textContent).toBe("1 field needs attention before saving.");
+});
+
+it("opens agent settings and flags them when a new rule has none", async () => {
+  const { slot } = await mount();
+  fireEvent.click(slot.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(await slot.findByRole("button", { name: "New rule" }));
+  fireEvent.change(slot.getByLabelText(/Rule name/), { target: { value: "New" } });
+  fireEvent.change(slot.getByLabelText(/Repository/), { target: { value: "example/repo" } });
+  expect(slot.getByText("Not set: choose a project, workspace, model.")).toBeTruthy();
+  fireEvent.click(slot.getByRole("button", { name: "Save rule" }));
+  expect(
+    await slot.findByText("Choose a project, workspace and model in Agent settings."),
+  ).toBeTruthy();
+  expect(slot.getByRole("button", { name: "Close agent settings" })).toBeTruthy();
+});
+
+it("closes the editor on Escape without letting it reach bb", async () => {
+  const { slot } = await mount();
+  const outer = vi.fn();
+  document.addEventListener("keydown", outer);
+  fireEvent.keyDown(slot.getByLabelText("Review instructions"), { key: "Escape" });
+  document.removeEventListener("keydown", outer);
+  expect(outer).not.toHaveBeenCalled();
+  expect(await slot.findByText("Review checkout")).toBeTruthy();
+  expect(slot.queryByLabelText("Review instructions")).toBeNull();
+});
+
+it("keeps an edited draft open on Escape, still without letting it reach bb", async () => {
+  const { slot } = await mount();
+  fireEvent.change(slot.getByLabelText("Review instructions"), {
+    target: { value: "Check every changed file." },
+  });
+  const outer = vi.fn();
+  document.addEventListener("keydown", outer);
+  fireEvent.keyDown(slot.getByLabelText("Review instructions"), { key: "Escape" });
+  document.removeEventListener("keydown", outer);
+  expect(outer).not.toHaveBeenCalled();
+  expect(slot.getByLabelText("Review instructions")).toBeTruthy();
 });
 
 function deferred<T>() {
@@ -218,6 +274,8 @@ it("shows loading and retryable error states instead of false gh-unauthenticated
   // While loading: never claim "gh not authenticated" or "No rules yet".
   expect(slot.getByText("Checking gh…")).toBeTruthy();
   expect(slot.getByText("Loading rules…")).toBeTruthy();
+  // Tab counts wait for data instead of claiming zero.
+  expect(slot.getByRole("tab", { name: /rules/i }).textContent).toBe("rules");
   expect(slot.queryByText("gh not authenticated")).toBeNull();
   expect(slot.queryByText("No rules yet")).toBeNull();
 
