@@ -10,6 +10,7 @@ import {
   countAttachments,
   deleteServerTask,
   describeTaskThreadsSubset,
+  reconcileRememberedTaskRecords,
   showsAttachmentCount,
   writeServerTask,
 } from "./collections.js";
@@ -180,65 +181,87 @@ async function patchAttachmentCounts(taskIds: readonly string[]): Promise<void> 
   await attachmentCountsCollection.utils.writeUpsert(counts);
 }
 
-async function applySignals(signals: readonly Signal[]): Promise<void> {
-  const ids = (channel: Channel) =>
-    signals.flatMap((signal) =>
+/** One batch's signals, and the reads and patches they call for. */
+class SignalBatch {
+  // Several signals name the same read; each runs once per batch.
+  readonly stale = new Map<string, QueryKey>();
+  readonly patches: Promise<unknown>[] = [];
+
+  constructor(private readonly signals: readonly Signal[]) {}
+
+  ids(channel: Channel): string[] {
+    return this.signals.flatMap((signal) =>
       signal.channel === channel && signal.subject !== null ? [signal.subject] : [],
     );
-  const any = (channel: Channel) => signals.some((signal) => signal.channel === channel);
-  const everything = (channel: Channel) =>
-    signals.some((signal) => signal.channel === channel && signal.subject === null);
-  // Several signals name the same read; each runs once per batch.
-  const stale = new Map<string, QueryKey>();
-  const invalidate = (queryKey: QueryKey) => stale.set(hashKey(queryKey), queryKey);
-  const patches: Promise<unknown>[] = [];
+  }
 
-  if (any("tasks:changed")) {
-    invalidate(tasksKeys.sidebarSummary);
-    invalidate(tasksKeys.openTaskCount);
-    if (everything("tasks:changed")) {
-      for (const queryKey of [["tasks"], ["attachmentCounts"], ["attachments"], ["comments"]]) {
-        invalidate(queryKey);
-      }
-    } else {
-      // Patch only the rows that changed; a failed patch falls back to a full re-read.
-      const taskIds = ids("tasks:changed");
-      patches.push(
-        Promise.all(taskIds.map(patchTask)).catch(() => refresh(["tasks"])),
-        patchAttachmentCounts(taskIds).catch(() => refresh(["attachmentCounts"])),
-      );
-      for (const taskId of taskIds) {
-        invalidate(tasksKeys.attachments(taskId));
-        invalidate(tasksKeys.comments(taskId));
-      }
-    }
+  any(channel: Channel): boolean {
+    return this.signals.some((signal) => signal.channel === channel);
   }
-  if (any("projects:changed")) {
-    for (const queryKey of [
-      tasksKeys.folders,
-      tasksKeys.projects,
-      tasksKeys.presets,
-      tasksKeys.labels,
-      tasksKeys.sidebarSummary,
-      tasksKeys.openTaskCount,
-      tasksKeys.bbProjects,
-    ]) {
-      invalidate(queryKey);
-    }
-    // Deleting a project or label rewrites tasks the signal does not name.
-    if (everything("projects:changed")) invalidate(["tasks"]);
-    else for (const queryKey of projectTaskReads(ids("projects:changed"))) invalidate(queryKey);
+
+  everything(channel: Channel): boolean {
+    return this.signals.some((signal) => signal.channel === channel && signal.subject === null);
   }
-  if (any("comments:changed")) {
-    if (everything("comments:changed")) invalidate(["comments"]);
-    for (const taskId of ids("comments:changed")) invalidate(tasksKeys.comments(taskId));
+
+  invalidate(...queryKeys: QueryKey[]): void {
+    for (const queryKey of queryKeys) this.stale.set(hashKey(queryKey), queryKey);
   }
-  if (any("threads:changed")) {
-    if (everything("threads:changed")) invalidate(["taskThreads"]);
-    else for (const queryKey of taskThreadReads(ids("threads:changed"))) invalidate(queryKey);
-    invalidate(tasksKeys.sidebarSummary);
+}
+
+function applyTaskSignals(batch: SignalBatch): void {
+  batch.invalidate(tasksKeys.sidebarSummary, tasksKeys.openTaskCount);
+  if (batch.everything("tasks:changed")) {
+    batch.invalidate(["tasks"], ["attachmentCounts"], ["attachments"], ["comments"]);
+    return;
   }
-  await Promise.allSettled([...patches, ...[...stale.values()].map(refresh)]);
+  // Patch only the rows that changed; a failed patch falls back to a full re-read.
+  const taskIds = batch.ids("tasks:changed");
+  batch.patches.push(
+    Promise.all(taskIds.map(patchTask)).catch(() => refresh(["tasks"])),
+    patchAttachmentCounts(taskIds).catch(() => refresh(["attachmentCounts"])),
+  );
+  for (const taskId of taskIds) {
+    batch.invalidate(tasksKeys.attachments(taskId), tasksKeys.comments(taskId));
+  }
+}
+
+function applyProjectSignals(batch: SignalBatch): void {
+  batch.invalidate(
+    tasksKeys.folders,
+    tasksKeys.projects,
+    tasksKeys.presets,
+    tasksKeys.labels,
+    tasksKeys.sidebarSummary,
+    tasksKeys.openTaskCount,
+    tasksKeys.bbProjects,
+  );
+  // Deleting a project or label rewrites tasks the signal does not name.
+  if (batch.everything("projects:changed")) batch.invalidate(["tasks"]);
+  else batch.invalidate(...projectTaskReads(batch.ids("projects:changed")));
+}
+
+function applyCommentSignals(batch: SignalBatch): void {
+  if (batch.everything("comments:changed")) batch.invalidate(["comments"]);
+  batch.invalidate(...batch.ids("comments:changed").map(tasksKeys.comments));
+}
+
+function applyThreadSignals(batch: SignalBatch): void {
+  if (batch.everything("threads:changed")) batch.invalidate(["taskThreads"]);
+  else batch.invalidate(...taskThreadReads(batch.ids("threads:changed")));
+  batch.invalidate(tasksKeys.sidebarSummary);
+}
+
+async function applySignals(signals: readonly Signal[]): Promise<void> {
+  const batch = new SignalBatch(signals);
+  if (batch.any("tasks:changed")) applyTaskSignals(batch);
+  if (batch.any("projects:changed")) applyProjectSignals(batch);
+  if (batch.any("comments:changed")) applyCommentSignals(batch);
+  if (batch.any("threads:changed")) applyThreadSignals(batch);
+  // A change that names no tasks may delete or re-key rows no mounted query holds.
+  if (batch.everything("tasks:changed") || batch.any("projects:changed")) {
+    batch.patches.push(reconcileRememberedTaskRecords());
+  }
+  await Promise.allSettled([...batch.patches, ...[...batch.stale.values()].map(refresh)]);
 }
 
 /**
@@ -252,7 +275,11 @@ export async function refetchAll(): Promise<void> {
       fetchStatus: "fetching",
       predicate: (query) => query.state.data === undefined,
     });
-    await tasksQueryClient.invalidateQueries();
+    // Inactive reads, such as a list behind an open task, refetch only on next use.
+    await Promise.all([
+      tasksQueryClient.invalidateQueries(),
+      reconcileRememberedTaskRecords().catch(() => {}),
+    ]);
   } finally {
     // The sweep already re-read failed subsets.
     useTasksUi.getState().advanceSync();

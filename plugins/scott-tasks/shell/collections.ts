@@ -1,5 +1,6 @@
 import { createCollection, createOptimisticAction, type IR } from "@tanstack/react-db";
 import { queryCollectionOptions } from "@tanstack/query-db-collection";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   TASK_STATUSES,
   type Task,
@@ -235,6 +236,61 @@ export async function deleteServerTask(taskId: string): Promise<void> {
   for (const listener of taskRecordListeners) listener(taskId, null);
 }
 
+/** Task ids a surface keeps after its query released them, such as the pager's list. */
+const rememberedTaskIds = new Set<() => readonly string[]>();
+
+export function rememberTaskRecords(ids: () => readonly string[]) {
+  rememberedTaskIds.add(ids);
+  return () => {
+    rememberedTaskIds.delete(ids);
+  };
+}
+
+let reconciling: Promise<void> | null = null;
+let reconcileAgain = false;
+
+async function readRememberedTaskRecords(): Promise<void> {
+  const ids = [...new Set([...rememberedTaskIds].flatMap((remembered) => remembered()))];
+  if (ids.length === 0) return;
+  const found = new Map(
+    (await listAllTasks(tasksRpc(), { taskIds: ids })).map((task) => [task.id, task]),
+  );
+  for (const id of ids) {
+    const task = found.get(id);
+    if (task === undefined) {
+      await deleteServerTask(id);
+      continue;
+    }
+    // A write or patch that landed during the read already told listeners a newer key.
+    const known = Math.max(
+      writtenVersions.get(id) ?? Number.NEGATIVE_INFINITY,
+      versionOf(tasksCollection.get(id)),
+    );
+    if (versionOf(task) < known) continue;
+    for (const listener of taskRecordListeners) listener(id, task.key);
+  }
+}
+
+/**
+ * Re-read remembered tasks after a refresh or a change that does not name its
+ * tasks (a reconnect, a project delete), whose deletions and renames no
+ * mounted query would report. A call during a read queues one more.
+ */
+export function reconcileRememberedTaskRecords(): Promise<void> {
+  if (reconciling) {
+    reconcileAgain = true;
+    return reconciling;
+  }
+  reconciling = readRememberedTaskRecords().finally(() => {
+    reconciling = null;
+    if (reconcileAgain) {
+      reconcileAgain = false;
+      void reconcileRememberedTaskRecords().catch(() => {});
+    }
+  });
+  return reconciling;
+}
+
 export const tasksCollection = createCollection(
   queryCollectionOptions<Task>({
     id: "tasks",
@@ -271,8 +327,46 @@ export function hasPendingWrites(task: Task): boolean {
   return (task as { $hasPendingWrites?: boolean }).$hasPendingWrites === true;
 }
 
+/** Per task, how many local edits this window started; a queued intent compares against it. */
+const localEdits = new Map<string, number>();
+
+export function localEditCount(taskId: string): number {
+  return localEdits.get(taskId) ?? 0;
+}
+
+function countLocalEdit(taskId: string): void {
+  localEdits.set(taskId, localEditCount(taskId) + 1);
+}
+
+/**
+ * Whether a task's fields differ between two reads. The server stamps
+ * `updatedAt` and re-derives `position` when it confirms an edit, so neither
+ * counts; collection metadata such as `$hasPendingWrites` is ignored too.
+ */
+export function taskFieldsChanged(before: Task, after: Task): boolean {
+  return TASK_FIELDS.some(
+    (field) => replaceEqualDeep(before[field], after[field]) !== before[field],
+  );
+}
+
+const TASK_FIELDS = [
+  "id",
+  "projectId",
+  "number",
+  "key",
+  "title",
+  "description",
+  "status",
+  "priority",
+  "dueDate",
+  "parentTaskId",
+  "createdAt",
+  "labelIds",
+] as const satisfies readonly Exclude<keyof Task, "position" | "updatedAt">[];
+
 export function editTask(taskId: string, edit: TaskEdit): Promise<unknown> {
   if (!tasksCollection.has(taskId)) return Promise.reject(new TaskGoneError());
+  countLocalEdit(taskId);
   const transaction = tasksCollection.update(taskId, (draft) => {
     Object.assign(draft, edit);
   });
@@ -296,6 +390,7 @@ function positionBetween(before: Task | undefined, after: Task | undefined, curr
 /** A dropped card lands in its new column at once; the server's position replaces the estimate. */
 export const moveBoardTask = createOptimisticAction<BoardMove>({
   onMutate: (move) => {
+    countLocalEdit(move.taskId);
     const before = move.beforeTaskId ? tasksCollection.get(move.beforeTaskId) : undefined;
     const after = move.afterTaskId ? tasksCollection.get(move.afterTaskId) : undefined;
     tasksCollection.update(move.taskId, (draft) => {
@@ -455,6 +550,10 @@ export const CLOSED_TASK_STATUSES: readonly TaskStatus[] = ["done", "canceled"];
 export async function resetTasksCollectionsForTest(): Promise<void> {
   writtenVersions.clear();
   uncountedTaskIds.clear();
+  localEdits.clear();
+  rememberedTaskIds.clear();
+  reconciling = null;
+  reconcileAgain = false;
   // A live query still subscribed when its source is cleaned up replays its
   // subsets once the source restarts, so wait for unmounted ones to collect.
   const sources = [tasksCollection, attachmentCountsCollection, taskThreadsCollection];

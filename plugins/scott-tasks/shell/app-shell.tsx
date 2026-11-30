@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { useProjects } from "./data.js";
-import { subscribeToTaskRecords } from "./collections.js";
+import { rememberTaskRecords, subscribeToTaskRecords } from "./collections.js";
 import {
   parseTasksRoute,
   tasksRouteToSubPath,
@@ -99,6 +99,8 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
   const lastBrowseRouteRef = useRef<TasksRoute | null>(null);
   const listResume = useRef<ListResume | null>(null);
   const [pagerRows, setPagerRows] = useState<ListResume["orderedRows"] | null>(null);
+  const pagerRowsRef = useRef(pagerRows);
+  pagerRowsRef.current = pagerRows;
   const { toasts, push, dismiss } = useDetailToasts();
   const openListTask = useCallback(
     (taskKey: string, resume: ListResume) => {
@@ -120,6 +122,14 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
           return rows.map((row) => (row.id === id ? { id, key } : row));
         });
       }),
+    [],
+  );
+  // Refreshes and project-wide changes reconcile these, since no query reports them.
+  useEffect(
+    () =>
+      rememberTaskRecords(() =>
+        listResume.current === null ? [] : (pagerRowsRef.current ?? []).map(({ id }) => id),
+      ),
     [],
   );
   useEffect(() => {
