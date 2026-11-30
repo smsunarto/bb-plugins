@@ -25,6 +25,7 @@ import { DialogOverlay } from "@bb-plugins/ui/dialog";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { cn } from "@bb-plugins/ui/utils";
@@ -65,7 +66,7 @@ const Stage = lazy(loadStage);
  */
 const FLOATING_QUERY = "(min-width: 900px) and (min-height: 560px)";
 /** A card floating over bb: the surface bb's menus and popovers use. */
-const CARD = "rounded-xl border border-border bg-popover text-popover-foreground shadow-lg";
+const CARD = "rounded-xl border border-border bg-popover text-popover-foreground";
 /** The space held for an image still loading, or one that failed. */
 const PLACEHOLDER: Size = { width: 480, height: 300 };
 /** A small image grows until its long side reaches this, so its marks stay workable. */
@@ -247,7 +248,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
     >
       <DialogPrimitive.Portal>
         {/* bb stays in view behind the editor, dimmed. */}
-        <DialogOverlay className="bg-black/60 backdrop-blur-sm" />
+        <DialogOverlay className="bg-black/70" />
         <DialogPrimitive.Content
           {...scope}
           // Radix leaves this off; other plugins' key handlers (vimium) read it to stand aside.
@@ -297,7 +298,7 @@ interface LayoutProps {
   panel: ReactNode;
 }
 
-/** The image, framed: a shadow once it shows, a card while it loads or failed. */
+/** The image's place: an edge once it shows; while it loads or failed, `stage` fills it. */
 function ImageBox({
   fit,
   ready,
@@ -307,9 +308,7 @@ function ImageBox({
   if (!fit) return null;
   return (
     <div className="relative shrink-0" style={fit}>
-      <div className={cn("size-full", ready ? "shadow-2xl outline outline-border" : CARD)}>
-        {stage}
-      </div>
+      <div className={cn("size-full", ready && "outline outline-border")}>{stage}</div>
       {children}
     </div>
   );
@@ -438,7 +437,10 @@ function StageArea({
     return (
       <div
         role="alert"
-        className="flex size-full flex-col items-center justify-center gap-3 p-6 text-center text-sm"
+        className={cn(
+          CARD,
+          "flex size-full flex-col items-center justify-center gap-3 p-6 text-center text-sm",
+        )}
       >
         <Icon name="AlertCircle" className="size-6 text-muted-foreground" aria-hidden />
         <p className="m-0 max-w-sm">{loaded.message}</p>
@@ -446,9 +448,9 @@ function StageArea({
     );
   }
   const loading = (
-    <output className="flex size-full items-center justify-center gap-2 text-sm text-muted-foreground">
-      <Spinner />
-      Loading image…
+    <output className="block size-full">
+      <Skeleton className="size-full rounded-xl" />
+      <span className="sr-only">Loading image…</span>
     </output>
   );
   if (loaded.state === "loading" || !fit) return loading;

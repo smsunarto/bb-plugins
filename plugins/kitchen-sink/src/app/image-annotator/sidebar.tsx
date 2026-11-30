@@ -1,6 +1,7 @@
 import { memo, useId, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Button } from "@bb-plugins/ui/button";
 import { Field, FieldLabel } from "@bb-plugins/ui/field";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { cn } from "@bb-plugins/ui/utils";
@@ -229,6 +230,7 @@ function PromptField({
 }
 
 function Comments({ editor, edit }: { editor: Editor; edit: EditInTextBox | null }) {
+  const coarse = usePointerCoarse();
   const pins = pinsOf(editor.shapes);
   const numbers = pinNumbers(editor.shapes);
   return (
@@ -236,7 +238,8 @@ function Comments({ editor, edit }: { editor: Editor; edit: EditInTextBox | null
       <h3 className="m-0 text-xs font-medium text-muted-foreground">Comments</h3>
       {pins.length === 0 ? (
         <p className="m-0 text-sm text-muted-foreground">
-          Pick the comment tool and tap the image to pin a numbered comment.
+          Choose the comment tool, then {coarse ? "tap" : "click"} the image to pin a numbered
+          comment.
         </p>
       ) : (
         <ol className="m-0 flex list-none flex-col gap-2 p-0">
@@ -275,8 +278,8 @@ function PinRow({
   edit: EditInTextBox | null;
 }) {
   return (
-    <li className={cn("flex items-start gap-2 rounded-md p-1", selected && "bg-muted")}>
-      <PinBadge color={pin.color} number={number} />
+    <li className="flex items-start gap-2" aria-current={selected || undefined}>
+      <PinBadge color={pin.color} number={number} selected={selected} />
       <div className="min-w-0 flex-1">
         <ShapeField
           editor={editor}
@@ -302,11 +305,23 @@ function PinRow({
   );
 }
 
-const PinBadge = memo(function PinBadge({ color, number }: { color: ColorId; number: number }) {
+/** A comment's number in its pin's colour, ringed while its pin is selected. */
+const PinBadge = memo(function PinBadge({
+  color,
+  number,
+  selected,
+}: {
+  color: ColorId;
+  number: number;
+  selected: boolean;
+}) {
   return (
     <span
       aria-hidden
-      className="mt-2 flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-bold"
+      className={cn(
+        "mt-2 flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-bold",
+        selected && "ring-2 ring-ring ring-offset-2 ring-offset-popover",
+      )}
       style={{ background: COLOR_HEX[color], color: labelInk(color) }}
     >
       {number}
