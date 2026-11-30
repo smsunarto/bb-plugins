@@ -946,11 +946,12 @@ describe("fail-closed verdict --ship classification", () => {
     expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
   });
 
-  test("fails closed on every error path without mutating Tasks or opening an ask", async () => {
+  // One fresh captainHost per case: as a single test, these 13 hosts overran the 5s default under machine load.
+  describe("fails closed on every error path without mutating Tasks or opening an ask", () => {
     const head = "e".repeat(40);
 
     // 1. listTaskPullRequests throws
-    {
+    test("1. listTaskPullRequests throws", async () => {
       const host = await captainHost({ shipData: makeProvider() });
       const captainId = await newCaptain(host);
       writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
@@ -965,10 +966,10 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr).toContain("could not read pull requests");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
       expectTasksUntouched(host);
-    }
+    });
 
     // 2. unavailableThreadIds non-empty
-    {
+    test("2. unavailableThreadIds non-empty", async () => {
       const host = await captainHost({ shipData: makeProvider() });
       const captainId = await newCaptain(host);
       writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
@@ -983,10 +984,10 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr).toContain("pull request lookup unavailable for thr_asleep01");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
       expectTasksUntouched(host);
-    }
+    });
 
     // 3. findPullRequestForHead throws
-    {
+    test("3. findPullRequestForHead throws", async () => {
       const host = await captainHost({
         shipData: makeProvider({
           findPullRequestForHead: async () => {
@@ -1006,10 +1007,10 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr).toContain("gh pr list on smsunarto/bb-plugins failed");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
       expectTasksUntouched(host);
-    }
+    });
 
     // 4. Attached PR belongs to a different repo than prRepo
-    {
+    test("4. attached PR belongs to a different repo than prRepo", async () => {
       const host = await captainHost({ shipData: makeProvider() });
       const captainId = await newCaptain(host);
       writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
@@ -1032,10 +1033,10 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr).toContain("belongs to other/repo, not smsunarto/bb-plugins");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
       expectTasksUntouched(host);
-    }
+    });
 
     // 5. gh pr view fails on an attached PR -> refuses (never trusts Tasks PR)
-    {
+    test("5. gh pr view fails on an attached PR", async () => {
       const host = await captainHost({
         shipData: makeProvider({
           readPullRequest: async () => {
@@ -1064,10 +1065,10 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr).toContain("gh pr view #12 on smsunarto/bb-plugins failed");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
       expectTasksUntouched(host);
-    }
+    });
 
     // 6. Snapshot capture (readCompare) fails -> refuses cleanly
-    {
+    test("6. snapshot capture (readCompare) fails", async () => {
       const host = await captainHost({
         shipData: makeProvider({
           readBranchHead: async () => head,
@@ -1089,10 +1090,10 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr).toContain("cannot capture ship snapshot");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
       expectTasksUntouched(host);
-    }
+    });
 
     // 7. M1: direct ship refuses when crewSnapshot fails or no Implement branch exists
-    {
+    test("7a. M1: crewSnapshot fails", async () => {
       const host = await captainHost({
         shipData: makeProvider({ readBranchHead: async () => head }),
       });
@@ -1110,8 +1111,8 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr).toContain("could not read crew threads");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
       expectTasksUntouched(host);
-    }
-    {
+    });
+    test("7b. M1: no Implement crew branch", async () => {
       const host = await captainHost({
         shipData: makeProvider({ readBranchHead: async () => head }),
       });
@@ -1127,14 +1128,14 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr).toContain("has no Implement crew branch");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
       expectTasksUntouched(host);
-    }
+    });
 
     // 8. Negated or trailing-negation Remote: lines refuse without open PR
-    for (const [key, remote] of [
+    test.each([
       ["BBPLUGINS-36", "Remote: no direct ship\n"],
       ["BBPLUGINS-361", "Remote: direct ship not allowed\n"],
       ["BBPLUGINS-362", "Remote: direct ship? no, open a PR\n"],
-    ] as const) {
+    ] as const)("8. %s negated Remote: line", async (key, remote) => {
       const host = await captainHost({ shipData: makeProvider() });
       const captainId = await newCaptain(host);
       writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
@@ -1148,14 +1149,14 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr, key).toContain('brief Remote: line does not affirm "direct ship"');
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
       expectTasksUntouched(host);
-    }
+    });
 
     // 9. Missing repos/<KEY>.md & multiple Repo: lines & gh repo view error
-    for (const [key, content, repoInfo, expectedErr] of [
+    test.each([
       ["BBPLUGINS-37", null, undefined, "has no Repo: <owner>/<repo> line"],
       ["BBPLUGINS-38", "Repo: smsunarto/a\nRepo: smsunarto/b\n", undefined, "has 2 Repo: lines"],
       ["BBPLUGINS-39", "Repo: smsunarto/bb-plugins\n", new Error("gh auth failed"), "gh repo view"],
-    ] as const) {
+    ] as const)("9. %s repo file or gh repo view", async (key, content, repoInfo, expectedErr) => {
       const host = await captainHost({
         shipData: makeProvider(repoInfo instanceof Error ? { repoInfo } : {}),
       });
@@ -1171,6 +1172,6 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr, key).toContain(expectedErr);
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
       expectTasksUntouched(host);
-    }
+    });
   });
 });

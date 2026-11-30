@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -146,12 +147,16 @@ function runScriptAsync(
   });
 }
 
+let realGit: string | undefined;
+
 function findRealGit(): string {
+  if (realGit !== undefined) return realGit;
   const res = spawnSync("which", ["git"], { encoding: "utf8" });
   if (res.error || res.status !== 0 || !res.stdout.trim()) {
     throw new Error("could not locate real git binary");
   }
-  return res.stdout.trim();
+  realGit = res.stdout.trim();
+  return realGit;
 }
 
 /** Create an executable `git` shim directory prepended to `PATH` for simulating rare git failures. */
@@ -308,10 +313,15 @@ function forgeCommitGraphParent(
   writeFileSync(graphPath, buf);
 }
 
-/** Create a bare origin served over `file://` (with partial-clone filtering enabled) and a crew clone with one base commit. */
-function setupScratchRepo() {
-  // Resolve symlinks on the temp root so `$PWD` logged by local hooks matches `originDir`.
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "captain-direct-ship-")));
+let scratchTemplate: { root: string; base: string } | undefined;
+
+/**
+ * Build the scratch layout once: a bare origin with partial-clone filtering enabled and a crew
+ * clone with one pushed base commit. Each test copies it instead of re-running these seven git
+ * subprocesses, which cost seconds per file when the machine is loaded.
+ */
+function buildScratchTemplate(): { root: string; base: string } {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "captain-direct-ship-template-")));
   roots.push(root);
   const storageDir = join(root, "storage");
   mkdirSync(storageDir);
@@ -335,6 +345,31 @@ function setupScratchRepo() {
   runGit(["commit", "-m", "base"], { cwd: crewDir, env });
   runGit(["push", "-u", "origin", "main"], { cwd: crewDir, env });
   const base = runGit(["rev-parse", "HEAD"], { cwd: crewDir, env }).stdout;
+  return { root, base };
+}
+
+/** Copy the scratch template (bare origin served over `file://` and a crew clone with one base commit) into a fresh root. */
+function setupScratchRepo() {
+  scratchTemplate ??= buildScratchTemplate();
+  // Resolve symlinks on the temp root so `$PWD` logged by local hooks matches `originDir`.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "captain-direct-ship-")));
+  roots.push(root);
+  cpSync(scratchTemplate.root, root, { recursive: true });
+  const storageDir = join(root, "storage");
+  const globalConfig = join(root, "global.gitconfig");
+  const remotesRoot = join(root, "remotes");
+  const originDir = join(remotesRoot, `${REPO_SLUG}.git`);
+  const baseUrl = `file://${remotesRoot}`;
+  const originUrl = `${baseUrl}/${REPO_SLUG}.git`;
+  const env = cleanEnv(globalConfig, baseUrl, storageDir);
+  const crewDir = join(root, "crew");
+  // The clone's origin URL is the only absolute template path in the copy.
+  const crewConfig = join(crewDir, ".git", "config");
+  writeFileSync(
+    crewConfig,
+    readFileSync(crewConfig, "utf8").replaceAll(scratchTemplate.root, root),
+  );
+  const base = scratchTemplate.base;
 
   return {
     root,
@@ -350,7 +385,11 @@ function setupScratchRepo() {
   };
 }
 
-describe("captain-ship direct-ship script", () => {
+// Each case runs direct-ship.mjs end to end, and the script spawns several real git subprocesses per
+// run (clone, ls-remote, merge-base, push). That cost is the script's own and dominates every case:
+// single cases took up to 3s at load 25 and up to 19s at load 70, past vitest's 5s default.
+// The file-level timeout keeps them passing under load without raising the suite-wide default.
+describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
   test("SKILL.md documents script, status table, caveats, and buildRepoUrl constructs GitHub URLs from --repo alone", () => {
     const skill = readFileSync(SKILL_PATH, "utf8");
     expect(skill).toContain("<skill-dir>/scripts/direct-ship.mjs");
