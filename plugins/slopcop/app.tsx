@@ -8,6 +8,16 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract } from "./server";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@bb-plugins/ui/alert-dialog";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -241,9 +251,14 @@ function RulesList({
   return (
     <div className="flex flex-col gap-2">
       {rules.map((rule) => (
+        // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
         <div
           key={rule.id}
-          className={`rounded-lg border border-border bg-card p-3 text-left shadow-xs ${
+          onClick={(event) => {
+            if ((event.target as HTMLElement).closest("button, [role='switch'], a")) return;
+            onEdit(rule);
+          }}
+          className={`cursor-pointer rounded-lg border border-border bg-card p-3 text-left shadow-xs transition-colors hover:bg-state-hover ${
             rule.enabled ? "" : "opacity-60"
           }`}
         >
@@ -683,6 +698,7 @@ function RuleEditorFooter({
   onDelete: () => void;
   onCancel: () => void;
 }) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   return (
     // The scroller leaves its bottom edge unpadded so this bar sits flush with it; the bar pads
     // itself past bb Monokai's phone home indicator instead.
@@ -702,16 +718,42 @@ function RuleEditorFooter({
         <span className="text-xs text-warning-text">Live reviews from any author</span>
       ) : null}
       {rule ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={saving}
-          className="text-destructive-text"
-          onClick={onDelete}
-        >
-          Delete rule
-        </Button>
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={saving}
+            className="text-destructive-text"
+            onClick={() => setConfirmDelete(true)}
+          >
+            Delete rule
+          </Button>
+          <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Delete rule?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Permanently delete "{rule.name}"? This stops future reviews for this rule.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction asChild>
+                  <Button
+                    variant="destructive"
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      onDelete();
+                    }}
+                  >
+                    Delete rule
+                  </Button>
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </>
       ) : null}
       <span className="flex-1" />
       <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={saving}>
@@ -761,6 +803,9 @@ function RuleCoreFields({
           <Input
             id={fieldElementId(fieldId, "repo")}
             aria-required
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             {...fieldAria(fieldId, "repo", errors)}
             value={draft.repo}
             onChange={(event) => onUpdate("repo", event.target.value)}
@@ -1019,9 +1064,22 @@ function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => voi
         onSubmit={(event) => void onFormSubmit(event)}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id={`${fieldId}-heading`} className="text-base font-semibold">
-            {rule ? "Edit rule" : "New rule"}
-          </h2>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="-ml-2 md:hidden"
+              onClick={onDone}
+              disabled={saving}
+            >
+              <Icon name="ChevronLeft" />
+              Rules
+            </Button>
+            <h2 id={`${fieldId}-heading`} className="text-base font-semibold">
+              {rule ? "Edit rule" : "New rule"}
+            </h2>
+          </div>
           <span className="text-xs text-muted-foreground">
             {rule?.enabled === false ? "Disabled" : "Enabled"}
           </span>
