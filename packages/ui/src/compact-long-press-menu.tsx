@@ -5,9 +5,11 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type SyntheticEvent,
 } from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { DropdownMenu, DropdownMenuContent } from "./dropdown-menu";
@@ -30,24 +32,32 @@ function claimPressEvent(event: Event) {
   Reflect.set(event, CLAIMED_PRESS_EVENT_KEY, true);
 }
 
-const lastScrollTimeStamps = new WeakMap<EventTarget, number>();
-const scrollTrackedDocuments = new WeakSet<Document>();
+const SCROLL_TIME_STAMPS_KEY = Symbol.for("bb-plugins.compactLongPressMenu.scrollTimeStamps");
 
-function trackScrolls(ownerDocument: Document) {
-  if (scrollTrackedDocuments.has(ownerDocument)) return;
-  scrollTrackedDocuments.add(ownerDocument);
+/**
+ * When each scroller last scrolled, kept on the document with the one capture
+ * listener that fills it, so a reloaded copy of this module reuses both instead
+ * of adding another listener.
+ */
+function scrollTimeStamps(ownerDocument: Document): WeakMap<EventTarget, number> {
+  const existing: unknown = Reflect.get(ownerDocument, SCROLL_TIME_STAMPS_KEY);
+  if (existing instanceof WeakMap) return existing;
+  const stamps = new WeakMap<EventTarget, number>();
+  Reflect.set(ownerDocument, SCROLL_TIME_STAMPS_KEY, stamps);
   ownerDocument.addEventListener(
     "scroll",
     (event) => {
       if (event.target !== null) {
-        lastScrollTimeStamps.set(event.target, event.timeStamp);
+        stamps.set(event.target, event.timeStamp);
       }
     },
     { capture: true, passive: true },
   );
+  return stamps;
 }
 
 function lastScrollUnder(element: Element): number {
+  const lastScrollTimeStamps = scrollTimeStamps(element.ownerDocument);
   let latest = lastScrollTimeStamps.get(element.ownerDocument) ?? -Infinity;
   for (
     let scroller: Element | null = element;
@@ -57,6 +67,17 @@ function lastScrollUnder(element: Element): number {
     latest = Math.max(latest, lastScrollTimeStamps.get(scroller) ?? -Infinity);
   }
   return latest;
+}
+
+/** Keys the drawer handles on the document: Escape closes it and Tab cycles its focus. */
+const DRAWER_DOCUMENT_KEYS: ReadonlySet<string> = new Set(["Escape", "Tab"]);
+
+function stopAtMenu(event: SyntheticEvent) {
+  event.stopPropagation();
+}
+
+function stopKeyAtMenu(event: ReactKeyboardEvent) {
+  if (!DRAWER_DOCUMENT_KEYS.has(event.key)) event.stopPropagation();
 }
 
 interface CompactLongPressMenuProps {
@@ -132,7 +153,7 @@ export function CompactLongPressMenu({
   useEffect(() => clearPress, [clearPress]);
 
   useEffect(() => {
-    trackScrolls(document);
+    scrollTimeStamps(document);
   }, []);
 
   useEffect(() => {
@@ -277,21 +298,29 @@ export function CompactLongPressMenu({
         {children}
       </Slot>
       {hasOpened ? (
-        <DropdownMenu open={open} onOpenChange={handleOpenChange}>
-          <DropdownMenuContent
-            mobileTitle={label}
-            aria-label={label}
-            onPointerDownCapture={() => {
-              suppressClickRef.current = false;
-            }}
-            onClickCapture={handleClickCapture}
-            onKeyDownCapture={() => {
-              suppressClickRef.current = false;
-            }}
-          >
-            {items}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        // The menu is portaled, but React still bubbles its events to this
+        // component's ancestors, such as a list row that selects on a click or
+        // Enter. Clicks and keys stop here. Pointer events go on, since a Radix
+        // layer around the row tracks outside presses on the document, and Escape
+        // and Tab go on to the drawer's own document handler.
+        // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- an event boundary, not a control; its DOM is empty
+        <span hidden onClick={stopAtMenu} onKeyDown={stopKeyAtMenu} onKeyUp={stopKeyAtMenu}>
+          <DropdownMenu open={open} onOpenChange={handleOpenChange}>
+            <DropdownMenuContent
+              mobileTitle={label}
+              aria-label={label}
+              onPointerDownCapture={() => {
+                suppressClickRef.current = false;
+              }}
+              onClickCapture={handleClickCapture}
+              onKeyDownCapture={() => {
+                suppressClickRef.current = false;
+              }}
+            >
+              {items}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </span>
       ) : null}
     </>
   );
