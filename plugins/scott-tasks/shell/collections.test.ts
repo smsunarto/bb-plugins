@@ -324,8 +324,12 @@ describe("a queued bulk intent", () => {
     shown,
     base,
     pending: [
-      { fields: { priority: "high" }, settled: Promise.resolve() },
-      { fields: { priority: "urgent", labelIds: ["L2", "L1"] }, settled: Promise.resolve() },
+      { fields: { priority: "high" }, settled: Promise.resolve(), outcome: "confirmed" },
+      {
+        fields: { priority: "urgent", labelIds: ["L2", "L1"] },
+        settled: Promise.resolve(),
+        outcome: "confirmed",
+      },
     ],
     edits: 0,
   };
@@ -351,42 +355,59 @@ describe("settling a row's pending status edits", () => {
   const never = new Promise<never>(() => {});
   const refused = Promise.reject(new Error("Status change refused"));
   refused.catch(() => {});
-  const intent = (shown: Partial<typeof base>, pending: TaskIntent["pending"]): TaskIntent => ({
-    shown: { ...base, ...shown },
+  const expired = Promise.resolve();
+  type Pending = TaskIntent["pending"][number];
+  const confirmedEdit = (fields: Pending["fields"]): Pending => ({
+    fields,
+    settled: Promise.resolve(),
+    outcome: "confirmed",
+  });
+  const refusedEdit = (fields: Pending["fields"]): Pending => ({
+    fields,
+    settled: refused,
+    outcome: "refused",
+  });
+  const stuckEdit = (fields: Pending["fields"]): Pending => ({
+    fields,
+    settled: never,
+    outcome: "pending",
+  });
+  const intent = (pending: TaskIntent["pending"]): TaskIntent => ({
+    shown: { ...base, status: "done" },
     base,
     pending,
     edits: 0,
   });
 
-  it("returns the last status once every status edit is confirmed, ignoring other edits", async () => {
+  it("confirms once every status edit is confirmed, ignoring other edits", async () => {
     const pending = [
-      { fields: { status: "in_progress" as const }, settled: Promise.resolve() },
-      { fields: { title: "Renamed" }, settled: never },
-      { fields: { status: "done" as const }, settled: Promise.resolve() },
+      confirmedEdit({ status: "in_progress" }),
+      stuckEdit({ title: "Renamed" }),
+      confirmedEdit({ status: "done" }),
     ];
-    await expect(settlePendingStatus(intent({ status: "done" }, pending), 60_000)).resolves.toBe(
-      "done",
-    );
+    await expect(settlePendingStatus(intent(pending), never)).resolves.toBe("confirmed");
   });
 
-  it("returns null when a status edit was refused, since earlier ones roll back with it", async () => {
-    const pending = [
-      { fields: { status: "in_progress" as const }, settled: refused },
-      { fields: { status: "done" as const }, settled: refused },
-    ];
+  it("reports a refusal when a status edit was refused, since earlier ones roll back with it", async () => {
+    const pending = [refusedEdit({ status: "in_progress" }), refusedEdit({ status: "done" })];
+    await expect(settlePendingStatus(intent(pending), never)).resolves.toBe("refused");
+  });
+
+  it("reports pending when a status edit is still unanswered at the deadline", async () => {
+    const pending = [confirmedEdit({ status: "in_progress" }), stuckEdit({ status: "done" })];
+    await expect(settlePendingStatus(intent(pending), expired)).resolves.toBe("pending");
+  });
+
+  it("reports edits that settled before an already expired deadline", async () => {
     await expect(
-      settlePendingStatus(intent({ status: "done" }, pending), 60_000),
-    ).resolves.toBeNull();
-  });
-
-  it("returns undefined when a status edit is still pending at the bound", async () => {
-    const pending = [{ fields: { status: "done" as const }, settled: never }];
+      settlePendingStatus(intent([confirmedEdit({ status: "done" })]), expired),
+    ).resolves.toBe("confirmed");
     await expect(
-      settlePendingStatus(intent({ status: "done" }, pending), 5),
-    ).resolves.toBeUndefined();
+      settlePendingStatus(intent([refusedEdit({ status: "done" })]), expired),
+    ).resolves.toBe("refused");
   });
 
-  it("returns the shown status when no status edit is pending", async () => {
-    await expect(settlePendingStatus(intent({ status: "done" }, []), 60_000)).resolves.toBe("done");
+  it("confirms when no status edit is pending", async () => {
+    await expect(settlePendingStatus(intent([]), never)).resolves.toBe("confirmed");
   });
 });

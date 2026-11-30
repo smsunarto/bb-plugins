@@ -322,19 +322,21 @@ export const tasksCollection = createCollection(
     // A property edit draws on the click and rolls back when the server refuses it.
     onUpdate: async ({ transaction }) => {
       await Promise.all(
-        transaction.mutations.map(async (mutation) => {
-          const result = await tasksRpc().call("updateTask", {
-            taskId: mutation.original.id,
-            ...taskEdit(mutation.changes),
-          });
-          if (!result.ok) throw new TaskWriteRefusedError(result.error.message);
-          await writeServerTask(result.task);
-        }),
+        transaction.mutations.map((mutation) =>
+          updateServerTask(mutation.original.id, taskEdit(mutation.changes)),
+        ),
       );
       return { refetch: false };
     },
   }),
 );
+
+/** Write fields to the server and take its answer into the collection. */
+async function updateServerTask(taskId: string, edit: TaskEdit): Promise<void> {
+  const result = await tasksRpc().call("updateTask", { taskId, ...edit });
+  if (!result.ok) throw new TaskWriteRefusedError(result.error.message);
+  await writeServerTask(result.task);
+}
 
 export class TaskGoneError extends Error {
   constructor() {
@@ -354,10 +356,15 @@ function localEditCount(taskId: string): number {
   return localEdits.get(taskId) ?? 0;
 }
 
+/** How the server answered a local edit, or `"pending"` until it does. */
+export type EditOutcome = "pending" | "confirmed" | "refused";
+
 /** A local edit the server has not answered yet: the fields it set and its outcome. */
 interface PendingEdit {
   fields: Partial<Task>;
   settled: Promise<unknown>;
+  /** Set as soon as `settled` does, so a reader need not wait on it to learn the outcome. */
+  outcome: EditOutcome;
 }
 
 const pendingEdits = new Map<string, Set<PendingEdit>>();
@@ -365,12 +372,15 @@ const pendingEdits = new Map<string, Set<PendingEdit>>();
 /** Count a local edit and keep its fields until the server confirms or refuses it. */
 function trackLocalEdit(taskId: string, fields: Partial<Task>, settled: Promise<unknown>): void {
   localEdits.set(taskId, localEditCount(taskId) + 1);
-  const edit: PendingEdit = { fields, settled };
+  const edit: PendingEdit = { fields, settled, outcome: "pending" };
   const edits = pendingEdits.get(taskId) ?? new Set();
   edits.add(edit);
   pendingEdits.set(taskId, edits);
   void settled
-    .catch(() => {})
+    .then(
+      () => (edit.outcome = "confirmed"),
+      () => (edit.outcome = "refused"),
+    )
     .finally(() => {
       edits.delete(edit);
       if (edits.size === 0 && pendingEdits.get(taskId) === edits) pendingEdits.delete(taskId);
@@ -398,37 +408,30 @@ export function taskIntent(task: Task): TaskIntent {
   };
 }
 
-/** Whether an edit pending at the intent sets `field`. */
-export function hasPendingEdit(intent: TaskIntent, field: keyof Task): boolean {
-  return intent.pending.some(({ fields }) => Object.hasOwn(fields, field));
+/** The edits pending at the intent that set the status. */
+export function pendingStatusEdits(intent: TaskIntent): readonly PendingEdit[] {
+  return intent.pending.filter(({ fields }) => Object.hasOwn(fields, "status"));
 }
 
 /**
- * Wait for the status edits pending at the intent; other pending edits are not
- * awaited. Returns the status the server confirmed when every one of them was
- * confirmed, `null` when one was refused, and `undefined` when one is still
- * pending after `timeoutMs`, so a stuck edit cannot hold the caller.
+ * Wait for the status edits pending at the intent, until `deadline`; other
+ * pending edits are not awaited. Returns `"confirmed"` when every one of them
+ * was confirmed (or none was pending), `"refused"` when one was refused, and
+ * `"pending"` when one is still unanswered at the deadline, so a stuck edit
+ * cannot hold the caller. Edits that settled before an expired deadline still
+ * report their outcome.
  *
  * A refusal leaves the server's status unknown: the refused edit also rolls
  * back earlier ones still in flight, whether or not the server applies them.
  */
 export async function settlePendingStatus(
   intent: TaskIntent,
-  timeoutMs: number,
-): Promise<TaskStatus | null | undefined> {
-  const edits = intent.pending.filter(({ fields }) => Object.hasOwn(fields, "status"));
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const bound = new Promise<undefined>((resolve) => {
-    timer = setTimeout(resolve, timeoutMs, undefined);
-  });
-  const outcomes = await Promise.race([
-    Promise.allSettled(edits.map(({ settled }) => settled)),
-    bound,
-  ]).finally(() => clearTimeout(timer));
-  if (outcomes === undefined) return undefined;
-  if (outcomes.some(({ status }) => status === "rejected")) return null;
-  // With no status edit pending, the row shows what the server confirmed.
-  return edits.at(-1)?.fields.status ?? intent.shown.status;
+  deadline: Promise<unknown>,
+): Promise<EditOutcome> {
+  const edits = pendingStatusEdits(intent);
+  await Promise.race([Promise.allSettled(edits.map(({ settled }) => settled)), deadline]);
+  if (edits.some(({ outcome }) => outcome === "pending")) return "pending";
+  return edits.some(({ outcome }) => outcome === "refused") ? "refused" : "confirmed";
 }
 
 /**
@@ -504,9 +507,7 @@ export async function writeTaskStatus(taskId: string, status: TaskStatus): Promi
     await editTask(taskId, { status });
     return;
   }
-  const result = await tasksRpc().call("updateTask", { taskId, status });
-  if (!result.ok) throw new TaskWriteRefusedError(result.error.message);
-  await writeServerTask(result.task);
+  await updateServerTask(taskId, { status });
 }
 
 export interface BoardMove {

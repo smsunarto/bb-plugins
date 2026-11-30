@@ -2,7 +2,7 @@ import { TASK_STATUSES, type Task, type TaskStatus } from "../../shared/contract
 import { errorMessage } from "../../shared/errors.js";
 import {
   changedSinceIntent,
-  hasPendingEdit,
+  pendingStatusEdits,
   settlePendingStatus,
   taskIntent,
   tasksCollection,
@@ -21,22 +21,30 @@ import { StatusIcon } from "./icons.js";
 import { STATUS_LABELS } from "./lib.js";
 
 const BULK_STATUS_CONCURRENCY = 4;
-/** How long a row's turn waits on its own pending status edits; an RPC answers well inside it. */
+/**
+ * How long a bulk run waits, in all, on rows' own pending status edits; an RPC answers well
+ * inside it. One deadline covers the run, so stuck edits on many rows cannot stack their waits.
+ */
 export const PENDING_STATUS_WAIT_MS = 10_000;
 
 async function applyBulkTaskStatus(
   intent: TaskIntent,
   status: TaskStatus,
+  deadline: Promise<unknown>,
   onError: (message: string) => void,
 ): Promise<void> {
   const task = intent.shown;
   try {
-    // A pending edit shows the target. Skip the row only once the server confirmed it, or
-    // while it is still pending at the bound: then its refusal raises its own error. After
-    // a refusal the server's status is unknown, so the write below sets it.
+    // A pending edit shows the target. Skip the row once the server confirmed it. After a
+    // refusal the server's status is unknown, so the write below sets it. An edit still
+    // unanswered at the deadline may yet be refused, so the row is reported, not written over.
     if (task.status === status) {
-      const confirmed = await settlePendingStatus(intent, PENDING_STATUS_WAIT_MS);
-      if (confirmed === undefined || confirmed === status) return;
+      const outcome = await settlePendingStatus(intent, deadline);
+      if (outcome === "pending") {
+        onError(`${task.key}: Still saving; status not changed`);
+        return;
+      }
+      if (outcome === "confirmed") return;
     }
     const latest = tasksCollection.get(task.id);
     // A change after the selection outranks the bulk intent: a later local edit, or a remote
@@ -68,20 +76,25 @@ export async function runBulkStatusUpdate(
       (intent) =>
         intent.shown.status !== status ||
         intent.base.status !== status ||
-        hasPendingEdit(intent, "status"),
+        pendingStatusEdits(intent).length > 0,
     )
     .values();
   useTasksUi.setState({ bulkStatusPending: true });
   onClearSelection();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, PENDING_STATUS_WAIT_MS);
+  });
   try {
     await Promise.all(
       Array.from({ length: Math.min(BULK_STATUS_CONCURRENCY, selectedTasks.length) }, async () => {
         for (const intent of queue) {
-          await applyBulkTaskStatus(intent, status, onError);
+          await applyBulkTaskStatus(intent, status, deadline, onError);
         }
       }),
     );
   } finally {
+    clearTimeout(timer);
     useTasksUi.setState({ bulkStatusPending: false });
   }
 }
