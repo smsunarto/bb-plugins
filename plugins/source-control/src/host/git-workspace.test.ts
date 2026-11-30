@@ -349,6 +349,22 @@ test("a fork still on master, its origin/HEAD naming master, is a fork all the s
   expect(ref(upstream, "main")).toBe(base);
 });
 
+test("a fork of a project whose default branch is develop publishes develop to the fork (BBP-215)", async () => {
+  const upstream = githubRemotes("me/app", "upstream", "project/app");
+  git(main, "push", "--quiet", "upstream", "main:develop");
+  git(main, "fetch", "--quiet", "upstream");
+  git(main, "switch", "--quiet", "--track", "upstream/develop");
+  const one = await commit(main, "one.txt", "one\n", "feat: one");
+  const develop: VcsAction = { kind: "push", branch: "develop", force: false, acceptedLoss: [] };
+  const parents = { "me/app": { parent: "project/app", defaultBranch: "develop" } };
+  expect(await runGitWrite(main, develop, signal, stubForge(parents))).toEqual({
+    status: "done",
+  });
+  expect(ref(remote, "develop")).toBe(one);
+  expect(ref(upstream, "develop")).toBe(base);
+  expect(pushRemoteOf("develop")).toBe("origin");
+});
+
 test("the project cloned, then a fork added: main tracking fork/main pushes there and writes nothing (BBP-215)", async () => {
   const fork = githubRemotes("project/app", "fork", "me/app");
   git(main, "push", "--quiet", "-u", "fork", "main");

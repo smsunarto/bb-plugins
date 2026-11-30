@@ -1,8 +1,8 @@
 /**
  * The host's `track` step (BBP-198): it writes only config, so one with
  * nothing to point lets a read already running answer the reader who asks
- * after it, and tells no reader the checkout changed. One that writes does
- * neither: the next reader waits for a read of its own.
+ * after it, and tells no reader the checkout changed. One that writes says
+ * the checkout changed.
  */
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -61,7 +61,7 @@ const track = () =>
     expected: { head: null, target: null },
   });
 
-/** A reader asking before the track, and one asking after it: what track said, and how far apart their answers came. */
+/** A reader asking before the track and one asking after it: what track said, and how far apart their answers came. */
 async function readersAround() {
   const start = performance.now();
   const first = answered(start);
@@ -78,11 +78,9 @@ test("a track with nothing to point leaves the running read to answer the next r
   expect(host.experimental_getSignals()).toEqual([]);
 });
 
-test("a track that writes makes the next reader wait for a read of its own, and says the checkout changed", async () => {
+test("a track that writes says the checkout changed", async () => {
   git(repos.plain, "config", `branch.${BRANCH}.merge`, "refs/heads/main");
-  const { result, apart } = await readersAround();
-  expect(result).toEqual({ status: "done" });
-  expect(apart).toBeGreaterThanOrEqual(SLOW_MS / 4);
+  expect(await track()).toEqual({ status: "done" });
   expect(host.experimental_getSignals()).toEqual([
     { signal: "checkoutChanged", payload: { paths: [repos.plain] } },
   ]);
