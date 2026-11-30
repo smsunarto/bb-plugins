@@ -489,6 +489,7 @@ const ansiForegrounds = [
 const darkTokenEntries: Record<string, string> = {
   "--bb-monokai-active": "1",
   "--bb-monokai-ground-content": palette.ground.content,
+  "--bb-monokai-shell-panel": palette.shell.panel,
   "--bb-monokai-code-ink": palette.text.ink,
   "--bb-monokai-code-comment": roleValues["text.comment60"],
   "--bb-monokai-code-keyword": palette.code.keyword,
@@ -709,7 +710,7 @@ const requiredRules: Array<{
   },
   {
     selector: ".dark .thread-scrollbar > .flex.min-h-full.min-w-0.flex-col",
-    declarations: { "background-color": "var(--background)" },
+    declarations: { "background-color": "var(--bb-monokai-shell-panel)" },
   },
   {
     selector: ".dark [data-monokai-diff-shell]",

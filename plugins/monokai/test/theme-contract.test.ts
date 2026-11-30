@@ -67,7 +67,7 @@ describe("bb Monokai surface palette", () => {
 
   test("pins annotated bb surfaces to their intended grounds", () => {
     expect(theme).toContain(
-      ".dark .thread-scrollbar > .flex.min-h-full.min-w-0.flex-col {\n  background-color: var(--background)",
+      ".dark .thread-scrollbar > .flex.min-h-full.min-w-0.flex-col {\n  background-color: var(--bb-monokai-shell-panel)",
     );
     expect(theme).toContain(
       ".dark [data-promptbox] [data-promptbox-editor-scroll] {\n  background-color: transparent;\n  border-radius: 11px 11px 0 0",

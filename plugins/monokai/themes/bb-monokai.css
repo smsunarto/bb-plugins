@@ -179,6 +179,7 @@
 .dark {
   --bb-monokai-active: 1;
   --bb-monokai-ground-content: #181818;
+  --bb-monokai-shell-panel: #121213;
   --bb-monokai-code-ink: #e3e3dd;
   --bb-monokai-code-comment: #beb89999;
   --bb-monokai-code-keyword: #fe5d86;
@@ -1485,7 +1486,7 @@
 /* The bottom-anchored conversation body is transparent upstream. Pin its
  * concrete child as well as --background so split-pane wrappers cannot leak. */
 .dark .thread-scrollbar > .flex.min-h-full.min-w-0.flex-col {
-  background-color: var(--background);
+  background-color: var(--bb-monokai-shell-panel);
 }
 
 /* Conversation links copy T3 Code: plain accent text with no underline, then

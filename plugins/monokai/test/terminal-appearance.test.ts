@@ -119,7 +119,7 @@ function bbPage() {
     frame: () => frames.splice(0).forEach((callback) => callback()),
     selectTheme: (active: boolean) => {
       tokens.set("--bb-monokai-active", active ? "1" : "");
-      notify([{ target: documentElement, addedNodes: [], removedNodes: [] }]);
+      notify([{ type: "attributes", target: documentElement, addedNodes: [], removedNodes: [] }]);
     },
   };
 }

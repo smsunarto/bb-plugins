@@ -7,7 +7,7 @@ const isStylesheetNode = (node: Node): boolean => {
 
 const isThemeMutation = (doc: Document, mutation: MutationRecord): boolean => {
   if (mutation.target === doc.documentElement) {
-    return mutation.type === "attributes" || mutation.type === undefined;
+    return mutation.type === "attributes";
   }
   if (mutation.type === "characterData") {
     return mutation.target.parentElement?.tagName === "STYLE";
