@@ -209,7 +209,7 @@ function LabelsSection() {
                   aria-label={`Delete label ${label.name}`}
                   onClick={() => void askDelete(label)}
                 >
-                  <Icon name="Trash2" className="size-3.5" />
+                  <Icon name="scott-tasks/trash" className="size-3.5" />
                 </Button>
               </div>
             )}
@@ -354,7 +354,7 @@ function PresetsSection() {
                           .catch((deleteError: unknown) => setError(errorMessage(deleteError)));
                       }}
                     >
-                      <Icon name="Trash2" className="size-3.5" />
+                      <Icon name="scott-tasks/trash" className="size-3.5" />
                     </Button>
                   </span>
                 </TableCell>
@@ -481,7 +481,7 @@ function FolderRow({
             aria-label={`Delete folder ${folder.name}`}
             onClick={onDelete}
           >
-            <Icon name="Trash2" className="size-3.5" />
+            <Icon name="scott-tasks/trash" className="size-3.5" />
           </Button>
         </>
       )}
