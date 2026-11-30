@@ -82,6 +82,7 @@ const askItem = z
     text: z.string(),
     detail: z.string(),
     options: z.array(z.string()),
+    optionDetails: z.array(z.string().nullable()).optional(),
     task: z.string().nullable(),
     since: z.number(),
     answer: z.string().nullable(),

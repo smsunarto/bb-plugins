@@ -681,7 +681,14 @@ describe("tables from before BBP-210", () => {
       .prepare<[], { name: string }>("PRAGMA table_info(asks)")
       .all()
       .map(({ name }) => name);
-    expect(columns).toEqual(["id", "link_url", "link_label", "link_bb_browser", "browser_session"]);
+    expect(columns).toEqual([
+      "id",
+      "link_url",
+      "link_label",
+      "link_bb_browser",
+      "browser_session",
+      "option_details",
+    ]);
   });
 });
 

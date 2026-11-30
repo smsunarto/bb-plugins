@@ -152,6 +152,9 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
     text: ask.text,
     detail: ask.detail,
     options: ask.options,
+    ...(ask.optionDetails.some((detail) => detail !== null)
+      ? { optionDetails: ask.optionDetails }
+      : {}),
     task: ask.taskKey,
     since: ask.askedAt,
     answer: ask.answer,

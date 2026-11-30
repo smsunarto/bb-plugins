@@ -43,6 +43,43 @@ const ECHO_COLUMNS = 24;
 export const SHIP_OPTIONS = [SHIP_ANSWER, HOLD_ANSWER] as const;
 /** The banner picks options with keys 1 to 9. */
 const OPTIONS_MAX = 9;
+/** An option's detail is one line the button's tooltip and the Overview show under it. */
+export const ASK_OPTION_DETAIL_MAX = 120;
+
+/**
+ * `--option "Studio | Uses a team seat"`: the label left of the first `|`,
+ * which the column rule and answers read, and its one-line detail right of it.
+ */
+export function splitOptions(raw: readonly string[]): {
+  options: string[];
+  optionDetails: (string | null)[];
+} {
+  const options: string[] = [];
+  const optionDetails: (string | null)[] = [];
+  for (const option of raw) {
+    const bar = option.indexOf("|");
+    options.push((bar === -1 ? option : option.slice(0, bar)).trim());
+    const detail = bar === -1 ? "" : option.slice(bar + 1).trim();
+    optionDetails.push(detail === "" ? null : detail);
+  }
+  return { options, optionDetails };
+}
+
+/** Each option detail is one line of at most `ASK_OPTION_DETAIL_MAX` characters. */
+function optionDetailBlockers(details: readonly (string | null)[]): Blocker[] {
+  return details.flatMap((detail, index): Blocker[] => {
+    if (detail === null) return [];
+    if (/[\r\n]/u.test(detail) || detail.length > ASK_OPTION_DETAIL_MAX) {
+      return [
+        {
+          reason: `option ${index + 1}'s detail is not one line of at most ${ASK_OPTION_DETAIL_MAX} characters`,
+          fix: "shorten the text after |; put the rest in --detail",
+        },
+      ];
+    }
+    return [];
+  });
+}
 
 export type AskDraft = {
   kind: AskKind;
@@ -53,11 +90,14 @@ export type AskDraft = {
   shipData?: string | null;
   text: string;
   detail: string | Refusal;
+  /** Bare labels, as `splitOptions` reads them. */
   options: string[];
   /** An access ask's direct link; a rerun with another replaces it. */
   link?: ItemLink | null;
   /** An access ask's browser-automation session; a rerun with another replaces it. */
   browser?: BrowserSessionRef | null;
+  /** Aligned with `options`; absent or all null when no option has a detail. */
+  optionDetails?: (string | null)[];
 };
 
 /** Draft blockers other than the new ask's column limit and task lookup. */
@@ -316,10 +356,12 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const task = resolved ? target : null;
   const taskKey = task?.key ?? null;
   const options = draft.kind === "ship" ? [...SHIP_OPTIONS] : draft.options.map((o) => o.trim());
+  const optionDetails = draft.kind === "ship" ? [] : (draft.optionDetails ?? []);
   const existing = resolved
     ? findMatchingExistingAsk(deps, captain.threadId, draft, taskKey, text)
     : null;
   const blockers = askBlockers({ ...draft, hasTask: target !== null }, existing?.options);
+  if (existing === null) blockers.push(...optionDetailBlockers(optionDetails));
   if (!resolved) blockers.push(target);
   if (existing === null) blockers.push(...optionLabelBlockers(options));
   if (blockers.length > 0 || draft.detail instanceof Refusal) throw new Refusal(blockers);
@@ -336,6 +378,7 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
       text,
       detail: draft.detail.trim(),
       options,
+      optionDetails,
       askedAt: deps.now(),
       link: draft.link ?? null,
       browser: draft.browser ?? null,
@@ -365,7 +408,10 @@ export async function openAsk(
       options.length === 0
         ? null
         : options
-            .map((option, i) => `${i + 1}. ${option}${i === 0 ? " (recommended)" : ""}`)
+            .map((option, i) => {
+              const detail = ask.optionDetails[i];
+              return `${i + 1}. ${option}${i === 0 ? " (recommended)" : ""}${detail ? ` — ${detail}` : ""}`;
+            })
             .join("\n"),
       ask.detail,
     ]

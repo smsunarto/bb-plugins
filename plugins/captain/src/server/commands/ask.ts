@@ -1,5 +1,13 @@
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
-import { ASK_OPTION_COLUMNS, askItem, askOrRefuse, openAsk, resolveAsk } from "../asks.ts";
+import { askAdvice } from "../ask-advice.ts";
+import {
+  ASK_OPTION_COLUMNS,
+  askItem,
+  askOrRefuse,
+  openAsk,
+  resolveAsk,
+  splitOptions,
+} from "../asks.ts";
 import { actingFor, readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_FILE_MAX_BYTES } from "../drive.ts";
@@ -37,7 +45,7 @@ export function askCommand(deps: CommandDeps) {
         type: "string",
         repeatable: true,
         placeholder: "answer",
-        description: `A button label of ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2) with no ⭐ or other marker, the recommended one first; repeat it. A decision ask needs two or more`,
+        description: `A button label of ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2) with no ⭐ or other marker, the recommended one first; repeat it. A decision ask needs two or more. Add a one-line detail after |, as "Studio | Uses a team seat"; only the label counts toward the columns`,
       },
       detail: {
         type: "string",
@@ -93,15 +101,22 @@ export function askCommand(deps: CommandDeps) {
                 if (error instanceof TrackerError) return { blocker: tasksBlocker(error) };
                 throw error;
               });
+        const { options, optionDetails } = splitOptions(input.options.option);
         const { item, notes } = await openAsk(deps, captain, {
           kind,
           task: "task" in resolved ? resolved.task : resolved.blocker,
           text: input.positionals.text,
           detail,
-          options: input.options.option,
+          options,
+          optionDetails,
           ...action,
         });
-        return render([item], json, notes);
+        // Advice for a new ask only; a rerun keeps the ask as first written.
+        const tip =
+          item.state === "open" && typeof detail === "string"
+            ? askAdvice(input.positionals.text, detail, options)
+            : null;
+        return render([item], json, tip === null ? notes : [...notes, `tip: ${tip}`]);
       });
     },
   });

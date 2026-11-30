@@ -84,6 +84,8 @@ export type Ask = {
   link: ItemLink | null;
   /** An access ask's browser-automation session; null when it has none. */
   browser: BrowserSessionRef | null;
+  /** Each option's one-line explanation, aligned with `options`; empty when none has one. */
+  optionDetails: (string | null)[];
   askedAt: number;
   answer: string | null;
   answeredAt: number | null;
@@ -108,6 +110,8 @@ type AskRecord = ActionRecord & {
   text: string;
   detail: string;
   options: string | null;
+  /** JSON array aligned with `options`; null when no option has a detail. */
+  option_details: string | null;
   asked_at: number;
   answer: string | null;
   answered_at: number | null;
@@ -134,6 +138,8 @@ function toAsk(row: AskRecord): Ask {
     detail: row.detail,
     options: row.options === null ? [] : (JSON.parse(row.options) as string[]),
     ...actionOf(row),
+    optionDetails:
+      row.option_details === null ? [] : (JSON.parse(row.option_details) as (string | null)[]),
     askedAt: row.asked_at,
     answer: row.answer,
     answeredAt: row.answered_at,
@@ -266,9 +272,15 @@ export function asksTables(db: Database) {
         | "nextDeliveryAt"
         | "link"
         | "browser"
+        | "optionDetails"
         | keyof Defer
       > &
-        Partial<Pick<Ask, "head" | "verdict" | "shipPath" | "shipData" | "link" | "browser">>,
+        Partial<
+          Pick<
+            Ask,
+            "head" | "verdict" | "shipPath" | "shipData" | "link" | "browser" | "optionDetails"
+          >
+        >,
     ): Ask {
       return db.transaction(() => {
         const { last } = db
@@ -278,9 +290,9 @@ export function asksTables(db: Database) {
           .get() ?? { last: null };
         const id = `a${(last ?? 0) + 1}`;
         db.prepare(
-          `INSERT INTO asks (id, captain_id, task_key, kind, head, verdict, ship_path, ship_data, text, detail, options, asked_at,
+          `INSERT INTO asks (id, captain_id, task_key, kind, head, verdict, ship_path, ship_data, text, detail, options, option_details, asked_at,
              link_url, link_label, link_bb_browser, browser_session)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           id,
           ask.captainId,
@@ -293,6 +305,9 @@ export function asksTables(db: Database) {
           ask.text,
           ask.detail,
           ask.options.length === 0 ? null : JSON.stringify(ask.options),
+          (ask.optionDetails ?? []).some((detail) => detail !== null)
+            ? JSON.stringify(ask.optionDetails)
+            : null,
           ask.askedAt,
           ...actionColumns({ link: ask.link ?? null, browser: ask.browser ?? null }),
         );

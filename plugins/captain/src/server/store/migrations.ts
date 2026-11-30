@@ -361,6 +361,11 @@ export function ensureUnnumberedTables(db: Database): void {
   }
   // An access ask's direct action (BBP-210); see `addActionColumns`.
   addActionColumns(db, "asks");
+  const askColumns = db.prepare<[], { name: string }>("PRAGMA table_info(asks)").all();
+  // `bb captain ask --option "Label | detail"`: each option's explanation, as JSON aligned with options.
+  if (askColumns.length > 0 && !askColumns.some(({ name }) => name === "option_details")) {
+    db.exec("ALTER TABLE asks ADD COLUMN option_details TEXT");
+  }
   const crewColumns = db.prepare<[], { name: string }>("PRAGMA table_info(crew_roles)").all();
   if (!crewColumns.some(({ name }) => name === "attached_at")) {
     db.exec("ALTER TABLE crew_roles ADD COLUMN attached_at INTEGER");

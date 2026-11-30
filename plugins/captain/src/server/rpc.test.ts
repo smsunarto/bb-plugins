@@ -189,6 +189,74 @@ describe("answering from the banner", () => {
   });
 });
 
+describe("option details and ask advice", () => {
+  test("--option 'Label | detail' keeps the label as the answer and serves the detail", async () => {
+    const { host, as, asks } = await bannerHost();
+    const result = await as([
+      "ask",
+      "Pick the Unity seat",
+      "--task",
+      "BBPLUGINS-2",
+      "--option",
+      "Studio | Uses a team seat, billed monthly",
+      "--option",
+      "Personal",
+      "--detail",
+      "Cloud crew needs a license.",
+    ]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect((await asks()).find((item) => (item as { id?: string }).id === "a2")).toEqual(
+      expect.objectContaining({
+        options: ["Studio", "Personal"],
+        optionDetails: ["Uses a team seat, billed monthly", null],
+      }),
+    );
+    // Only the label counts toward the 12 columns; the first ask has no details at all.
+    expect((await asks())[0]).not.toHaveProperty("optionDetails");
+    const comment = host.tasks.comments.at(-1)?.body ?? "";
+    expect(comment).toContain("1. Studio (recommended) — Uses a team seat, billed monthly");
+  });
+
+  test("a detail of more than one line or 120 characters is refused", async () => {
+    const { as } = await bannerHost();
+    const result = await as([
+      "ask",
+      "Pick the Unity seat",
+      "--task",
+      "BBPLUGINS-2",
+      "--option",
+      `Studio | ${"x".repeat(121)}`,
+      "--option",
+      "Personal",
+      "--detail",
+      "Why.",
+    ]);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stdout + result.stderr).toContain("option 1's detail");
+  });
+
+  test("a new ask that reads poorly still opens, with one tip", async () => {
+    const { as, asks } = await bannerHost();
+    const result = await as([
+      "ask",
+      "Retry thr_a4jv5rae68 on main",
+      "--task",
+      "BBPLUGINS-2",
+      "--option",
+      "Retry",
+      "--option",
+      "Drop",
+      "--detail",
+      "It failed.",
+    ]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/^tip: the ask line names a raw ID/mu);
+    expect((await asks()).map((item) => (item as { text?: string }).text)).toContain(
+      "Retry thr_a4jv5rae68 on main",
+    );
+  });
+});
+
 describe("Later and Skip", () => {
   test("Later snoozes an ask for an hour; Skip records its place at the back", async () => {
     const { host, captainId, rpc, asks } = await bannerHost();

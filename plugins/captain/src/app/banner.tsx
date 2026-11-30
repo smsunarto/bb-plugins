@@ -40,6 +40,7 @@ import {
   type AskItem,
   type BlockedItem,
   type HealthItem,
+  type NoteItem,
   type QueueItem,
   type TaskSession,
 } from "../contract/queue.ts";
@@ -69,6 +70,7 @@ import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Input } from "@bb-plugins/ui/input";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import {
   activeTaskNoticeItems,
   CAPTAIN_OVERVIEW_TAB,
@@ -159,6 +161,8 @@ export type Action = {
    * user can add a caveat; absent where a click must stay the only way, as on Ship.
    */
   prefill?: string;
+  /** One line on what the answer means, from `--option "Label | detail"`. */
+  detail?: string;
 };
 
 type ActiveTasksRead = {
@@ -832,6 +836,18 @@ function Queue({
     },
   });
   const focusReturnRef = useQueueFocusReturn(root, !model.sending);
+  // Answers and results only inform; with two or more, one click clears them.
+  const informing = queue.waiting.filter(
+    (entry): entry is NoteItem => entry.kind === "note" && entry.noteKind !== "blocker",
+  );
+  const dismissNote = useDismissNote(captainId, root, model.setError);
+  const dismissAll =
+    informing.length >= 2
+      ? () => {
+          setSelected(null);
+          for (const note of informing) dismissNote(note.id);
+        }
+      : null;
   if (item === undefined || model.kind === undefined) {
     const showEmpty =
       asksError !== undefined ||
@@ -884,6 +900,7 @@ function Queue({
         hiddenNotes={queue.hiddenNotes}
         notesExpanded={queue.notesExpanded}
         onToggleNotes={queue.toggleNotes}
+        onDismissAll={dismissAll}
         item={item}
         tasksRead={tasksRead}
         placeholderTaskCount={inProgress.lastCount}
@@ -1019,6 +1036,7 @@ function QueueAskSections({
   hiddenNotes,
   notesExpanded,
   onToggleNotes,
+  onDismissAll,
   item,
   tasksRead,
   placeholderTaskCount,
@@ -1041,6 +1059,8 @@ function QueueAskSections({
   hiddenNotes: number;
   notesExpanded: boolean;
   onToggleNotes: () => void;
+  /** Dismiss every answer and result note; null with fewer than two. */
+  onDismissAll: (() => void) | null;
   item: QueueItem;
   tasksRead: ActiveTasksRead;
   placeholderTaskCount: number;
@@ -1073,6 +1093,7 @@ function QueueAskSections({
           hiddenNotes={hiddenNotes}
           notesExpanded={notesExpanded}
           onToggleNotes={onToggleNotes}
+          onDismissAll={onDismissAll}
           selected={item}
           laterCount={laterCount}
           now={now}
@@ -1750,6 +1771,7 @@ function QueueTabs({
   hiddenNotes,
   notesExpanded,
   onToggleNotes,
+  onDismissAll,
   selected,
   laterCount,
   now,
@@ -1773,6 +1795,7 @@ function QueueTabs({
   hiddenNotes: number;
   notesExpanded: boolean;
   onToggleNotes: () => void;
+  onDismissAll: (() => void) | null;
   selected: QueueItem;
   laterCount: number;
   now: number;
@@ -1798,6 +1821,20 @@ function QueueTabs({
     >
       <QueueCounts needsCount={needsCount} updatesCount={updatesCount} />
       <MoreNotes hidden={hiddenNotes} expanded={notesExpanded} onToggle={onToggleNotes} />
+      {onDismissAll === null ? null : (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          tone="muted"
+          data-testid="captain-dismiss-all"
+          aria-label={`Dismiss all ${updatesCount} updates`}
+          className={cn(TAP, surface.bannerHover, "shrink-0 font-normal")}
+          onClick={onDismissAll}
+        >
+          Dismiss all
+        </Button>
+      )}
       {!showTabStrip && selected.since !== null ? (
         <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
           <span aria-hidden className="shrink-0 opacity-60">
@@ -1822,63 +1859,70 @@ function QueueTabs({
         />
       ) : null}
       {showTabStrip ? (
-        <div
-          role="tablist"
-          tabIndex={-1}
-          aria-label="Captain queue"
-          className={cn(
-            HORIZONTAL_SCROLL,
-            // Stacked under the counts when the banner, not the window, is narrow.
-            "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 @max-lg:mt-1 @max-lg:w-full @max-lg:flex-none max-sm:items-stretch max-sm:gap-1 pointer-coarse:mt-0",
-          )}
-          onKeyDown={(event) => {
-            const index = tabs.indexOf(selected);
-            const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-            if (step === 0 || index === -1) return;
-            event.preventDefault();
-            const next = tabs[(index + step + tabs.length) % tabs.length]!;
-            onSelect(next);
-            document.getElementById(`${id}-${next.key}`)?.focus();
-          }}
-        >
-          {tabs.map((entry) => {
-            const active = entry.key === selected.key;
-            return (
-              <Button
-                key={entry.key}
-                ref={tabRef}
-                id={`${id}-${entry.key}`}
-                role="tab"
-                type="button"
-                size="xs"
-                variant="ghost"
-                tone={active ? "default" : "muted"}
-                aria-controls={`${id}-panel`}
-                aria-selected={active}
-                tabIndex={active ? 0 : -1}
-                className={cn(
-                  TAP,
-                  !active && surface.bannerHover,
-                  "max-w-42 gap-1.5 @3xl:max-w-64 max-sm:h-auto max-sm:max-w-52 max-sm:py-1.5 max-sm:leading-4",
-                  active && "bg-(--surface-selected) text-foreground",
-                )}
-                onClick={() => onSelect(entry)}
-              >
-                <Icon name={BANNER_ICONS[bannerKind(entry)]} aria-hidden data-icon="inline-start" />
-                <span
-                  title={tabTitle(entry)}
-                  className="min-w-0 truncate [unicode-bidi:plaintext] max-sm:line-clamp-2 max-sm:wrap-anywhere max-sm:text-start max-sm:whitespace-normal"
-                >
-                  {tabTitle(entry)}
-                </span>
-                {entry.since === null ? null : (
-                  <span className="shrink-0 font-normal">{age(now, entry.since)}</span>
-                )}
-              </Button>
-            );
-          })}
-          <LaterChip captainId={captainId} count={laterCount} />
-        </div>
+        <TooltipProvider delayDuration={500}>
+          <div
+            role="tablist"
+            tabIndex={-1}
+            aria-label="Captain queue"
+            className={cn(
+              HORIZONTAL_SCROLL,
+              // Stacked under the counts when the banner, not the window, is narrow.
+              "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 @max-lg:mt-1 @max-lg:w-full @max-lg:flex-none max-sm:items-stretch max-sm:gap-1 pointer-coarse:mt-0",
+            )}
+            onKeyDown={(event) => {
+              const index = tabs.indexOf(selected);
+              const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+              if (step === 0 || index === -1) return;
+              event.preventDefault();
+              const next = tabs[(index + step + tabs.length) % tabs.length]!;
+              onSelect(next);
+              document.getElementById(`${id}-${next.key}`)?.focus();
+            }}
+          >
+            {tabs.map((entry) => {
+              const active = entry.key === selected.key;
+              return (
+                <TabPreview key={entry.key} item={entry} now={now}>
+                  <Button
+                    ref={tabRef}
+                    id={`${id}-${entry.key}`}
+                    role="tab"
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    tone={active ? "default" : "muted"}
+                    aria-controls={`${id}-panel`}
+                    aria-selected={active}
+                    tabIndex={active ? 0 : -1}
+                    className={cn(
+                      TAP,
+                      !active && surface.bannerHover,
+                      "max-w-42 gap-1.5 @3xl:max-w-64 max-sm:h-auto max-sm:max-w-52 max-sm:py-1.5 max-sm:leading-4",
+                      active && "bg-(--surface-selected) text-foreground",
+                    )}
+                    onClick={() => onSelect(entry)}
+                  >
+                    <Icon
+                      name={BANNER_ICONS[bannerKind(entry)]}
+                      aria-hidden
+                      data-icon="inline-start"
+                    />
+                    <span
+                      data-tab-title=""
+                      className="min-w-0 truncate [unicode-bidi:plaintext] max-sm:line-clamp-2 max-sm:wrap-anywhere max-sm:text-start max-sm:whitespace-normal"
+                    >
+                      {tabTitle(entry)}
+                    </span>
+                    {entry.since === null ? null : (
+                      <span className="shrink-0 font-normal">{age(now, entry.since)}</span>
+                    )}
+                  </Button>
+                </TabPreview>
+              );
+            })}
+            <LaterChip captainId={captainId} count={laterCount} />
+          </div>
+        </TooltipProvider>
       ) : null}
     </div>
   );
@@ -1908,6 +1952,58 @@ function LaterChip({ captainId, count }: { captainId: string; count: number }) {
       <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3!" />
       {count} later
     </Button>
+  );
+}
+
+/** What a tab's kind reads as in its preview. */
+function kindLabel(item: QueueItem): string {
+  switch (item.kind) {
+    case "ask":
+      return item.askKind === "ship" ? "ship" : `${item.askKind} ask`;
+    case "blocked":
+      return "paused crew";
+    case "health":
+      return "health";
+    case "note":
+      return item.noteKind;
+  }
+}
+
+/**
+ * A tab's preview on hover or keyboard focus: its whole line, which the tab
+ * truncates, and its task, kind and age, so a long queue triages at a glance.
+ */
+function TabPreview({
+  item,
+  now,
+  children,
+}: {
+  item: QueueItem;
+  now: number;
+  children: ReactNode;
+}) {
+  const meta = [
+    item.task,
+    kindLabel(item),
+    item.since === null ? null : `${age(now, item.since)} ago`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent
+        side="bottom"
+        align="start"
+        data-testid="captain-tab-preview"
+        className="max-w-[min(24rem,var(--radix-tooltip-content-available-width))] flex-col items-start gap-0.5"
+      >
+        <span className="text-xs leading-4 font-medium [unicode-bidi:plaintext]">
+          {title(item)}
+        </span>
+        <span className="text-2xs leading-3.5 opacity-75 tabular-nums">{meta}</span>
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -2106,11 +2202,15 @@ export function ActionButton({
       className={actionButtonClass(action, bannerKind, className)}
       aria-keyshortcuts={shortcuts ? actionShortcut(action, index) : undefined}
       {...(bannerKind && tooltip !== undefined ? { title: tooltip } : {})}
-      {...(action.host !== undefined
-        ? { "aria-description": `Opens ${action.host}` }
-        : prefill !== undefined
-          ? { "aria-description": "Alt- or Shift-click to add a note before sending" }
-          : {})}
+      aria-description={
+        [
+          action.host === undefined ? null : `Opens ${action.host}`,
+          action.detail,
+          prefill === undefined ? null : "Alt- or Shift-click to add a note first",
+        ]
+          .filter(Boolean)
+          .join(". ") || undefined
+      }
       disabled={action.disabled}
       onClick={(event) => {
         if (prefill !== undefined && (event.altKey || event.shiftKey)) {
@@ -2134,9 +2234,16 @@ export function ActionButton({
           "min-w-0 text-start break-words [unicode-bidi:plaintext]",
           bannerKind && "max-sm:wrap-anywhere",
           action.host !== undefined && "shrink truncate",
+          !bannerKind && action.detail !== undefined && "flex flex-col",
         )}
       >
         {action.label}
+        {/* Outside the banner there is room to say what each answer means. */}
+        {!bannerKind && action.detail !== undefined ? (
+          <span aria-hidden className="text-xs leading-4 font-normal opacity-70">
+            {action.detail}
+          </span>
+        ) : null}
       </span>
       <LinkHost host={action.host} />
       {action.recommended ? (
@@ -2400,14 +2507,16 @@ function askActions(
         prefill: option,
       };
     }
+    const detail = item.optionDetails?.[index] ?? null;
     return {
       label: option,
       run: () => ctx.answer(item.id, option),
       primary: index === 0 && !leads,
       // A Captain lists its recommendation first.
       recommended: index === 0,
-      tooltip: `${option}${keyHint}`,
+      tooltip: `${option}${detail === null ? "" : ` — ${detail}`}${keyHint}`,
       prefill: option,
+      ...(detail === null ? {} : { detail }),
     };
   });
 }

@@ -2555,3 +2555,21 @@ describe("Other… drafts", () => {
     );
   });
 });
+
+test("an option's detail is in its tooltip, and each tab previews its whole line, task, kind and age", async () => {
+  const detailed = { ...decision, optionDetails: ["Shared by every builder", null, null] };
+  const later = { ...decision, key: "ask:a9", id: "a9", text: "Pick the queue backend for builds" };
+  const { slot } = render(CAPTAIN, [detailed, { ...later, since: NOW - 5 * 60_000 }]);
+  await slot.findByTestId("captain-needs-you");
+  const redis = slot.getByRole("button", { name: /Redis/u });
+  expect(redis.getAttribute("title")).toContain("Redis — Shared by every builder (1)");
+  const tab = slot.getAllByRole("tab")[1]!;
+  act(() => tab.focus());
+  fireEvent.pointerMove(tab);
+  fireEvent.focus(tab);
+  const preview = await within(document.body).findByTestId("captain-tab-preview", undefined, {
+    timeout: 2_000,
+  });
+  expect(preview.textContent).toContain("Pick the queue backend for builds");
+  expect(preview.textContent).toMatch(/PLUG-8 · decision ask · 5m ago/u);
+});

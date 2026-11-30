@@ -29,6 +29,7 @@ import {
 } from "react";
 import {
   age,
+  foldNeedsYou,
   isSending,
   needsUser,
   orderQueue,
@@ -144,11 +145,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
             {asked === undefined ? null : asked.length === 0 ? (
               <Empty>Nothing needs you.</Empty>
             ) : (
-              <ul className="m-0 flex list-none flex-col p-0">
-                {asked.map((item) => (
-                  <AskRow key={item.key} captainId={threadId} item={item} now={now} />
-                ))}
-              </ul>
+              <NeedsYouRows captainId={threadId} items={asked} now={now} />
             )}
             <SnoozedList captainId={threadId} items={snoozed} now={now} />
           </ReadState>
@@ -449,6 +446,47 @@ const OVERVIEW_OUTLINE_ACTION = "border-0 py-2 leading-4 inset-ring inset-ring-i
 const OVERVIEW_OTHER = "gap-2";
 function useOpenAsk(captainId: string): string | null {
   return useSyncExternalStore(subscribeOpenAsks, () => openAsks.get(captainId) ?? null);
+}
+
+/**
+ * The Needs you rows, past `NEEDS_YOU_CAP` folded behind `Show N more`; ship,
+ * health and blocker rows and the open ask never fold.
+ */
+function NeedsYouRows({
+  captainId,
+  items,
+  now,
+}: {
+  captainId: string;
+  items: readonly QueueItem[];
+  now: number;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const open = useOpenAsk(captainId);
+  const { shown, hidden, folds } = foldNeedsYou(items, { expanded, keep: open });
+  return (
+    <>
+      <ul className="m-0 flex list-none flex-col p-0">
+        {shown.map((item) => (
+          <AskRow key={item.key} captainId={captainId} item={item} now={now} />
+        ))}
+      </ul>
+      {folds ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          tone="muted"
+          data-testid="captain-needs-more"
+          aria-expanded={expanded}
+          className={cn(TAP, "self-start px-2 tabular-nums")}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Show fewer" : `Show ${hidden} more`}
+        </Button>
+      ) : null}
+    </>
+  );
 }
 
 /** One ask; opening it shows the banner's answer controls in place, one ask at a time. */

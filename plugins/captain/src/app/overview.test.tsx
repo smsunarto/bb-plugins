@@ -835,3 +835,36 @@ test("the banner's Other… draft shows in the Overview's Other…, live", async
   fireEvent.keyDown(box, { key: "Escape" });
   await closeOpenAsk();
 });
+
+test("past five calm rows Needs you folds behind Show N more; ship rows never fold", async () => {
+  const many = Array.from({ length: 7 }, (_, index): QueueItem => ({
+    ...decision,
+    key: `ask:a${index + 10}`,
+    id: `a${index + 10}`,
+    text: `Decide thing ${index}`,
+    since: NOW - (10 - index) * 60_000,
+  }));
+  const { slot } = render({ asks: [...many, ship], tasks: [], files: [] });
+  const needs = await slot.findByRole("region", { name: "Needs you" });
+  const more = await within(needs).findByTestId("captain-needs-more");
+  expect(more.textContent).toBe("Show 3 more");
+  expect(within(needs).getByText("Ship the sidebar fix")).toBeTruthy();
+  expect(within(needs).queryByText("Decide thing 6")).toBeNull();
+  act(() => more.click());
+  expect(within(needs).getByText("Decide thing 6")).toBeTruthy();
+  expect(more.textContent).toBe("Show fewer");
+});
+
+test("an option's detail shows under its label in the Overview", async () => {
+  const detailed: QueueItem = {
+    ...decision,
+    optionDetails: ["Shared by every builder", null],
+  };
+  const slot = answering({ asks: () => [detailed], resolveAsk: () => undefined });
+  fireEvent.click(await slot.findByRole("button", { name: /Pick the cache backend/u }));
+  const answer = await slot.findByTestId("captain-overview-answer");
+  const redis = within(answer).getByRole("button", { name: /Redis/u });
+  expect(redis.textContent).toContain("Shared by every builder");
+  expect(redis.getAttribute("aria-description")).toContain("Shared by every builder");
+  await closeOpenAsk();
+});

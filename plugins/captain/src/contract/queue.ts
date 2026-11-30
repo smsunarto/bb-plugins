@@ -23,6 +23,8 @@ export type AskItem = {
   detail: string;
   /** The first is recommended. */
   options: string[];
+  /** Each option's one-line explanation, aligned with `options`; absent when none has one. */
+  optionDetails?: (string | null)[];
   task: string | null;
   since: number;
   /** Set once answered; the item stays, `Sending…`, until the Captain has it. */
@@ -260,6 +262,40 @@ export function collapseNotes(
     return seen <= NOTE_TAB_LIMIT || item.key === options.selected;
   });
   return { shown, hidden: items.length - shown.length, notes };
+}
+
+/** Rows the Overview's Needs you shows before `Show N more`. */
+export const NEEDS_YOU_CAP = 5;
+
+/** Rows that never fold away: a ship waiting on the user, health, a blocker or paused crew. */
+export function isUrgent(item: QueueItem): boolean {
+  if (item.kind === "ask") return item.askKind === "ship";
+  if (item.kind === "note") return item.noteKind === "blocker";
+  return true;
+}
+
+/**
+ * Which Needs you rows show: every urgent row, then the rest in order up to
+ * `NEEDS_YOU_CAP` rows in all, unless `expanded`. One leftover row is shown
+ * rather than folded, and `keep` (the row whose answer is open) never folds.
+ * `hidden` is how many `Show N more` stands for; `folds` whether the toggle shows.
+ */
+export function foldNeedsYou<T extends QueueItem>(
+  items: readonly T[],
+  options: { expanded: boolean; keep?: string | null },
+): { shown: T[]; hidden: number; folds: boolean } {
+  const urgent = items.filter(isUrgent).length;
+  const room = Math.max(NEEDS_YOU_CAP, urgent);
+  const folds = items.length - room >= 2;
+  if (!folds || options.expanded) return { shown: [...items], hidden: 0, folds };
+  let calm = 0;
+  const calmRoom = room - urgent;
+  const shown = items.filter((item) => {
+    if (isUrgent(item) || item.key === options.keep) return true;
+    calm += 1;
+    return calm <= calmRoom;
+  });
+  return { shown, hidden: items.length - shown.length, folds };
 }
 
 /** Whether an item needs the user: everything but answer and result notes, which inform. */

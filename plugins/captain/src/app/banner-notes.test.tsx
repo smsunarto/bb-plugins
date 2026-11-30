@@ -134,7 +134,7 @@ function render(asks: QueueItem[], notes: NoteItem[]) {
 }
 
 /** A tab's title, without its age. */
-const tabTitle = (tab: HTMLElement) => tab.querySelector("[title]")?.getAttribute("title");
+const tabTitle = (tab: HTMLElement) => tab.querySelector("[data-tab-title]")?.textContent;
 const tabTexts = (slot: ReturnType<typeof render>["slot"]) =>
   slot.getAllByRole("tab").map(tabTitle);
 const selectedTab = (slot: ReturnType<typeof render>["slot"]) => {
@@ -213,13 +213,13 @@ test("Dismiss selects the next note, or the one before when it was last, and scr
   const { slot, of } = render([decision], results(3));
   await slot.findAllByRole("tab");
   act(() => slot.getByRole("tab", { name: /Result 2/u }).click());
-  act(() => slot.getByRole("button", { name: /Dismiss/u }).click());
+  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
   await waitFor(() => expect(selectedTab(slot)).toBe("Result 3"));
   expect(scrolled.at(-1)).toContain("Result 3");
-  act(() => slot.getByRole("button", { name: /Dismiss/u }).click());
+  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
   await waitFor(() => expect(selectedTab(slot)).toBe("Result 1"));
   // The last note gone, the queue falls back to its first item, the ask.
-  act(() => slot.getByRole("button", { name: /Dismiss/u }).click());
+  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
   await waitFor(() => expect(slot.queryByRole("tab")).toBeNull());
   expect(slot.getByTestId("captain-needs-you").textContent).toContain("Pick the cache backend");
   expect(of("dismissNote")).toEqual([
@@ -235,7 +235,7 @@ test("with the last note dismissed, the first ask shows and its tab scrolls into
   await slot.findAllByRole("tab");
   act(() => slot.getByRole("tab", { name: /Tasks reads/u }).click());
   scrolled.length = 0;
-  act(() => slot.getByRole("button", { name: /Dismiss/u }).click());
+  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
   await waitFor(() => expect(selectedTab(slot)).toBe("Pick the cache backend"));
   expect(scrolled).toHaveLength(1);
   expect(scrolled[0]).toContain("Pick the cache backend");
@@ -315,7 +315,7 @@ test("Show less goes away, and the strip collapses again, once notes drop to the
   act(() => slot.getByTestId("captain-more-notes").click());
   expect(slot.getAllByRole("tab")).toHaveLength(5);
   act(() => slot.getByRole("tab", { name: /Result 4/u }).click());
-  act(() => slot.getByRole("button", { name: /Dismiss/u }).click());
+  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
   await waitFor(() => expect(slot.getAllByRole("tab")).toHaveLength(4));
   expect(slot.queryByTestId("captain-more-notes")).toBeNull();
 });
@@ -326,7 +326,7 @@ test("after dropping to the limit, the next overflow starts collapsed", async ()
   await slot.findAllByRole("tab");
   act(() => slot.getByTestId("captain-more-notes").click());
   act(() => slot.getByRole("tab", { name: /Result 4/u }).click());
-  act(() => slot.getByRole("button", { name: /Dismiss/u }).click());
+  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
   await waitFor(() => expect(slot.queryByTestId("captain-more-notes")).toBeNull());
 
   notes.push(note("n5", "result", "Result 5"));
@@ -377,10 +377,29 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   expect(section.textContent).toContain("Pick the cache backend");
   expect(section.textContent).not.toContain("Tasks reads use one index");
   act(() => slot.getByRole("button", { name: /Dev Mac is offline/u }).click());
-  act(() => slot.getByRole("button", { name: /Dismiss/u }).click());
+  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
   await waitFor(() =>
     expect(calls.filter((call) => call.method === "dismissNote").map((c) => c.input)).toEqual([
       { captainId: CAPTAIN, noteId: "n3" },
     ]),
   );
+});
+
+test("Dismiss all clears every answer and result note, and leaves blockers and asks", async () => {
+  const { slot, of } = render([decision], [answer, result, blocker]);
+  const all = await slot.findByTestId("captain-dismiss-all");
+  expect(all.getAttribute("aria-label")).toBe("Dismiss all 2 updates");
+  fireEvent.click(all);
+  await waitFor(() =>
+    expect(of("dismissNote")).toEqual([
+      { captainId: CAPTAIN, noteId: "n1" },
+      { captainId: CAPTAIN, noteId: "n2" },
+    ]),
+  );
+});
+
+test("one informing note offers no Dismiss all", async () => {
+  const { slot } = render([decision], [answer, blocker]);
+  await slot.findAllByRole("tab");
+  expect(slot.queryByTestId("captain-dismiss-all")).toBeNull();
 });

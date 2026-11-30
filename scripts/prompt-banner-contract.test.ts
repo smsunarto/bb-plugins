@@ -1205,7 +1205,9 @@ async function assertThemeBannerContract(
         case "captain-idle":
           return card.querySelector("[data-bb-plugin='captain'] span[id]");
         case "captain-ask":
-          return card.querySelector('button[role="tab"][aria-selected="true"] > span[title]');
+          return card.querySelector(
+            'button[role="tab"][aria-selected="true"] > span[data-tab-title]',
+          );
         case "core-plan":
           return card.querySelector("#plan-label");
         case "core-todo":
