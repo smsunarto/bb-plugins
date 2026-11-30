@@ -4,7 +4,7 @@ import MarkdownIt from "markdown-it";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
 import { EMPTY_GUIDE_VIEW, type Guide, type GuideView } from "../../core/guide.ts";
-import { changeKeySchema, guideTag, type ChangeKey } from "../../core/ids.ts";
+import { changeKeySchema, changeTag, guideTag, type ChangeKey } from "../../core/ids.ts";
 import type { ChangeReview, ReviewItem } from "../../core/items.ts";
 import {
   reviewPath,
@@ -56,12 +56,12 @@ const ROW: ChangeRow = {
   updatedAt: new Date().toISOString(),
 };
 
-function detail(head = HEAD): ChangeDetail {
+function detail(head = HEAD, files = 3): ChangeDetail {
   return {
     state: "change",
     row: ROW,
     head,
-    files: 3,
+    files,
     additions: 6,
     deletions: 3,
     revision: { head, base: "b0", source: { kind: "host", hostId: "host-a", path: "/work" } },
@@ -167,7 +167,8 @@ type Server = {
 
 function handlers(server: Server): Partial<Handlers> {
   return {
-    changeDetail: ({ keys }) => Object.fromEntries(keys.map((key) => [key, detail(server.head)])),
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(keys.map((key) => [key, detail(server.head, server.files.length)])),
     checksForChange: ({ keys }) =>
       Object.fromEntries(keys.map((key) => [key, { read: null, problem: null }])),
     changeFiles: () => ({ ok: true as const, files: server.files, more: false }),
@@ -433,6 +434,38 @@ test("openGuide runs once when the review page opens a Change, and never from th
   ]);
 });
 
+test("a new head asks openGuide once more, so the server can retry a failed guide", async () => {
+  const state = server();
+  const page = render(state);
+  await page.findByTestId("sc-guided-cards");
+  const opens = () => page.inspection.rpcCalls.filter((call) => call.method === "openGuide");
+  await waitFor(() => expect(opens()).toHaveLength(1));
+  state.head = "d00d1e5";
+  await page.experimental_invalidateRpc([changeTag(KEY)]);
+  await waitFor(() => expect(opens()).toHaveLength(2));
+  await page.experimental_invalidateRpc([changeTag(KEY), guideTag(KEY)]);
+  await act(async () => {});
+  expect(opens()).toHaveLength(2);
+});
+
+test("a change with no files asks for no guide and shows only its empty state", async () => {
+  const page = render(
+    server({
+      files: [],
+      guide: {
+        ...EMPTY_GUIDE_VIEW,
+        state: "failed",
+        phase: "failed",
+        problem: { kind: "failed", site: "bb", detail: "An earlier run failed." },
+      },
+    }),
+  );
+  await page.findByText("This change has no file changes.");
+  await act(async () => {});
+  expect(page.queryByTestId("sc-guide-status")).toBeNull();
+  expect(page.inspection.rpcCalls.some((call) => call.method === "openGuide")).toBe(false);
+});
+
 function phone() {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
 }
@@ -495,12 +528,19 @@ test("on a phone a failed guide names why and Try again asks for a rewrite", asy
       ...EMPTY_GUIDE_VIEW,
       state: "failed",
       phase: "failed",
-      problem: { kind: "failed", site: "bb", detail: "The guide run stopped." },
+      problem: {
+        kind: "failed",
+        site: "bb",
+        detail: "The guide run stopped without a guide. Its last message: “Quota reached.”",
+      },
     },
   });
   const slot = render(state);
   const status = await slot.findByTestId("sc-guide-status");
-  expect(status.textContent).toContain("bb couldn't write the guide. The guide run stopped.");
+  expect(status.getAttribute("role")).toBe("alert");
+  expect(within(status).getByRole("heading").textContent).toBe("bb couldn't write the guide");
+  expect(status.textContent).toContain("Its last message: “Quota reached.”");
+  expect(status.textContent).not.toContain("checkout moved");
   fireEvent.click(within(status).getByTestId("sc-guide-action"));
   await waitFor(() =>
     expect(slot.inspection.rpcCalls.some((call) => call.method === "rewriteGuide")).toBe(true),

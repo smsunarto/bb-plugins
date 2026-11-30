@@ -141,22 +141,23 @@ export function useViewedActions(key: ChangeKey): ViewedActions {
 
 /**
  * Starts the Change's one guide run if it has none: the review page calls
- * this once for the Change it opens, and no other surface calls it. Waits
- * until `ready` (the Change is known), then asks once for this mount.
+ * this for the Change it opens, and no other surface calls it. Waits until
+ * `head` is known, then asks once per head: the server starts nothing for a
+ * written guide, and retries a failed or empty one at a new head.
  */
-export function useOpenGuide(key: ChangeKey, ready: boolean): void {
+export function useOpenGuide(key: ChangeKey, head: string | null): void {
   const mutation = useRpcMutation({ contract: sourceControlContract, method: "openGuide" });
   const mutate = useRef(mutation.mutate);
   useLayoutEffect(() => {
     mutate.current = mutation.mutate;
   });
-  const asked = useRef(false);
+  const asked = useRef<string | null>(null);
   useEffect(() => {
-    if (!ready || asked.current) return;
-    asked.current = true;
+    if (head === null || asked.current === head) return;
+    asked.current = head;
     // The server answers with the run's state and marks the guide's tag stale; reads refresh from that.
     void mutate.current({ key }).catch(() => undefined);
-  }, [key, ready]);
+  }, [key, head]);
 }
 
 export type Rewrite = {

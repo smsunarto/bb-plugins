@@ -264,6 +264,17 @@ export const guideRowSchema = z
   .strict();
 export type GuideRow = z.infer<typeof guideRowSchema>;
 
+/**
+ * Whether opening the page queues a run over a settled one: a failed or
+ * empty run tried at another head than the one bb has now. A written guide
+ * carries forward; a head not read yet asks nothing.
+ */
+function retries(row: GuideRow, head: string | null): boolean {
+  if (row.state === "none")
+    return row.revision === null || (head !== null && row.revision !== head);
+  return row.state === "failed" && head !== null && row.revision !== head;
+}
+
 /** Guide runs, viewed marks and the viewer per repository. */
 function guideTables(db: Database) {
   const getGuide = db.prepare<[string], { json: string }>(
@@ -306,25 +317,29 @@ function guideTables(db: Database) {
     guide,
     putGuide: put,
     /**
-     * Queues the Change's guide run when it has none, or when `again` and
-     * none is running: one transaction, so two clients claim once.
+     * Queues the Change's guide run unless one is running: when it has none,
+     * when `again`, or when the last one failed or found no files at another
+     * head than `head`, the head bb has read now. One transaction, so two
+     * clients claim once.
      */
-    claimGuide: db.transaction((key: ChangeKey, now: number, again: boolean): boolean => {
-      const before = guide(key);
-      if (before?.state === "running") return false;
-      if (before && before.state !== "none" && !again) return false;
-      put(key, {
-        state: "running",
-        threadId: null,
-        revision: null,
-        guide: before?.guide ?? null,
-        problem: null,
-        queuedAt: now,
-        startedAt: null,
-        files: null,
-      });
-      return true;
-    }),
+    claimGuide: db.transaction(
+      (key: ChangeKey, now: number, again: boolean, head: string | null): boolean => {
+        const before = guide(key);
+        if (before?.state === "running") return false;
+        if (before && !again && !retries(before, head)) return false;
+        put(key, {
+          state: "running",
+          threadId: null,
+          revision: null,
+          guide: before?.guide ?? null,
+          problem: null,
+          queuedAt: now,
+          startedAt: null,
+          files: null,
+        });
+        return true;
+      },
+    ),
     guideByThread(threadId: string): { key: ChangeKey; row: GuideRow } | null {
       const row = byThread.get(threadId);
       const value = row ? parsed(guideRowSchema, row.json) : null;

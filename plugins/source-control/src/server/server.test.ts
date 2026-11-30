@@ -227,6 +227,8 @@ type World = {
   projects?: unknown[];
   /** Threads bb reports idle: stopped since the plugin last heard. */
   idle?: string[];
+  /** A stopped thread's last message, as `threads.output` answers it. */
+  outputs?: Record<string, string>;
   /** Archived threads, which refuse messages until unarchived. */
   archived?: string[];
   /** Threads bb hides from people, as guide and review runs. */
@@ -596,6 +598,9 @@ function fakeSdk(world: World) {
           },
         };
       }) as never,
+      output: (async ({ threadId }: { threadId: string }) => ({
+        output: world.outputs?.[threadId] ?? null,
+      })) as never,
       spawn: (async (args: { pluginMetadata: unknown; prompt: string; environment: unknown }) => {
         const id = `review-${(world.spawned ??= []).length + 1}`;
         world.spawned.push({ id, ...args });
@@ -4751,7 +4756,7 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
       state: "done",
       threadId: null,
     });
-    expect(store.claimGuide(PATH_KEY, Date.now(), true)).toBe(true);
+    expect(store.claimGuide(PATH_KEY, Date.now(), true, null)).toBe(true);
     const next = await restart();
     next.runService("guides");
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -4767,7 +4772,7 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     vi.useRealTimers();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-    expect(openStore(bb).claimGuide(PATH_KEY, Date.now(), false)).toBe(true);
+    expect(openStore(bb).claimGuide(PATH_KEY, Date.now(), false, null)).toBe(true);
     const next = await restart();
     next.runService("guides");
     const guides = () =>
@@ -5234,25 +5239,43 @@ describe("guided diff", () => {
     expect(await guideOf(harness, keyOf(3))).toMatchObject({ phase: "writing" });
   });
 
-  test("a run that stops without a guide fails; after a restart it fails on the next read, and Try again starts one", async () => {
+  test("a run that stops without a guide fails with what it said; after a restart it fails on the next read, and Try again starts one", async () => {
     const { world, harness, restart } = await opened(2);
     await harness.behavior.callRpc("openGuide", { key: keyOf(1) });
     await harness.behavior.callRpc("openGuide", { key: keyOf(2) });
     await vi.waitFor(() => expect(world.spawned).toHaveLength(2));
-    // Idle without writing, while the server runs.
+    // Idle without writing, while the server runs: its provider was out of quota.
     await harness.behavior.emitThreadEvent("thread.idle", {
       thread: makeThreadResponse({ id: world.spawned![0]!.id }),
+      lastAssistantText:
+        "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 77h56m26s.\n",
     } as never);
-    expect(await guideOf(harness, keyOf(1))).toMatchObject({
-      state: "failed",
-      problem: { detail: "The guide run ended without writing a guide." },
-    });
+    expect(await guideOf(harness, keyOf(1))).toEqual(
+      expect.objectContaining({
+        state: "failed",
+        problem: {
+          kind: "failed",
+          site: "bb",
+          detail:
+            "The guide run stopped without a guide. Its last message: “Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 77h56m26s.”",
+        },
+      }),
+    );
 
     // The server restarts while the second runs, and the run stops meanwhile.
     world.idle = [world.spawned![1]!.id];
+    world.outputs = { [world.spawned![1]!.id]: "I could not run git here." };
     const after = await restart();
     await vi.waitFor(async () =>
-      expect(await guideOf(after, keyOf(2))).toMatchObject({ state: "failed", phase: "failed" }),
+      expect(await guideOf(after, keyOf(2))).toMatchObject({
+        state: "failed",
+        phase: "failed",
+        problem: {
+          kind: "failed",
+          detail:
+            "The guide run stopped without a guide. Its last message: “I could not run git here.”",
+        },
+      }),
     );
     expect(world.spawned).toHaveLength(2);
     // Opening again does not retry; Try again does, once.
@@ -5264,6 +5287,126 @@ describe("guided diff", () => {
     ]);
     await vi.waitFor(() => expect(world.spawned).toHaveLength(3));
     expect(await guideOf(after, keyOf(2))).toMatchObject({ phase: "writing", problem: null });
+  });
+
+  test("a run whose turn fails says the error; one that says nothing never blames the checkout", async () => {
+    const { world, harness } = await opened(2);
+    await harness.behavior.callRpc("openGuide", { key: keyOf(1) });
+    await harness.behavior.callRpc("openGuide", { key: keyOf(2) });
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(2));
+    await harness.behavior.emitThreadEvent("thread.failed", {
+      thread: makeThreadResponse({ id: world.spawned![0]!.id }),
+      error: "Antigravity: model overloaded",
+    } as never);
+    expect((await guideOf(harness, keyOf(1))).problem).toEqual({
+      kind: "failed",
+      site: "bb",
+      detail: "The guide run failed: Antigravity: model overloaded",
+    });
+    await harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: world.spawned![1]!.id }),
+      lastAssistantText: null,
+    } as never);
+    expect((await guideOf(harness, keyOf(2))).problem).toEqual({
+      kind: "failed",
+      site: "bb",
+      detail: "The guide run stopped without writing a guide or saying why.",
+    });
+  });
+
+  test("a failure an earlier version stored as a moved checkout reads as a run that stopped", async () => {
+    const { harness, bb } = await opened(1);
+    openStore(bb).putGuide(keyOf(1) as ChangeKey, {
+      state: "failed",
+      threadId: "guide-old",
+      revision: "c0ffee",
+      guide: null,
+      problem: { kind: "moved", detail: "The guide run ended without writing a guide." },
+      queuedAt: 1,
+      startedAt: 1,
+      files: [],
+    });
+    expect((await guideOf(harness, keyOf(1))).problem).toEqual({
+      kind: "failed",
+      site: "bb",
+      detail: "The guide run stopped without writing a guide or saying why.",
+    });
+  });
+
+  test("a failed guide is tried again once the head moves, and only then", async () => {
+    const { world, harness } = await opened(1);
+    const key = keyOf(1);
+    await harness.behavior.callRpc("openGuide", { key });
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
+    await harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: world.spawned![0]!.id }),
+      lastAssistantText: "Quota reached.",
+    } as never);
+    expect(await guideOf(harness, key)).toMatchObject({ state: "failed", revision: "c0ffee" });
+    // The same head: opening again does not retry.
+    await harness.behavior.callRpc("openGuide", { key });
+    expect(world.spawned).toHaveLength(1);
+
+    const host = world.hosts.h1!;
+    const next = branch({
+      name: "scott/g1",
+      head: "d00d1e",
+      remote: { ref: "origin/scott/g1", name: "scott/g1" },
+    });
+    host.workspace = {
+      ...host.workspace,
+      stacks: [{ key: next.name, branches: [next], assigned: [] }],
+    };
+    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
+    await Promise.all([
+      harness.behavior.callRpc("openGuide", { key }),
+      harness.behavior.callRpc("openGuide", { key }),
+    ]);
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(2));
+    expect(world.spawned![1]!.pluginMetadata).toMatchObject({ revision: "d00d1e" });
+    expect(await guideOf(harness, key)).toMatchObject({
+      state: "running",
+      phase: "writing",
+      problem: null,
+    });
+    await harness.behavior.callRpc("openGuide", { key });
+    expect(world.spawned).toHaveLength(2);
+  });
+
+  test("a Change with no files starts no run and shows no failure, until a head with files", async () => {
+    const world = changes(1);
+    world.hosts.h1!.files = [];
+    const { harness } = await start(world);
+    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
+    const key = keyOf(1);
+    await harness.behavior.callRpc("openGuide", { key });
+    await vi.waitFor(async () =>
+      expect(await guideOf(harness, key)).toMatchObject({
+        state: "none",
+        phase: "none",
+        problem: null,
+      }),
+    );
+    await harness.behavior.callRpc("openGuide", { key });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(world.spawned ?? []).toEqual([]);
+    expect((await guideOf(harness, key)).phase).toBe("none");
+
+    // A commit with files: the next open writes a guide for it.
+    const host = world.hosts.h1!;
+    const next = branch({
+      name: "scott/g1",
+      head: "d00d1e",
+      remote: { ref: "origin/scott/g1", name: "scott/g1" },
+    });
+    host.workspace = {
+      ...host.workspace,
+      stacks: [{ key: next.name, branches: [next], assigned: [] }],
+    };
+    host.files = [file("src/a.ts", "a")];
+    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
+    await harness.behavior.callRpc("openGuide", { key });
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
   });
 
   test("only guide runs get the guide tool; it refuses other threads and unknown paths, and a second call replaces the first", async () => {
@@ -5407,7 +5550,7 @@ describe("guided diff", () => {
     await vi.waitFor(async () =>
       expect(await guideOf(harness, forgeOnly)).toMatchObject({
         state: "failed",
-        problem: { detail: "Add acme/api as a bb project first." },
+        problem: { kind: "unavailable", detail: "Add acme/api as a bb project first." },
       }),
     );
     await vi.waitFor(() => expect(world.spawned).toHaveLength(1));

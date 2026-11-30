@@ -213,7 +213,10 @@ function statusOf(
         : { text: `bb is writing the guide.${UNTIL}`, action: null, label: "", warning: false };
     case "failed":
       return {
-        text: `bb couldn't write the guide.${why}`,
+        title: "bb couldn't write the guide",
+        text: view.problem
+          ? problemText(view.problem)
+          : "The guide run stopped without saying why.",
         action: "rewrite",
         label: "Try again",
         warning: true,
@@ -268,6 +271,7 @@ function GuideStatus({
         )}
         data-testid="sc-guide-status"
         data-phase={read.view?.phase ?? "unread"}
+        role={status.warning ? "alert" : undefined}
       >
         <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
         <div className="flex min-w-0 grow basis-48 flex-col gap-1">
@@ -1086,7 +1090,10 @@ export function GuidedView({
             <div className="flex min-w-0 flex-col gap-4 px-4 py-4 @3xl:px-6">
               {lead}
               {description}
-              <GuideStatus read={read} resolved={resolved} rewrite={rewrite} />
+              {/* A change with no files has nothing to guide: its empty state stands alone. */}
+              {files?.length === 0 ? null : (
+                <GuideStatus read={read} resolved={resolved} rewrite={rewrite} />
+              )}
               {resolved.summary ? <SummaryCard summary={resolved.summary} /> : null}
               <ViewerContext.Provider value={viewer}>{body}</ViewerContext.Provider>
             </div>
