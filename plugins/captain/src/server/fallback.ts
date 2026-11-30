@@ -72,7 +72,12 @@ export const FALLBACK_HEALTH_DEADLINE_MS = 3_000;
 export type FallbackOptions = Pick<
   CheckReaderOptions,
   "deadlineMs" | "healthDeadlineMs" | "totalBudgetMs"
->;
+> & {
+  /** Per-read cap of a fallback hold check; `HOLD_READ_DEADLINE_MS` by default. */
+  holdReadDeadlineMs?: number;
+  /** Cap on all of a pass's hold checks; `HOLD_READS_BUDGET_MS` by default. */
+  holdReadsBudgetMs?: number;
+};
 
 /** True when this Captain has a failed candidate or an open fallback to advance. */
 export function hasFallbackCandidates(
@@ -409,7 +414,10 @@ async function judgeAgyTurn(
   signal?: AbortSignal,
 ): Promise<Verdict> {
   const last = await lastAgyTurn(deps, threadId, signal);
-  return verdict(last.quota && last.seq !== null ? "fallback" : "no", last.seq);
+  const floor = deps.store.agyFloorSeq(threadId);
+  // A turn a closed fallback already answered is never judged again.
+  const fresh = last.seq !== null && (floor === null || last.seq > floor);
+  return verdict(last.quota && fresh ? "fallback" : "no", last.seq);
 }
 
 /**

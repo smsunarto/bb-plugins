@@ -367,20 +367,28 @@ export function ensureUnnumberedTables(db: Database): void {
     db.exec("ALTER TABLE asks ADD COLUMN option_details TEXT");
   }
   // A fallback opened from an idle agy quota turn holds its thread as failed:
-  // `held_seq` is that turn's `turn/completed` seq, null once the thread runs
-  // again (a later `turn/started`, or `thread.active`). `held_checked_at` is the
-  // thread `updatedAt` the last release check read events for.
+  // `held_seq` is that turn's `turn/completed` seq. `hold_released` is set once
+  // the thread runs again (a later `turn/started`, or `thread.active`); a
+  // blocked row is closed only after a later `turn/completed` and its sent
+  // wake. `held_checked_at` is the thread `updatedAt` the last check read at.
   const fallbackColumns = db.prepare<[], { name: string }>("PRAGMA table_info(fallbacks)").all();
-  for (const column of ["held_seq", "held_checked_at"]) {
+  const fallbackAdds = {
+    held_seq: "INTEGER",
+    held_checked_at: "INTEGER",
+    hold_released: "INTEGER NOT NULL DEFAULT 0",
+  };
+  for (const [column, type] of Object.entries(fallbackAdds)) {
     if (fallbackColumns.length > 0 && !fallbackColumns.some(({ name }) => name === column)) {
-      db.exec(`ALTER TABLE fallbacks ADD COLUMN ${column} INTEGER`);
+      db.exec(`ALTER TABLE fallbacks ADD COLUMN ${column} ${type}`);
     }
   }
-  // One row per idle agy crew thread judged not to be a quota turn: the
-  // `updatedAt` it was read at, so a pass reads it again only after a change.
+  // One row per idle agy crew thread: the `updatedAt` it was last judged not a
+  // quota turn at, so a pass reads it again only after a change, and the
+  // highest turn seq a closed fallback already answered, never judged again.
   db.exec(`CREATE TABLE IF NOT EXISTS agy_idle_judged (
     thread_id TEXT PRIMARY KEY CHECK (thread_id GLOB 'thr_*'),
-    seen_updated_at INTEGER NOT NULL
+    seen_updated_at INTEGER NOT NULL,
+    floor_seq INTEGER
   )`);
   const crewColumns = db.prepare<[], { name: string }>("PRAGMA table_info(crew_roles)").all();
   if (!crewColumns.some(({ name }) => name === "attached_at")) {

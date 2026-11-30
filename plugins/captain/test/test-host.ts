@@ -555,6 +555,8 @@ function createFakeHostState(options: FakeOptions, root: string) {
   const archiveFails = new Set<string>();
   /** Threads whose `threads.events.list` rejects. */
   const eventsFail = new Set<string>();
+  /** Threads whose `threads.events.list` never answers, until its signal aborts. */
+  const eventsHang = new Set<string>();
   const threads = new Map<string, Thread>();
   /** `providers.models` calls, and how many of the next ones fail. */
   const providerModels = { calls: 0, fails: 0 };
@@ -654,6 +656,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
     retryDecisions,
     events,
     eventsFail,
+    eventsHang,
     timelines,
     timelineCalls,
     timelineHold,
@@ -1355,13 +1358,20 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         types,
         order,
         limit,
+        signal,
       }: {
         threadId: string;
         types?: readonly string[];
         order?: "asc" | "desc";
         limit?: string;
+        signal?: AbortSignal;
       }) => {
         if (state.eventsFail.has(threadId)) throw new Error(`events of ${threadId} failed`);
+        if (state.eventsHang.has(threadId)) {
+          await new Promise((_, reject) => {
+            signal?.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+          });
+        }
         const rows = (state.events.get(threadId) ?? [])
           .map((event, index) =>
             Object.assign(
@@ -1599,6 +1609,7 @@ export async function captainHost(options: FakeOptions = {}) {
     retryDecisions: state.retryDecisions,
     events: state.events,
     eventsFail: state.eventsFail,
+    eventsHang: state.eventsHang,
     timelines: state.timelines,
     timelineCalls: state.timelineCalls,
     timelineHold: state.timelineHold,

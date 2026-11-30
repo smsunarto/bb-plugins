@@ -13,6 +13,7 @@ import {
 } from "./crew.ts";
 import { mapLimit, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
+import type { Fallback } from "./store.ts";
 import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
@@ -195,7 +196,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       bb.events.on("thread.active", ({ thread }) => {
         rearm(thread.id);
         // A thread a fallback held as failed is running again.
-        releaseHold(deps, thread.id);
+        deps.store.releaseFallbackHold(thread.id);
       });
       bb.background.service("check", {
         async start(signal) {
@@ -270,63 +271,84 @@ async function readPassSnapshot(
   }
 }
 
-/** Per-read cap and concurrency of the hold checks, well inside the pass deadline. */
-const HOLD_READ_DEADLINE_MS = 3_000;
+/** Per-read cap and concurrency of the hold checks. */
+export const HOLD_READ_DEADLINE_MS = 3_000;
 const HOLD_READ_CONCURRENCY = 4;
+/** Cap on all of a pass's hold checks, well inside `CAPTAIN_DEADLINE_MS`; the rest wait a pass. */
+export const HOLD_READS_BUDGET_MS = 5_000;
 
 /**
- * Drop a fallback's hold on a thread that ran again. A blocked fallback's row
- * and wake notice go with it, so a later quota turn is judged and woken afresh.
+ * Close a released blocked fallback whose wake was sent: its row and wake
+ * notice go, and the turns it answered are never judged again, so only a
+ * later quota turn opens a fallback and wakes afresh.
  */
-function releaseHold(deps: Pick<CheckDeps, "store">, threadId: string): void {
-  if (deps.store.releaseFallbackHold(threadId)) {
-    deps.store.forgetNotice(NOTICE.fallbackWake(threadId));
-  }
+function closeHold(deps: Pick<CheckDeps, "store">, threadId: string): void {
+  const closedSeq = deps.store.closeReleasedFallback(threadId);
+  if (closedSeq === null) return;
+  deps.store.forgetNotice(NOTICE.fallbackWake(threadId));
+  deps.store.setAgyFloorSeq(threadId, closedSeq);
 }
 
 /**
- * Release the fallback hold of each held thread that ran again: one now
- * running, or one with a `turn/started` after the held turn. A mark-read, pin
- * or rename moves `updatedAt` but starts no turn, so the hold stays; events
- * are read only after `updatedAt` moved since the last check. A read that
- * fails or runs out its deadline keeps that hold until the next pass and
- * never costs the rest of the pass.
+ * Keep fallback holds in step with what each held thread did. One that runs
+ * again, seen running or with a `turn/started` after the held turn, is
+ * released and reads as crew again. A released blocked row closes once a
+ * later `turn/completed` exists and its Blocked wake was sent. A mark-read,
+ * pin or rename moves `updatedAt` but starts no turn, so nothing changes;
+ * events are read only after `updatedAt` moved since the last check. A read
+ * that fails, runs out its deadline, or falls outside the pass's budget
+ * leaves that row as it was until the next pass, and never costs the rest.
  */
 async function releaseFallbackHolds(
   deps: CheckDeps,
   threads: readonly ListedThread[],
   signal: AbortSignal,
+  options?: FallbackOptions,
 ): Promise<void> {
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
-  const toRead: { thread: ListedThread; heldSeq: number }[] = [];
+  const toRead: { thread: ListedThread; fallback: Fallback; heldSeq: number }[] = [];
   for (const fallback of deps.store.heldFallbacks([...byId.keys()])) {
     const thread = byId.get(fallback.failedThreadId);
     if (thread === undefined || fallback.heldSeq === null) continue;
-    if (thread.status !== "idle") releaseHold(deps, thread.id);
-    else if (fallback.heldCheckedAt !== thread.updatedAt) {
-      toRead.push({ thread, heldSeq: fallback.heldSeq });
+    if (thread.status !== "idle") {
+      deps.store.releaseFallbackHold(thread.id);
+      continue;
     }
+    // A released row needs a read only to close, and it closes only once its wake was sent.
+    if (fallback.holdReleased && fallback.wokeAt === null) continue;
+    if (fallback.heldCheckedAt === thread.updatedAt) continue;
+    toRead.push({ thread, fallback, heldSeq: fallback.heldSeq });
   }
+  if (toRead.length === 0) return;
+  const budget = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(options?.holdReadsBudgetMs ?? HOLD_READS_BUDGET_MS),
+  ]);
   await mapLimit(
     toRead,
     HOLD_READ_CONCURRENCY,
-    async ({ thread, heldSeq }) => {
+    async ({ thread, fallback, heldSeq }) => {
       try {
-        const [started] = await withDeadline(
+        const events = await withDeadline(
           (sig) =>
             deps.bb.sdk.threads.events.list({
               threadId: thread.id,
-              types: ["turn/started"],
+              types: ["turn/started", "turn/completed"],
               order: "desc",
-              limit: "1",
+              limit: "2",
               signal: sig,
             }),
-          HOLD_READ_DEADLINE_MS,
-          signal,
+          options?.holdReadDeadlineMs ?? HOLD_READ_DEADLINE_MS,
+          budget,
         );
         signal.throwIfAborted();
-        if (started !== undefined && started.seq > heldSeq) releaseHold(deps, thread.id);
-        else deps.store.setFallbackHoldChecked(thread.id, thread.updatedAt);
+        const later = events.filter((event) => event.seq > heldSeq);
+        if (later.length > 0) deps.store.releaseFallbackHold(thread.id);
+        if (later.some((event) => event.type === "turn/completed") && fallback.wokeAt !== null) {
+          closeHold(deps, thread.id);
+        } else {
+          deps.store.setFallbackHoldChecked(thread.id, thread.updatedAt);
+        }
       } catch (error) {
         if (signal.aborted) throw error;
         deps.bb.log.warn(
@@ -334,7 +356,7 @@ async function releaseFallbackHolds(
         );
       }
     },
-    signal,
+    budget,
   );
 }
 
@@ -379,7 +401,7 @@ async function checkCaptain(
   // Before any Tasks read, so a Tasks outage does not hold back the notice.
   await sendInstructionChanges(deps, captain, threads, now, refusals, signal);
   signal.throwIfAborted();
-  await releaseFallbackHolds(deps, threads, signal);
+  await releaseFallbackHolds(deps, threads, signal, fallbackOptions);
   signal.throwIfAborted();
   for (const thread of threads) {
     if (thread.status !== "error") continue;

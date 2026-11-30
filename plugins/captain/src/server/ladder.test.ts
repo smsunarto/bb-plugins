@@ -1461,9 +1461,10 @@ async function agyQuotaIdle(
     pendingInteraction?: boolean;
     /** Tasks keeps refusing the attach, so the thread stays never-attached crew. */
     unattached?: boolean;
+    hostOptions?: FakeOptions;
   } = {},
 ) {
-  const setup = await ladderHost(ALL_READY);
+  const setup = await ladderHost(ALL_READY, options.hostOptions);
   const { host, as } = setup;
   await host.harness.behavior.callRpc("setLadder", {
     role: "implement",
@@ -1675,6 +1676,85 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     expect(
       host.logs().some((entry) => entry.message.includes(`fallback hold on ${failed} not checked`)),
     ).toBe(true);
+  });
+
+  test("a held thread that turns active, then idle with no new turn, gets no second Blocked", async () => {
+    const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
+    await host.server.check.pass();
+
+    host.setNow(host.now() + 1_000);
+    host.updateThread(failed, { status: "active", updatedAt: host.now() });
+    await host.server.check.pass();
+    host.setNow(host.now() + 1_000);
+    host.updateThread(failed, { status: "idle", updatedAt: host.now() });
+    await host.server.check.pass();
+    await host.server.check.pass();
+
+    expect(crewSpawns(host)).toHaveLength(1);
+    expect(host.server.store.fallback(failed)).toMatchObject({ holdReleased: true });
+    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+      expect.stringContaining(`Blocked: BBPLUGINS-1 Implement ${failed}`),
+    ]);
+  });
+
+  test("a Blocked wake still owed when the thread runs again is sent once sending works", async () => {
+    const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
+    host.sendFails.add(captainId);
+    await host.server.check.pass();
+
+    runAgain(host, failed, "da6422a8c2-t9", "Picked the task back up after the reset.");
+    await host.server.check.pass();
+    host.sendFails.delete(captainId);
+    await host.server.check.pass();
+    await host.server.check.pass();
+
+    expect(crewSpawns(host)).toHaveLength(1);
+    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+      expect.stringContaining(`Blocked: BBPLUGINS-1 Implement ${failed}`),
+    ]);
+  });
+
+  test("hold checks that hang stop at their budget, so the pass still sends its stall wakes", async () => {
+    const { host, as, captainId } = await agyQuotaIdle(CODEX_OUT, {
+      hostOptions: {
+        captainDeadlineMs: 1_000,
+        fallbackCheck: { holdReadDeadlineMs: 300, holdReadsBudgetMs: 400 },
+      },
+    });
+    for (let n = 2; n <= 16; n++) {
+      host.addTask(`BBPLUGINS-${n}`, { title: `Task ${n}` });
+      await as(["dispatch", `BBPLUGINS-${n}`, "--role", "Implement", "--json"]);
+      const id = [...host.threads.keys()].findLast((key) => key.startsWith("thr_crew")) ?? "";
+      host.events.set(id, turnEvents(`dc${n}-t1`, AGY_QUOTA_TEXT, host.now()));
+      host.updateThread(id, { status: "idle", updatedAt: host.now() });
+    }
+    await host.server.check.pass();
+    const held = [...host.threads.keys()].filter(
+      (id) => host.server.store.fallback(id)?.heldSeq != null,
+    );
+    expect(held).toHaveLength(16);
+
+    host.addTask("BBPLUGINS-17", { title: "Fix the sidebar" });
+    await as(["dispatch", "BBPLUGINS-17", "--role", "Implement", "--json"]);
+    const stalling = [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
+    host.setNow(host.now() + 1_000);
+    host.events.set(stalling, turnEvents("dd17-t1", "Still on it.", host.now()));
+    host.updateThread(stalling, { status: "idle", updatedAt: host.now() });
+    // Every held thread was opened since its last check, and its events read hangs.
+    for (const id of held) {
+      host.updateThread(id, { status: "idle", updatedAt: host.now() });
+      host.eventsHang.add(id);
+    }
+    host.sent.length = 0;
+
+    await host.server.check.pass();
+    host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
+    const pass = await host.server.check.pass();
+
+    expect(pass.skipped).toEqual([]);
+    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+      expect.stringContaining(`stalled, no report since it fell due: BBPLUGINS-17 ${stalling}`),
+    ]);
   });
 
   test("a judged idle thread costs no events read until its updatedAt moves", async () => {

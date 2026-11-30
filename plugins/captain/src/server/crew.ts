@@ -173,6 +173,11 @@ export async function listCrewMetadata(
 }
 
 /** Join threads with their task rows, Captain metadata, and role. Threads on no task keep empty `rows`. */
+/** Whether a fallback row holds its thread as failed: opened from an agy quota turn, not released. */
+function isHeld(fallback: { heldSeq: number | null; holdReleased: boolean } | null): boolean {
+  return fallback !== null && fallback.heldSeq !== null && !fallback.holdReleased;
+}
+
 export function joinCrew(
   deps: Pick<CommandDeps, "store">,
   threads: readonly ListedThread[],
@@ -203,7 +208,7 @@ export function joinCrew(
       role: crewRole?.role ?? fallbackRole,
       rows: own,
       commandSeenAt: due === null ? null : deps.store.noticeSeenAt(NOTICE.command(thread.id, due)),
-      held: (deps.store.fallback(thread.id)?.heldSeq ?? null) !== null,
+      held: isHeld(deps.store.fallback(thread.id)),
     };
   });
 }

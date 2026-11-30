@@ -47,6 +47,8 @@ export type Fallback = {
   heldSeq: number | null;
   /** The thread `updatedAt` the last release check read events for. */
   heldCheckedAt: number | null;
+  /** The thread ran again: it no longer reads as failed, and the row waits to close. */
+  holdReleased: boolean;
 };
 
 /** The fixed instructions a thread's session holds, as `configure` rendered them. */
@@ -91,6 +93,7 @@ type FallbackRecord = {
   created_at: number;
   held_seq: number | null;
   held_checked_at: number | null;
+  hold_released: number;
 };
 
 export function toCrewRole(row: CrewRoleRecord): CrewRole | null {
@@ -129,6 +132,7 @@ function toFallback(row: FallbackRecord): Fallback | null {
     createdAt: row.created_at,
     heldSeq: row.held_seq,
     heldCheckedAt: row.held_checked_at,
+    holdReleased: row.hold_released === 1,
   };
 }
 
@@ -394,7 +398,10 @@ export function fallbacksAndServedTables(db: Database) {
     fallback: getFallback,
     /** Record a fallback once; false when the failed thread already has one. */
     openFallback(
-      fallback: Omit<Fallback, "newThreadId" | "archived" | "wokeAt" | "heldCheckedAt">,
+      fallback: Omit<
+        Fallback,
+        "newThreadId" | "archived" | "wokeAt" | "heldCheckedAt" | "holdReleased"
+      >,
     ): boolean {
       const result = db
         .prepare(
@@ -419,7 +426,7 @@ export function fallbacksAndServedTables(db: Database) {
         );
       return result.changes > 0;
     },
-    /** Fallbacks still holding their thread as failed, among these threads. */
+    /** Fallbacks among these threads that hold their thread, or were released and wait to close. */
     heldFallbacks(threadIds: readonly string[]): Fallback[] {
       if (threadIds.length === 0) return [];
       return db
@@ -431,24 +438,29 @@ export function fallbacksAndServedTables(db: Database) {
         .flatMap((row) => toFallback(row) ?? []);
     },
     /**
-     * The thread ran again: it no longer reads as failed. A blocked fallback
-     * (no rung was left) is closed, so a later quota turn is judged afresh and
-     * gets its own wake: true then. A restart's row only drops the hold.
+     * The thread ran again: it no longer reads as failed. A restart's row
+     * drops its hold; a blocked row keeps `held_seq` until it can close.
      */
-    releaseFallbackHold(threadId: string): boolean {
-      const closed =
-        db
-          .prepare(
-            `DELETE FROM fallbacks
-             WHERE failed_thread_id = ? AND held_seq IS NOT NULL AND to_rung IS NULL`,
-          )
-          .run(threadId).changes > 0;
-      if (!closed) {
-        db.prepare(
-          "UPDATE fallbacks SET held_seq = NULL WHERE failed_thread_id = ? AND held_seq IS NOT NULL",
-        ).run(threadId);
-      }
-      return closed;
+    releaseFallbackHold(threadId: string): void {
+      db.prepare(
+        `UPDATE fallbacks SET hold_released = 1,
+           held_seq = CASE WHEN to_rung IS NULL THEN held_seq ELSE NULL END
+         WHERE failed_thread_id = ? AND held_seq IS NOT NULL AND hold_released = 0`,
+      ).run(threadId);
+    },
+    /**
+     * Close a released blocked fallback whose wake was sent, so a later quota
+     * turn is judged afresh: the closed `held_seq`, or null when it stays.
+     */
+    closeReleasedFallback(threadId: string): number | null {
+      const row = db
+        .prepare<[string], { held_seq: number }>(
+          `DELETE FROM fallbacks WHERE failed_thread_id = ? AND held_seq IS NOT NULL
+             AND hold_released = 1 AND to_rung IS NULL AND woke_at IS NOT NULL
+           RETURNING held_seq`,
+        )
+        .get(threadId);
+      return row?.held_seq ?? null;
     },
     setFallbackHoldChecked(threadId: string, updatedAt: number): void {
       db.prepare("UPDATE fallbacks SET held_checked_at = ? WHERE failed_thread_id = ?").run(
@@ -465,6 +477,24 @@ export function fallbacksAndServedTables(db: Database) {
           )
           .get(threadId)?.seen_updated_at ?? null
       );
+    },
+    /** The highest turn seq a closed fallback answered: turns at or below it are never judged again. */
+    agyFloorSeq(threadId: string): number | null {
+      return (
+        db
+          .prepare<[string], { floor_seq: number | null }>(
+            "SELECT floor_seq FROM agy_idle_judged WHERE thread_id = ?",
+          )
+          .get(threadId)?.floor_seq ?? null
+      );
+    },
+    /** Raise the floor after a close, and let the next pass judge the thread again. */
+    setAgyFloorSeq(threadId: string, seq: number): void {
+      db.prepare(
+        `INSERT INTO agy_idle_judged (thread_id, seen_updated_at, floor_seq) VALUES (?, -1, ?)
+         ON CONFLICT (thread_id) DO UPDATE SET seen_updated_at = -1,
+           floor_seq = MAX(COALESCE(floor_seq, excluded.floor_seq), excluded.floor_seq)`,
+      ).run(threadId, seq);
     },
     setAgyJudgedAt(threadId: string, updatedAt: number): void {
       db.prepare(
