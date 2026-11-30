@@ -35,6 +35,45 @@ export function annotationSourceLabel(
   return context.routeLabel?.trim() || context.route;
 }
 
+/**
+ * The clicked element as a person names it. The toolbar prefixes the element
+ * with its React component chain (`<RovingFocusGroupCollectionItemSlot.Slot>
+ * … button "Dismissed"`); agents keep that chain in `reactComponents`, so the
+ * label drops it and keeps `button "Dismissed"`. A chain with nothing after it
+ * falls back to its innermost component name.
+ */
+export function annotationTargetLabel(element: string, fallback = "element"): string {
+  const normalized = element.trim().replace(/\s+/gu, " ");
+  const withoutChain = normalized
+    .replace(/<[^<>]*>/gu, " ")
+    .replace(/(?:^|\s)(?:…|\.{3})(?=\s|$)/gu, " ")
+    .trim()
+    .replace(/\s+/gu, " ");
+  if (withoutChain) return withoutChain;
+  const components = [...normalized.matchAll(/<([^<>]+)>/gu)];
+  const innermost = components.at(-1)?.[1]?.trim();
+  return innermost || fallback;
+}
+
+/**
+ * Where an annotation was made, as a heading: the source thread's title, the
+ * route's human label, or the route itself. `null` means a thread whose title
+ * has not arrived yet; `threadTitles` holds `null` for a thread that could not
+ * be read.
+ */
+export function annotationPlaceLabel(
+  context: Pick<BbContext, "route" | "routeLabel" | "threadId">,
+  threadTitles: Readonly<Record<string, string | null>>,
+): string | null {
+  if (context.threadId) {
+    if (!(context.threadId in threadTitles)) return null;
+    return threadTitles[context.threadId] ?? "Unavailable thread";
+  }
+  const label = context.routeLabel?.trim();
+  if (!label) return context.route;
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
 export interface AnnotationMentionLabelParts {
   location: string;
   target: string;
@@ -47,7 +86,7 @@ export function annotationMentionLabelParts(
 ): AnnotationMentionLabelParts {
   const normalizedLocation = location.trim().replace(/\s+/gu, " ") || "unknown location";
   const comment = annotation.comment.trim().replace(/\s+/gu, " ") || annotation.id;
-  const target = annotation.element.trim().replace(/\s+/gu, " ") || "annotation";
+  const target = annotationTargetLabel(annotation.element, "annotation");
 
   return {
     location: truncateLabelPart(normalizedLocation, 32),

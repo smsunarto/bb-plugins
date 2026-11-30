@@ -5,7 +5,9 @@ import {
   annotationMatchesMentionQuery,
   annotationMentionItemId,
   annotationMentionLabel,
+  annotationPlaceLabel,
   annotationSourceLabel,
+  annotationTargetLabel,
   parseAnnotationMentionItemId,
   threadDisplayTitle,
   threadlessAnnotationMentionIds,
@@ -158,4 +160,38 @@ test("a dispatch assigns only this plugin's threadless annotation pills", () => 
   ];
 
   assert.deepEqual(threadlessAnnotationMentionIds(blocks, "agentation"), ["ann_new"]);
+});
+
+test("a target label drops the React component chain the toolbar prefixes", () => {
+  assert.equal(
+    annotationTargetLabel(
+      '<RovingFocusGroupCollectionItemSlot.Slot> <Primitive.span> … button "Dismissed"',
+    ),
+    'button "Dismissed"',
+  );
+  assert.equal(annotationTargetLabel('  paragraph:   "hello"  '), 'paragraph: "hello"');
+  assert.equal(annotationTargetLabel("<SettingsPanel> <Switch>"), "Switch");
+  assert.equal(annotationTargetLabel("   "), "element");
+});
+
+test("a place label prefers the thread title and capitalizes route labels", () => {
+  const thread = {
+    route: "/projects/p/threads/thr_a",
+    routeLabel: "thread thr_a",
+    threadId: "thr_a",
+  };
+  assert.equal(annotationPlaceLabel(thread, {}), null);
+  assert.equal(annotationPlaceLabel(thread, { thr_a: "Fix the banner" }), "Fix the banner");
+  assert.equal(annotationPlaceLabel(thread, { thr_a: null }), "Unavailable thread");
+  assert.equal(
+    annotationPlaceLabel(
+      { route: "/plugins/github", routeLabel: "github panel", threadId: null },
+      {},
+    ),
+    "Github panel",
+  );
+  assert.equal(
+    annotationPlaceLabel({ route: "/x/y", routeLabel: null, threadId: null }, {}),
+    "/x/y",
+  );
 });
