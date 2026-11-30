@@ -1,6 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,6 +12,7 @@ import {
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
+import { publishesSettled } from "./catalog/publish.ts";
 import { treeSha } from "./catalog/tree.ts";
 import hostEntry from "./host.ts";
 import plugin from "./server/server.ts";
@@ -27,17 +29,42 @@ import {
   SymlinkRefusedError,
 } from "./sync/paths.ts";
 
-const cleanup: Array<() => Promise<unknown>> = [];
+/** Disposers for plugin and host instances, run newest first. */
+const cleanup: Array<() => unknown> = [];
+/** Temp dirs, removed only after every disposer has run. */
+const tempDirs: string[] = [];
+
+// Every instance is disposed, and so has drained its publish, before any temp dir goes:
+// a publish still running would create read-only skill trees behind `chmod -R` and fail `rm`.
 afterEach(async () => {
-  for (const fn of cleanup.splice(0).reverse()) await fn();
+  const errors: unknown[] = [];
+  for (const fn of cleanup.splice(0).reverse()) {
+    try {
+      await fn();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  for (const dir of tempDirs.splice(0)) {
+    try {
+      await removeTree(dir);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) throw new AggregateError(errors, "test cleanup failed");
 });
+
+async function removeTree(dir: string) {
+  // Published skill trees are read-only (0o555/0o444); make them writable before removing.
+  const chmod = spawnSync("chmod", ["-R", "u+w", dir], { encoding: "utf8" });
+  if (chmod.status !== 0) throw new Error(`chmod -R u+w ${dir} failed: ${chmod.stderr}`);
+  await rm(dir, { recursive: true, force: true });
+}
 
 async function makeTemp(prefix: string) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  cleanup.push(async () => {
-    spawnSync("chmod", ["-R", "u+w", dir]);
-    await rm(dir, { recursive: true, force: true });
-  });
+  tempDirs.push(dir);
   return dir;
 }
 
@@ -769,3 +796,305 @@ test("R2 #6 & #8: 80-char boundary doc name trims cleanly and >5 MiB legacy file
   });
   expect(plan8.errors.some((e) => e.includes("exceeds") || e.includes("sync limit"))).toBe(true);
 });
+
+async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 3_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error("timed out waiting for condition");
+}
+
+const alphaSkillMd = Buffer.from("---\nname: alpha\ndescription: Alpha\n---\n\nBody\n", "utf8");
+
+/** Relative path -> sha256 for every file under `dir`. */
+async function treeDigest(dir: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const entries = await fsPromises.readdir(dir, { recursive: true, withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const full = join(entry.parentPath, entry.name);
+    out[full.slice(dir.length + 1)] = sha256Bytes(await readFile(full));
+  }
+  return out;
+}
+
+/** Boots the plugin beside a connected remote host `host_mac`, recording every host RPC it makes. */
+async function bootWithRemoteHost(dataDir: string, hostDataDir: string) {
+  const machine = experimental_createHostEntryHarness(hostEntry, {
+    experimental_paths: { dataDir: hostDataDir, tempDir: join(hostDataDir, "tmp") },
+  });
+  cleanup.push(() => machine.experimental_dispose());
+  const calls: string[] = [];
+  let inFlight = 0;
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "agent-instructions",
+    dataDir,
+    experimental_callHostRpc: async (call) => {
+      calls.push(`${call.hostId}:${call.method}`);
+      inFlight++;
+      try {
+        return await machine.experimental_call(call.method as never, call.input as never);
+      } finally {
+        inFlight--;
+      }
+    },
+    sdk: {
+      subscribe: () => () => undefined,
+      system: { config: async () => ({ primaryHostId: "host_server" }) as never },
+      hosts: {
+        list: async () => [
+          makeHostResponse({ id: "host_server", name: "Server", status: "connected" }),
+          makeHostResponse({ id: "host_mac", name: "Mac", status: "connected" }),
+        ],
+      },
+      providers: { list: async () => [] },
+      projects: { list: async () => [] },
+    },
+  });
+  cleanup.push(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const service = harness.behavior.runService("mirror-sync");
+  cleanup.push(async () => {
+    service.controller.abort();
+    await service.done;
+  });
+  return { harness, calls, idle: () => inFlight === 0 };
+}
+
+// R3 #1: `migrate --apply` that lifts a boot-time block must mirror-sync and re-watch every
+// connected host, both when the export changed source/ and when it already matched.
+for (const variant of ["changed", "matching"] as const) {
+  test(`R3 #1: migrate --apply after a blocked boot re-watches remote mirrors (source ${variant})`, async () => {
+    const dataDir = await makeTemp(`r3-1-${variant}-server-`);
+    const hostDataDir = await makeTemp(`r3-1-${variant}-host-`);
+    const pluginDir = join(dataDir, "plugins/agent-instructions");
+    await mkdir(pluginDir, { recursive: true });
+    createLegacyDb(join(pluginDir, "data.db"));
+    if (variant === "changed") {
+      await writeText(join(pluginDir, "source/instructions/doc_1.md"), "Partial doc.\n");
+    } else {
+      // Write exactly what migration exports, then drop the marker so boot sees partial state.
+      const seed = await runMigration({
+        data: {
+          docs: [
+            { id: "doc_1", name: "Doc One", body: "Doc 1 body.", enabled: true, position: 0 },
+            { id: "doc_2", name: "Doc Two", body: "Doc 2 body.", enabled: true, position: 1 },
+          ],
+          skills: [
+            {
+              name: "alpha",
+              description: "Alpha",
+              enabled: true,
+              treeSha: treeSha([
+                { path: "SKILL.md", executable: false, sha256: sha256Bytes(alphaSkillMd) },
+              ]),
+              files: [
+                {
+                  path: "SKILL.md",
+                  executable: false,
+                  sha256: sha256Bytes(alphaSkillMd),
+                  bytes: alphaSkillMd,
+                },
+              ],
+            },
+          ],
+          rules: [],
+          deleted: [],
+        },
+        targetDir: join(pluginDir, "source"),
+        tmpDir: join(pluginDir, ".tmp"),
+        markerPath: join(pluginDir, "migration.json"),
+        apply: true,
+      });
+      expect(seed.applied).toBe(true);
+      await fsPromises.rm(join(pluginDir, "migration.json"));
+    }
+
+    const { harness, calls, idle } = await bootWithRemoteHost(dataDir, hostDataDir);
+    await new Promise((r) => setTimeout(r, 100));
+    // Blocked boot: the mirror is neither synced nor watched.
+    expect(calls.filter((c) => c.startsWith("host_mac:"))).toEqual([]);
+
+    const treeBefore = await treeDigest(join(pluginDir, "source"));
+    const mig = await harness.behavior.runCli(["migrate", "--apply", "--force"]);
+    expect(mig.exitCode).toBe(0);
+    // "matching" must leave source/ byte-identical, so the reload after the swap emits nothing.
+    if (variant === "matching") {
+      expect(await treeDigest(join(pluginDir, "source"))).toEqual(treeBefore);
+    }
+    await waitFor(() => calls.includes("host_mac:mirrorEnsureWatch"));
+    await waitFor(async () => existsSync(join(hostDataDir, "mirror/instructions/doc_1.md")));
+    await waitFor(idle);
+    expect(await readFile(join(hostDataDir, "mirror/instructions/doc_1.md"), "utf8")).toContain(
+      "Doc 1 body.",
+    );
+  });
+}
+
+const noHostsSdk = {
+  hosts: { list: async () => [] },
+  providers: { list: async () => [] },
+  projects: { list: async () => [] },
+};
+
+/**
+ * Migrates and publishes the legacy catalog, "crashes" a swap with source/ moved aside, then
+ * boots with the restore rename failing. Returns the still-running blocked instance.
+ */
+async function bootWithUnrestoredBackup(prefix: string) {
+  const dataDir = await makeTemp(prefix);
+  const pluginDir = join(dataDir, "plugins/agent-instructions");
+  const sourceDir = join(pluginDir, "source");
+  const backupDir = join(pluginDir, ".source-backup-aaaaaa");
+  await mkdir(pluginDir, { recursive: true });
+  createLegacyDb(join(pluginDir, "data.db"));
+
+  const first = createFakePluginHost({ pluginId: "agent-instructions", dataDir, sdk: noHostsSdk });
+  cleanup.push(() => first.harness.lifecycle.dispose());
+  await plugin(first.bb);
+  // Let the boot publish finish; disposing mid-run would stop it before AGENTS.md.
+  await publishesSettled(dataDir, "agent-instructions");
+  await first.harness.lifecycle.dispose();
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+  await fsPromises.rename(sourceDir, backupDir);
+
+  // The restore rename fails; mkdir would still succeed.
+  const realRename = fsPromises.rename;
+  const renameSpy = spyOn(fsPromises, "rename").mockImplementation(async (from, to) => {
+    if (String(from) === backupDir && String(to) === sourceDir) {
+      throw Object.assign(new Error("EBUSY: injected"), { code: "EBUSY" });
+    }
+    return realRename(from, to);
+  });
+  cleanup.push(() => renameSpy.mockRestore());
+  const second = createFakePluginHost({ pluginId: "agent-instructions", dataDir, sdk: noHostsSdk });
+  cleanup.push(() => second.harness.lifecycle.dispose());
+  await plugin(second.bb);
+  renameSpy.mockRestore();
+  return { dataDir, pluginDir, sourceDir, backupDir, blocked: second };
+}
+
+async function bootAgain(dataDir: string) {
+  const next = createFakePluginHost({ pluginId: "agent-instructions", dataDir, sdk: noHostsSdk });
+  cleanup.push(() => next.harness.lifecycle.dispose());
+  await plugin(next.bb);
+  return next;
+}
+
+// R3 #2: When boot cannot move an interrupted swap's backup back to source/, nothing may create
+// an empty source/, publish, or mirror-sync; the next boot restores the backup instead of deleting it.
+test("R3 #2: failed backup restore blocks boot without creating source/, and the next boot restores it", async () => {
+  const { dataDir, pluginDir, sourceDir, backupDir, blocked } =
+    await bootWithUnrestoredBackup("r3-2-server-");
+  const cli = blocked.harness.behavior;
+  await new Promise((r) => setTimeout(r, 150));
+
+  expect(existsSync(sourceDir)).toBe(false);
+  expect(existsSync(backupDir)).toBe(true);
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
+  const snapshot = async () => ({
+    entries: (await fsPromises.readdir(pluginDir)).sort(),
+    revisions: await readFile(join(pluginDir, "revisions.json"), "utf8").catch(() => null),
+  });
+  const before = await snapshot();
+  expect(before.entries).toContain("restore-pending.json");
+
+  // `path` still answers but warns that the folder must not be edited yet.
+  const path = await cli.runCli(["path"]);
+  expect(path.exitCode).toBe(0);
+  expect(path.stderr).toContain("do not edit this folder yet");
+  // No trigger may publish, re-migrate, or write source/.
+  expect((await cli.runCli(["publish"])).exitCode).not.toBe(0);
+  expect((await cli.runCli(["migrate", "--apply", "--force"])).exitCode).not.toBe(0);
+  expect((await cli.runCli(["add", "a new rule"])).exitCode).not.toBe(0);
+  expect((await cli.runCli(["sync"])).exitCode).not.toBe(0);
+  expect((await cli.runCli(["catalog", "--json"])).exitCode).toBe(0);
+  expect(await snapshot()).toEqual(before);
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+  // The watcher never started on the absent folder.
+  expect(
+    blocked.harness.inspection.logEntries.some((l) => l.message.includes("source folder watch")),
+  ).toBe(false);
+  await blocked.harness.lifecycle.dispose();
+  expect(existsSync(backupDir)).toBe(true);
+
+  // Next boot: the restore succeeds, the backup and marker are gone, and publishing resumes.
+  const next = await bootAgain(dataDir);
+  expect(existsSync(join(sourceDir, "instructions/doc_1.md"))).toBe(true);
+  expect(existsSync(backupDir)).toBe(false);
+  expect(existsSync(join(pluginDir, "restore-pending.json"))).toBe(false);
+  expect((await next.harness.behavior.runCli(["publish"])).exitCode).toBe(0);
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+});
+
+// R3 #4: A source/ that something outside the plugin created while the restore was pending
+// must not cost the backup: the next boot restores the backup and sets the stray folder aside.
+test("R3 #4: a source/ created while a restore is pending is set aside, and the backup is restored", async () => {
+  const { dataDir, pluginDir, sourceDir, backupDir, blocked } =
+    await bootWithUnrestoredBackup("r3-4-server-");
+  await blocked.harness.lifecycle.dispose();
+  await writeText(join(sourceDir, "instructions/a.md"), "Stray edit.\n");
+
+  const next = await bootAgain(dataDir);
+  expect(existsSync(backupDir)).toBe(false);
+  expect(existsSync(join(pluginDir, "restore-pending.json"))).toBe(false);
+  expect(await readFile(join(sourceDir, "instructions/doc_1.md"), "utf8")).toContain("Doc 1 body.");
+  expect(existsSync(join(sourceDir, "instructions/a.md"))).toBe(false);
+  const strays = (await fsPromises.readdir(pluginDir)).filter((e) =>
+    e.startsWith(".source-stray-"),
+  );
+  expect(strays).toHaveLength(1);
+  expect(await readFile(join(pluginDir, strays[0]!, "instructions/a.md"), "utf8")).toBe(
+    "Stray edit.\n",
+  );
+  expect((await next.harness.behavior.runCli(["publish"])).exitCode).toBe(0);
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
+});
+
+// R3 #5: Without the pending-restore marker (say its write failed), boot still never deletes a
+// backup just because source/ exists.
+test("R3 #5: with no pending-restore marker, a stray source/ never costs the backup", async () => {
+  const { dataDir, pluginDir, sourceDir, backupDir, blocked } =
+    await bootWithUnrestoredBackup("r3-5-server-");
+  await blocked.harness.lifecycle.dispose();
+  await fsPromises.rm(join(pluginDir, "restore-pending.json"));
+  await writeText(join(sourceDir, "instructions/a.md"), "Stray edit.\n");
+
+  const next = await bootAgain(dataDir);
+  expect(existsSync(join(backupDir, "instructions/doc_1.md"))).toBe(true);
+  expect(
+    next.harness.inspection.logEntries.some((l) =>
+      l.message.includes("keeping interrupted migration backups"),
+    ),
+  ).toBe(true);
+});
+
+// R3 #3: Falsy-but-present KV values are unreadable legacy state, not "no rules".
+for (const raw of ["", 0, false] as const) {
+  test(`R3 #3: KV state ${JSON.stringify(raw)} fails explicit migrate but still boots`, async () => {
+    const dataDir = await makeTemp("r3-3-falsy-kv-");
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "agent-instructions",
+      dataDir,
+      sdk: {
+        hosts: { list: async () => [] },
+        providers: { list: async () => [] },
+        projects: { list: async () => [] },
+      },
+    });
+    cleanup.push(() => harness.lifecycle.dispose());
+    await bb.storage.kv.set("state", raw);
+    await plugin(bb);
+
+    // Lenient boot ignores it and stays unblocked.
+    expect((await harness.behavior.runCli(["publish"])).exitCode).toBe(0);
+    const cliRes = await harness.behavior.runCli(["migrate"]);
+    expect(cliRes.exitCode).not.toBe(0);
+    expect(cliRes.stdout).not.toContain("PASS — 0 mismatches");
+  });
+}

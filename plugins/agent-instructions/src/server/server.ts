@@ -162,7 +162,8 @@ async function startPlugin(bb: BbPluginApi, disposeDeadlineMs: number): Promise<
   });
 
   await store.load();
-  store.startWatch();
+  // With source/ absent until a backup is restored, there is nothing to watch.
+  if (store.restoreBlocked() === null) store.startWatch();
   // Converges whatever an earlier run left, unless a partial migration state was detected.
   if (store.migrationBlocked() === null) {
     publishInBackground();

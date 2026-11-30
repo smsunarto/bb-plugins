@@ -147,6 +147,14 @@ export function openSourceStore(bb: BbPluginApi) {
   let persistedRulesHash: string | null = null;
   let booted = false;
   let migrationBlockedReason: string | null = null;
+  /**
+   * The block reason while an interrupted swap's backup could not be moved back to `source/`.
+   * Until a later boot restores it, nothing may create `source/`: an empty one would publish as
+   * an empty catalog. `restorePendingPath` records the backup so a later boot restores it even
+   * if something outside the plugin created `source/` in the meantime.
+   */
+  let restoreBlocked: string | null = null;
+  const restorePendingPath = join(pluginDir, "restore-pending.json");
 
   let manifest: SyncManifest = Object.create(null) as SyncManifest;
   let lastWalk: WalkResult = { manifest, symlinks: [], tooLarge: [], truncated: false };
@@ -344,6 +352,10 @@ export function openSourceStore(bb: BbPluginApi) {
     rulesChanged: boolean;
     manifestChanged: boolean;
   }> {
+    // With source/ absent, a walk sees nothing; keep the boot state and write nothing.
+    if (restoreBlocked !== null) {
+      return { changed: false, catalogChanged: false, rulesChanged: false, manifestChanged: false };
+    }
     const walked = await walkSyncTree(sourceDir, { statCache });
     lastWalk = walked;
     if (walked.symlinks.length > 0)
@@ -633,16 +645,62 @@ export function openSourceStore(bb: BbPluginApi) {
       }
     }
     const rawKv = await bb.storage.kv.get(LEGACY_KV_KEY);
-    const legacyRules = rawKv
-      ? parseLegacyRules(rawKv, {
-          lenient: options.lenient,
-          onWarning: (msg) => bb.log.warn(msg),
-        })
-      : [];
+    // parseLegacyRules treats only null/undefined as absent, so falsy junk such as "" or 0 still fails strict parsing.
+    const legacyRules = parseLegacyRules(rawKv, {
+      lenient: options.lenient,
+      onWarning: (msg) => bb.log.warn(msg),
+    });
     return { ...sqliteData, rules: legacyRules };
   }
 
-  /** Cleans up any interrupted migration staging/backup folders on boot. */
+  /** Throws while an interrupted swap's backup still waits to become `source/` again. */
+  function assertSourceWritable(): void {
+    if (restoreBlocked !== null) throw new Error(restoreBlocked);
+  }
+
+  async function readRestorePending(): Promise<string | null> {
+    try {
+      const parsed = JSON.parse(await readFile(restorePendingPath, "utf8")) as { backup?: unknown };
+      return typeof parsed.backup === "string" && parsed.backup.startsWith(".source-backup-")
+        ? parsed.backup
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Moves `backup` back to `source/`, setting `source/` found there aside rather than deleting it. */
+  async function restoreBackup(backup: string, sourcePresent: boolean): Promise<boolean> {
+    try {
+      if (sourcePresent) {
+        const stray = join(pluginDir, `.source-stray-${randomBytes(6).toString("hex")}`);
+        await rename(sourceDir, stray);
+        bb.log.warn(`moved source/ created while its restore was pending to ${stray}`);
+      }
+      await rename(join(pluginDir, backup), sourceDir);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      restoreBlocked =
+        `source/ awaits restore from the interrupted migration backup ${join(pluginDir, backup)}, which failed: ${msg}. ` +
+        `Publishing, mirror sync, and edits stay blocked so the backup is kept; reload the plugin to retry, or move the backup to ${sourceDir} and reload.`;
+      migrationBlockedReason = restoreBlocked;
+      bb.log.error(restoreBlocked);
+      await writeJsonAtomic(restorePendingPath, tmpDir, { backup }).catch((writeError) => {
+        bb.log.warn(
+          `failed to record the pending restore: ${writeError instanceof Error ? writeError.message : String(writeError)}`,
+        );
+      });
+      return false;
+    }
+    // A marker left behind names a backup that is gone, which the next boot clears.
+    await rm(restorePendingPath, { force: true }).catch(() => undefined);
+    return true;
+  }
+
+  /**
+   * Recovers from an interrupted migration swap on boot. Boot never deletes a backup: a restore
+   * consumes one, and the rest stay until a successful migrate (`clearStaleBackups`) or the operator.
+   */
   async function recoverInterruptedMigrationDirs(): Promise<void> {
     let entries: string[];
     try {
@@ -650,25 +708,46 @@ export function openSourceStore(bb: BbPluginApi) {
     } catch {
       return;
     }
-    let sourcePresent = await pathExists(sourceDir);
-    const backups = entries.filter((e) => e.startsWith(".source-backup-")).sort();
-    if (!sourcePresent && backups.length > 0) {
-      const latestBackup = backups.at(-1)!;
-      try {
-        // Previous swap moved sourceDir aside before crashing; restore it!
-        await rename(join(pluginDir, latestBackup), sourceDir);
-        sourcePresent = true;
-      } catch (error) {
-        bb.log.error(
-          `failed to restore interrupted migration backup ${latestBackup}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
     for (const entry of entries) {
       if (entry.startsWith(".source-migrating-")) {
         await rm(join(pluginDir, entry), { recursive: true, force: true }).catch(() => undefined);
-      } else if (entry.startsWith(".source-backup-") && sourcePresent) {
-        // Only remove old backups once sourceDir is confirmed present.
+      }
+    }
+    const backups = await newestFirst(entries.filter((e) => e.startsWith(".source-backup-")));
+    const sourcePresent = await pathExists(sourceDir);
+    const pending = await readRestorePending();
+    let kept = backups;
+    if (pending !== null && backups.includes(pending)) {
+      if (await restoreBackup(pending, sourcePresent)) kept = backups.filter((b) => b !== pending);
+    } else {
+      if (pending !== null) await rm(restorePendingPath, { force: true }).catch(() => undefined);
+      if (!sourcePresent && backups.length > 0) {
+        if (await restoreBackup(backups[0]!, false)) kept = backups.slice(1);
+      }
+    }
+    if (restoreBlocked === null && kept.length > 0) {
+      bb.log.warn(
+        `keeping interrupted migration backups beside source/ in ${pluginDir}: ${kept.join(", ")}; inspect them and delete them by hand once source/ is right`,
+      );
+    }
+  }
+
+  /** Sorts backup folder names by when the swap moved them aside (rename updates ctime), newest first. */
+  async function newestFirst(names: string[]): Promise<string[]> {
+    const timed = await Promise.all(
+      names.map(async (name) => ({
+        name,
+        at: (await stat(join(pluginDir, name)).catch(() => null))?.ctimeMs ?? 0,
+      })),
+    );
+    return timed.sort((a, b) => b.at - a.at || b.name.localeCompare(a.name)).map((t) => t.name);
+  }
+
+  /** After a successful migrate replaced source/, removes backups left by earlier interrupted swaps. */
+  async function clearStaleBackups(): Promise<void> {
+    const entries = await readdir(pluginDir).catch(() => [] as string[]);
+    for (const entry of entries) {
+      if (entry.startsWith(".source-backup-")) {
         await rm(join(pluginDir, entry), { recursive: true, force: true }).catch(() => undefined);
       }
     }
@@ -726,6 +805,7 @@ export function openSourceStore(bb: BbPluginApi) {
 
   /** Writes `nextRules` to `source/rules/*.md` and removes only previously valid deleted rule files. */
   async function writeRulesUnlocked(nextRules: Rule[]): Promise<void> {
+    assertSourceWritable();
     const validated = rulesSchema.parse(nextRules);
     const seenLower = new Set<string>();
     for (const rule of validated) {
@@ -774,6 +854,7 @@ export function openSourceStore(bb: BbPluginApi) {
   }
 
   async function applyCatalogChangeUnlocked(change: CatalogChange): Promise<ChangeResult> {
+    assertSourceWritable();
     // Always refresh from disk first so external edits are caught as conflicts before writing.
     await reloadFromDiskUnlocked("disk");
     await ensureSourceFolders(sourceDir);
@@ -1070,6 +1151,9 @@ export function openSourceStore(bb: BbPluginApi) {
     /** Non-null when boot detected an incomplete or failed migration state. */
     migrationBlocked: (): string | null => migrationBlockedReason,
     publishBlocked: (): string | null => migrationBlockedReason,
+    /** Non-null while boot could not move an interrupted swap's backup back to `source/`. */
+    restoreBlocked: (): string | null => restoreBlocked,
+    clearStaleBackups,
     clearMigrationBlocked(): void {
       migrationBlockedReason = null;
     },
@@ -1078,6 +1162,11 @@ export function openSourceStore(bb: BbPluginApi) {
     async load(): Promise<void> {
       await withLock(async () => {
         await recoverInterruptedMigrationDirs();
+        if (restoreBlocked !== null) {
+          // Leave source/ absent and the catalog empty; the next boot retries the restore.
+          booted = true;
+          return;
+        }
         await ensureSourceFolders(sourceDir);
         await loadPersistedRevisions();
         await maybeAutoMigrate();
