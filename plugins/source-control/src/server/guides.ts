@@ -5,9 +5,12 @@
  * `MAX_RUNS` at a time per server; the rest wait. The server resolves the
  * revision and gives the run the file list; the agent reads the diff itself
  * and reports with `source_control_write_guide`, which accepts only those
- * paths. A run whose thread ends without a guide fails, on the thread's
- * event or on the next read after a restart. A later head starts nothing:
- * the stored guide carries forward until someone asks for a rewrite.
+ * paths. A run whose thread ends without a guide fails with the run's last
+ * message or error, on the thread's event or on the next read after a
+ * restart. A Change with no files starts no run. Nothing on the server
+ * retries: a written guide carries forward until someone asks for a rewrite,
+ * and a failed or empty one runs again on Try again, or when a page opens the
+ * Change at another head than the one it was tried at.
  */
 import type {
   BbPluginApi,
@@ -15,10 +18,16 @@ import type {
   PluginAgentToolContext,
 } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { z } from "zod";
 import type { Problem } from "../core/change.ts";
-import { EMPTY_GUIDE_VIEW, type Guide, type GuidePhase, type GuideView } from "../core/guide.ts";
+import {
+  EMPTY_GUIDE_VIEW,
+  ENDED_SILENT,
+  type Guide,
+  type GuidePhase,
+  type GuideView,
+} from "../core/guide.ts";
 import { guideTag, type ChangeKey } from "../core/ids.ts";
 import {
   parseChangeKey,
@@ -29,6 +38,7 @@ import {
 } from "../core/review.ts";
 import { noThreadIn, reviewedByThreadIn } from "../core/checkout-work.ts";
 import type { RunsAt } from "./path-changes.ts";
+import { CHECKOUT_GONE } from "./review-change.ts";
 import { changeHome, fenced, inlineCode, quote } from "./review-start.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { GuideRow, Store } from "./store.ts";
@@ -48,9 +58,48 @@ const RUNNING = new Set(["pending", "starting", "active", "stopping"]);
 /** The guide runs' provider and model; either left out takes the project's default. */
 export type GuideModel = { providerId?: string; model?: string };
 
-const moved = (detail: string): Problem => ({ kind: "moved", detail });
+const unavailable = (detail: string): Problem => ({ kind: "unavailable", detail });
+
+/**
+ * A problem as a guide run reports it: "moved" only when the branch's
+ * checkout has no thread any more; the reads' other "moved" reasons (not on
+ * GitHub, a newer pull request head, an unknown source) never were there.
+ */
+export function guideProblem(problem: Problem): Problem {
+  return problem.kind === "moved" && problem.detail !== CHECKOUT_GONE
+    ? unavailable(problem.detail)
+    : problem;
+}
 const failedAt = (detail: string): Problem => ({ kind: "failed", site: "bb", detail });
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** What an earlier version stored for every run that ended without a guide, whatever the cause. */
+const LEGACY_ENDED = "The guide run ended without writing a guide.";
+/** Characters of the run's last message kept; it is stored and sent to every client. */
+const SAID_CHARS = 400;
+/** How long a stopped run's last message is waited for before the run fails without it. */
+export const OUTPUT_DEADLINE_MS = 10_000;
+
+/** One line of what a run said: whitespace collapsed, a leading glyph such as ⚠ dropped, capped. */
+export function oneLine(text: string): string {
+  const line = text
+    .replaceAll(/\s+/g, " ")
+    .trim()
+    .replace(/^[^\p{L}\p{N}"'“(]+/u, "");
+  return line.length > SAID_CHARS ? `${line.slice(0, SAID_CHARS - 1).trimEnd()}…` : line;
+}
+
+/** How a run that wrote no guide ended: the turn's error, else its last message. */
+export type RunEnd = { error?: string | null; said?: string | null };
+
+/** The failure a run that ended without a guide shows: what it said, never a guess. */
+export function endedProblem(end: RunEnd): Problem {
+  const error = end.error ? oneLine(end.error) : "";
+  if (error) return failedAt(`The guide run failed: ${error}`);
+  const said = end.said ? oneLine(end.said) : "";
+  if (said) return failedAt(`The guide run stopped without a guide. Its last message: “${said}”`);
+  return failedAt(ENDED_SILENT);
+}
 
 // ── The prompt ─────────────────────────────────────────────────────────
 
@@ -242,6 +291,25 @@ export function expandDirectories(
 
 // ── Runs ───────────────────────────────────────────────────────────────
 
+/** A Change with no run yet: no row, or an empty one an earlier version left. */
+const neverRan = (row: GuideRow | null): boolean =>
+  row === null || (row.state === "none" && row.revision === null);
+
+/** The head bb last read for the Change, or null before it has one. */
+const headIn = (detail: ChangeDetail): string | null =>
+  detail.state === "change" ? (detail.revision?.head ?? null) : null;
+
+/** A stopped thread's last message; null when it has none or bb cannot say. */
+const lastMessage = (
+  bb: BbPluginApi,
+  threadId: string,
+  signal: AbortSignal,
+): Promise<string | null> =>
+  bb.sdk.threads.output({ threadId, signal }).then(
+    (answer) => answer.output,
+    () => null,
+  );
+
 export function createGuides(deps: {
   bb: BbPluginApi;
   store: Store;
@@ -268,7 +336,11 @@ export function createGuides(deps: {
 
   const changed = (key: ChangeKey) => deps.invalidate([guideTag(key)]);
 
-  /** The run cannot start or ended without writing: failed, keeping any earlier guide on show. */
+  /**
+   * The run cannot start or ended without writing: failed, keeping any
+   * earlier guide on show. It starts nothing itself: a head that landed
+   * meanwhile waits for Try again or the page's next open.
+   */
   const fail = (key: ChangeKey, row: GuideRow, problem: Problem) => {
     store.putGuide(key, { ...row, state: "failed", problem });
     changed(key);
@@ -282,11 +354,11 @@ export function createGuides(deps: {
     listed: readonly ChangeFile[],
   ): Promise<{ threadId: string } | { problem: Problem }> => {
     const home = await changeHome(bb, store, key, revision, deps.worktreeHost);
-    if (typeof home === "string") return { problem: moved(home) };
+    if (typeof home === "string") return { problem: guideProblem({ kind: "moved", detail: home }) };
     const pr = store.forge(key).read?.value ?? null;
     const open = pr && pr.state === "open" ? pr : null;
     if (!home.placement && !open)
-      return { problem: moved("This Change has no checkout or open pull request to read.") };
+      return { problem: unavailable("This Change has no checkout or open pull request to read.") };
     const parsed = parseChangeKey(key);
     const model = await deps.model();
     const thread = await bb.sdk.threads.spawn({
@@ -312,9 +384,15 @@ export function createGuides(deps: {
     return { threadId: thread.id };
   };
 
-  /** Starts one waiting run: resolves the revision, lists its files, spawns the hidden thread. */
+  /**
+   * Starts one waiting run: resolves the revision, lists its files, spawns
+   * the hidden thread. Every way it settles records the head it tried, so
+   * opening the page again retries only once the head moves.
+   */
   const start = (key: ChangeKey, row: GuideRow) =>
     Effect.gen(function* () {
+      const failAt = (problem: Problem, revision = headIn(deps.detail(key))) =>
+        fail(key, { ...row, revision }, problem);
       let runs = deps.runsAt(key);
       // Its checkout unread, as just after a restart: read it, to know whose Change this is.
       if (runs.kind === "unread") {
@@ -325,20 +403,26 @@ export function createGuides(deps: {
       const why = whyNone(runs);
       if (why) {
         if (runs.kind === "listed") claim(runs.key, false);
-        return fail(key, row, { kind: "unavailable", detail: why });
+        return failAt(unavailable(why));
       }
       yield* deps.refresh(key);
       const detail = deps.detail(key);
       if (detail.state !== "change" || !detail.revision)
-        return fail(key, row, moved("This Change has no commits to guide yet."));
+        return failAt(unavailable("This Change has no commits to guide yet."));
       const { revision } = detail;
       const listed = yield* deps.files(key, revision);
-      if (!listed.ok) return fail(key, row, listed.problem);
+      if (!listed.ok) return failAt(guideProblem(listed.problem), revision.head);
+      // Nothing to guide: no run, and the page shows its empty state. A new head asks again.
+      // The claim that started this already cleared the run's thread, problem and files.
+      if (listed.files.length === 0) {
+        store.putGuide(key, { ...row, state: "none", revision: revision.head });
+        return changed(key);
+      }
       const started = yield* Effect.tryPromise({
         try: () => spawn(key, detail, revision, listed.files),
         catch: (error) => failedAt(message(error)),
       }).pipe(Effect.catch((problem: Problem) => Effect.succeed({ problem })));
-      if ("problem" in started) return fail(key, row, started.problem);
+      if ("problem" in started) return failAt(started.problem, revision.head);
       alive.add(started.threadId);
       store.putGuide(key, {
         ...row,
@@ -359,7 +443,11 @@ export function createGuides(deps: {
       if (active >= MAX_RUNS) break;
       if (row.threadId !== null) continue;
       yield* start(key, row).pipe(
-        Effect.catchCause((cause) => Effect.sync(() => fail(key, row, failedAt(String(cause))))),
+        Effect.catchCause((cause) =>
+          Effect.sync(() =>
+            fail(key, { ...row, revision: headIn(deps.detail(key)) }, failedAt(String(cause))),
+          ),
+        ),
       );
       // A run that could not start holds no slot.
       if (store.guide(key)?.threadId) active += 1;
@@ -391,14 +479,36 @@ export function createGuides(deps: {
     );
   };
 
-  /** A run's thread stopped: without a guide, the run failed; either way a slot is free. */
-  const threadEnded = (threadId: string) => {
+  /**
+   * A run's thread stopped: without a guide, the run failed with what it
+   * said; either way a slot is free. With no `end`, as after a restart or on
+   * archive, the thread's last message is read first.
+   */
+  const threadEnded = (threadId: string, end?: RunEnd) => {
     alive.delete(threadId);
     const found = store.guideByThread(threadId);
     if (!found) return;
-    if (found.row.state === "running")
-      fail(found.key, found.row, moved("The guide run ended without writing a guide."));
-    startPump();
+    if (found.row.state !== "running") return startPump();
+    if (end) {
+      fail(found.key, found.row, endedProblem(end));
+      return startPump();
+    }
+    deps.fork(
+      // A hung read must not leave the row running, where Try again does nothing.
+      // One deadline: the timeout interrupts the read, which aborts its call.
+      Effect.promise((signal) => lastMessage(bb, threadId, signal)).pipe(
+        Effect.timeoutOption(OUTPUT_DEADLINE_MS),
+        Effect.map(Option.getOrNull),
+        Effect.flatMap((said) =>
+          Effect.sync(() => {
+            // A write or a rewrite while the output was read wins.
+            const now = store.guideByThread(threadId);
+            if (now?.row.state === "running") fail(now.key, now.row, endedProblem({ said }));
+            startPump();
+          }),
+        ),
+      ),
+    );
   };
 
   /** After a restart, a running row's thread is asked about once; one that stopped fails. */
@@ -415,9 +525,10 @@ export function createGuides(deps: {
       ).pipe(
         Effect.flatMap((running) =>
           Effect.sync(() => {
+            // A stopped run stays asked about while its last message is read; its row then fails.
+            if (!running) return threadEnded(threadId);
             asking.delete(threadId);
-            if (running) alive.add(threadId);
-            else threadEnded(threadId);
+            alive.add(threadId);
           }),
         ),
       ),
@@ -434,13 +545,18 @@ export function createGuides(deps: {
     const viewed = store.viewed(key);
     if (!row) return viewed.length > 0 ? { ...EMPTY_GUIDE_VIEW, viewed } : EMPTY_GUIDE_VIEW;
     confirm(row);
+    // An earlier version said "moved" for every run that ended without a guide; it never knew why.
+    const problem =
+      row.problem?.kind === "moved" && row.problem.detail === LEGACY_ENDED
+        ? failedAt(ENDED_SILENT)
+        : row.problem;
     return {
       state: row.state,
       phase: phaseOf(row),
       threadId: row.threadId,
       revision: row.revision,
       guide: row.guide,
-      problem: row.problem,
+      problem,
       viewed,
     };
   };
@@ -474,9 +590,13 @@ export function createGuides(deps: {
     return { ...EMPTY_GUIDE_VIEW, viewed, problem: { kind: "unavailable", detail: why } };
   };
 
-  /** Claims a run and starts the pump; returns the view after the claim. */
-  const claim = (key: ChangeKey, again: boolean): GuideView => {
-    if (store.claimGuide(key, deps.now(), again)) {
+  /**
+   * Claims a run and starts the pump; returns the view after the claim. A
+   * first-only claim leaves any settled row alone: it never retries.
+   */
+  const claim = (key: ChangeKey, again: boolean, firstOnly = false): GuideView => {
+    if (firstOnly && !neverRan(store.guide(key))) return view(key);
+    if (store.claimGuide(key, deps.now(), again, headIn(deps.detail(key)))) {
       changed(key);
       startPump();
     }
@@ -484,10 +604,10 @@ export function createGuides(deps: {
   };
 
   /** A run for where the Change's runs start; the view of the Change asked about. */
-  const claimFor = (key: ChangeKey, again: boolean): GuideView => {
+  const claimFor = (key: ChangeKey, again: boolean, firstOnly = false): GuideView => {
     const runs = deps.runsAt(key);
-    if (runs.kind === "here") return claim(key, again);
-    if (runs.kind === "listed") claim(runs.key, again);
+    if (runs.kind === "here") return claim(key, again, firstOnly);
+    if (runs.kind === "listed") claim(runs.key, again, firstOnly);
     return shown(key, runs);
   };
 
@@ -497,10 +617,13 @@ export function createGuides(deps: {
       return Object.fromEntries(keys.map((key) => [key, shown(key)]));
     },
     /**
-     * The review page opened, or a thread arrived at an open path review's
-     * checkout: the Change's one run, if it has none yet.
+     * The review page opened: the Change's one run, if it has none yet or the
+     * last one failed or found no files at another head. With `firstOnly`, as
+     * the server asks when a thread arrives at an open path review's checkout
+     * or bb reads it, only a Change that never had a run starts one: the
+     * server retries nothing, so a slow read that flips the head cannot loop.
      */
-    open: (key: ChangeKey) => claimFor(key, false),
+    open: (key: ChangeKey, { firstOnly = false } = {}) => claimFor(key, false, firstOnly),
     /** "Regenerate guide" and "Try again": a new run for the current head, unless one is running. */
     rewrite: (key: ChangeKey) => claimFor(key, true),
     setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): void {

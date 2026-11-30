@@ -123,6 +123,9 @@ export type ResolvedGuide = {
   groups: ResolvedGroup[];
 };
 
+/** A guide run that stopped without a guide, a turn error or a last message. */
+export const ENDED_SILENT = "The guide run stopped without writing a guide or saying why.";
+
 export const CHANGED_GROUP = "changed-since-guide";
 export const UNGUIDED_GROUP = "not-in-guide";
 export const GENERATED_GROUP = "generated";

@@ -416,14 +416,19 @@ function listen(
     ),
   );
   // A GitButler thread names its branch in the `but` commands of its turns.
-  const turnEnded = (threadId: string, failed: boolean, reply: string | null) => {
+  const turnEnded = (
+    threadId: string,
+    failed: boolean,
+    reply: string | null,
+    error: string | null = null,
+  ) => {
     runtime.fork(changes.turnEnded(threadId));
     runtime.fork(changes.checkoutWork.turnEnded(threadId));
     // A review that stops without reporting ends with no findings, or failed.
     changes.review.items.runEnded(threadId, failed);
     changes.review.batches.threadStatus(threadId, failed ? "failed" : "idle");
-    // A guide run that stops without writing failed; either way its slot is free.
-    guides.threadEnded(threadId);
+    // A guide run that stops without writing failed with what it said; either way its slot is free.
+    guides.threadEnded(threadId, { said: reply, error });
     // A thread that stops working hears what its watched pull requests did meanwhile.
     moved.threadSettled(threadId, reply);
   };
@@ -432,7 +437,9 @@ function listen(
     turnEnded(thread.id, false, lastAssistantText ?? null),
   );
   // A failed turn wrote no closing reply: there is no landed directive to look for.
-  bb.events.on("thread.failed", ({ thread }) => turnEnded(thread.id, true, null));
+  bb.events.on("thread.failed", ({ thread, error }) =>
+    turnEnded(thread.id, true, null, error ?? null),
+  );
   // An agent a batch went to: "fixing" while it runs, gone once archived.
   bb.events.on("thread.active", ({ thread }) =>
     changes.review.batches.threadStatus(thread.id, "running"),
@@ -619,8 +626,9 @@ export function createSourceControl(deps: SourceControlDeps) {
         ? {}
         : { workspaceDeadlineMs: deps.workspaceDeadlineMs }),
       // Bound below: the guides are built from these Changes.
+      // A first run only: the server never retries a guide on its own.
       pathReviewsMoved: (keys) => {
-        for (const key of keys) guides.open(key);
+        for (const key of keys) guides.open(key, { firstOnly: true });
       },
       // A branch a background recheck changed reaches the thread's watchers.
       branches: createThreadBranches(bb, (threadId) =>

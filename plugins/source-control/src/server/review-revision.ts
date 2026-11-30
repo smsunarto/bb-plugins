@@ -19,7 +19,7 @@ import type { RangeAnswer, RangeRead } from "../contract/host.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import type { LocalReads } from "./local-read.ts";
 import { failureProblem, type HostCalls } from "./host-calls.ts";
-import { localMatch, moved } from "./review-change.ts";
+import { CHECKOUT_GONE, localMatch, moved } from "./review-change.ts";
 import type { PathChanges } from "./path-changes.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
@@ -95,7 +95,7 @@ export function createRevisionReads(deps: {
       const placement =
         store.checkouts().find((each) => each.hostId === hostId && each.path === path) ??
         deps.paths.placementFor(key, revision.source);
-      if (!placement) return yield* Effect.fail(moved("No thread has this checkout any more."));
+      if (!placement) return yield* Effect.fail(moved(CHECKOUT_GONE));
       const answer = yield* deps.local
         .callHost(placement, deps.deadlineMs, (options) =>
           deps.host.range(

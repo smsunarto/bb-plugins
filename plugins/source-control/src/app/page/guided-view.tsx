@@ -26,6 +26,7 @@ import {
 import { describeProblem, type Problem } from "../../core/change.ts";
 import {
   CHANGED_GROUP,
+  ENDED_SILENT,
   UNGUIDED_GROUP,
   resolveGuide,
   viewedAtHead,
@@ -178,6 +179,10 @@ type Status = {
   warning: boolean;
   /** Drawn as a callout with this heading instead of a one-line note. */
   title?: string;
+  /** A callout whose run is under way: its button stays, disabled, with this label. */
+  busy?: string;
+  /** The text is the settled callout's, kept for its height: drawn dimmed and hidden from readers. */
+  dim?: boolean;
 };
 
 const UNTIL = " Files are in path order until then.";
@@ -213,7 +218,8 @@ function statusOf(
         : { text: `bb is writing the guide.${UNTIL}`, action: null, label: "", warning: false };
     case "failed":
       return {
-        text: `bb couldn't write the guide.${why}`,
+        title: "bb couldn't write the guide",
+        text: view.problem ? problemText(view.problem) : ENDED_SILENT,
         action: "rewrite",
         label: "Try again",
         warning: true,
@@ -246,6 +252,33 @@ function statusOf(
   }
 }
 
+/**
+ * A run that starts while a callout is on show, from Try again, Regenerate
+ * guide or a new head, keeps that callout's frame, text and button label,
+ * the text dimmed under a neutral title, so the page below does not jump
+ * while it waits and writes.
+ */
+function framedRun(found: Status, phase: GuideView["phase"], rewriting: boolean, held: Held) {
+  return {
+    ...found,
+    title: rewriting ? "Rewriting the guide" : "Writing the guide",
+    text: held.text,
+    label: held.label,
+    busy: phase === "waiting" ? "Starting…" : "Writing…",
+    dim: true,
+  };
+}
+
+/** The settled callout's text and button label, which a run's callout keeps. */
+type Held = { text: string; label: string };
+
+/** What a Try again waits to see change: the run, its head and its failure. */
+function readMark(view: GuideView | undefined): string {
+  if (!view) return "unread";
+  const why = view.problem ? problemText(view.problem) : "";
+  return [view.phase, view.revision, view.threadId, why].join("\u0000");
+}
+
 function GuideStatus({
   read,
   resolved,
@@ -255,24 +288,114 @@ function GuideStatus({
   resolved: ResolvedGuide;
   rewrite: Rewrite;
 }) {
-  const status = statusOf(read.view, read.error, resolved);
-  if (!status) return null;
-  const run = status.action === "refetch" ? read.refetch : rewrite.rewrite;
-  if (status.title)
-    return (
-      <section
-        aria-label={status.title}
-        className={cx(
-          surface.edge,
-          "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-surface-recessed p-3",
-        )}
-        data-testid="sc-guide-status"
-        data-phase={read.view?.phase ?? "unread"}
-      >
-        <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
-        <div className="flex min-w-0 grow basis-48 flex-col gap-1">
-          <h2 className="m-0 text-[13px] leading-5 font-medium text-foreground">{status.title}</h2>
-          <p className="m-0 text-[12px] leading-4 [overflow-wrap:anywhere] text-muted-foreground">
+  const phase = read.view?.phase;
+  const running = phase === "waiting" || phase === "writing";
+  const found = statusOf(read.view, read.error, resolved);
+  // The callout a settled guide shows now; a run keeps the last one (adjusted while rendering).
+  const [held, setHeld] = useState<Held | null>(null);
+  const settled = found?.title ? found : null;
+  if (!running && (held?.text !== settled?.text || held?.label !== settled?.label))
+    setHeld(settled ? { text: settled.text, label: settled.label } : null);
+  // A rewrite stays pending past its answer until the guide's read shows another run,
+  // head or failure, or the first read after the answer settles, so the button never
+  // flashes back in between and never sticks when the run fails before a read.
+  const mark = readMark(read.view);
+  const [asked, setAsked] = useState<{ id: number; mark: string } | null>(null);
+  const asks = useRef(0);
+  if (asked !== null && asked.mark !== mark) setAsked(null);
+  if (!found) return null;
+  const status =
+    running && held !== null ? framedRun(found, phase, Boolean(read.view?.guide), held) : found;
+  const pending = rewrite.pending || asked !== null;
+  const { refetch } = read;
+  const run =
+    status.action === "refetch"
+      ? () => void refetch()
+      : () => {
+          const id = ++asks.current;
+          setAsked({ id, mark });
+          const ask = async () => {
+            try {
+              if (await rewrite.rewrite()) await refetch();
+            } finally {
+              setAsked((now) => (now?.id === id ? null : now));
+            }
+          };
+          void ask();
+        };
+  const shown = phase ?? "unread";
+  return status.title ? (
+    <GuideCallout
+      status={status}
+      title={status.title}
+      phase={shown}
+      rewrite={rewrite}
+      pending={pending}
+      onAct={run}
+    />
+  ) : (
+    <GuideNote status={status} phase={shown} rewrite={rewrite} pending={pending} onAct={run} />
+  );
+}
+
+type StatusProps = {
+  status: Status;
+  phase: string;
+  rewrite: Rewrite;
+  pending: boolean;
+  onAct: () => void;
+};
+
+/** The labels a callout's button shows while its run starts and writes. */
+const BUSY_LABELS = ["Starting…", "Writing…"] as const;
+
+/** A run that failed or a guide gone stale: a framed note with its action beside or under it. */
+function GuideCallout({
+  status,
+  title,
+  phase,
+  rewrite,
+  pending,
+  onAct,
+}: StatusProps & { title: string }) {
+  const label = status.busy ?? (pending ? "Starting…" : status.label);
+  // Every label this callout can show: the button is as wide as the longest, so a label
+  // never moves the layout.
+  const labels = [...new Set([status.label, ...BUSY_LABELS, label])];
+  return (
+    <section
+      aria-label={title}
+      // Polite, and announces changes while it stays mounted (a failure after Try again or
+      // Regenerate); a callout that first mounts with its text, as a page opening on a
+      // failure or a run's first failure replacing the one-line note, is not announced.
+      aria-live="polite"
+      className={cx(
+        surface.edge,
+        "flex min-w-0 items-start gap-3 rounded-lg bg-surface-recessed p-3",
+      )}
+      data-testid="sc-guide-status"
+      data-phase={phase}
+    >
+      {/* The dot sits on the title's line, however many lines the reason takes. */}
+      <span className="flex h-5 shrink-0 items-center" aria-hidden>
+        <span
+          className={cx(
+            "size-1.5 rounded-full",
+            status.busy ? "bg-muted-foreground" : "bg-warning",
+          )}
+        />
+      </span>
+      {/* Text first; the button wraps under it when the text needs the width. */}
+      <div className="flex min-w-0 grow flex-wrap items-start gap-x-3 gap-y-2">
+        <div className="flex min-w-0 grow basis-80 flex-col gap-1">
+          <h2 className="m-0 text-[13px] leading-5 font-medium text-foreground">{title}</h2>
+          <p
+            aria-hidden={status.dim}
+            className={cx(
+              "m-0 text-[12px] leading-4 [overflow-wrap:anywhere] text-muted-foreground",
+              status.dim && "opacity-50",
+            )}
+          >
             {status.text}
           </p>
         </div>
@@ -280,23 +403,40 @@ function GuideStatus({
           variant="outline"
           size="sm"
           className={cx("shrink-0", COARSE_TARGET_CLASS)}
-          disabled={rewrite.pending}
+          disabled={pending || status.busy !== undefined}
           data-testid="sc-guide-action"
-          onClick={run}
+          onClick={onAct}
         >
-          {rewrite.pending ? "Starting…" : status.label}
+          {/* Every label in one cell, only the current one visible: the width of the longest.
+              The shown label is the button's name, so the polite region announces its change. */}
+          <span className="grid">
+            {labels.map((each) => (
+              <span
+                key={each}
+                aria-hidden={each !== label || undefined}
+                className={cx("col-start-1 row-start-1", each !== label && "invisible")}
+              >
+                {each}
+              </span>
+            ))}
+          </span>
         </Button>
         {rewrite.error ? (
           <FieldError className="min-w-0 basis-full">{rewrite.error}</FieldError>
         ) : null}
-      </section>
-    );
+      </div>
+    </section>
+  );
+}
+
+/** One line on the run, with its action as a link. */
+function GuideNote({ status, phase, rewrite, pending, onAct }: StatusProps) {
   return (
     <div
+      aria-live="polite"
       className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1"
       data-testid="sc-guide-status"
-      data-phase={read.view?.phase ?? "unread"}
-      role={status.warning ? "alert" : "status"}
+      data-phase={phase}
     >
       <p
         className={cx(
@@ -312,11 +452,11 @@ function GuideStatus({
           variant="link"
           size="sm"
           className={cx(TEXT_LINK, "relative font-medium text-foreground", INLINE_HIT_CLASS)}
-          disabled={rewrite.pending}
+          disabled={pending}
           data-testid="sc-guide-action"
-          onClick={run}
+          onClick={onAct}
         >
-          {rewrite.pending ? "Starting…" : status.label}
+          {pending ? "Starting…" : status.label}
         </Button>
       ) : null}
       {rewrite.error ? <FieldError className="min-w-0">{rewrite.error}</FieldError> : null}
@@ -1086,7 +1226,10 @@ export function GuidedView({
             <div className="flex min-w-0 flex-col gap-4 px-4 py-4 @3xl:px-6">
               {lead}
               {description}
-              <GuideStatus read={read} resolved={resolved} rewrite={rewrite} />
+              {/* A change with no files has nothing to guide: its empty state stands alone. */}
+              {files?.length === 0 ? null : (
+                <GuideStatus read={read} resolved={resolved} rewrite={rewrite} />
+              )}
               {resolved.summary ? <SummaryCard summary={resolved.summary} /> : null}
               <ViewerContext.Provider value={viewer}>{body}</ViewerContext.Provider>
             </div>
