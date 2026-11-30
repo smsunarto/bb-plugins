@@ -232,6 +232,29 @@ function TaskViewTabs({
   );
 }
 
+/**
+ * On a phone the selected tab already names All, Active, or Backlog, so those views drop
+ * the title and the tabs share its row with the actions. A project keeps its name above.
+ */
+const PHONE_TABS_ONLY = {
+  header:
+    "max-md:pointer-coarse:grid max-md:pointer-coarse:grid-cols-[minmax(0,1fr)_auto] max-md:pointer-coarse:items-center",
+  titleRow: "max-md:pointer-coarse:contents",
+  title: "max-md:pointer-coarse:hidden",
+  // Over the tabs row's right end, so its hairline runs under it. A grid item takes z-index
+  // unpositioned; positioning it would anchor the phone's New task button here.
+  actions:
+    "max-md:pointer-coarse:z-10 max-md:pointer-coarse:col-start-2 max-md:pointer-coarse:row-start-1",
+  tabs: "max-md:pointer-coarse:col-span-2 max-md:pointer-coarse:col-start-1 max-md:pointer-coarse:row-start-1",
+};
+const PHONE_TITLED: typeof PHONE_TABS_ONLY = {
+  header: "",
+  titleRow: "",
+  title: "",
+  actions: "",
+  tabs: "",
+};
+
 interface TasksTopbarProps {
   route: ResolvedTasksRoute;
   projects: Project[] | undefined;
@@ -267,6 +290,7 @@ export function TasksTopbar({
     route.kind === "active" ||
     route.kind === "backlog" ||
     route.kind === "project";
+  const phone = browsing && route.kind !== "project" ? PHONE_TABS_ONLY : PHONE_TITLED;
   const breadcrumb = (() => {
     switch (route.kind) {
       case "all":
@@ -365,6 +389,7 @@ export function TasksTopbar({
     <header
       className={cn(
         "shrink-0 bg-background px-3 @md:px-6",
+        phone.header,
         browsing &&
           "@3xl:grid @3xl:min-h-12 @3xl:grid-cols-[auto_minmax(0,1fr)_auto] @3xl:items-center @3xl:gap-4",
       )}
@@ -375,6 +400,7 @@ export function TasksTopbar({
           browsing
             ? "max-md:pointer-coarse:min-h-15 @3xl:contents"
             : "max-md:pointer-coarse:min-h-12",
+          phone.titleRow,
         )}
       >
         <div
@@ -382,11 +408,17 @@ export function TasksTopbar({
             "min-w-0 flex-1 overflow-hidden",
             browsing &&
               "max-md:pointer-coarse:text-2xl max-md:pointer-coarse:tracking-tight @3xl:col-start-1 @3xl:row-start-1 @3xl:max-w-64",
+            phone.title,
           )}
         >
           {breadcrumb}
         </div>
-        <div className="flex shrink-0 items-center gap-2 @3xl:col-start-3 @3xl:row-start-1">
+        <div
+          className={cn(
+            "flex shrink-0 items-center gap-2 @3xl:col-start-3 @3xl:row-start-1",
+            phone.actions,
+          )}
+        >
           {route.kind === "task" && (
             <TaskDetailPager
               taskKey={route.taskKey}
@@ -417,7 +449,12 @@ export function TasksTopbar({
         </div>
       </div>
       {browsing ? (
-        <div className="flex min-h-9 items-center justify-between gap-2 border-b border-border-hairline @3xl:col-start-2 @3xl:row-start-1 @3xl:border-b-0">
+        <div
+          className={cn(
+            "flex min-h-9 items-center justify-between gap-2 border-b border-border-hairline max-md:pointer-coarse:py-1 @3xl:col-start-2 @3xl:row-start-1 @3xl:border-b-0",
+            phone.tabs,
+          )}
+        >
           <TaskViewTabs route={route} onNavigate={onNavigate} />
           {route.kind === "project" ? (
             <ViewToggle

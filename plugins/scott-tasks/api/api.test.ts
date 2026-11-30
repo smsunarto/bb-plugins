@@ -1854,7 +1854,7 @@ describe("Tasks RPC domain API", () => {
     expect(store.tasks.getProject(home.id)?.nextTaskNumber).toBe(5);
 
     const homeInfra = store.tasks.listLabels(home.id).find((label) => label.name === "Infra");
-    expect(homeInfra).toMatchObject({ color: "gray" });
+    expect(homeInfra).toMatchObject({ color: "slategray" });
     expect([...result.task.labelIds].sort()).toEqual([homeUrgent.id, homeInfra?.id].sort());
     expect(store.tasks.listTaskLabels(child.id)).toEqual([
       { taskId: child.id, labelId: homeInfra?.id },

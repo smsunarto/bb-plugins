@@ -19,14 +19,16 @@ import {
   type Task,
   type TaskMutationResult,
 } from "../shared/contract";
+import { ACCENT_COLORS, accentColor, DEFAULT_ACCENT_COLOR } from "../shared/colors";
 import { errorMessage } from "../shared/errors";
 import { TASKS_PAGE_MAX_LIMIT } from "../shared/pagination";
 import { oneLine } from "./format";
 
 export const TASK_KEY_PATTERN = /^([A-Z][A-Z0-9]{0,9})-(\d+)$/;
 export const BB_PROJECT_ID_PATTERN = /^proj_[A-Za-z0-9_-]+$/;
-export const DEFAULT_PROJECT_COLOR = "blue";
-export const DEFAULT_LABEL_COLOR = "gray";
+export const DEFAULT_PROJECT_COLOR = DEFAULT_ACCENT_COLOR;
+export const DEFAULT_LABEL_COLOR = accentColor("gray");
+export const ACCENT_COLOR_HELP = `${ACCENT_COLORS.map(({ label }) => label.toLowerCase()).join(", ")}, or any CSS color`;
 
 export const JSON_OPTION = {
   type: "boolean",

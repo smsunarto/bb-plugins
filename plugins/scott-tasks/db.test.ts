@@ -40,6 +40,20 @@ function cursorForEmptyArrayFilter(
   return Buffer.from(JSON.stringify({ ...decoded, query }), "utf8").toString("base64url");
 }
 
+describe("accent colors", () => {
+  it("draws a swatch name as that swatch, including rows stored before names were resolved", () => {
+    const { db, store } = setup();
+    const project = createProject(store, "CLR");
+    expect(project.color).toBe("steelblue");
+    db.prepare<[string]>("UPDATE projects SET color = 'Blue' WHERE id = ?").run(project.id);
+    expect(store.getProject(project.id)?.color).toBe("steelblue");
+    const custom = store.updateProject(project.id, { color: "#5e6ad2" });
+    expect(custom.color).toBe("#5e6ad2");
+    const label = store.createLabel({ projectId: project.id, name: "bug", color: "gray" });
+    expect(label.color).toBe("slategray");
+  });
+});
+
 describe("tasks storage", () => {
   it("initializes its versioned schema idempotently", async () => {
     const { db, harness } = setup();

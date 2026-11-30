@@ -16,7 +16,7 @@ import {
   PRIORITY_LABELS,
   STATUS_LABELS,
 } from "../views/list/lib.js";
-import { DEFAULT_COLOR } from "../views/manage/shared.js";
+import { DEFAULT_ACCENT_COLOR } from "../shared/colors.js";
 import { Button } from "@bb-plugins/ui/button";
 import {
   Command,
@@ -382,7 +382,7 @@ export function LabelsPicker({
       const { label } = await rpc.call("createLabel", {
         projectId,
         name,
-        color: DEFAULT_COLOR,
+        color: DEFAULT_ACCENT_COLOR,
       });
       onLabelCreated?.(label);
       onChange([...selectedIds, label.id]);
