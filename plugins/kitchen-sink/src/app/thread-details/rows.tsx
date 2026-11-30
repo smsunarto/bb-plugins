@@ -13,6 +13,7 @@ import {
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { useResponsiveOverlayBehavior } from "@bb-plugins/ui/responsive-overlay";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
+import { TruncateStart } from "@bb-plugins/ui/truncate-start";
 
 /*
  * bb draws the rows themselves (`experimental_ThreadContextCardRow`); these are
@@ -24,7 +25,8 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-pl
  *
  * Keeps one stable element tree across pointer changes so Radix trigger refs
  * never remount, suppresses hover-only tooltips on coarse pointers, and enlarges
- * to 44x44px only where bb's own rows grow (`max-md:pointer-coarse`).
+ * to 44x44px only where bb's own rows grow (`max-md:pointer-coarse`); on wider
+ * touch screens an invisible 44px hit area surrounds the 20px glyph.
  */
 export function RowActionButton({
   icon,
@@ -46,7 +48,8 @@ export function RowActionButton({
             tone="muted"
             aria-label={label}
             {...props}
-            className="shrink-0 max-md:pointer-coarse:size-11"
+            // Tablets keep bb's row height, so the 20px chevron gets a 44px hit area instead.
+            className="shrink-0 max-md:pointer-coarse:size-11 md:pointer-coarse:relative md:pointer-coarse:before:absolute md:pointer-coarse:before:-inset-3 md:pointer-coarse:before:content-['']"
           >
             <Icon name={icon} aria-hidden className="size-3.5 max-md:pointer-coarse:size-4" />
           </CompactButton>
@@ -102,10 +105,13 @@ export function MenuItem({
   icon,
   children,
   detail,
+  truncateDetail = "end",
   ...props
 }: Omit<ComponentPropsWithoutRef<typeof DropdownMenuItem>, "className" | "variant"> & {
   icon?: string;
-  detail?: ReactNode;
+  detail?: string;
+  /** Which end of a long detail gives way; paths keep their last folders with `start`. */
+  truncateDetail?: "start" | "end";
 }) {
   return (
     <DropdownMenuItem {...props}>
@@ -113,9 +119,15 @@ export function MenuItem({
       <span className="min-w-0 flex-1">
         <span className="block truncate">{children}</span>
         {detail ? (
-          <span className="block truncate font-mono text-[11px] text-muted-foreground">
-            {detail}
-          </span>
+          truncateDetail === "start" ? (
+            <TruncateStart className="font-mono text-[11px] text-muted-foreground">
+              {detail}
+            </TruncateStart>
+          ) : (
+            <span className="block truncate font-mono text-[11px] text-muted-foreground">
+              {detail}
+            </span>
+          )
         ) : null}
       </span>
     </DropdownMenuItem>

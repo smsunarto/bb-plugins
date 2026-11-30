@@ -170,7 +170,7 @@ describe("buildKitchenSinkHeaderSegments", () => {
     });
 
     expect(segments.map((s) => s.slot)).toEqual(["lineage"]);
-    expect(segments[0]?.label).toBe("Coordinator");
+    expect(segments[0]?.label).toBe("Parent: Coordinator");
     segments[0]?.onClick?.();
     expect(opened).toEqual(["thr_parent"]);
 
@@ -210,7 +210,7 @@ describe("buildKitchenSinkHeaderSegments", () => {
       onOpenThread: () => {},
     });
     expect(forkSegments.map((s) => s.slot)).toEqual(["lineage"]);
-    expect(forkSegments[0]?.tag).toBe("Fork");
+    expect(forkSegments[0]?.label).toBe("Forked from: Root plan");
     expect(forkSegments[0]?.prefixIcon).toBe("GitBranch");
   });
 });

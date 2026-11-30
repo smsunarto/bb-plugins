@@ -58,11 +58,11 @@ export function buildKitchenSinkLineageSegments(args: {
       slot: "lineage",
       priority: KITCHEN_SINK_LINEAGE_PRIORITY,
       prefixIcon: isFork ? "GitBranch" : "ArrowLeft",
-      label: parentTitle,
-      tag: isFork ? "Fork" : undefined,
+      // Spelled out so the arrow does not read as "back", and so the visible
+      // text matches the button's accessible name.
+      label: `${prefix}: ${parentTitle}`,
       tone: "muted",
       shrink: true,
-      ariaLabel: `${prefix}: ${parentTitle}`,
       title: `${prefix}: ${parentTitle}`,
       testId: "ks-hb-lineage",
       onClick: (options) => onOpenThread(parentId, options),

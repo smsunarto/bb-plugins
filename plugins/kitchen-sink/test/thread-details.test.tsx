@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -9,6 +9,7 @@ const { act, fireEvent, waitFor } = await import("@testing-library/react");
 const { createElement, Fragment } = await import("react");
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { queryClient } = await import("../src/app/query.ts");
+const { toast } = await import("sonner");
 
 const thread = {
   id: "thr_1",
@@ -31,7 +32,10 @@ type Scripts = Array<{ id: string; name: string; command: string }>;
  * bb's card around the workspace rows, plus the plugin's app overlays. `rows:
  * false` models bb unmounting the rows, as its narrow-pane popover does on close.
  */
-async function renderWorkspace(scripts: Scripts | Error = []) {
+async function renderWorkspace(
+  scripts: Scripts | Error = [],
+  saved: (input: unknown) => Scripts = () => [],
+) {
   queryClient.clear();
   const app = await loadPluginApp(() => import("../src/app/app.tsx"));
   const registration = app.threadContextCardRows.find((row) => row.id === "workspace");
@@ -41,7 +45,7 @@ async function renderWorkspace(scripts: Scripts | Error = []) {
   const gitRead = mock(async () => {
     throw new Error("Workspace rows must not query Git");
   });
-  const save = mock(async (_input: unknown) => ({ scripts: [] as Scripts }));
+  const save = mock(async (input: unknown) => ({ scripts: saved(input) }));
   const props = {
     threadId: thread.id,
     projectId: thread.projectId,
@@ -173,5 +177,49 @@ test("closing the editor returns focus to the scripts menu button", async () => 
   fireEvent.click(await slot.findByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(trigger));
+  slot.unmount();
+});
+
+test("deleting the last script returns focus to the row and Undo restores it in place", async () => {
+  const devServer = { id: "s1", name: "Dev server", command: "bun run dev" };
+  const success = spyOn(toast, "success");
+  const { slot, save } = await renderWorkspace([devServer], (input) =>
+    (input as { edit: { kind: string } }).edit.kind === "delete" ? [] : [devServer],
+  );
+  await slot.findByText("Run Dev server");
+  openMenu(slot.getByRole("button", { name: "Project scripts" }));
+  fireEvent.click(await slot.findByRole("menuitem", { name: "Edit Dev server" }));
+  fireEvent.click(await slot.findByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
+  const addRow = await slot.findByText("Add project script");
+  // The menu trigger went with the script, so focus lands on the row that replaced it.
+  await waitFor(() => expect(document.activeElement).toBe(addRow.closest("button")));
+
+  const deleted = success.mock.calls.find(([message]) => message === "Deleted Dev server");
+  const undo = (deleted?.[1] as { action?: { onClick(): void } } | undefined)?.action;
+  expect(undo).toBeDefined();
+  act(() => undo?.onClick());
+  await waitFor(() =>
+    expect(save.mock.calls.at(-1)?.[0]).toEqual({
+      projectId: "proj_1",
+      edit: { kind: "upsert", script: devServer, index: 0 },
+    }),
+  );
+  expect(await slot.findByText("Run Dev server")).toBeTruthy();
+  success.mockRestore();
+  slot.unmount();
+});
+
+test("Esc keeps an edited script until it is pressed again", async () => {
+  const { slot } = await renderWorkspace();
+  fireEvent.click(await slot.findByText("Add project script"));
+  const name = await slot.findByRole("textbox", { name: "Name" });
+  expect(slot.getByText("Enter a name and a command to save.")).toBeTruthy();
+  fireEvent.change(name, { target: { value: "Dev server" } });
+  fireEvent.keyDown(name, { key: "Escape" });
+  expect(slot.getByRole("dialog")).toBeTruthy();
+  expect(slot.getByText("Press Esc again to discard your changes.")).toBeTruthy();
+  fireEvent.keyDown(name, { key: "Escape" });
+  await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
   slot.unmount();
 });

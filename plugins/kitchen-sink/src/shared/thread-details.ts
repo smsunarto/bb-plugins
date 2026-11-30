@@ -17,7 +17,12 @@ export const projectScriptsOutputSchema = z.strictObject({
 });
 /** One change to a project's scripts; the server applies it to the stored list. */
 export const projectScriptEditSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("upsert"), script: projectScriptSchema }),
+  z.strictObject({
+    kind: z.literal("upsert"),
+    script: projectScriptSchema,
+    /** Where a new script goes, such as Undo restoring a deleted one; omitted appends. */
+    index: z.number().int().min(0).max(MAX_PROJECT_SCRIPTS).optional(),
+  }),
   z.strictObject({ kind: z.literal("delete"), scriptId: z.string().min(1).max(64) }),
 ]);
 export type ProjectScriptEdit = z.output<typeof projectScriptEditSchema>;

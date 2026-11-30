@@ -58,6 +58,22 @@ test("an edit replaces one script and a delete removes only its own", async () =
   expect(rows.size).toBe(0);
 });
 
+test("an indexed upsert restores a deleted script to its old place", async () => {
+  const { ctx } = context();
+  for (const id of ["a", "b", "c"])
+    await saveProjectScript(ctx, { projectId: "p", edit: { kind: "upsert", script: script(id) } });
+  await saveProjectScript(ctx, { projectId: "p", edit: { kind: "delete", scriptId: "b" } });
+  await saveProjectScript(ctx, {
+    projectId: "p",
+    edit: { kind: "upsert", script: script("b"), index: 1 },
+  });
+  expect((await projectScripts(ctx, { projectId: "p" })).scripts.map((s) => s.id)).toEqual([
+    "a",
+    "b",
+    "c",
+  ]);
+});
+
 test("a script needs a name and a command", () => {
   const edit = (value: object) => ({ projectId: "p", edit: { kind: "upsert", script: value } });
   expect(saveProjectScriptInputSchema.safeParse(edit(script("s"))).success).toBe(true);

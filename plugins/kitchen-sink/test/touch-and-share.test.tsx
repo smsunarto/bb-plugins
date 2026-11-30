@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -215,6 +215,31 @@ describe("kitchen-sink share thread link", () => {
         url: `${window.location.origin}/threads/thr_1`,
       },
     ]);
+    slot.unmount();
+  });
+
+  test("says so when the browser refuses a share, but not when the user dismisses it", async () => {
+    const { toast } = await import("sonner");
+    const failure = spyOn(toast, "error");
+    let refusal = new window.DOMException("Share blocked", "NotAllowedError");
+    setNavigatorShare(async () => {
+      throw refusal;
+    });
+    setMedia({ compact: false, coarse: false });
+    const { slot } = await renderThreadDetails({
+      projectId: "proj_personal",
+      href: "/threads/thr_1",
+      displayTitle: "Personal note",
+    });
+    fireEvent.click(slot.getByText("Share thread link"));
+    await waitFor(() => expect(failure).toHaveBeenCalledWith("Could not share the thread link."));
+
+    failure.mockClear();
+    refusal = new window.DOMException("Share canceled", "AbortError");
+    fireEvent.click(slot.getByText("Share thread link"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(failure).not.toHaveBeenCalled();
+    failure.mockRestore();
     slot.unmount();
   });
 
