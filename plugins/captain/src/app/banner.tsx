@@ -37,13 +37,27 @@ import {
   nextWake,
   orderQueue,
   type AskItem,
+  type BlockedItem,
   type HealthItem,
   type QueueItem,
+  type TaskSession,
 } from "../contract/queue.ts";
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
-import { BrowserPreview, directActions, secretTitle } from "./banner-actions.tsx";
+import {
+  BrowserPreview,
+  directActions,
+  formSelector,
+  itemBrowser,
+  openThreadForm,
+  secretTitle,
+  useReopen,
+  useSessionState,
+  useSplitLayoutReader,
+  type DirectContext,
+  type SessionState,
+} from "./banner-actions.tsx";
 import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
 import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
 export { TAP };
@@ -125,6 +139,8 @@ export type Action = {
   direct?: boolean;
   /** The host a direct link opens, shown on its button. */
   host?: string;
+  /** The registrable domain of `host`, which its button never clips. */
+  site?: string;
   /** A leading icon for a direct action. */
   icon?: string;
 };
@@ -178,14 +194,14 @@ function Banner({ captainId }: { captainId: string }) {
   const notes = useRpcQuery({ contract: captainContract, method: "notes", input });
   const tasks = useRpcQuery({ contract: captainContract, method: "activeTasks", input });
   const now = useNow([asks.data?.items, crew.data?.items, notes.data?.items]);
-  const allItems = useMemo(
-    () => [
-      ...(asks.data?.items ?? NO_ITEMS),
+  const allItems = useMemo(() => {
+    const sessions = crew.data?.sessions;
+    return [
+      ...withTaskSessions(asks.data?.items ?? NO_ITEMS, sessions),
       ...(crew.data?.items ?? NO_ITEMS),
-      ...(notes.data?.items ?? NO_ITEMS),
-    ],
-    [asks.data, crew.data, notes.data],
-  );
+      ...withTaskSessions(notes.data?.items ?? NO_ITEMS, sessions),
+    ];
+  }, [asks.data, crew.data, notes.data]);
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
   const inProgress = useInProgressBannerState(
@@ -210,6 +226,27 @@ function Banner({ captainId }: { captainId: string }) {
       crewError={crew.error?.message}
     />
   );
+}
+
+/**
+ * Give an access ask or a blocker note with no browser session the one its
+ * task's crew thread holds open, as the crew read found it. Other items, and
+ * every item when nothing was found, are returned as they are.
+ */
+function withTaskSessions<T extends QueueItem>(
+  items: readonly T[],
+  sessions: readonly TaskSession[] | undefined,
+): readonly T[] {
+  if (sessions === undefined || sessions.length === 0) return items;
+  const byTask = new Map(sessions.map((each) => [each.task, each.browser]));
+  return items.map((item) => {
+    if (item.kind !== "ask" && item.kind !== "note") return item;
+    if (item.browser != null || item.task === null) return item;
+    if (item.kind === "ask" && item.askKind !== "access") return item;
+    if (item.kind === "note" && item.noteKind !== "blocker") return item;
+    const browser = byTask.get(item.task);
+    return browser === undefined ? item : { ...item, browser };
+  });
 }
 
 function QueueStatus({
@@ -335,25 +372,10 @@ function QueueBody({
       />
     );
   }
-  const browser = item.kind === "ask" || item.kind === "note" ? (item.browser ?? null) : null;
-  const preview = browser?.backend === "local" ? <BrowserPreview session={browser} /> : null;
-  if (item.kind === "blocked" && item.secret) {
-    return (
-      <div className="col-start-2 flex min-w-0 flex-col gap-0.5 text-xs leading-snug text-muted-foreground max-sm:col-span-2 max-sm:col-start-1">
-        {item.secret.purpose ? (
-          <p dir="auto" className="m-0 wrap-anywhere">
-            {item.secret.purpose}
-          </p>
-        ) : null}
-        <p className="m-0">
-          Enter {item.secret.names.length === 1 ? "it" : "them"} in the secure form; Captain never
-          sees the value.
-        </p>
-      </div>
-    );
-  }
+  const preview = <SessionView item={item} model={model} />;
+  if (item.kind === "blocked" && (item.secret || item.sudo)) return <FormRequestBody item={item} />;
   if (!model.detail) {
-    return preview ? (
+    return itemBrowser(item) !== null ? (
       <div className="col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">{preview}</div>
     ) : null;
   }
@@ -377,6 +399,59 @@ function QueueBody({
       )}
       {preview}
     </div>
+  );
+}
+
+/** A pending secret or sudo request's purpose, and where its value goes: never to Captain. */
+function FormRequestBody({ item }: { item: BlockedItem }) {
+  const purpose = item.secret?.purpose ?? item.sudo?.purpose ?? null;
+  return (
+    <div className="col-start-2 flex min-w-0 flex-col gap-0.5 text-xs leading-snug text-muted-foreground max-sm:col-span-2 max-sm:col-start-1">
+      {item.sudo ? (
+        <p className="m-0 wrap-anywhere">
+          Runs <code dir="ltr">{item.sudo.command}</code>
+          {item.sudo.host ? ` on ${item.sudo.host}` : ""}.
+        </p>
+      ) : null}
+      {purpose ? (
+        <p dir="auto" className="m-0 wrap-anywhere">
+          {purpose}
+        </p>
+      ) : null}
+      <p className="m-0">
+        {item.sudo
+          ? "Approve it in the secure form; Captain never sees the password."
+          : `Enter ${item.secret?.names.length === 1 ? "it" : "them"} in the secure form; Captain never sees the value.`}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The item's browser session: a headless one's live view, and a line once
+ * the session has ended, so a dead session never looks actionable.
+ */
+function SessionView({ item, model }: { item: QueueItem; model: AskCardModel }) {
+  const browser = itemBrowser(item);
+  if (browser === null) return null;
+  const ended = model.sessionState === "ended";
+  return (
+    <>
+      {browser.backend === "local" ? (
+        <BrowserPreview
+          key={browser.sessionId}
+          session={browser}
+          ended={ended}
+          compact={model.isPhone}
+        />
+      ) : null}
+      {ended ? (
+        <output className="m-0 block text-xs text-muted-foreground">
+          The browser session ended
+          {browser.threadId === model.captainId ? "." : "; ask the crew to reopen it."}
+        </output>
+      ) : null}
+    </>
   );
 }
 
@@ -531,10 +606,11 @@ function useAskCardModel({
     onDismissed,
   );
   const disabled = sending || pending;
+  const direct = useDirectContext(captainId, item, root, patchUi);
   const actions =
     item === undefined || disabled
       ? []
-      : itemActions(item, { answer, navigate, sdk, fail, shipCaution, captainId, root });
+      : itemActions(item, { answer, navigate, sdk, fail, shipCaution, ...direct });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabStrip = tabs.length > 1;
   const showHeader = showTabStrip || kind !== "plan" || laterCount > 0 || hasTasksToggle;
@@ -588,6 +664,35 @@ function useAskCardModel({
     plan,
     onKeyDown,
     onTogglePlan,
+    captainId,
+    isPhone,
+    sessionState: direct.session.state as SessionState,
+  };
+}
+
+/**
+ * What an item's direct actions need beyond navigation: the banner's place,
+ * the split layout, its browser session's state, and the ask-crew-to-reopen
+ * call for an ended one.
+ */
+function useDirectContext(
+  captainId: string,
+  item: QueueItem | undefined,
+  root: HTMLElement | null,
+  patchUi: (patch: { error: string }) => void,
+) {
+  const tell = (message: string) => patchUi({ error: message });
+  const browser = itemBrowser(item);
+  const session = useSessionState(browser);
+  const reopen = useReopen(captainId, browser, tell);
+  const layout = useSplitLayoutReader();
+  return {
+    captainId,
+    root,
+    layout,
+    session,
+    tell,
+    ...(reopen === undefined ? {} : { reopen }),
   };
 }
 
@@ -971,7 +1076,7 @@ function QueueAskFooter({
           onJump={() => model.see(item)}
           leading={model.actions.map((action, index) => (
             <ActionButton
-              key={action.label}
+              key={actionKey(action)}
               action={action}
               index={index}
               bannerKind={model.kind}
@@ -1094,6 +1199,14 @@ const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
  * panel, a scroller beside Later and Other… shrank to nothing.
  */
 const ANSWERS_WRAP = "min-w-0 flex-wrap";
+
+/** A direct action's own row: on a phone, and in a pane too narrow for it beside the answers. */
+const DIRECT_OWN_ROW = "max-sm:col-span-full @max-xl:basis-full @max-xl:justify-center";
+
+/** A button's React key: a direct action's label can equal an answer's. */
+function actionKey(action: Action): string {
+  return `${action.direct ? "direct" : "answer"}:${action.label}`;
+}
 const ANSWERS_MOBILE_GRID =
   "max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1 max-sm:overflow-visible max-sm:p-0";
 
@@ -1124,14 +1237,16 @@ function AnswerChoices({
     <div data-captain-answers="" className={layoutClass}>
       {actions.map((action, index) => (
         <ActionButton
-          key={action.label}
+          key={actionKey(action)}
           action={action}
           index={action.direct ? index : index - directCount}
           bannerKind={kind}
           className={
-            action.direct || (oddLastAction && index === actions.length - 1)
-              ? "max-sm:col-span-full"
-              : undefined
+            action.direct
+              ? DIRECT_OWN_ROW
+              : oddLastAction && index === actions.length - 1
+                ? "max-sm:col-span-full"
+                : undefined
           }
         />
       ))}
@@ -1398,7 +1513,10 @@ function useQueueMutations(captainId: string, editInPlace: boolean) {
       const apply = <T extends QueueItem>(list: T[]): T[] =>
         list.map((item) => (item.key === key ? { ...item, ...patch } : item));
       cache.update("asks", { captainId }, (current) => ({ items: apply(current.items) }));
-      cache.update("crew", { captainId }, (current) => ({ items: apply(current.items) }));
+      cache.update("crew", { captainId }, (current) => ({
+        ...current,
+        items: apply(current.items),
+      }));
     },
   });
   return { resolve, defer };
@@ -1763,15 +1881,28 @@ function DirectIcon({ name }: { name: string | undefined }) {
   );
 }
 
-/** The host a link opens, on its button, so the destination is never hidden behind a label. */
-function LinkHost({ host }: { host: string | undefined }) {
+/**
+ * The host a link opens, on its button, so the destination is never hidden
+ * behind a label. Its registrable domain (`linear.app`) never clips; any
+ * subdomain in front of it clips from the left, so `linear.app.evil.com`
+ * cannot pass for `linear.app`. The chip takes at most 60% of the button.
+ */
+function LinkHost({ host, site }: { host: string | undefined; site: string | undefined }) {
   if (host === undefined) return null;
+  const domain = site !== undefined && host.endsWith(site) ? site : host;
+  const prefix = host.slice(0, host.length - domain.length);
   return (
     <span
       data-captain-link-host=""
-      className="min-w-0 shrink truncate font-normal opacity-70 [unicode-bidi:plaintext]"
+      dir="ltr"
+      className="flex max-w-[60%] min-w-0 shrink font-normal whitespace-nowrap opacity-70"
     >
-      {host}
+      {prefix === "" ? null : (
+        <span className="min-w-0 shrink truncate [direction:rtl]">
+          <bdi dir="ltr">{prefix}</bdi>
+        </span>
+      )}
+      <span className="shrink-0">{domain}</span>
     </span>
   );
 }
@@ -1781,6 +1912,29 @@ function LinkHost({ host }: { host: string | undefined }) {
  * phone card (a new ask's options are capped at 12 columns, but older asks
  * may be longer). The Overview keeps "Recommended" whole.
  */
+function actionButtonClass(
+  action: Action,
+  bannerKind: BannerKind | undefined,
+  className: string | undefined,
+): string {
+  if (!bannerKind) {
+    return cn(TAP, "h-auto min-h-8 max-w-full py-1.5 text-start whitespace-normal", className);
+  }
+  return cn(
+    TAP,
+    MOBILE_ANSWER,
+    surface.bannerHover,
+    bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
+    action.primary &&
+      // The theme insets every focus outline (`.dark :focus-visible`); on a white
+      // button that hides it, so this one sits outside.
+      "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
+    // A link's button shrinks with its pane rather than pushing the answers out.
+    action.host !== undefined && "max-w-full min-w-0",
+    className,
+  );
+}
+
 export function ActionButton({
   action,
   index,
@@ -1802,22 +1956,7 @@ export function ActionButton({
       type="button"
       size="sm"
       variant={action.primary ? "default" : "outline"}
-      className={cn(
-        TAP,
-        bannerKind
-          ? cn(
-              MOBILE_ANSWER,
-              surface.bannerHover,
-              bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
-            )
-          : "h-auto min-h-8 max-w-full py-1.5 text-start whitespace-normal",
-        bannerKind &&
-          action.primary &&
-          // The theme insets every focus outline (`.dark :focus-visible`); on a white
-          // button that hides it, so this one sits outside.
-          "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
-        className,
-      )}
+      className={actionButtonClass(action, bannerKind, className)}
       aria-keyshortcuts={shortcuts ? actionShortcut(action, index) : undefined}
       {...(bannerKind && action.tooltip !== undefined ? { title: action.tooltip } : {})}
       {...(action.host === undefined ? {} : { "aria-description": `Opens ${action.host}` })}
@@ -1836,11 +1975,12 @@ export function ActionButton({
         className={cn(
           "min-w-0 text-start break-words [unicode-bidi:plaintext]",
           bannerKind && "max-sm:wrap-anywhere",
+          action.host !== undefined && "shrink truncate",
         )}
       >
         {action.label}
       </span>
-      <LinkHost host={action.host} />
+      <LinkHost host={action.host} site={action.site} />
       {action.recommended ? (
         <span
           className={bannerKind ? "sr-only" : "shrink-0 font-normal whitespace-nowrap opacity-70"}
@@ -2017,6 +2157,7 @@ function useToggleShown({
 function title(item: QueueItem): string {
   if (item.kind === "blocked") {
     if (item.secret) return secretTitle(item.role ?? "Crew", item.secret);
+    if (item.sudo) return `${item.role ?? "Crew"} needs sudo: ${item.sudo.command}`;
     return `${item.role ?? "Crew"} needs you: ${item.title}`;
   }
   return item.kind === "ask" || item.kind === "note" ? item.text : item.title;
@@ -2030,10 +2171,7 @@ export function itemActions(
     sdk: ReturnType<typeof useSdk>;
     fail: (error: unknown) => void;
     shipCaution?: boolean;
-    /** The banner's Captain and root, which a Captain's own secret form needs. */
-    captainId?: string;
-    root?: HTMLElement | null;
-  },
+  } & Omit<DirectContext, "navigate" | "sdk">,
 ): Action[] {
   // A link, browser session or secret form comes first and is the primary
   // button; an item without one keeps exactly its old buttons.
@@ -2043,21 +2181,31 @@ export function itemActions(
     case "ask":
       return [...direct, ...askActions(item, ctx, leads)];
     case "blocked":
-      return leads
-        ? direct
-        : [
-            {
-              label: "Open thread",
-              primary: true,
-              // A split keeps the Captain in view while the user finishes it.
-              run: () => ctx.navigate.toThread(item.threadId, { split: true }),
-            },
-          ];
+      // A secret or sudo form's own jump replaces Open thread.
+      return item.secret || item.sudo ? direct : [...direct, openThreadAction(item, ctx, leads)];
     case "health":
       return healthActions(item, ctx);
     case "note":
       return direct;
   }
+}
+
+/**
+ * Open a crew thread waiting on an approval, a question or a form: beside the
+ * Captain, with its pending form scrolled to and focused.
+ */
+function openThreadAction(
+  item: BlockedItem,
+  ctx: Parameters<typeof itemActions>[1],
+  leads: boolean,
+): Action {
+  return {
+    label: "Open thread",
+    primary: !leads,
+    tooltip: "Open the thread beside this one, at its waiting form (1)",
+    run: () =>
+      openThreadForm(item.threadId, formSelector(item), ctx.navigate, ctx.layout ?? (() => null)),
+  };
 }
 
 function askActions(

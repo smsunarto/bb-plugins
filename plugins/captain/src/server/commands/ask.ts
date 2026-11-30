@@ -3,7 +3,7 @@ import { ASK_OPTION_COLUMNS, askItem, askOrRefuse, openAsk, resolveAsk } from ".
 import { actingFor, readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_FILE_MAX_BYTES } from "../drive.ts";
-import { ACTION_OPTIONS, parseAction } from "../links.ts";
+import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { TrackerError } from "../tracker.ts";
@@ -72,21 +72,8 @@ export function askCommand(deps: CommandDeps) {
             },
           ]);
         }
-        const flags = {
-          url: input.options.url,
-          urlLabel: input.options["url-label"],
-          bbBrowser: input.options["bb-browser"],
-          browserSession: input.options["browser-session"],
-        };
-        const hasAction = flags.url !== undefined || flags.browserSession !== undefined;
-        if (hasAction && kind !== "access") {
-          throw new Refusal([
-            {
-              reason: `only an access ask takes --url or --browser-session; this is ${kind}`,
-              fix: "pass --kind access for a manual step, or put the link in --detail",
-            },
-          ]);
-        }
+        const flags = actionFlags(input.options);
+        refuseActionOn(flags, kind, { kind: "access", noun: "an access ask" });
         const action = await parseAction(deps.bb, captain.threadId, flags, deps.now());
         const detail = await textOption(
           deps,

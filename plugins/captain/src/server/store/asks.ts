@@ -1,7 +1,8 @@
-import { checkLinkUrl, type BrowserSessionRef, type ItemLink } from "../../contract/link.ts";
+import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
 import type { ShipVerdict } from "../roles.ts";
+import { actionColumns, actionOf, type Action, type ActionRecord } from "./action.ts";
 import type { Database } from "./migrations.ts";
 
 export { ASK_KINDS, type AskKind };
@@ -28,6 +29,8 @@ export const NOTICE = {
   titleSuffix: (threadId: string) => `title-suffix:${threadId}`,
   /** Later and Skip on a banner row that has no ask: the row's own key. */
   blocked: (interactionId: string) => `blocked:${interactionId}`,
+  /** The banner asked a crew thread to reopen this ended browser session. */
+  reopenBrowser: (sessionId: string) => `reopen-browser:${sessionId}`,
   captainHealth: (captainId: string, since: number) => `health:${captainId}:${since}`,
   reportHealth: (commentId: string) => `health:report:${commentId}`,
   answerHealth: (askId: string) => `health:answer:${askId}`,
@@ -92,7 +95,7 @@ export type Ask = {
   nextDeliveryAt: number | null;
 } & Defer;
 
-type AskRecord = {
+type AskRecord = ActionRecord & {
   id: string;
   captain_id: string;
   task_key: string | null;
@@ -105,10 +108,6 @@ type AskRecord = {
   text: string;
   detail: string;
   options: string | null;
-  link_url: string | null;
-  link_label: string | null;
-  link_bb_browser: number | null;
-  browser_session: string | null;
   asked_at: number;
   answer: string | null;
   answered_at: number | null;
@@ -134,8 +133,7 @@ function toAsk(row: AskRecord): Ask {
     text: row.text,
     detail: row.detail,
     options: row.options === null ? [] : (JSON.parse(row.options) as string[]),
-    link: linkOf(row),
-    browser: browserOf(row.browser_session),
+    ...actionOf(row),
     askedAt: row.asked_at,
     answer: row.answer,
     answeredAt: row.answered_at,
@@ -146,55 +144,6 @@ function toAsk(row: AskRecord): Ask {
     snoozedUntil: row.snoozed_until,
     skipOrder: row.skip_order,
   };
-}
-
-/** The stored link columns as an `ItemLink`; null when the ask has none. */
-export function linkOf(row: {
-  link_url: string | null;
-  link_label: string | null;
-  link_bb_browser: number | null;
-}): ItemLink | null {
-  if (row.link_url === null || row.link_label === null) return null;
-  // Only what the CLI would accept is ever served; a row edited by hand shows no link.
-  if (!checkLinkUrl(row.link_url).ok || row.link_label.length > 80) return null;
-  return { url: row.link_url, label: row.link_label, bbBrowser: row.link_bb_browser === 1 };
-}
-
-/** A stored `browser_session` JSON as a `BrowserSessionRef`; null when absent or unreadable. */
-export function browserOf(json: string | null): BrowserSessionRef | null {
-  if (json === null) return null;
-  try {
-    const value = JSON.parse(json) as Partial<BrowserSessionRef>;
-    if (
-      typeof value.sessionId === "string" &&
-      typeof value.threadId === "string" &&
-      typeof value.hostId === "string" &&
-      (value.backend === "desktop" || value.backend === "local")
-    ) {
-      return {
-        sessionId: value.sessionId,
-        threadId: value.threadId,
-        hostId: value.hostId,
-        backend: value.backend,
-      };
-    }
-  } catch {
-    // An unreadable row shows no session rather than failing the banner.
-  }
-  return null;
-}
-
-/** The columns an action takes, in `link_url, link_label, link_bb_browser, browser_session` order. */
-export function actionColumns(
-  link: ItemLink | null,
-  browser: BrowserSessionRef | null,
-): [string | null, string | null, number | null, string | null] {
-  return [
-    link?.url ?? null,
-    link?.label ?? null,
-    link === null ? null : Number(link.bbBrowser),
-    browser === null ? null : JSON.stringify(browser),
-  ];
 }
 
 export function asksTables(db: Database) {
@@ -345,17 +294,17 @@ export function asksTables(db: Database) {
           ask.detail,
           ask.options.length === 0 ? null : JSON.stringify(ask.options),
           ask.askedAt,
-          ...actionColumns(ask.link ?? null, ask.browser ?? null),
+          ...actionColumns({ link: ask.link ?? null, browser: ask.browser ?? null }),
         );
         return toAsk(selectAsk.get(id) as AskRecord);
       })();
     },
     /** Replace an open ask's link and browser session, as a rerun with new ones does. */
-    setAskAction(id: string, link: ItemLink | null, browser: BrowserSessionRef | null): void {
+    setAskAction(id: string, action: Action): void {
       db.prepare(
         `UPDATE asks SET link_url = ?, link_label = ?, link_bb_browser = ?, browser_session = ?
          WHERE id = ? AND answer IS NULL`,
-      ).run(...actionColumns(link, browser), id);
+      ).run(...actionColumns(action), id);
     },
     /** Persist a captured ship-review snapshot for a ship ask if none is stored yet; true when it wrote. */
     setAskShipData(id: string, shipData: string): boolean {

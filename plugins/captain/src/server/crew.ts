@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CrewState } from "../contract/rpc.ts";
-import type { SecretRequestRef } from "../contract/queue.ts";
+import type { SecretRequestRef, SudoRequestRef } from "../contract/queue.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker } from "./output.ts";
@@ -373,11 +373,16 @@ export type Pending = {
   createdAt: number;
   /** Set for a `bb secret request` form: its variable names and purpose, never a value. */
   secret?: SecretRequestRef;
+  /** Set for a `bb secret sudo` approval: its command, machine and purpose, never the password. */
+  sudo?: SudoRequestRef;
 };
 
-/** Plugins whose `secret-request` form is `bb secret request`: scott-secrets and bb's builtin. */
+/** Plugins whose forms are `bb secret request` and `bb secret sudo`: scott-secrets and bb's builtin. */
 const SECRET_PLUGINS: ReadonlySet<string> = new Set(["scott-secrets", "secrets"]);
 const SECRET_RENDERER = "secret-request";
+const SUDO_RENDERER = "sudo-request";
+const SUDO_COMMAND_MAX = 400;
+const SUDO_HOST_MAX = 200;
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 /** A request names at most this many variables on the banner; the form shows all. */
 const SECRET_NAMES_MAX = 20;
@@ -390,6 +395,44 @@ const SECRET_PURPOSE_MAX = 300;
  * resolution, which this never touches. Null for any other interaction.
  */
 export function secretRequestOf(interaction: unknown): SecretRequestRef | null {
+  const data = secretsFormData(interaction, SECRET_RENDERER) as {
+    fields?: unknown;
+    purpose?: unknown;
+  } | null;
+  if (data === null) return null;
+  const fields = Array.isArray(data.fields) ? (data.fields as unknown[]) : [];
+  const names = fields
+    .map((field) => (field as { name?: unknown } | null)?.name)
+    .filter((name): name is string => typeof name === "string" && VARIABLE_NAME.test(name))
+    .slice(0, SECRET_NAMES_MAX);
+  if (names.length === 0) return null;
+  return { names, purpose: oneLine(data.purpose, SECRET_PURPOSE_MAX) };
+}
+
+/**
+ * What a pending sudo approval runs, read from its form data: only `argv`,
+ * `host` and `purpose`. The password arrives only in the resolution, which
+ * this never touches. Null for any other interaction.
+ */
+export function sudoRequestOf(interaction: unknown): SudoRequestRef | null {
+  const data = secretsFormData(interaction, SUDO_RENDERER) as {
+    argv?: unknown;
+    host?: unknown;
+    purpose?: unknown;
+  } | null;
+  if (data === null || !Array.isArray(data.argv)) return null;
+  const argv = (data.argv as unknown[]).filter((arg): arg is string => typeof arg === "string");
+  const command = oneLine(argv.join(" "), SUDO_COMMAND_MAX);
+  if (command === null) return null;
+  return {
+    command,
+    host: oneLine(data.host, SUDO_HOST_MAX),
+    purpose: oneLine(data.purpose, SECRET_PURPOSE_MAX),
+  };
+}
+
+/** A pending form's data when the secrets plugin's `rendererId` renderer asks it; null otherwise. */
+function secretsFormData(interaction: unknown, rendererId: string): unknown {
   const { origin, payload } = interaction as {
     origin?: { kind?: unknown; pluginId?: unknown; rendererId?: unknown };
     payload?: { data?: unknown };
@@ -398,22 +441,21 @@ export function secretRequestOf(interaction: unknown): SecretRequestRef | null {
     origin?.kind !== "plugin" ||
     typeof origin.pluginId !== "string" ||
     !SECRET_PLUGINS.has(origin.pluginId) ||
-    origin.rendererId !== SECRET_RENDERER
+    origin.rendererId !== rendererId
   ) {
     return null;
   }
-  const data = (payload?.data ?? {}) as { fields?: unknown; purpose?: unknown };
-  const fields = Array.isArray(data.fields) ? (data.fields as unknown[]) : [];
-  const names = fields
-    .map((field) => (field as { name?: unknown } | null)?.name)
-    .filter((name): name is string => typeof name === "string" && VARIABLE_NAME.test(name))
-    .slice(0, SECRET_NAMES_MAX);
-  if (names.length === 0) return null;
-  const purpose =
-    typeof data.purpose === "string" && data.purpose.trim() !== ""
-      ? data.purpose.replace(/\s+/gu, " ").trim().slice(0, SECRET_PURPOSE_MAX)
-      : null;
-  return { names, purpose };
+  return payload?.data ?? {};
+}
+
+/** A string as one trimmed line of at most `max` characters, control characters dropped; null when empty. */
+function oneLine(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const line = value
+    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return line === "" ? null : line.slice(0, max);
 }
 
 /** Pending interactions of the blocked threads, one call each, in parallel. */
@@ -438,6 +480,8 @@ export async function readInteractions(
               };
               const secret = secretRequestOf(interaction);
               if (secret !== null) pending.secret = secret;
+              const sudo = sudoRequestOf(interaction);
+              if (sudo !== null) pending.sudo = sudo;
               return pending;
             }),
         ];

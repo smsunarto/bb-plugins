@@ -1,5 +1,5 @@
 import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
-import { activeTasksTag, asksTag } from "../contract/rpc.ts";
+import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
   HOLD_ANSWER,
   isShipApproval,
@@ -13,6 +13,7 @@ import { Refusal, type Blocker, type Item } from "./output.ts";
 import { sendPush } from "./push.ts";
 import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "./roles.ts";
+import { actionFields, mergeAction, sameAction } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
 import { TrackerError, type TrackerTask } from "./tracker.ts";
 import { clip, displayWidth } from "./width.ts";
@@ -373,14 +374,7 @@ export async function openAsk(
     const warning = await captainComment(deps, captain, task.id, body);
     if (warning !== null) notes.push(`warning: ${warning}`);
   }
-  if (existing === null) {
-    // A ship ask carries the link the banner's waiting-on-ship row opens, so its
-    // active tasks read refreshes too: the verdict refreshed it before the ask existed.
-    deps.bb.rpc.experimental_invalidate([
-      asksTag(captain.threadId),
-      ...(ask.kind === "ship" ? [activeTasksTag(captain.threadId)] : []),
-    ]);
-  }
+  if (existing === null) deps.bb.rpc.experimental_invalidate(newAskTags(captain.threadId, ask));
   const pushKey = NOTICE.askPush(ask.id);
   if (deps.store.noticeSentAt(pushKey) === null) {
     const warning = await sendPush(deps.bb, {
@@ -395,20 +389,25 @@ export async function openAsk(
   return { item: askItem(ask, existing === null ? "open" : "exists"), notes };
 }
 
-/**
- * A rerun of an open ask with a different link or browser session takes the
- * new ones: a sign-in URL or a browser session expires, so the newest wins. A
- * rerun that names neither keeps what is stored.
- */
+/** The reads a new ask refreshes. */
+function newAskTags(captainId: string, ask: Ask): string[] {
+  const tags = [asksTag(captainId)];
+  // A ship ask carries the link the banner's waiting-on-ship row opens, so its
+  // active tasks read refreshes too: the verdict refreshed it before the ask existed.
+  if (ask.kind === "ship") tags.push(activeTasksTag(captainId));
+  // The crew read finds a session the task's crew thread holds for an access ask.
+  if (ask.kind === "access" && ask.taskKey !== null) tags.push(crewTag(captainId));
+  return tags;
+}
+
+/** A rerun of an open ask takes each half of the action it names; see `mergeAction`. */
 function refreshAction(deps: CommandDeps, ask: Ask, existing: Ask | null, draft: AskDraft): Ask {
   if (existing === null) return ask;
-  const link = draft.link ?? null;
-  const browser = draft.browser ?? null;
-  if (link === null && browser === null) return ask;
-  if (JSON.stringify([ask.link, ask.browser]) === JSON.stringify([link, browser])) return ask;
-  deps.store.setAskAction(ask.id, link, browser);
+  const action = mergeAction(ask, draft);
+  if (sameAction(ask, action)) return ask;
+  deps.store.setAskAction(ask.id, action);
   deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
-  return { ...ask, link, browser };
+  return { ...ask, ...action };
 }
 
 /** A rerun of an open ask keeps its stored options; say so when it gave different ones. */
@@ -450,8 +449,7 @@ export function askItem(ask: Ask, state: string): Item {
       answer: ask.answer,
       answeredBy: ask.answeredBy,
       delivered: ask.answerDeliveredAt !== null,
-      ...(ask.link === null ? {} : { link: ask.link }),
-      ...(ask.browser === null ? {} : { browser: ask.browser }),
+      ...actionFields(ask),
     },
   };
 }

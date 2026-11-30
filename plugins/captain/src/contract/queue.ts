@@ -53,6 +53,15 @@ export type AskItem = {
  */
 export type SecretRequestRef = { names: string[]; purpose: string | null };
 
+/**
+ * What a pending `bb secret sudo` approval runs: the command, the machine and
+ * the purpose, never the password. Read from the request's own form data.
+ */
+export type SudoRequestRef = { command: string; host: string | null; purpose: string | null };
+
+/** A browser-automation session found open in a crew thread, for the item about its task. */
+export type TaskSession = { task: string; browser: BrowserSessionRef };
+
 /** A crew thread paused on a bb interaction: a form, an approval or a question. */
 export type BlockedItem = {
   kind: "blocked";
@@ -67,6 +76,10 @@ export type BlockedItem = {
    * Captain's own (`threadId` is then the Captain's); absent otherwise.
    */
   secret?: SecretRequestRef | null;
+  /** Set for a pending `bb secret sudo` approval, in a crew thread or the Captain's own. */
+  sudo?: SudoRequestRef | null;
+  /** An open browser-automation session the thread owns, found on its own; absent when none. */
+  browser?: BrowserSessionRef | null;
   task: string | null;
   role: string | null;
   since: number;

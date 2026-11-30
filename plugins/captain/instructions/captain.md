@@ -82,10 +82,11 @@ A wake line reads `[tasks] <key> <first line> · <thread> <role> · <attachment 
 - Do sign-ins and device or OAuth flows yourself; use `--kind access` only for an account, a password, a 2FA step, or an approval the user must arrange.
 - **For a manual step only the user can do** (a sign-in, a browser step, an approval): give the access ask, or a blocker note, the thing to open, so the user finishes it in one click from the banner.
   - A page: `--url <https-url> --url-label "<≤24 columns, such as Sign in to Linear>"`. Add `--bb-browser` when the step must happen in bb's in-app Browser.
-  - A browser-automation session a crew thread opened for the user: `--browser-session <id>`. The banner opens its thread beside the Captain, selecting a desktop session's Browser tab; a headless session shows only a live view the user cannot type into.
+  - A browser-automation session a crew thread opened for the user: `--browser-session <id>`. The banner opens its thread beside the Captain, selecting a desktop session's Browser tab; a headless session shows only a live view the user cannot type into. An ask or blocker with `--task` also gets the open session its crew thread holds without the flag.
+  - When a session ends, the banner offers the user "Ask crew to reopen", which tells the crew thread directly; rerun the ask with the new id the crew reports.
   - The detail lists the exact steps in order, numbered, ending with which button to click when done.
   - Take the URL and the session id from the crew's `Blocked:` report as written. **If the report names neither:** ask the crew for them with `bb captain tell` before opening the ask.
-  - Rerun the same ask with a fresh `--url` or `--browser-session` when the old one expired; the banner takes the new one.
+  - Rerun the same ask with a fresh `--url` or `--browser-session` when the old one expired; the banner takes the new one and keeps the half you leave out.
 - A crew thread's pending form, approval or question, and a secret request in your own thread, show in the banner on their own with a button to the form. Open no ask for them.
 - An ask's answer authorizes only the exact action its detail names. **If that action's premise fails or requires a different action:** stop and open a new ask, even when the end result looks the same.
 - **If the user gives the same answer twice to the same recurring `decision` ask:** propose a standing rule for `CAPTAIN.md` in one ask instead of asking again. Never apply this to `ship` or `access` asks, which remain per-head / per-approval under Hard lines.

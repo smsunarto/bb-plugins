@@ -1,10 +1,10 @@
 import Database from "better-sqlite3";
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { checkLinkUrl } from "../contract/link.ts";
+import { checkLinkLabel, checkLinkUrl, siteOf } from "../contract/link.ts";
 import type { QueueItem } from "../contract/queue.ts";
 import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
-import { defaultLinkLabel, parseLink } from "./links.ts";
+import { DEFAULT_LINK_LABEL, parseLink } from "./links.ts";
 import { openNotes } from "./notes.ts";
 import { ensureUnnumberedTables } from "./store/migrations.ts";
 
@@ -50,13 +50,42 @@ const access = (...extra: string[]) => [
 
 describe("a banner link's URL", () => {
   test.each([
-    ["https://linear.app/login", "https://linear.app/login", "linear.app"],
-    ["  https://expo.dev/login?next=/  ", "https://expo.dev/login?next=/", "expo.dev"],
-    ["http://localhost:5173/auth", "http://localhost:5173/auth", "localhost:5173"],
-    ["http://127.0.0.1:8080/", "http://127.0.0.1:8080/", "127.0.0.1:8080"],
-    ["https://bücher.example/", "https://xn--bcher-kva.example/", "xn--bcher-kva.example"],
-  ])("%s is allowed, normalized", (raw, url, host) => {
-    expect(checkLinkUrl(raw)).toEqual({ ok: true, url, host });
+    ["https://linear.app/login", "https://linear.app/login", "linear.app", "linear.app"],
+    ["  https://expo.dev/login?next=/  ", "https://expo.dev/login?next=/", "expo.dev", "expo.dev"],
+    [
+      "http://localhost:5173/auth",
+      "http://localhost:5173/auth",
+      "localhost:5173",
+      "localhost:5173",
+    ],
+    ["http://127.0.0.1:8080/", "http://127.0.0.1:8080/", "127.0.0.1:8080", "127.0.0.1:8080"],
+    [
+      "https://bücher.example/",
+      "https://xn--bcher-kva.example/",
+      "xn--bcher-kva.example",
+      "xn--bcher-kva.example",
+    ],
+    [
+      "https://accounts.linear.app/login",
+      "https://accounts.linear.app/login",
+      "accounts.linear.app",
+      "linear.app",
+    ],
+  ])("%s is allowed, normalized", (raw, url, host, site) => {
+    expect(checkLinkUrl(raw)).toEqual({ ok: true, url, host, site });
+  });
+
+  test.each([
+    ["linear.app.accounts-signin.verify.example-evil.com", "example-evil.com"],
+    ["www.example.co.uk", "example.co.uk"],
+    ["a.evil.github.io", "evil.github.io"],
+    ["preview-123.my-app.vercel.app", "my-app.vercel.app"],
+    ["app.example.com:8443", "example.com:8443"],
+    ["127.0.0.1:3000", "127.0.0.1:3000"],
+    ["[::1]:3000", "[::1]:3000"],
+    ["localhost:5173", "localhost:5173"],
+  ])("the registrable domain of %s is %s", (host, site) => {
+    expect(siteOf(host)).toBe(site);
   });
 
   test.each([
@@ -71,18 +100,34 @@ describe("a banner link's URL", () => {
     ["https://linear.app@evil.example/", "the URL carries a user name or password before its host"],
     ["https://a b.example/", "the URL holds whitespace or a control character"],
     [`https://x.example/${"a".repeat(2048)}`, "the URL is over 2048 characters"],
+    // Short as typed, but each é is 6 characters once normalized.
+    [`https://x.com/${"é".repeat(1000)}`, "the URL is over 2048 characters"],
   ])("%j is refused: %s", (raw, reason) => {
     expect(checkLinkUrl(raw)).toEqual({ ok: false, reason });
   });
 
-  test("the default label names the host, or says Open link when that will not fit", () => {
-    expect(defaultLinkLabel("www.linear.app")).toBe("Open linear.app");
-    expect(defaultLinkLabel("a-very-long-subdomain.example.com")).toBe("Open link");
+  test("the default label does not repeat the host the button shows beside it", () => {
+    expect(DEFAULT_LINK_LABEL).toBe("Open page");
     expect(parseLink({ url: "https://linear.app/login" }).link).toEqual({
       url: "https://linear.app/login",
-      label: "Open linear.app",
+      label: "Open page",
       bbBrowser: false,
     });
+  });
+
+  test.each([
+    ["Sign in \u202Eppa.raenil", "bidi override"],
+    ["Sign\u0000in", "NUL"],
+    ["Sign\tin", "tab"],
+    ["Sign\u200Bin", "zero-width space"],
+    ["Sign\nin", "newline"],
+  ])("a label with a control or formatting character is refused: %j (%s)", (label) => {
+    expect(checkLinkLabel(label).ok).toBe(false);
+    expect(parseLink({ url: "https://x.example/", urlLabel: label }).blockers).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining("control or formatting character"),
+      }),
+    ]);
   });
 
   test("a label is one line of at most 24 columns, wide characters counting 2", () => {
@@ -224,7 +269,7 @@ describe("bb captain post --kind blocker --url", () => {
     expect(await notes()).toEqual([
       expect.objectContaining({
         noteKind: "blocker",
-        link: { url: "https://expo.dev/login", label: "Open expo.dev", bbBrowser: false },
+        link: { url: "https://expo.dev/login", label: "Open page", bbBrowser: false },
       }),
     ]);
     const again = await as(
@@ -256,6 +301,27 @@ describe("bb captain post --kind blocker --url", () => {
     const bad = await as(blocker("--url", "ftp://x.example/"));
     expect(bad.exitCode).toBe(1);
     expect(await notes()).toEqual([]);
+  });
+
+  test("a rerun with new detail and no --url keeps the stored link", async () => {
+    const { as, notes } = await setup();
+    await as(blocker("--url", "https://expo.dev/login"));
+    const rerun = await as([
+      "post",
+      "Sign in to expo.dev on Dev Mac",
+      "--kind",
+      "blocker",
+      "--detail",
+      "1. Open it.\n2. Sign in with the team account.",
+      "--json",
+    ]);
+    expect(json(rerun).results[0]?.state).toBe("updated");
+    expect(await notes()).toEqual([
+      expect.objectContaining({
+        detail: "1. Open it.\n2. Sign in with the team account.",
+        link: expect.objectContaining({ url: "https://expo.dev/login" }),
+      }),
+    ]);
   });
 
   test("a blocker without a URL has no link key", async () => {
@@ -310,6 +376,34 @@ describe("--browser-session", () => {
       "is not a browser-automation session id",
     );
     expect(await asks()).toEqual([]);
+  });
+
+  test("a rerun naming only a session keeps the stored link, and the reverse", async () => {
+    const { as, asks, crew } = await withSession();
+    await as(access("--url", "https://linear.app/login"));
+    const rerun = await as(access("--browser-session", SESSION));
+    expect(json(rerun).results[0]?.state).toBe("exists");
+    const both = expect.objectContaining({
+      link: expect.objectContaining({ url: "https://linear.app/login" }),
+      browser: expect.objectContaining({ sessionId: SESSION, threadId: crew }),
+    });
+    expect(await asks()).toEqual([both]);
+    await as(access("--url", "https://linear.app/login"));
+    expect(await asks()).toEqual([both]);
+  });
+
+  test("a blocker note rerun naming only a session keeps its link", async () => {
+    const { as, notes } = await withSession();
+    const post = (...extra: string[]) =>
+      as(["post", "Sign in to expo.dev", "--kind", "blocker", ...extra, "--json"]);
+    await post("--url", "https://expo.dev/login");
+    expect(json(await post("--browser-session", SESSION)).results[0]?.state).toBe("updated");
+    expect(await notes()).toEqual([
+      expect.objectContaining({
+        link: expect.objectContaining({ url: "https://expo.dev/login" }),
+        browser: expect.objectContaining({ sessionId: SESSION }),
+      }),
+    ]);
   });
 
   test("a blocker note takes a session too", async () => {
@@ -423,9 +517,10 @@ describe("secret requests on the banner", () => {
       await crew(),
       await asks(),
       await notes(),
-      await host.callRpc("status", { captainId }).catch(() => null),
-      await host.callRpc("crewRoster", { captainId }).catch(() => null),
+      await host.callRpc("needsYou", { keys: [captainId] }),
+      await host.callRpc("crewRoster", { captainId }),
     ];
+    expect(payloads[3]).toEqual({ [captainId]: 2 });
     expect(JSON.stringify(payloads)).toContain("LINEAR_API_KEY");
     expect(JSON.stringify(payloads)).not.toContain(VALUE);
     // Defer writes the row's notice; the value must still never be stored.
@@ -441,6 +536,117 @@ describe("secret requests on the banner", () => {
     }
     const file = db.name;
     expect(readFileSync(file).includes(Buffer.from(VALUE))).toBe(false);
+  });
+});
+
+describe("sudo approvals on the banner", () => {
+  const PASSWORD = "hunter2-never-shown";
+  const sudoForm = (threadId: string, id: string) => ({
+    id,
+    threadId,
+    status: "pending",
+    createdAt: 3_000,
+    origin: { kind: "plugin", pluginId: "scott-secrets", rendererId: "sudo-request" },
+    payload: {
+      kind: "plugin",
+      title: "Run with sudo",
+      data: {
+        argv: ["systemctl", "restart", "caddy"],
+        cwd: "/repo",
+        host: "Dev PC",
+        purpose: "Reload the proxy\u202E with the new route",
+        cacheMinutes: 5,
+        password: PASSWORD,
+      },
+    },
+    resolution: { kind: "plugin_submitted", description: { payload: { password: PASSWORD } } },
+  });
+
+  test("a crew's and the Captain's own sudo approvals show the command, never the password", async () => {
+    const { host, captainId, as, crew } = await setup();
+    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    const crewId = String(json(thread).results[0]?.["thread"]);
+    host.updateThread(crewId, { status: "active", hasPendingInteraction: true });
+    host.interactions.set(crewId, [sudoForm(crewId, "pint_sudo_crew")]);
+    host.updateThread(captainId, { status: "active" });
+    host.interactions.set(captainId, [sudoForm(captainId, "pint_sudo_own")]);
+    const sudo = {
+      command: "systemctl restart caddy",
+      host: "Dev PC",
+      purpose: "Reload the proxy with the new route",
+    };
+    const items = await crew();
+    expect(items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: "blocked:pint_sudo_own", role: "Captain", sudo }),
+        expect.objectContaining({ key: "blocked:pint_sudo_crew", threadId: crewId, sudo }),
+      ]),
+    );
+    expect(JSON.stringify(items)).not.toContain(PASSWORD);
+  });
+});
+
+describe("browser sessions found on their own", () => {
+  const session = (threadId: string, backend: "desktop" | "local" = "desktop") => ({
+    id: SESSION,
+    threadId,
+    hostId: "host_devmac",
+    backend,
+    state: "ready",
+    createdAt: 1,
+    expiresAt: Date.now() + 60 * 60_000,
+  });
+
+  test("a blocked crew row offers the session its thread holds", async () => {
+    const { host, as, crew } = await setup();
+    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    const crewId = String(json(thread).results[0]?.["thread"]);
+    host.updateThread(crewId, { status: "active", hasPendingInteraction: true });
+    host.interactions.set(crewId, [
+      {
+        id: "int_q",
+        threadId: crewId,
+        status: "pending",
+        createdAt: 1,
+        payload: { kind: "user_question" },
+      },
+    ]);
+    host.browserSessions.set(crewId, [session(crewId)]);
+    expect(await crew()).toEqual([
+      expect.objectContaining({
+        key: "blocked:int_q",
+        browser: {
+          sessionId: SESSION,
+          threadId: crewId,
+          hostId: "host_devmac",
+          backend: "desktop",
+        },
+      }),
+    ]);
+  });
+
+  test("an access ask about a task gets its crew's open session; an ended one is left out", async () => {
+    const { host, captainId, as } = await setup();
+    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    const crewId = String(json(thread).results[0]?.["thread"]);
+    host.updateThread(crewId, { status: "idle" });
+    host.browserSessions.set(crewId, [session(crewId)]);
+    await as(access("--task", "BBPLUGINS-1"));
+    const read = async () =>
+      (await host.callRpc("crew", { captainId })) as { sessions?: unknown[] };
+    expect((await read()).sessions).toEqual([
+      {
+        task: "BBPLUGINS-1",
+        browser: {
+          sessionId: SESSION,
+          threadId: crewId,
+          hostId: "host_devmac",
+          backend: "desktop",
+        },
+      },
+    ]);
+    host.browserSessions.set(crewId, [{ ...session(crewId), state: "closed" }]);
+    expect((await read()).sessions).toBeUndefined();
   });
 });
 

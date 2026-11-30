@@ -10,7 +10,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
-import { BROWSER_SESSION_ID, checkLinkUrl, LINK_URL_MAX } from "./link.ts";
+import { BROWSER_SESSION_ID, checkLinkLabel, checkLinkUrl, LINK_URL_MAX } from "./link.ts";
 import { ASK_KINDS, NOTE_KINDS } from "./queue.ts";
 import {
   shipDiffResultSchema,
@@ -40,7 +40,9 @@ const itemLink = z
       .string()
       .max(LINK_URL_MAX)
       .refine((url) => checkLinkUrl(url).ok, { message: "not an allowed banner link" }),
-    label: z.string().min(1).max(80),
+    label: z.string().refine((label) => checkLinkLabel(label).ok, {
+      message: "not plain text of 1 to 24 columns",
+    }),
     bbBrowser: z.boolean(),
   })
   .strict();
@@ -59,6 +61,15 @@ const secretRequest = z
   .object({
     names: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u)).min(1),
     purpose: z.string().nullable(),
+  })
+  .strict();
+
+/** A pending sudo approval's command, machine and purpose; never the password. */
+const sudoRequest = z
+  .object({
+    command: z.string().min(1).max(400),
+    host: z.string().max(200).nullable(),
+    purpose: z.string().max(400).nullable(),
   })
   .strict();
 
@@ -135,6 +146,8 @@ const blockedItem = z
     title: z.string(),
     interactionKind: z.string(),
     secret: secretRequest.nullable().optional(),
+    sudo: sudoRequest.nullable().optional(),
+    browser: browserSession.nullable().optional(),
     task: z.string().nullable(),
     role: z.string().nullable(),
     since: z.number(),
@@ -454,7 +467,18 @@ export const captainContract = defineRpcContract({
   /** Crew paused on an interaction, and health rows: read live from bb and Tasks. */
   crew: {
     input: z.object({ captainId: threadId }).strict(),
-    output: z.object({ items: z.array(z.union([blockedItem, healthItem])) }).strict(),
+    output: z
+      .object({
+        items: z.array(z.union([blockedItem, healthItem])),
+        /**
+         * Open browser sessions of crew whose task has an open access ask or
+         * blocker note without one: the banner shows them on that item.
+         */
+        sessions: z
+          .array(z.object({ task: z.string(), browser: browserSession }).strict())
+          .optional(),
+      })
+      .strict(),
     tags: ({ captainId }) => [crewTag(captainId)],
   },
   /**
@@ -553,6 +577,16 @@ export const captainContract = defineRpcContract({
     experimental_description: "Dismiss a Captain banner note, as its Dismiss button does.",
     input: z.object({ captainId: threadId, noteId }).strict(),
     output: z.object({ dismissedAt: z.number() }).strict(),
+  },
+  /**
+   * Ask the crew thread that owns an ended browser session to open a new one
+   * and report it again; sent once per session.
+   */
+  reopenBrowser: {
+    input: z
+      .object({ captainId: threadId, threadId, sessionId: z.string().regex(BROWSER_SESSION_ID) })
+      .strict(),
+    output: z.object({ state: z.enum(["sent", "already"]) }).strict(),
   },
   /** Record once that the user had a note open on a visible banner; starts its seen expiry. */
   seeNote: {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { addActionColumns } from "./action.ts";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
@@ -344,13 +345,6 @@ export function migrationsFor(db: Database): string[] {
   return [...MIGRATIONS];
 }
 
-const ASK_ACTION_COLUMNS = [
-  "link_url TEXT",
-  "link_label TEXT",
-  "link_bb_browser INTEGER",
-  "browser_session TEXT",
-] as const;
-
 export function ensureUnnumberedTables(db: Database): void {
   // This independent table can be initialized in any order with the numbered migrations.
   db.exec(`CREATE TABLE IF NOT EXISTS pending_adoptions (
@@ -365,24 +359,8 @@ export function ensureUnnumberedTables(db: Database): void {
   if (!adoptionColumns.some(({ name }) => name === "task_id")) {
     db.exec("ALTER TABLE pending_adoptions ADD COLUMN task_id TEXT");
   }
-  // An access ask's direct action (BBP-210): a link (`link_url`, normalized;
-  // `link_label`; `link_bb_browser` 1 to open it in bb's Browser) and a
-  // browser-automation session (`browser_session`, JSON `BrowserSessionRef`).
-  // All null on asks without one. Added here, each once, so the numbered
-  // history stays as every installed Captain already ran it.
-  const askColumns = new Set(
-    db
-      .prepare<[], { name: string }>("PRAGMA table_info(asks)")
-      .all()
-      .map(({ name }) => name),
-  );
-  if (askColumns.size > 0) {
-    for (const column of ASK_ACTION_COLUMNS) {
-      if (!askColumns.has(column.split(" ")[0] as string)) {
-        db.exec(`ALTER TABLE asks ADD COLUMN ${column}`);
-      }
-    }
-  }
+  // An access ask's direct action (BBP-210); see `addActionColumns`.
+  addActionColumns(db, "asks");
   const crewColumns = db.prepare<[], { name: string }>("PRAGMA table_info(crew_roles)").all();
   if (!crewColumns.some(({ name }) => name === "attached_at")) {
     db.exec("ALTER TABLE crew_roles ADD COLUMN attached_at INTEGER");

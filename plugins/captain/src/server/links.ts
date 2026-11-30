@@ -1,15 +1,22 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { z } from "zod";
 import {
+  BROWSER_PLUGIN_ID,
   BROWSER_SESSION_ID,
+  browserSessionListSchema,
+  checkLinkLabel,
   checkLinkUrl,
   LINK_LABEL_COLUMNS,
+  sessionIsOpen,
+  type BrowserSession,
   type BrowserSessionRef,
   type ItemLink,
 } from "../contract/link.ts";
-import { listChildren } from "./crew.ts";
+import type { CommandDeps } from "./commands/deps.ts";
+import { listChildren, steer } from "./crew.ts";
+import { mapLimit } from "./deadline.ts";
 import { Refusal, type Blocker } from "./output.ts";
-import { clip, displayWidth } from "./width.ts";
+import { NOTICE } from "./store.ts";
+import { clip } from "./width.ts";
 
 /**
  * The direct action an access ask or a blocker note carries: `--url` with its
@@ -17,19 +24,9 @@ import { clip, displayWidth } from "./width.ts";
  * before anything is written, and every failure names its fix.
  */
 
-/** The plugin that owns browser sessions, and its read of a thread's sessions. */
-export const BROWSER_PLUGIN_ID = "browser-automation";
 const SESSION_READ_DEADLINE_MS = 8_000;
-
-const sessionSchema = z.object({
-  id: z.string(),
-  threadId: z.string(),
-  hostId: z.string(),
-  backend: z.enum(["desktop", "local"]),
-  state: z.enum(["ready", "stopped", "closed"]),
-  expiresAt: z.number(),
-});
-const sessionListSchema = z.array(sessionSchema);
+/** Threads whose sessions are read at once while looking one up. */
+const SESSION_READ_CONCURRENCY = 4;
 
 export type ActionFlags = {
   url?: string | undefined;
@@ -38,10 +35,41 @@ export type ActionFlags = {
   browserSession?: string | undefined;
 };
 
-/** A label for a link with none given: `Open <host>`, clipped to fit a button. */
-export function defaultLinkLabel(host: string): string {
-  const label = `Open ${host.replace(/^www\./u, "")}`;
-  return displayWidth(label) <= LINK_LABEL_COLUMNS ? label : "Open link";
+/** A link's label when none is given. The button shows the host beside it, so the label does not repeat it. */
+export const DEFAULT_LINK_LABEL = "Open page";
+
+/** The flags a command that takes an action reads, from its parsed options. */
+export function actionFlags(options: {
+  url?: string | undefined;
+  "url-label"?: string | undefined;
+  "bb-browser"?: boolean | undefined;
+  "browser-session"?: string | undefined;
+}): ActionFlags {
+  return {
+    url: options.url,
+    urlLabel: options["url-label"],
+    bbBrowser: options["bb-browser"],
+    browserSession: options["browser-session"],
+  };
+}
+
+/**
+ * Refuse `--url` and `--browser-session` on a kind that takes none: only a
+ * manual step, an access ask or a blocker note, has a page to open.
+ */
+export function refuseActionOn(
+  flags: ActionFlags,
+  kind: string,
+  allowed: { kind: string; noun: string },
+): void {
+  if (flags.url === undefined && flags.browserSession === undefined) return;
+  if (kind === allowed.kind) return;
+  throw new Refusal([
+    {
+      reason: `only ${allowed.noun} takes --url or --browser-session; this is ${kind}`,
+      fix: `pass --kind ${allowed.kind} for a step only the user can do, or put the link in --detail`,
+    },
+  ]);
 }
 
 /** `--url`, `--url-label` and `--bb-browser` as a link, or the blockers to it. */
@@ -60,50 +88,113 @@ export function parseLink(flags: ActionFlags): { link: ItemLink | null; blockers
   if (!check.ok) {
     blockers.push({
       reason: `--url refused: ${check.reason}`,
-      fix: "pass an https:// URL, or http://localhost:<port>/… or http://127.0.0.1:<port>/… for this machine",
+      fix: "pass an https:// URL, or http://localhost:<port>/… or http://127.0.0.1:<port>/…, which opens on the device the user clicks from",
     });
   }
   let label: string | null = null;
   if (flags.urlLabel !== undefined) {
-    const text = flags.urlLabel.trim();
-    const columns = displayWidth(text);
-    if (text === "" || /[\r\n]/u.test(text) || columns > LINK_LABEL_COLUMNS) {
-      blockers.push({
-        reason: `--url-label is one line of 1 to ${LINK_LABEL_COLUMNS} columns (this is ${columns})`,
-        fix: `shorten it, such as "Sign in to Linear"; it is ${JSON.stringify(clip(text, LINK_LABEL_COLUMNS))} cut to fit`,
-      });
+    const checked = checkLinkLabel(flags.urlLabel);
+    if (checked.ok) {
+      label = checked.label;
     } else {
-      label = text;
+      blockers.push({
+        reason: checked.reason,
+        fix: `write plain text of at most ${LINK_LABEL_COLUMNS} columns, such as "Sign in to Linear"; ${JSON.stringify(clip(flags.urlLabel.trim().replace(/[\p{Cc}\p{Cf}]/gu, ""), LINK_LABEL_COLUMNS))} fits`,
+      });
     }
   }
   if (!check.ok || blockers.length > 0) return { link: null, blockers };
   return {
     link: {
       url: check.url,
-      label: label ?? defaultLinkLabel(check.host),
+      label: label ?? DEFAULT_LINK_LABEL,
       bbBrowser: flags.bbBrowser === true,
     },
     blockers,
   };
 }
 
-/** One thread's open browser sessions; a failed read yields none and its reason. */
+/** One thread's browser sessions; a failed read yields none and its reason. */
 async function sessionsOf(
   bb: Pick<BbPluginApi, "sdk">,
   threadId: string,
-): Promise<{ sessions: z.infer<typeof sessionSchema>[]; error: string | null }> {
+  deadlineMs = SESSION_READ_DEADLINE_MS,
+  outer?: AbortSignal,
+): Promise<{ sessions: BrowserSession[]; error: string | null }> {
   try {
+    const timeout = AbortSignal.timeout(deadlineMs);
     const sessions = await bb.sdk.plugins.callRpc({
       pluginId: BROWSER_PLUGIN_ID,
       method: "list",
       input: { threadId },
-      outputSchema: sessionListSchema,
-      signal: AbortSignal.timeout(SESSION_READ_DEADLINE_MS),
+      outputSchema: browserSessionListSchema,
+      signal: outer === undefined ? timeout : AbortSignal.any([outer, timeout]),
     });
     return { sessions, error: null };
   } catch (error) {
     return { sessions: [], error: (error as Error).message };
   }
+}
+
+/** Bound on each thread's session read for the banner, which waits on it. */
+const BANNER_SESSION_DEADLINE_MS = 3_000;
+
+/**
+ * The open session each thread owns, for the banner to offer on its own: a
+ * desktop one first, which the user can type into. Threads are read a few at
+ * a time; a thread whose read fails or holds none is left out.
+ */
+export async function openSessionsOf(
+  bb: Pick<BbPluginApi, "sdk">,
+  threadIds: readonly string[],
+  now: number,
+  signal?: AbortSignal,
+): Promise<Map<string, BrowserSessionRef>> {
+  const found = new Map<string, BrowserSessionRef>();
+  await mapLimit(
+    [...new Set(threadIds)],
+    SESSION_READ_CONCURRENCY,
+    async (threadId) => {
+      const { sessions } = await sessionsOf(bb, threadId, BANNER_SESSION_DEADLINE_MS, signal);
+      const open = sessions.filter(
+        (session) => session.threadId === threadId && sessionIsOpen(session, now),
+      );
+      const best = open.find((session) => session.backend === "desktop") ?? open[0];
+      if (best !== undefined) found.set(threadId, sessionRef(best));
+    },
+    signal,
+  );
+  return found;
+}
+
+function sessionRef(session: BrowserSession): BrowserSessionRef {
+  const { id: sessionId, threadId, hostId, backend } = session;
+  return { sessionId, threadId, hostId, backend };
+}
+
+/**
+ * The session with this id among the threads', read a few threads at a time;
+ * it stops reading once one thread holds it. `failed` is the first read error.
+ */
+async function findSession(
+  bb: Pick<BbPluginApi, "sdk">,
+  threads: readonly string[],
+  sessionId: string,
+): Promise<{ found: BrowserSession | undefined; failed: string | undefined }> {
+  const queue = [...threads];
+  let found: BrowserSession | undefined;
+  let failed: string | undefined;
+  const worker = async () => {
+    while (found === undefined) {
+      const threadId = queue.shift();
+      if (threadId === undefined) return;
+      const read = await sessionsOf(bb, threadId);
+      failed ??= read.error ?? undefined;
+      found ??= read.sessions.find((each) => each.id === sessionId);
+    }
+  };
+  await Promise.all(Array.from({ length: SESSION_READ_CONCURRENCY }, worker));
+  return { found, failed };
 }
 
 /**
@@ -128,10 +219,8 @@ export async function resolveBrowserSession(
   }
   const crew = await listChildren(bb, captainId, false).catch(() => []);
   const threads = [captainId, ...crew.map((thread) => thread.id)];
-  const reads = await Promise.all(threads.map((threadId) => sessionsOf(bb, threadId)));
-  const found = reads.flatMap((read) => read.sessions).find((each) => each.id === sessionId);
+  const { found, failed } = await findSession(bb, threads, sessionId);
   if (found === undefined) {
-    const failed = reads.find((read) => read.error !== null)?.error;
     throw new Refusal([
       {
         reason:
@@ -145,7 +234,7 @@ export async function resolveBrowserSession(
       },
     ]);
   }
-  if (found.state !== "ready" || found.expiresAt <= now) {
+  if (!sessionIsOpen(found, now)) {
     throw new Refusal([
       {
         reason: `browser session ${sessionId} has ${found.state === "ready" ? "expired" : found.state}`,
@@ -153,12 +242,7 @@ export async function resolveBrowserSession(
       },
     ]);
   }
-  return {
-    sessionId: found.id,
-    threadId: found.threadId,
-    hostId: found.hostId,
-    backend: found.backend,
-  };
+  return sessionRef(found);
 }
 
 /**
@@ -180,28 +264,64 @@ export async function parseAction(
   return { link, browser };
 }
 
+/**
+ * Ask the crew thread that owned an ended browser session to open a new one,
+ * once per session: the user's banner button. Only a crew thread of this
+ * Captain is told; the Captain's own sessions are its own to reopen.
+ */
+export async function askToReopen(
+  deps: Pick<CommandDeps, "bb" | "store" | "now">,
+  captainId: string,
+  threadId: string,
+  sessionId: string,
+): Promise<{ state: "sent" | "already" }> {
+  const key = NOTICE.reopenBrowser(sessionId);
+  if (deps.store.noticeSentAt(key) !== null) return { state: "already" };
+  const crew = await listChildren(deps.bb, captainId, false);
+  if (!crew.some((thread) => thread.id === threadId)) {
+    throw new Refusal([
+      {
+        reason: `${threadId} is not a crew thread of this Captain`,
+        fix: "reopen the session from the thread that opened it",
+      },
+    ]);
+  }
+  await steer(
+    deps.bb,
+    threadId,
+    [
+      `The browser session ${sessionId} you opened for the user has ended before they used it.`,
+      "Open a new one with `bb browser-automation open --backend desktop`, go back to the page,",
+      "then report `Blocked:` again with the new session id and the steps in order.",
+    ].join(" "),
+    captainId,
+  );
+  deps.store.markNoticeSent(key, deps.now());
+  return { state: "sent" };
+}
+
 /** The CLI options every command that takes an action declares. */
 export const ACTION_OPTIONS = {
   url: {
     type: "string",
     placeholder: "https-url",
     description:
-      "The page the user acts on, shown as the item's primary button: https://, or http:// on localhost or 127.0.0.1 only",
+      "The page the user acts on, shown as the item's primary button: https://, or http:// on localhost or 127.0.0.1 only, which opens on the device the user clicks from",
   },
   "url-label": {
     type: "string",
     placeholder: "label",
-    description: `The button's label, ≤${LINK_LABEL_COLUMNS} columns, such as "Sign in to Linear"; default "Open <host>"`,
+    description: `The button's label, plain text of at most ${LINK_LABEL_COLUMNS} columns, such as "Sign in to Linear"; default "${DEFAULT_LINK_LABEL}". The button shows the link's host beside it`,
   },
   "bb-browser": {
     type: "boolean",
     description:
-      "Open --url in bb's in-app Browser where the user's bb has one (and its link setting allows); otherwise their default browser opens it",
+      "Open --url in a bb Browser tab beside the Captain where the user's bb app has a Browser; otherwise their default browser opens it",
   },
   "browser-session": {
     type: "string",
     placeholder: "id",
     description:
-      "A browser-automation session the Captain or its crew opened for the user to act in (--backend desktop for a step they type into); the banner opens it beside the Captain",
+      "A browser-automation session the Captain or its crew opened for the user to act in (--backend desktop for a step they type into); the banner opens it beside the Captain while it is open",
   },
 } as const;

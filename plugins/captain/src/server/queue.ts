@@ -3,7 +3,9 @@ import {
   orderQueue,
   type AskItem,
   type BlockedItem,
+  type BrowserSessionRef,
   type HealthItem,
+  type TaskSession,
 } from "../contract/queue.ts";
 import {
   asksTag,
@@ -23,12 +25,15 @@ import {
   joinCrew,
   listChildren,
   readInteractions,
+  type CrewThread,
   type ListedThread,
   type Pending,
 } from "./crew.ts";
+import { openSessionsOf } from "./links.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
+import { actionFields } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Ask } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TrackerError } from "./tracker.ts";
@@ -156,8 +161,7 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
     ...(ship === null ? {} : { ship }),
     ...(messageSeq === null ? {} : { messageSeq }),
     ...(captainProjectId === null || captainProjectId === "" ? {} : { captainProjectId }),
-    ...(ask.link === null ? {} : { link: ask.link }),
-    ...(ask.browser === null ? {} : { browser: ask.browser }),
+    ...actionFields(ask),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,
   };
@@ -189,6 +193,19 @@ export async function crewItems(
   captainId: string,
   readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
 ): Promise<(BlockedItem | HealthItem)[]> {
+  return (await crewRead(deps, captainId, readCrew)).items;
+}
+
+/**
+ * `crewItems`, with the open browser sessions the banner offers on its own:
+ * on a blocked crew row, and on an access ask or blocker note whose task's
+ * crew thread holds one the Captain did not attach.
+ */
+export async function crewRead(
+  deps: QueueDeps,
+  captainId: string,
+  readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
+): Promise<{ items: (BlockedItem | HealthItem)[]; sessions: TaskSession[] }> {
   const signal = AbortSignal.timeout(READ_DEADLINE_MS);
   const crew = readCrew(captainId);
   const [threads, own] = await Promise.all([
@@ -205,33 +222,93 @@ export async function crewItems(
     readInteractions(deps, waitingThreads(captainId, own, threads)),
   ]);
   const now = deps.now();
+  const members = joinCrew(deps, threads, rows);
+  const needing = needingSession(deps, captainId, now);
+  const sessions = await crewSessions(deps, members, needing, now, signal);
   const items: (BlockedItem | HealthItem)[] = [];
+  const taskSessions: TaskSession[] = [];
   if (own?.status === "error") items.push(captainErrored(deps, captainId, own.updatedAt));
-  items.push(...ownSecretItems(deps, captainId, interactions.get(captainId) ?? []));
-  for (const member of joinCrew(deps, threads, rows)) {
+  // The Captain's own secret and sudo forms; its other prompts are in front of the user already.
+  const ownForms = (interactions.get(captainId) ?? []).filter(
+    (entry) => entry.secret !== undefined || entry.sudo !== undefined,
+  );
+  items.push(...blockedItems(deps, captainId, { task: null, role: "Captain" }, ownForms));
+  for (const member of members) {
     const state = crewState(member, now);
     const task = member.rows[0]?.task.key ?? null;
+    const browser = sessions.get(member.thread.id) ?? null;
     if (state === "blocked") {
       const role = member.role === null ? null : ROLE_SPECS[member.role].label;
       const pending = interactions.get(member.thread.id) ?? [];
-      items.push(...blockedItems(deps, member.thread.id, { task, role }, pending));
+      items.push(...blockedItems(deps, member.thread.id, { task, role, browser }, pending));
+    }
+    if (task !== null && browser !== null && needing.has(task)) {
+      taskSessions.push({ task, browser });
     }
     const comment = member.rows[0]?.lastNotifyingComment;
     if (state === "undeliverable" && comment) {
-      const key = NOTICE.reportHealth(comment.id);
-      items.push({
-        kind: "health",
-        key,
-        title: `Report not delivered${task === null ? "" : `: ${task}`}`,
-        detail: comment.delivery.reason ?? null,
-        task,
-        since: ms(comment.createdAt),
-        action: { kind: "open-thread", threadId: member.thread.id },
-        ...deps.store.noticeDefer(key),
-      });
+      items.push(reportHealth(deps, member.thread.id, task, comment));
     }
   }
-  return items;
+  return { items, sessions: taskSessions };
+}
+
+/** A crew report Tasks gave up delivering: a health row that opens the thread. */
+function reportHealth(
+  deps: Pick<QueueDeps, "store">,
+  threadId: string,
+  task: string | null,
+  comment: { id: string; createdAt: string; delivery: { reason?: string | null } },
+): HealthItem {
+  const key = NOTICE.reportHealth(comment.id);
+  return {
+    kind: "health",
+    key,
+    title: `Report not delivered${task === null ? "" : `: ${task}`}`,
+    detail: comment.delivery.reason ?? null,
+    task,
+    since: ms(comment.createdAt),
+    action: { kind: "open-thread", threadId },
+    ...deps.store.noticeDefer(key),
+  };
+}
+
+/** The open browser sessions of crew that is blocked, or whose task's item needs one. */
+function crewSessions(
+  deps: Pick<QueueDeps, "bb">,
+  members: readonly CrewThread[],
+  needing: ReadonlySet<string>,
+  now: number,
+  signal: AbortSignal,
+): Promise<Map<string, BrowserSessionRef>> {
+  const candidates = members.filter((member) => {
+    const task = member.rows[0]?.task.key ?? null;
+    return crewState(member, now) === "blocked" || (task !== null && needing.has(task));
+  });
+  return openSessionsOf(
+    deps.bb,
+    candidates.map((member) => member.thread.id),
+    now,
+    signal,
+  );
+}
+
+/** Tasks with an open access ask or blocker note that names no browser session. */
+function needingSession(
+  deps: Pick<QueueDeps, "store" | "notes">,
+  captainId: string,
+  now: number,
+): Set<string> {
+  const tasks = new Set<string>();
+  for (const ask of deps.store.pendingAsksOf(captainId)) {
+    if (ask.answer === null && ask.kind === "access" && ask.browser === null && ask.taskKey) {
+      tasks.add(ask.taskKey);
+    }
+  }
+  for (const note of deps.notes.onBannerOf(captainId, now)) {
+    if (note.kind === "blocker" && note.browser === null && note.taskKey) tasks.add(note.taskKey);
+  }
+  return tasks;
 }
 
 /** The threads whose interactions to read: crew flagged as waiting, and the Captain mid-turn. */
@@ -244,11 +321,15 @@ function waitingThreads(
   return own !== null && isActive(own.status) ? [...ids, captainId] : ids;
 }
 
-/** One row per pending interaction of a crew thread; the flag can outlive the interaction for a moment. */
+/**
+ * One row per pending interaction of a thread: a crew thread's, or the
+ * Captain's own forms with `role` "Captain". The flag can outlive the
+ * interaction for a moment.
+ */
 function blockedItems(
   deps: Pick<QueueDeps, "store">,
   threadId: string,
-  about: { task: string | null; role: string | null },
+  about: { task: string | null; role: string | null; browser?: BrowserSessionRef | null },
   pending: readonly Pending[],
 ): BlockedItem[] {
   return pending.map((entry) => {
@@ -265,6 +346,8 @@ function blockedItems(
       ...deps.store.noticeDefer(key),
     };
     if (entry.secret !== undefined) item.secret = entry.secret;
+    if (entry.sudo !== undefined) item.sudo = entry.sudo;
+    if (about.browser != null) item.browser = about.browser;
     return item;
   });
 }
@@ -286,36 +369,6 @@ function captainErrored(
     action: { kind: "retry-thread", threadId: captainId },
     ...deps.store.noticeDefer(key),
   };
-}
-
-/**
- * The Captain's own pending secret requests as banner rows. Only those: the
- * Captain's other prompts are in front of the user already.
- */
-function ownSecretItems(
-  deps: Pick<QueueDeps, "store">,
-  captainId: string,
-  pending: readonly Pending[],
-): BlockedItem[] {
-  return pending.flatMap((entry): BlockedItem[] => {
-    if (entry.secret === undefined) return [];
-    const key = NOTICE.blocked(entry.id);
-    return [
-      {
-        kind: "blocked",
-        key,
-        threadId: captainId,
-        title: entry.note,
-        interactionKind: entry.kind,
-        secret: entry.secret,
-        task: null,
-        // Names who asks on the banner: "Captain needs secrets: …".
-        role: "Captain",
-        since: entry.createdAt,
-        ...deps.store.noticeDefer(key),
-      },
-    ];
-  });
 }
 
 const ROSTER_STATE_RANK: Readonly<Record<CrewState, number>> = {

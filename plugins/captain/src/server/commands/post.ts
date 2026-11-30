@@ -1,9 +1,9 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
 import { NOTE_KINDS, type NoteKind } from "../../contract/queue.ts";
-import { ACTION_OPTIONS, parseAction } from "../links.ts";
+import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { dismissNote, noteCliItem, postNote } from "../notes.ts";
-import { guard, Refusal, render } from "../output.ts";
+import { guard, render } from "../output.ts";
 import { textOption } from "./ask.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
@@ -24,7 +24,7 @@ export function postCommand(deps: CommandDeps) {
         values: NOTE_KINDS,
         required: true,
         description:
-          "answer (to the user's question), result (finished work) or blocker (stopped, nothing to click). Answers and results leave the banner 24 hours after posting or 1 hour after the user opens them; a blocker stays until dismissed or cleared. Posting a line still on the banner again updates its detail",
+          "answer (to the user's question), result (finished work) or blocker (a stop the user clears: by hand, from --url or --browser-session, or by dismissing it). Answers and results leave the banner 24 hours after posting or 1 hour after the user opens them; a blocker stays until dismissed or cleared. Posting a line still on the banner again updates its detail",
       },
       task: {
         type: "string",
@@ -51,23 +51,8 @@ export function postCommand(deps: CommandDeps) {
       const json = input.options.json;
       return guard("captain post", json, async () => {
         const { captain } = await actingFor(deps, ctx, { captain: input.options.captain });
-        const flags = {
-          url: input.options.url,
-          urlLabel: input.options["url-label"],
-          bbBrowser: input.options["bb-browser"],
-          browserSession: input.options["browser-session"],
-        };
-        if (
-          (flags.url !== undefined || flags.browserSession !== undefined) &&
-          input.options.kind !== "blocker"
-        ) {
-          throw new Refusal([
-            {
-              reason: `only a blocker note takes --url or --browser-session; this is ${input.options.kind}`,
-              fix: "post it with --kind blocker, or put the link in --detail",
-            },
-          ]);
-        }
+        const flags = actionFlags(input.options);
+        refuseActionOn(flags, input.options.kind, { kind: "blocker", noun: "a blocker note" });
         const action = await parseAction(deps.bb, captain.threadId, flags, deps.now());
         const detail = await textOption(
           deps,
