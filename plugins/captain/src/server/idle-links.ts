@@ -18,6 +18,15 @@ type IdleLinkDeps = Pick<CommandDeps, "bb" | "store" | "notes" | "ship" | "now">
 export function createIdleLinker(deps: IdleLinkDeps, signal: AbortSignal) {
   const passes = new Map<string, { again: boolean; promise: Promise<void> }>();
 
+  // Best-effort: the next idle retries whatever is still unlinked.
+  const guard = (captainId: string, what: string, run: () => void) => {
+    try {
+      run();
+    } catch (error) {
+      deps.bb.log.warn(`linking ${what} for ${captainId}: ${(error as Error).message}`);
+    }
+  };
+
   const pending = (captainId: string) => ({
     shipAsks: deps.store
       .pendingAsksOf(captainId)
@@ -41,18 +50,25 @@ export function createIdleLinker(deps: IdleLinkDeps, signal: AbortSignal) {
     if (signal.aborted) return;
     const turns = extractTimelineTurns(timeline);
     const completed = extractCompletedTimelineTurns(timeline, turns);
+    // Each loop is guarded on its own, so a failed ask write still links the notes.
     const linkedAsks: string[] = [];
-    for (const ask of shipAsks) {
-      const seq = resolveShipAskMessageFromTimeline(timeline, ask, completed);
-      if (seq !== null && deps.store.setAskMessageSeqOnce(ask.id, seq) && seq >= 0) {
-        linkedAsks.push(ask.id);
+    guard(captainId, "ship asks", () => {
+      for (const ask of shipAsks) {
+        const seq = resolveShipAskMessageFromTimeline(timeline, ask, completed);
+        if (seq !== null && deps.store.setAskMessageSeqOnce(ask.id, seq) && seq >= 0) {
+          linkedAsks.push(ask.id);
+        }
       }
-    }
+    });
     let linkedNote = false;
-    for (const note of notes) {
-      const seq = resolveNoteMessageFromTimeline(timeline, note, turns);
-      if (seq !== null && deps.notes.setMessageSeqOnce(note.id, seq) && seq >= 0) linkedNote = true;
-    }
+    guard(captainId, "notes", () => {
+      for (const note of notes) {
+        const seq = resolveNoteMessageFromTimeline(timeline, note, turns);
+        if (seq !== null && deps.notes.setMessageSeqOnce(note.id, seq) && seq >= 0) {
+          linkedNote = true;
+        }
+      }
+    });
     for (const askId of linkedAsks) deps.ship.evict(askId);
     const tags = [
       ...(linkedAsks.length > 0 ? [asksTag(captainId)] : []),
@@ -73,10 +89,11 @@ export function createIdleLinker(deps: IdleLinkDeps, signal: AbortSignal) {
       try {
         do {
           pass.again = false;
-          await once(captainId);
+          // A failed pass still runs the one an idle asked for during it.
+          await once(captainId).catch((error: unknown) => {
+            deps.bb.log.warn(`linking for ${captainId}: ${(error as Error).message}`);
+          });
         } while (pass.again && !signal.aborted);
-      } catch {
-        // Best-effort; the next idle retries what is still unlinked.
       } finally {
         if (passes.get(captainId) === pass) passes.delete(captainId);
       }

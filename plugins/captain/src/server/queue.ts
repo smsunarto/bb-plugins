@@ -319,11 +319,7 @@ export async function needsYouCount(deps: QueueDeps, captainId: string): Promise
     deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${(error as Error).message}`);
     return [];
   });
-  const now = deps.now();
-  const blockers = deps.notes
-    .onBannerOf(captainId, now)
-    .filter((note) => note.kind === "blocker").length;
-  return orderQueue([...asks, ...crew], now).length + blockers;
+  return orderQueue([...asks, ...crew], deps.now()).length + deps.notes.openBlockerCount(captainId);
 }
 
 export type SinceYouLeft = {

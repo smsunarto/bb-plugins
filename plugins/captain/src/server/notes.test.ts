@@ -1,10 +1,11 @@
 import { describe, expect, test } from "vitest";
 import { NOTE_SEEN_TTL_MS, NOTE_TTL_MS, type NoteItem } from "../contract/queue.ts";
+import { asksTag, notesTag } from "../contract/rpc.ts";
 import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
 import { NOTE_KEEP_MS, resolveNoteMessageFromTimeline } from "./notes.ts";
 import type { TimelineTurn } from "./ship-links.ts";
 import { MESSAGE_SEQ_NONE } from "./store.ts";
-import { captainHost, newCaptain } from "./test-host.ts";
+import { captainHost, newCaptain } from "../../test/test-host.ts";
 
 const json = (stdout: string) =>
   JSON.parse(stdout) as {
@@ -137,6 +138,16 @@ describe("bb captain post", () => {
     const again = await as(post("result", "Nightly sweep done", "--detail", "Tuesday"));
     expect(json(again.stdout).results[0]).toMatchObject({ id: "n2", state: "posted" });
     expect((await banner()).map((item) => [item.id, item.detail])).toEqual([["n2", "Tuesday"]]);
+  });
+
+  test("the same line an hour after the user saw the note posts a new note", async () => {
+    const { host, captainId, as, ids } = await setup();
+    await as(post("answer", "Same line"));
+    await host.callRpc("seeNote", { captainId, noteId: "n1" });
+    host.setNow(host.now() + NOTE_SEEN_TTL_MS);
+    const again = await as(post("answer", "Same line"));
+    expect(json(again.stdout).results[0]).toMatchObject({ id: "n2", state: "posted" });
+    expect(await ids()).toEqual(["n2"]);
   });
 
   test("the same line after a dismiss posts a new note", async () => {
@@ -279,6 +290,43 @@ describe("the banner's notes", () => {
       .all()
       .map((row) => row.id);
     expect(rows).toEqual(["n1", "n3"]);
+  });
+
+  test("a blocker's post, update, dismiss and clear refresh the thread list's count", async () => {
+    const { host, captainId, as } = await setup();
+    const tags = () => host.rpcInvalidations().flat();
+    const after = async (run: () => Promise<unknown>) => {
+      const before = tags().length;
+      await run();
+      return tags().slice(before);
+    };
+    const needsYou = asksTag(captainId);
+
+    expect(await after(() => as(post("answer", "Yes")))).toEqual([notesTag(captainId)]);
+    expect(await after(() => host.callRpc("dismissNote", { captainId, noteId: "n1" }))).toEqual([
+      notesTag(captainId),
+    ]);
+    expect(await after(() => as(post("blocker", "Dev Mac is offline")))).toContain(needsYou);
+    expect(
+      await after(() => as(post("blocker", "Dev Mac is offline", "--detail", "Rebooting."))),
+    ).toContain(needsYou);
+    expect(await after(() => host.callRpc("dismissNote", { captainId, noteId: "n2" }))).toContain(
+      needsYou,
+    );
+    await as(post("blocker", "Tasks DB locked"));
+    expect(await after(() => as(["post", "clear", "n3", "--json"]))).toContain(needsYou);
+  });
+
+  test("a blocker's sight is not recorded; it never expires", async () => {
+    const { host, captainId, as, banner } = await setup();
+    await as(post("blocker", "Dev Mac is offline"));
+    const before = host.rpcInvalidations().length;
+    const seen = (await host.callRpc("seeNote", { captainId, noteId: "n1" })) as {
+      seenAt: number | null;
+    };
+    expect(seen.seenAt).toBeNull();
+    expect(host.rpcInvalidations().length).toBe(before);
+    expect((await banner())[0]?.seenAt).toBeNull();
   });
 
   test("open blockers count as Needs you on the thread list; answers and results do not", async () => {

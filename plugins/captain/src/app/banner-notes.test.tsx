@@ -3,11 +3,23 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import { afterEach, expect, test, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { noteExpiresAt, type NoteItem, type NoteKind, type QueueItem } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
+import { captainContract, notesTag } from "../contract/rpc.ts";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
 const overview = app.tabs.find((each) => each.id === "overview")!;
+
+// jsdom has no scrollIntoView; tests spy on this stand-in.
+Element.prototype.scrollIntoView ??= () => undefined;
+
+/** Record the text of every element scrolled into view until the test ends. */
+function spyScroll(): string[] {
+  const scrolled: string[] = [];
+  vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+    scrolled.push(this.textContent ?? "");
+  });
+  return scrolled;
+}
 
 afterEach(() => {
   cleanup();
@@ -59,6 +71,8 @@ const answer = note("n1", "answer", "Tasks reads use one index", {
   messageSeq: 42,
 });
 const result = note("n2", "result", "The share button shipped", { task: "BBP-12" });
+const decisionTwo: QueueItem = { ...decision, key: "ask:a2", id: "a2", text: "Pick the queue" };
+const decisionThree: QueueItem = { ...decision, key: "ask:a3", id: "a3", text: "Pick the log" };
 const blocker = note("n3", "blocker", "Dev Mac is offline", { since: NOW - 60 * 60_000 });
 
 /** Notes `n1`…`n<count>` as results, oldest first. */
@@ -93,7 +107,11 @@ function rpcFor(asks: QueueItem[], notes: NoteItem[], calls: { method: string; i
     tasks: log("tasks", () => tasks),
     routines: log("routines", () => ({ routines: [] })),
     drive: log("drive", () => ({ total: 0, truncated: false, files: [], folder: null })),
-    dismissNote: log("dismissNote", () => ({ dismissedAt: NOW })),
+    dismissNote: log("dismissNote", ({ noteId }: { noteId: string }) => {
+      const index = notes.findIndex((each) => each.id === noteId);
+      if (index !== -1) notes.splice(index, 1);
+      return { dismissedAt: NOW };
+    }),
     seeNote: log("seeNote", () => ({ seenAt: NOW })),
     defer: log("defer", () => ({ snoozedUntil: null, skipOrder: null })),
     resolveAsk: log("resolveAsk", () => ({ state: "answered", warnings: [] })),
@@ -166,6 +184,9 @@ test("a note shows its line, its detail, Dismiss then Jump to message, and no an
   const jump = within(row as HTMLElement).getByTestId("note-jump-to-message");
   expect(jump.textContent).toBe("Jump to message");
   expect(jump.getAttribute("href")).toBe("/projects/proj_cap/threads/thr_captain#msg=42");
+  // Between Dismiss and the row's end, the link keeps the row's gap and centres on a phone.
+  expect(jump.className).not.toMatch(/(^|\s)(max-sm:)?-m[lr]-/u);
+  expect(jump.className).toContain("max-sm:justify-center");
   expect(slot.queryByRole("button", { name: /Remind me later/u })).toBeNull();
   expect(slot.queryByRole("button", { name: /Other/u })).toBeNull();
   expect(card.textContent).toContain("1update");
@@ -188,10 +209,7 @@ test("Dismiss keeps its place before the link arrives: a reserved slot, then the
 });
 
 test("Dismiss selects the next note, or the one before when it was last, and scrolls it into view", async () => {
-  const scrolled: string[] = [];
-  Element.prototype.scrollIntoView = function (this: Element) {
-    scrolled.push(this.textContent ?? "");
-  };
+  const scrolled = spyScroll();
   const { slot, of } = render([decision], results(3));
   await slot.findAllByRole("tab");
   act(() => slot.getByRole("tab", { name: /Result 2/u }).click());
@@ -209,6 +227,29 @@ test("Dismiss selects the next note, or the one before when it was last, and scr
     { captainId: CAPTAIN, noteId: "n3" },
     { captainId: CAPTAIN, noteId: "n1" },
   ]);
+});
+
+test("with the last note dismissed, the first ask shows and its tab scrolls into view", async () => {
+  const scrolled = spyScroll();
+  const { slot } = render([decision, decisionTwo, decisionThree], [answer]);
+  await slot.findAllByRole("tab");
+  act(() => slot.getByRole("tab", { name: /Tasks reads/u }).click());
+  scrolled.length = 0;
+  act(() => slot.getByRole("button", { name: /Dismiss/u }).click());
+  await waitFor(() => expect(selectedTab(slot)).toBe("Pick the cache backend"));
+  expect(scrolled).toHaveLength(1);
+  expect(scrolled[0]).toContain("Pick the cache backend");
+});
+
+test("following a note's link sees it", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const { slot, of } = render([], [answer]);
+  const jump = await slot.findByTestId("note-jump-to-message");
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(of("seeNote")).toEqual([]);
+  jump.addEventListener("click", (event) => event.preventDefault());
+  fireEvent.click(jump);
+  await waitFor(() => expect(of("seeNote")).toEqual([{ captainId: CAPTAIN, noteId: "n1" }]));
 });
 
 test("a note shown on an unfocused window is not seen; selecting its tab sees it once", async () => {
@@ -238,12 +279,17 @@ test("an auto-selected note is not seen until the user acts: More, or focus on a
   expect(toggle.textContent).toBe("More");
   fireEvent.click(toggle);
   await waitFor(() => expect(of("seeNote")).toHaveLength(1));
+  expect(toggle.textContent).toBe("Less");
   cleanup();
 
-  hasFocus.mockReturnValue(true);
+  // Focus on the banner while another window has focus is no sight.
   const second = render([], [note("n5", "result", "Focused")]);
   const frame = await second.slot.findByTestId("captain-needs-you");
+  act(() => frame.focus());
+  await new Promise((settle) => setTimeout(settle, 20));
   expect(second.of("seeNote")).toEqual([]);
+  act(() => frame.blur());
+  hasFocus.mockReturnValue(true);
   act(() => frame.focus());
   await waitFor(() => expect(second.of("seeNote")).toEqual([{ captainId: CAPTAIN, noteId: "n5" }]));
 });
@@ -274,25 +320,41 @@ test("Show less goes away, and the strip collapses again, once notes drop to the
   expect(slot.queryByTestId("captain-more-notes")).toBeNull();
 });
 
+test("after dropping to the limit, the next overflow starts collapsed", async () => {
+  const notes = results(4);
+  const { slot } = render([decision], notes);
+  await slot.findAllByRole("tab");
+  act(() => slot.getByTestId("captain-more-notes").click());
+  act(() => slot.getByRole("tab", { name: /Result 4/u }).click());
+  act(() => slot.getByRole("button", { name: /Dismiss/u }).click());
+  await waitFor(() => expect(slot.queryByTestId("captain-more-notes")).toBeNull());
+
+  notes.push(note("n5", "result", "Result 5"));
+  await slot.experimental_invalidateRpc([notesTag(CAPTAIN)]);
+  await waitFor(() => expect(slot.getByTestId("captain-more-notes").textContent).toBe("+1 more"));
+  expect(slot.getAllByRole("tab")).toHaveLength(4);
+});
+
 test("L and S defer an ask but do nothing on a note: notes are dismissed, not deferred", async () => {
-  const keys = async (slot: ReturnType<typeof render>["slot"]) => {
-    const card = await slot.findByTestId("captain-needs-you");
+  const press = async (asks: QueueItem[], notes: NoteItem[], key: string) => {
+    const rendered = render(asks, notes);
+    const card = await rendered.slot.findByTestId("captain-needs-you");
     fireEvent.focus(card);
     card.focus();
-    fireEvent.keyDown(card, { key: "l" });
+    fireEvent.keyDown(card, { key });
     await new Promise((settle) => setTimeout(settle, 20));
+    const deferred = rendered.of("defer");
+    cleanup();
+    return deferred;
   };
-  const onAsk = render([decision], []);
-  await keys(onAsk.slot);
-  expect(onAsk.of("defer")).toEqual([{ captainId: CAPTAIN, key: "ask:a1", action: "later" }]);
-  cleanup();
-
-  const onNote = render([], [answer, result]);
-  await keys(onNote.slot);
-  const card = onNote.slot.getByTestId("captain-needs-you");
-  fireEvent.keyDown(card, { key: "s" });
-  await new Promise((settle) => setTimeout(settle, 20));
-  expect(onNote.of("defer")).toEqual([]);
+  expect(await press([decision], [], "l")).toEqual([
+    { captainId: CAPTAIN, key: "ask:a1", action: "later" },
+  ]);
+  expect(await press([decision], [], "s")).toEqual([
+    { captainId: CAPTAIN, key: "ask:a1", action: "skip" },
+  ]);
+  expect(await press([], [answer, result], "l")).toEqual([]);
+  expect(await press([], [answer, result], "s")).toEqual([]);
 });
 
 test("an expired answer is not shown", async () => {

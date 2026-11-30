@@ -20,7 +20,9 @@ function fixture() {
     taskKey: "BBP-1",
     askedAt: 120,
   };
-  const note = { id: "n1", postedAt: 130 };
+  const notes = [{ id: "n1", postedAt: 130 }];
+  const warnings: string[] = [];
+  const faults = { askWrite: 0, notesRead: 0 };
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -65,16 +67,27 @@ function fixture() {
         },
       },
       rpc: { experimental_invalidate: (tags: string[]) => invalidated.push(tags) },
+      log: { warn: (message: string) => warnings.push(message) },
     },
     store: {
       pendingAsksOf: () => (askSeqs.has("a1") ? [] : [shipAsk]),
       setAskMessageSeqOnce: (id: string, seq: number) => {
+        if (faults.askWrite > 0) {
+          faults.askWrite -= 1;
+          throw new Error("SQLITE_BUSY");
+        }
         askSeqs.set(id, seq);
         return true;
       },
     },
     notes: {
-      unlinkedOf: () => (noteSeqs.has("n1") ? [] : [note]),
+      unlinkedOf: () => {
+        if (faults.notesRead > 0) {
+          faults.notesRead -= 1;
+          throw new Error("SQLITE_BUSY");
+        }
+        return notes.filter((note) => !noteSeqs.has(note.id));
+      },
       setMessageSeqOnce: (id: string, seq: number) => {
         noteSeqs.set(id, seq);
         return true;
@@ -83,7 +96,18 @@ function fixture() {
     ship: { evict: (id: string) => evicted.push(id) },
     now: () => 1_000,
   };
-  return { deps, timelineCalls, invalidated, askSeqs, noteSeqs, evicted, release };
+  return {
+    deps,
+    timelineCalls,
+    invalidated,
+    askSeqs,
+    noteSeqs,
+    evicted,
+    notes,
+    warnings,
+    faults,
+    release,
+  };
 }
 
 describe("the Captain's idle link pass", () => {
@@ -101,6 +125,46 @@ describe("the Captain's idle link pass", () => {
     expect(f.noteSeqs.get("n1")).toBe(9);
     expect(f.evicted).toEqual(["a1"]);
     expect(f.invalidated).toEqual([[asksTag("thr_cap"), notesTag("thr_cap")]]);
+  });
+
+  test("an idle during a pass runs one more, which links what arrived meanwhile", async () => {
+    const f = fixture();
+    const link = createIdleLinker(f.deps as never, new AbortController().signal);
+
+    const first = link("thr_cap");
+    // Posted while the first pass waits on the timeline, so only a rerun sees it.
+    f.notes.push({ id: "n2", postedAt: 150 });
+    const second = link("thr_cap");
+    f.release();
+    await Promise.all([first, second]);
+
+    expect(f.timelineCalls).toEqual(["thr_cap", "thr_cap"]);
+    expect(f.noteSeqs.get("n2")).toBe(9);
+  });
+
+  test("a failed ship-ask write still links the note", async () => {
+    const f = fixture();
+    f.faults.askWrite = 1;
+    f.release();
+    await createIdleLinker(f.deps as never, new AbortController().signal)("thr_cap");
+
+    expect(f.askSeqs.has("a1")).toBe(false);
+    expect(f.noteSeqs.get("n1")).toBe(9);
+    expect(f.evicted).toEqual([]);
+    expect(f.invalidated).toEqual([[notesTag("thr_cap")]]);
+    expect(f.warnings).toEqual(["linking ship asks for thr_cap: SQLITE_BUSY"]);
+  });
+
+  test("a pass that throws still runs the one an idle asked for during it", async () => {
+    const f = fixture();
+    f.faults.notesRead = 1;
+    f.release();
+    const link = createIdleLinker(f.deps as never, new AbortController().signal);
+    await Promise.all([link("thr_cap"), link("thr_cap")]);
+
+    expect(f.warnings).toEqual(["linking for thr_cap: SQLITE_BUSY"]);
+    expect(f.askSeqs.get("a1")).toBe(9);
+    expect(f.noteSeqs.get("n1")).toBe(9);
   });
 
   test("reads no timeline when nothing is unlinked", async () => {

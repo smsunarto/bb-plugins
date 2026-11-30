@@ -7,7 +7,7 @@ import {
   type NoteItem,
   type NoteKind,
 } from "../contract/queue.ts";
-import { notesTag } from "../contract/rpc.ts";
+import { asksTag, notesTag } from "../contract/rpc.ts";
 import { ASK_TEXT_MAX } from "./asks.ts";
 import { CREW_TASK_KEY } from "./crew.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
@@ -97,6 +97,7 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
     message_seq INTEGER,
     seen_at INTEGER,
     dismissed_at INTEGER,
+    -- Audit only: who took the note off the banner. Nothing reads it.
     dismissed_by TEXT CHECK (dismissed_by IN ('user', 'captain'))
   );
   CREATE INDEX IF NOT EXISTS notes_on_banner ON notes (captain_id, posted_at)
@@ -114,6 +115,10 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
     findOnBanner: db.prepare<[string, NoteKind, string | null, string, number, number], NoteRecord>(
       `SELECT * FROM notes WHERE captain_id = ? AND kind = ? AND task_key IS ? AND text = ?
          AND ${ON_BANNER} ORDER BY rowid DESC LIMIT 1`,
+    ),
+    openBlockers: db.prepare<[string], { count: number }>(
+      `SELECT COUNT(*) AS count FROM notes
+       WHERE captain_id = ? AND kind = 'blocker' AND dismissed_at IS NULL`,
     ),
     last: db.prepare<[], { last: number | null }>(
       "SELECT MAX(CAST(substr(id, 2) AS INTEGER)) AS last FROM notes",
@@ -142,6 +147,10 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
     /** This Captain's notes on the banner at `now`, oldest first. */
     onBannerOf(captainId: string, now: number): Note[] {
       return q.onBanner.all(captainId, ...windows(now)).map(toNote);
+    },
+    /** How many blockers are open on this Captain's banner; they never expire. */
+    openBlockerCount(captainId: string): number {
+      return q.openBlockers.get(captainId)?.count ?? 0;
     },
     /** Notes on the banner at `now` with no message decided yet, oldest first. */
     unlinkedOf(captainId: string, now: number): Note[] {
@@ -225,6 +234,15 @@ export function noteBlockers(draft: { text: string; taskKey: string | null }): B
 export type PostState = "posted" | "exists" | "updated";
 
 /**
+ * What a change to a note of this kind refreshes. A blocker also changes the
+ * Needs you count, which other plugins read under `asksTag`, so it refreshes
+ * that too; answers and results only refresh the banner's notes.
+ */
+function noteTags(captainId: string, kind: NoteKind): string[] {
+  return kind === "blocker" ? [notesTag(captainId), asksTag(captainId)] : [notesTag(captainId)];
+}
+
+/**
  * Post a note to the Captain's banner. A rerun with the kind, task and text of
  * a note still on the banner returns that note, and takes its new detail when
  * the detail changed (`updated`); once a note has expired or been dismissed,
@@ -245,7 +263,7 @@ export function postNote(
   if (existing !== null) {
     if (existing.detail === detail) return { note: existing, state: "exists" };
     deps.notes.setDetail(existing.id, detail);
-    deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
+    deps.bb.rpc.experimental_invalidate(noteTags(captainId, existing.kind));
     return { note: { ...existing, detail }, state: "updated" };
   }
   const note = deps.notes.post({
@@ -256,7 +274,7 @@ export function postNote(
     detail,
     postedAt: now,
   });
-  deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
+  deps.bb.rpc.experimental_invalidate(noteTags(captainId, note.kind));
   return { note, state: "posted" };
 }
 
@@ -279,14 +297,17 @@ export function dismissNote(
 ): { note: Note; changed: boolean } {
   const note = noteOrRefuse(deps.notes, captainId, address);
   const changed = deps.notes.dismiss(note.id, by, deps.now());
-  if (changed) deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
+  if (changed) deps.bb.rpc.experimental_invalidate(noteTags(captainId, note.kind));
   return { note: deps.notes.note(note.id) ?? note, changed };
 }
 
-/** Record the user's first sight of a note, which starts its seen expiry. */
+/**
+ * Record the user's first sight of a note, which starts its seen expiry.
+ * Blockers never expire, so their sight is not recorded.
+ */
 export function seeNote(deps: NoteDeps, captainId: string, address: string): Note {
   const note = noteOrRefuse(deps.notes, captainId, address);
-  if (deps.notes.see(note.id, deps.now())) {
+  if (note.kind !== "blocker" && deps.notes.see(note.id, deps.now())) {
     deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
   }
   return deps.notes.note(note.id) ?? note;

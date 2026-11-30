@@ -106,27 +106,39 @@ function SourceControlLinkItem({
   );
 }
 
+/** Where the link sits in its row: first, last after other content, or between controls. */
+export type ReviewLinkEdge = "start" | "end" | "inline";
+
+const EDGE_CLASS: Record<ReviewLinkEdge, string | undefined> = {
+  start: "-ml-1.5 max-sm:-ml-1",
+  end: "ml-auto -mr-1.5 max-sm:-mr-1",
+  inline: undefined,
+};
+
 /**
  * Jump to the Captain's message, or open the task when no message is known.
  * Ship asks label the jump `Jump to review`; banner notes pass their own label
- * and test id.
+ * and test id. `edge` pulls a link at the row's start or end flush with the
+ * text; an `inline` link keeps the row's gap on both sides.
  */
 export function ReviewLinkItem({
   review,
-  hasLeading,
+  edge,
   label = "Jump to review",
   testId = "ship-jump-to-review",
   title = "Jump to the Captain’s review message",
+  className,
   onClick,
 }: {
   review: ShipReviewLink;
-  hasLeading: boolean;
+  edge: ReviewLinkEdge;
   label?: string;
   testId?: string;
   title?: string;
+  className?: string;
   onClick?: () => void;
 }) {
-  const edgeClass = hasLeading ? "ml-auto -mr-1.5 max-sm:-mr-1" : "-ml-1.5 max-sm:-ml-1";
+  const edgeClass = cn(EDGE_CLASS[edge], className);
   if (review.kind === "message") {
     return (
       <UrlLink
@@ -204,7 +216,7 @@ export function ShipLinksCard({
       ) : null}
 
       {review !== null ? (
-        <ReviewLinkItem review={review} hasLeading={sourceControl !== null} />
+        <ReviewLinkItem review={review} edge={sourceControl !== null ? "end" : "start"} />
       ) : null}
     </div>
   );

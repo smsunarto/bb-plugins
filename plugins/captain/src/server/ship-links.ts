@@ -4,7 +4,7 @@
  * When a live Captain transitions to `idle` while one or more open ship asks
  * have `messageSeq === null`, reads BB's rendered thread timeline via
  * `bb.sdk.threads.timeline` — the same top-level visible rows `#msg=<seq>`
- * navigates against — and checks only the first completed Captain turn at or
+ * navigates against — once per idle (`idle-links.ts`), and checks only the first completed Captain turn at or
  * after `ask.askedAt`.
  *
  * - If no completed Captain turn has finished at/after `ask.askedAt` (e.g. a
@@ -16,8 +16,7 @@
  *   `MESSAGE_SEQ_NONE` (`-1`) so the ask permanently uses the task-page
  *   fallback and is never rescanned or relinked to a later unrelated turn.
  */
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { MESSAGE_SEQ_NONE, type Ask, type Store } from "./store.ts";
+import { MESSAGE_SEQ_NONE, type Ask } from "./store.ts";
 
 export type TimelineRowLike = {
   id: string;
@@ -50,13 +49,6 @@ export type CompletedTimelineTurn = {
   startedAt: number;
   completedAt: number;
   terminalMessage: TimelineTerminalMessage | null;
-};
-
-export type ShipAskPersistResult = {
-  /** Ask ids newly linked to a visible Captain message (`messageSeq >= 0`). */
-  linked: string[];
-  /** Ask ids permanently marked `MESSAGE_SEQ_NONE` (`-1`, task-page fallback). */
-  markedNone: string[];
 };
 
 function escapeRegExp(value: string): string {
@@ -355,47 +347,4 @@ export function resolveShipAskMessageFromTimeline(
     return message.seq;
   }
   return MESSAGE_SEQ_NONE;
-}
-
-/**
- * Resolves and persists `messageSeq` (or `MESSAGE_SEQ_NONE`) once for every
- * open, unlinked ship ask of `captainId` using `bb.sdk.threads.timeline`.
- */
-export async function resolveAndPersistShipAskMessages(
-  bb: Pick<BbPluginApi, "sdk">,
-  store: Pick<Store, "setAskMessageSeqOnce">,
-  captainId: string,
-  asks: readonly Pick<Ask, "id" | "taskKey" | "askedAt" | "messageSeq">[],
-  signal?: AbortSignal,
-): Promise<ShipAskPersistResult> {
-  const unlinked = asks.filter((ask) => ask.messageSeq === null);
-  const isAborted = () => signal?.aborted === true;
-  if (unlinked.length === 0 || isAborted()) {
-    return { linked: [], markedNone: [] };
-  }
-
-  let timeline: TimelineSnapshotLike;
-  try {
-    timeline = await bb.sdk.threads.timeline({
-      threadId: captainId,
-      includeNestedRows: "false",
-      signal,
-    });
-  } catch {
-    return { linked: [], markedNone: [] };
-  }
-  if (isAborted()) return { linked: [], markedNone: [] };
-
-  const completedTurns = extractCompletedTimelineTurns(timeline);
-  const linked: string[] = [];
-  const markedNone: string[] = [];
-  for (const ask of unlinked) {
-    const resolved = resolveShipAskMessageFromTimeline(timeline, ask, completedTurns);
-    if (resolved === null) continue;
-    if (store.setAskMessageSeqOnce(ask.id, resolved)) {
-      if (resolved >= 0) linked.push(ask.id);
-      else markedNone.push(ask.id);
-    }
-  }
-  return { linked, markedNone };
 }

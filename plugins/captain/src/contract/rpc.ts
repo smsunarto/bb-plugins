@@ -532,7 +532,8 @@ export const captainContract = defineRpcContract({
       "Count the Needs you items for each thread id that is a live Captain, as its banner counts them; 0 for any other thread.",
     input: z.object({ keys: z.array(z.string().min(1).max(200)).max(500) }).strict(),
     output: z.record(z.string(), z.number().int().nonnegative()),
-    keyTags: (captainId) => [asksTag(captainId), crewTag(captainId), notesTag(captainId)],
+    // Blocker notes count too; they refresh under asksTag (`server/notes.ts`).
+    keyTags: (captainId) => [asksTag(captainId), crewTag(captainId)],
   },
   /** Start a Captain as `bb captain new` does, with its first message from `first-turn`. */
   newCaptain: {
