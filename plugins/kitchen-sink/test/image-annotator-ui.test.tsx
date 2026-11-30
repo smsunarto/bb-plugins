@@ -8,15 +8,24 @@ const { AnnotatorOverlay } = await import("../src/app/image-annotator/Annotator.
 const { annotateRequest, annotateTarget, closeAnnotator, openAnnotator } =
   await import("../src/app/image-annotator/request.ts");
 const { COLOR_HEX } = await import("../src/app/image-annotator/model.ts");
+// The editor lazy-loads its canvas; load it up front so no test waits on the first import.
+await import("../src/app/image-annotator/Stage.tsx");
+const { Konva } = await import("konva/lib/Core");
+const { CanvasRenderingContext2D: CanvasContext } = await import("canvas");
+type Group = import("konva/lib/Group").Group;
+type KonvaShape = import("konva/lib/Shape").Shape;
+type KonvaRect = import("konva/lib/shapes/Rect").Rect;
+type KonvaCircle = import("konva/lib/shapes/Circle").Circle;
+type KonvaText = import("konva/lib/shapes/Text").Text;
 
 /** A 1×1 PNG; the stubbed bitmap reports it as 100×50 so client and image pixels match. */
 const SRC =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 const IMAGE = { width: 100, height: 50 };
 
-/** Where the stage's frame and SVG sit, and the pointer kind; tests that move them reset them after. */
+/** Where the stage's frame and image sit, and the pointer kind; tests that move them reset them after. */
 let frameSize = { ...IMAGE };
-let svgBox = { left: 0, top: 0, ...IMAGE };
+let stageBox = { left: 0, top: 0, ...IMAGE };
 let coarse = false;
 /** Text the PNG burn drew, with its baseline. */
 let burned: { text: string; y: number }[] = [];
@@ -37,7 +46,12 @@ beforeAll(() => {
     (window as unknown as Record<string, unknown>)["PointerEvent"] = PointerEvent;
     target["PointerEvent"] = PointerEvent;
   }
-  target["createImageBitmap"] = async () => ({ ...IMAGE, close() {} });
+  target["createImageBitmap"] = async () => {
+    const bitmap = document.createElement("canvas");
+    bitmap.width = IMAGE.width;
+    bitmap.height = IMAGE.height;
+    return Object.assign(bitmap, { close() {} });
+  };
   URL.createObjectURL = () => "blob:annotator";
   URL.revokeObjectURL = () => {};
   target["ResizeObserver"] = class {
@@ -64,23 +78,17 @@ beforeAll(() => {
   prototype["scrollIntoView"] = () => {};
   const rect = prototype["getBoundingClientRect"] as () => DOMRect;
   prototype["getBoundingClientRect"] = function (this: Element) {
-    return this.tagName.toLowerCase() === "svg" ? ({ ...svgBox } as DOMRect) : rect.call(this);
+    return this.hasAttribute("data-annotation-surface")
+      ? ({ ...stageBox } as DOMRect)
+      : rect.call(this);
   };
-  // jsdom has no canvas: a context that draws nothing and an encoder that yields a PNG blob.
-  const canvas = window.HTMLCanvasElement.prototype as unknown as Record<string, unknown>;
-  canvas["getContext"] = () =>
-    new Proxy(
-      {},
-      {
-        get: (_, key) =>
-          key === "fillText"
-            ? (text: string, _x: number, y: number) => burned.push({ text, y })
-            : () => {},
-        set: () => true,
-      },
-    );
-  canvas["toBlob"] = (done: (blob: Blob) => void) =>
-    done(new Blob([new Uint8Array([137, 80])], { type: "image/png" }));
+  // jsdom draws with the `canvas` package; record each line of text with its baseline on the canvas.
+  const fillText = CanvasContext.prototype.fillText;
+  CanvasContext.prototype.fillText = function (text: string, x: number, y: number) {
+    const { f, d } = this.getTransform();
+    burned.push({ text, y: f + d * y });
+    fillText.call(this, text, x, y);
+  };
 });
 
 afterEach(async () => {
@@ -90,7 +98,7 @@ afterEach(async () => {
   // Tests that seed history leave on their own entry; the next test starts on a fresh one.
   window.history.pushState(null, "", "/");
   frameSize = { ...IMAGE };
-  svgBox = { left: 0, top: 0, ...IMAGE };
+  stageBox = { left: 0, top: 0, ...IMAGE };
   coarse = false;
   burned = [];
 });
@@ -148,9 +156,9 @@ function render({
 async function openImage() {
   act(() => openAnnotator({ src: SRC, alt: "shot.png" }));
   return await waitFor(() => {
-    const svg = document.querySelector('svg[aria-label="Annotations"]');
-    if (!svg) throw new Error("annotator not ready");
-    return svg;
+    const stage = document.querySelector("[data-annotation-surface]");
+    if (!stage || !Konva.stages.length) throw new Error("annotator not ready");
+    return stage;
   });
 }
 
@@ -220,37 +228,54 @@ function seedThreadPage() {
   window.history.pushState({ key: "thread", idx: 1 }, "", "/thread");
 }
 const tool = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-/** The visible marks; each also has an invisible grab area drawn beneath all of them. */
-const shapes = (svg: Element) => svg.querySelectorAll("g[data-shape-id]");
-/** A rectangle mark's visible outline, the one stroked in a palette colour. */
-const outline = (root: ParentNode) =>
-  [...root.querySelectorAll("[data-shape-id] rect")].find((rect) =>
-    Object.values(COLOR_HEX).includes(rect.getAttribute("stroke") as never),
-  )!;
-/** A rectangle mark's invisible grab band along its edge. */
-const edgeBand = (root: ParentNode) => root.querySelector('[pointer-events="stroke"]')!;
-/** The pins' invisible grab rings, in pin order. */
-const pinRings = (root: ParentNode) => [...root.querySelectorAll('circle[fill="transparent"]')];
 /**
- * The grab area a press at an image point lands on, else the SVG itself: jsdom does no hit
- * testing, so this finds the topmost ring or edge band that covers the point.
+ * Checks focus is on `element`. A failed `expect` prints the elements it compares, and from them
+ * the editor's whole canvas scene, which takes seconds per failed poll; this prints a name instead.
  */
-function grabAt(svg: Element, point: { x: number; y: number }): Element {
-  const grabs = [...svg.querySelectorAll(":not(g)[data-shape-id]")].reverse();
-  const covers = (grab: Element) => {
-    const n = (name: string) => Number(grab.getAttribute(name));
-    if (grab.tagName === "circle")
-      return Math.hypot(point.x - n("cx"), point.y - n("cy")) <= n("r");
-    const reach = n("stroke-width") / 2;
-    const within = (inset: number) =>
-      point.x >= n("x") + inset &&
-      point.x <= n("x") + n("width") - inset &&
-      point.y >= n("y") + inset &&
-      point.y <= n("y") + n("height") - inset;
-    return within(-reach) && !within(reach);
-  };
-  return grabs.find(covers) ?? svg;
+function expectFocus(element: Element) {
+  const active = document.activeElement;
+  const name = active
+    ? `${active.tagName.toLowerCase()} ${active.getAttribute("aria-label") ?? ""}`.trim()
+    : "nothing";
+  expect(active === element ? "focused" : `focus is on ${name}`).toBe("focused");
 }
+/** The editor's canvas layer: every grab area, then every mark above them, then the drawing preview. */
+const layer = () => Konva.stages.at(-1)!.getLayers()[0]!;
+const groupsOf = (index: number) =>
+  (layer().getChildren()[index] as Group).getChildren() as Group[];
+/** The marks drawn, bottom to top. */
+const marks = () => groupsOf(1);
+/** The invisible grab areas, all beneath the marks: a rectangle's edge band and a pin's ring. */
+const grabAreas = () => groupsOf(0).flatMap((group) => group.getChildren() as KonvaShape[]);
+const ofKind = <T extends KonvaShape>(nodes: readonly KonvaShape[], kind: string) =>
+  nodes.filter((node) => node.getClassName() === kind) as T[];
+/** Every text the marks draw. */
+const drawnText = () =>
+  marks()
+    .flatMap((mark) => ofKind<KonvaText>(mark.getChildren() as KonvaShape[], "Text"))
+    .map((text) => text.text())
+    .join(" ");
+/** The rectangle mark as drawn, in image pixels. */
+function outline() {
+  for (const mark of marks()) {
+    const rect = ofKind<KonvaRect>(mark.getChildren() as KonvaShape[], "Rect").find((node) =>
+      Object.values(COLOR_HEX).includes(node.stroke() as never),
+    );
+    if (rect)
+      return {
+        x: mark.x(),
+        y: mark.y(),
+        width: rect.width(),
+        height: rect.height(),
+        stroke: rect.stroke(),
+      };
+  }
+  throw new Error("no rectangle drawn");
+}
+/** The width of a rectangle's grab band. */
+const edgeBand = () => ofKind<KonvaRect>(grabAreas(), "Rect")[0]!.hitStrokeWidth() as number;
+/** The pins' grab rings, in pin order. */
+const pinRings = () => ofKind<KonvaCircle>(grabAreas(), "Circle");
 
 test("the overlay offers Annotate only where there is a thread to send to", () => {
   const thread = render();
@@ -263,14 +288,14 @@ test("the overlay offers Annotate only where there is a thread to send to", () =
 
 test("Escape steps back, asks once, then discards every annotation", async () => {
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 20, y: 20 });
+  await press(stage, { x: 20, y: 20 });
   const comment = await screen.findByRole("textbox", { name: "Comment 1" });
-  await waitFor(() => expect(document.activeElement).toBe(comment));
+  await waitFor(() => expectFocus(comment));
 
   escape(); // leaves the field for the editor
-  expect(document.activeElement).toBe(editor());
+  expectFocus(editor());
   // Marked modal, so page-wide key handlers (vimium's Escape sequences) leave its keys alone.
   expect(editor().getAttribute("aria-modal")).toBe("true");
   escape(); // clears the selection
@@ -280,7 +305,7 @@ test("Escape steps back, asks once, then discards every annotation", async () =>
 
   // Drawing again withdraws the warning: the next Escape asks afresh.
   tool("Rectangle");
-  await press(svg, { x: 40, y: 10 }, { x: 80, y: 40 });
+  await press(stage, { x: 40, y: 10 }, { x: 80, y: 40 });
   expect(screen.queryByRole("alert")).toBeNull();
   escape(); // clears the new rectangle's selection
   escape(); // asks again
@@ -294,9 +319,9 @@ test("Escape steps back, asks once, then discards every annotation", async () =>
 
 test("Cancel discards without writing anything", async () => {
   const { slot } = render({ upload: () => Promise.reject(new Error("must not upload")) });
-  const svg = await openImage();
-  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
-  expect(shapes(svg)).toHaveLength(1);
+  const stage = await openImage();
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
+  expect(marks()).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(annotateRequest()).toBeNull());
   expect(slot.inspection.sdkCalls).toEqual([]);
@@ -305,101 +330,103 @@ test("Cancel discards without writing anything", async () => {
 
 test("rectangles and text can be moved, recoloured, deleted and undone", async () => {
   render();
-  const svg = await openImage();
-  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
+  const stage = await openImage();
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
   tool("Text");
-  await press(svg, { x: 70, y: 5 });
+  await press(stage, { x: 70, y: 5 });
   fireEvent.change(await screen.findByDisplayValue("Text"), { target: { value: "Too dark" } });
-  expect(svg.textContent).toContain("Too dark");
-  expect(shapes(svg)).toHaveLength(2);
+  expect(drawnText()).toContain("Too dark");
+  expect(marks()).toHaveLength(2);
 
   tool("Select and move");
-  const box = () => outline(svg);
-  await press(box(), { x: 10, y: 10 }, { x: 30, y: 15 });
-  expect(box().getAttribute("x")).toBe("30");
+  const box = outline;
+  // The text wraps across the image's top, over the rectangle; its lower edges are clear of it.
+  await press(stage, { x: 60, y: 38 }, { x: 80, y: 43 });
+  expect(box().x).toBe(30);
   // Dragged far off the image, it stops at the edge.
-  await press(box(), { x: 30, y: 15 }, { x: 500, y: 15 });
-  expect(box().getAttribute("x")).toBe(String(IMAGE.width - 50));
+  await press(stage, { x: 55, y: 45 }, { x: 525, y: 45 });
+  expect(box().x).toBe(IMAGE.width - 50);
 
   // With the next mark set to blue, the swatches still show the selected red mark's colour.
   const blue = screen.getByRole("radio", { name: "Blue" });
-  await press(svg, { x: 10, y: 45 }); // empty: deselects
+  await press(stage, { x: 10, y: 45 }); // empty: deselects
   fireEvent.click(blue);
-  await press(box(), { x: 50, y: 15 }); // selects the rectangle
+  await press(stage, { x: 50, y: 45 }); // selects the rectangle
   expect(screen.getByRole("radio", { name: "Red" })).toHaveProperty("checked", true);
   expect(blue).toHaveProperty("checked", false);
   fireEvent.click(blue); // recolours it
-  expect(box().getAttribute("stroke")).toBe(COLOR_HEX.blue);
+  expect(box().stroke).toBe(COLOR_HEX.blue);
 
   fireEvent.click(screen.getByRole("button", { name: "Delete selected" }));
-  expect(shapes(svg)).toHaveLength(1);
+  expect(marks()).toHaveLength(1);
   tool("Undo");
-  expect(shapes(svg)).toHaveLength(2);
+  expect(marks()).toHaveLength(2);
   tool("Undo"); // the recolour
-  expect(box().getAttribute("stroke")).toBe(COLOR_HEX.red);
+  expect(box().stroke).toBe(COLOR_HEX.red);
   tool("Undo"); // the second move
-  expect(box().getAttribute("x")).toBe("30");
+  expect(box().x).toBe(30);
   tool("Redo");
-  expect(box().getAttribute("x")).toBe(String(IMAGE.width - 50));
-  expect(svg.textContent).toContain("Too dark");
+  expect(box().x).toBe(IMAGE.width - 50);
+  expect(drawnText()).toContain("Too dark");
 });
 
 test("a second finger neither moves nor ends the first finger's drawing", async () => {
   render();
-  const svg = await openImage();
-  fireEvent.pointerDown(svg, at({ x: 10, y: 10 }, 1));
-  fireEvent.pointerDown(svg, at({ x: 90, y: 45 }, 2));
-  fireEvent.pointerMove(svg, at({ x: 90, y: 45 }, 2));
-  fireEvent.pointerUp(svg, at({ x: 90, y: 45 }, 2));
-  fireEvent.pointerCancel(svg, at({ x: 90, y: 45 }, 2));
-  expect(shapes(svg)).toHaveLength(0);
-  fireEvent.pointerMove(svg, at({ x: 40, y: 30 }, 1));
-  fireEvent.pointerUp(svg, at({ x: 40, y: 30 }, 1));
-  expect(shapes(svg)).toHaveLength(1);
-  const drawn = outline(svg);
-  expect([drawn.getAttribute("width"), drawn.getAttribute("height")]).toEqual(["30", "20"]);
+  const stage = await openImage();
+  fireEvent.pointerDown(stage, at({ x: 10, y: 10 }, 1));
+  fireEvent.pointerDown(stage, at({ x: 90, y: 45 }, 2));
+  fireEvent.pointerMove(stage, at({ x: 90, y: 45 }, 2));
+  fireEvent.pointerUp(stage, at({ x: 90, y: 45 }, 2));
+  fireEvent.pointerCancel(stage, at({ x: 90, y: 45 }, 2));
+  expect(marks()).toHaveLength(0);
+  fireEvent.pointerMove(stage, at({ x: 40, y: 30 }, 1));
+  fireEvent.pointerUp(stage, at({ x: 40, y: 30 }, 1));
+  expect(marks()).toHaveLength(1);
+  const drawn = outline();
+  expect([drawn.width, drawn.height]).toEqual([30, 20]);
 });
 
 test("a finger's press leaves the field for the editor, so its shortcuts still work", async () => {
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 20, y: 20 });
+  await press(stage, { x: 20, y: 20 });
   const comment = await screen.findByRole("textbox", { name: "Comment 1" });
-  await waitFor(() => expect(document.activeElement).toBe(comment));
+  await waitFor(() => expectFocus(comment));
 
   tool("Rectangle");
   const touch = (point: { x: number; y: number }) => ({ ...at(point), pointerType: "touch" });
-  fireEvent.pointerDown(svg, touch({ x: 40, y: 10 }));
-  expect(document.activeElement).toBe(editor());
-  fireEvent.pointerMove(svg, touch({ x: 80, y: 40 }));
-  fireEvent.pointerUp(svg, touch({ x: 80, y: 40 }));
+  // Clear of the pin's grab ring, so the press draws rather than moves the pin.
+  fireEvent.pointerDown(stage, touch({ x: 45, y: 10 }));
+  expectFocus(editor());
+  fireEvent.pointerMove(stage, touch({ x: 80, y: 40 }));
+  fireEvent.pointerUp(stage, touch({ x: 80, y: 40 }));
   await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
-  expect(shapes(svg)).toHaveLength(2);
-  expect(document.activeElement).toBe(editor());
+  expect(marks()).toHaveLength(2);
+  expectFocus(editor());
 
   fireEvent.keyDown(document.activeElement!, { key: "z", ctrlKey: true });
-  expect(shapes(svg)).toHaveLength(1);
+  expect(marks()).toHaveLength(1);
 });
 
 test("a press outside the editor keeps it open", async () => {
   render();
-  const svg = await openImage();
-  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
+  const stage = await openImage();
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
   // Radix dismisses on the click that follows a press outside.
   fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
   fireEvent.pointerUp(document.body, { button: 0, pointerType: "mouse" });
   fireEvent.click(document.body);
   await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
   expect(annotateRequest()).not.toBeNull();
-  expect(shapes(svg)).toHaveLength(1);
+  expect(marks()).toHaveLength(1);
 });
 
 test("typing is kept when the next press goes to the image or a button, with no blur first", async () => {
   const { slot } = render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 20, y: 20 });
+  await press(stage, { x: 20, y: 20 });
   tool("Rectangle");
   const comment = () => screen.getByRole("textbox", { name: "Comment 1" });
   fireEvent.change(await screen.findByRole("textbox", { name: "Comment 1" }), {
@@ -407,10 +434,10 @@ test("typing is kept when the next press goes to the image or a button, with no 
   });
   // A press on the image while the field stays mounted and focused: the typing becomes its own
   // undo step, before the rectangle, so undoing the rectangle keeps it.
-  await press(svg, { x: 40, y: 5 }, { x: 90, y: 30 });
-  expect(shapes(svg)).toHaveLength(2);
-  fireEvent.keyDown(svg, { key: "z", ctrlKey: true });
-  expect(shapes(svg)).toHaveLength(1);
+  await press(stage, { x: 40, y: 5 }, { x: 90, y: 30 });
+  expect(marks()).toHaveLength(2);
+  fireEvent.keyDown(stage, { key: "z", ctrlKey: true });
+  expect(marks()).toHaveLength(1);
   expect(comment()).toHaveProperty("value", "Button is cut off");
 
   fireEvent.change(comment(), { target: { value: "Button is cut off on phones" } });
@@ -434,8 +461,8 @@ test("typing is kept when the next press goes to the image or a button, with no 
 test("Cancel during an add leaves the draft alone, and a late finish can't close the next image", async () => {
   let finish!: (value: unknown) => void;
   const { slot } = render({ upload: () => new Promise((resolve) => (finish = resolve)) });
-  const svg = await openImage();
-  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
+  const stage = await openImage();
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
   fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
   await waitFor(() => expect(finish).toBeDefined());
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -454,31 +481,26 @@ test("Cancel during an add leaves the draft alone, and a late finish can't close
 
 test("a drag keeps following the pointer when the layout moves the image mid-gesture", async () => {
   render();
-  const svg = await openImage();
-  fireEvent.pointerDown(svg, at({ x: 10, y: 10 }));
+  const stage = await openImage();
+  fireEvent.pointerDown(stage, at({ x: 10, y: 10 }));
   // As when a press leaves a field and the page reflows: the image is now 20px lower and half as big.
-  svgBox = { left: 0, top: 20, width: IMAGE.width / 2, height: IMAGE.height / 2 };
-  fireEvent.pointerMove(svg, at({ x: 30, y: 40 }));
-  fireEvent.pointerUp(svg, at({ x: 30, y: 40 }));
+  stageBox = { left: 0, top: 20, width: IMAGE.width / 2, height: IMAGE.height / 2 };
+  fireEvent.pointerMove(stage, at({ x: 30, y: 40 }));
+  fireEvent.pointerUp(stage, at({ x: 30, y: 40 }));
   // The far corner is under the pointer: client (30, 40) is image (60, 40) in the new layout.
-  const drawn = outline(svg);
-  expect(["x", "y", "width", "height"].map((name) => drawn.getAttribute(name))).toEqual([
-    "10",
-    "10",
-    "50",
-    "30",
-  ]);
+  const { x, y, width, height } = outline();
+  expect([x, y, width, height]).toEqual([10, 10, 50, 30]);
 });
 
 test("Escape in a field hands keys back to the editor: undo works and what is sent is what is shown", async () => {
   const { slot } = render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 20, y: 20 });
+  await press(stage, { x: 20, y: 20 });
   const comment = await screen.findByRole("textbox", { name: "Comment 1" });
   fireEvent.change(comment, { target: { value: "yellow-pin extra words" } });
   fireEvent.keyDown(comment, { key: "Escape" });
-  expect(document.activeElement).toBe(editor());
+  expectFocus(editor());
   fireEvent.keyDown(document.activeElement!, { key: "z", ctrlKey: true });
   expect(screen.getByRole("textbox", { name: "Comment 1" })).toHaveProperty("value", "");
   fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
@@ -489,114 +511,111 @@ test("Escape in a field hands keys back to the editor: undo works and what is se
 test("on a touch screen, Select makes marks finger-sized; drawing tools still place marks", async () => {
   coarse = true;
   frameSize = { width: IMAGE.width / 2, height: IMAGE.height / 2 };
-  svgBox = { left: 0, top: 0, ...frameSize };
+  stageBox = { left: 0, top: 0, ...frameSize };
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   // Image pixels are twice the client pixels here. Pin 1 at (30,26), then a rectangle around it,
   // (4,4)–(96,48), drawn after it. Each new pin opens the text box; Done closes it.
   tool("Numbered comment");
-  await press(svg, { x: 15, y: 13 });
+  await press(stage, { x: 15, y: 13 });
   done();
   expect(textBox()).toBeNull();
   tool("Rectangle");
-  await press(svg, { x: 2, y: 2 }, { x: 48, y: 24 });
-  expect(shapes(svg)).toHaveLength(2);
+  await press(stage, { x: 2, y: 2 }, { x: 48, y: 24 });
+  expect(marks()).toHaveLength(2);
 
   // With the comment tool, a tap inside the rectangle places pin 2; the rectangle stays put.
   tool("Numbered comment");
-  await press(grabAt(svg, { x: 66, y: 26 }), { x: 33, y: 13 });
-  expect(shapes(svg)).toHaveLength(3);
+  await press(stage, { x: 33, y: 13 });
+  expect(marks()).toHaveLength(3);
   done();
   expect(textBox()).toBeNull();
-  expect(outline(svg).getAttribute("x")).toBe("4");
-  expect(Number(edgeBand(svg).getAttribute("stroke-width"))).toBeLessThan(44);
+  expect(outline().x).toBe(4);
+  expect(edgeBand()).toBeLessThan(44);
 
   // Under Select, 44 CSS pixels: 88 image pixels at half size.
   tool("Select and move");
-  expect(Number(edgeBand(svg).getAttribute("stroke-width"))).toBe(88);
-  expect(pinRings(svg).map((ring) => Number(ring.getAttribute("r")))).toEqual([44, 44]);
+  expect(edgeBand()).toBe(88);
+  expect(pinRings().map((ring) => ring.radius())).toEqual([44, 44]);
   // Pin 1's badge sits inside the rectangle's band and pin 2's ring; a press on it moves pin 1.
-  // (jsdom does no hit testing; the browser check covers that the badge is on top.)
-  const badge = [...svg.querySelectorAll("g[data-shape-id] circle")].find(
-    (circle) => circle.getAttribute("cx") === "30" && circle.getAttribute("fill") !== "none",
-  )!;
-  await press(badge, { x: 15, y: 13 }, { x: 20, y: 13 });
-  expect(outline(svg).getAttribute("x")).toBe("4");
-  expect(pinRings(svg).map((ring) => ring.getAttribute("cx"))).toEqual(["40", "66"]);
+  await press(stage, { x: 15, y: 13 }, { x: 20, y: 13 });
+  expect(outline().x).toBe(4);
+  expect(pinRings().map((ring) => ring.getParent()!.x())).toEqual([40, 66]);
 });
 
 test("with a mouse, Select keeps marks their drawn size", async () => {
   frameSize = { width: IMAGE.width / 2, height: IMAGE.height / 2 };
-  svgBox = { left: 0, top: 0, ...frameSize };
+  stageBox = { left: 0, top: 0, ...frameSize };
   render();
-  const svg = await openImage();
-  fireEvent.pointerDown(svg, at({ x: 5, y: 5 }));
-  fireEvent.pointerMove(svg, at({ x: 30, y: 20 }));
-  fireEvent.pointerUp(svg, at({ x: 30, y: 20 }));
+  const stage = await openImage();
+  fireEvent.pointerDown(stage, at({ x: 5, y: 5 }));
+  fireEvent.pointerMove(stage, at({ x: 30, y: 20 }));
+  fireEvent.pointerUp(stage, at({ x: 30, y: 20 }));
   tool("Select and move");
-  expect(Number(edgeBand(svg).getAttribute("stroke-width"))).toBeLessThan(44);
+  expect(edgeBand()).toBeLessThan(44);
 });
 
 test("a focused swatch isn't typing: Delete still removes the selected mark", async () => {
   render();
-  const svg = await openImage();
-  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
+  const stage = await openImage();
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
   const blue = screen.getByRole("radio", { name: "Blue" });
   blue.focus();
   fireEvent.keyDown(blue, { key: "Delete" });
-  expect(shapes(svg)).toHaveLength(0);
+  expect(marks()).toHaveLength(0);
 });
 
 test("text typed and sent without a blur is burned inside the image", async () => {
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Text");
-  await press(svg, { x: 5, y: 30 });
+  await press(stage, { x: 5, y: 30 });
   fireEvent.change(await screen.findByDisplayValue("Text"), {
     target: { value: "one\ntwo" },
   });
+  // While typing, the editor shows the text where it was placed; from Add on, inside the image.
+  burned = [];
   fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
   await waitFor(() => expect(annotateRequest()).toBeNull());
   // Two 25px lines fill the 50px image only from its top; left at y 30, the second would fall off it.
+  // The editor's canvas draws the lines too, at the same place: the burn draws what was shown.
   const lines = burned.filter(({ text }) => text === "one" || text === "two");
-  expect(lines.map(({ text }) => text)).toEqual(["one", "two"]);
+  expect(new Set(lines.map(({ text }) => text))).toEqual(new Set(["one", "two"]));
   for (const { y } of lines) expect(y).toBeLessThanOrEqual(IMAGE.height);
 });
 
 test("marks draw rectangles, then text, then pins, over every grab area", async () => {
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 90, y: 10 });
+  await press(stage, { x: 90, y: 10 });
   tool("Text");
-  await press(svg, { x: 5, y: 5 });
+  await press(stage, { x: 5, y: 5 });
   tool("Rectangle");
-  await press(svg, { x: 30, y: 25 }, { x: 70, y: 45 });
-  const children = [...svg.children];
-  const marks = children.filter((child) => child.matches("g[data-shape-id]"));
-  const grabs = children.filter((child) => child.matches(":not(g)[data-shape-id]"));
-  expect(grabs.length).toBe(2);
-  const firstMark = children.indexOf(marks[0]!);
-  for (const grab of grabs) expect(children.indexOf(grab)).toBeLessThan(firstMark);
-  const kinds = marks.map((mark) =>
-    mark.querySelector("circle") ? "pin" : mark.querySelector("text") ? "text" : "rect",
-  );
+  await press(stage, { x: 50, y: 38 }, { x: 95, y: 48 });
+  const [grabs, drawn] = layer().getChildren();
+  expect(grabs!.zIndex()).toBeLessThan(drawn!.zIndex());
+  expect(grabAreas().map((grab) => grab.getClassName())).toEqual(["Rect", "Circle"]);
+  const kinds = marks().map((mark) => {
+    const nodes = mark.getChildren() as KonvaShape[];
+    return ofKind(nodes, "Circle").length ? "pin" : ofKind(nodes, "Text").length ? "text" : "rect";
+  });
   expect(kinds).toEqual(["rect", "text", "pin"]);
 });
 
 test("on a phone, a new pin opens the text box; Done saves the comment as one step", async () => {
   coarse = true;
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 20, y: 20 });
+  await press(stage, { x: 20, y: 20 });
   const box = await screen.findByRole("dialog", { name: "Edit Comment 1" });
   const field = box.querySelector("textarea")!;
-  await waitFor(() => expect(document.activeElement).toBe(field));
+  await waitFor(() => expectFocus(field));
   // The editor behind the box takes no taps or focus while it is open.
   for (const name of ["Add to composer", "Rectangle"])
     expect(screen.getByRole("button", { name }).closest("[inert]")).not.toBeNull();
-  expect(svg.closest("[inert]")).not.toBeNull();
+  expect(stage.closest("[inert]")).not.toBeNull();
   fireEvent.change(field, { target: { value: "Button is cut off" } });
   // A new mark's box has no field to go back to, so the editor takes focus, a frame later: in
   // the frame Done closes the box, the editor behind it is still inert.
@@ -616,7 +635,7 @@ test("on a phone, a new pin opens the text box; Done saves the comment as one st
   expect(comment).toHaveProperty("value", "Button is cut off");
   // The sheet's field only shows the text, so no keyboard rises over the image.
   expect(comment).toHaveProperty("readOnly", true);
-  expect(document.activeElement).toBe(editor());
+  expectFocus(editor());
   // Done with nothing changed adds no step. A box opened right after Done stays open.
   fireEvent.click(comment);
   await screen.findByRole("dialog", { name: "Edit Comment 1" });
@@ -629,15 +648,15 @@ test("on a phone, a new pin opens the text box; Done saves the comment as one st
   // Done was one step: undo empties the comment and keeps the pin.
   fireEvent.keyDown(editor(), { key: "z", ctrlKey: true });
   expect(comment).toHaveProperty("value", "");
-  expect(shapes(svg)).toHaveLength(1);
+  expect(marks()).toHaveLength(1);
 });
 
 test("on a phone, tapping a field opens it; Cancel, Escape and back discard only that edit", async () => {
   coarse = true;
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 20, y: 20 });
+  await press(stage, { x: 20, y: 20 });
   const first = await screen.findByRole("dialog", { name: "Edit Comment 1" });
   fireEvent.change(first.querySelector("textarea")!, { target: { value: "Kept" } });
   fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
@@ -663,7 +682,7 @@ test("on a phone, tapping a field opens it; Cancel, Escape and back discard only
       focus.restore();
     }
     expect(comment).toHaveProperty("value", "Kept");
-    expect(document.activeElement).toBe(comment);
+    expectFocus(comment);
   };
   await discardWith(() =>
     fireEvent.click(within(textBox()!).getByRole("button", { name: "Cancel" })),
@@ -676,7 +695,7 @@ test("on a phone, tapping a field opens it; Cancel, Escape and back discard only
   });
   // The editor stays open, its work intact.
   expect(annotateRequest()).not.toBeNull();
-  expect(shapes(svg)).toHaveLength(1);
+  expect(marks()).toHaveLength(1);
   // Closing the editor gives back the history entry the text box took.
   fireEvent.click(comment);
   await screen.findByRole("dialog", { name: "Edit Comment 1" });
@@ -689,16 +708,16 @@ test("on a phone, tapping a field opens it; Cancel, Escape and back discard only
 test("on a phone, the prompt and a new text mark are typed in the text box", async () => {
   coarse = true;
   const { slot } = render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Text");
-  await press(svg, { x: 5, y: 5 });
+  await press(stage, { x: 5, y: 5 });
   const box = await screen.findByRole("dialog", { name: "Edit Text" });
   const textField = box.querySelector("textarea")!;
   // "Text" is selected, so typing replaces it.
   await waitFor(() => expect([textField.selectionStart, textField.selectionEnd]).toEqual([0, 4]));
   fireEvent.change(textField, { target: { value: "Too dark" } });
   fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
-  expect(svg.textContent).toContain("Too dark");
+  expect(drawnText()).toContain("Too dark");
 
   const prompt = screen.getByRole("textbox", { name: "Prompt" });
   fireEvent.click(prompt);
@@ -706,7 +725,7 @@ test("on a phone, the prompt and a new text mark are typed in the text box", asy
   fireEvent.change(promptBox.querySelector("textarea")!, { target: { value: "Fix it" } });
   fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
   expect(prompt).toHaveProperty("value", "Fix it");
-  await waitFor(() => expect(document.activeElement).toBe(prompt));
+  await waitFor(() => expectFocus(prompt));
 
   fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
   await waitFor(() => expect(annotateRequest()).toBeNull());
@@ -715,9 +734,9 @@ test("on a phone, the prompt and a new text mark are typed in the text box", asy
 
 test("with a mouse, fields stay editable in place and no text box opens", async () => {
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 20, y: 20 });
+  await press(stage, { x: 20, y: 20 });
   const comment = screen.getByRole("textbox", { name: "Comment 1" });
   expect(comment).toHaveProperty("readOnly", false);
   fireEvent.click(comment);
@@ -728,9 +747,9 @@ test("on a phone, back after Done asks once, then closes the editor and stays on
   coarse = true;
   seedThreadPage();
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 20, y: 20 });
+  await press(stage, { x: 20, y: 20 });
   done();
   // The editor keeps the box's entry, a copy of the router's state with its mark.
   expect(window.history.state).toEqual({ key: "thread", idx: 1, ksAnnotatorTextBox: true });
@@ -762,9 +781,9 @@ test("on a phone, back in the box closes only the box; the next back reaches the
   coarse = true;
   seedThreadPage();
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 20, y: 20 });
+  await press(stage, { x: 20, y: 20 });
   await goBack();
   expect(textBox()).toBeNull();
   expect(window.history.state?.ksAnnotatorTextBox).toBe(true);
@@ -804,9 +823,9 @@ test("the back an editor gives as it closes can't close the next one", async () 
 test("on a phone, fields say they open the editor, and open from the keyboard too", async () => {
   coarse = true;
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Numbered comment");
-  await press(svg, { x: 20, y: 20 });
+  await press(stage, { x: 20, y: 20 });
   expect(within(textBox()!).getByRole("textbox")).toHaveProperty("maxLength", 500);
   done();
   const comment = screen.getByRole("textbox", { name: "Comment 1" });
@@ -821,7 +840,7 @@ test("on a phone, fields say they open the editor, and open from the keyboard to
 
   // Focusing a comment selects its pin, so Delete removes it.
   tool("Select and move");
-  await press(svg, { x: 90, y: 45 }); // empty: deselects
+  await press(stage, { x: 90, y: 45 }); // empty: deselects
   expect(screen.getByRole("button", { name: "Delete selected" })).toHaveProperty("disabled", true);
   act(() => comment.focus());
   expect(screen.getByRole("button", { name: "Delete selected" })).toHaveProperty("disabled", false);
@@ -838,30 +857,31 @@ test("on a phone, fields say they open the editor, and open from the keyboard to
 test("on a phone, Done on emptied text removes the mark; Done keeps text inside the image", async () => {
   coarse = true;
   render();
-  const svg = await openImage();
+  const stage = await openImage();
   tool("Text");
-  await press(svg, { x: 5, y: 30 });
+  await press(stage, { x: 5, y: 30 });
   const field = within(textBox()!).getByRole("textbox");
   expect(field).toHaveProperty("maxLength", 200);
   fireEvent.change(field, { target: { value: "" } });
   done();
-  expect(shapes(svg)).toHaveLength(0);
+  expect(marks()).toHaveLength(0);
 
-  await press(svg, { x: 5, y: 30 });
+  await press(stage, { x: 5, y: 30 });
   fireEvent.change(within(textBox()!).getByRole("textbox"), { target: { value: "one\ntwo" } });
   done();
   // Two 25px lines fill the 50px image only from its top; left at y 30, the second falls off it.
-  const baselines = [...svg.querySelectorAll("text")].map((line) => Number(line.getAttribute("y")));
-  expect(baselines).toHaveLength(2);
-  for (const y of baselines) expect(y).toBeLessThanOrEqual(IMAGE.height);
+  const [mark] = marks();
+  const [text] = ofKind<KonvaText>(mark!.getChildren() as KonvaShape[], "Text");
+  expect(text!.text().split("\n")).toHaveLength(2);
+  expect(mark!.y() + text!.height()).toBeLessThanOrEqual(IMAGE.height);
 });
 
 test("on a touch screen, Escape's warning names Escape, and Escape never leaves the thread", async () => {
   coarse = true;
   seedThreadPage();
   render();
-  const svg = await openImage();
-  await press(svg, { x: 10, y: 10 }, { x: 60, y: 40 });
+  const stage = await openImage();
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
   escape(); // clears the selection
   escape(); // asks before discarding
   // No text box took a history entry, so back would leave the thread: the warning must not say it.

@@ -9,9 +9,9 @@ import type {
   ComposerDraftReplacement,
   ComposerDraftSnapshot,
 } from "@get-bb/plugin-sdk/app";
+import type { burnPng } from "./marks.ts";
 import type { Shape, Size } from "./model.ts";
 import { annotatedFilename, describeAnnotation } from "./prompt.ts";
-import { burnPng } from "./render-png.ts";
 
 /** The draft operations the composer handle offers. */
 export interface DraftTarget {
@@ -55,7 +55,8 @@ export function appendToDraft(
 /** Resolves true once the draft holds the image, false when `signal` aborted first. */
 export async function sendAnnotation(args: SendAnnotationArgs): Promise<boolean> {
   const { signal } = args;
-  const burn = args.burn ?? burnPng;
+  // The renderer loads with the editor; this only waits if Add comes first.
+  const burn = args.burn ?? (await import("./marks.ts")).burnPng;
   const filename = annotatedFilename(args.name);
   const [png, projectId] = await Promise.all([burn(args.source, args.shapes), args.projectId()]);
   if (signal.aborted) return false;

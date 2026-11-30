@@ -64,6 +64,7 @@
     "@tanstack/react-query": "^5.101.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "konva": "^10.11.0",
     "tailwind-merge": "^3.7.0",
     "zod": "^4.4.3"
   },
@@ -79,6 +80,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "bun-types": "^1.4.0",
+    "canvas": "^3",
     "jsdom": "25.0.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",

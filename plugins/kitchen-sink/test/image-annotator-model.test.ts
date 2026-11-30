@@ -19,7 +19,7 @@ import {
   type PinShape,
   type Shape,
 } from "../src/app/image-annotator/model.ts";
-import { finishGesture } from "../src/app/image-annotator/Stage.tsx";
+import { finishGesture } from "../src/app/image-annotator/gesture.ts";
 import {
   ImageSourceError,
   loadImageBlob,

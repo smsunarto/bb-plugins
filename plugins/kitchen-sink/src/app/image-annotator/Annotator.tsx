@@ -7,7 +7,15 @@ import {
   useSidebarSplitLayout,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import { Button } from "@bb-plugins/ui/button";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
@@ -16,7 +24,6 @@ import { Spinner } from "@bb-plugins/ui/spinner";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { clampShape } from "./model.ts";
 import { imageName } from "./prompt.ts";
-import { canvasMeasure } from "./render-png.ts";
 import {
   annotateRequest,
   closeAnnotator,
@@ -24,9 +31,9 @@ import {
   subscribeAnnotateRequest,
   type AnnotateRequest,
 } from "./request.ts";
+import { canvasMeasure } from "./raster.ts";
 import { sendAnnotation } from "./send.ts";
 import { AnnotatorSidebar } from "./sidebar.tsx";
-import { Stage } from "./Stage.tsx";
 import { handleEditorBack, TextBox } from "./TextBox.tsx";
 import { Toolbar } from "./toolbar.tsx";
 import {
@@ -38,6 +45,13 @@ import {
   type Editor,
   type Loaded,
 } from "./use-editor.ts";
+
+/**
+ * The canvas editor, with Konva, loads on the first open rather than with bb:
+ * the editor starts fetching it while the image loads.
+ */
+const loadStage = () => import("./Stage.tsx");
+const Stage = lazy(loadStage);
 
 type ThreadComposer = PluginComposerApi & { scope: { kind: "thread"; threadId: string } };
 
@@ -91,6 +105,8 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
   const projectOf = useProjectOf();
   const scope = usePortalScopeProps();
   const loaded = useImage(request.src);
+  // The editor's canvas loads alongside the image, so it is ready when the image is.
+  useEffect(() => void loadStage(), []);
   const editor = useEditor(loaded.state === "ready" ? loaded.image : null);
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState<AbortController | null>(null);
@@ -268,25 +284,26 @@ function StageArea({ loaded, alt, editor }: { loaded: Loaded; alt: string; edito
       </div>
     );
   }
-  if (loaded.state === "loading") {
-    return (
-      <output className="m-auto flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
-        <Spinner />
-        Loading image…
-      </output>
-    );
-  }
+  const loading = (
+    <output className="m-auto flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+      <Spinner />
+      Loading image…
+    </output>
+  );
+  if (loaded.state === "loading") return loading;
   return (
-    <Stage
-      url={loaded.url}
-      image={loaded.image}
-      alt={alt}
-      shapes={editor.shapes}
-      selectedId={editor.selected?.id ?? null}
-      tool={editor.tool}
-      color={editor.color}
-      onIntent={editor.onIntent}
-    />
+    <Suspense fallback={loading}>
+      <Stage
+        url={loaded.url}
+        image={loaded.image}
+        alt={alt}
+        shapes={editor.shapes}
+        selectedId={editor.selected?.id ?? null}
+        tool={editor.tool}
+        color={editor.color}
+        onIntent={editor.onIntent}
+      />
+    </Suspense>
   );
 }
 

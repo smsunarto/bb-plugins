@@ -7,7 +7,7 @@
  * it is part of their message, not an instruction to the agent.
  */
 
-import { outputScale } from "./render-png.ts";
+import { outputScale } from "./raster.ts";
 import { pinsOf, type Shape, type Size } from "./model.ts";
 
 const MAX_NAME_LENGTH = 60;

@@ -1,9 +1,9 @@
 /**
  * The annotation document: shapes drawn over one image, and the undo history.
  *
- * Every coordinate is in the image's natural pixels, so the editor (an SVG
- * whose viewBox is the image size) and the PNG burn draw the same thing, and
- * the positions listed for the agent are exact. Pin numbers are not stored:
+ * Every coordinate is in the image's natural pixels, so the editor (a canvas
+ * scaled to fit) and the PNG burn draw the same thing, and the positions
+ * listed for the agent are exact. Pin numbers are not stored:
  * a pin's number is its place among the pins, so deleting one renumbers the
  * rest. The original image is never part of this state.
  */
@@ -36,7 +36,7 @@ export const COLOR_LABEL: Readonly<Record<ColorId, string>> = {
 export const PIN_RING = "#ffffff";
 
 /** The dark halo under every mark, in the editor and the PNG. */
-export const HALO = { color: "#000000", opacity: 0.5 } as const;
+export const HALO = "rgba(0, 0, 0, 0.5)";
 
 const DARK_INK = "#111111";
 const LIGHT_INK = "#ffffff";
@@ -113,8 +113,6 @@ export function metrics({ width, height }: Size) {
 }
 
 export const TEXT_LINE_HEIGHT = 1.25;
-/** The text's baseline below its line's top, as a share of the font size: the same in SVG and canvas. */
-export const TEXT_ASCENT = 0.8;
 export const FONT_FAMILY = "ui-sans-serif, system-ui, sans-serif";
 export const textFont = (fontSize: number) => `600 ${fontSize}px ${FONT_FAMILY}`;
 export const haloWidth = (fontSize: number) => Math.max(2, fontSize / 8);

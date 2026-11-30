@@ -1,3 +1,8 @@
+import { Konva } from "konva/lib/Core";
+import type { Group } from "konva/lib/Group";
+import type { Layer } from "konva/lib/Layer";
+import { Rect } from "konva/lib/shapes/Rect";
+import type { Stage as KonvaStage } from "konva/lib/Stage";
 import {
   memo,
   useEffect,
@@ -7,74 +12,21 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { finishGesture, type Gesture, type StageIntent, type Tool } from "./gesture.ts";
+import { drawMark, type MarkOptions } from "./marks.ts";
 import {
   COLOR_HEX,
-  FONT_FAMILY,
-  HALO,
-  haloWidth,
-  labelInk,
   layered,
   metrics,
   moveShape,
   pinNumbers,
-  PIN_RING,
   rectBetween,
-  TEXT_ASCENT,
-  TEXT_LINE_HEIGHT,
-  textFont,
-  textLayoutOf,
   type ColorId,
   type Point,
   type Shape,
   type Size,
 } from "./model.ts";
-import { canvasMeasure, pinGeometry } from "./render-png.ts";
-
-export type Tool = "select" | "rect" | "text" | "pin";
-
-/** What a finished gesture asks the editor to do; the stage keeps no document state. */
-export type StageIntent =
-  | { readonly type: "select"; readonly id: string | null }
-  | { readonly type: "move"; readonly id: string; readonly by: Point }
-  | { readonly type: "rect"; readonly from: Point; readonly to: Point }
-  | { readonly type: "place"; readonly kind: "text" | "pin"; readonly at: Point };
-
-/** The shape a drawing intent creates, in `color`, or null for an intent that creates none. */
-export function shapeFor(
-  intent: StageIntent,
-  color: ColorId,
-  image: Size,
-  id: string,
-): Shape | null {
-  if (intent.type === "rect")
-    return { id, kind: "rect", color, ...rectBetween(intent.from, intent.to, image) };
-  if (intent.type !== "place") return null;
-  const { x, y } = intent.at;
-  return intent.kind === "text"
-    ? { id, kind: "text", color, x, y, text: "Text" }
-    : { id, kind: "pin", color, x, y, comment: "" };
-}
-
-type Gesture =
-  | { readonly kind: "draw"; readonly start: Point; readonly current: Point }
-  | { readonly kind: "move"; readonly id: string; readonly start: Point; readonly by: Point }
-  | { readonly kind: "tap"; readonly start: Point; readonly current: Point };
-
-/** The user's gesture as the editor applies it: drag past the threshold to draw or move. */
-export function finishGesture(gesture: Gesture, tool: Tool, minDrag: number): StageIntent | null {
-  const dx = gesture.kind === "move" ? gesture.by.x : gesture.current.x - gesture.start.x;
-  const dy = gesture.kind === "move" ? gesture.by.y : gesture.current.y - gesture.start.y;
-  const dragged = Math.hypot(dx, dy) >= minDrag;
-  switch (gesture.kind) {
-    case "move":
-      return dragged ? { type: "move", id: gesture.id, by: gesture.by } : null;
-    case "draw":
-      return dragged ? { type: "rect", from: gesture.start, to: gesture.current } : null;
-    case "tap":
-      if (dragged || (tool !== "text" && tool !== "pin")) return null;
-      return { type: "place", kind: tool, at: gesture.start };
-  }
-}
+import { canvasMeasure } from "./raster.ts";
 
 interface StageProps {
   readonly url: string;
@@ -88,23 +40,63 @@ interface StageProps {
   readonly onIntent: (intent: StageIntent) => void;
 }
 
-interface Active {
-  readonly pointerId: number;
-  value: Gesture;
-  frame: number | null;
+/** One drawn mark and what it was last drawn from, so an unchanged mark is not redrawn. */
+interface Mark {
+  readonly group: Group;
+  /** Its grab area, in the layer's bottom group. */
+  readonly grab: Group;
+  readonly shape: Shape;
+  readonly number: number;
+  readonly options: MarkOptions;
+}
+
+/**
+ * The Konva stage: one layer in image pixels holding every grab area, above them every mark, and
+ * the rectangle being drawn on top. A press takes the mark of the node it hits; each mark and grab
+ * area is a group whose id is its shape's.
+ */
+interface Scene {
+  readonly stage: KonvaStage;
+  readonly layer: Layer;
+  readonly grabs: Group;
+  readonly drawn: Group;
+  readonly preview: Rect;
+  readonly marks: Map<string, Mark>;
+  /** The selection outline's colour, read from the theme once. */
+  readonly outline: string;
 }
 
 /** A finger's minimum target, in CSS pixels (Apple's 44pt). */
 const TOUCH_TARGET = 44;
 
+const sameOptions = (a: MarkOptions, b: MarkOptions) =>
+  a.outline === b.outline && a.touchTarget === b.touchTarget;
+
+function createScene(container: HTMLDivElement): Scene {
+  const stage = new Konva.Stage({ container, width: 0, height: 0 });
+  const layer = new Konva.Layer();
+  const grabs = new Konva.Group();
+  const drawn = new Konva.Group();
+  const preview = new Rect({ visible: false, listening: false });
+  layer.add(grabs, drawn, preview);
+  stage.add(layer);
+  // A mark under a mouse shows it can be moved; the frame's class sets every other cursor.
+  layer.on("mouseover", () => (container.style.cursor = "move"));
+  layer.on("mouseout", () => (container.style.cursor = ""));
+  const outline = getComputedStyle(container).getPropertyValue("--primary").trim() || "#3b82f6";
+  return { stage, layer, grabs, drawn, preview, marks: new Map(), outline };
+}
+
 /**
- * The image with its annotations: an `<img>` and an SVG whose viewBox is the
- * image's natural size, fit to the space available. Mouse, pen and touch
- * share the Pointer Events path; the surface sets `touch-action: none` so a
- * finger draws instead of scrolling. One pointer at a time: a second finger
- * or a resting palm is ignored until the first lifts.
+ * The image with its annotations: an `<img>` under a Konva canvas whose layer
+ * is scaled from the image's natural size to the space available. Mouse, pen
+ * and touch share the Pointer Events path; the surface sets
+ * `touch-action: none` so a finger draws instead of scrolling. One pointer at
+ * a time: a second finger or a resting palm is ignored until the first lifts.
+ * A drag moves Konva nodes directly and reports one intent when it ends, so
+ * the document changes once per gesture.
  */
-export const Stage = memo(function Stage({
+export default memo(function Stage({
   url,
   image,
   alt,
@@ -115,10 +107,10 @@ export const Stage = memo(function Stage({
   onIntent,
 }: StageProps) {
   const frame = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const scene = useRef<Scene | null>(null);
   const [fit, setFit] = useState<Size | null>(null);
-  const active = useRef<Active | null>(null);
-  /** The drag being drawn: a rectangle preview or a moved shape, rendered once per frame. */
-  const [draft, setDraft] = useState<Gesture | null>(null);
+  const active = useRef<{ readonly pointerId: number; value: Gesture } | null>(null);
   const m = metrics(image);
 
   useEffect(() => {
@@ -137,29 +129,90 @@ export const Stage = memo(function Stage({
     return () => observer.disconnect();
   }, [image.width, image.height]);
 
-  useEffect(
-    () => () => {
-      const pending = active.current?.frame;
-      if (pending != null) cancelAnimationFrame(pending);
-    },
-    [],
-  );
+  const shown = fit !== null;
+  useEffect(() => {
+    if (!shown || !host.current) return;
+    const created = createScene(host.current);
+    scene.current = created;
+    return () => {
+      scene.current = null;
+      created.stage.destroy();
+    };
+  }, [shown]);
+
+  const coarse = usePointerCoarse();
+  /**
+   * A finger's target in image pixels, so a scaled-down image's marks stay grabbable on a touch
+   * screen. Only under Select: with a drawing tool a press places a mark, however close to another.
+   */
+  const touchTarget =
+    coarse && fit && tool === "select" ? (TOUCH_TARGET * image.width) / fit.width : 0;
+  const numbers = useMemo(() => pinNumbers(shapes), [shapes]);
+  // Pins above text above rectangles, so a press on a pin's badge never lands on an edge band.
+  const ordered = useMemo(() => layered(shapes), [shapes]);
+
+  // Bring the canvas in line with the document: redraw only marks whose shape, number or
+  // selection changed, keep their order, and drop deleted ones.
+  useEffect(() => {
+    const current = scene.current;
+    if (!current || !fit) return;
+    const { stage, layer, grabs, drawn, marks } = current;
+    stage.size(fit);
+    layer.scale({ x: fit.width / image.width, y: fit.height / image.height });
+    const seen = new Set<string>();
+    for (const shape of ordered) {
+      seen.add(shape.id);
+      const number = numbers.get(shape.id) ?? 0;
+      const options = {
+        outline: shape.id === selectedId ? current.outline : null,
+        touchTarget,
+      };
+      const mark = marks.get(shape.id);
+      const group = mark?.group ?? new Konva.Group({ id: shape.id });
+      const grab = mark?.grab ?? new Konva.Group({ id: shape.id });
+      if (!mark) {
+        drawn.add(group);
+        grabs.add(grab);
+      }
+      if (
+        !mark ||
+        mark.shape !== shape ||
+        mark.number !== number ||
+        !sameOptions(mark.options, options)
+      ) {
+        drawMark(group, grab, shape, number, image, options);
+        marks.set(shape.id, { group, grab, shape, number, options });
+      }
+      group.moveToTop();
+      grab.moveToTop();
+    }
+    for (const [id, mark] of marks) {
+      if (seen.has(id)) continue;
+      mark.group.destroy();
+      mark.grab.destroy();
+      marks.delete(id);
+    }
+    // Drawn now, not next frame: the next press hit-tests against this layer.
+    layer.draw();
+  }, [ordered, numbers, selectedId, touchTarget, fit, image]);
 
   // Read where the image is now on every event, not once per gesture: if the layout moves
   // mid-drag, the mark still follows the pointer.
-  const toImage = (event: ReactPointerEvent<SVGSVGElement>): Point => {
+  const locate = (event: ReactPointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
-    return {
-      x: ((event.clientX - bounds.left) / bounds.width) * image.width,
-      y: ((event.clientY - bounds.top) / bounds.height) * image.height,
+    const onScreen = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+    const inImage: Point = {
+      x: (onScreen.x / bounds.width) * image.width,
+      y: (onScreen.y / bounds.height) * image.height,
     };
+    return { onScreen, inImage };
   };
 
-  const onPointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
-    if (event.button !== 0 || active.current) return;
-    const start = toImage(event);
-    const hit =
-      (event.target as Element).closest("[data-shape-id]")?.getAttribute("data-shape-id") ?? null;
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = scene.current;
+    if (event.button !== 0 || active.current || !current) return;
+    const { onScreen, inImage: start } = locate(event);
+    const hit = current.stage.getIntersection(onScreen)?.getParent()?.id() || null;
     let next: Gesture | null;
     if (hit !== null) {
       onIntent({ type: "select", id: hit });
@@ -179,275 +232,85 @@ export const Stage = memo(function Stage({
       event.currentTarget.closest<HTMLElement>('[role="dialog"]')?.focus();
     }
     event.currentTarget.setPointerCapture(event.pointerId);
-    active.current = { pointerId: event.pointerId, value: next, frame: null };
+    active.current = { pointerId: event.pointerId, value: next };
   };
 
-  const onPointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+  /** The moved mark's group placed where `gesture` has dragged it, kept inside the image. */
+  const placeMoved = (gesture: Extract<Gesture, { kind: "move" }>, by: Point) => {
+    const mark = scene.current?.marks.get(gesture.id);
+    if (!mark) return;
+    const { x, y } = moveShape(mark.shape, by, image, canvasMeasure);
+    mark.group.position({ x, y });
+    mark.grab.position({ x, y });
+  };
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const current = active.current;
-    if (!current || event.pointerId !== current.pointerId) return;
-    const point = toImage(event);
+    const drawn = scene.current;
+    if (!current || !drawn || event.pointerId !== current.pointerId) return;
+    const point = locate(event).inImage;
     const { value } = current;
-    current.value =
-      value.kind === "move"
-        ? { ...value, by: { x: point.x - value.start.x, y: point.y - value.start.y } }
-        : { ...value, current: point };
-    // A tap draws nothing while it lasts; a drag redraws once per frame, however fast the pointer reports.
-    if (current.value.kind === "tap" || current.frame !== null) return;
-    current.frame = requestAnimationFrame(() => {
-      current.frame = null;
-      if (active.current === current) setDraft(current.value);
-    });
+    if (value.kind === "move") {
+      const by = { x: point.x - value.start.x, y: point.y - value.start.y };
+      current.value = { ...value, by };
+      placeMoved(value, by);
+    } else {
+      current.value = { ...value, current: point };
+      // A tap draws nothing while it lasts.
+      if (value.kind === "tap") return;
+      drawn.preview.setAttrs({
+        ...rectBetween(value.start, point, image),
+        visible: true,
+        stroke: COLOR_HEX[color],
+        strokeWidth: m.stroke,
+        dash: [m.stroke * 2, m.stroke * 2],
+      });
+    }
+    // However fast the pointer reports, Konva redraws once per frame.
+    drawn.layer.batchDraw();
   };
 
-  const end = (event: ReactPointerEvent<SVGSVGElement>, cancelled: boolean) => {
+  const end = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
     const current = active.current;
     if (!current || event.pointerId !== current.pointerId) return;
     active.current = null;
-    if (current.frame !== null) cancelAnimationFrame(current.frame);
-    setDraft(null);
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
-    if (cancelled) return;
-    const intent = finishGesture(current.value, tool, m.minDrag);
+    const intent = cancelled ? null : finishGesture(current.value, tool, m.minDrag);
+    const drawn = scene.current;
+    if (drawn) {
+      drawn.preview.visible(false);
+      // A move that applies redraws from the document; any other puts the mark back.
+      if (current.value.kind === "move" && intent?.type !== "move")
+        placeMoved(current.value, { x: 0, y: 0 });
+      drawn.layer.batchDraw();
+    }
     if (intent) onIntent(intent);
   };
-
-  const coarse = usePointerCoarse();
-  /**
-   * A finger's target in image pixels, so a scaled-down image's marks stay grabbable on a touch
-   * screen. Only under Select: with a drawing tool a press places a mark, however close to another.
-   */
-  const touchTarget =
-    coarse && fit && tool === "select" ? (TOUCH_TARGET * image.width) / fit.width : 0;
-  const numbers = useMemo(() => pinNumbers(shapes), [shapes]);
-  // Pins above text above rectangles, so a press on a pin's badge never lands on an edge band.
-  const ordered = useMemo(() => layered(shapes), [shapes]);
-  const movedId = draft?.kind === "move" ? draft.id : null;
-  const moved = useMemo(() => {
-    if (draft?.kind !== "move") return null;
-    const shape = shapes.find((candidate) => candidate.id === draft.id);
-    return shape ? moveShape(shape, draft.by, image, canvasMeasure) : null;
-  }, [draft, shapes, image]);
-  const preview = draft?.kind === "draw" ? rectBetween(draft.start, draft.current, image) : null;
 
   return (
     <div ref={frame} className="flex size-full min-h-0 min-w-0 items-center justify-center">
       {fit === null ? null : (
-        <div className="relative shrink-0" style={{ width: fit.width, height: fit.height }}>
+        <div
+          // The image's alt text names it; the canvas over it is drawn, not read.
+          data-annotation-surface
+          data-tool={tool}
+          className="relative shrink-0 touch-none select-none data-[tool=pin]:cursor-cell data-[tool=rect]:cursor-crosshair data-[tool=text]:cursor-text"
+          style={{ width: fit.width, height: fit.height }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={(event) => end(event, false)}
+          onPointerCancel={(event) => end(event, true)}
+        >
           <img
             src={url}
             alt={alt}
             draggable={false}
             className="block size-full select-none rounded-sm"
           />
-          <svg
-            aria-label="Annotations"
-            viewBox={`0 0 ${image.width} ${image.height}`}
-            preserveAspectRatio="none"
-            data-tool={tool}
-            className="absolute inset-0 size-full touch-none select-none data-[tool=rect]:cursor-crosshair data-[tool=pin]:cursor-cell data-[tool=text]:cursor-text"
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={(event) => end(event, false)}
-            onPointerCancel={(event) => end(event, true)}
-          >
-            {/* Grab areas first, under every visible mark: a press on a pin's badge or a mark's
-                outline always takes that mark, whatever wider grab area overlaps it. */}
-            {ordered.map((shape) => (
-              <GrabArea
-                key={shape.id}
-                shape={shape.id === movedId && moved ? moved : shape}
-                image={image}
-                touchTarget={touchTarget}
-              />
-            ))}
-            {ordered.map((shape) => (
-              <ShapeMark
-                key={shape.id}
-                shape={shape.id === movedId && moved ? moved : shape}
-                number={numbers.get(shape.id) ?? 0}
-                image={image}
-                selected={shape.id === selectedId}
-              />
-            ))}
-            {preview ? (
-              <rect
-                {...preview}
-                fill="none"
-                stroke={COLOR_HEX[color]}
-                strokeWidth={m.stroke}
-                strokeDasharray={`${m.stroke * 2} ${m.stroke * 2}`}
-              />
-            ) : null}
-          </svg>
+          <div ref={host} aria-hidden className="absolute inset-0" />
         </div>
       )}
     </div>
-  );
-});
-
-const halo = { stroke: HALO.color, strokeOpacity: HALO.opacity, fill: "none" } as const;
-
-/**
- * The invisible area around a mark that a press grabs it by: a rectangle's edge band and a
- * pin's ring. A band leaves the rectangle's middle free, so a press there can draw a new one.
- */
-const GrabArea = memo(function GrabArea({
-  shape,
-  image,
-  touchTarget,
-}: {
-  shape: Shape;
-  image: Size;
-  /** The least width of a grab area, in image pixels; 0 unless a finger is selecting. */
-  touchTarget: number;
-}) {
-  const m = metrics(image);
-  if (shape.kind === "rect")
-    return (
-      <rect
-        data-shape-id={shape.id}
-        x={shape.x}
-        y={shape.y}
-        width={shape.width}
-        height={shape.height}
-        fill="none"
-        stroke="transparent"
-        strokeWidth={Math.max(m.stroke * 6, 16, touchTarget)}
-        pointerEvents="stroke"
-        className="cursor-move"
-      />
-    );
-  if (shape.kind === "pin")
-    return (
-      <circle
-        data-shape-id={shape.id}
-        cx={shape.x}
-        cy={shape.y}
-        r={Math.max(m.pinRadius * 1.6, touchTarget / 2)}
-        fill="transparent"
-        className="cursor-move"
-      />
-    );
-  return null;
-});
-
-/** One mark; memoised, so dragging or typing redraws only the shape that changed. */
-const ShapeMark = memo(function ShapeMark({
-  shape,
-  number,
-  image,
-  selected,
-}: {
-  shape: Shape;
-  number: number;
-  image: Size;
-  selected: boolean;
-}) {
-  const m = metrics(image);
-  const color = COLOR_HEX[shape.color];
-  const outline = {
-    fill: "none",
-    stroke: "var(--primary)",
-    strokeWidth: Math.max(1, m.stroke / 2),
-    strokeDasharray: `${m.stroke * 2} ${m.stroke}`,
-  };
-  if (shape.kind === "rect") {
-    const box = { x: shape.x, y: shape.y, width: shape.width, height: shape.height };
-    return (
-      <g data-shape-id={shape.id} className="cursor-move">
-        <rect {...box} {...halo} strokeWidth={m.stroke + 2 * Math.max(1, m.stroke / 2)} />
-        <rect {...box} fill="none" stroke={color} strokeWidth={m.stroke} />
-        {selected ? (
-          <rect
-            x={shape.x - m.stroke * 2}
-            y={shape.y - m.stroke * 2}
-            width={shape.width + m.stroke * 4}
-            height={shape.height + m.stroke * 4}
-            {...outline}
-          />
-        ) : null}
-      </g>
-    );
-  }
-  if (shape.kind === "text") {
-    const layout = textLayoutOf(shape, image, canvasMeasure);
-    const lineHeight = m.fontSize * TEXT_LINE_HEIGHT;
-    // One <text> per line at an explicit baseline: WebKit drops a <tspan>'s dominant-baseline.
-    const lines = layout.lines.map((line, index) => ({
-      line,
-      y: shape.y + index * lineHeight + m.fontSize * TEXT_ASCENT,
-    }));
-    const text = { style: { font: textFont(m.fontSize), whiteSpace: "pre" as const } };
-    return (
-      <g data-shape-id={shape.id} className="cursor-move">
-        <rect
-          x={shape.x - 4}
-          y={shape.y - 4}
-          width={layout.width + 8}
-          height={layout.height + 8}
-          fill="transparent"
-        />
-        {lines.map(({ line, y }) => (
-          <text
-            key={y}
-            x={shape.x}
-            y={y}
-            {...text}
-            fill={color}
-            stroke={HALO.color}
-            strokeOpacity={HALO.opacity}
-            strokeWidth={haloWidth(m.fontSize)}
-            paintOrder="stroke"
-          >
-            {line}
-          </text>
-        ))}
-        {selected ? (
-          <rect
-            x={shape.x - 6}
-            y={shape.y - 6}
-            width={layout.width + 12}
-            height={layout.height + 12}
-            {...outline}
-          />
-        ) : null}
-      </g>
-    );
-  }
-  const pin = pinGeometry(m.pinRadius);
-  return (
-    <g data-shape-id={shape.id} className="cursor-move">
-      <circle
-        cx={shape.x}
-        cy={shape.y}
-        r={m.pinRadius + pin.ring / 2 + pin.halo / 2}
-        {...halo}
-        strokeWidth={pin.halo}
-      />
-      <circle
-        cx={shape.x}
-        cy={shape.y}
-        r={m.pinRadius}
-        fill={color}
-        stroke={PIN_RING}
-        strokeWidth={pin.ring}
-      />
-      <text
-        x={shape.x}
-        y={shape.y + m.pinRadius * 0.05}
-        fill={labelInk(shape.color)}
-        fontFamily={FONT_FAMILY}
-        fontSize={pin.label}
-        fontWeight={700}
-        textAnchor="middle"
-        dominantBaseline="central"
-      >
-        {number}
-      </text>
-      {selected ? (
-        <circle cx={shape.x} cy={shape.y} r={m.pinRadius + m.stroke * 2} {...outline} />
-      ) : null}
-    </g>
   );
 });

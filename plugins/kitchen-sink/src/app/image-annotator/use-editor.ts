@@ -27,8 +27,8 @@ import {
   type Size,
   type TextShape,
 } from "./model.ts";
-import { canvasMeasure } from "./render-png.ts";
-import { shapeFor, type StageIntent, type Tool } from "./Stage.tsx";
+import { shapeFor, type StageIntent, type Tool } from "./gesture.ts";
+import { canvasMeasure } from "./raster.ts";
 import { releaseTextBoxHistory, type TextBoxRequest } from "./TextBox.tsx";
 import { isTyping } from "./typing.ts";
 

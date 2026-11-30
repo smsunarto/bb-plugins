@@ -1,88 +1,70 @@
 import { expect, test } from "bun:test";
-import {
-  COLOR_HEX,
-  labelInk,
-  metrics,
-  type Measure,
-  type Shape,
-} from "../src/app/image-annotator/model.ts";
-import { drawAnnotations } from "../src/app/image-annotator/render-png.ts";
+import { installDom } from "@bb-plugins/testing";
 
-/** A 2D context that records what was drawn with which paint, in order. */
-function recordingContext() {
-  const drawn: { op: string; args: unknown[]; fill: string; stroke: string; alpha: number }[] = [];
-  const state = { fillStyle: "", strokeStyle: "", globalAlpha: 1, lineWidth: 1, font: "" };
-  const saved: (typeof state)[] = [];
-  const record =
-    (op: string) =>
-    (...args: unknown[]) =>
-      drawn.push({
-        op,
-        args,
-        fill: state.fillStyle,
-        stroke: state.strokeStyle,
-        alpha: state.globalAlpha,
-      });
-  const context = new Proxy(state as Record<string, unknown>, {
-    get(target, key: string) {
-      if (key in target) return target[key];
-      if (key === "save") return () => saved.push({ ...state });
-      if (key === "restore") return () => Object.assign(state, saved.pop());
-      return record(key);
-    },
-    set(target, key: string, value) {
-      target[key] = value;
-      return true;
-    },
-  });
-  return { context: context as unknown as CanvasRenderingContext2D, drawn };
-}
+installDom();
+const { COLOR_HEX, labelInk, metrics, TEXT_LINE_HEIGHT } =
+  await import("../src/app/image-annotator/model.ts");
+const { renderAnnotated } = await import("../src/app/image-annotator/marks.ts");
+type Shape = import("../src/app/image-annotator/model.ts").Shape;
 
 const IMAGE = { width: 800, height: 600 };
-const measure: Measure = (text, fontSize) => [...text].length * fontSize * 0.5;
+const WHITE = [255, 255, 255];
 
-test("a rectangle is stroked in its colour over a dark halo, where the editor drew it", () => {
-  const { context, drawn } = recordingContext();
+/** A white image of `size`, the source the burn reads. */
+function whiteImage(size = IMAGE): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = size.width;
+  canvas.height = size.height;
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, size.width, size.height);
+  return canvas;
+}
+
+function pixel(canvas: HTMLCanvasElement, x: number, y: number): number[] {
+  return Array.from(canvas.getContext("2d")!.getImageData(x, y, 1, 1).data.subarray(0, 3));
+}
+
+const rgb = (hex: string) =>
+  [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));
+
+/** Whether `actual` is `expected` give or take anti-aliasing. */
+const near = (actual: number[], expected: number[], tolerance = 24) =>
+  actual.every((channel, index) => Math.abs(channel - expected[index]!) <= tolerance);
+
+test("a rectangle is stroked in its colour over a dark halo, its inside left as it was", () => {
   const rect: Shape = {
     id: "r",
     kind: "rect",
     color: "yellow",
-    x: 10,
-    y: 20,
-    width: 30,
-    height: 40,
+    x: 100,
+    y: 100,
+    width: 300,
+    height: 200,
   };
-  drawAnnotations(context, [rect], IMAGE, measure);
-  const strokes = drawn.filter(({ op }) => op === "strokeRect");
-  expect(strokes.map(({ args }) => args)).toEqual([
-    [10, 20, 30, 40],
-    [10, 20, 30, 40],
-  ]);
-  expect(strokes[0]).toMatchObject({ stroke: "#000000", alpha: 0.5 });
-  expect(strokes[1]).toMatchObject({ stroke: COLOR_HEX.yellow, alpha: 1 });
+  const out = renderAnnotated(whiteImage(), IMAGE, [rect]);
+  const { stroke } = metrics(IMAGE);
+  expect(near(pixel(out, 100, 200), rgb(COLOR_HEX.yellow))).toBe(true);
+  // Just past the stroke, the halo darkens the image.
+  const halo = pixel(out, 100 + stroke / 2 + 1, 200);
+  expect(halo.every((channel) => channel < 200)).toBe(true);
+  expect(pixel(out, 250, 200)).toEqual(WHITE);
 });
 
-test("pins carry their number in an ink that reads on their colour", () => {
-  const { context, drawn } = recordingContext();
+test("pins fill their colour, and their numbers take an ink that reads on it", () => {
   const pins: Shape[] = [
     { id: "a", kind: "pin", color: "yellow", x: 100, y: 100, comment: "" },
-    { id: "b", kind: "pin", color: "blue", x: 200, y: 100, comment: "" },
+    { id: "b", kind: "pin", color: "blue", x: 300, y: 100, comment: "" },
   ];
-  drawAnnotations(context, pins, IMAGE, measure);
-  const labels = drawn.filter(({ op }) => op === "fillText");
-  expect(labels.map(({ args, fill }) => [args[0], fill])).toEqual([
-    ["1", labelInk("yellow")],
-    ["2", labelInk("blue")],
-  ]);
+  const out = renderAnnotated(whiteImage(), IMAGE, pins);
+  const { pinRadius } = metrics(IMAGE);
+  // Beside the number, inside the ring.
+  expect(near(pixel(out, 100 - pinRadius * 0.7, 100), rgb(COLOR_HEX.yellow))).toBe(true);
+  expect(near(pixel(out, 300 - pinRadius * 0.7, 100), rgb(COLOR_HEX.blue))).toBe(true);
   expect(labelInk("yellow")).not.toBe(labelInk("blue"));
-  expect(drawn.filter(({ op }) => op === "fill").map(({ fill }) => fill)).toEqual([
-    COLOR_HEX.yellow,
-    COLOR_HEX.blue,
-  ]);
 });
 
-test("text wraps at the image's edge, line by line, each over a halo", () => {
-  const { context, drawn } = recordingContext();
+test("text wraps at the image's edge onto a second line", () => {
   const { fontSize } = metrics(IMAGE);
   const text: Shape = {
     id: "t",
@@ -92,37 +74,41 @@ test("text wraps at the image's edge, line by line, each over a halo", () => {
     y: 50,
     text: "one two three four",
   };
-  drawAnnotations(context, [text], IMAGE, measure);
-  const fills = drawn.filter(({ op }) => op === "fillText");
-  const halos = drawn.filter(({ op }) => op === "strokeText");
-  expect(fills.length).toBeGreaterThan(1);
-  expect(halos.map(({ args }) => args[0])).toEqual(fills.map(({ args }) => args[0]));
-  expect(fills.map(({ args }) => args[0]).join(" ")).toBe("one two three four");
-  for (const { args } of fills)
-    expect(measure(args[0] as string, fontSize)).toBeLessThanOrEqual(fontSize * 6);
-  const ys = fills.map(({ args }) => args[2] as number);
-  expect(ys).toEqual([...ys].sort((a, b) => a - b));
-  expect(fills.every(({ fill }) => fill === COLOR_HEX.red)).toBe(true);
+  const out = renderAnnotated(whiteImage(), IMAGE, [text]);
+  const lineHeight = fontSize * TEXT_LINE_HEIGHT;
+  const inked = (top: number) => {
+    for (let y = Math.round(top); y < top + lineHeight; y += 1)
+      for (let x = text.x; x < IMAGE.width; x += 1)
+        if (near(pixel(out, x, y), rgb(COLOR_HEX.red), 40)) return true;
+    return false;
+  };
+  expect(inked(50)).toBe(true);
+  expect(inked(50 + lineHeight)).toBe(true);
 });
 
-test("nothing to draw draws nothing", () => {
-  const { context, drawn } = recordingContext();
-  drawAnnotations(context, [], IMAGE, measure);
-  expect(drawn).toEqual([]);
+test("nothing to draw leaves the image as it was", () => {
+  const out = renderAnnotated(whiteImage(), IMAGE, []);
+  for (const [x, y] of [
+    [0, 0],
+    [400, 300],
+    [799, 599],
+  ] as const)
+    expect(pixel(out, x, y)).toEqual(WHITE);
 });
 
-test("the PNG draws rectangles, then text, then pins, as the editor stacks them", () => {
-  const { context, drawn } = recordingContext();
+test("rectangles, then text, then pins: a pin on a rectangle's edge shows on top", () => {
   const shapes: Shape[] = [
-    { id: "p", kind: "pin", color: "blue", x: 100, y: 100, comment: "" },
-    { id: "t", kind: "text", color: "green", x: 10, y: 10, text: "Hi" },
-    { id: "r", kind: "rect", color: "yellow", x: 80, y: 80, width: 60, height: 60 },
+    { id: "p", kind: "pin", color: "blue", x: 100, y: 200, comment: "" },
+    { id: "r", kind: "rect", color: "yellow", x: 100, y: 100, width: 300, height: 200 },
   ];
-  drawAnnotations(context, shapes, IMAGE, measure);
-  const rect = drawn.findIndex(({ op }) => op === "strokeRect");
-  const text = drawn.findIndex(({ op, args }) => op === "fillText" && args[0] === "Hi");
-  const pin = drawn.findIndex(({ op }) => op === "arc");
-  expect(rect).toBeGreaterThanOrEqual(0);
-  expect(rect).toBeLessThan(text);
-  expect(text).toBeLessThan(pin);
+  const out = renderAnnotated(whiteImage(), IMAGE, shapes);
+  const { pinRadius } = metrics(IMAGE);
+  expect(near(pixel(out, 100, 200 - pinRadius * 0.7), rgb(COLOR_HEX.blue))).toBe(true);
+});
+
+test("a huge image is burned smaller, within what every browser can encode", () => {
+  const huge = { width: 8000, height: 6000 };
+  const out = renderAnnotated(whiteImage({ width: 8, height: 6 }), huge, []);
+  expect(out.width * out.height).toBeLessThanOrEqual(16_000_000);
+  expect(out.width / out.height).toBeCloseTo(8000 / 6000, 2);
 });

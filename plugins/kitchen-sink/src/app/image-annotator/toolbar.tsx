@@ -5,7 +5,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { Separator } from "@bb-plugins/ui/separator";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { COLOR_HEX, COLOR_LABEL, COLORS, type ColorId } from "./model.ts";
-import type { Tool } from "./Stage.tsx";
+import type { Tool } from "./gesture.ts";
 import type { Editor } from "./use-editor.ts";
 
 /** Lucide paths for the two tools bb has no icon for. */
