@@ -30,6 +30,7 @@ import {
   type ChangeKey,
 } from "../core/ids.ts";
 import { PATH_READ_MS } from "./path-changes.ts";
+import { SETTLE_BACKOFF_MAX_MS } from "./settle-gates.ts";
 import { RETRY_MS } from "./review.ts";
 import {
   checkoutThreadsTag,
@@ -4055,6 +4056,15 @@ describe("a branch review once a thread works in its checkout", () => {
       }
     ).targets.map((each) => each.threadId);
     expect(listed.sort()).toEqual(["thread-d", "thread-e"]);
+    // A thread that left the branch since it was read showing it is not offered as on it.
+    world.threads["thread-e"] = { hostId: "host-a", path: COPY, removed: true };
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-e" });
+    const after = (
+      (await harness.behavior.callRpc("agentTargets", { key: KEY })) as {
+        targets: { threadId: string; relation: string | null }[];
+      }
+    ).targets.map(({ threadId, relation }) => [threadId, relation]);
+    expect(after).toEqual([["thread-d", "branch"]]);
   });
 
   test("a checkout's Changes behind their heads ask its host for one range at a time and back off once per wave", async () => {
@@ -4098,6 +4108,33 @@ describe("a branch review once a thread works in its checkout", () => {
     // One wave, one minute's wait: the next try goes in the background a minute later.
     await vi.advanceTimersByTimeAsync(60_000);
     expect(hostCalls("range").length - ranges).toBe(2);
+  });
+
+  test("a plugin reload stops a checkout's background retries", async () => {
+    const { world, harness, hostCalls, restart } = await namedOnce();
+    const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await harness.behavior.callRpc("saveDraft", {
+      key: PATH_KEY,
+      draft: {
+        id: "d-1",
+        anchor: { path: "src/a.ts", line: 1, startLine: null, side: "RIGHT", head: "abc123" },
+        body: "Keep it lazy.",
+        replyTo: null,
+      },
+    });
+    const host = world.hosts["host-a"]!;
+    const checkout = host.checkouts![DOTFILES]!;
+    host.rangeHung = true;
+    checkout.stacks[0]!.branches[0] = { ...checkout.stacks[0]!.branches[0]!, head: "abc999" };
+    const ranges = hostCalls("range").length;
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(hostCalls("range").length - ranges).toBe(1);
+    review();
+    await restart();
+    // The old instance's retry was due a minute later; the new one has no reader asking.
+    await vi.advanceTimersByTimeAsync(SETTLE_BACKOFF_MAX_MS);
+    expect(hostCalls("range").length - ranges).toBe(1);
   });
 
   test("a thread in another checkout of the same branch does not take over a path review", async () => {

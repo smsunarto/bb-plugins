@@ -195,26 +195,24 @@ export function createReview(deps: {
      * A checkout was read and changed: its host's list, its listed Changes
      * and the path Changes naming it read again, and their drafts and
      * findings move to a new head, which tells their reviews if anything moved.
+     *
+     * Or, as `threads`, bb started or stopped listing it, as its first
+     * thread arrived or its last left, with nothing read: the page's hosts,
+     * the host's list and the checkout's Changes say again whether bb lists
+     * it, and a path review whether it links to the listed Change.
      */
-    checkoutRead(hostId: string, path: string) {
+    checkoutRead(hostId: string, path: string, why: CheckoutNews = "read") {
       const { placed, listed, named } = readersOf(hostId, path);
+      if (why === "threads") return tell([PAGE_SOURCES_TAG, hostTag(hostId)], listed, named);
       // A checkout no thread works in joins no list: its branches are only its path Changes.
       const lists = placed ? listed : [];
       tell(placed ? [hostTag(hostId)] : [], lists, named);
       for (const key of [...lists, ...named]) items.settleIfBehind(key);
     },
-    /**
-     * bb started or stopped listing the checkout, as its first thread
-     * arrived or its last left, with nothing read: the page's hosts, the
-     * host's list and the checkout's Changes say again whether bb lists it,
-     * and a path review whether it links to the listed Change and can start
-     * an agent there.
-     */
-    threadsMoved(hostId: string, path: string) {
-      const { listed, named } = readersOf(hostId, path);
-      tell([PAGE_SOURCES_TAG, hostTag(hostId)], listed, named);
-    },
   };
 }
 
 export type Review = ReturnType<typeof createReview>;
+
+/** What moved at a checkout: its read, or which threads work there (`threads`). */
+export type CheckoutNews = "read" | "threads";

@@ -31,7 +31,7 @@ import { HOST_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
 import { createLocalReads, type ThreadBranchLookup } from "./local-read.ts";
 import { createPlacements, type ThreadMove } from "./placement.ts";
 import { createRemembered } from "./remembered.ts";
-import { createReview } from "./review.ts";
+import { createReview, type CheckoutNews } from "./review.ts";
 import { localMatch } from "./review-change.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
@@ -64,19 +64,16 @@ export type ThreadChangesDeps = {
 
 /**
  * Threads on the Change's branch: those read showing it that still show it,
- * and those at its checkout on it. A thread read showing another Change since
- * is forgotten.
+ * and those at its checkout on it.
  */
 function threadsOnChange(
   store: Store,
   key: ChangeKey,
-  showing: Set<string> | undefined,
+  showing: Iterable<string> | undefined,
   keyOf: (threadId: string) => ChangeKey | null,
 ): string[] {
   const threads = new Set<string>();
-  for (const threadId of showing ?? [])
-    if (keyOf(threadId) === key) threads.add(threadId);
-    else showing?.delete(threadId);
+  for (const threadId of showing ?? []) if (keyOf(threadId) === key) threads.add(threadId);
   const match = localMatch(store, key);
   for (const threadId of match ? store.threadsAt(match.placement.hostId, match.placement.path) : [])
     if (keyOf(threadId) === key) threads.add(threadId);
@@ -122,11 +119,8 @@ function relay<Args extends unknown[]>(disposed: () => boolean) {
  */
 function tellThreadsMoved(readers: {
   invalidate: (tags: readonly string[]) => void;
-  review: { threadsMoved(hostId: string, path: string): void };
-  checkoutWork: {
-    checkoutRead(hostId: string, path: string): void;
-    threadMoved(threadId: string): void;
-  };
+  checkoutRead: (hostId: string, path: string, why: CheckoutNews) => void;
+  checkoutWork: { threadMoved(threadId: string): void };
   readThenOpen: (placement: Placement) => void;
 }) {
   return ({ threadId, placement, arrived, listing }: ThreadMove) => {
@@ -134,30 +128,33 @@ function tellThreadsMoved(readers: {
     readers.invalidate([checkoutThreadsTag(hostId, path)]);
     readers.checkoutWork.threadMoved(threadId);
     if (!listing) return;
-    readers.review.threadsMoved(hostId, path);
-    // A card's Open review follows whether bb lists the checkout.
-    readers.checkoutWork.checkoutRead(hostId, path);
+    // The checkout's one fan-out: its lists, Changes, path reviews and cards.
+    readers.checkoutRead(hostId, path, "threads");
     if (arrived) readers.readThenOpen(placement);
   };
 }
 
 /** One checkout read, told to each of its readers in turn. */
-function tellEach(readers: readonly { checkoutRead(hostId: string, path: string): void }[]) {
-  return (hostId: string, path: string) => {
-    for (const reader of readers) reader.checkoutRead(hostId, path);
+function tellEach(
+  readers: readonly { checkoutRead(hostId: string, path: string, why: CheckoutNews): void }[],
+) {
+  return (hostId: string, path: string, why: CheckoutNews = "read") => {
+    for (const reader of readers) reader.checkoutRead(hostId, path, why);
   };
 }
 
 /**
  * The path reviews open on a checkout, told it was read: one a thread works
- * in now starts the listed Change's guide, if it has none.
+ * in now starts the listed Change's guide, if it has none. A thread arriving
+ * reads the checkout first and tells them then.
  */
 function openPathReviews(
   paths: { openAt(hostId: string, path: string): ChangeKey[] },
   pathReviewsMoved: ((keys: readonly ChangeKey[]) => void) | undefined,
 ) {
   return {
-    checkoutRead(hostId: string, path: string) {
+    checkoutRead(hostId: string, path: string, why: CheckoutNews = "read") {
+      if (why !== "read") return;
       const open = paths.openAt(hostId, path);
       if (open.length > 0) pathReviewsMoved?.(open);
     },
@@ -220,7 +217,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     threadsOnChange(store, key, keyThreads.get(key), keyOf);
   // Bound once the review page's reads exist; a checkout read, or a thread
   // arriving or leaving, reaches the checkout's readers through them.
-  const checkoutRead = relay<[hostId: string, path: string]>(deps.disposed);
+  const checkoutRead = relay<[hostId: string, path: string, why?: CheckoutNews]>(deps.disposed);
   const threadsMoved = relay<[move: ThreadMove]>(deps.disposed);
   const placements = createPlacements({ bb, store, now, threadsMoved: threadsMoved.call });
   const local = createLocalReads({
@@ -350,7 +347,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   threadsMoved.bind(
     tellThreadsMoved({
       invalidate,
-      review,
+      checkoutRead: checkoutRead.call,
       checkoutWork,
       // Read first: a guide starts only once the read shows the branch there.
       readThenOpen: (placement) => {
