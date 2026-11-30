@@ -448,7 +448,7 @@ test("a new head asks openGuide once more, so the server can retry a failed guid
   expect(opens()).toHaveLength(2);
 });
 
-test("a change with no files asks for no guide and shows only its empty state", async () => {
+test("a change with no files shows only its empty state, whatever the guide's state", async () => {
   const page = render(
     server({
       files: [],
@@ -463,7 +463,6 @@ test("a change with no files asks for no guide and shows only its empty state", 
   await page.findByText("This change has no file changes.");
   await act(async () => {});
   expect(page.queryByTestId("sc-guide-status")).toBeNull();
-  expect(page.inspection.rpcCalls.some((call) => call.method === "openGuide")).toBe(false);
 });
 
 function phone() {
@@ -537,13 +536,39 @@ test("on a phone a failed guide names why and Try again asks for a rewrite", asy
   });
   const slot = render(state);
   const status = await slot.findByTestId("sc-guide-status");
-  expect(status.getAttribute("role")).toBe("alert");
+  // Polite, so a page opened on a failed guide does not interrupt.
+  expect(status.getAttribute("aria-live")).toBe("polite");
+  expect(status.getAttribute("role")).toBeNull();
   expect(within(status).getByRole("heading").textContent).toBe("bb couldn't write the guide");
   expect(status.textContent).toContain("Its last message: “Quota reached.”");
   expect(status.textContent).not.toContain("checkout moved");
   fireEvent.click(within(status).getByTestId("sc-guide-action"));
   await waitFor(() =>
     expect(slot.inspection.rpcCalls.some((call) => call.method === "rewriteGuide")).toBe(true),
+  );
+  // The retry keeps the callout's frame while it writes, so the page below does not jump.
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await waitFor(() =>
+    expect(within(slot.getByTestId("sc-guide-status")).getByRole("heading").textContent).toBe(
+      "Writing the guide",
+    ),
+  );
+  // Same text as the failure it retries, so its height holds.
+  expect(slot.getByTestId("sc-guide-status").textContent).toContain(
+    "Its last message: “Quota reached.”",
+  );
+  const busy = within(slot.getByTestId("sc-guide-status")).getByTestId("sc-guide-action");
+  expect([busy.textContent, (busy as HTMLButtonElement).disabled]).toEqual(["Writing…", true]);
+  // It fails again: the same frame says why.
+  state.guide = {
+    ...state.guide,
+    state: "failed",
+    phase: "failed",
+    problem: { kind: "failed", site: "bb", detail: "Still out of quota." },
+  };
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await waitFor(() =>
+    expect(slot.getByTestId("sc-guide-status").textContent).toContain("Still out of quota."),
   );
 });
 

@@ -2,8 +2,17 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { Effect } from "effect";
 import { describe, expect, test, vi } from "vitest";
 import type { ChangeKey } from "../core/ids.ts";
-import type { ReviewRevision } from "../core/review.ts";
-import { createGuides, endedProblem, ENDED_SILENT, expandDirectories, oneLine } from "./guides.ts";
+import { ENDED_SILENT } from "../core/guide.ts";
+import type { FilesResult, ReviewRevision } from "../core/review.ts";
+import {
+  createGuides,
+  endedProblem,
+  expandDirectories,
+  guideProblem,
+  oneLine,
+  OUTPUT_DEADLINE_MS,
+} from "./guides.ts";
+import { CHECKOUT_GONE } from "./review-change.ts";
 import { openStore } from "./store.ts";
 
 const PATHS = ["src/a/one.ts", "src/a/two.ts", "src/b.ts", "README.md", "pnpm-lock.yaml"];
@@ -61,37 +70,52 @@ describe("a run that ends without a guide", () => {
   });
 });
 
-describe("a run that cannot start", () => {
+describe("guideProblem", () => {
+  test("keeps moved only for a checkout no thread has any more", () => {
+    expect(guideProblem({ kind: "moved", detail: CHECKOUT_GONE })).toEqual({
+      kind: "moved",
+      detail: CHECKOUT_GONE,
+    });
+    for (const detail of [
+      "This Change is not on GitHub.",
+      "The pull request has a newer head. Open it again to read it.",
+      "Unknown revision source.",
+    ])
+      expect(guideProblem({ kind: "moved", detail })).toEqual({ kind: "unavailable", detail });
+  });
+});
+
+describe("runs on their own", () => {
   const KEY = "gh:smsunarto/bb-plugins:smsunarto:scott/gone" as ChangeKey;
   const revision: ReviewRevision = {
     head: "c0ffee",
     base: "b0",
     source: { kind: "host", hostId: "host-a", path: "/work/gone" },
   };
+  const ONE_FILE = {
+    ok: true as const,
+    more: false,
+    files: [
+      {
+        path: "a.ts",
+        kind: "modified" as const,
+        previousPath: null,
+        additions: 1,
+        deletions: 0,
+        binary: false,
+      },
+    ],
+  };
 
-  test("says the checkout moved only when the branch's checkout has no thread any more", async () => {
-    const { bb } = createFakePluginHost({ pluginId: "source-control" });
+  function setup(files: () => Effect.Effect<FilesResult> = () => Effect.succeed(ONE_FILE)) {
+    const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
     const store = openStore(bb);
     const guides = createGuides({
       bb,
       store,
       detail: () => ({ state: "change", revision, row: { branch: "scott/gone" } }) as never,
       refresh: () => Effect.void,
-      files: () =>
-        Effect.succeed({
-          ok: true,
-          more: false,
-          files: [
-            {
-              path: "a.ts",
-              kind: "modified",
-              previousPath: null,
-              additions: 1,
-              deletions: 0,
-              binary: false,
-            },
-          ],
-        }),
+      files,
       invalidate: () => {},
       fork: (work) => void Effect.runFork(work),
       now: () => 1,
@@ -99,11 +123,52 @@ describe("a run that cannot start", () => {
       worktreeHost: {} as never,
       runsAt: () => ({ kind: "here" }),
     });
+    return { store, guides, harness };
+  }
+
+  test("says the checkout moved only when the branch's checkout has no thread any more", async () => {
+    const { store, guides } = setup();
     guides.open(KEY);
     await vi.waitFor(() => expect(store.guide(KEY)?.state).toBe("failed"));
     expect(store.guide(KEY)).toMatchObject({
       revision: "c0ffee",
-      problem: { kind: "moved", detail: "No thread has this checkout any more." },
+      problem: { kind: "moved", detail: CHECKOUT_GONE },
     });
+  });
+
+  test("a defect inside a start records the head it tried, so opening again at that head waits", async () => {
+    const { store, guides } = setup(() => Effect.die(new Error("boom")));
+    guides.open(KEY);
+    await vi.waitFor(() => expect(store.guide(KEY)?.state).toBe("failed"));
+    expect(store.guide(KEY)?.revision).toBe("c0ffee");
+    expect(guides.open(KEY)).toMatchObject({ state: "failed", phase: "failed" });
+  });
+
+  test("a stopped run whose last message never comes fails at the deadline instead of running on", async () => {
+    vi.useFakeTimers();
+    try {
+      const { store, guides, harness } = setup();
+      harness.sdk.stub("threads.output", () => new Promise(() => {}));
+      store.putGuide(KEY, {
+        state: "running",
+        threadId: "guide-1",
+        revision: "c0ffee",
+        guide: null,
+        problem: null,
+        queuedAt: 1,
+        startedAt: 1,
+        files: [{ path: "a.ts", blob: null }],
+      });
+      guides.threadEnded("guide-1");
+      await vi.advanceTimersByTimeAsync(OUTPUT_DEADLINE_MS - 1);
+      expect(store.guide(KEY)?.state).toBe("running");
+      await vi.advanceTimersByTimeAsync(2);
+      expect(store.guide(KEY)).toMatchObject({
+        state: "failed",
+        problem: { kind: "failed", detail: ENDED_SILENT },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

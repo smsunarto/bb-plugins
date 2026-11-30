@@ -26,6 +26,7 @@ import {
 import { describeProblem, type Problem } from "../../core/change.ts";
 import {
   CHANGED_GROUP,
+  ENDED_SILENT,
   UNGUIDED_GROUP,
   resolveGuide,
   viewedAtHead,
@@ -178,6 +179,8 @@ type Status = {
   warning: boolean;
   /** Drawn as a callout with this heading instead of a one-line note. */
   title?: string;
+  /** A callout whose run is under way: its button stays, disabled, with this label. */
+  busy?: string;
 };
 
 const UNTIL = " Files are in path order until then.";
@@ -214,9 +217,7 @@ function statusOf(
     case "failed":
       return {
         title: "bb couldn't write the guide",
-        text: view.problem
-          ? problemText(view.problem)
-          : "The guide run stopped without saying why.",
+        text: view.problem ? problemText(view.problem) : ENDED_SILENT,
         action: "rewrite",
         label: "Try again",
         warning: true,
@@ -249,6 +250,26 @@ function statusOf(
   }
 }
 
+/**
+ * A run started from a callout keeps the callout, and the text it had, while
+ * it waits and writes, so the page below does not jump.
+ */
+function framedRun(
+  status: Status,
+  phase: GuideView["phase"],
+  rewriting: boolean,
+  text: string,
+): Status {
+  return {
+    ...status,
+    title: rewriting ? "Rewriting the guide" : "Writing the guide",
+    text,
+    label: "",
+    busy: phase === "waiting" ? "Starting…" : "Writing…",
+    warning: false,
+  };
+}
+
 function GuideStatus({
   read,
   resolved,
@@ -258,24 +279,62 @@ function GuideStatus({
   resolved: ResolvedGuide;
   rewrite: Rewrite;
 }) {
-  const status = statusOf(read.view, read.error, resolved);
-  if (!status) return null;
+  const phase = read.view?.phase;
+  // Set by a callout's action; a written or settled guide ends it (adjusted while rendering).
+  const [framed, setFramed] = useState<string | null>(null);
+  if (framed !== null && (phase === "done" || phase === "none")) setFramed(null);
+  const found = statusOf(read.view, read.error, resolved);
+  if (!found) return null;
+  const running = phase === "waiting" || phase === "writing";
+  const status =
+    framed !== null && running ? framedRun(found, phase, Boolean(read.view?.guide), framed) : found;
   const run = status.action === "refetch" ? read.refetch : rewrite.rewrite;
-  if (status.title)
-    return (
-      <section
-        aria-label={status.title}
-        className={cx(
-          surface.edge,
-          "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-surface-recessed p-3",
-        )}
-        data-testid="sc-guide-status"
-        data-phase={read.view?.phase ?? "unread"}
-        role={status.warning ? "alert" : undefined}
-      >
-        <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
-        <div className="flex min-w-0 grow basis-48 flex-col gap-1">
-          <h2 className="m-0 text-[13px] leading-5 font-medium text-foreground">{status.title}</h2>
+  return status.title ? (
+    <GuideCallout
+      status={status}
+      title={status.title}
+      phase={phase ?? "unread"}
+      rewrite={rewrite}
+      onAct={() => {
+        setFramed(status.text);
+        run();
+      }}
+    />
+  ) : (
+    <GuideNote status={status} phase={phase ?? "unread"} rewrite={rewrite} onAct={run} />
+  );
+}
+
+type StatusProps = { status: Status; phase: string; rewrite: Rewrite; onAct: () => void };
+
+/** A run that failed or a guide gone stale: a framed note with its action beside or under it. */
+function GuideCallout({ status, title, phase, rewrite, onAct }: StatusProps & { title: string }) {
+  const label = status.busy ?? (rewrite.pending ? "Starting…" : status.label);
+  return (
+    <section
+      aria-label={title}
+      // Polite: a page opened on a failed guide reads it once, without interrupting.
+      aria-live="polite"
+      className={cx(
+        surface.edge,
+        "flex min-w-0 items-start gap-3 rounded-lg bg-surface-recessed p-3",
+      )}
+      data-testid="sc-guide-status"
+      data-phase={phase}
+    >
+      {/* The dot sits on the title's line, however many lines the reason takes. */}
+      <span className="flex h-5 shrink-0 items-center" aria-hidden>
+        <span
+          className={cx(
+            "size-1.5 rounded-full",
+            status.busy ? "bg-muted-foreground" : "bg-warning",
+          )}
+        />
+      </span>
+      {/* Text first; the button wraps under it when the text needs the width. */}
+      <div className="flex min-w-0 grow flex-wrap items-start gap-x-3 gap-y-2">
+        <div className="flex min-w-0 grow basis-80 flex-col gap-1">
+          <h2 className="m-0 text-[13px] leading-5 font-medium text-foreground">{title}</h2>
           <p className="m-0 text-[12px] leading-4 [overflow-wrap:anywhere] text-muted-foreground">
             {status.text}
           </p>
@@ -284,23 +343,28 @@ function GuideStatus({
           variant="outline"
           size="sm"
           className={cx("shrink-0", COARSE_TARGET_CLASS)}
-          disabled={rewrite.pending}
+          disabled={rewrite.pending || status.busy !== undefined}
           data-testid="sc-guide-action"
-          onClick={run}
+          onClick={onAct}
         >
-          {rewrite.pending ? "Starting…" : status.label}
+          {label}
         </Button>
         {rewrite.error ? (
           <FieldError className="min-w-0 basis-full">{rewrite.error}</FieldError>
         ) : null}
-      </section>
-    );
+      </div>
+    </section>
+  );
+}
+
+/** One line on the run, with its action as a link. */
+function GuideNote({ status, phase, rewrite, onAct }: StatusProps) {
   return (
     <div
+      aria-live="polite"
       className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1"
       data-testid="sc-guide-status"
-      data-phase={read.view?.phase ?? "unread"}
-      role={status.warning ? "alert" : "status"}
+      data-phase={phase}
     >
       <p
         className={cx(
@@ -318,7 +382,7 @@ function GuideStatus({
           className={cx(TEXT_LINK, "relative font-medium text-foreground", INLINE_HIT_CLASS)}
           disabled={rewrite.pending}
           data-testid="sc-guide-action"
-          onClick={run}
+          onClick={onAct}
         >
           {rewrite.pending ? "Starting…" : status.label}
         </Button>

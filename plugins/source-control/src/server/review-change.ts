@@ -41,6 +41,8 @@ import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
 export const moved = (detail: string): Problem => ({ kind: "moved", detail });
+/** The one "moved" that is a move: the branch's checkout has no thread any more. */
+export const CHECKOUT_GONE = "No thread has this checkout any more.";
 
 export type LocalMatch = {
   placement: Placement;

@@ -922,8 +922,9 @@ function Review({ location, width }: { location: Here; width: number }) {
   const [focus] = useState(() => new ReviewFocus());
   const ready = detail?.state === "change" ? detail : null;
   const sendControls = useSendControls(key, ready?.row.number ?? null, ready?.head ?? null);
-  // The one place a guide run starts: this page opening the Change, once per head with files.
-  useOpenGuide(key, ready && ready.files !== 0 ? (ready.revision?.head ?? null) : null);
+  // The one place a guide run starts: this page opening the Change, once per head.
+  // A Change with no files is the server's to settle: its count here may be the pull request's.
+  useOpenGuide(key, ready?.revision?.head ?? null);
   useLayoutEffect(
     () => focus.onDetached((item) => go({ key, tab: "files", path: item.anchor.path })),
     [focus, go, key],

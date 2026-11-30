@@ -5344,7 +5344,9 @@ describe("guided diff", () => {
     } as never);
     expect(await guideOf(harness, key)).toMatchObject({ state: "failed", revision: "c0ffee" });
     // The same head: opening again does not retry.
-    await harness.behavior.callRpc("openGuide", { key });
+    expect(await harness.behavior.callRpc("openGuide", { key })).toMatchObject({
+      phase: "failed",
+    });
     expect(world.spawned).toHaveLength(1);
 
     const host = world.hosts.h1!;
@@ -5373,6 +5375,35 @@ describe("guided diff", () => {
     expect(world.spawned).toHaveLength(2);
   });
 
+  test("a head that lands while a run is in flight gets its own run once that one fails", async () => {
+    const { world, harness } = await opened(1);
+    const key = keyOf(1);
+    await harness.behavior.callRpc("openGuide", { key });
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
+    // A commit lands while the run reads c0ffee; the page asks for it, and the claim is held.
+    const host = world.hosts.h1!;
+    const next = branch({
+      name: "scott/g1",
+      head: "d00d1e",
+      remote: { ref: "origin/scott/g1", name: "scott/g1" },
+    });
+    host.workspace = {
+      ...host.workspace,
+      stacks: [{ key: next.name, branches: [next], assigned: [] }],
+    };
+    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
+    expect(await harness.behavior.callRpc("openGuide", { key })).toMatchObject({
+      phase: "writing",
+    });
+    // The run stops without a guide: the new head runs without anyone opening the page again.
+    await harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: world.spawned![0]!.id }),
+      lastAssistantText: "Quota reached.",
+    } as never);
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(2));
+    expect(world.spawned![1]!.pluginMetadata).toMatchObject({ revision: "d00d1e" });
+  });
+
   test("a Change with no files starts no run and shows no failure, until a head with files", async () => {
     const world = changes(1);
     world.hosts.h1!.files = [];
@@ -5387,10 +5418,13 @@ describe("guided diff", () => {
         problem: null,
       }),
     );
-    await harness.behavior.callRpc("openGuide", { key });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The same head: the settled row is not claimed again.
+    expect(await harness.behavior.callRpc("openGuide", { key })).toMatchObject({
+      state: "none",
+      phase: "none",
+      revision: "c0ffee",
+    });
     expect(world.spawned ?? []).toEqual([]);
-    expect((await guideOf(harness, key)).phase).toBe("none");
 
     // A commit with files: the next open writes a guide for it.
     const host = world.hosts.h1!;

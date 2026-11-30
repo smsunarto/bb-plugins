@@ -17,10 +17,16 @@ import type {
   PluginAgentToolContext,
 } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { z } from "zod";
 import type { Problem } from "../core/change.ts";
-import { EMPTY_GUIDE_VIEW, type Guide, type GuidePhase, type GuideView } from "../core/guide.ts";
+import {
+  EMPTY_GUIDE_VIEW,
+  ENDED_SILENT,
+  type Guide,
+  type GuidePhase,
+  type GuideView,
+} from "../core/guide.ts";
 import { guideTag, type ChangeKey } from "../core/ids.ts";
 import {
   parseChangeKey,
@@ -29,8 +35,9 @@ import {
   type FilesResult,
   type ReviewRevision,
 } from "../core/review.ts";
-import { noThreadIn, parsePathChangeKey, reviewedByThreadIn } from "../core/checkout-work.ts";
+import { noThreadIn, reviewedByThreadIn } from "../core/checkout-work.ts";
 import type { RunsAt } from "./path-changes.ts";
+import { CHECKOUT_GONE } from "./review-change.ts";
 import { changeHome, fenced, inlineCode, quote } from "./review-start.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { GuideRow, Store } from "./store.ts";
@@ -50,16 +57,27 @@ const RUNNING = new Set(["pending", "starting", "active", "stopping"]);
 /** The guide runs' provider and model; either left out takes the project's default. */
 export type GuideModel = { providerId?: string; model?: string };
 
-const moved = (detail: string): Problem => ({ kind: "moved", detail });
 const unavailable = (detail: string): Problem => ({ kind: "unavailable", detail });
+
+/**
+ * A problem as a guide run reports it: "moved" only when the branch's
+ * checkout has no thread any more; the reads' other "moved" reasons (not on
+ * GitHub, a newer pull request head, an unknown source) never were there.
+ */
+export function guideProblem(problem: Problem): Problem {
+  return problem.kind === "moved" && problem.detail !== CHECKOUT_GONE
+    ? unavailable(problem.detail)
+    : problem;
+}
 const failedAt = (detail: string): Problem => ({ kind: "failed", site: "bb", detail });
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** What an earlier version stored for every run that ended without a guide, whatever the cause. */
 const LEGACY_ENDED = "The guide run ended without writing a guide.";
-export const ENDED_SILENT = "The guide run stopped without writing a guide or saying why.";
 /** Characters of the run's last message kept; it is stored and sent to every client. */
 const SAID_CHARS = 400;
+/** How long a stopped run's last message is waited for before the run fails without it. */
+export const OUTPUT_DEADLINE_MS = 10_000;
 
 /** One line of what a run said: whitespace collapsed, a leading glyph such as ⚠ dropped, capped. */
 export function oneLine(text: string): string {
@@ -278,7 +296,7 @@ const headIn = (detail: ChangeDetail): string | null =>
 
 /** A stopped thread's last message; null when it has none or bb cannot say. */
 const lastMessage = (bb: BbPluginApi, threadId: string): Promise<string | null> =>
-  bb.sdk.threads.output({ threadId }).then(
+  bb.sdk.threads.output({ threadId, signal: AbortSignal.timeout(OUTPUT_DEADLINE_MS) }).then(
     (answer) => answer.output,
     () => null,
   );
@@ -309,10 +327,15 @@ export function createGuides(deps: {
 
   const changed = (key: ChangeKey) => deps.invalidate([guideTag(key)]);
 
-  /** The run cannot start or ended without writing: failed, keeping any earlier guide on show. */
+  /**
+   * The run cannot start or ended without writing: failed, keeping any
+   * earlier guide on show. A head that landed while it ran gets its own run
+   * now, as an open page asked for it while this one held the claim.
+   */
   const fail = (key: ChangeKey, row: GuideRow, problem: Problem) => {
     store.putGuide(key, { ...row, state: "failed", problem });
     changed(key);
+    if (row.revision !== null && headIn(deps.detail(key)) !== row.revision) claim(key, false);
   };
 
   /** The spawn: the thread's id, or why no run can start here. */
@@ -323,14 +346,7 @@ export function createGuides(deps: {
     listed: readonly ChangeFile[],
   ): Promise<{ threadId: string } | { problem: Problem }> => {
     const home = await changeHome(bb, store, key, revision, deps.worktreeHost);
-    // Only a branch's checkout that no thread has any more moved; the rest were never there.
-    if (typeof home === "string")
-      return {
-        problem:
-          revision.source.kind === "host" && !parsePathChangeKey(key)
-            ? moved(home)
-            : unavailable(home),
-      };
+    if (typeof home === "string") return { problem: guideProblem({ kind: "moved", detail: home }) };
     const pr = store.forge(key).read?.value ?? null;
     const open = pr && pr.state === "open" ? pr : null;
     if (!home.placement && !open)
@@ -387,7 +403,7 @@ export function createGuides(deps: {
         return failAt(unavailable("This Change has no commits to guide yet."));
       const { revision } = detail;
       const listed = yield* deps.files(key, revision);
-      if (!listed.ok) return failAt(listed.problem, revision.head);
+      if (!listed.ok) return failAt(guideProblem(listed.problem), revision.head);
       // Nothing to guide: no run, and the page shows its empty state. A new head asks again.
       if (listed.files.length === 0) {
         store.putGuide(key, { ...row, state: "none", revision: revision.head, problem: null });
@@ -418,7 +434,11 @@ export function createGuides(deps: {
       if (active >= MAX_RUNS) break;
       if (row.threadId !== null) continue;
       yield* start(key, row).pipe(
-        Effect.catchCause((cause) => Effect.sync(() => fail(key, row, failedAt(String(cause))))),
+        Effect.catchCause((cause) =>
+          Effect.sync(() =>
+            fail(key, { ...row, revision: headIn(deps.detail(key)) }, failedAt(String(cause))),
+          ),
+        ),
       );
       // A run that could not start holds no slot.
       if (store.guide(key)?.threadId) active += 1;
@@ -465,7 +485,10 @@ export function createGuides(deps: {
       return startPump();
     }
     deps.fork(
+      // A hung read must not leave the row running, where Try again does nothing.
       Effect.promise(() => lastMessage(bb, threadId)).pipe(
+        Effect.timeoutOption(OUTPUT_DEADLINE_MS),
+        Effect.map(Option.getOrNull),
         Effect.flatMap((said) =>
           Effect.sync(() => {
             // A write or a rewrite while the output was read wins.
