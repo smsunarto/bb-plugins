@@ -197,6 +197,54 @@ describe("bb Monokai contract audit", () => {
     );
   });
 
+  test("keeps the error edge on invalid fields after the field adapter repaints edges", () => {
+    // Split a selector list at top-level commas only, keeping :not(a, b) whole.
+    const branches = (selector: string): string[] => {
+      const out: string[] = [];
+      let depth = 0;
+      let start = 0;
+      for (let i = 0; i < selector.length; i++) {
+        const char = selector[i];
+        if (char === "(") depth++;
+        else if (char === ")") depth--;
+        else if (char === "," && depth === 0) {
+          out.push(selector.slice(start, i).trim());
+          start = i + 1;
+        }
+      }
+      out.push(selector.slice(start).trim());
+      return out;
+    };
+    const rules = styleRules(theme).filter((rule) => rule.atRules.length === 0);
+    const adapter = rules.findIndex(
+      (rule) =>
+        branches(rule.selector).includes('.dark [data-bb-control="field"]') &&
+        /border-color: var\(--input\)/.test(rule.body),
+    );
+    const invalid = rules.findIndex((rule) => /border-color: var\(--destructive\)/.test(rule.body));
+    expect(adapter).toBeGreaterThanOrEqual(0);
+    expect(invalid).toBeGreaterThan(adapter);
+    const invalidRule = rules[invalid]!;
+    expect(invalidRule.body).toContain("--monokai-edge: var(--destructive)");
+    // Each field branch of the adapter has an invalid twin one attribute more
+    // specific, so the error edge wins whatever the adapter's order.
+    const fieldBranches = branches(rules[adapter]!.selector).filter((branch) =>
+      /^\.dark (?:input|textarea|select|\[role="combobox"\])\.border-input$|^\.dark button\.border-input:not\(|^\.dark \[data-bb-control="field"\]$/.test(
+        branch,
+      ),
+    );
+    // The select-trigger branch (button.border-input:not(…)) outranks the bare
+    // [role="combobox"] branch, so it needs its own invalid twin.
+    expect(fieldBranches).toHaveLength(6);
+    const invalidBranches = branches(invalidRule.selector);
+    for (const branch of fieldBranches)
+      expect(invalidBranches).toContain(`${branch}[aria-invalid="true"]`);
+    // Kit input groups draw the edge on the wrapper; their Field carries data-invalid.
+    expect(invalidBranches).toContain('.dark [data-invalid="true"] [data-bb-control="field"]');
+    // Valid fields render aria-invalid="false", so a bare presence selector would paint them red.
+    expect(theme.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/\[(?:aria|data)-invalid\]/);
+  });
+
   test("gives desktop and compact Send the same 14% filled-action layer", () => {
     expect(theme).toContain(
       '.dark button.bg-primary,\n.dark button.bg-foreground,\n.dark button[data-bb-control="primary"] {\n  background-color: var(--control-primary);',

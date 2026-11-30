@@ -1379,6 +1379,23 @@
   --monokai-edge: var(--input);
 }
 
+/* An invalid field keeps the error edge the adapter above would repaint with
+ * --input: bb's and the kit's controls marked aria-invalid="true", and a kit
+ * input group inside a Field marked data-invalid="true" (the group's edge
+ * belongs to its wrapper, and the theme ships no :has()). Only "true" counts:
+ * forms set aria-invalid="false" on valid fields. The edge variable feeds the
+ * 3x hairline ring. */
+.dark input.border-input[aria-invalid="true"],
+.dark textarea.border-input[aria-invalid="true"],
+.dark select.border-input[aria-invalid="true"],
+.dark [role="combobox"].border-input[aria-invalid="true"],
+.dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"])[aria-invalid="true"],
+.dark [data-bb-control="field"][aria-invalid="true"],
+.dark [data-invalid="true"] [data-bb-control="field"] {
+  border-color: var(--destructive);
+  --monokai-edge: var(--destructive);
+}
+
 /* Native option sheets must occlude the page, just like portalled menus. */
 .dark select.border-input option,
 .dark select.border-input optgroup {
