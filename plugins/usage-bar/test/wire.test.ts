@@ -9,6 +9,7 @@ import type { Source } from "../src/server/lib/sources.ts";
 import { createAntigravityReader } from "../src/server/lib/antigravity.ts";
 import antigravityUsage from "./fixtures/antigravity-usage.json";
 import liveAntigravity from "./fixtures/antigravity-usage-live.json";
+import exhaustedAntigravity from "./fixtures/antigravity-usage-weekly-exhausted.json";
 import livePool from "./fixtures/pool-accounts.json";
 
 const NOW = Date.parse("2026-10-01T05:00:00Z");
@@ -56,20 +57,20 @@ async function menuBar(snapshot: MenuSnapshot, at: number) {
     timeout: 10_000,
   });
   expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
-  return JSON.parse(stdout) as { id: string; title: string; tooltip: string }[];
+  return JSON.parse(stdout) as { id: string; title: string; tooltip: string; exhausted: boolean }[];
 }
 
 /** The live pool and agy readings recorded 2026-11-29, identities redacted. */
-async function liveSnapshot() {
+async function liveSnapshot(agy: unknown = liveAntigravity, pool: unknown = livePool) {
   const state = createMenuState(new AbortController().signal, () => {});
   state.setSource({
     kind: "pool",
-    providers: poolProviders(accountListSchema.parse(livePool)),
+    providers: poolProviders(accountListSchema.parse(pool)),
     extras: () => async () => NO_EXTRAS,
   });
   state.setAntigravity(
     await createAntigravityReader(
-      async () => ({ status: "ok", body: liveAntigravity }),
+      async () => ({ status: "ok", body: agy }),
       undefined,
       undefined,
       async () => null,
@@ -88,13 +89,20 @@ test.skipIf(process.platform !== "darwin")(
         title: "43%",
         tooltip:
           "Codex · codex1@example.com\nWeekly 43% left\nNo session reading, so this shows the next-shortest limit",
+        exhausted: false,
       },
-      { id: "claude", title: "91%", tooltip: "Claude · claude3@example.com\nWeekly 91% left" },
+      {
+        id: "claude",
+        title: "91%",
+        tooltip: "Claude · claude3@example.com\nWeekly 91% left",
+        exhausted: false,
+      },
       // Gemini weekly has 9% left, but the session is the smallest scope.
       {
         id: "antigravity",
         title: "61%",
         tooltip: "Antigravity · Antigravity CLI\nGemini session 61% left",
+        exhausted: false,
       },
     ]);
   },
@@ -109,6 +117,82 @@ test.skipIf(process.platform !== "darwin")(
       id: "antigravity",
       title: "100%",
       tooltip: expect.stringMatching(/session 100% left$/),
+      exhausted: false,
+    });
+  },
+  120_000,
+);
+
+/** agy recorded 2026-11-30 01:16Z: Gemini weekly used up and its session disabled at 24%. */
+const EXHAUSTED_AT = Date.parse("2026-11-30T01:17:00Z");
+
+test.skipIf(process.platform !== "darwin")(
+  "a used-up Antigravity weekly shows 0% over the 24% session and says why",
+  async () => {
+    const texts = await menuBar(await liveSnapshot(exhaustedAntigravity), EXHAUSTED_AT);
+    expect(texts.find((text) => text.id === "antigravity")).toEqual({
+      id: "antigravity",
+      title: "0%",
+      tooltip:
+        "Antigravity · Antigravity CLI\nAntigravity Gemini weekly limit reached, resets in 3d 5h",
+      exhausted: true,
+    });
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "once the used-up weekly resets, the item shows the smallest scope again",
+  async () => {
+    // Gemini weekly resets 2026-12-03T07:01:47Z; the Claude/GPT session reset has passed too.
+    const texts = await menuBar(
+      await liveSnapshot(exhaustedAntigravity),
+      Date.parse("2026-12-03T08:00:00Z"),
+    );
+    expect(texts.find((text) => text.id === "antigravity")).toEqual({
+      id: "antigravity",
+      title: "24%",
+      tooltip: "Antigravity · Antigravity CLI\nGemini session 24% left",
+      exhausted: false,
+    });
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "with both weeklies used up, the one that resets last shows",
+  async () => {
+    const agy = structuredClone(exhaustedAntigravity);
+    for (const group of agy.command.data.groups)
+      for (const bucket of group.buckets)
+        if (bucket.id === "3p-weekly") bucket.remaining_fraction = 0;
+    const texts = await menuBar(await liveSnapshot(agy), EXHAUSTED_AT);
+    expect(texts.find((text) => text.id === "antigravity")).toMatchObject({
+      title: "0%",
+      tooltip: expect.stringMatching(
+        /\nAntigravity Claude\/GPT weekly limit reached, resets in 3d 9h$/,
+      ),
+      exhausted: true,
+    });
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "a used-up Codex weekly shows 0% over the session and says why",
+  async () => {
+    // Make the recorded Codex account with both windows the one in use, its weekly used up.
+    const pool = structuredClone(livePool);
+    const account = pool.find((account) => account.id === "codex-2")!;
+    account.inFlight = 1;
+    account.limitWindows[0]!.utilization = 0.2;
+    account.limitWindows[1]!.utilization = 1;
+    const texts = await menuBar(await liveSnapshot(liveAntigravity, pool), LIVE_AT);
+    expect(texts.find((text) => text.id === "codex")).toEqual({
+      id: "codex",
+      title: "0%",
+      tooltip: "Codex · codex2@example.com\nCodex weekly limit reached, resets in 7d",
+      exhausted: true,
     });
   },
   120_000,
