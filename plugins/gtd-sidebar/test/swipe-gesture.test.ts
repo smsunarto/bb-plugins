@@ -736,7 +736,7 @@ describe("SwipeableThreadRow component", () => {
     }
   });
 
-  it("hides partially uncovered tile labels mid-drag so labels never clip (L9)", () => {
+  it("hides partially uncovered tile labels mid-drag so labels never clip (L9)", async () => {
     const view = render(
       createElement(
         SwipeRowArea,
@@ -768,10 +768,15 @@ describe("SwipeableThreadRow component", () => {
     });
     assert.deepEqual(inners(), [1, 0, 0]);
 
-    // Release past half reveal -> settles open at 192px -> all 3 labels visible (1)
+    // Release at 160px: Read is still under the row as it slides open, so its
+    // label waits; once the row has settled open at 192px all 3 labels show.
     act(() => {
       touchMove(row, [{ clientX: 190, clientY: 20 }]);
       touchEnd(row);
+    });
+    assert.deepEqual(inners(), [1, 1, 0]);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
     });
     assert.deepEqual(inners(), [1, 1, 1]);
   });

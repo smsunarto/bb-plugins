@@ -12,7 +12,6 @@ import { createPortal } from "react-dom";
 import { DndContext, DragOverlay } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import {
-  experimental_useRpcRefresh as useRpcRefresh,
   experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
   useSdk,
@@ -23,7 +22,6 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { cn } from "../../lib/utils";
-import { onResume } from "../../lib/native-shell";
 import { NeedsYouCount, ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
 import { rowActionPlan, type ActiveThreadShelf, type RowCommand } from "./thread-actions";
@@ -42,6 +40,7 @@ import { useLifecycle, type LifecycleApi } from "../../hooks/use-lifecycle";
 import { useHiddenWorkerActivity } from "../../hooks/use-hidden-worker-activity";
 import { useSettledArchivePaging, useUnsettle } from "../../hooks/use-settled-threads";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
+import { useSidebarRefresh } from "../../hooks/use-sidebar-refresh";
 import { forgetSidebarActions, publishSidebarActions } from "../../lib/sidebar-actions-bridge";
 import {
   PIN_ACTION_KEY,
@@ -85,6 +84,7 @@ import { repoChoices } from "../../lib/new-captain";
 import { MachineAppearanceProvider } from "./machine-appearance";
 import { RenameProvider } from "./inline-rename";
 import { CompactViewportOverrideProvider } from "../ui/hooks/use-compact-viewport";
+import { usePointerCoarse } from "../ui/hooks/use-pointer-coarse";
 import { EmptyState } from "../ui/empty-state";
 import { TooltipProvider } from "../ui/tooltip";
 import {
@@ -494,12 +494,13 @@ function InboxList({
     return null;
   };
   const scrollRef = useRef<HTMLDivElement>(null);
+  const isCoarsePointer = usePointerCoarse();
   const closeOpenSwipeRow = useCloseOpenSwipeRow();
   const focusedRow = useFocusedRow();
   const inboxWindow = useInboxWindow({
     layout: windowLayout,
     scrollRef,
-    estimateSize: (item) => estimateInboxItemSize(item, isCompactViewport),
+    estimateSize: (item) => estimateInboxItemSize(item, { isCompactViewport, isCoarsePointer }),
     pinnedThreadIds: [
       activeThreadId,
       focusedRow.focusedThreadId,
@@ -831,84 +832,6 @@ function NestDragGhost({ title }: { title: string }) {
       <span className="gtd-thread-title text-sidebar-accent-foreground">{title}</span>
     </div>
   );
-}
-
-/** Grace window for `rpcRefresh.isRefreshing` to flip true after `refresh()`. */
-const RPC_REFRESH_START_GRACE_MS = 60;
-/** Upper bound so a stuck network read never leaves the pull spinner open forever. */
-const RPC_REFRESH_MAX_WAIT_MS = 10_000;
-
-/**
- * One deduplicated refresh path for pull-to-refresh and app resume:
- * - `rpcRefresh.refresh()` invalidates gtd-sidebar's own RPC queries once
- *   (`listLifecycle`, `listCollapsedThreads`, `listNamingThreads`) and awaits
- *   `rpcRefresh.isRefreshing` returning to false so the pull spinner stays
- *   visible until gtd-sidebar's reads actually land.
- * - `refetchCaptain()` refreshes Captain's separate plugin scope.
- * - `refreshWorkers()` refreshes hidden Review/Arena worker counts without
- *   re-rendering `InboxList`.
- *
- * Note: bb's `experimental_useSidebarThreads` has no client refetch API; its
- * core thread roster refreshes over bb's own realtime connection.
- */
-function useSidebarRefresh(
-  refetchCaptain: () => Promise<void>,
-  refreshWorkers: () => void,
-): () => Promise<void> {
-  const rpcRefresh = useRpcRefresh();
-  const isRefreshingRef = useRef(rpcRefresh.isRefreshing);
-  const waitersRef = useRef<Set<{ sawActive: boolean; finish: () => void }>>(new Set());
-
-  useEffect(() => {
-    isRefreshingRef.current = rpcRefresh.isRefreshing;
-    for (const waiter of waitersRef.current) {
-      if (rpcRefresh.isRefreshing) {
-        waiter.sawActive = true;
-      } else if (waiter.sawActive) {
-        waiter.finish();
-      }
-    }
-  }, [rpcRefresh.isRefreshing]);
-
-  useEffect(
-    () => () => {
-      for (const waiter of waitersRef.current) waiter.finish();
-      waitersRef.current.clear();
-    },
-    [],
-  );
-
-  const waitForRpcRefresh = useCallback(() => {
-    return new Promise<void>((resolve) => {
-      let settled = false;
-      const waiter = {
-        sawActive: isRefreshingRef.current,
-        finish: () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(graceTimer);
-          clearTimeout(maxTimer);
-          waitersRef.current.delete(waiter);
-          resolve();
-        },
-      };
-      const graceTimer = setTimeout(() => {
-        if (!waiter.sawActive && !isRefreshingRef.current) waiter.finish();
-      }, RPC_REFRESH_START_GRACE_MS);
-      const maxTimer = setTimeout(() => waiter.finish(), RPC_REFRESH_MAX_WAIT_MS);
-      waitersRef.current.add(waiter);
-    });
-  }, []);
-
-  const refresh = useCommittedEvent(async () => {
-    const rpcDone = waitForRpcRefresh();
-    rpcRefresh.refresh();
-    refreshWorkers();
-    const captainDone = refetchCaptain().catch(() => undefined);
-    await Promise.all([rpcDone, captainDone]);
-  });
-  useEffect(() => onResume(() => void refresh()), [refresh]);
-  return refresh;
 }
 
 /**

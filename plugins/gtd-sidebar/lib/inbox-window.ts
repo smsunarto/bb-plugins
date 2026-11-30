@@ -184,22 +184,36 @@ export function pinnedRowIndexes(
   return pinned;
 }
 
+/** The viewport facts an item's height depends on. */
+export interface InboxItemSizeContext {
+  /** bb's compact (phone-width) sidebar layout. */
+  isCompactViewport: boolean;
+  /** `(pointer: coarse)`: compact touch rows and project headers grow to 44px. */
+  isCoarsePointer: boolean;
+}
+
 /**
  * A first guess at an item's height, margin included, for rows that have not
  * mounted yet. The numbers mirror the stylesheet (app.css, the row
  * components); a mounted item is measured and its real height replaces this.
  */
-export function estimateInboxItemSize(item: InboxWindowItem, isCompactViewport: boolean): number {
+export function estimateInboxItemSize(
+  item: InboxWindowItem,
+  { isCompactViewport, isCoarsePointer }: InboxItemSizeContext,
+): number {
   // Rows and project headers sit 4px below whatever precedes them.
   const gap = 4;
+  // Compact cards are h-10, h-11 on a coarse pointer; the group header's
+  // new-thread button matches that height.
+  const compactTarget = isCoarsePointer ? 44 : 40;
   switch (item.kind) {
     case "shelf":
       return isCompactViewport ? 40 : 24;
     case "group":
-      return (isCompactViewport ? 40 : 32) + gap;
+      return (isCompactViewport ? compactTarget : 32) + gap;
     case "row": {
       const slim = item.shelf === "snoozed" || item.shelf === "settled";
-      if (isCompactViewport) return (slim ? 44 : 40) + gap;
+      if (isCompactViewport) return (slim ? 44 : compactTarget) + gap;
       return 32 + gap;
     }
   }
