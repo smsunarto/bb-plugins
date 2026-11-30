@@ -245,3 +245,15 @@ test("a save that fails after the store turned read-only reverts, whatever the f
   expect(names(draft)).toEqual(["a"]);
   expect(draft.snapshot().refused).toBe(true);
 });
+
+test("a refusal notice clears once the block does", async () => {
+  const draft = createRulesDraft({ delayMs: 0, onStored: () => {} });
+  draft.connect(() => Promise.reject(readOnlyRefusal()));
+  draft.receive({ revision: 5, rules: [rule("a")] });
+  draft.edit([rule("mine")]);
+  await until(draft, () => draft.snapshot().refused);
+  // The plugin reloads with the block resolved, at the same revision.
+  draft.receive({ revision: 5, rules: [rule("a")] });
+
+  expect(draft.snapshot()).toMatchObject({ refused: false, error: null, block: {} });
+});

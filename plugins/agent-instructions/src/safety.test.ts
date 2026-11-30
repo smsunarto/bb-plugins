@@ -1332,7 +1332,10 @@ test("R3 #10: a blocked store with source/ present still serves its rules and re
   const create = next.harness.behavior.callRpc("changeCatalog", { op: "createDoc", name: "New" });
   expect(isReadOnlyRefusal(await create.catch((error: unknown) => error))).toBe(true);
   // Read-only: writes, publishing, and migrate are refused, and nothing on disk changes.
-  expect((await cli.runCli(["add", "another"])).exitCode).not.toBe(0);
+  const refusedAdd = await cli.runCli(["add", "another"]);
+  expect(refusedAdd.exitCode).not.toBe(0);
+  // The CLI still prints the block's reason for a refused edit.
+  expect(`${refusedAdd.stdout}${refusedAdd.stderr}`).toContain("Interrupted migration backups");
   expect((await cli.runCli(["publish"])).exitCode).not.toBe(0);
   expect((await cli.runCli(["migrate", "--apply", "--force"])).exitCode).not.toBe(0);
   expect(await readFile(join(pluginDir, "revisions.json"), "utf8")).toBe(revisionsBefore);

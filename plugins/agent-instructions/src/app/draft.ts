@@ -209,7 +209,13 @@ export function createRulesDraft({
         notify();
         return;
       }
-      if (changed) notify();
+      if (snapshot.refused && snapshot.block.readOnly !== true) {
+        // The block cleared, so the refusal no longer explains anything.
+        snapshot = { ...snapshot, error: null, refused: false };
+        notify();
+      } else if (changed) {
+        notify();
+      }
       catchUp();
     },
     edit(rules: Rule[]) {

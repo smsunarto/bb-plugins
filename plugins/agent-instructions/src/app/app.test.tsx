@@ -167,7 +167,7 @@ test("a read-only store disables every rule control and says so", async () => {
 });
 
 test("a save refused because the store turned read-only reverts the edit and says why", async () => {
-  const { slot, saves } = await page([browser], {
+  const { slot, saves, open } = await page([browser], {
     refuseSaves: "source/ awaits restore from the interrupted migration backup. Reload to retry.",
   });
   const { queryClient } = await import("./query.ts");
@@ -193,7 +193,12 @@ test("a save refused because the store turned read-only reverts the edit and say
   expect(
     slot.getByRole("switch", { name: "Browser review enabled" }).getAttribute("aria-checked"),
   ).toBe("true");
+  // Coming back to the page shows the notice again without moving focus to it.
   slot.unmount();
+  const again = await open();
+  const shown = await again.findByText("Not saved: read-only. Showing the stored rules.");
+  expect(document.activeElement).not.toBe(shown.closest("[role=alert]"));
+  again.unmount();
 });
 
 test("the block notice stays after an autosave", async () => {

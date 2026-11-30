@@ -254,7 +254,13 @@ export function RuleCard({
 const rulesDraft = createRulesDraft({
   delayMs: AUTOSAVE_DELAY_MS,
   onFailed: (refused) => {
-    void queryClient.invalidateQueries({ queryKey: queryKey("rules") });
+    // Also hand the refetch to the draft when its data is unchanged, which skips the page's
+    // `receive`: a block that cleared meanwhile must re-enable the editor.
+    void (async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKey("rules") });
+      const stored = queryClient.getQueryData<RulesState>(queryKey("rules"));
+      if (stored) rulesDraft.receive(stored);
+    })();
     // The catalog shares the block, so its views catch up at once too.
     if (refused) void queryClient.invalidateQueries({ queryKey: queryKey("catalog") });
   },
@@ -326,8 +332,12 @@ function RulesEditor({
   const readOnly = block.readOnly === true;
   // A refusal reverts the control the user just changed, which may sit far below the notice.
   const notice = useRef<HTMLDivElement>(null);
+  // Only a new refusal moves the page; returning to a page that shows one keeps its scroll.
+  const wasRefused = useRef(refused);
   useEffect(() => {
-    if (!refused) return;
+    const fresh = refused && !wasRefused.current;
+    wasRefused.current = refused;
+    if (!fresh) return;
     // Centred, so the sticky back bar on a phone cannot cover it and the banner shows above it.
     notice.current?.scrollIntoView?.({ block: "center" });
     notice.current?.focus({ preventScroll: true });
