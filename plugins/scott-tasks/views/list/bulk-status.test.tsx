@@ -9,7 +9,8 @@ import {
 } from "@get-bb/plugin-sdk/testing/app";
 import { createStore, registerTasksApi } from "../../api";
 import { tasksRpcContract, type TasksRpcContract } from "../../shared/contract";
-import { tasksCollection } from "../../shell/collections";
+import { editTask, tasksCollection } from "../../shell/collections";
+import { useTasksUi } from "../../shell/ui-store";
 
 const app = await loadPluginApp(() => import("../../app"));
 
@@ -184,6 +185,7 @@ it("applies a queued bulk status after an earlier label edit settles in server o
   const labels = gate();
   const status = gate();
   let labelsSent = false;
+  let labelsConfirmed = false;
   let statusSent = false;
   const handlers: Rpc = {
     ...rpc,
@@ -191,6 +193,9 @@ it("applies a queued bulk status after an earlier label edit settles in server o
       if (input.labelIds !== undefined) {
         labelsSent = true;
         await labels.opened;
+        const result = await rpc.updateTask(input);
+        labelsConfirmed = true;
+        return result;
       }
       if (input.status !== undefined && !statusSent) {
         statusSent = true;
@@ -207,8 +212,8 @@ it("applies a queued bulk status after an earlier label edit settles in server o
     fireEvent.click(await slot.findByRole("menuitemcheckbox", { name: "L1" }));
     await waitFor(() => expect(labelsSent).toBe(true));
     fireEvent.keyDown(await slot.findByRole("menu"), { key: "Escape" });
-    // A pending Done holds REV-6's turn until its edits settle. Confirmed writes reach the
-    // row only once nothing persists, so this is how the turn can see the server's order.
+    // A pending Done holds REV-6's turn until it settles. Confirmed writes reach the row only
+    // once nothing persists, so the labels confirm first and the refused Done releases both.
     row.focus();
     fireEvent.keyDown(row, { key: "s" });
     const done = await slot.findByRole("menuitem", { name: /Done/ });
@@ -217,6 +222,7 @@ it("applies a queued bulk status after an earlier label edit settles in server o
     await setAllDone(slot);
     await waitFor(() => expect(task("REV-5").status).toBe("done"));
     labels.open();
+    await waitFor(() => expect(labelsConfirmed).toBe(true));
     status.open();
     await waitFor(() =>
       expect(tasksCollection.get(task("REV-6").id)?.labelIds).toEqual([first.id, second.id]),
@@ -393,5 +399,106 @@ it("sets the target on a row whose pending status edit showed it and was then re
     individual.open();
   }
   await waitFor(() => expect(task("REV-2").status).toBe("done"));
+  expect(slot.queryByText(/Skipped because/)).toBeNull();
+});
+
+it("sets the target on a row already at it whose pending status edits end elsewhere", async () => {
+  // Two rows, so REV-2's turn starts while REV-1's bulk write still persists.
+  const { rpc, task, harness } = setup(2);
+  await harness.callRpc("updateTask", { taskId: task("REV-2").id, status: "done" });
+  const inProgress = gate();
+  const refused = gate();
+  const batch = gate();
+  const sent: string[] = [];
+  const handlers: Rpc = {
+    ...rpc,
+    updateTask: async (input) => {
+      if (input.status !== undefined && input.taskId === task("REV-2").id) {
+        sent.push(input.status);
+        // The user's In Progress confirms; their Done back is refused.
+        if (sent.length === 1) await inProgress.opened;
+        if (sent.length === 2) {
+          await refused.opened;
+          throw new Error("Status change refused");
+        }
+      } else if (input.status !== undefined) {
+        await batch.opened;
+      }
+      return rpc.updateTask(input);
+    },
+  };
+  const slot = renderSlot(app.navPanels[0]!, { subPath: "all" }, { rpc: handlers });
+  const id = task("REV-2").id;
+  try {
+    await slot.findByRole("button", { name: /Open REV-2/ });
+    const edits = [
+      editTask(id, { status: "in_progress" }).catch(() => {}),
+      editTask(id, { status: "done" }).catch(() => {}),
+    ];
+    await waitFor(() => expect(sent).toEqual(["in_progress", "done"]));
+    // Shown and confirmed are both Done, so only the pending status edits keep the row queued.
+    await setAllDone(slot);
+    inProgress.open();
+    refused.open();
+    await Promise.all(edits);
+    // REV-1's bulk write still persists, so the row shows Done until it ends.
+    await waitFor(() => expect(sent).toEqual(["in_progress", "done", "done"]));
+  } finally {
+    inProgress.open();
+    refused.open();
+    batch.open();
+  }
+  await waitFor(() => expect(useTasksUi.getState().bulkStatusPending).toBe(false));
+  expect(task("REV-2").status).toBe("done");
+  // The In Progress the server confirmed earlier does not replace the bulk's later Done.
+  expect(tasksCollection.get(id)?.status).toBe("done");
+  expect(slot.queryByText(/Skipped because/)).toBeNull();
+});
+
+it("waits only on a row's pending status edit, not its other pending edits", async () => {
+  const { rpc, task } = setup(6);
+  const title = gate();
+  const individual = gate();
+  const sent: string[] = [];
+  let statusWrites = 0;
+  const handlers: Rpc = {
+    ...rpc,
+    updateTask: async (input) => {
+      if (input.status !== undefined && input.taskId === task("REV-2").id) statusWrites += 1;
+      if (input.title !== undefined) {
+        sent.push("title");
+        await title.opened;
+      } else if (input.status !== undefined && !sent.includes("status")) {
+        sent.push("status");
+        await individual.opened;
+      }
+      return rpc.updateTask(input);
+    },
+  };
+  const slot = renderSlot(app.navPanels[0]!, { subPath: "all" }, { rpc: handlers });
+  const id = task("REV-2").id;
+  try {
+    await slot.findByRole("button", { name: /Open REV-2/ });
+    const edits = [
+      editTask(id, { title: "Renamed" }).catch(() => {}),
+      editTask(id, { status: "done" }).catch(() => {}),
+    ];
+    await waitFor(() => expect(sent).toEqual(["title", "status"]));
+    await setAllDone(slot);
+    individual.open();
+    // REV-2's turn ends once its Done confirms; the title edit is still in flight.
+    await waitFor(() => expect(useTasksUi.getState().bulkStatusPending).toBe(false));
+    expect(
+      ["REV-1", "REV-2", "REV-3", "REV-4", "REV-5", "REV-6"].map((key) => task(key).status),
+    ).toEqual(Array(6).fill("done"));
+    // The confirmed Done stands, so the bulk sends REV-2 nothing.
+    expect(statusWrites).toBe(1);
+    title.open();
+    await Promise.all(edits);
+  } finally {
+    title.open();
+    individual.open();
+  }
+  expect(task("REV-2")).toMatchObject({ status: "done", title: "Renamed" });
   expect(slot.queryByText(/Skipped because/)).toBeNull();
 });
