@@ -18,13 +18,17 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
+import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { useNow } from "./banner.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
 
 afterEach(() => {
+  stopFormPoll();
   cleanup();
+  window.sessionStorage.clear();
+  clearSessionNotes();
   window.localStorage.clear();
 });
 

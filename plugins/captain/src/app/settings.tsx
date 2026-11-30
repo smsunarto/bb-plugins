@@ -123,7 +123,7 @@ function RoleSection({
       </header>
       <ItemGroup variant="divided" className="@container">
         {rungs.map((rung, index) => (
-          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- ItemGroup is a div with role="list", which cannot hold an <li>.
+          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role, react/no-array-index-key -- ItemGroup is a div with role="list", which cannot hold an <li>; a rung is its position in the ladder, so the index is its identity.
           <Item key={index} role="listitem" size="row" className="flex-wrap gap-x-2 gap-y-1">
             <span className="order-1 w-14 shrink-0 text-xs text-muted-foreground tabular-nums">
               Rung {index + 1}

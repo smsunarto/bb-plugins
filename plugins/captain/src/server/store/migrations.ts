@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { addActionColumns } from "./action.ts";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
@@ -358,6 +359,8 @@ export function ensureUnnumberedTables(db: Database): void {
   if (!adoptionColumns.some(({ name }) => name === "task_id")) {
     db.exec("ALTER TABLE pending_adoptions ADD COLUMN task_id TEXT");
   }
+  // An access ask's direct action (BBP-210); see `addActionColumns`.
+  addActionColumns(db, "asks");
   const crewColumns = db.prepare<[], { name: string }>("PRAGMA table_info(crew_roles)").all();
   if (!crewColumns.some(({ name }) => name === "attached_at")) {
     db.exec("ALTER TABLE crew_roles ADD COLUMN attached_at INTEGER");

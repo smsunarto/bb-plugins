@@ -7,10 +7,22 @@ import {
   type NoteItem,
   type NoteKind,
 } from "../contract/queue.ts";
-import { asksTag, notesTag } from "../contract/rpc.ts";
+import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
+import { asksTag, crewTag, notesTag } from "../contract/rpc.ts";
 import { ASK_TEXT_MAX } from "./asks.ts";
 import { CREW_TASK_KEY } from "./crew.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
+import {
+  actionColumns,
+  actionFields,
+  actionOf,
+  addActionColumns,
+  mergeAction,
+  NO_ACTION,
+  sameAction,
+  type Action,
+  type ActionRecord,
+} from "./store/action.ts";
 import {
   extractTimelineTurns,
   type TimelineSnapshotLike,
@@ -41,9 +53,13 @@ export type Note = {
   messageSeq: number | null;
   seenAt: number | null;
   dismissedAt: number | null;
+  /** A blocker's direct link; null when it has none. */
+  link: ItemLink | null;
+  /** A blocker's browser-automation session; null when it has none. */
+  browser: BrowserSessionRef | null;
 };
 
-type NoteRecord = {
+type NoteRecord = ActionRecord & {
   id: string;
   captain_id: string;
   kind: NoteKind;
@@ -70,6 +86,7 @@ const toNote = (row: NoteRecord): Note => ({
   messageSeq: row.message_seq,
   seenAt: row.seen_at,
   dismissedAt: row.dismissed_at,
+  ...actionOf(row),
 });
 
 /**
@@ -102,6 +119,8 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
   );
   CREATE INDEX IF NOT EXISTS notes_on_banner ON notes (captain_id, posted_at)
     WHERE dismissed_at IS NULL`);
+  // A blocker's direct action (BBP-210), added to a table that may predate it.
+  addActionColumns(db, "notes");
   const windows = (now: number) => [now - NOTE_TTL_MS, now - NOTE_SEEN_TTL_MS] as const;
   const q = {
     select: db.prepare<[string], NoteRecord>("SELECT * FROM notes WHERE id = ?"),
@@ -124,15 +143,19 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
       "SELECT MAX(CAST(substr(id, 2) AS INTEGER)) AS last FROM notes",
     ),
     insert: db.prepare(
-      `INSERT INTO notes (id, captain_id, kind, task_key, text, detail, posted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO notes (id, captain_id, kind, task_key, text, detail, posted_at,
+         link_url, link_label, link_bb_browser, browser_session)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ),
     // The newest row stays, so ids never repeat; an open blocker stays until cleared.
     prune: db.prepare(
       `DELETE FROM notes WHERE posted_at < ? AND id != ?
          AND NOT (kind = 'blocker' AND dismissed_at IS NULL)`,
     ),
-    setDetail: db.prepare("UPDATE notes SET detail = ? WHERE id = ? AND dismissed_at IS NULL"),
+    setDetail: db.prepare(
+      `UPDATE notes SET detail = ?, link_url = ?, link_label = ?, link_bb_browser = ?,
+         browser_session = ? WHERE id = ? AND dismissed_at IS NULL`,
+    ),
     dismiss: db.prepare(
       "UPDATE notes SET dismissed_at = ?, dismissed_by = ? WHERE id = ? AND dismissed_at IS NULL",
     ),
@@ -169,7 +192,8 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
     },
     /** Insert under the next short id, `n1`, `n2`, …, and prune old closed notes. */
     post(
-      note: Pick<Note, "captainId" | "kind" | "taskKey" | "text" | "detail" | "postedAt">,
+      note: Pick<Note, "captainId" | "kind" | "taskKey" | "text" | "detail" | "postedAt"> &
+        Partial<Action>,
     ): Note {
       return db.transaction(() => {
         const id = `n${(q.last.get()?.last ?? 0) + 1}`;
@@ -181,13 +205,15 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
           note.text,
           note.detail,
           note.postedAt,
+          ...actionColumns({ link: note.link ?? null, browser: note.browser ?? null }),
         );
         q.prune.run(note.postedAt - NOTE_KEEP_MS, id);
         return toNote(q.select.get(id) as NoteRecord);
       })();
     },
-    setDetail(id: string, detail: string): void {
-      q.setDetail.run(detail, id);
+    /** Replace an open note's detail, link and browser session together. */
+    setDetail(id: string, detail: string, action: Action = NO_ACTION): void {
+      q.setDetail.run(detail, ...actionColumns(action), id);
     },
     /** True only when this call dismissed it. */
     dismiss(id: string, by: NoteDismisser, at: number): boolean {
@@ -239,7 +265,10 @@ export type PostState = "posted" | "exists" | "updated";
  * that too; answers and results only refresh the banner's notes.
  */
 function noteTags(captainId: string, kind: NoteKind): string[] {
-  return kind === "blocker" ? [notesTag(captainId), asksTag(captainId)] : [notesTag(captainId)];
+  // A blocker's crew read finds a session its task's crew thread holds.
+  return kind === "blocker"
+    ? [notesTag(captainId), asksTag(captainId), crewTag(captainId)]
+    : [notesTag(captainId)];
 }
 
 /**
@@ -251,20 +280,36 @@ function noteTags(captainId: string, kind: NoteKind): string[] {
 export function postNote(
   deps: NoteDeps,
   captainId: string,
-  draft: { kind: NoteKind; text: string; taskKey: string | null; detail: string },
+  draft: {
+    kind: NoteKind;
+    text: string;
+    taskKey: string | null;
+    detail: string;
+  } & Partial<Action>,
 ): { note: Note; state: PostState } {
   const text = draft.text.trim();
   const taskKey = draft.taskKey?.trim().toUpperCase() || null;
   const detail = draft.detail.trim();
+  const draftAction = { link: draft.link ?? null, browser: draft.browser ?? null };
   const blockers = noteBlockers({ text, taskKey });
+  if (draft.kind !== "blocker" && !sameAction(draftAction, NO_ACTION)) {
+    blockers.push({
+      reason: "only a blocker note takes --url or --browser-session",
+      fix: "post it with --kind blocker, or put the link in --detail",
+    });
+  }
   if (blockers.length > 0) throw new Refusal(blockers);
   const now = deps.now();
   const existing = deps.notes.findOnBanner(captainId, draft.kind, taskKey, text, now);
   if (existing !== null) {
-    if (existing.detail === detail) return { note: existing, state: "exists" };
-    deps.notes.setDetail(existing.id, detail);
+    // Each half of the action a rerun leaves out is kept, as an ask's is.
+    const action = mergeAction(existing, draftAction);
+    if (existing.detail === detail && sameAction(existing, action)) {
+      return { note: existing, state: "exists" };
+    }
+    deps.notes.setDetail(existing.id, detail, action);
     deps.bb.rpc.experimental_invalidate(noteTags(captainId, existing.kind));
-    return { note: { ...existing, detail }, state: "updated" };
+    return { note: { ...existing, detail, ...action }, state: "updated" };
   }
   const note = deps.notes.post({
     captainId,
@@ -273,6 +318,7 @@ export function postNote(
     text,
     detail,
     postedAt: now,
+    ...draftAction,
   });
   deps.bb.rpc.experimental_invalidate(noteTags(captainId, note.kind));
   return { note, state: "posted" };
@@ -327,6 +373,7 @@ export function toNoteItem(note: Note, captainProjectId: string | null): NoteIte
     captainProjectId: captainProjectId === "" ? null : captainProjectId,
     seenAt: note.seenAt,
     expiresAt: noteExpiresAt(note.kind, note.postedAt, note.seenAt),
+    ...actionFields(note),
     snoozedUntil: null,
     skipOrder: null,
   };
@@ -358,6 +405,8 @@ export function noteCliItem(note: Note, state: string): Item {
       expiresAt: noteExpiresAt(note.kind, note.postedAt, note.seenAt),
       messageSeq: visibleMessageSeq(note.messageSeq),
       dismissed: note.dismissedAt !== null,
+      ...(note.link === null ? {} : { link: note.link }),
+      ...(note.browser === null ? {} : { browser: note.browser }),
     },
   };
 }

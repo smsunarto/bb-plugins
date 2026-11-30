@@ -36,12 +36,29 @@ import {
   NOTE_TAB_LIMIT,
   nextWake,
   orderQueue,
+  type AskItem,
+  type BlockedItem,
   type HealthItem,
   type QueueItem,
+  type TaskSession,
 } from "../contract/queue.ts";
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
+import {
+  BrowserPreview,
+  directActions,
+  formTarget,
+  itemBrowser,
+  openThreadForm,
+  secretTitle,
+  useReopen,
+  useSessionState,
+  useFormPollOwner,
+  useSplitLayoutReader,
+  type DirectContext,
+  type SessionState,
+} from "./banner-actions.tsx";
 import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
 import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
 export { TAP };
@@ -75,8 +92,15 @@ const NO_INPUT = {};
 const NO_UNAVAILABLE: readonly string[] = [];
 /** Matches Tailwind `max-sm` (< 640 px) or touch-primary devices where tall asks cannot expand tasks inline. */
 const PHONE_BANNER_QUERY = "(max-width: 639px), (pointer: coarse)";
-type ItemUi = { key: string | null; other: string | null; error: string | null; planOpen: boolean };
-const CLOSED_UI = { other: null, error: null, planOpen: false };
+type ItemUi = {
+  key: string | null;
+  other: string | null;
+  error: string | null;
+  /** A neutral note on a direct action's outcome, such as a sent reopen request. */
+  note: string | null;
+  planOpen: boolean;
+};
+const CLOSED_UI = { other: null, error: null, note: null, planOpen: false };
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
 const NO_ITEMS: QueueItem[] = [];
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
@@ -119,6 +143,14 @@ export type Action = {
   recommended?: boolean;
   /** Hover tooltip describing what the action does and its shortcut when applicable. */
   tooltip?: string;
+  /** Opens the manual step (a link, a browser, a form) rather than answering: key `O`, not a number. */
+  direct?: boolean;
+  /** The host a direct link opens, shown on its button. */
+  host?: string;
+  /** A leading icon for a direct action. */
+  icon?: string;
+  /** Shown but not clickable, such as a request already sent. */
+  disabled?: boolean;
 };
 
 type ActiveTasksRead = {
@@ -170,14 +202,14 @@ function Banner({ captainId }: { captainId: string }) {
   const notes = useRpcQuery({ contract: captainContract, method: "notes", input });
   const tasks = useRpcQuery({ contract: captainContract, method: "activeTasks", input });
   const now = useNow([asks.data?.items, crew.data?.items, notes.data?.items]);
-  const allItems = useMemo(
-    () => [
-      ...(asks.data?.items ?? NO_ITEMS),
+  const allItems = useMemo(() => {
+    const sessions = crew.data?.sessions;
+    return [
+      ...withTaskSessions(asks.data?.items ?? NO_ITEMS, sessions),
       ...(crew.data?.items ?? NO_ITEMS),
-      ...(notes.data?.items ?? NO_ITEMS),
-    ],
-    [asks.data, crew.data, notes.data],
-  );
+      ...withTaskSessions(notes.data?.items ?? NO_ITEMS, sessions),
+    ];
+  }, [asks.data, crew.data, notes.data]);
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
   const inProgress = useInProgressBannerState(
@@ -202,6 +234,30 @@ function Banner({ captainId }: { captainId: string }) {
       crewError={crew.error?.message}
     />
   );
+}
+
+/**
+ * Give an access ask or a blocker note with no browser session, or one whose
+ * session has ended, the one its task's crew thread holds open, as the crew
+ * read found it. Other items, and
+ * every item when nothing was found, are returned as they are.
+ */
+function withTaskSessions<T extends QueueItem>(
+  items: readonly T[],
+  sessions: readonly TaskSession[] | undefined,
+): readonly T[] {
+  if (sessions === undefined || sessions.length === 0) return items;
+  const byTask = new Map(sessions.map((each) => [each.task, each]));
+  return items.map((item) => {
+    if (item.kind !== "ask" && item.kind !== "note") return item;
+    if (item.kind === "ask" && item.askKind !== "access") return item;
+    if (item.kind === "note" && item.noteKind !== "blocker") return item;
+    const held = item.task === null ? undefined : byTask.get(item.task);
+    if (held === undefined) return item;
+    // An attached session that has ended counts as none: the crew's new one shows.
+    const stale = item.browser != null && held.replaces?.includes(item.browser.sessionId) === true;
+    return item.browser == null || stale ? { ...item, browser: held.browser } : item;
+  });
 }
 
 function QueueStatus({
@@ -327,9 +383,15 @@ function QueueBody({
       />
     );
   }
-  if (!model.detail) return null;
+  const preview = <SessionView item={item} model={model} />;
+  if (item.kind === "blocked" && (item.secret || item.sudo)) return <FormRequestBody item={item} />;
+  if (!model.detail) {
+    return itemBrowser(item) !== null ? (
+      <div className="col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">{preview}</div>
+    ) : null;
+  }
   return (
-    <div className="col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">
+    <div className="col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1">
       {model.plan ? (
         <PlanPreview
           key={item.key}
@@ -346,7 +408,61 @@ function QueueBody({
           onExpand={() => model.see(item)}
         />
       )}
+      {preview}
     </div>
+  );
+}
+
+/** A pending secret or sudo request's purpose, and where its value goes: never to Captain. */
+function FormRequestBody({ item }: { item: BlockedItem }) {
+  const purpose = item.secret?.purpose ?? item.sudo?.purpose ?? null;
+  return (
+    <div className="col-start-2 flex min-w-0 flex-col gap-0.5 text-xs leading-snug text-muted-foreground max-sm:col-span-2 max-sm:col-start-1">
+      {item.sudo ? (
+        <p className="m-0 wrap-anywhere">
+          Runs <code dir="ltr">{item.sudo.command}</code>
+          {item.sudo.host ? ` on ${item.sudo.host}` : ""}.
+        </p>
+      ) : null}
+      {purpose ? (
+        <p dir="auto" className="m-0 wrap-anywhere">
+          {purpose}
+        </p>
+      ) : null}
+      <p className="m-0">
+        {item.sudo
+          ? "Approve it in the secure form; Captain never sees the password."
+          : `Enter ${item.secret?.names.length === 1 ? "it" : "them"} in the secure form; Captain never sees the value.`}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The item's browser session: a headless one's live view, and a line once
+ * the session has ended, so a dead session never looks actionable.
+ */
+function SessionView({ item, model }: { item: QueueItem; model: AskCardModel }) {
+  const browser = itemBrowser(item);
+  if (browser === null) return null;
+  const ended = model.sessionState === "ended";
+  return (
+    <>
+      {browser.backend === "local" ? (
+        <BrowserPreview
+          key={browser.sessionId}
+          session={browser}
+          ended={ended}
+          compact={model.isPhone}
+        />
+      ) : null}
+      {ended ? (
+        <output className="m-0 block text-xs text-muted-foreground">
+          The browser session ended
+          {browser.threadId === model.captainId ? "." : "; ask the crew to reopen it."}
+        </output>
+      ) : null}
+    </>
   );
 }
 
@@ -477,7 +593,7 @@ function useAskCardModel({
     panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB }),
   );
   const sending = item !== undefined && isSending(item);
-  const { other, error, planOpen, patchUi } = useItemUi(item?.key ?? null);
+  const { other, error, note, planOpen, patchUi } = useItemUi(item?.key ?? null);
   const setOther = (value: string | null) => patchUi({ other: value });
   const { answer, later, skip, fail, pending } = useItemCommands(
     captainId,
@@ -501,10 +617,11 @@ function useAskCardModel({
     onDismissed,
   );
   const disabled = sending || pending;
+  const direct = useDirectContext(captainId, item, root, patchUi);
   const actions =
     item === undefined || disabled
       ? []
-      : itemActions(item, { answer, navigate, sdk, fail, shipCaution });
+      : itemActions(item, { answer, navigate, sdk, fail, shipCaution, ...direct });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabStrip = tabs.length > 1;
   const showHeader = showTabStrip || kind !== "plan" || laterCount > 0 || hasTasksToggle;
@@ -535,6 +652,7 @@ function useAskCardModel({
     sending,
     other,
     error,
+    note,
     planOpen,
     setOther,
     onOpenPlan: () => patchUi({ planOpen: true }),
@@ -558,6 +676,37 @@ function useAskCardModel({
     plan,
     onKeyDown,
     onTogglePlan,
+    captainId,
+    isPhone,
+    sessionState: direct.session.state as SessionState,
+  };
+}
+
+/**
+ * What an item's direct actions need beyond navigation: the banner's place,
+ * the split layout, its browser session's state, and the ask-crew-to-reopen
+ * call for an ended one.
+ */
+function useDirectContext(
+  captainId: string,
+  item: QueueItem | undefined,
+  root: HTMLElement | null,
+  patchUi: (patch: { error?: string | null; note?: string | null }) => void,
+) {
+  const tell = (message: string) => patchUi({ note: message, error: null });
+  const fail = (message: string) => patchUi({ error: message, note: null });
+  const browser = itemBrowser(item);
+  const session = useSessionState(browser);
+  const reopen = useReopen(captainId, browser, tell, fail);
+  const layout = useSplitLayoutReader();
+  useFormPollOwner();
+  return {
+    captainId,
+    root,
+    layout,
+    session,
+    tell,
+    ...(reopen === undefined ? {} : { reopen }),
   };
 }
 
@@ -621,7 +770,7 @@ function Queue({
 }) {
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useSelectedKey(captainId);
   const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
   const queue = useQueueTabs(items, selected);
   const { recordAnswer, waiting, tabs, item } = queue;
@@ -728,6 +877,44 @@ function Queue({
  * The tabs the banner walks: answers still sending go behind the rest, and
  * notes past `NOTE_TAB_LIMIT` collapse into `+N more` until expanded.
  */
+const selectedStorageKey = (captainId: string) => `captain.banner.selected.${captainId}`;
+
+function readSelected(captainId: string): string | null {
+  try {
+    return window.sessionStorage.getItem(selectedStorageKey(captainId));
+  } catch {
+    return null;
+  }
+}
+
+function writeSelected(captainId: string, key: string | null): void {
+  try {
+    const storageKey = selectedStorageKey(captainId);
+    if (key === null) window.sessionStorage.removeItem(storageKey);
+    else window.sessionStorage.setItem(storageKey, key);
+  } catch {
+    // Storage off or full: the selection lasts as long as this pane.
+  }
+}
+
+/**
+ * The banner's selected item, kept per Captain in session storage: opening a
+ * split remounts the Captain's pane, and the next click must act on the item
+ * the user picked, not the queue's first.
+ */
+function useSelectedKey(captainId: string): [string | null, (key: string | null) => void] {
+  const [state, setState] = useState(() => ({ captainId, key: readSelected(captainId) }));
+  if (state.captainId !== captainId) setState({ captainId, key: readSelected(captainId) });
+  const select = useCallback(
+    (key: string | null) => {
+      setState({ captainId, key });
+      writeSelected(captainId, key);
+    },
+    [captainId],
+  );
+  return [state.captainId === captainId ? state.key : readSelected(captainId), select];
+}
+
 function useQueueTabs(items: readonly QueueItem[], selected: string | null) {
   const [notesExpanded, setNotesExpanded] = useState(false);
   const { queueItems, recordAnswer } = useRecordedAnswers(items);
@@ -939,6 +1126,15 @@ function QueueAskFooter({
           item={item}
           onDismiss={model.dismiss}
           onJump={() => model.see(item)}
+          leading={model.actions.map((action, index) => (
+            <ActionButton
+              key={actionKey(action)}
+              action={action}
+              index={index}
+              bannerKind={model.kind}
+              className={action.direct ? DIRECT_OWN_ROW : "max-sm:col-span-full"}
+            />
+          ))}
         />
       ) : editing ? (
         <div key={item.key} ref={focusReturnRef} data-captain-answer-row="" className={ANSWER_ROW}>
@@ -977,6 +1173,10 @@ function QueueAskFooter({
       {model.error ? (
         <Alert variant="destructive" role="none" className="col-start-2 min-w-0">
           <AlertDescription className="break-words">{model.error}</AlertDescription>
+        </Alert>
+      ) : model.note ? (
+        <Alert role="none" className="col-start-2 min-w-0">
+          <AlertDescription className="break-words">{model.note}</AlertDescription>
         </Alert>
       ) : null}
     </>
@@ -1055,6 +1255,14 @@ const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
  * panel, a scroller beside Later and Other… shrank to nothing.
  */
 const ANSWERS_WRAP = "min-w-0 flex-wrap";
+
+/** A direct action's own row: on a phone, and in a pane too narrow for it beside the answers. */
+const DIRECT_OWN_ROW = "max-sm:col-span-full sm:@max-2xl:basis-full sm:@max-2xl:justify-center";
+
+/** A button's React key: a direct action's label can equal an answer's. */
+function actionKey(action: Action): string {
+  return `${action.direct ? "direct" : "answer"}:${action.label}`;
+}
 const ANSWERS_MOBILE_GRID =
   "max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1 max-sm:overflow-visible max-sm:p-0";
 
@@ -1072,22 +1280,36 @@ function AnswerChoices({
   compactShipRow: boolean;
 }) {
   if (actions.length === 0 && !plan) return null;
-  const oddLastAction = !singleInlineRow && !compactShipRow && actions.length % 2 === 1 && !plan;
+  const directCount = actions.filter((each) => each.direct).length;
+  // A direct action takes its own row on a phone, so the answers pair up below it.
+  const oddLastAction =
+    !singleInlineRow && !compactShipRow && (actions.length - directCount) % 2 === 1 && !plan;
   const layoutClass = compactShipRow
     ? `${HORIZONTAL_SCROLL} ${ANSWERS_BASE} shrink-0`
     : singleInlineRow
       ? `${ANSWERS_BASE} ${ANSWERS_WRAP} max-sm:contents`
       : `${ANSWERS_BASE} ${ANSWERS_WRAP} ${ANSWERS_MOBILE_GRID}`;
   return (
-    <div data-captain-answers="" className={layoutClass}>
+    <div
+      data-captain-answers=""
+      className={cn(
+        layoutClass,
+        // In a narrow pane the direct action takes its own row, the answers wrap below.
+        directCount > 0 && "sm:@max-2xl:basis-full",
+      )}
+    >
       {actions.map((action, index) => (
         <ActionButton
-          key={action.label}
+          key={actionKey(action)}
           action={action}
-          index={index}
+          index={action.direct ? index : index - directCount}
           bannerKind={kind}
           className={
-            oddLastAction && index === actions.length - 1 ? "max-sm:col-span-full" : undefined
+            action.direct
+              ? DIRECT_OWN_ROW
+              : oddLastAction && index === actions.length - 1
+                ? "max-sm:col-span-full"
+                : undefined
           }
         />
       ))}
@@ -1232,7 +1454,15 @@ function AnswerRow({
       ? "sm:flex-wrap sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1"
       : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
   return (
-    <div data-captain-answer-row="" className={cn(ANSWER_ROW, rowLayout)}>
+    <div
+      data-captain-answer-row=""
+      className={cn(
+        ANSWER_ROW,
+        rowLayout,
+        // In a narrow pane the direct action's row spans the card; Later and Other wrap below.
+        actions.some((action) => action.direct) && "sm:@max-2xl:flex-wrap",
+      )}
+    >
       <AnswerChoices
         kind={kind}
         actions={actions}
@@ -1354,7 +1584,10 @@ function useQueueMutations(captainId: string, editInPlace: boolean) {
       const apply = <T extends QueueItem>(list: T[]): T[] =>
         list.map((item) => (item.key === key ? { ...item, ...patch } : item));
       cache.update("asks", { captainId }, (current) => ({ items: apply(current.items) }));
-      cache.update("crew", { captainId }, (current) => ({ items: apply(current.items) }));
+      cache.update("crew", { captainId }, (current) => ({
+        ...current,
+        items: apply(current.items),
+      }));
     },
   });
   return { resolve, defer };
@@ -1373,7 +1606,9 @@ function shortcut(
   if (document.activeElement !== target) return undefined;
   if (target.matches("input, textarea, select, [contenteditable]")) return undefined;
   const key = event.key.toLowerCase();
-  if (/^[1-9]$/u.test(key)) return actions[Number(key) - 1]?.run;
+  // Numbers answer; a direct action (a link, a browser, a form) opens with O.
+  if (/^[1-9]$/u.test(key)) return actions.filter((each) => !each.direct)[Number(key) - 1]?.run;
+  if (key === "o") return actions.find((each) => each.direct && !each.disabled)?.run;
   // Enter on a focused button is that button's own click. A held Enter repeats
   // onto the banner when the button it pressed goes away; that is no answer.
   if (key === "enter") {
@@ -1697,6 +1932,72 @@ function Heading({
   );
 }
 
+/** A direct action opens with O; an answer takes its number among the answers. */
+function actionShortcut(action: Action, index: number): string | undefined {
+  if (action.direct) return "O";
+  return index < 9 ? String(index + 1) : undefined;
+}
+
+/** A direct action's leading icon; nothing for an answer. */
+function DirectIcon({ name }: { name: string | undefined }) {
+  if (name === undefined) return null;
+  return (
+    <Icon
+      name={name}
+      className="size-3.5!"
+      aria-hidden
+      data-icon="inline-start"
+      fallback="ExternalLink"
+    />
+  );
+}
+
+/**
+ * The host a link opens, on its button, so the destination is never hidden
+ * behind a label. It clips from the left, so the end of the host, its TLD
+ * included, always shows: the subdomains in front of the registrable domain
+ * go first (`linear.app.evil.com` cannot pass for `linear.app`), then the
+ * domain itself. The chip takes at most 60% of the button; the full host is
+ * its title.
+ */
+function LinkHost({ host }: { host: string | undefined }) {
+  if (host === undefined) return null;
+  return (
+    <span
+      data-captain-link-host=""
+      title={host}
+      className="max-w-[60%] min-w-0 shrink truncate font-normal whitespace-nowrap opacity-70 [direction:rtl]"
+    >
+      <bdi dir="ltr">{host}</bdi>
+    </span>
+  );
+}
+
+/** An answer button's classes: a banner's, or the Overview's plain ones. */
+function actionButtonClass(
+  action: Action,
+  bannerKind: BannerKind | undefined,
+  className: string | undefined,
+): string {
+  if (!bannerKind) {
+    return cn(TAP, "h-auto min-h-8 max-w-full py-1.5 text-start whitespace-normal", className);
+  }
+  return cn(
+    TAP,
+    MOBILE_ANSWER,
+    surface.bannerHover,
+    bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
+    action.primary &&
+      // The theme insets every focus outline (`.dark :focus-visible`); on a white
+      // button that hides it, so this one sits outside.
+      "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
+    // A link's button is capped beside the answers, so a long host never pushes
+    // them out; in a narrow pane it takes its own row instead.
+    action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
+    className,
+  );
+}
+
 /**
  * One answer; the recommended one says so. A long answer wraps inside the
  * phone card (a new ask's options are capped at 12 columns, but older asks
@@ -1723,26 +2024,14 @@ export function ActionButton({
       type="button"
       size="sm"
       variant={action.primary ? "default" : "outline"}
-      className={cn(
-        TAP,
-        bannerKind
-          ? cn(
-              MOBILE_ANSWER,
-              surface.bannerHover,
-              bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
-            )
-          : "h-auto min-h-8 max-w-full py-1.5 text-start whitespace-normal",
-        bannerKind &&
-          action.primary &&
-          // The theme insets every focus outline (`.dark :focus-visible`); on a white
-          // button that hides it, so this one sits outside.
-          "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
-        className,
-      )}
-      aria-keyshortcuts={shortcuts && index < 9 ? String(index + 1) : undefined}
+      className={actionButtonClass(action, bannerKind, className)}
+      aria-keyshortcuts={shortcuts ? actionShortcut(action, index) : undefined}
       {...(bannerKind && action.tooltip !== undefined ? { title: action.tooltip } : {})}
+      {...(action.host === undefined ? {} : { "aria-description": `Opens ${action.host}` })}
+      disabled={action.disabled}
       onClick={action.run}
     >
+      <DirectIcon name={action.icon} />
       {action.recommended ? (
         <Icon
           name={bannerKind === "ship" ? "GitMerge" : "Star"}
@@ -1755,10 +2044,12 @@ export function ActionButton({
         className={cn(
           "min-w-0 text-start break-words [unicode-bidi:plaintext]",
           bannerKind && "max-sm:wrap-anywhere",
+          action.host !== undefined && "shrink truncate",
         )}
       >
         {action.label}
       </span>
+      <LinkHost host={action.host} />
       {action.recommended ? (
         <span
           className={bannerKind ? "sr-only" : "shrink-0 font-normal whitespace-nowrap opacity-70"}
@@ -1934,6 +2225,8 @@ function useToggleShown({
 
 function title(item: QueueItem): string {
   if (item.kind === "blocked") {
+    if (item.secret) return secretTitle(item.role ?? "Crew", item.secret);
+    if (item.sudo) return `${item.role ?? "Crew"} needs sudo: ${item.sudo.command}`;
     return `${item.role ?? "Crew"} needs you: ${item.title}`;
   }
   return item.kind === "ask" || item.kind === "note" ? item.text : item.title;
@@ -1947,55 +2240,85 @@ export function itemActions(
     sdk: ReturnType<typeof useSdk>;
     fail: (error: unknown) => void;
     shipCaution?: boolean;
-  },
+  } & Omit<DirectContext, "navigate" | "sdk">,
 ): Action[] {
+  // A link, browser session or secret form comes first and is the primary
+  // button; an item without one keeps exactly its old buttons.
+  const direct: Action[] = directActions(item, ctx);
+  const leads = direct.length > 0;
   switch (item.kind) {
     case "ask":
-      return item.options.map((option, index) => {
-        const keyHint = index < 9 ? ` (${index + 1})` : "";
-        if (item.askKind === "ship" && isShipApproval(option)) {
-          const caution = ctx.shipCaution ?? isShipCaution(item.ship);
-          const shipHint =
-            item.ship?.path === "direct" || item.shipPath === "direct"
-              ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
-              : item.ship?.pr != null
-                ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
-                : "ship this reviewed head";
-          return {
-            label: SHIP_ANSWER,
-            run: () => ctx.answer(item.id, SHIP_ANSWER),
-            primary: index === 0 && !caution,
-            recommended: index === 0 && !caution,
-            tooltip: `Ship — ${shipHint}${keyHint}`,
-          };
-        }
-        if (item.askKind === "ship" && option === HOLD_ANSWER) {
-          return {
-            label: "Don’t ship",
-            run: () => ctx.answer(item.id, option),
-            primary: index === 0,
-            recommended: index === 0,
-            tooltip: `Don’t ship — keep open without shipping${keyHint}`,
-          };
-        }
-        return {
-          label: option,
-          run: () => ctx.answer(item.id, option),
-          primary: index === 0,
-          // A Captain lists its recommendation first.
-          recommended: index === 0,
-          tooltip: `${option}${keyHint}`,
-        };
-      });
+      return [...direct, ...askActions(item, ctx, leads)];
     case "blocked":
-      return [
-        { label: "Open thread", primary: true, run: () => ctx.navigate.toThread(item.threadId) },
-      ];
+      // A secret or sudo form's own jump replaces Open thread.
+      return item.secret || item.sudo ? direct : [...direct, openThreadAction(item, ctx, leads)];
     case "health":
       return healthActions(item, ctx);
     case "note":
-      return [];
+      return direct;
   }
+}
+
+/**
+ * Open a crew thread waiting on an approval, a question or a form: beside the
+ * Captain, with its pending form scrolled to and focused.
+ */
+function openThreadAction(
+  item: BlockedItem,
+  ctx: Parameters<typeof itemActions>[1],
+  leads: boolean,
+): Action {
+  return {
+    label: "Open thread",
+    primary: !leads,
+    tooltip: "Open the thread beside this one, at its waiting form (1)",
+    run: () =>
+      openThreadForm(item.threadId, formTarget(item), ctx.navigate, ctx.layout ?? (() => null)),
+  };
+}
+
+function askActions(
+  item: AskItem,
+  ctx: Parameters<typeof itemActions>[1],
+  /** A direct action leads, so no option is the primary button. */
+  leads: boolean,
+): Action[] {
+  return item.options.map((option, index) => {
+    const keyHint = index < 9 ? ` (${index + 1})` : "";
+    if (item.askKind === "ship" && isShipApproval(option)) {
+      const caution = ctx.shipCaution ?? isShipCaution(item.ship);
+      const shipHint =
+        item.ship?.path === "direct" || item.shipPath === "direct"
+          ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
+          : item.ship?.pr != null
+            ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
+            : "ship this reviewed head";
+      return {
+        label: SHIP_ANSWER,
+        run: () => ctx.answer(item.id, SHIP_ANSWER),
+        primary: index === 0 && !caution && !leads,
+        recommended: index === 0 && !caution,
+        tooltip: `Ship — ${shipHint}${keyHint}`,
+      };
+    }
+    if (item.askKind === "ship" && option === HOLD_ANSWER) {
+      return {
+        label: "Don’t ship",
+        run: () => ctx.answer(item.id, option),
+        primary: index === 0 && !leads,
+        recommended: index === 0,
+        tooltip: `Don’t ship — keep open without shipping${keyHint}`,
+      };
+    }
+    return {
+      label: option,
+      run: () => ctx.answer(item.id, option),
+      primary: index === 0 && !leads,
+      // A Captain lists its recommendation first.
+      recommended: index === 0,
+      tooltip: `${option}${keyHint}`,
+    };
+  });
 }
 
 function healthActions(item: HealthItem, ctx: Parameters<typeof itemActions>[1]): Action[] {

@@ -4,7 +4,10 @@
  * without the server.
  */
 
+import type { BrowserSessionRef, ItemLink } from "./link.ts";
 import type { ShipPath, ShipPreview } from "./ship.ts";
+
+export type { BrowserSessionRef, ItemLink };
 
 export const ASK_KINDS = ["decision", "ship", "access", "improve"] as const;
 export type AskKind = (typeof ASK_KINDS)[number];
@@ -36,8 +39,32 @@ export type AskItem = {
   messageSeq?: number | null;
   /** The Captain thread's own project id, for deep-linking `#msg=<seq>` across split panes. */
   captainProjectId?: string | null;
+  /** An access ask's direct link, its primary button; absent when it has none. */
+  link?: ItemLink | null;
+  /** An access ask's browser-automation session, opened from the banner; absent when none. */
+  browser?: BrowserSessionRef | null;
   snoozedUntil: number | null;
   skipOrder: number | null;
+};
+
+/**
+ * What a pending secret request asks for: the variable names and the purpose,
+ * never a value. Read from the request's own form data.
+ */
+export type SecretRequestRef = { names: string[]; purpose: string | null };
+
+/**
+ * What a pending `bb secret sudo` approval runs: the command, the machine and
+ * the purpose, never the password. Read from the request's own form data.
+ */
+export type SudoRequestRef = { command: string; host: string | null; purpose: string | null };
+
+/** A browser-automation session found open in a crew thread, for the item about its task. */
+export type TaskSession = {
+  task: string;
+  browser: BrowserSessionRef;
+  /** Sessions stored on this task's items that have ended; `browser` takes their place. */
+  replaces?: string[];
 };
 
 /** A crew thread paused on a bb interaction: a form, an approval or a question. */
@@ -49,6 +76,17 @@ export type BlockedItem = {
   title: string;
   /** The interaction payload's kind, such as `approval` or `form`. */
   interactionKind: string;
+  /**
+   * Set for a pending `bb secret request` form, in a crew thread or in the
+   * Captain's own (`threadId` is then the Captain's); absent otherwise.
+   */
+  secret?: SecretRequestRef | null;
+  /** Set for a pending `bb secret sudo` approval, in a crew thread or the Captain's own. */
+  sudo?: SudoRequestRef | null;
+  /** An open browser-automation session the thread owns, found on its own; absent when none. */
+  browser?: BrowserSessionRef | null;
+  /** Its place among the thread's pending interactions, the order bb shows their forms in. */
+  formIndex?: number;
   task: string | null;
   role: string | null;
   since: number;
@@ -108,6 +146,10 @@ export type NoteItem = {
   seenAt: number | null;
   /** When it leaves the banner on its own; null for a blocker, which never does. */
   expiresAt: number | null;
+  /** A blocker's direct link, its primary button; absent when it has none. */
+  link?: ItemLink | null;
+  /** A blocker's browser-automation session, opened from the banner; absent when none. */
+  browser?: BrowserSessionRef | null;
   /** Notes take no Later or Skip; always null from the server. */
   snoozedUntil: number | null;
   skipOrder: number | null;

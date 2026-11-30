@@ -1,3 +1,4 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import {
   describeSchedule,
@@ -22,7 +23,9 @@ import { resolveAsk } from "./asks.ts";
 import { createIdleLinker } from "./idle-links.ts";
 import { dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { listChildren } from "./crew.ts";
+import { isActive, listChildren } from "./crew.ts";
+import { askToReopen } from "./links.ts";
+import { withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
 import { createOwnerBackfill, type OwnerBackfill } from "./owners.ts";
 import { ROLE_SPECS } from "./roles.ts";
@@ -43,7 +46,7 @@ import {
 import {
   askItems,
   createCrewReads,
-  crewItems,
+  crewRead,
   crewRoster,
   deferItem,
   markSeen,
@@ -91,6 +94,20 @@ function noteHandlers(deps: CommandDeps) {
       asUserOnly(caller, "dismiss", () => ({
         dismissedAt: dismissNote(deps, captainId, noteId, "user").note.dismissedAt ?? deps.now(),
       })),
+    reopenBrowser: async (
+      input: { captainId: string; threadId: string; sessionId: string },
+      { experimental_caller: caller }: { experimental_caller: { kind: string } },
+    ) => {
+      if (caller.kind !== "client") {
+        throw new Error("only the user can ask crew to reopen a browser; use the Captain's banner");
+      }
+      try {
+        return await askToReopen(deps, input.captainId, input.threadId, input.sessionId);
+      } catch (error) {
+        if (error instanceof Refusal) throw new Error(error.message, { cause: error });
+        throw error;
+      }
+    },
     seeNote: (
       { captainId, noteId }: { captainId: string; noteId: string },
       { experimental_caller: caller }: { experimental_caller: { kind: string } },
@@ -148,7 +165,8 @@ export function registerRpc(
     ...noteHandlers(deps),
     crew: async ({ captainId }) => {
       live(captainId);
-      return { items: await crewItems(deps, captainId, readCrew) };
+      const { items, sessions } = await crewRead(deps, captainId, readCrew);
+      return sessions.length === 0 ? { items } : { items, sessions };
     },
     crewRoster: async ({ captainId }) => {
       live(captainId);
@@ -393,6 +411,7 @@ async function watchTasks(
         (error) => {
           recovery = undefined;
           if (!signal.aborted && error === null) crewRecovered(captainId);
+          return undefined;
         },
         () => {
           recovery = undefined;
@@ -452,6 +471,40 @@ function captainOfRead(registry: CommandDeps["registry"], read: object): string 
   return typeof captainId === "string" && registry.get(captainId) !== null ? captainId : null;
 }
 
+/** Bound on each read of the Captain's own state in the crew watch. */
+const OWN_READ_DEADLINE_MS = 8_000;
+
+/**
+ * The Captain's pending interaction ids, as part of the crew watch's shape:
+ * `""` while idle, so its turns starting and ending raise no event (the
+ * thread events do that), while a form appearing or being answered does. A
+ * form waits only in a running turn, so an idle Captain costs one thread read
+ * and no interaction read. Null when either read fails or times out.
+ */
+export async function ownPendingShape(
+  bb: Pick<BbPluginApi, "sdk">,
+  captainId: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  try {
+    const thread = await withDeadline(
+      (bounded) => bb.sdk.threads.get({ threadId: captainId, signal: bounded }),
+      OWN_READ_DEADLINE_MS,
+      signal,
+    );
+    if (!isActive(thread.status)) return "";
+    const list = await withDeadline(
+      (bounded) => bb.sdk.threads.interactions.list({ threadId: captainId, signal: bounded }),
+      OWN_READ_DEADLINE_MS,
+      signal,
+    );
+    const pending = list.filter((each) => each.status === "pending").map((each) => each.id);
+    return pending.join("+");
+  } catch {
+    return null;
+  }
+}
+
 /**
  * One crew poll per Captain however many of its reads are watched: the first
  * watcher starts it, the last one to leave stops it. Resolves for each
@@ -478,16 +531,24 @@ function createCrewWatch(
 
   async function poll(captainId: string, signal: AbortSignal): Promise<void> {
     let last: string | null = null;
+    // The Captain's own pending forms, kept through a failed read so one blip
+    // does not flip the shape twice.
+    let own = "";
     while (!signal.aborted) {
       try {
-        const threads = await listChildren(bb, captainId, false, signal);
+        const [threads, pending] = await Promise.all([
+          listChildren(bb, captainId, false, signal),
+          ownPendingShape(bb, captainId, signal),
+        ]);
         if (signal.aborted) return;
-        const shape = threads
-          .map(
+        if (pending !== null) own = pending;
+        const shape = [
+          own,
+          ...threads.map(
             (thread) =>
               `${thread.id}:${thread.title ?? ""}:${thread.status}:${thread.hasPendingInteraction}`,
-          )
-          .join(",");
+          ),
+        ].join(",");
         if (last !== null && shape !== last) {
           changed(captainId);
           bb.rpc.experimental_invalidate([crewTag(captainId)]);

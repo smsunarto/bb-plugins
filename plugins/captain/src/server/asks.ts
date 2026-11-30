@@ -1,4 +1,5 @@
-import { activeTasksTag, asksTag } from "../contract/rpc.ts";
+import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
+import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
   HOLD_ANSWER,
   isShipApproval,
@@ -12,6 +13,7 @@ import { Refusal, type Blocker, type Item } from "./output.ts";
 import { sendPush } from "./push.ts";
 import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "./roles.ts";
+import { actionFields, mergeAction, sameAction } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
 import { TrackerError, type TrackerTask } from "./tracker.ts";
 import { clip, displayWidth } from "./width.ts";
@@ -52,6 +54,10 @@ export type AskDraft = {
   text: string;
   detail: string | Refusal;
   options: string[];
+  /** An access ask's direct link; a rerun with another replaces it. */
+  link?: ItemLink | null;
+  /** An access ask's browser-automation session; a rerun with another replaces it. */
+  browser?: BrowserSessionRef | null;
 };
 
 /** Draft blockers other than the new ask's column limit and task lookup. */
@@ -331,6 +337,8 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
       detail: draft.detail.trim(),
       options,
       askedAt: deps.now(),
+      link: draft.link ?? null,
+      browser: draft.browser ?? null,
     });
   return { ask, existing, task, options };
 }
@@ -346,7 +354,9 @@ export async function openAsk(
   captain: Captain,
   draft: AskDraft,
 ): Promise<{ item: Item; notes: string[] }> {
-  const { ask, existing, task, options } = recordAsk(deps, captain, draft);
+  const recorded = recordAsk(deps, captain, draft);
+  const { existing, task, options } = recorded;
+  const ask = refreshAction(deps, recorded.ask, existing, draft);
   const { text, taskKey } = ask;
   const notes: string[] = [];
   if (existing === null && task !== null) {
@@ -364,14 +374,7 @@ export async function openAsk(
     const warning = await captainComment(deps, captain, task.id, body);
     if (warning !== null) notes.push(`warning: ${warning}`);
   }
-  if (existing === null) {
-    // A ship ask carries the link the banner's waiting-on-ship row opens, so its
-    // active tasks read refreshes too: the verdict refreshed it before the ask existed.
-    deps.bb.rpc.experimental_invalidate([
-      asksTag(captain.threadId),
-      ...(ask.kind === "ship" ? [activeTasksTag(captain.threadId)] : []),
-    ]);
-  }
+  if (existing === null) deps.bb.rpc.experimental_invalidate(newAskTags(captain.threadId, ask));
   const pushKey = NOTICE.askPush(ask.id);
   if (deps.store.noticeSentAt(pushKey) === null) {
     const warning = await sendPush(deps.bb, {
@@ -384,6 +387,27 @@ export async function openAsk(
   }
   notes.push(...ignoredOptions(existing, options));
   return { item: askItem(ask, existing === null ? "open" : "exists"), notes };
+}
+
+/** The reads a new ask refreshes. */
+function newAskTags(captainId: string, ask: Ask): string[] {
+  const tags = [asksTag(captainId)];
+  // A ship ask carries the link the banner's waiting-on-ship row opens, so its
+  // active tasks read refreshes too: the verdict refreshed it before the ask existed.
+  if (ask.kind === "ship") tags.push(activeTasksTag(captainId));
+  // The crew read finds a session the task's crew thread holds for an access ask.
+  if (ask.kind === "access" && ask.taskKey !== null) tags.push(crewTag(captainId));
+  return tags;
+}
+
+/** A rerun of an open ask takes each half of the action it names; see `mergeAction`. */
+function refreshAction(deps: CommandDeps, ask: Ask, existing: Ask | null, draft: AskDraft): Ask {
+  if (existing === null) return ask;
+  const action = mergeAction(ask, draft);
+  if (sameAction(ask, action)) return ask;
+  deps.store.setAskAction(ask.id, action);
+  deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
+  return { ...ask, ...action };
 }
 
 /** A rerun of an open ask keeps its stored options; say so when it gave different ones. */
@@ -425,6 +449,7 @@ export function askItem(ask: Ask, state: string): Item {
       answer: ask.answer,
       answeredBy: ask.answeredBy,
       delivered: ask.answerDeliveredAt !== null,
+      ...actionFields(ask),
     },
   };
 }

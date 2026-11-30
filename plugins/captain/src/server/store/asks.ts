@@ -1,6 +1,8 @@
+import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
 import type { ShipVerdict } from "../roles.ts";
+import { actionColumns, actionOf, type Action, type ActionRecord } from "./action.ts";
 import type { Database } from "./migrations.ts";
 
 export { ASK_KINDS, type AskKind };
@@ -27,6 +29,8 @@ export const NOTICE = {
   titleSuffix: (threadId: string) => `title-suffix:${threadId}`,
   /** Later and Skip on a banner row that has no ask: the row's own key. */
   blocked: (interactionId: string) => `blocked:${interactionId}`,
+  /** The banner asked a crew thread to reopen this ended browser session. */
+  reopenBrowser: (sessionId: string) => `reopen-browser:${sessionId}`,
   captainHealth: (captainId: string, since: number) => `health:${captainId}:${since}`,
   reportHealth: (commentId: string) => `health:report:${commentId}`,
   answerHealth: (askId: string) => `health:answer:${askId}`,
@@ -76,6 +80,10 @@ export type Ask = {
   detail: string;
   /** Rendered as buttons; the first is recommended. */
   options: string[];
+  /** An access ask's direct link; null when it has none. */
+  link: ItemLink | null;
+  /** An access ask's browser-automation session; null when it has none. */
+  browser: BrowserSessionRef | null;
   askedAt: number;
   answer: string | null;
   answeredAt: number | null;
@@ -87,7 +95,7 @@ export type Ask = {
   nextDeliveryAt: number | null;
 } & Defer;
 
-type AskRecord = {
+type AskRecord = ActionRecord & {
   id: string;
   captain_id: string;
   task_key: string | null;
@@ -125,6 +133,7 @@ function toAsk(row: AskRecord): Ask {
     text: row.text,
     detail: row.detail,
     options: row.options === null ? [] : (JSON.parse(row.options) as string[]),
+    ...actionOf(row),
     askedAt: row.asked_at,
     answer: row.answer,
     answeredAt: row.answered_at,
@@ -255,9 +264,11 @@ export function asksTables(db: Database) {
         | "answerDeliveredAt"
         | "deliveryAttempts"
         | "nextDeliveryAt"
+        | "link"
+        | "browser"
         | keyof Defer
       > &
-        Partial<Pick<Ask, "head" | "verdict" | "shipPath" | "shipData">>,
+        Partial<Pick<Ask, "head" | "verdict" | "shipPath" | "shipData" | "link" | "browser">>,
     ): Ask {
       return db.transaction(() => {
         const { last } = db
@@ -267,8 +278,9 @@ export function asksTables(db: Database) {
           .get() ?? { last: null };
         const id = `a${(last ?? 0) + 1}`;
         db.prepare(
-          `INSERT INTO asks (id, captain_id, task_key, kind, head, verdict, ship_path, ship_data, text, detail, options, asked_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO asks (id, captain_id, task_key, kind, head, verdict, ship_path, ship_data, text, detail, options, asked_at,
+             link_url, link_label, link_bb_browser, browser_session)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           id,
           ask.captainId,
@@ -282,9 +294,17 @@ export function asksTables(db: Database) {
           ask.detail,
           ask.options.length === 0 ? null : JSON.stringify(ask.options),
           ask.askedAt,
+          ...actionColumns({ link: ask.link ?? null, browser: ask.browser ?? null }),
         );
         return toAsk(selectAsk.get(id) as AskRecord);
       })();
+    },
+    /** Replace an open ask's link and browser session, as a rerun with new ones does. */
+    setAskAction(id: string, action: Action): void {
+      db.prepare(
+        `UPDATE asks SET link_url = ?, link_label = ?, link_bb_browser = ?, browser_session = ?
+         WHERE id = ? AND answer IS NULL`,
+      ).run(...actionColumns(action), id);
     },
     /** Persist a captured ship-review snapshot for a ship ask if none is stored yet; true when it wrote. */
     setAskShipData(id: string, shipData: string): boolean {
