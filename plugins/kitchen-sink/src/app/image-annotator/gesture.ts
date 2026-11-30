@@ -12,6 +12,7 @@ export type Tool = "select" | "rect" | "text" | "pin";
 export type StageIntent =
   | { readonly type: "select"; readonly id: string | null }
   | { readonly type: "move"; readonly id: string; readonly by: Point }
+  | { readonly type: "resize"; readonly id: string; readonly box: Point & Size }
   | { readonly type: "rect"; readonly from: Point; readonly to: Point }
   | { readonly type: "place"; readonly kind: "text" | "pin"; readonly at: Point };
 

@@ -11,6 +11,7 @@ import {
   layoutText,
   metrics,
   moveShape,
+  resizeShape,
   pinNumbers,
   rectBetween,
   type History,
@@ -146,6 +147,17 @@ test("a moved shape stays inside the image, a pin's whole badge included", () =>
   const moved = moveShape(text, { x: 5000, y: 5000 }, IMAGE, measure);
   expect(moved.x).toBeLessThan(IMAGE.width);
   expect(moved.y).toBeLessThan(IMAGE.height);
+});
+
+test("a resized rectangle stays inside the image; other marks keep their size", () => {
+  expect(resizeShape(rect, { x: -20, y: 10, width: 300, height: 30 }, IMAGE)).toMatchObject({
+    x: 0,
+    y: 10,
+    width: 280,
+    height: 30,
+  });
+  const marker = pin("p", 10);
+  expect(resizeShape(marker, { x: 0, y: 0, width: 50, height: 50 }, IMAGE)).toBe(marker);
 });
 
 test("text wraps at spaces, and between characters where there are none (CJK)", () => {

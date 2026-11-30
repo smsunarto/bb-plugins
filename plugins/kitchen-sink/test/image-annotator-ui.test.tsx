@@ -17,6 +17,7 @@ type KonvaShape = import("konva/lib/Shape").Shape;
 type KonvaRect = import("konva/lib/shapes/Rect").Rect;
 type KonvaCircle = import("konva/lib/shapes/Circle").Circle;
 type KonvaText = import("konva/lib/shapes/Text").Text;
+type Transformer = import("konva/lib/shapes/Transformer").Transformer;
 
 /** A 1×1 PNG; the stubbed bitmap reports it as 100×50 so client and image pixels match. */
 const SRC =
@@ -333,7 +334,7 @@ test("rectangles and text can be moved, recoloured, deleted and undone", async (
   const stage = await openImage();
   await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
   tool("Text");
-  await press(stage, { x: 70, y: 5 });
+  await press(stage, { x: 85, y: 5 }); // clear of the new rectangle's corner handle
   fireEvent.change(await screen.findByDisplayValue("Text"), { target: { value: "Too dark" } });
   expect(drawnText()).toContain("Too dark");
   expect(marks()).toHaveLength(2);
@@ -344,7 +345,8 @@ test("rectangles and text can be moved, recoloured, deleted and undone", async (
   await press(stage, { x: 60, y: 38 }, { x: 80, y: 43 });
   expect(box().x).toBe(30);
   // Dragged far off the image, it stops at the edge.
-  await press(stage, { x: 55, y: 45 }, { x: 525, y: 45 });
+  // Clear of the bottom edge's resize handle, which the selected rectangle now has.
+  await press(stage, { x: 38, y: 45 }, { x: 508, y: 45 });
   expect(box().x).toBe(IMAGE.width - 50);
 
   // With the next mark set to blue, the swatches still show the selected red mark's colour.
@@ -541,6 +543,38 @@ test("on a touch screen, Select makes marks finger-sized; drawing tools still pl
   await press(stage, { x: 15, y: 13 }, { x: 20, y: 13 });
   expect(outline().x).toBe(4);
   expect(pinRings().map((ring) => ring.getParent()!.x())).toEqual([40, 66]);
+});
+
+test("a selected rectangle gets resize handles; a resize is one step and keeps the far corner", async () => {
+  render();
+  const stage = await openImage();
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
+  const handles = layer().findOne<Transformer>("Transformer")!;
+  expect(handles.nodes().map((node) => node.id())).toEqual([marks()[0]!.id()]);
+  // The right edge dragged to twice the width, as Konva reports it on release; the image clips it.
+  act(() => {
+    handles.nodes()[0]!.scaleX(2);
+    handles.fire("transformend");
+  });
+  const { x, y, width, height } = outline();
+  expect([x, y, width, height]).toEqual([10, 10, 90, 30]);
+  tool("Undo");
+  expect(outline().width).toBe(50);
+
+  // A pin has no handles.
+  tool("Numbered comment");
+  await press(stage, { x: 80, y: 45 });
+  expect(handles.nodes()).toEqual([]);
+});
+
+test("on a touch screen under Select, each resize handle is a 44px target", async () => {
+  coarse = true;
+  render();
+  const stage = await openImage();
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
+  tool("Select and move");
+  const handle = layer().findOne<Transformer>("Transformer")!.findOne<KonvaRect>(".bottom-right")!;
+  expect(handle.width() + (handle.hitStrokeWidth() as number)).toBe(44);
 });
 
 test("with a mouse, Select keeps marks their drawn size", async () => {

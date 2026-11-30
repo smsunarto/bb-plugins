@@ -2,10 +2,12 @@ import { Konva } from "konva/lib/Core";
 import type { Group } from "konva/lib/Group";
 import type { Layer } from "konva/lib/Layer";
 import { Rect } from "konva/lib/shapes/Rect";
+import { Transformer } from "konva/lib/shapes/Transformer";
 import type { Stage as KonvaStage } from "konva/lib/Stage";
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -60,6 +62,8 @@ interface Scene {
   readonly layer: Layer;
   readonly grabs: Group;
   readonly drawn: Group;
+  /** The handles that resize the selected rectangle. */
+  readonly handles: Transformer;
   readonly preview: Rect;
   readonly marks: Map<string, Mark>;
   /** The selection outline's colour, read from the theme once. */
@@ -68,23 +72,66 @@ interface Scene {
 
 /** A finger's minimum target, in CSS pixels (Apple's 44pt). */
 const TOUCH_TARGET = 44;
+/** A resize handle's drawn size and, with a mouse, how far around it a press takes it, in CSS pixels. */
+const HANDLE = { size: 10, reach: 12 };
 
 const sameOptions = (a: MarkOptions, b: MarkOptions) =>
   a.outline === b.outline && a.touchTarget === b.touchTarget;
 
-function createScene(container: HTMLDivElement): Scene {
+/**
+ * The stage in `container`. `onResize` is called once per resize, when the handle is let go,
+ * with the rectangle's new box in image pixels.
+ */
+function createScene(
+  container: HTMLDivElement,
+  onResize: (id: string, box: Point & Size) => void,
+): Scene {
   const stage = new Konva.Stage({ container, width: 0, height: 0 });
   const layer = new Konva.Layer();
   const grabs = new Konva.Group();
   const drawn = new Konva.Group();
+  const theme = getComputedStyle(container);
+  const outline = theme.getPropertyValue("--primary").trim();
+  const handles = new Transformer({
+    rotateEnabled: false,
+    flipEnabled: false,
+    keepRatio: false,
+    ignoreStroke: true,
+    // The handles frame the selected rectangle themselves (see the sync below), so the box they
+    // scale is the rectangle's own and its far corner stays put.
+    borderStroke: outline,
+    anchorSize: HANDLE.size,
+    anchorCornerRadius: 2,
+    anchorStroke: outline,
+    anchorFill: theme.getPropertyValue("--background").trim(),
+    // Never smaller than a handle, so the rectangle stays visible and grabbable.
+    boundBoxFunc: (before, after) =>
+      after.width < HANDLE.size * 2 || after.height < HANDLE.size * 2 ? before : after,
+  });
   const preview = new Rect({ visible: false, listening: false });
-  layer.add(grabs, drawn, preview);
+  layer.add(grabs, drawn, handles, preview);
   stage.add(layer);
   // A mark under a mouse shows it can be moved; the frame's class sets every other cursor.
   layer.on("mouseover", () => (container.style.cursor = "move"));
   layer.on("mouseout", () => (container.style.cursor = ""));
-  const outline = getComputedStyle(container).getPropertyValue("--primary").trim() || "#3b82f6";
-  return { stage, layer, grabs, drawn, preview, marks: new Map(), outline };
+  const marks = new Map<string, Mark>();
+  handles.on("transformend", () => {
+    const id = handles.nodes()[0]?.id();
+    const mark = id === undefined ? undefined : marks.get(id);
+    if (!mark || mark.shape.kind !== "rect") return;
+    const { group, shape } = mark;
+    const box = {
+      x: group.x(),
+      y: group.y(),
+      width: shape.width * group.scaleX(),
+      height: shape.height * group.scaleY(),
+    };
+    // Back to the document's box until it applies, which redraws the mark at scale 1.
+    group.scale({ x: 1, y: 1 });
+    group.position({ x: shape.x, y: shape.y });
+    onResize(shape.id, box);
+  });
+  return { stage, layer, grabs, drawn, handles, preview, marks, outline };
 }
 
 /**
@@ -129,10 +176,17 @@ export default memo(function Stage({
     return () => observer.disconnect();
   }, [image.width, image.height]);
 
+  // The latest `onIntent`, for the resize handler the scene registers once.
+  const intent = useRef(onIntent);
+  useLayoutEffect(() => {
+    intent.current = onIntent;
+  });
   const shown = fit !== null;
   useEffect(() => {
     if (!shown || !host.current) return;
-    const created = createScene(host.current);
+    const created = createScene(host.current, (id, box) =>
+      intent.current({ type: "resize", id, box }),
+    );
     scene.current = created;
     return () => {
       scene.current = null;
@@ -156,7 +210,7 @@ export default memo(function Stage({
   useEffect(() => {
     const current = scene.current;
     if (!current || !fit) return;
-    const { stage, layer, grabs, drawn, marks } = current;
+    const { stage, layer, grabs, drawn, handles, marks } = current;
     stage.size(fit);
     layer.scale({ x: fit.width / image.width, y: fit.height / image.height });
     const seen = new Set<string>();
@@ -164,7 +218,7 @@ export default memo(function Stage({
       seen.add(shape.id);
       const number = numbers.get(shape.id) ?? 0;
       const options = {
-        outline: shape.id === selectedId ? current.outline : null,
+        outline: shape.id === selectedId && shape.kind !== "rect" ? current.outline : null,
         touchTarget,
       };
       const mark = marks.get(shape.id);
@@ -192,9 +246,22 @@ export default memo(function Stage({
       mark.grab.destroy();
       marks.delete(id);
     }
+    const selected = selectedId === null ? undefined : marks.get(selectedId);
+    handles.nodes(selected?.shape.kind === "rect" ? [selected.group] : []);
+    // The dashed frame a selected mark gets, in CSS pixels: the handles stay a constant size.
+    const scale = fit.width / image.width;
+    handles.setAttrs({
+      padding: m.stroke * 2 * scale,
+      borderStrokeWidth: Math.max(1, m.stroke / 2) * scale,
+      borderDash: [m.stroke * 2 * scale, m.stroke * scale],
+    });
+    // Under Select, a finger gets a 44px target around each handle, as it does around each mark.
+    handles.anchorStyleFunc((anchor) =>
+      anchor.hitStrokeWidth(touchTarget > 0 ? TOUCH_TARGET - HANDLE.size : HANDLE.reach),
+    );
     // Drawn now, not next frame: the next press hit-tests against this layer.
     layer.draw();
-  }, [ordered, numbers, selectedId, touchTarget, fit, image]);
+  }, [ordered, numbers, selectedId, touchTarget, fit, image, m.stroke]);
 
   // Read where the image is now on every event, not once per gesture: if the layout moves
   // mid-drag, the mark still follows the pointer.
@@ -212,7 +279,10 @@ export default memo(function Stage({
     const current = scene.current;
     if (event.button !== 0 || active.current || !current) return;
     const { onScreen, inImage: start } = locate(event);
-    const hit = current.stage.getIntersection(onScreen)?.getParent()?.id() || null;
+    const target = current.stage.getIntersection(onScreen)?.getParent();
+    // A press on a resize handle is the handles' own until it lifts.
+    if (target === current.handles) return;
+    const hit = target?.id() || null;
     let next: Gesture | null;
     if (hit !== null) {
       onIntent({ type: "select", id: hit });

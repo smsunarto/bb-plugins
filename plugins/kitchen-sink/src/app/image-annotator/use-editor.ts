@@ -21,6 +21,7 @@ import {
   moveShape,
   pinNumbers,
   pinsOf,
+  resizeShape,
   type ColorId,
   type PinShape,
   type Shape,
@@ -166,11 +167,14 @@ export function useEditor(image: Size | null) {
       if (intent.type === "select") return select(intent.id);
       if (!size) return;
       if (intent.type === "place" && intent.kind === "pin" && pins >= MAX_PINS) return;
-      if (intent.type === "move") {
+      if (intent.type === "move" || intent.type === "resize") {
         dispatch({
           type: "change",
           id: intent.id,
-          change: (shape) => moveShape(shape, intent.by, size, canvasMeasure),
+          change: (shape) =>
+            intent.type === "move"
+              ? moveShape(shape, intent.by, size, canvasMeasure)
+              : resizeShape(shape, intent.box, size),
         });
         return;
       }

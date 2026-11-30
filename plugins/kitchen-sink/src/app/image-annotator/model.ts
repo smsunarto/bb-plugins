@@ -237,6 +237,13 @@ export function rectBetween(
   return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
 }
 
+/** A rectangle given a new box by its handles, kept inside the image; other shapes keep theirs. */
+export function resizeShape(shape: Shape, box: Point & Size, image: Size): Shape {
+  if (shape.kind !== "rect") return shape;
+  const far = { x: box.x + box.width, y: box.y + box.height };
+  return { ...shape, ...rectBetween(box, far, image) };
+}
+
 /** `shape` moved by `by`, kept inside the image. */
 export function moveShape(shape: Shape, by: Point, image: Size, measure: Measure): Shape {
   return clampShape({ ...shape, x: shape.x + by.x, y: shape.y + by.y }, image, measure);
