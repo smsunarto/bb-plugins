@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import {
@@ -138,26 +138,67 @@ it("reads remembered rows only for changes that do not name their tasks", async 
   expect(reads[0]).toHaveLength(3);
 });
 
-it("keeps the pager when the reconcile read fails", async () => {
+it("keeps the pager when the reconcile read fails and reconciles on the next refresh", async () => {
   const { harness, rpc, second } = setup();
+  let idReads = 0;
+  let failReads = true;
   const failing: Rpc = {
     ...rpc,
     listTasks: async (input) => {
-      if (input.taskIds !== undefined) throw new Error("Tasks are temporarily unavailable");
+      if (input.taskIds !== undefined) {
+        idReads += 1;
+        if (failReads) throw new Error("Tasks are temporarily unavailable");
+      }
       return rpc.listTasks(input);
     },
   };
   const slot = await openFirst(failing);
-  await harness.callRpc("updateTask", { taskId: second.id, title: "Renamed" });
-  fireEvent.click(slot.getByRole("button", { name: "Refresh tasks" }));
-  await waitFor(() =>
-    expect(slot.getByRole("button", { name: "Refresh tasks" }).getAttribute("aria-busy")).toBe(
-      "false",
-    ),
-  );
+  const refresh = () => slot.getByRole("button", { name: "Refresh tasks" });
+  await harness.callRpc("deleteTask", { taskId: second.id });
+  fireEvent.click(refresh());
+  await waitFor(() => expect(idReads).toBe(1));
+  await waitFor(() => expect(refresh().getAttribute("aria-busy")).toBe("false"));
+  // The failed read leaves the remembered rows, deleted sibling included.
   expect(slot.getByText("1 / 3")).toBeDefined();
-  fireEvent.click(nextButton(slot));
-  expect(slot.navigateCalls.at(-1)).toMatchObject({ options: { subPath: "task/REV-2" } });
+  failReads = false;
+  fireEvent.click(refresh());
+  await slot.findByText("1 / 2");
+  expect(idReads).toBe(2);
+});
+
+it("keeps Refresh busy until a reconcile queued behind another read finishes", async () => {
+  const { harness, rpc, other, second } = setup();
+  const releases: (() => void)[] = [];
+  let idReads = 0;
+  const holding: Rpc = {
+    ...rpc,
+    listTasks: async (input) => {
+      if (input.taskIds === undefined) return rpc.listTasks(input);
+      idReads += 1;
+      // Answer as of the call, then hold the answer.
+      const page = await rpc.listTasks(input);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return page;
+    },
+  };
+  const slot = await openFirst(holding);
+  const refresh = () => slot.getByRole("button", { name: "Refresh tasks" });
+  try {
+    await slot.emitRealtime("projects:changed", { projectId: other.id });
+    await waitFor(() => expect(idReads).toBe(1));
+    // Deleted after the first read began, with no signal: only a second read sees it.
+    await harness.callRpc("deleteTask", { taskId: second.id });
+    fireEvent.click(refresh());
+    await act(async () => releases.shift()!());
+    await waitFor(() => expect(idReads).toBe(2));
+    expect(refresh().getAttribute("aria-busy")).toBe("true");
+    expect(slot.getByText("1 / 3")).toBeDefined();
+    await act(async () => releases.shift()!());
+    await waitFor(() => expect(refresh().getAttribute("aria-busy")).toBe("false"));
+    expect(slot.getByText("1 / 2")).toBeDefined();
+  } finally {
+    for (const release of releases.splice(0)) release();
+  }
 });
 
 it("pages at once while the reconcile read is in flight", async () => {

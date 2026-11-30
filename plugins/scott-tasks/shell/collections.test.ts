@@ -14,7 +14,10 @@ import {
   ACTIVE_THREAD_STATUSES,
   attachmentCountsCollection,
   editTask,
+  reconcileRememberedTaskRecords,
+  rememberTaskRecords,
   showsAttachmentCount,
+  subscribeToTaskRecords,
   TaskGoneError,
   taskThreadsCollection,
   tasksCollection,
@@ -271,5 +274,41 @@ describe("relationship collections", () => {
     await tasksQueryClient.invalidateQueries({ queryKey: ["attachmentCounts"] });
     expect(live.toArray.map((row) => row.count)).toEqual([2]);
     await live.cleanup();
+  });
+});
+
+describe("remembered task records", () => {
+  it("reports only deleted and re-keyed rows after one read by id", async () => {
+    const kept = makeTask({
+      id: "01HZZZZZZZZZZZZZZZZZZZZZT2",
+      projectId: PROJECT_ID,
+      key: "TSK-2",
+    });
+    const moved = makeTask({
+      id: "01HZZZZZZZZZZZZZZZZZZZZZT3",
+      projectId: PROJECT_ID,
+      key: "TSK-3",
+    });
+    const calls = fakeRpc({
+      listTasks: () => ({ tasks: [kept, { ...moved, key: "OTH-1" }], nextCursor: null }),
+    });
+    const heard: [string, string | null][] = [];
+    const forget = rememberTaskRecords(() => [
+      { id: kept.id, key: kept.key },
+      { id: moved.id, key: moved.key },
+      { id: TASK.id, key: TASK.key },
+    ]);
+    const unsubscribe = subscribeToTaskRecords((id, key) => heard.push([id, key]));
+    try {
+      await reconcileRememberedTaskRecords();
+    } finally {
+      unsubscribe();
+      forget();
+    }
+    expect(calls.map(({ method }) => method)).toEqual(["listTasks"]);
+    expect(heard).toEqual([
+      [moved.id, "OTH-1"],
+      [TASK.id, null],
+    ]);
   });
 });

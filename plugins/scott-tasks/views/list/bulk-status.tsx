@@ -1,10 +1,11 @@
 import { TASK_STATUSES, type Task, type TaskStatus } from "../../shared/contract.js";
 import { errorMessage } from "../../shared/errors.js";
 import {
+  changedSinceIntent,
   editTask,
-  localEditCount,
-  taskFieldsChanged,
+  taskIntent,
   tasksCollection,
+  type TaskIntent,
 } from "../../shell/collections.js";
 import { useTasksUi } from "../../shell/ui-store.js";
 import { Button } from "@bb-plugins/ui/button";
@@ -22,14 +23,15 @@ const BULK_STATUS_CONCURRENCY = 4;
 export { hasPendingWrites } from "../../shell/collections.js";
 
 async function applyBulkTaskStatus(
-  { task, edits }: { task: Task; edits: number },
+  intent: TaskIntent,
   status: TaskStatus,
   onError: (message: string) => void,
 ): Promise<void> {
+  const task = intent.shown;
   try {
     const latest = tasksCollection.get(task.id);
     // Only an edit after the selection, here or remote, outranks the bulk intent.
-    if (latest && (localEditCount(task.id) !== edits || taskFieldsChanged(task, latest))) {
+    if (latest && changedSinceIntent(intent, latest)) {
       onError(`${task.key}: Skipped because the task changed`);
       return;
     }
@@ -48,9 +50,8 @@ export async function runBulkStatusUpdate(
   if (useTasksUi.getState().bulkStatusPending) return;
   // What the user saw when choosing the status, earlier pending edits included.
   const queue = selectedTasks
-    .map((task) => tasksCollection.get(task.id) ?? task)
-    .filter((task) => task.status !== status)
-    .map((task) => ({ task, edits: localEditCount(task.id) }))
+    .map(taskIntent)
+    .filter((intent) => intent.shown.status !== status)
     .values();
   useTasksUi.setState({ bulkStatusPending: true });
   onClearSelection();

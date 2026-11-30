@@ -1,6 +1,5 @@
 import { createCollection, createOptimisticAction, type IR } from "@tanstack/react-db";
 import { queryCollectionOptions } from "@tanstack/query-db-collection";
-import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   TASK_STATUSES,
   type Task,
@@ -216,11 +215,16 @@ function versionOf(task: Pick<Task, "updatedAt"> | undefined): number {
  * newer version: a late realtime read or an out-of-order write response
  * never replaces what a later write or refresh delivered.
  */
-export async function writeServerTask(task: Task): Promise<void> {
-  const known = Math.max(
-    writtenVersions.get(task.id) ?? Number.NEGATIVE_INFINITY,
-    versionOf(tasksCollection.get(task.id)),
+/** The newest version of a task the collection holds or has been written. */
+function knownVersion(taskId: string): number {
+  return Math.max(
+    writtenVersions.get(taskId) ?? Number.NEGATIVE_INFINITY,
+    versionOf(tasksCollection.get(taskId)),
   );
+}
+
+export async function writeServerTask(task: Task): Promise<void> {
+  const known = knownVersion(task.id);
   const version = versionOf(task);
   if (version < known) return;
   writtenVersions.set(task.id, version);
@@ -236,59 +240,64 @@ export async function deleteServerTask(taskId: string): Promise<void> {
   for (const listener of taskRecordListeners) listener(taskId, null);
 }
 
-/** Task ids a surface keeps after its query released them, such as the pager's list. */
-const rememberedTaskIds = new Set<() => readonly string[]>();
+/** Task rows a surface keeps after its query released them, such as the pager's list. */
+type TaskRecord = Pick<Task, "id" | "key">;
+const rememberedTaskRecords = new Set<() => readonly TaskRecord[]>();
 
-export function rememberTaskRecords(ids: () => readonly string[]) {
-  rememberedTaskIds.add(ids);
+export function rememberTaskRecords(records: () => readonly TaskRecord[]) {
+  rememberedTaskRecords.add(records);
   return () => {
-    rememberedTaskIds.delete(ids);
+    rememberedTaskRecords.delete(records);
   };
 }
 
-let reconciling: Promise<void> | null = null;
-let reconcileAgain = false;
-
 async function readRememberedTaskRecords(): Promise<void> {
-  const ids = [...new Set([...rememberedTaskIds].flatMap((remembered) => remembered()))];
-  if (ids.length === 0) return;
+  const remembered = new Map<string, string>();
+  for (const records of rememberedTaskRecords) {
+    for (const { id, key } of records()) remembered.set(id, key);
+  }
+  if (remembered.size === 0) return;
   const found = new Map(
-    (await listAllTasks(tasksRpc(), { taskIds: ids })).map((task) => [task.id, task]),
+    (await listAllTasks(tasksRpc(), { taskIds: [...remembered.keys()] })).map((task) => [
+      task.id,
+      task,
+    ]),
   );
-  for (const id of ids) {
+  for (const [id, key] of remembered) {
     const task = found.get(id);
     if (task === undefined) {
       await deleteServerTask(id);
       continue;
     }
     // A write or patch that landed during the read already told listeners a newer key.
-    const known = Math.max(
-      writtenVersions.get(id) ?? Number.NEGATIVE_INFINITY,
-      versionOf(tasksCollection.get(id)),
-    );
-    if (versionOf(task) < known) continue;
+    if (task.key === key || versionOf(task) < knownVersion(id)) continue;
     for (const listener of taskRecordListeners) listener(id, task.key);
   }
 }
 
+let reconciling: Promise<void> | null = null;
+let queuedReconcile: Promise<void> | null = null;
+
 /**
  * Re-read remembered tasks after a refresh or a change that does not name its
  * tasks (a reconnect, a project delete), whose deletions and renames no
- * mounted query would report. A call during a read queues one more.
+ * mounted query would report. A call during a read waits for one more read,
+ * which starts when the current one ends.
  */
 export function reconcileRememberedTaskRecords(): Promise<void> {
-  if (reconciling) {
-    reconcileAgain = true;
+  if (reconciling === null) {
+    reconciling = readRememberedTaskRecords().finally(() => {
+      reconciling = null;
+    });
     return reconciling;
   }
-  reconciling = readRememberedTaskRecords().finally(() => {
-    reconciling = null;
-    if (reconcileAgain) {
-      reconcileAgain = false;
-      void reconcileRememberedTaskRecords().catch(() => {});
-    }
-  });
-  return reconciling;
+  queuedReconcile ??= reconciling
+    .catch(() => {})
+    .then(() => {
+      queuedReconcile = null;
+      return reconcileRememberedTaskRecords();
+    });
+  return queuedReconcile;
 }
 
 export const tasksCollection = createCollection(
@@ -338,15 +347,51 @@ function countLocalEdit(taskId: string): void {
   localEdits.set(taskId, localEditCount(taskId) + 1);
 }
 
+/** A queued bulk intent's view of one task when the user chose it. */
+export interface TaskIntent {
+  /** The row as shown, with edits still pending at the time. */
+  shown: Task;
+  /** The server-confirmed row underneath those pending edits. */
+  base: Task;
+  edits: number;
+}
+
+export function taskIntent(task: Task): TaskIntent {
+  const shown = tasksCollection.get(task.id) ?? task;
+  return {
+    shown,
+    base: tasksCollection.base.get(task.id) ?? shown,
+    edits: localEditCount(task.id),
+  };
+}
+
 /**
- * Whether a task's fields differ between two reads. The server stamps
- * `updatedAt` and re-derives `position` when it confirms an edit, so neither
- * counts; collection metadata such as `$hasPendingWrites` is ignored too.
+ * Whether a task changed after the intent was taken: a later local edit, or
+ * a field that matches neither the shown row nor its confirmed base. An edit
+ * pending at the time may confirm or roll back without counting. The server
+ * stamps `updatedAt`, re-derives `position`, and sorts `labelIds`, so those
+ * do not count either.
  */
-export function taskFieldsChanged(before: Task, after: Task): boolean {
+export function changedSinceIntent(intent: TaskIntent, latest: Task): boolean {
+  if (localEditCount(latest.id) !== intent.edits) return true;
   return TASK_FIELDS.some(
-    (field) => replaceEqualDeep(before[field], after[field]) !== before[field],
+    (field) =>
+      !sameField(field, latest[field], intent.shown[field]) &&
+      !sameField(field, latest[field], intent.base[field]),
   );
+}
+
+function sameField<Field extends (typeof TASK_FIELDS)[number]>(
+  field: Field,
+  left: Task[Field],
+  right: Task[Field],
+): boolean {
+  if (field === "labelIds") {
+    // A task holds each label once, so equal sizes and containment mean the same set.
+    const ids = new Set(right as string[]);
+    return (left as string[]).length === ids.size && (left as string[]).every((id) => ids.has(id));
+  }
+  return left === right;
 }
 
 const TASK_FIELDS = [
@@ -551,9 +596,9 @@ export async function resetTasksCollectionsForTest(): Promise<void> {
   writtenVersions.clear();
   uncountedTaskIds.clear();
   localEdits.clear();
-  rememberedTaskIds.clear();
+  rememberedTaskRecords.clear();
   reconciling = null;
-  reconcileAgain = false;
+  queuedReconcile = null;
   // A live query still subscribed when its source is cleaned up replays its
   // subsets once the source restarts, so wait for unmounted ones to collect.
   const sources = [tasksCollection, attachmentCountsCollection, taskThreadsCollection];

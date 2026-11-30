@@ -127,9 +127,7 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
   // Refreshes and project-wide changes reconcile these, since no query reports them.
   useEffect(
     () =>
-      rememberTaskRecords(() =>
-        listResume.current === null ? [] : (pagerRowsRef.current ?? []).map(({ id }) => id),
-      ),
+      rememberTaskRecords(() => (listResume.current === null ? [] : (pagerRowsRef.current ?? []))),
     [],
   );
   useEffect(() => {
