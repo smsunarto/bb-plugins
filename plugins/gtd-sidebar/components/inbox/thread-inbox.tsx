@@ -5,6 +5,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -84,7 +85,9 @@ import { MachineAppearanceProvider } from "./machine-appearance";
 import { RenameProvider } from "./inline-rename";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import {
   useInboxWindow,
@@ -107,6 +110,10 @@ const SIDEBAR_LIFECYCLES = ["active", "archived"] as const;
 
 export function ThreadInbox(props: PluginThreadListProps) {
   const sdk = useSdk();
+  // Retry after a failed roster read remounts the list: bb's roster query
+  // refetches when a new reader mounts on its error, and the plugin's own
+  // reads start over with it.
+  const [attempt, retry] = useReducer((count: number) => count + 1, 0);
   // bb's silent title write, the one its own inline rename makes.
   const renameThread = useCallback(
     (threadId: string, title: string) => sdk.threads.update({ threadId, title }),
@@ -120,7 +127,7 @@ export function ThreadInbox(props: PluginThreadListProps) {
       <TooltipProvider>
         <RenameProvider renameThread={renameThread}>
           <SwipeRowArea enabled={props.isCompactViewport}>
-            <InboxList {...props} />
+            <InboxList key={attempt} {...props} onRetry={retry} />
           </SwipeRowArea>
         </RenameProvider>
       </TooltipProvider>
@@ -182,7 +189,8 @@ function InboxList({
   isCompactViewport,
   onNavigate,
   searchQuery,
-}: PluginThreadListProps) {
+  onRetry,
+}: PluginThreadListProps & { onRetry: () => void }) {
   const sidebar = useSidebarThreads({ experimental_lifecycles: SIDEBAR_LIFECYCLES });
   const { status, projects } = sidebar;
   const workerActivity = useHiddenWorkerActivity(sidebar.threads);
@@ -555,6 +563,8 @@ function InboxList({
                 }
                 count={shelvedTotal}
                 searchQuery={searchQuery}
+                isCompactViewport={isCompactViewport}
+                onRetry={onRetry}
               >
                 {shelfViews.map(({ shelf, label, fold }) =>
                   groupedShelves[shelf].length > 0 ? (
@@ -1213,37 +1223,89 @@ function useCollapsedGroups() {
   return { isGroupCollapsed, toggleGroup };
 }
 
-/** Wait for plugin shelf reads before deciding whether the list is empty. */
+/**
+ * Wait for plugin shelf reads before deciding whether the list is empty.
+ * Until then, placeholder rows hold the list's shape so the shelves do not
+ * push in from nothing; a failed roster read offers Retry.
+ */
 function InboxContent({
   status,
   ready,
   count,
   searchQuery,
+  isCompactViewport,
+  onRetry,
   children,
 }: {
   status: ReturnType<typeof useSidebarThreads>["status"];
   ready: boolean;
   count: number;
   searchQuery: string;
+  isCompactViewport: boolean;
+  onRetry: () => void;
   children: React.ReactNode;
 }) {
-  if (status === "loading") return null;
   if (status === "error") {
-    return <InboxStatus message="Could not load threads." />;
+    return (
+      <InboxStatus message="Couldn’t load threads.">
+        <CompactButton
+          variant="outline"
+          size="sm"
+          className={cn(isCompactViewport && "h-11 px-4")}
+          onClick={onRetry}
+        >
+          Retry
+        </CompactButton>
+      </InboxStatus>
+    );
   }
-  if (!ready) return null;
+  if (status === "loading" || !ready) {
+    return <InboxPlaceholder isCompactViewport={isCompactViewport} />;
+  }
   if (count === 0) {
     return <InboxStatus message={searchQuery.trim() ? "No threads found" : "No threads yet"} />;
   }
   return children;
 }
 
-function InboxStatus({ message }: { message: string }) {
+function InboxStatus({ message, children }: { message: string; children?: React.ReactNode }) {
   return (
     // A status message is a polite live region, not a calculation result.
     // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role
-    <div role="status" className="px-2 py-6">
+    <div role="status" className="flex flex-col items-center gap-3 px-2 py-6">
       <EmptyState message={message} className="justify-center" messageClassName="text-center" />
+      {children}
+    </div>
+  );
+}
+
+/** Title widths for the placeholder rows, varied so they read as a list. */
+const PLACEHOLDER_TITLE_WIDTHS = ["w-3/4", "w-1/2", "w-2/3", "w-3/5", "w-4/5", "w-1/2"];
+
+/**
+ * The list's shape while the first reads land: a shelf header and rows at
+ * the real rows' heights, inset to the title column.
+ */
+function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean }) {
+  return (
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- polite live region for the load
+    <div role="status" aria-label="Loading threads" className="flex flex-col">
+      <div
+        aria-hidden
+        className={cn("flex items-center pl-2", isCompactViewport ? "h-11" : "h-6 pt-2")}
+      >
+        <Skeleton className="h-2.5 w-16 motion-reduce:animate-none" />
+      </div>
+      {PLACEHOLDER_TITLE_WIDTHS.map((width, index) => (
+        <div
+          // oxlint-disable-next-line react/no-array-index-key -- a fixed list that never reorders
+          key={index}
+          aria-hidden
+          className={cn("mt-1 flex items-center pr-2 pl-7", isCompactViewport ? "h-11" : "h-8")}
+        >
+          <Skeleton className={cn("h-3 motion-reduce:animate-none", width)} />
+        </div>
+      ))}
     </div>
   );
 }

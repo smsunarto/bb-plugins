@@ -911,6 +911,29 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
   });
 
+  describe("load states", () => {
+    it("holds the list's shape with placeholder rows until the reads land", () => {
+      const host = hostState([thread("a")]);
+      const view = mount({ ...host, sidebar: { ...host.sidebar, status: "loading" } });
+      assert.ok(view.slot.getByRole("status", { name: "Loading threads" }));
+      assert.equal(view.slot.queryByRole("link", { name: "a" }), null);
+      view.update({ host });
+      assert.equal(view.slot.queryByRole("status", { name: "Loading threads" }), null);
+      assert.ok(view.slot.getByRole("link", { name: "a" }));
+    });
+
+    it("offers Retry on a failed roster read, and shows the rows once it loads", () => {
+      const host = hostState([thread("a")]);
+      const view = mount({ ...host, sidebar: { ...host.sidebar, status: "error" } });
+      assert.ok(view.slot.getByText("Couldn’t load threads."));
+      fireEvent.click(view.slot.getByRole("button", { name: "Retry" }));
+      // The list remounts and reads again; this host still fails.
+      assert.ok(view.slot.getByRole("button", { name: "Retry" }));
+      view.update({ host });
+      assert.ok(view.slot.getByRole("link", { name: "a" }));
+    });
+  });
+
   describe("row descriptions", () => {
     it.each([false, true])(
       "describe each row by its status, age or wake time, mobile=%s",
