@@ -251,14 +251,9 @@ function RulesList({
   return (
     <div className="flex flex-col gap-2">
       {rules.map((rule) => (
-        // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
         <div
           key={rule.id}
-          onClick={(event) => {
-            if ((event.target as HTMLElement).closest("button, [role='switch'], a")) return;
-            onEdit(rule);
-          }}
-          className={`cursor-pointer rounded-lg border border-border bg-card p-3 text-left shadow-xs transition-colors hover:bg-state-hover ${
+          className={`relative rounded-lg border border-border bg-card p-3 text-left shadow-xs transition-colors hover:bg-state-hover ${
             rule.enabled ? "" : "opacity-60"
           }`}
         >
@@ -270,7 +265,7 @@ function RulesList({
                 variant="link"
                 size="sm"
                 onClick={() => onEdit(rule)}
-                className="h-auto min-h-6 max-w-full min-w-0 justify-start p-0 text-sm font-semibold text-foreground"
+                className="static h-auto min-h-6 max-w-full min-w-0 justify-start p-0 text-sm font-semibold text-foreground after:absolute after:inset-0 after:content-['']"
               >
                 <span className="truncate" title={rule.name}>
                   {rule.name}
@@ -290,7 +285,7 @@ function RulesList({
               )}
             </div>
             {/* As tall as the title line, so the toggle centers on it. */}
-            <div className="flex h-6 shrink-0 items-center">
+            <div className="relative z-10 flex h-6 shrink-0 items-center">
               <Switch
                 aria-label={`Enable ${rule.name}`}
                 checked={rule.enabled}
