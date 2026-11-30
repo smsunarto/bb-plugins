@@ -704,22 +704,33 @@
 /* While a fine pointer's Tab hint shows, keep the action row on one line and let the
    model label truncate, so an arriving suggestion never changes the composer's height.
    PromptBoxToolbar marks the row "tab" only for fine pointers; touch keeps its own rules. */
-[data-t3-composer][data-promptbox]
-  [data-promptbox-action-row][data-prompt-suggestion-offered="tab"] {
-  flex-wrap: nowrap;
+@container t3-composer (width > 320px) {
+  [data-t3-composer][data-promptbox]
+    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"] {
+    flex-wrap: nowrap;
+  }
+
+  [data-t3-composer][data-promptbox]
+    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]
+    > [data-promptbox-expanded-only][data-promptbox-standard-actions] {
+    flex-wrap: nowrap;
+  }
+
+  [data-t3-composer][data-promptbox]
+    [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]
+    [data-t3-composer-controls]
+    button[data-t3-model-picker-trigger] {
+    min-width: 48px;
+  }
 }
 
-[data-t3-composer][data-promptbox]
-  [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]
-  > [data-promptbox-expanded-only][data-promptbox-standard-actions] {
-  flex-wrap: nowrap;
-}
-
-[data-t3-composer][data-promptbox]
-  [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]
-  [data-t3-composer-controls]
-  button[data-t3-model-picker-trigger] {
-  min-width: 48px;
+/* Narrower, wide labels such as "Extra High" can already wrap the row: one line would
+   collapse it and overlap effort with permission, and the hint alone would add a row.
+   The hint gives way instead; Tab still accepts. */
+@container t3-composer (max-width: 320px) {
+  [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept="tab"] {
+    display: none;
+  }
 }
 
 /* On the narrowest phones the name alone identifies the model. */

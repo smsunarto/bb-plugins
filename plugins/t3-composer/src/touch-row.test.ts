@@ -19,6 +19,23 @@ function coarseRules(): CSSStyleRule[] {
   return out;
 }
 
+/** The style rules inside `@container <condition>` blocks. */
+function containerRules(condition: string): CSSStyleRule[] {
+  const style = document.createElement("style");
+  style.textContent = readFileSync(join(__dirname, "../app.css"), "utf8");
+  document.head.append(style);
+  const out: CSSStyleRule[] = [];
+  for (const rule of style.sheet!.cssRules) {
+    // jsdom parses `@container` but exposes no CSSContainerRule global to test against.
+    if (!rule.cssText.startsWith("@container")) continue;
+    const container = rule as CSSGroupingRule & { conditionText: string };
+    if (container.conditionText !== condition) continue;
+    for (const inner of container.cssRules) if (inner instanceof CSSStyleRule) out.push(inner);
+  }
+  style.remove();
+  return out;
+}
+
 function topLevelRules(): CSSStyleRule[] {
   const style = document.createElement("style");
   style.textContent = readFileSync(join(__dirname, "../app.css"), "utf8");
@@ -99,7 +116,7 @@ describe("the action row on touch screens", () => {
   });
 
   it("keeps the fine-pointer action row single-line while the Tab hint shows", () => {
-    const rules = topLevelRules();
+    const rules = containerRules("t3-composer (width > 320px)");
     const row =
       '[data-t3-composer][data-promptbox] [data-promptbox-action-row][data-prompt-suggestion-offered="tab"]';
     expect(declaredExactly(rules, row, "flex-wrap")).toBe("nowrap");
@@ -119,26 +136,38 @@ describe("the action row on touch screens", () => {
     ).toBe("48px");
     expect(
       declaredExactly(
-        rules,
+        topLevelRules(),
         "[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept]",
         "height",
       ),
     ).toBe("28px");
   });
 
-  it("leaves touch screens' 64px model floor to the coarse rules", () => {
-    // Every rule that sets the model's min-width outside the coarse block is fine-pointer only.
-    const fine = topLevelRules().filter(
-      (rule) =>
-        rule.selectorText.includes("data-prompt-suggestion-offered") ||
-        rule.selectorText.includes("data-prompt-suggestion-accept"),
-    );
-    expect(fine.length).toBeGreaterThan(0);
-    for (const rule of fine) {
+  it("hides the Tab hint, rather than reflowing the row, in composers too narrow for one line", () => {
+    const narrow = containerRules("t3-composer (max-width: 320px)");
+    expect(
+      declaredExactly(
+        narrow,
+        '[data-t3-composer][data-promptbox] [data-prompt-suggestion-accept="tab"]',
+        "display",
+      ),
+    ).toBe("none");
+  });
+
+  it("leaves touch screens' 64px model floor and Use button to the coarse rules", () => {
+    // No rule outside the coarse block that keys on the offered row reaches touch screens.
+    const offered = [
+      ...topLevelRules(),
+      ...containerRules("t3-composer (width > 320px)"),
+      ...containerRules("t3-composer (max-width: 320px)"),
+    ].filter((rule) => rule.selectorText.includes("data-prompt-suggestion-offered"));
+    expect(offered).toHaveLength(3);
+    for (const rule of offered) {
       expect(rule.selectorText).not.toContain(":has(");
-      if (rule.selectorText.includes("data-prompt-suggestion-offered")) {
-        expect(rule.selectorText).toContain('[data-prompt-suggestion-offered="tab"]');
-      }
+      expect(rule.selectorText).toContain('[data-prompt-suggestion-offered="tab"]');
     }
+    expect(
+      topLevelRules().some((rule) => rule.selectorText.includes("data-prompt-suggestion-offered")),
+    ).toBe(false);
   });
 });
