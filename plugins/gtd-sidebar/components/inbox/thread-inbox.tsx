@@ -156,7 +156,7 @@ function observeThreadScrollFade(end: HTMLDivElement | null) {
   resize.observe(end);
   // The rows and the clearance: it changes height when a row is added,
   // removed or resized, which moves the strip at an unchanged scrollTop.
-  const content = end.parentElement?.parentElement;
+  const content = end.closest("[data-gtd-pull-content]");
   if (content) resize.observe(content);
   const intersection = new IntersectionObserver(schedule, {
     root: scroller,
