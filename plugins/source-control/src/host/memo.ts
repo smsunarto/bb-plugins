@@ -3,7 +3,8 @@
  * `plugins/gitbutler/src/shared/memo.ts` without its time-to-live: nothing
  * is handed out once its read has answered. A caller that gives up stops
  * waiting, and the read itself stops `LINGER_MS` after nobody waits for it. `forget`
- * forgets reads still running, so a caller after a write starts a new one.
+ * forgets reads still running, so a caller after a write starts a new one, and
+ * so does a caller naming a `fresh` read the running one was not started for.
  */
 type Entry = {
   promise: Promise<unknown>;
@@ -11,6 +12,8 @@ type Entry = {
   waiting: number;
   /** Set while the read outlives its last caller, waiting for one to come back. */
   linger: ReturnType<typeof setTimeout> | null;
+  /** The fresh read this one was started for, which a resend of it joins. */
+  fresh: string | undefined;
 };
 
 /**
@@ -24,9 +27,13 @@ export const LINGER_MS = 2_000;
 
 const entries = new Map<string, Entry>();
 
-function start(key: string, load: (signal: AbortSignal) => Promise<unknown>): Entry {
+function start(
+  key: string,
+  load: (signal: AbortSignal) => Promise<unknown>,
+  fresh: string | undefined,
+): Entry {
   const controller = new AbortController();
-  const entry: Entry = { controller, waiting: 0, promise: Promise.resolve(), linger: null };
+  const entry: Entry = { controller, waiting: 0, promise: Promise.resolve(), linger: null, fresh };
   const done = () => {
     if (entry.linger) clearTimeout(entry.linger);
     if (entries.get(key) === entry) entries.delete(key);
@@ -66,14 +73,22 @@ function wait(key: string, entry: Entry, signal: AbortSignal): Promise<unknown> 
   );
 }
 
-/** A read that callers asking while it runs share, and nobody after. */
+/**
+ * A read that callers asking while it runs share, and nobody after. A caller
+ * naming `fresh` joins only a read started for that name, as its own resend
+ * is; any other running read goes on for the callers already waiting on it,
+ * and later callers join the fresh one.
+ */
 export function share<T>(
   key: string,
   signal: AbortSignal,
   load: (signal: AbortSignal) => Promise<T>,
+  fresh?: string,
 ): Promise<T> {
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error("aborted"));
-  const entry = entries.get(key) ?? start(key, load);
+  const running = entries.get(key);
+  const entry =
+    running && (fresh === undefined || running.fresh === fresh) ? running : start(key, load, fresh);
   return wait(key, entry, signal) as Promise<T>;
 }
 

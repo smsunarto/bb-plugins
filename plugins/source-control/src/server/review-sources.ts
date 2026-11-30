@@ -267,7 +267,7 @@ export function createReviewSources(deps: {
         checkoutsOn(store, hostId).filter(
           (each) => store.local(each.hostId, each.path).problem !== null,
         ),
-        (each) => checkoutPermits.withPermit(deps.local.readCheckout(each)),
+        (each) => checkoutPermits.withPermit(deps.local.readCheckout(each, { retry: true })),
         { discard: true },
       ),
     forgetHost,

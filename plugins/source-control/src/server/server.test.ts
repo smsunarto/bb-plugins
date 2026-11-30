@@ -1139,6 +1139,133 @@ describe("a slow host", () => {
     expect(away.problem).toEqual({ kind: "host-offline", host: "studio-mac" });
     expect(away.checkouts).toEqual([]);
   });
+
+  test("a list row glancing at a checkout that is backing off reads its pull request, not the checkout", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    world.pullRequests["scott/route-gh"] = [PR];
+    const { harness, hostCalls } = await start(world, { workspaceDeadlineMs: 50 });
+    const refresh = async () => {
+      const done = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+      await vi.advanceTimersByTimeAsync(100);
+      await done;
+    };
+    await refresh();
+    world.hosts["host-a"]!.hungPaths = [HOME];
+    // Slow twice: the next background read of the checkout waits two minutes.
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    await refresh();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await refresh();
+    world.pullRequests["scott/route-gh"] = [{ ...PR, title: "Renamed while the host is slow" }];
+    // A minute on, the pull request is due again and the checkout is not.
+    await vi.advanceTimersByTimeAsync(61_000);
+    const reads = hostCalls("workspace").length;
+    const gh = world.ghCalls.length;
+    const stop = harness.behavior.experimental_watchRpc("statusForThread", { key: "thread-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    stop();
+    expect(hostCalls("workspace")).toHaveLength(reads);
+    expect(world.ghCalls.length - gh).toBe(1);
+    const rows = (await harness.behavior.callRpc("statusForThread", {
+      keys: ["thread-a"],
+    })) as Record<string, ThreadStatus>;
+    expect(rows["thread-a"]).toMatchObject({
+      pullRequest: { title: "Renamed while the host is slow" },
+    });
+  });
+
+  test("a work card on a checkout that stays slow reads it on its back-off, not every minute", async () => {
+    vi.useFakeTimers();
+    const world = elsewhere();
+    const { harness, hostCalls } = await start(world, { workspaceDeadlineMs: 50 });
+    const reads = () =>
+      hostCalls("workspace").filter((call) => (call.input as { path: string }).path === DOTFILES)
+        .length;
+    const stop = harness.behavior.experimental_watchRpc("workAtCheckout", { key: at(DOTFILES) });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads()).toBe(1);
+    world.hosts["host-a"]!.hungPaths = [DOTFILES];
+    await vi.advanceTimersByTimeAsync(60_000);
+    const slowSince = reads();
+    // Fifteen minute passes; the back-off allows a read at about +2, +4, +8 and +16 min.
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(reads() - slowSince).toBeLessThanOrEqual(4);
+    stop();
+  });
+
+  test("an open path review of a checkout that stays slow reads it on its back-off, not every minute", async () => {
+    const { world, harness, hostCalls } = await namedOnce();
+    const reads = () =>
+      hostCalls("workspace").filter((call) => (call.input as { path: string }).path === DOTFILES)
+        .length;
+    const stop = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
+    await vi.advanceTimersByTimeAsync(1_000);
+    world.hosts["host-a"]!.hungPaths = [DOTFILES];
+    // The next minute's read waits out its 30 s deadline and finds the checkout slow.
+    await vi.advanceTimersByTimeAsync(PATH_READ_MS + 31_000);
+    const slowSince = reads();
+    // Every pass would read about ten times in fifteen minutes; the back-off allows four.
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(reads() - slowSince).toBeLessThanOrEqual(4);
+    stop();
+  });
+
+  test("Retry asks the checkout afresh: it joins no slow read still running, and that read cannot undo it", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const { harness, checkout, hostCalls } = await start(world, { workspaceDeadlineMs: 5_000 });
+    const placed = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    await placed;
+    world.hosts["host-a"]!.hungPaths = [HOME];
+    const first = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await vi.advanceTimersByTimeAsync(6_000);
+    await first;
+    expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "host-slow" });
+    // Another read starts and hangs too.
+    const slow = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    const before = hostCalls("workspace").length;
+    // The checkout recovers while that read still waits; Retry asks again at once.
+    world.hosts["host-a"]!.hungPaths = [];
+    const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    await retry;
+    const calls = hostCalls("workspace").slice(before);
+    expect(calls).toHaveLength(1);
+    expect((calls[0]!.input as { fresh?: string }).fresh).toEqual(expect.any(String));
+    const recovered = await checkout("thread-a");
+    expect(recovered.local.problem).toBeNull();
+    // The hung read times out afterwards: it is older than Retry's, so it is dropped.
+    await vi.advanceTimersByTimeAsync(6_000);
+    await slow;
+    expect((await checkout("thread-a")).local).toEqual(recovered.local);
+  });
+
+  test("Retries that find the checkout still slow do not lengthen its back-off", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const { harness, checkout, hostCalls } = await start(world, { workspaceDeadlineMs: 50 });
+    const placed = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    await placed;
+    const list = harness.behavior.experimental_watchRpc("hostChanges", { key: "host-a" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    world.hosts["host-a"]!.hungPaths = [HOME];
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "host-slow" });
+    for (let press = 0; press < 3; press += 1) {
+      const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+      await vi.advanceTimersByTimeAsync(100);
+      await retry;
+    }
+    const afterRetries = hostCalls("workspace").length;
+    // Still the first back-off: the list reads it again within two minutes, not eight.
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect(hostCalls("workspace").length).toBeGreaterThan(afterRetries);
+    list();
+  });
 });
 
 describe("forge sites", () => {

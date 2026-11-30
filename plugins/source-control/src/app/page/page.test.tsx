@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
@@ -296,10 +296,9 @@ test("a slow checkout never read yet is still reading, not an error; a failure b
         keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
       ),
   });
-  // The failure shows without hovering, and no age covers the checkout never read.
+  // The failure shows without hovering, first, so a narrow nav cuts off the rest instead.
   const both = await mixed.findByTestId("sc-source-problem");
-  expect(both.textContent).toMatch(/^studio-mac · 1 slow, 1 couldn't read\./);
-  expect(both.textContent).not.toContain("min ago");
+  expect(both.textContent).toMatch(/^studio-mac · 1 couldn't read, 1 slow\./);
   expect(both.textContent).toContain("broken: Reading from studio-mac failed.");
   expect(both.querySelector(".bg-destructive")).not.toBeNull();
   // Under a minute old, slow shows no age rather than one that sounds fresh.
@@ -315,6 +314,74 @@ test("a slow checkout never read yet is still reading, not an error; a failure b
   expect((await fresh.findByTestId("sc-source-problem")).textContent).toMatch(
     /^studio-mac slow · verify-cold/,
   );
+});
+
+test("a host's checkout line shows an age only when every checkout it counts has a read", async () => {
+  const slow = (path: string, at: number | null) => ({
+    path,
+    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
+    at,
+  });
+  const lineFor = async (checkouts: CheckoutProblem[]) => {
+    cleanup();
+    resetNavStores();
+    const slot = render({
+      hostChanges: ({ keys }) =>
+        Object.fromEntries(
+          keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
+        ),
+    });
+    return (await slot.findByTestId("sc-source-problem")).textContent ?? "";
+  };
+  const minutes = (count: number) => Date.now() - count * 60_000;
+  // Both read: the oldest read is the age.
+  expect(await lineFor([slow("/w/a", minutes(3)), slow("/w/b", minutes(5))])).toMatch(
+    /^studio-mac slow · read 5 min ago · 2 checkouts\./,
+  );
+  // One never read: no age would be true of it.
+  expect(await lineFor([slow("/w/a", minutes(3)), slow("/w/b", null)])).toMatch(
+    /^studio-mac slow · 2 checkouts\./,
+  );
+  // Every kind at once: the failure leads.
+  const failed = (path: string, at: number | null) => ({
+    path,
+    problem: { kind: "failed" as const, site: "studio-mac", detail: "boom" },
+    at,
+  });
+  const all = [slow("/w/a", minutes(3)), failed("/w/b", minutes(4)), failed("/w/c", null)];
+  expect(await lineFor(all)).toMatch(/^studio-mac · 1 couldn't read, 1 slow, 1 not refreshed\./);
+});
+
+test("Retry on a host's line reads that host again, and says so until the read ends", async () => {
+  const checkouts: CheckoutProblem[] = [
+    {
+      path: "/w/slow",
+      problem: { kind: "host-slow", host: "studio-mac", path: "/w/slow", seconds: 30 },
+      at: Date.now() - 60_000,
+    },
+  ];
+  const asked: unknown[] = [];
+  let finish = () => {};
+  const slot = render({
+    hostChanges: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
+      ),
+    retryHost: (input) => {
+      asked.push(input);
+      return new Promise((resolve) => {
+        finish = () => resolve({ ok: true as const });
+      });
+    },
+  });
+  const line = await slot.findByTestId("sc-source-problem");
+  fireEvent.click(within(line).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(asked).toEqual([{ hostId: "host-a" }]));
+  const busy = await within(line).findByRole("button", { name: "Retrying…" });
+  expect(busy.hasAttribute("disabled")).toBe(true);
+  expect(busy.getAttribute("aria-busy")).toBe("true");
+  finish();
+  await within(line).findByRole("button", { name: "Retry" });
 });
 
 test("a hostChanges call that never answers blocks neither the inbox rows nor the page", async () => {

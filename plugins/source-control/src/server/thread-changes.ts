@@ -462,8 +462,12 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
         const where = store.placement(threadId);
         if (where?.state === "none")
           return remembered.due(threadId) ? refresh(threadId) : Effect.void;
-        // A checkout that stays slow waits out its back-off, however old its last read.
-        if (where?.state === "checkout" && !local.due(where.placement)) return Effect.void;
+        // A checkout that stays slow waits out its back-off, however old its last read;
+        // its pull request does not, as on a watched tick.
+        if (where?.state === "checkout" && !local.due(where.placement))
+          return forge.due(threadId, where.placement)
+            ? Effect.asVoid(forge.readForge(threadId, where.placement))
+            : Effect.void;
         const readAt =
           where?.state === "checkout"
             ? store.local(where.placement.hostId, where.placement.path).read?.at

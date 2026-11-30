@@ -156,6 +156,8 @@ export type ChangeSources = {
   /** Hosts the reader stopped, still known to the placement table. */
   stopped: readonly { hostId: string; name: string }[];
   rowSets: readonly (readonly ChangeRow[])[];
+  /** Hosts whose Retry is still reading. */
+  retrying: ReadonlySet<string>;
   refetchHost(hostId: string): void;
   refetchAccount(login: string): void;
 };
@@ -228,6 +230,7 @@ export function useChangeSources(): ChangeSources {
   const refetchHosts = useRef(local.refetchKeys);
   const refetchInbox = useRef(inbox.refetchKeys);
   const retryHostNow = useRef(retryHost.mutate);
+  const [retrying, setRetrying] = useState<ReadonlySet<string>>(NO_HOSTS);
   useLayoutEffect(() => {
     refetchHosts.current = local.refetchKeys;
     refetchInbox.current = inbox.refetchKeys;
@@ -236,11 +239,20 @@ export function useChangeSources(): ChangeSources {
   const refetch = useMemo(
     () => ({
       // Retry reads the host's troubled checkouts on the host, then the rows again.
-      refetchHost: (id: string) =>
+      refetchHost: (id: string) => {
+        setRetrying((now) => new Set(now).add(id));
         void retryHostNow
           .current({ hostId: id })
           .catch(() => undefined)
-          .finally(() => void refetchHosts.current([id])),
+          .finally(() => {
+            setRetrying((now) => {
+              const next = new Set(now);
+              next.delete(id);
+              return next;
+            });
+            void refetchHosts.current([id]);
+          });
+      },
       refetchAccount: (login: string) => void refetchInbox.current([login]),
     }),
     [],
@@ -251,6 +263,7 @@ export function useChangeSources(): ChangeSources {
     states,
     stopped: stoppedList,
     rowSets,
+    retrying,
     ...refetch,
   };
 }

@@ -84,15 +84,26 @@ export function createLocalReads(deps: {
   const { store, placements, announce } = deps;
   /** What the last read of each checkout found this lifetime, by `checkoutId`, oldest first. */
   const seen = boundedCache<string, CheckoutSeen>(SEEN_MAX);
+  /**
+   * Each checkout's reads in the order they started, and the latest that has
+   * landed: a read that ends after a later one landed, such as a slow read a
+   * Retry overtook, is dropped rather than put back over a newer answer.
+   */
+  let started = 0;
+  const landed = boundedCache<string, number>(SEEN_MAX);
   /** When each slow checkout was last tried, and how long background reads wait after that. */
   const slowRetry = boundedCache<string, { at: number; wait: number }>(SEEN_MAX);
-  /** Backs off a checkout whose read was slow again; forgets the back-off once it is not. */
-  const trackSlow = (id: string, problem: Problem | null) => {
+  /**
+   * Backs off a checkout whose read was slow again; forgets the back-off once
+   * it is not. A Retry that is still slow starts a back-off but never lengthens one.
+   */
+  const trackSlow = (id: string, problem: Problem | null, retry: boolean) => {
     if (problem?.kind !== "host-slow") {
       slowRetry.delete(id);
       return;
     }
     const was = slowRetry.get(id);
+    if (was && retry) return;
     const wait = was ? Math.min(was.wait * 2, SLOW_RETRY_MAX_MS) : SLOW_RETRY_MS;
     slowRetry.set(id, { at: deps.now(), wait });
   };
@@ -134,44 +145,55 @@ export function createLocalReads(deps: {
   /**
    * Read one checkout for every thread on it, unless its host is known to be
    * away; whether the read moved anything, and so told the checkout's readers.
+   * A `retry` joins no read already running, here or on the host, so it asks
+   * the checkout afresh; Retries pressed while it runs join it.
    */
-  const readCheckout = (placement: Placement) =>
-    deps.share(
-      `checkout:${checkoutId(placement)}`,
+  const readCheckout = (placement: Placement, options: { retry?: boolean } = {}) => {
+    const retry = options.retry === true;
+    const id = checkoutId(placement);
+    return deps.share(
+      retry ? `checkout-retry:${id}` : `checkout:${id}`,
       Effect.gen(function* () {
         const { hostId, path } = placement;
-        const id = checkoutId(placement);
-        const previous = store.local(hostId, path);
+        const order = ++started;
+        const fresh = retry ? crypto.randomUUID() : undefined;
         const threads = store.threadsAt(hostId, path);
         let next: Facet<WorkspaceValue>;
         // A read that fails says nothing new about what is there.
         let found: CheckoutSeen = seen.get(id) ?? "read";
-        if (!(yield* placements.connected(hostId))) {
+        const answer = (yield* placements.connected(hostId))
+          ? yield* callHost(placement, deps.deadlineMs, (options) =>
+              deps.host.workspace(
+                hostId,
+                { path, readAs: store.readAs(hostId, path), ...(fresh ? { fresh } : {}) },
+                options,
+              ),
+            ).pipe(Effect.result)
+          : null;
+        if ((landed.get(id) ?? 0) > order) return false;
+        landed.set(id, order);
+        const previous = store.local(hostId, path);
+        if (answer === null) {
           next = failed(previous, offline(placement));
+        } else if (answer._tag === "Failure") {
+          yield* noteSlow(placement, previous, answer.failure, "Reading");
+          next = failed(previous, answer.failure.problem);
+        } else if (!answer.success.ok) {
+          next = failed(previous, failureProblem(placement, answer.success.error));
+        } else if (answer.success.value.state === "workspace") {
+          next = succeeded(answer.success.value.value, deps.now());
+          found = "read";
         } else {
-          const answer = yield* callHost(placement, deps.deadlineMs, (options) =>
-            deps.host.workspace(hostId, { path, readAs: store.readAs(hostId, path) }, options),
-          ).pipe(Effect.result);
-          if (answer._tag === "Failure") {
-            yield* noteSlow(placement, previous, answer.failure, "Reading");
-            next = failed(previous, answer.failure.problem);
-          } else if (!answer.success.ok) {
-            next = failed(previous, failureProblem(placement, answer.success.error));
-          } else if (answer.success.value.state === "workspace") {
-            next = succeeded(answer.success.value.value, deps.now());
-            found = "read";
-          } else {
-            const notGit = answer.success.value.state === "not-git";
-            const reason = notGit
-              ? "This thread's checkout is not a git repository."
-              : "This thread's checkout has no branch checked out.";
-            announce(placements.clear(threads, reason));
-            const moved = see(id, notGit ? "not-git" : "detached");
-            if (moved) deps.checkoutRead?.(hostId, path);
-            return moved;
-          }
+          const notGit = answer.success.value.state === "not-git";
+          const reason = notGit
+            ? "This thread's checkout is not a git repository."
+            : "This thread's checkout has no branch checked out.";
+          announce(placements.clear(threads, reason));
+          const moved = see(id, notGit ? "not-git" : "detached");
+          if (moved) deps.checkoutRead?.(hostId, path);
+          return moved;
         }
-        trackSlow(id, next.problem);
+        trackSlow(id, next.problem, retry);
         const foundMoved = see(id, found);
         const changed = store.setLocal(hostId, path, next);
         if (changed) announce(threads);
@@ -179,6 +201,7 @@ export function createLocalReads(deps: {
         return changed || foundMoved;
       }),
     );
+  };
 
   /** The thread's branch as last read: the checked-out one, or the one a GitButler thread named. */
   const settleBranch = Effect.fnUntraced(function* (threadId: string, placement: Placement) {

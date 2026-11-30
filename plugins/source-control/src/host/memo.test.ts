@@ -61,3 +61,21 @@ test("a write stops a lingering read at once, and leaves one still waited for ru
   expect(lingering.started[0]!.aborted).toBe(true);
   expect(waited.started[0]!.aborted).toBe(false);
 });
+
+test("a fresh read starts its own beside a running one, which a resend of it and later callers join", async () => {
+  const stale = slowRead();
+  const old = share("k-fresh", new AbortController().signal, stale.load);
+  const fresh = slowRead();
+  const retry = share("k-fresh", new AbortController().signal, fresh.load, "retry-1");
+  // The same fresh read resent, and a plain read after it, join it.
+  const resend = share("k-fresh", new AbortController().signal, fresh.load, "retry-1");
+  const later = share("k-fresh", new AbortController().signal, stale.load);
+  expect(stale.started).toHaveLength(1);
+  expect(fresh.started).toHaveLength(1);
+  fresh.answer("now");
+  await expect(Promise.all([retry, resend, later])).resolves.toEqual(["now", "now", "now"]);
+  // The running read still answers the caller that was waiting on it.
+  stale.answer("before");
+  await expect(old).resolves.toBe("before");
+  expect(stale.started[0]!.aborted).toBe(false);
+});

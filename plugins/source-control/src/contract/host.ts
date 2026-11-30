@@ -243,10 +243,18 @@ export const sourceControlHostContract = defineRpcContract({
   /**
    * The checkout's workspace. Reading it keeps the checkout watched for
    * `WATCH_LEASE_MS`, so the host signals the next change instead of being polled.
+   * `fresh` names a read that must not join one already running: a resend of
+   * the same request, with the same `fresh`, joins the read it started.
    */
   workspace: {
     experimental_retryable: true,
-    input: z.object({ path: pathSchema, readAs: readAsSchema }).strict(),
+    input: z
+      .object({
+        path: pathSchema,
+        readAs: readAsSchema,
+        fresh: z.string().min(1).max(64).optional(),
+      })
+      .strict(),
     output: outcome(hostWorkspaceSchema),
   },
   /** File patches of uncommitted work or one commit. */

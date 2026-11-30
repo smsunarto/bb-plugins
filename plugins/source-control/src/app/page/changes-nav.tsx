@@ -447,7 +447,8 @@ function sourceProblemLine(
 
 /** How a checkout's problem reads in the footer. */
 type CheckoutState = "slow" | "not refreshed" | "couldn't read";
-const STATE_ORDER: readonly CheckoutState[] = ["slow", "not refreshed", "couldn't read"];
+/** Failures first: what a narrow nav cuts off is the end of the line. */
+const STATE_ORDER: readonly CheckoutState[] = ["couldn't read", "slow", "not refreshed"];
 
 function checkoutState(checkout: CheckoutProblem): CheckoutState {
   if (checkout.problem.kind === "host-slow") return "slow";
@@ -540,6 +541,7 @@ function SourceLine({
     : checkoutsProblemLine(where, state.checkouts, now);
   const retry = () =>
     state.kind === "host" ? sources.refetchHost(state.id) : sources.refetchAccount(state.id);
+  const retrying = state.kind === "host" && sources.retrying.has(state.id);
   return (
     <Item
       asChild
@@ -560,8 +562,15 @@ function SourceLine({
           {label}
           {problem ? <span className="sr-only">. {problem}</span> : null}
         </span>
-        <Button variant="link" size="sm" onClick={retry} className={TEXT_LINK}>
-          Retry
+        <Button
+          variant="link"
+          size="sm"
+          onClick={retry}
+          disabled={retrying}
+          aria-busy={retrying || undefined}
+          className={TEXT_LINK}
+        >
+          {retrying ? "Retrying…" : "Retry"}
         </Button>
       </li>
     </Item>

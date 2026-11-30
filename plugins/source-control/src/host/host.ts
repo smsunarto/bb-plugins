@@ -80,7 +80,7 @@ export default experimental_defineHostEntry({
   contract: sourceControlHostContract,
   experimental_signals: sourceControlHostSignals,
   handlers: {
-    async workspace({ path, readAs }, context) {
+    async workspace({ path, readAs, fresh }, context) {
       const { signal } = context;
       try {
         const resolved = await resolveCheckout(path, readAs, signal);
@@ -92,9 +92,12 @@ export default experimental_defineHostEntry({
           return { ok: true as const, value: { state: "detached" as const, path: checkout.path } };
         }
         const { provider } = resolved;
-        // Readers asking at once share one read.
-        const value = await share(`${provider}\0${checkout.path}`, signal, (shared) =>
-          providers[provider].read(checkout, shared),
+        // Readers asking at once share one read; a fresh one starts its own.
+        const value = await share(
+          `${provider}\0${checkout.path}`,
+          signal,
+          (shared) => providers[provider].read(checkout, shared),
+          fresh,
         );
         await watch(path, checkout, context);
         return { ok: true as const, value: { state: "workspace" as const, value } };
