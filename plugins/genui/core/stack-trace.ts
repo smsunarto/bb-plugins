@@ -427,7 +427,7 @@ function parseGo(text: string): Parsed {
   for (; index < lines.length && !/^goroutine \d+ \[/.test(lines[index]); index++) {
     const trimmed = lines[index].trim();
     if (trimmed === "") continue;
-    if (/^\[signal /.test(trimmed)) notes.push(trimmed);
+    if (trimmed.startsWith('[signal ')) notes.push(trimmed);
     else appendMessage(made, trimmed);
   }
   let goroutines = 0;
@@ -447,7 +447,7 @@ function parseGo(text: string): Parsed {
     const location = /^\s+\S+:\d+/.test(next) ? stackFrame(next) : null;
     if (location !== null) index++;
     const fn = line.replace(/\((?:[^()]|\([^()]*\))*\)$/, "").replace(/ in goroutine \d+$/, "");
-    const library = location === null || !location.app || /^runtime\./.test(fn);
+    const library = location === null || !location.app || fn.startsWith('runtime.');
     made.frames.push(frame(location === null ? line : `${line.trim()} ${next.trim()}`, fn, location, !library));
   }
   if (goroutines > 1) notes.push(`${goroutines - 1} other ${goroutines === 2 ? "goroutine" : "goroutines"}`);
@@ -507,7 +507,7 @@ function parseDotnet(text: string): Parsed {
   const open: Section[] = [];
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
-    if (trimmed === "" || /^--- End of stack trace from previous location/.test(trimmed)) continue;
+    if (trimmed === "" || trimmed.startsWith('--- End of stack trace from previous location')) continue;
     if (/^--- End of inner exception stack trace ---$/.test(trimmed)) {
       if (open.length > 1) open.pop();
       continue;
