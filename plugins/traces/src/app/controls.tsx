@@ -194,6 +194,10 @@ export function distinctEvidence(evidence: readonly TraceEvidence[]) {
     return true;
   });
 }
+/** The provider filter value, or "" (all providers) when Traces cannot read that provider. */
+export function knownProvider(chosen: string, providers: readonly { id: string }[]) {
+  return providers.some((item) => item.id === chosen) ? chosen : "";
+}
 export function providerLabel(value: string) {
   return value === "claude-code" ? "Claude Code" : value === "codex" ? "Codex" : value;
 }
@@ -350,7 +354,7 @@ export function BackButton({ label, onBack }: { label: string; onBack: () => voi
         <Button
           variant="ghost"
           size="icon"
-          className="shrink-0"
+          className="shrink-0 pointer-coarse:size-11"
           aria-label={label}
           onClick={onBack}
         >
@@ -368,18 +372,23 @@ export function Pages({
   onPrevious,
   onNext,
   loading,
+  hideSinglePage = false,
 }: {
   page: number;
   hasNext: boolean;
   onPrevious: () => void;
   onNext: () => void;
   loading: boolean;
+  /** Drop the pager when everything fits on the first page. */
+  hideSinglePage?: boolean;
 }) {
+  if (hideSinglePage && page === 0 && !hasNext) return null;
   return (
     <div className="tr-pages">
       <Button
         variant="outline"
         size="sm"
+        className="pointer-coarse:h-11"
         disabled={page === 0 || loading}
         onClick={onPrevious}
         aria-label="Previous page"
@@ -390,6 +399,7 @@ export function Pages({
       <Button
         variant="outline"
         size="sm"
+        className="pointer-coarse:h-11"
         disabled={!hasNext || loading}
         onClick={onNext}
         aria-label="Next page"

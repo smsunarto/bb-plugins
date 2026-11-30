@@ -86,8 +86,10 @@ function parseEventBody(
         path: span.path,
         line: span.line,
       }).events[event.part]?.body ?? null;
-  } catch {
-    body = { type: "text", text: bytes.toString("utf8"), format: "plain" };
+  } catch (error) {
+    // Lead with the parse error, as the indexed diagnostic does, so the inspector says why.
+    const reason = error instanceof Error ? error.message : String(error);
+    body = { type: "text", text: `${reason}\n${bytes.toString("utf8")}`, format: "plain" };
   }
   const encoded = JSON.stringify(body);
   const bodyTruncated = Buffer.byteLength(encoded) > BODY_LIMIT;

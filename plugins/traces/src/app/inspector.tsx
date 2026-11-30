@@ -104,14 +104,53 @@ function ViewSwitcher({
         if (value) onRaw(value === "raw");
       }}
     >
-      <ToggleGroupItem value="formatted" className="h-6 text-xs">
+      <ToggleGroupItem value="formatted" className="h-6 text-xs pointer-coarse:h-11">
         Formatted
       </ToggleGroupItem>
-      <ToggleGroupItem value="raw" className="h-6 text-xs">
+      <ToggleGroupItem value="raw" className="h-6 text-xs pointer-coarse:h-11">
         Raw
         <ShortcutHint className="tr-shortcut" shortcut={{ label: "r", ariaKeyshortcuts: "R" }} />
       </ToggleGroupItem>
     </ToggleGroup>
+  );
+}
+
+// A call's own status stays "requested"; its folded result holds the outcome.
+function eventStatus(event: TraceEvent, related: readonly TraceEvent[] = []) {
+  if (!event.tool) return null;
+  const outcome =
+    event.kind === "tool_call"
+      ? related.find((item) => item.kind === "tool_result")?.tool?.status
+      : undefined;
+  return outcome ?? event.tool.status;
+}
+
+function InspectorTitle({
+  event,
+  related,
+}: {
+  event: TraceEvent;
+  related?: readonly TraceEvent[];
+}) {
+  const status = eventStatus(event, related);
+  const tone = status === "error" || event.kind === "diagnostic" ? "danger" : undefined;
+  return (
+    <div className="tr-inspector-title">
+      <span className="tr-eyebrow" data-tone={tone}>
+        {event.role ?? event.kind.replaceAll("_", " ")}
+      </span>
+      <div className="tr-inspector-headline">
+        <h2>{event.title}</h2>
+        {event.tool && (
+          <Badge variant="outline" className="max-w-full">
+            <code className="truncate">{event.tool.name}</code>
+          </Badge>
+        )}
+      </div>
+      <div className="tr-inspector-meta" data-tone={tone}>
+        {status ?? event.template}
+      </div>
+    </div>
   );
 }
 
@@ -151,18 +190,7 @@ export function Inspector({
         <ViewSwitcher available={hasFormattedView} raw={raw} onRaw={onRaw} />
       </div>
       <div className="tr-inspector-scroll">
-        <div className="tr-inspector-title">
-          <span className="tr-eyebrow">{event.role ?? event.kind.replaceAll("_", " ")}</span>
-          <div className="tr-inspector-headline">
-            <h2>{event.title}</h2>
-            {event.tool && (
-              <Badge variant="outline" className="max-w-full">
-                <code className="truncate">{event.tool.name}</code>
-              </Badge>
-            )}
-          </div>
-          <div className="tr-inspector-meta">{event.tool ? event.tool.status : event.template}</div>
-        </div>
+        <InspectorTitle event={event} related={data?.related} />
         <Evidence evidence={event.evidence} />
         {showRaw ? (
           <RawRecord key={event.id} hostId={hostId} eventId={event.id} />
@@ -220,7 +248,11 @@ export function Inspector({
         ) : null}
         <Collapsible className="tr-provenance">
           <CollapsibleTrigger asChild>
-            <Button variant="ghost" size="xs" className="group max-w-full min-w-0">
+            <Button
+              variant="ghost"
+              size="xs"
+              className="group max-w-full min-w-0 pointer-coarse:h-11"
+            >
               <Icon name="ChevronRight" aria-hidden className="group-data-[state=open]:rotate-90" />
               Source · line {event.provenance.line}
             </Button>

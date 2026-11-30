@@ -177,6 +177,10 @@ test("malformed and oversized records retain exact raw access while incomplete t
   assert.ok(bad);
   const raw = await index.raw({ eventId: bad.id });
   assert.equal(Buffer.from(raw.base64, "base64").toString(), "{not valid json}\n");
+  const detail = await index.event({ eventId: bad.id });
+  assert.ok(detail.body?.type === "text");
+  assert.match(detail.body.text, /JSON/);
+  assert.match(detail.body.text, /\{not valid json\}/);
   const oversized = `{"type":"future_event","text":"${"x".repeat(MAX_RECORD_BYTES)}"}\n`;
   await appendFile(path, oversized);
   await index.scan();
