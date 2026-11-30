@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { randomBytes } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { CatalogChange, CatalogListing, ChangeResult } from "../catalog/contract.ts";
 import { editableText, linksInto, pathError } from "../catalog/edit-rules.ts";
@@ -43,6 +43,9 @@ import {
   openReadOnlySqlite,
   parseLegacyRules,
   readLegacySqlite,
+  readRestoreMarker,
+  removeWithRetry,
+  RESTORE_MARKER_FILE,
   runMigration,
   type LegacyData,
 } from "./migrate.ts";
@@ -143,28 +146,6 @@ async function readLegacyDataFromDisk(
   return { ...sqliteData, rules: legacyRules };
 }
 
-async function readRestorePending(restorePendingPath: string): Promise<string | null> {
-  try {
-    const parsed = JSON.parse(await readFile(restorePendingPath, "utf8")) as { backup?: unknown };
-    return typeof parsed.backup === "string" && parsed.backup.startsWith(".source-backup-")
-      ? parsed.backup
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Sorts backup folder names by when the swap moved them aside (rename updates ctime), newest first. */
-async function newestFirst(pluginDir: string, names: string[]): Promise<string[]> {
-  const timed = await Promise.all(
-    names.map(async (name) => ({
-      name,
-      at: (await stat(join(pluginDir, name)).catch(() => null))?.ctimeMs ?? 0,
-    })),
-  );
-  return timed.sort((a, b) => b.at - a.at || b.name.localeCompare(a.name)).map((t) => t.name);
-}
-
 /** Writes `nextRules` to `source/rules/*.md` and removes only previously valid deleted rule files. */
 async function writeRulesToDisk(args: {
   sourceDir: string;
@@ -247,10 +228,10 @@ class FileSourceStore {
   private booted = false;
   private migrationBlockedReason: string | null = null;
   /**
-   * The block reason while an interrupted swap's backup could not be moved back to `source/`.
-   * Until a later boot restores it, nothing may create `source/`: an empty one would publish as
-   * an empty catalog. `restorePendingPath` records the backup so a later boot restores it even
-   * if something outside the plugin created `source/` in the meantime.
+   * The block reason while an interrupted swap is unresolved: its backup could not be moved back
+   * to `source/`, or backups no restore marker names sit beside it. Until the operator or a
+   * later boot resolves it, nothing may write or reload `source/`: a missing or stray one would
+   * publish over the live catalog. `restorePendingPath` journals each swap (see `RestoreMarker`).
    */
   private restoreBlockedReason: string | null = null;
 
@@ -290,7 +271,7 @@ class FileSourceStore {
     this.tmpDir = join(this.pluginDir, ".tmp");
     this.markerPath = join(this.pluginDir, "migration.json");
     this.revisionsPath = join(this.pluginDir, "revisions.json");
-    this.restorePendingPath = join(this.pluginDir, "restore-pending.json");
+    this.restorePendingPath = join(this.pluginDir, RESTORE_MARKER_FILE);
     this.legacyDbPath = join(this.pluginDir, "data.db");
     this.trash = new TrashStore(join(this.pluginDir, "trash"), this.tmpDir);
   }
@@ -332,21 +313,43 @@ class FileSourceStore {
     this.migrationBlockedReason = null;
   }
 
-  /** After a successful migrate replaced source/, removes backups left by earlier interrupted swaps. */
-  async clearStaleBackups(): Promise<void> {
-    const entries = await readdir(this.pluginDir).catch(() => [] as string[]);
-    for (const entry of entries) {
-      if (entry.startsWith(".source-backup-")) {
-        await rm(join(this.pluginDir, entry), { recursive: true, force: true }).catch(
-          () => undefined,
-        );
-      }
+  /** Backup and set-aside folders beside `source/`, as absolute paths. */
+  async leftovers(): Promise<{ backups: string[]; strays: string[] }> {
+    const entries = (await readdir(this.pluginDir).catch(() => [] as string[])).sort();
+    return {
+      backups: entries
+        .filter((e) => e.startsWith(".source-backup-"))
+        .map((e) => join(this.pluginDir, e)),
+      strays: entries
+        .filter((e) => e.startsWith(".source-stray-"))
+        .map((e) => join(this.pluginDir, e)),
+    };
+  }
+
+  /**
+   * After `runMigration` threw while the caller holds the lock: finishes the swap from its
+   * restore marker before the watcher can reload a missing `source/`, or blocks.
+   */
+  async recoverAfterFailedMigration(): Promise<void> {
+    // Only a swap that moved source/ aside leaves work here; a pending `drop` waits for boot.
+    if ((await readRestoreMarker(this.restorePendingPath))?.state !== "restore") return;
+    await this.recoverInterruptedMigrationDirs();
+    if (this.restoreBlockedReason === null) {
+      this.restartWatch();
+      await this.reloadUnlocked("disk");
     }
   }
 
   /** Throws while an interrupted swap's backup still waits to become `source/` again. */
   private assertSourceWritable(): void {
     if (this.restoreBlockedReason !== null) throw new Error(this.restoreBlockedReason);
+  }
+
+  /** Freezes `source/` and the catalog: no reload, edit, publish, mirror sync, or migrate. */
+  private blockRecovery(reason: string): void {
+    this.restoreBlockedReason = reason;
+    this.migrationBlockedReason = reason;
+    this.bb.log.error(reason);
   }
 
   /** Moves `backup` back to `source/`, setting `source/` found there aside rather than deleting it. */
@@ -360,17 +363,10 @@ class FileSourceStore {
       await rename(join(this.pluginDir, backup), this.sourceDir);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      this.restoreBlockedReason =
+      // The marker stays, so the next boot retries this restore.
+      this.blockRecovery(
         `source/ awaits restore from the interrupted migration backup ${join(this.pluginDir, backup)}, which failed: ${msg}. ` +
-        `Publishing, mirror sync, and edits stay blocked so the backup is kept; reload the plugin to retry, or move the backup to ${this.sourceDir} and reload.`;
-      this.migrationBlockedReason = this.restoreBlockedReason;
-      this.bb.log.error(this.restoreBlockedReason);
-      await writeJsonAtomic(this.restorePendingPath, this.tmpDir, { backup }).catch(
-        (writeError) => {
-          this.bb.log.warn(
-            `failed to record the pending restore: ${writeError instanceof Error ? writeError.message : String(writeError)}`,
-          );
-        },
+          `Publishing, mirror sync, and edits stay blocked so the backup is kept; reload the plugin to retry, or move the backup to ${this.sourceDir} and reload.`,
       );
       return false;
     }
@@ -380,8 +376,10 @@ class FileSourceStore {
   }
 
   /**
-   * Recovers from an interrupted migration swap on boot. Boot never deletes a backup: a restore
-   * consumes one, and the rest stay until a successful migrate (`clearStaleBackups`) or the operator.
+   * Finishes an interrupted migration swap, on boot and after a failed swap. Only the restore
+   * marker authorises moving or deleting a backup: `restore` moves it back to `source/`, `drop`
+   * deletes it beside the committed `source/`. A backup no marker names is never restored or
+   * deleted; it blocks until the operator keeps one copy and reloads.
    */
   private async recoverInterruptedMigrationDirs(): Promise<void> {
     let entries: string[];
@@ -397,28 +395,76 @@ class FileSourceStore {
         );
       }
     }
-    const backups = await newestFirst(
-      this.pluginDir,
-      entries.filter((e) => e.startsWith(".source-backup-")),
+    const backups = entries.filter((e) => e.startsWith(".source-backup-")).sort();
+    const outcome = await this.applyRestoreMarker(backups, await pathExists(this.sourceDir));
+    if (outcome === "blocked") return;
+    const unnamed = backups.filter((b) => b !== outcome.settled);
+    await this.reportLeftovers(
+      unnamed.map((b) => join(this.pluginDir, b)),
+      outcome.sourcePresent,
+      outcome.kept,
     );
-    const sourcePresent = await pathExists(this.sourceDir);
-    const pending = await readRestorePending(this.restorePendingPath);
-    let kept = backups;
-    if (pending !== null && backups.includes(pending)) {
-      if (await this.restoreBackup(pending, sourcePresent)) {
-        kept = backups.filter((b) => b !== pending);
-      }
-    } else {
-      if (pending !== null) {
-        await rm(this.restorePendingPath, { force: true }).catch(() => undefined);
-      }
-      if (!sourcePresent && backups.length > 0) {
-        if (await this.restoreBackup(backups[0]!, false)) kept = backups.slice(1);
-      }
+  }
+
+  /**
+   * Carries out the restore marker. `settled` is the backup it accounted for, `kept` that
+   * backup's path when removing it failed.
+   */
+  private async applyRestoreMarker(
+    backups: readonly string[],
+    sourcePresent: boolean,
+  ): Promise<"blocked" | { settled: string | null; kept: string | null; sourcePresent: boolean }> {
+    const marker = await readRestoreMarker(this.restorePendingPath);
+    const none = { settled: null, kept: null, sourcePresent };
+    if (marker === null) return none;
+    const named = marker.backup;
+    if (!backups.includes(named)) {
+      // Its restore or removal finished; only removing the marker did not.
+      await rm(this.restorePendingPath, { force: true }).catch(() => undefined);
+      return none;
     }
-    if (this.restoreBlockedReason === null && kept.length > 0) {
+    if (marker.state === "restore") {
+      if (!(await this.restoreBackup(named, sourcePresent))) return "blocked";
+      return { settled: named, kept: null, sourcePresent: true };
+    }
+    // A `drop` backup with source/ gone is the only copy left, so it blocks like an unnamed one.
+    if (!sourcePresent) return none;
+    if (!(await removeWithRetry(join(this.pluginDir, named)))) {
+      return { settled: named, kept: join(this.pluginDir, named), sourcePresent };
+    }
+    await rm(this.restorePendingPath, { force: true }).catch(() => undefined);
+    return { settled: named, kept: null, sourcePresent };
+  }
+
+  /** Blocks on backups no marker names, and names every folder kept beside source/. */
+  private async reportLeftovers(
+    unnamed: readonly string[],
+    sourcePresent: boolean,
+    kept: string | null,
+  ): Promise<void> {
+    const { strays } = await this.leftovers();
+    const strayNote =
+      strays.length > 0 ? `; folders set aside by earlier restores: ${strays.join(", ")}` : "";
+    if (unnamed.length > 0) {
+      const listed = unnamed.join(", ");
+      this.blockRecovery(
+        sourcePresent
+          ? `Interrupted migration backups sit beside source/ in ${this.pluginDir}, and no ${RESTORE_MARKER_FILE} says which copy holds the catalog: ${listed}${strayNote}. ` +
+              `Nothing is restored or deleted automatically, so publishing, mirror sync, and edits stay blocked. ` +
+              `Keep the right copy: delete the backups to keep source/, or replace ${this.sourceDir} with one backup and delete the rest; then reload the plugin.`
+          : `source/ is missing, and no ${RESTORE_MARKER_FILE} names which interrupted migration backup in ${this.pluginDir} to restore: ${listed}${strayNote}. ` +
+              `Nothing is restored automatically, so publishing, mirror sync, and edits stay blocked. ` +
+              `Move the right backup to ${this.sourceDir} and delete the rest, or delete them all to start empty; then reload the plugin.`,
+      );
+      return;
+    }
+    if (kept !== null) {
       this.bb.log.warn(
-        `keeping interrupted migration backups beside source/ in ${this.pluginDir}: ${kept.join(", ")}; inspect them and delete them by hand once source/ is right`,
+        `keeping migration backup ${kept}: removing it failed, and the next boot retries${strayNote}`,
+      );
+    } else if (strays.length > 0) {
+      this.bb.log.warn(
+        `keeping folders set aside by earlier restores in ${this.pluginDir}: ${strays.join(", ")}; inspect them and delete them by hand`,
       );
     }
   }
@@ -491,6 +537,8 @@ class FileSourceStore {
       const msg = error instanceof Error ? error.message : String(error);
       this.migrationBlockedReason = `Startup migration failed: ${msg}`;
       this.bb.log.error(this.migrationBlockedReason);
+      // A swap that failed after moving source/ aside leaves a restore marker; finish it now.
+      await this.recoverInterruptedMigrationDirs();
     }
   }
 

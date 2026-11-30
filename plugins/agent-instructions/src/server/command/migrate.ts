@@ -23,16 +23,23 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
         if (options.apply === true && restoreBlocked !== null) return { refused: restoreBlocked };
         // Explicit CLI migration fails loudly on unreadable legacy KV state rather than dropping rules silently.
         const data = await ctx.store.readLegacyData({ lenient: false });
-        const result = await runMigration({
-          data,
-          targetDir: ctx.store.sourceDir,
-          tmpDir: ctx.store.tmpDir,
-          markerPath: ctx.store.markerPath,
-          apply: options.apply === true,
-          force: options.force === true,
-        });
+        let result;
+        try {
+          result = await runMigration({
+            data,
+            targetDir: ctx.store.sourceDir,
+            tmpDir: ctx.store.tmpDir,
+            markerPath: ctx.store.markerPath,
+            apply: options.apply === true,
+            force: options.force === true,
+          });
+        } catch (error) {
+          // Still inside the lock, so the watcher cannot reload a source/ the swap left missing.
+          if (options.apply === true) await ctx.store.recoverAfterFailedMigration();
+          throw error;
+        }
         if (result.applied) {
-          await ctx.store.clearStaleBackups();
+          // Backups and set-aside folders from earlier swaps stay; only their owner deletes them.
           ctx.store.clearMigrationBlocked();
           ctx.store.restartWatch();
           await ctx.store.reloadUnlocked("disk");
@@ -56,7 +63,17 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
       const stdout = options.json
         ? `${JSON.stringify(report, null, 2)}\n`
         : formatMigrationReport(report);
-      return { exitCode, stdout };
+      const { backups, strays } = await ctx.store.leftovers();
+      const kept = [...backups, ...strays];
+      return {
+        exitCode,
+        stdout,
+        ...(kept.length === 0
+          ? {}
+          : {
+              stderr: `Kept beside source/ for you to inspect and delete by hand: ${kept.join(", ")}\n`,
+            }),
+      };
     },
   });
 }

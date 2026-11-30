@@ -115,6 +115,8 @@ export type MigrationReport = {
   dryRun: boolean;
   applied: boolean;
   targetDir: string;
+  /** A backup of the replaced folder whose removal failed; the next boot retries it. */
+  backupLeft?: string;
   plan: Omit<MigrationPlan, "files"> & {
     fileCount: number;
     totalBytes: number;
@@ -694,6 +696,52 @@ export async function hasMigrationMarker(markerPath: string): Promise<boolean> {
   return pathExists(markerPath);
 }
 
+/** File beside `source/` that journals a migration swap and names its backup folder. */
+export const RESTORE_MARKER_FILE = "restore-pending.json";
+
+/**
+ * `restore`: the backup holds the authoritative catalog and boot moves it back to `source/`.
+ * `drop`: the swap committed, `source/` is authoritative, and the backup only awaits removal.
+ */
+export type RestoreMarker = { backup: string; state: "restore" | "drop" };
+
+export async function writeRestoreMarker(
+  path: string,
+  tmpDir: string,
+  marker: RestoreMarker,
+): Promise<void> {
+  await writeJsonAtomic(path, tmpDir, marker);
+}
+
+/** Reads the swap journal. A BBP-136 marker (`{ backup }` only) reads as `restore`. */
+export async function readRestoreMarker(path: string): Promise<RestoreMarker | null> {
+  try {
+    const parsed = JSON.parse(await readFile(path, "utf8")) as Partial<RestoreMarker>;
+    if (typeof parsed.backup !== "string" || !/^\.source-backup-[\w-]+$/.test(parsed.backup)) {
+      return null;
+    }
+    return { backup: parsed.backup, state: parsed.state === "drop" ? "drop" : "restore" };
+  } catch {
+    return null;
+  }
+}
+
+const REMOVE_RETRY_DELAYS_MS = [0, 50, 250];
+
+/** Removes `dir` recursively, retrying transient failures. False when it is still there. */
+export async function removeWithRetry(dir: string): Promise<boolean> {
+  for (const delay of REMOVE_RETRY_DELAYS_MS) {
+    if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+    try {
+      await rm(dir, { recursive: true, force: true });
+      return true;
+    } catch {
+      // Retry below.
+    }
+  }
+  return !(await pathExists(dir));
+}
+
 /** Refuses symlinks on a directory path if it already exists. */
 async function assertNotSymlink(path: string): Promise<boolean> {
   try {
@@ -704,6 +752,50 @@ async function assertNotSymlink(path: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
+}
+
+/**
+ * Swaps `stageDir` into an existing `target`, journaled in the restore marker so a failure or
+ * crash at any step leaves a state the caller's recovery and the next boot can finish. Returns
+ * the backup's path when removing it kept failing.
+ */
+async function swapJournaled(args: {
+  stageDir: string;
+  target: string;
+  suffix: string;
+  tmpDir: string;
+}): Promise<string | undefined> {
+  const { stageDir, target, suffix, tmpDir } = args;
+  const parentDir = dirname(target);
+  const backupName = `.source-backup-${suffix}`;
+  const backupDir = join(parentDir, backupName);
+  const restoreMarker = join(parentDir, RESTORE_MARKER_FILE);
+  if (await pathExists(restoreMarker)) {
+    throw new Error(
+      `${restoreMarker} records an earlier swap that has not finished; reload the plugin so boot completes it, then retry.`,
+    );
+  }
+  // Written before anything moves: if this fails, nothing has.
+  await writeRestoreMarker(restoreMarker, tmpDir, { backup: backupName, state: "restore" });
+  await rename(target, backupDir);
+  try {
+    await rename(stageDir, target);
+  } catch (error) {
+    // Put the previous folder back. If that fails too, the marker makes the caller's recovery
+    // and the next boot restore the backup instead of publishing an empty catalog.
+    const restored = await rename(backupDir, target).then(
+      () => true,
+      () => false,
+    );
+    if (restored) await rm(restoreMarker, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  // Commit point: from here the new folder is authoritative and the backup disposable.
+  // Before `migration.json`, so a crash never pairs that marker with a restore of the old tree.
+  await writeRestoreMarker(restoreMarker, tmpDir, { backup: backupName, state: "drop" });
+  if (!(await removeWithRetry(backupDir))) return backupDir;
+  await rm(restoreMarker, { force: true }).catch(() => undefined);
+  return undefined;
 }
 
 /**
@@ -767,6 +859,7 @@ export async function runMigration(args: {
   const stageTmpDir = join(parentDir, `.source-migrating-tmp-${suffix}`);
 
   let verification: MigrationVerification;
+  let backupLeft: string | undefined;
   try {
     await ensureSourceFolders(stageDir);
     for (const file of plan.files) {
@@ -782,16 +875,7 @@ export async function runMigration(args: {
 
     // Atomically swap staged tree into `resolvedTarget`.
     if (targetExists) {
-      const backupDir = join(parentDir, `.source-backup-${suffix}`);
-      await rename(resolvedTarget, backupDir);
-      try {
-        await rename(stageDir, resolvedTarget);
-      } catch (error) {
-        // Restore previous targetDir if the swap failed.
-        await rename(backupDir, resolvedTarget).catch(() => undefined);
-        throw error;
-      }
-      await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
+      backupLeft = await swapJournaled({ stageDir, target: resolvedTarget, suffix, tmpDir });
     } else {
       await rename(stageDir, resolvedTarget);
     }
@@ -813,7 +897,14 @@ export async function runMigration(args: {
     await writeJsonAtomic(markerPath, tmpDir, marker, { pretty: true });
   }
 
-  return { dryRun: false, applied: true, targetDir, plan: summaryPlan, verification };
+  return {
+    dryRun: false,
+    applied: true,
+    targetDir,
+    plan: summaryPlan,
+    verification,
+    ...(backupLeft === undefined ? {} : { backupLeft }),
+  };
 }
 
 /** Human-readable migration diff & verification report. */
@@ -843,6 +934,11 @@ export function formatMigrationReport(report: MigrationReport): string {
     ...plan.errors.map((e) => `  ERROR: ${e}`),
     ...verification.mismatches.map((m) => `  MISMATCH: ${m}`),
   ];
+  if (report.backupLeft !== undefined) {
+    lines.push(
+      `  WARN: could not remove the replaced folder's backup ${report.backupLeft}; the next boot retries.`,
+    );
+  }
   if (report.dryRun) lines.push("Dry run: pass --apply to export files.");
   return `${lines.join("\n")}\n`;
 }
