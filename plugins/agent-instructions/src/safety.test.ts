@@ -27,17 +27,42 @@ import {
   SymlinkRefusedError,
 } from "./sync/paths.ts";
 
-const cleanup: Array<() => Promise<unknown>> = [];
+/** Disposers for plugin and host instances, run newest first. */
+const cleanup: Array<() => unknown> = [];
+/** Temp dirs, removed only after every disposer has run. */
+const tempDirs: string[] = [];
+
+// Every instance is disposed, and so has drained its publish, before any temp dir goes:
+// a publish still running would create read-only skill trees behind `chmod -R` and fail `rm`.
 afterEach(async () => {
-  for (const fn of cleanup.splice(0).reverse()) await fn();
+  const errors: unknown[] = [];
+  for (const fn of cleanup.splice(0).reverse()) {
+    try {
+      await fn();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  for (const dir of tempDirs.splice(0)) {
+    try {
+      await removeTree(dir);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) throw new AggregateError(errors, "test cleanup failed");
 });
+
+async function removeTree(dir: string) {
+  // Published skill trees are read-only (0o555/0o444); make them writable before removing.
+  const chmod = spawnSync("chmod", ["-R", "u+w", dir], { encoding: "utf8" });
+  if (chmod.status !== 0) throw new Error(`chmod -R u+w ${dir} failed: ${chmod.stderr}`);
+  await rm(dir, { recursive: true, force: true });
+}
 
 async function makeTemp(prefix: string) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  cleanup.push(async () => {
-    spawnSync("chmod", ["-R", "u+w", dir]);
-    await rm(dir, { recursive: true, force: true });
-  });
+  tempDirs.push(dir);
   return dir;
 }
 
