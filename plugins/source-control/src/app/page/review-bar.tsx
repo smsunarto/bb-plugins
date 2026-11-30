@@ -188,7 +188,7 @@ export function ReviewBar({
       // above the home indicator; where it gives no inset (Android, an open keyboard) the pill keeps
       // 1.5rem clear of the screen's rounded corners. Where the page itself runs under the home
       // indicator (--plugin-page-bottom-inset), the pill rises by that too.
-      className="@container pointer-events-none sticky bottom-0 left-0 z-10 mt-[calc(0px-var(--sc-review-bar-space,0px))] flex justify-center px-3 pt-2 pb-[calc(max(0.75rem,calc(1.5rem-var(--bb-content-bottom-inset,0px)))+var(--plugin-page-bottom-inset,0px))]"
+      className="@container pointer-events-none sticky bottom-0 left-0 z-10 mt-[calc(0px-var(--sc-review-bar-space,0px))] flex justify-center px-3 pt-2 pb-[calc(max(0.75rem,calc(1.5rem-var(--bb-content-bottom-inset,0px)))+var(--plugin-page-bottom-inset,0px)+var(--bb-panel-bottom-inset,0px))]"
     >
       <div
         data-testid="sc-review-bar"

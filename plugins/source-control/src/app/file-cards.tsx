@@ -25,6 +25,7 @@ import { guardCodeSwipe } from "./code-swipe.ts";
 // workaround:source-control/shadow-code-sidebar-swipe end
 import { cx } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 
@@ -188,6 +189,7 @@ function tooLarge(partial: boolean): string {
  */
 export const FileDiffCard = memo(function FileDiffCard({ file }: { file: FilePatch }) {
   const { mode, name } = useCodeTheme();
+  const compact = useIsCompactViewport();
   const parsed = useMemo(() => parsePatch(file.patch), [file.patch]);
   const options = useMemo(
     () => ({
@@ -197,8 +199,9 @@ export const FileDiffCard = memo(function FileDiffCard({ file }: { file: FilePat
       stickyHeader: false,
       theme: name,
       themeType: mode,
+      overflow: compact ? ("wrap" as const) : ("scroll" as const),
     }),
-    [mode, name],
+    [mode, name, compact],
   );
   if (!parsed) {
     return (

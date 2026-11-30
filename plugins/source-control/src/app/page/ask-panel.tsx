@@ -228,7 +228,7 @@ function FirstQuestion({
           rows={2}
           aria-label="Question"
           placeholder="Ask anything."
-          className="w-full min-w-0 resize-none border-0 bg-transparent p-0 font-sans text-[13px] leading-5 text-foreground outline-none placeholder:text-(--tertiary-foreground)"
+          className="w-full min-w-0 resize-none border-0 bg-transparent p-0 font-sans text-[13px] leading-5 text-foreground outline-none placeholder:text-(--tertiary-foreground) max-md:pointer-coarse:text-base"
         />
         <div className="flex items-center justify-end">
           <Button
@@ -320,7 +320,7 @@ function AskPanel({
       className={cx(
         "absolute inset-auto z-20 m-0 flex-col overflow-clip rounded-[12px] border border-solid border-border bg-popover p-0 text-foreground shadow-[0_16px_40px_#00000080] open:flex",
         phone
-          ? "inset-x-4 bottom-4 h-[min(560px,calc(100%-32px))] w-auto max-w-none"
+          ? "inset-x-3 bottom-[max(1rem,var(--bb-panel-bottom-inset,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px))))] h-[min(560px,calc(100dvh-env(safe-area-inset-top,0px)-6rem))] w-auto max-w-none"
           : "right-6 bottom-6 h-[min(560px,calc(100%-48px))] w-[min(392px,calc(100%-32px))]",
       )}
     >

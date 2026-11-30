@@ -41,6 +41,13 @@ import {
   parsePatch,
 } from "../file-cards.tsx";
 import { cx, plural } from "../format.ts";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@bb-plugins/ui/dropdown-menu";
+import { Button } from "@bb-plugins/ui/button";
 import { useGuide, useViewedActions } from "../guide-data.ts";
 import { useChangeReview, useReviewActions, type ReviewActions } from "../review-data.ts";
 import {
@@ -418,6 +425,9 @@ function useLineAnnotations({
     },
     [byLine, context],
   );
+  const openComposer = useCallback((side: "additions" | "deletions", lineNumber: number) => {
+    setComposing({ side, line: lineNumber });
+  }, []);
   const renderGutterUtility = useCallback(
     (hovered: Hovered) => (
       <AddCommentButton
@@ -436,6 +446,7 @@ function useLineAnnotations({
   return {
     loose,
     annotations: lines.annotations as DiffAnnotation[],
+    openComposer: context ? openComposer : undefined,
     renderAnnotation: context ? renderAnnotation : undefined,
     renderGutterUtility: context ? renderGutterUtility : undefined,
   };
@@ -489,21 +500,6 @@ function PatchBody({
   const commenting = actions !== null;
   const wrap = useContext(WrapContext);
   const tooLarge = useContext(TooLargeContext);
-  const options = useMemo(
-    () => ({
-      disableFileHeader: true,
-      diffStyle: "unified" as const,
-      stickyHeader: false,
-      theme: name,
-      themeType: mode,
-      enableGutterUtility: commenting,
-      overflow: wrap ? ("wrap" as const) : ("scroll" as const),
-      // workaround:source-control/shadow-code-sidebar-swipe begin
-      onPostRender: recheckCodeSwipe,
-      // workaround:source-control/shadow-code-sidebar-swipe end
-    }),
-    [mode, name, commenting, wrap],
-  );
   const patch = entry?.state === "ready" ? entry.file : null;
   const parsed = useMemo(() => (patch ? parsePatch(patch.patch) : null), [patch]);
   const selected = useMemo(() => (line ? { start: line, end: line } : null), [line]);
@@ -514,6 +510,33 @@ function PatchBody({
     head,
     shown: patch && parsed ? patchLinesOf(patch) : null,
   });
+  const openComposer = notes.openComposer;
+  const options = useMemo(
+    () => ({
+      disableFileHeader: true,
+      diffStyle: "unified" as const,
+      stickyHeader: false,
+      theme: name,
+      themeType: mode,
+      enableGutterUtility: commenting,
+      overflow: wrap ? ("wrap" as const) : ("scroll" as const),
+      // Tapping a diff line number opens the line-comment composer on touch devices
+      // where Pierre's hover-only gutter "+" button is unreachable.
+      onLineNumberClick: openComposer
+        ? ({
+            annotationSide,
+            lineNumber,
+          }: {
+            annotationSide: "additions" | "deletions";
+            lineNumber: number;
+          }) => openComposer(annotationSide, lineNumber)
+        : undefined,
+      // workaround:source-control/shadow-code-sidebar-swipe begin
+      onPostRender: recheckCodeSwipe,
+      // workaround:source-control/shadow-code-sidebar-swipe end
+    }),
+    [mode, name, commenting, wrap, openComposer],
+  );
   if (!entry || entry.state === "loading")
     return (
       <Skeleton
@@ -1074,6 +1097,37 @@ export function FilesView({
         <DiffColumn scroller={scroller} bar={bar}>
           <div className="flex min-w-0 flex-col gap-4 px-4 py-4 @3xl:px-6">
             {lead}
+            {!showTree && files && files.length > 1 ? (
+              <div className="flex items-center justify-between gap-2">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-testid="sc-mobile-file-jump"
+                      className="max-w-full gap-2 text-xs font-medium"
+                    >
+                      <span className="truncate">{current ? current : "Jump to file"}</span>
+                      <span className="shrink-0 text-muted-foreground">({files.length})</span>
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="max-h-80 w-80 overflow-y-auto">
+                    {files.map((file) => (
+                      <DropdownMenuItem
+                        key={file.path}
+                        onSelect={() => pick(file.path)}
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <span className="min-w-0 flex-1 truncate font-mono text-xs">
+                          {file.path}
+                        </span>
+                        <FileStatus kind={file.kind} />
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            ) : null}
             <ViewerContext.Provider value={viewer}>{cards}</ViewerContext.Provider>
           </div>
         </DiffColumn>

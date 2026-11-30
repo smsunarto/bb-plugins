@@ -28,6 +28,7 @@ import { GitHubAvatar } from "../review-ui.tsx";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Input } from "@bb-plugins/ui/input";
 import { Item } from "@bb-plugins/ui/item";
 import { Separator } from "@bb-plugins/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
@@ -659,6 +660,35 @@ function ListItems({
   );
 }
 
+function matchesRow(row: NavRow, needle: string, repoMatches: boolean): boolean {
+  return (
+    repoMatches ||
+    row.title.toLowerCase().includes(needle) ||
+    row.branch.toLowerCase().includes(needle) ||
+    (row.number !== null && `#${row.number}`.includes(needle)) ||
+    (row.author?.toLowerCase().includes(needle) ?? false)
+  );
+}
+
+function filterShelves(shelves: readonly RepoShelf[], needle: string): readonly RepoShelf[] {
+  if (needle === "") return shelves;
+  const out: RepoShelf[] = [];
+  for (const shelf of shelves) {
+    const repoMatches = shelf.repo.toLowerCase().includes(needle);
+    const groups: RepoShelf["groups"][number][] = [];
+    for (const group of shelf.groups) {
+      if ("rows" in group) {
+        const rows = group.rows.filter((row) => matchesRow(row, needle, repoMatches));
+        if (rows.length > 0) groups.push({ ...group, rows });
+      } else if (matchesRow(group, needle, repoMatches)) {
+        groups.push(group);
+      }
+    }
+    if (groups.length > 0) out.push({ ...shelf, groups });
+  }
+  return out;
+}
+
 /**
  * `drawer`: the nav fills a phone drawer's sidebar column (useSidebarColumnFill) and scrolls its
  * own list, so the footer ends the column at the screen's edge instead of floating above the
@@ -678,7 +708,13 @@ export function ChangesList({
   const footer = hasSourcesFooter(sources);
   const filter = useFilter();
   const merged = useMergedChanges(sources.rowSets, filter);
-  const items = useMemo(() => flatten(merged.shelves), [merged.shelves]);
+  const [search, setSearch] = useState("");
+  const needle = search.trim().toLowerCase();
+  const filteredShelves = useMemo(
+    () => filterShelves(merged.shelves, needle),
+    [merged.shelves, needle],
+  );
+  const items = useMemo(() => flatten(filteredShelves), [filteredShelves]);
   const hosts = sources.sources?.hosts;
   const hostNames = useMemo(
     () => new Map((hosts ?? []).map((host) => [host.hostId, host.name])),
@@ -706,9 +742,14 @@ export function ChangesList({
     />
   );
 
-  const body = notListing(sources, items.length, filter) ?? (
-    <ListItems items={items} win={win} render={render} />
-  );
+  const body =
+    needle !== "" && items.length === 0 ? (
+      <EmptyState message={`No changes match "${search.trim()}".`} className="px-4 py-8" />
+    ) : (
+      (notListing(sources, items.length, filter) ?? (
+        <ListItems items={items} win={win} render={render} />
+      ))
+    );
 
   return (
     <nav
@@ -735,6 +776,16 @@ export function ChangesList({
           <AccountPicker sources={sources.sources} variant={variant} />
         )}
         <Filters counts={merged.counts} variant={variant} />
+        {phone && (merged.counts[filter] > 5 || needle !== "") ? (
+          <Input
+            type="search"
+            aria-label="Filter changes"
+            placeholder="Filter by title, repo, branch, or #PR"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            className="w-full"
+          />
+        ) : null}
       </div>
       {/* bb's sidebar scrolls this list; on a phone page, and in a phone drawer that the nav
           fills, nothing above it does, so it scrolls itself. The window follows `list`'s nearest
@@ -744,7 +795,9 @@ export function ChangesList({
         className={cx(
           "min-h-0 flex-1",
           (phone || drawer) && "overflow-y-auto overscroll-contain",
-          phone && !footer && "pb-[var(--plugin-page-bottom-inset,0px)]",
+          phone &&
+            !footer &&
+            "pb-[max(0.75rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]",
           drawer && !footer && "pb-[var(--sidebar-list-bottom-inset,0px)]",
         )}
       >
