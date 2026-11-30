@@ -58,7 +58,6 @@ function RemoveButton({ label, onRemove }: { label: string; onRemove: () => void
 interface AttachmentPreviewProps {
   attachments: readonly ComposerAttachment[];
   pendingUploads?: readonly PendingAttachmentUpload[];
-  compact?: boolean;
   attachmentProjectId?: string;
   expandedImageIndex: number | null;
   onExpandedImageIndexChange: (index: number | null) => void;
@@ -236,7 +235,6 @@ function ContextMentionChip({ group }: { group: ContextMentionGroup }) {
 export function AttachmentPreview({
   attachments,
   pendingUploads = NO_PENDING_UPLOADS,
-  compact = false,
   attachmentProjectId,
   expandedImageIndex,
   onExpandedImageIndexChange,
@@ -271,95 +269,69 @@ export function AttachmentPreview({
     onExpandedImageIndexChange(null);
   }, [expandedImageIndex, imageAttachments.length, onExpandedImageIndexChange]);
 
-  const attachmentCount = attachments.length;
-  const uploadingCount = pendingUploads.length;
-  // The expanded row stays mounted, empty and hidden, so other plugins can
+  // The row stays mounted, empty and hidden, so other plugins can
   // place chips in its context slot (see composer.css).
-  if (compact && attachmentCount + uploadingCount === 0) return null;
-
   return (
     <>
-      {compact ? (
-        <span
-          data-promptbox-attachments=""
-          role={uploadingCount > 0 ? "status" : "img"}
-          aria-label={[
-            attachmentCount > 0
-              ? `${attachmentCount} ${attachmentCount === 1 ? "attachment" : "attachments"}`
-              : null,
-            uploadingCount > 0 ? `${uploadingCount} uploading` : null,
-          ]
-            .filter(Boolean)
-            .join(", ")}
-          className="ml-3 inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-surface-recessed px-1 text-xs text-muted-foreground"
-        >
-          <Icon name="Paperclip" className="size-3.5" />
-          <span aria-hidden="true">{attachmentCount + uploadingCount}</span>
-          {uploadingCount > 0 ? (
-            <Icon name="Loading" className="size-3.5 animate-spin motion-reduce:animate-none" />
-          ) : null}
-        </span>
-      ) : (
-        <div data-t3-attachments="" className="flex flex-wrap items-end gap-2 p-1">
-          {nonImageAttachments.map((attachment) => (
-            <FileTile
-              key={attachment.path}
-              name={attachment.name}
-              footer={
-                <span className="flex min-w-0 flex-1">
-                  <FileAttachmentName name={attachment.name} path={attachment.path} />
-                </span>
-              }
+      <div data-t3-attachments="" className="flex flex-wrap items-end gap-2 p-1">
+        {nonImageAttachments.map((attachment) => (
+          <FileTile
+            key={attachment.path}
+            name={attachment.name}
+            footer={
+              <span className="flex min-w-0 flex-1">
+                <FileAttachmentName name={attachment.name} path={attachment.path} />
+              </span>
+            }
+          >
+            {onRemoveAttachment ? (
+              <RemoveButton
+                label={`Remove ${attachment.name}`}
+                onRemove={() => onRemoveAttachment(attachment.path)}
+              />
+            ) : null}
+          </FileTile>
+        ))}
+        {fileUploads.map((upload) => (
+          <FileUploadPreview key={upload.id} file={upload.file} />
+        ))}
+        {imageAttachments.map((attachment, index) => (
+          <div key={`${attachment.path}-${index}`} className={IMAGE_TILE_CLASS}>
+            <button
+              type="button"
+              className="block size-full cursor-zoom-in"
+              onClick={() => onExpandedImageIndexChange(index)}
+              aria-label={attachment.name}
             >
-              {onRemoveAttachment ? (
-                <RemoveButton
-                  label={`Remove ${attachment.name}`}
-                  onRemove={() => onRemoveAttachment(attachment.path)}
+              {isVideoAttachment(attachment) ? (
+                <VideoThumbnail src={attachmentImageItems[index]!.src} />
+              ) : (
+                <img
+                  src={attachmentImageItems[index]?.src}
+                  alt={attachment.name}
+                  className="size-full object-cover"
+                  loading="lazy"
+                  decoding="async"
                 />
-              ) : null}
-            </FileTile>
-          ))}
-          {fileUploads.map((upload) => (
-            <FileUploadPreview key={upload.id} file={upload.file} />
-          ))}
-          {imageAttachments.map((attachment, index) => (
-            <div key={`${attachment.path}-${index}`} className={IMAGE_TILE_CLASS}>
-              <button
-                type="button"
-                className="block size-full cursor-zoom-in"
-                onClick={() => onExpandedImageIndexChange(index)}
-                aria-label={attachment.name}
-              >
-                {isVideoAttachment(attachment) ? (
-                  <VideoThumbnail src={attachmentImageItems[index]!.src} />
-                ) : (
-                  <img
-                    src={attachmentImageItems[index]?.src}
-                    alt={attachment.name}
-                    className="size-full object-cover"
-                    loading="lazy"
-                    decoding="async"
-                  />
-                )}
-              </button>
-              {onRemoveAttachment ? (
-                <RemoveButton
-                  label={`Remove ${attachment.name}`}
-                  onRemove={() => onRemoveAttachment(attachment.path)}
-                />
-              ) : null}
-            </div>
-          ))}
-          {imageUploads.map((upload) => (
-            <ImageUploadPreview key={upload.id} file={upload.file} />
-          ))}
-          {contextGroups.map((group) => (
-            <ContextMentionChip key={group.key} group={group} />
-          ))}
-          {/* Other plugins portal attachment-like chips here, such as Agentation's staged annotations. */}
-          <span data-composer-context-slot="" className="contents" />
-        </div>
-      )}
+              )}
+            </button>
+            {onRemoveAttachment ? (
+              <RemoveButton
+                label={`Remove ${attachment.name}`}
+                onRemove={() => onRemoveAttachment(attachment.path)}
+              />
+            ) : null}
+          </div>
+        ))}
+        {imageUploads.map((upload) => (
+          <ImageUploadPreview key={upload.id} file={upload.file} />
+        ))}
+        {contextGroups.map((group) => (
+          <ContextMentionChip key={group.key} group={group} />
+        ))}
+        {/* Other plugins portal attachment-like chips here, such as Agentation's staged annotations. */}
+        <span data-composer-context-slot="" className="contents" />
+      </div>
 
       <ImageLightbox
         imageSrc={currentAttachmentImage?.src ?? null}

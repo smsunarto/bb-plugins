@@ -37,3 +37,29 @@
 [data-t3-composer] [data-plugin-composer-action]:has([data-composer-context-anchor="portaled"]) {
   display: none;
 }
+
+/* bb sets this flag on narrow composers and short panes: square the submit button and drop its label. */
+@container follow-up-composer style(--follow-up-composer-container-compact: true) {
+  [data-t3-composer][data-promptbox] [data-promptbox-layout] {
+    height: 100%;
+  }
+
+  [data-t3-composer][data-promptbox] [data-promptbox-main] {
+    position: static;
+  }
+
+  [data-t3-composer][data-promptbox] [data-promptbox-submit-group] {
+    position: static;
+    z-index: 1;
+  }
+
+  [data-t3-composer][data-promptbox] [data-promptbox-submit-action] {
+    width: auto;
+    aspect-ratio: 1;
+    margin-left: 0;
+  }
+
+  [data-t3-composer][data-promptbox] [data-promptbox-submit-label] {
+    display: none;
+  }
+}

@@ -32,7 +32,6 @@ function Probe({ threadId, isRunning }: { threadId: string; isRunning: boolean }
     isDraftEmpty: true,
     hasAttachments: false,
     hasPendingUploads: false,
-    isCompactLayout: false,
     isVoiceActive: false,
     isDisabled: false,
   });

@@ -544,7 +544,6 @@ export function PromptBoxInternal({
       isDraftEmpty: value.length === 0 && mentionRanges.length === 0,
       hasAttachments: attachments.length > 0,
       hasPendingUploads: Boolean(pendingUploads?.length),
-      isCompactLayout: false,
       isVoiceActive: showVoiceActionGroup,
       isDisabled: submitDisabled,
     });
@@ -2103,7 +2102,6 @@ export function PromptBoxInternal({
               editor={editor}
               scrollContainerRef={editorScrollContainerRef}
               inputLocked={composerInputLocked}
-              isCompactLayout={false}
               minHeight={minHeight}
               layout={surface === "new-thread" ? "root-compose" : "thread"}
               resolveMentionLink={mentionResolveLink}

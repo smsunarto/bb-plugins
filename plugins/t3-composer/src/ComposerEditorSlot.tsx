@@ -27,7 +27,6 @@ export function ComposerEditorSlot({
   editor,
   scrollContainerRef,
   inputLocked,
-  isCompactLayout,
   minHeight,
   layout,
   resolveMentionLink,
@@ -36,7 +35,6 @@ export function ComposerEditorSlot({
   editor: Editor | null;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   inputLocked: boolean;
-  isCompactLayout: boolean;
   minHeight: number;
   layout: ComposerEditorLayout;
   resolveMentionLink: PromptMentionLinkResolver | undefined;
@@ -51,23 +49,14 @@ export function ComposerEditorSlot({
         "w-full overflow-y-auto bg-transparent px-4 pb-1 pr-14 pt-3 outline-none",
         COARSE_POINTER_TEXT_BASE_CLASS,
         "leading-relaxed",
-        isCompactLayout && "h-12 overflow-hidden pb-0 pr-2 pt-0",
       )}
       style={{
-        minHeight: isCompactLayout ? "48px" : `${minHeight}px`,
-        height: isCompactLayout ? "48px" : undefined,
-        maxHeight: isCompactLayout
-          ? "48px"
-          : `min(${COMPOSER_EDITOR_MAX_HEIGHT_BY_LAYOUT[layout]}, var(${COMPOSER_EDITOR_AVAILABLE_HEIGHT_PROPERTY}, 100dvh))`,
+        minHeight: `${minHeight}px`,
+        maxHeight: `min(${COMPOSER_EDITOR_MAX_HEIGHT_BY_LAYOUT[layout]}, var(${COMPOSER_EDITOR_AVAILABLE_HEIGHT_PROPERTY}, 100dvh))`,
       }}
     >
       <PromptMentionLinkContext.Provider value={resolveMentionLink ?? null}>
-        <div
-          className={cn(
-            "grid h-full min-h-full grid-cols-[minmax(0,1fr)]",
-            isCompactLayout && "items-center",
-          )}
-        >
+        <div className="grid h-full min-h-full grid-cols-[minmax(0,1fr)]">
           <EditorContent
             editor={editor}
             onKeyDown={(event) => {
@@ -77,10 +66,8 @@ export function ComposerEditorSlot({
               blurPromptEditor(editor);
             }}
             data-promptbox-editor-content=""
-            data-promptbox-compact-content={isCompactLayout ? "" : undefined}
             className={cn(
               "col-start-1 row-start-1 h-full min-h-full min-w-0",
-              isCompactLayout && "flex items-center",
               "[&_.ProseMirror]:min-h-full [&_.ProseMirror]:leading-[1.7] [&_.ProseMirror]:outline-none",
               "[&_.ProseMirror_p]:m-0",
               "[&_.ProseMirror_blockquote]:my-1 [&_.ProseMirror_blockquote]:border-l-2 [&_.ProseMirror_blockquote]:border-surface-selected-border [&_.ProseMirror_blockquote]:pl-3 [&_.ProseMirror_blockquote]:text-muted-foreground",

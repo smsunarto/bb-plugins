@@ -35,7 +35,6 @@ function baseGate(overrides: Partial<PromptSuggestionGate> = {}): PromptSuggesti
     isDraftEmpty: true,
     hasAttachments: false,
     hasPendingUploads: false,
-    isCompactLayout: false,
     isVoiceActive: false,
     isDisabled: false,
     dismissed: new Set(),
@@ -74,11 +73,10 @@ describe("offeredPromptSuggestion and promptSuggestionToAccept", () => {
     ).toBeNull();
   });
 
-  it("gates RPC queries on enabled, idle, non-compact, non-disabled, and non-voice states", () => {
+  it("gates RPC queries on enabled, idle, non-disabled, and non-voice states", () => {
     const active = {
       threadId: "thr-1",
       isRunning: false,
-      isCompactLayout: false,
       isDisabled: false,
       isVoiceActive: false,
     };
@@ -86,7 +84,6 @@ describe("offeredPromptSuggestion and promptSuggestionToAccept", () => {
     expect(shouldQueryPromptSuggestion(false, active)).toBe(false);
     expect(shouldQueryPromptSuggestion(true, { ...active, threadId: null })).toBe(false);
     expect(shouldQueryPromptSuggestion(true, { ...active, isRunning: true })).toBe(false);
-    expect(shouldQueryPromptSuggestion(true, { ...active, isCompactLayout: true })).toBe(false);
     expect(shouldQueryPromptSuggestion(true, { ...active, isDisabled: true })).toBe(false);
     expect(shouldQueryPromptSuggestion(true, { ...active, isVoiceActive: true })).toBe(false);
   });
@@ -223,7 +220,7 @@ describe("t3-composer prompt suggestion UI", () => {
     cleanup();
   });
 
-  it("makes no suggestion RPC request when setting is off, disabled, voice-active, or compact-always", async () => {
+  it("makes no suggestion RPC request when setting is off, disabled, or voice-active", async () => {
     const off = await mountThreadComposer({ enabled: false, suggestion: sampleSuggestion });
     await waitFor(() => {
       expect(off.rendered.container.querySelector(".ProseMirror")).not.toBeNull();

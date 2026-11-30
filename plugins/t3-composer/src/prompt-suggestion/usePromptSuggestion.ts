@@ -54,7 +54,6 @@ export interface PromptSuggestionGate {
   readonly isDraftEmpty: boolean;
   readonly hasAttachments: boolean;
   readonly hasPendingUploads: boolean;
-  readonly isCompactLayout: boolean;
   readonly isVoiceActive: boolean;
   readonly isDisabled: boolean;
   readonly dismissed: ReadonlySet<string>;
@@ -62,23 +61,15 @@ export interface PromptSuggestionGate {
 
 /**
  * Returns whether the composer should query the server for a suggestion. Gates on composer states
- * that can never render a suggestion (compact layout, disabled, voice active, running), while
+ * that can never render a suggestion (disabled, voice active, running), while
  * leaving draft text and dismissal out so clearing a draft or receiving a new turnKey still works.
  */
 export function shouldQueryPromptSuggestion(
   enabled: boolean,
-  args: Pick<
-    UsePromptSuggestionArgs,
-    "threadId" | "isRunning" | "isCompactLayout" | "isDisabled" | "isVoiceActive"
-  >,
+  args: Pick<UsePromptSuggestionArgs, "threadId" | "isRunning" | "isDisabled" | "isVoiceActive">,
 ): boolean {
   return (
-    enabled &&
-    args.threadId !== null &&
-    !args.isRunning &&
-    !args.isCompactLayout &&
-    !args.isDisabled &&
-    !args.isVoiceActive
+    enabled && args.threadId !== null && !args.isRunning && !args.isDisabled && !args.isVoiceActive
   );
 }
 
@@ -99,7 +90,6 @@ export function offeredPromptSuggestion(
     !gate.isDraftEmpty ||
     gate.hasAttachments ||
     gate.hasPendingUploads ||
-    gate.isCompactLayout ||
     gate.isVoiceActive ||
     gate.isDisabled
   ) {
@@ -130,7 +120,6 @@ export interface UsePromptSuggestionArgs {
   readonly isDraftEmpty: boolean;
   readonly hasAttachments: boolean;
   readonly hasPendingUploads: boolean;
-  readonly isCompactLayout: boolean;
   readonly isVoiceActive: boolean;
   readonly isDisabled: boolean;
 }
@@ -238,7 +227,6 @@ export function usePromptSuggestion(args: UsePromptSuggestionArgs): {
     isDraftEmpty: args.isDraftEmpty,
     hasAttachments: args.hasAttachments,
     hasPendingUploads: args.hasPendingUploads,
-    isCompactLayout: args.isCompactLayout,
     isVoiceActive: args.isVoiceActive,
     isDisabled: args.isDisabled,
     dismissed,
