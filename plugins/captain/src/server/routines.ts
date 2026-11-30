@@ -18,10 +18,14 @@ import {
 import { isMissing, type AutomationsClient, type AutomationTarget } from "./automations-client.ts";
 import { mapLimit, withDeadline } from "./deadline.ts";
 import {
+  checkTarget,
   errorMessage,
+  refreshTargets,
   seedCaptainDefaults,
+  staleDefault,
   unseededSpecs,
   type SeedResult,
+  type StaleDefault,
 } from "./default-routines.ts";
 import { Refusal } from "./output.ts";
 import type { Cleanup, Store } from "./store.ts";
@@ -116,6 +120,8 @@ type RoutinesCtx = {
   waiting: ((recorder: RecordDelivery) => void)[];
   removing: Set<string>;
   archived: Set<string>;
+  /** Routines whose default refresh failed, so a repeat failure stops holding maintenance at 60 s. */
+  refreshFailed: Set<string>;
   state: {
     disposed: boolean;
     reconciled: boolean;
@@ -459,6 +465,24 @@ async function updateRoutineOp(
   patchFrom: RoutinePatch | ((committed: Routine) => RoutinePatch),
   expectedUpdatedAt?: number,
 ): Promise<RoutineView> {
+  return writeRoutineUpdate(ctx, routine, patchFrom, expectedUpdatedAt, (saved) => {
+    changed(ctx, saved.captainId);
+    return viewRoutine(ctx, saved);
+  });
+}
+
+/**
+ * Apply a routine edit and keep its automation in step, then run `finish` on
+ * the saved routine while still holding the routine's lock. Refuses with
+ * `StaleRoutine` when `expectedUpdatedAt` no longer matches.
+ */
+async function writeRoutineUpdate<T>(
+  ctx: RoutinesCtx,
+  routine: Routine,
+  patchFrom: RoutinePatch | ((committed: Routine) => RoutinePatch),
+  expectedUpdatedAt: number | undefined,
+  finish: (saved: Routine) => T | Promise<T>,
+): Promise<T> {
   return serial(ctx, `routine:${routine.id}`, async () => {
     const before = currentRoutine(ctx, routine.id);
     if (expectedUpdatedAt !== undefined && before.updatedAt !== expectedUpdatedAt)
@@ -500,8 +524,7 @@ async function updateRoutineOp(
         { ...fields, automationId },
         Math.max(ctx.deps.now(), before.updatedAt + 1),
       );
-      changed(ctx, owner.threadId);
-      return viewRoutine(ctx, saved);
+      return finish(saved);
     };
     // Lock order is routine, then names; create takes names, then a routine no one else holds.
     return nameChanged ? serial(ctx, namesKey(owner.threadId), apply) : apply();
@@ -1021,6 +1044,130 @@ async function seedCaptainRoutineDefaults(
   return serial(ctx, `seed:${captain.threadId}`, () => seedCaptainDefaults(seedDeps, captain));
 }
 
+function maintainedCaptains(ctx: RoutinesCtx) {
+  return ctx.deps.store
+    .liveCaptains()
+    .filter(
+      (captain) => !ctx.removing.has(captain.threadId) && !ctx.archived.has(captain.threadId),
+    );
+}
+
+/** One result for a batch of maintenance items: complete only if every item ran and completed. */
+function mergeResults(results: readonly (SeedResult | undefined)[], expected: number): SeedResult {
+  return {
+    complete: results.length === expected && results.every((result) => result?.complete === true),
+    warnings: results.flatMap((result) => result?.warnings ?? []),
+  };
+}
+
+const ownerFromRow = (captain: {
+  threadId: string;
+  name: string;
+  homeProjectId: string;
+}): RoutineOwner => ({
+  threadId: captain.threadId,
+  name: captain.name,
+  homeProjectId: captain.homeProjectId,
+});
+
+async function seedMissingDefaults(ctx: RoutinesCtx, signal?: AbortSignal): Promise<SeedResult> {
+  const unseeded = maintainedCaptains(ctx).filter(
+    (captain) => unseededSpecs(ctx.deps.store, captain.threadId).length > 0,
+  );
+  if (unseeded.length === 0) return { complete: true, warnings: [] };
+  const results = await runMaintenanceItems(
+    ctx,
+    unseeded,
+    (captain) => seedCaptainRoutineDefaults(ctx, ownerFromRow(captain)),
+    signal,
+  );
+  return mergeResults(results, unseeded.length);
+}
+
+type StaleRoutineDefault = StaleDefault & { routine: Routine };
+type StaleCaptainDefaults = { owner: RoutineOwner; stale: StaleRoutineDefault[] };
+
+/**
+ * Move each routine still carrying an earlier shipped default body to the
+ * current one, through the routine update so it keeps its id, name, schedule,
+ * paused state, runs and automation. It writes only if the routine is
+ * unchanged since it was read; one changed meanwhile waits for the next pass.
+ */
+async function refreshStaleDefaults(ctx: RoutinesCtx, signal?: AbortSignal): Promise<SeedResult> {
+  const targets = refreshTargets(ctx.deps.files);
+  const captains = maintainedCaptains(ctx).flatMap((captain): StaleCaptainDefaults[] => {
+    const stale = ctx.deps.store
+      .routinesOf(captain.threadId)
+      .flatMap((routine): StaleRoutineDefault[] => {
+        const found = staleDefault(routine.instruction, targets);
+        return found === null ? [] : [{ ...found, routine }];
+      });
+    return stale.length === 0 ? [] : [{ owner: ownerFromRow(captain), stale }];
+  });
+  if (captains.length === 0) return { complete: true, warnings: [] };
+  const results = await runMaintenanceItems(
+    ctx,
+    captains,
+    (captain) => refreshCaptainDefaults(ctx, captain),
+    signal,
+  );
+  return mergeResults(results, captains.length);
+}
+
+async function refreshCaptainDefaults(
+  ctx: RoutinesCtx,
+  { owner, stale }: StaleCaptainDefaults,
+): Promise<SeedResult> {
+  // A native archive leaves the store row live, and a reload forgets `ctx.archived`.
+  const target = await checkTarget(buildSeedDeps(ctx), owner, "updated");
+  if (target.state === "skip") return { complete: true, warnings: [] };
+  if (target.state === "retry") {
+    return { complete: false, warnings: target.warning === "" ? [] : [target.warning] };
+  }
+  const results: SeedResult[] = [];
+  let moved = false;
+  for (const item of stale) {
+    if (ctx.state.disposed) break;
+    const result = await refreshStaleDefault(ctx, owner, item);
+    moved ||= result.moved;
+    results.push(result);
+  }
+  if (moved) changed(ctx, owner.threadId);
+  return mergeResults(results, stale.length);
+}
+
+async function refreshStaleDefault(
+  ctx: RoutinesCtx,
+  owner: RoutineOwner,
+  { routine, spec, from, body }: StaleRoutineDefault,
+): Promise<SeedResult & { moved: boolean }> {
+  try {
+    await writeRoutineUpdate(ctx, routine, { instruction: body }, routine.updatedAt, () => {});
+  } catch (error) {
+    if (error instanceof StaleRoutine) return { complete: false, warnings: [], moved: false };
+    // Retry a first failure at the next 60 s pass; a repeat waits for the 15-minute one.
+    const repeat = ctx.refreshFailed.has(routine.id);
+    ctx.refreshFailed.add(routine.id);
+    return {
+      complete: repeat,
+      warnings: [
+        `routine ${routine.id} of ${owner.name} not moved to the current ${JSON.stringify(spec.name)} default: ${errorMessage(error)}`,
+      ],
+      moved: false,
+    };
+  }
+  ctx.refreshFailed.delete(routine.id);
+  ctx.deps.bb.log.info(
+    `routine ${routine.id} of Captain ${owner.name} (${owner.threadId}) moved from the ${JSON.stringify(spec.name)} default of ${from} to the current one`,
+  );
+  return { complete: true, warnings: [], moved: true };
+}
+
+/**
+ * Bring every live Captain's built-in routines up to date: seed defaults it
+ * never had, then move unedited routines off earlier default bodies. Runs at
+ * start and on each maintenance pass; both halves are idempotent.
+ */
 async function backfillRoutineDefaults(
   ctx: RoutinesCtx,
   signal?: AbortSignal,
@@ -1029,34 +1176,12 @@ async function backfillRoutineDefaults(
   if (stopped()) return { complete: false, warnings: [] };
   if (ctx.state.backfillInFlight !== null) return ctx.state.backfillInFlight;
   const pass = (async () => {
-    const unseeded = ctx.deps.store
-      .liveCaptains()
-      .filter(
-        (captain) =>
-          !ctx.removing.has(captain.threadId) &&
-          !ctx.archived.has(captain.threadId) &&
-          unseededSpecs(ctx.deps.store, captain.threadId).length > 0,
-      );
-    if (unseeded.length === 0) {
-      ctx.state.backfillWarned = false;
-      return { complete: true, warnings: [] };
-    }
-    const results = await runMaintenanceItems(
-      ctx,
-      unseeded,
-      (captain) =>
-        seedCaptainRoutineDefaults(ctx, {
-          threadId: captain.threadId,
-          name: captain.name,
-          homeProjectId: captain.homeProjectId,
-        }),
-      signal,
-    );
-    const complete =
-      !stopped() &&
-      results.length === unseeded.length &&
-      results.every((result) => result?.complete === true);
-    const warnings = results.flatMap((result) => result?.warnings ?? []);
+    const seeded = await seedMissingDefaults(ctx, signal);
+    const refreshed = stopped()
+      ? { complete: false, warnings: [] }
+      : await refreshStaleDefaults(ctx, signal);
+    const complete = !stopped() && seeded.complete && refreshed.complete;
+    const warnings = [...seeded.warnings, ...refreshed.warnings];
     if (complete) {
       for (const warning of warnings) ctx.deps.bb.log.warn(warning);
       ctx.state.backfillWarned = false;
@@ -1174,6 +1299,7 @@ export function createRoutines(deps: RoutinesDeps) {
     waiting,
     removing: new Set(),
     archived: new Set(),
+    refreshFailed: new Set(),
     state: {
       disposed: false,
       reconciled: false,
