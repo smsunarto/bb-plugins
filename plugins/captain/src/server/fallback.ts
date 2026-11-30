@@ -232,6 +232,23 @@ function passReads(deps: CheckDeps, signal?: AbortSignal, options?: FallbackOpti
   };
 }
 
+/**
+ * Providers that run the Antigravity CLI (`agy`). When its account quota is
+ * spent, agy ends the turn normally with its notice as the last assistant
+ * text: bb records no `provider/error` and leaves the thread idle.
+ */
+const AGY_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "acp-antigravity"]);
+
+/** A thread that ended in a failure fallback may answer: an error, or an idle agy thread. */
+function mayHaveHitLimit(thread: ListedThread): boolean {
+  if (thread.status === "error") return true;
+  return (
+    thread.status === "idle" &&
+    !thread.hasPendingInteraction &&
+    AGY_PROVIDERS.has(thread.providerId)
+  );
+}
+
 /** A failed crew thread of a laddered role that owes a report and was not judged yet. */
 function isCandidate(
   deps: CheckDeps,
@@ -239,7 +256,7 @@ function isCandidate(
   thread: ListedThread,
   meta: CrewMetadata | null,
 ): boolean {
-  if (thread.status !== "error") return false;
+  if (!mayHaveHitLimit(thread)) return false;
   if (
     deps.store.fallback(thread.id) !== null ||
     deps.store.noticeSeenAt(NOTICE.noFallback(thread.id, thread.updatedAt)) !== null
@@ -277,6 +294,10 @@ async function judge(
   if (member.rows[0] !== undefined && reportedSince(member, due)) return "no";
   // Never poison an unattached thread with `noFallback`: wait for reconcile when metadata is absent.
   if (member.rows[0] === undefined && member.meta === null) return "wait";
+  // No failed request, so nothing for provider-retry to decide: an agy quota turn falls back now.
+  if (member.thread.status !== "error") {
+    return (await endedOnAgyQuota(deps, member.thread.id, signal)) ? "fallback" : "no";
+  }
   const [event] = await withDeadline(
     (sig) =>
       deps.bb.sdk.threads.events.list({
@@ -329,6 +350,53 @@ export function isRateLimit(data: unknown): boolean {
   if (/No Account Pooler account is currently eligible|\b429\b/u.test(text)) return true;
   // A provider that classified its error said what it was; only unclassified text is read for quota.
   return info === null && QUOTA_TEXT.test(text);
+}
+
+/**
+ * agy's notice when the account's quota is spent, as bb recorded it on
+ * 2026-11-28/29 on every Antigravity quota turn: "⚠ Individual quota reached.
+ * Please upgrade your subscription to increase your limits. Resets in 3h13m19s."
+ */
+const AGY_QUOTA_NOTICE = /^⚠ Individual quota reached\./u;
+
+/**
+ * Whether an assistant message ends on agy's quota notice. agy appends the
+ * notice to whatever the agent streamed in that message, so only the last
+ * line counts; the same words quoted inside prose do not.
+ */
+export function endsOnAgyQuotaNotice(text: string): boolean {
+  const lines = text.split("\n").filter((line) => line.trim() !== "");
+  const last = lines.at(-1);
+  return last !== undefined && AGY_QUOTA_NOTICE.test(last.trim());
+}
+
+/** Whether the thread's last turn ended on agy's quota notice as its final item. */
+async function endedOnAgyQuota(
+  deps: CheckDeps,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const [turn, item] = await withDeadline(
+    (sig) =>
+      deps.bb.sdk.threads.events.list({
+        threadId,
+        types: ["turn/completed", "item/completed"],
+        order: "desc",
+        limit: "2",
+        signal: sig,
+      }),
+    SPAWN_SDK_DEADLINE_MS,
+    signal,
+  );
+  if (turn?.type !== "turn/completed" || item?.type !== "item/completed") return false;
+  if (turn.scope.kind !== "turn" || item.scope.kind !== "turn") return false;
+  if (turn.scope.turnId !== item.scope.turnId) return false;
+  const completed = (item.data as { item?: { type?: unknown; text?: unknown } }).item;
+  return (
+    completed?.type === "agentMessage" &&
+    typeof completed.text === "string" &&
+    endsOnAgyQuotaNotice(completed.text)
+  );
 }
 
 type OwnershipCheck = { kind: "ok"; bbProjectId: string } | { kind: "wait" } | { kind: "refused" };

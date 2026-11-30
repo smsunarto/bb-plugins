@@ -227,6 +227,7 @@ function defaultProviders(): FakeProvider[] {
     { id: "claude-code", available: true, permissionModes: all },
     { id: "codex", available: true, permissionModes: all },
     { id: "acp-antigravity", available: true, permissionModes: ["accept-edits", "full"] },
+    { id: "antigravity", available: true, permissionModes: all },
   ];
 }
 
@@ -235,6 +236,7 @@ function defaultProviderCatalog(): FakeProviderCatalogEntry[] {
     { id: "claude-code", enabled: true, pluginEnabled: true, pluginName: "Claude Code provider" },
     { id: "codex", enabled: true, pluginEnabled: true, pluginName: "Codex provider" },
     { id: "acp-antigravity", enabled: true, pluginEnabled: true, pluginName: "Antigravity (ACP)" },
+    { id: "antigravity", enabled: true, pluginEnabled: true, pluginName: "Antigravity" },
   ];
 }
 
@@ -526,7 +528,10 @@ function createFakeHostState(options: FakeOptions, root: string) {
   /** bb's provider-retry decision per thread; absent reads as no decision. */
   const retryDecisions = new Map<string, unknown>();
   /** Thread events per thread, oldest first, as `threads.events.list` serves them. */
-  const events = new Map<string, { type: string; createdAt: number; data: unknown }[]>();
+  const events = new Map<
+    string,
+    { type: string; createdAt: number; data: unknown; scope?: { kind: string; turnId?: string } }[]
+  >();
   /** Rendered timelines per thread, as `threads.timeline` serves them. */
   const timelines = new Map<
     string,
@@ -1346,17 +1351,23 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         threadId,
         types,
         order,
+        limit,
       }: {
         threadId: string;
         types?: readonly string[];
         order?: "asc" | "desc";
+        limit?: string;
       }) => {
         const rows = (state.events.get(threadId) ?? [])
-          .filter((event) => types === undefined || types.includes(event.type))
           .map((event, index) =>
-            Object.assign({ id: `evt_${index}`, threadId, seq: index }, event),
-          );
-        return (order === "desc" ? rows.reverse() : rows) as never;
+            Object.assign(
+              { id: `evt_${index}`, threadId, seq: index, scope: { kind: "thread" } },
+              event,
+            ),
+          )
+          .filter((event) => types === undefined || types.includes(event.type));
+        const ordered = order === "desc" ? rows.reverse() : rows;
+        return (limit === undefined ? ordered : ordered.slice(0, Number(limit))) as never;
       },
     } as never,
     timeline: async ({

@@ -9,6 +9,7 @@ import {
   listCrewMetadata,
   steer,
   type CrewMetadata,
+  type CrewThread,
   type ListedThread,
 } from "./crew.ts";
 import { mapLimit, withDeadline } from "./deadline.ts";
@@ -266,6 +267,16 @@ async function readPassSnapshot(
   }
 }
 
+/**
+ * A thread fallback took on, such as an agy quota turn left idle, that has
+ * not run since: fallback's wake speaks for it. Once it runs again, its
+ * stalls count as before.
+ */
+function heldByFallback(deps: CheckDeps, member: CrewThread): boolean {
+  const fallback = deps.store.fallback(member.thread.id);
+  return fallback !== null && member.thread.updatedAt <= fallback.createdAt;
+}
+
 function collectStalls(
   deps: CheckDeps,
   threads: readonly ListedThread[],
@@ -276,7 +287,7 @@ function collectStalls(
   const stalls: { key: string; line: string }[] = [];
   for (const member of joinCrew(deps, threads, rows, metaByThread)) {
     const due = member.crewRole?.reportDueSince ?? null;
-    if (due === null) continue;
+    if (due === null || heldByFallback(deps, member)) continue;
     const key = NOTICE.stall(member.thread.id, due);
     if (crewState(member, now) !== "stalled") {
       // Seen moving again before its wake: the next stall starts a fresh clock.
