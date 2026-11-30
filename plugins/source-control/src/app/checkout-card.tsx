@@ -17,6 +17,9 @@ import { OpenReviewButton } from "./open-review-button.tsx";
 import { Quiet, ShipButton, useShipThread, WorkCardShell } from "./thread-card.tsx";
 import { StateBadge } from "./page/rail.tsx";
 
+/** The last segment of a checkout's path. */
+const leaf = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) || path;
+
 /**
  * A branch with commits that no listed checkout or pull request has: what it
  * is, where, Open review, and Ship it. The review reads this checkout, which
@@ -61,8 +64,13 @@ function BranchCard({
           <span className="min-w-0 text-[13px] leading-5 font-semibold break-words text-foreground">
             {branch.commits[0]?.subject ?? branch.name}
           </span>
-          <span className="min-w-0 font-mono text-[11px] leading-4 break-all text-muted-foreground">
-            {where}
+          {/* The host and the checkout's folder, which tell checkouts apart; the full path on hover. */}
+          <span
+            className="min-w-0 truncate text-[12px] leading-4 text-muted-foreground"
+            title={where}
+            translate="no"
+          >
+            {placement.hostName} · <span className="font-mono">{leaf(placement.path)}</span>
           </span>
         </div>
       </div>

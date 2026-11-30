@@ -31,7 +31,7 @@ import {
 } from "../core/patch-file.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { FileRowsSkeleton, parsePatch } from "./file-cards.tsx";
-import { plural, shortId } from "./format.ts";
+import { absoluteTime, plural, shortId } from "./format.ts";
 import { PHONE, useWidth } from "./page/hooks.ts";
 import {
   ColumnContext,
@@ -405,7 +405,9 @@ const NOOP = () => {};
 const TOO_LARGE_FILE = "This file's diff is too large to draw. Open as text to read it.";
 
 function CommitHeader({ commit }: { commit: PatchFileCommit }) {
-  const meta = [commit.id ? shortId(commit.id) : null, commit.authorName, commit.date]
+  // git's RFC 2822 date, in the reader's own locale and time zone.
+  const date = commit.date ? absoluteTime(commit.date) || commit.date : null;
+  const meta = [commit.id ? shortId(commit.id) : null, commit.authorName, date]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -414,7 +416,7 @@ function CommitHeader({ commit }: { commit: PatchFileCommit }) {
         {commit.subject ?? "Commit"}
       </h3>
       {meta ? (
-        <p className="m-0 min-w-0 font-mono text-[11px] leading-4 break-words text-muted-foreground">
+        <p className="m-0 min-w-0 text-[12px] leading-4 break-words text-muted-foreground">
           {meta}
         </p>
       ) : null}

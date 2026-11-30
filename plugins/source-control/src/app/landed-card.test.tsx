@@ -76,6 +76,8 @@ function renderLanded(options: {
   sidebarThreads?: PluginSidebarThread[];
   storedThread?: Record<string, unknown>;
   archived?: string[];
+  /** The server's answer; a merged #42 by default. */
+  landed?: unknown;
 }) {
   const archived = options.archived ?? [];
   return renderSlot(
@@ -112,20 +114,21 @@ function renderLanded(options: {
         } as PluginThreadActionEntry,
       ],
       rpc: {
-        landedCard: () => ({
-          ok: true,
-          landed: {
-            prs: [
-              {
-                ref: { owner: "acme", repo: "api", number: 42 },
-                title: "Ship change",
-                url: "https://github.com/acme/api/pull/42",
-                state: "merged",
-              },
-            ],
-            commits: [],
+        landedCard: () =>
+          options.landed ?? {
+            ok: true,
+            landed: {
+              prs: [
+                {
+                  ref: { owner: "acme", repo: "api", number: 42 },
+                  title: "Ship change",
+                  url: "https://github.com/acme/api/pull/42",
+                  state: "merged",
+                },
+              ],
+              commits: [],
+            },
           },
-        }),
       } as never,
     },
   );
@@ -200,4 +203,22 @@ describe("LandedCard Settle button", () => {
       await waitFor(() => expect(archived).toEqual(["thr_crew"]));
     },
   );
+});
+
+describe("LandedCard failed read", () => {
+  test("warns, says how to recover, and demotes Settle to Settle anyway", async () => {
+    const archived: string[] = [];
+    const slot = renderLanded({
+      threadId: "thr_a",
+      sidebarThreads: [makeSidebarThread("thr_a")],
+      archived,
+      landed: { ok: false, away: false, message: "No signed-in GitHub account can see acme/api." },
+    });
+    expect(await slot.findByText("Couldn't check")).toBeTruthy();
+    expect(slot.getByTestId("sc-landed-card").textContent).toContain("gh auth login");
+    const button = (await slot.findByTestId("sc-landed-settle")) as HTMLButtonElement;
+    expect(button.textContent).toContain("Settle anyway");
+    fireEvent.click(button);
+    await waitFor(() => expect(archived).toEqual(["thr_a"]));
+  });
 });

@@ -63,9 +63,9 @@ export function checkoutAttributes(
   if (path === undefined && branch === undefined) return null;
   const trimmed = path === undefined ? null : path.trim().replace(/(?!^)\/+$/, "");
   if (trimmed !== null && !PATH.test(trimmed))
-    return { problem: "Name the checkout by its absolute path, such as /home/me/git/repo." };
+    return { problem: "bb can't show this checkout: its path is not an absolute path." };
   if (branch !== undefined && !BRANCH.test(branch.trim()))
-    return { problem: "This is not a branch name bb can read." };
+    return { problem: "bb can't show this branch: its name is not one git allows." };
   return { path: trimmed, branch: branch === undefined ? null : branch.trim() };
 }
 
