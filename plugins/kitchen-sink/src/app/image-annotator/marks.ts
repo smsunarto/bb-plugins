@@ -26,6 +26,7 @@ import {
   PIN_RING,
   TEXT_LINE_HEIGHT,
   textLayoutOf,
+  type Point,
   type Shape,
   type Size,
 } from "./model.ts";
@@ -220,6 +221,17 @@ export function renderAnnotated(
   shapes: readonly Shape[],
   scale = outputScale(image),
 ): HTMLCanvasElement {
+  return renderRegion(source, image, shapes, { x: 0, y: 0, ...image }, scale);
+}
+
+/** `region` of the image (in image pixels) with `shapes` drawn on it, `scale` times its size. */
+export function renderRegion(
+  source: CanvasImageSource,
+  image: Size,
+  shapes: readonly Shape[],
+  region: Point & Size,
+  scale: number,
+): HTMLCanvasElement {
   const scene = new Konva.Group({ listening: false });
   scene.add(new ImageNode({ image: source, width: image.width, height: image.height }));
   const numbers = pinNumbers(shapes);
@@ -229,7 +241,7 @@ export function renderAnnotated(
     scene.add(group);
   }
   try {
-    return scene.toCanvas({ x: 0, y: 0, ...image, pixelRatio: scale });
+    return scene.toCanvas({ ...region, pixelRatio: scale });
   } finally {
     scene.destroy();
   }

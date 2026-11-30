@@ -329,6 +329,9 @@ export function useEditorKeys(editor: Editor, prompt: string) {
   };
 }
 
+/** How long the editor ignores taps after the text box closes: longer than a double tap. */
+const TAP_SHIELD_MS = 400;
+
 /** Opens the text box for a field, and gives focus back to `opener` when it closes. */
 export type EditInTextBox = (request: TextBoxRequest, opener: HTMLElement | null) => void;
 
@@ -353,9 +356,21 @@ export function useTextBox(editor: Editor, phone: boolean, root: RefObject<HTMLE
     setOpened(next);
   }, []);
 
+  /**
+   * For a moment after the box closes, the editor ignores taps: a quick second tap on Done must
+   * not land on whatever the editor shows under it, such as Delete or Add to composer.
+   */
+  const [shielded, setShielded] = useState(false);
+  useEffect(() => {
+    if (!shielded) return;
+    const timer = setTimeout(() => setShielded(false), TAP_SHIELD_MS);
+    return () => clearTimeout(timer);
+  }, [shielded]);
+
   const close = useCallback(() => {
     setOpened(null);
     setFresh(null);
+    setShielded(true);
     const from = opener.current;
     opener.current = null;
     // Back to the field that opened it, else to the editor, so its shortcuts keep working.
@@ -365,7 +380,7 @@ export function useTextBox(editor: Editor, phone: boolean, root: RefObject<HTMLE
     });
   }, [root, setFresh]);
 
-  return { open: request !== null, request, edit: phone ? edit : null, close };
+  return { open: request !== null, request, edit: phone ? edit : null, close, shielded };
 }
 
 /** The text box request for a mark's text or comment. */
@@ -376,13 +391,15 @@ export function fieldRequest(
   placed = false,
 ): TextBoxRequest {
   const save = (value: string) => commit({ id: shape.id, kind: shape.kind, value });
+  const at = { x: shape.x, y: shape.y };
   return shape.kind === "text"
-    ? { label: "Text", value: shape.text, maxLength: MAX_TEXT_LENGTH, selectAll: placed, save }
+    ? { label: "Text", value: shape.text, maxLength: MAX_TEXT_LENGTH, selectAll: placed, save, at }
     : {
         label: `Comment ${number}`,
         value: shape.comment,
         maxLength: MAX_COMMENT_LENGTH,
         placeholder: "Comment",
         save,
+        at,
       };
 }

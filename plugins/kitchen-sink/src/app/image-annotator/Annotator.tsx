@@ -29,7 +29,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { cn } from "@bb-plugins/ui/utils";
-import { clampShape, type Size } from "./model.ts";
+import { clampShape, type Shape, type Size } from "./model.ts";
 import { imageName } from "./prompt.ts";
 import {
   annotateRequest,
@@ -41,7 +41,8 @@ import {
 import { canvasMeasure } from "./raster.ts";
 import { sendAnnotation } from "./send.ts";
 import { AnnotatorSidebar } from "./sidebar.tsx";
-import { handleEditorBack, TextBox } from "./TextBox.tsx";
+import { MarkPreview } from "./MarkPreview.tsx";
+import { handleEditorBack, TextBox, type TextBoxRequest } from "./TextBox.tsx";
 import { Toolbar } from "./toolbar.tsx";
 import {
   useEditor,
@@ -285,10 +286,20 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
             {editor.announcement}
           </output>
           {/* The text box covers the editor; nothing behind it takes focus or clicks. */}
-          <div inert={textBox.open || undefined} className="size-full">
+          <div
+            inert={textBox.open || undefined}
+            className={cn("size-full", textBox.shielded && "pointer-events-none")}
+          >
             {floating ? <FloatingLayout {...layout} area={area} /> : <StackedLayout {...layout} />}
           </div>
-          {textBox.request ? <TextBox request={textBox.request} onClose={textBox.close} /> : null}
+          {textBox.request ? (
+            <MarkTextBox
+              request={textBox.request}
+              onClose={textBox.close}
+              loaded={loaded}
+              shapes={editor.shapes}
+            />
+          ) : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
@@ -404,6 +415,25 @@ function PanelFooter({
       </div>
     </div>
   );
+}
+
+/** The phone's text box, showing the image around the mark it edits. */
+function MarkTextBox({
+  request,
+  onClose,
+  loaded,
+  shapes,
+}: {
+  request: TextBoxRequest;
+  onClose: () => void;
+  loaded: Loaded;
+  shapes: readonly Shape[];
+}) {
+  const preview =
+    request.at && loaded.state === "ready" ? (
+      <MarkPreview source={loaded.blob} image={loaded.image} shapes={shapes} at={request.at} />
+    ) : null;
+  return <TextBox request={request} onClose={onClose} preview={preview} />;
 }
 
 /** Once a text box took a history entry, back with no box open closes the editor, asking first. */

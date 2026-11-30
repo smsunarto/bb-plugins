@@ -447,6 +447,24 @@ test("the panel lists every mark; a rectangle is selected from its row and moved
   expect(screen.getByRole("status").textContent).toBe("Rectangle 1 removed");
 });
 
+test("on a phone the text box shows the image around its mark, with Done by the thumb", async () => {
+  coarse = true;
+  render();
+  const stage = await openImage();
+  tool("Numbered comment");
+  await press(stage, { x: 20, y: 20 });
+  const box = textBox()!;
+  // The crop is drawn with the marks, as the agent will see them.
+  await waitFor(() => expect(box.querySelector("canvas")).not.toBeNull());
+  const field = within(box).getByRole("textbox");
+  const doneButton = within(box).getByRole("button", { name: "Done" });
+  expect(field.compareDocumentPosition(doneButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  done();
+  // The prompt has no mark, so its box shows no crop.
+  fireEvent.click(screen.getByRole("textbox", { name: "Prompt" }));
+  expect(textBox()!.querySelector("canvas")).toBeNull();
+});
+
 test("on a phone the sheet folds the marks away under one row", async () => {
   coarse = true;
   render();

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Button } from "@bb-plugins/ui/button";
 import { Textarea } from "@bb-plugins/ui/textarea";
 
@@ -12,6 +12,8 @@ export interface TextBoxRequest {
   readonly selectAll?: boolean;
   /** Called with the edited value on Done. */
   readonly save: (value: string) => void;
+  /** Where the mark being written about sits, in image pixels; none for the prompt. */
+  readonly at?: { readonly x: number; readonly y: number };
 }
 
 /** Marks the history entry a phone's editor takes, so back acts in the editor, not the page. */
@@ -71,10 +73,13 @@ export function releaseTextBoxHistory(): void {
 export function TextBox({
   request,
   onClose,
+  preview,
 }: {
   request: TextBoxRequest;
   /** Called once, after Done saved or when the edit is discarded. */
   onClose: () => void;
+  /** The image around the mark, so the image stays in view while the keyboard is up. */
+  preview?: ReactNode;
 }) {
   const [value, setValue] = useState(request.value);
   const id = useId();
@@ -101,18 +106,18 @@ export function TextBox({
       aria-label={`Edit ${request.label}`}
       className="absolute inset-0 z-10 m-0 flex size-full max-h-none max-w-none flex-col border-0 bg-background p-0 text-foreground"
     >
-      <header className="flex shrink-0 items-center gap-2 border-b border-border pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))]">
-        <Button variant="outline" className="shrink-0 pointer-coarse:h-11" onClick={onClose}>
-          Cancel
-        </Button>
-        <label htmlFor={id} className="min-w-0 flex-1 truncate text-center text-sm font-medium">
+      {/* The crop gives way first when the keyboard leaves little room. */}
+      <div className="flex shrink-0 flex-col gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))]">
+        {preview ? (
+          <div className="max-h-[clamp(0rem,calc(var(--bb-shell-height,100dvh)-20rem),10rem)] overflow-hidden">
+            {preview}
+          </div>
+        ) : null}
+        <label htmlFor={id} className="truncate text-sm font-medium">
           {request.label}
         </label>
-        <Button className="shrink-0 pointer-coarse:h-11" onClick={done}>
-          Done
-        </Button>
-      </header>
-      <div className="flex min-h-0 flex-1 pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))]">
+      </div>
+      <div className="flex min-h-0 flex-1 pt-2 pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))]">
         <Textarea
           id={id}
           value={value}
@@ -127,6 +132,15 @@ export function TextBox({
           }}
           className="size-full min-h-0 resize-none text-base"
         />
+      </div>
+      {/* At the bottom, by the thumb and just above the keyboard. */}
+      <div className="flex shrink-0 gap-2 pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))]">
+        <Button variant="ghost" className="flex-1 pointer-coarse:h-11" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button className="flex-1 pointer-coarse:h-11" onClick={done}>
+          Done
+        </Button>
       </div>
     </dialog>
   );
