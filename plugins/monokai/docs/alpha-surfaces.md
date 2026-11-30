@@ -33,7 +33,8 @@ Search Settings used a transparent input inside a 3% ink wrapper. The menu
 visually occluded the settings content and had a border and shadow. These
 observations do not imply that every Cursor component uses one identical fill.
 
-Monokai copies the composition model and five-step neutral ladder, preserving
+Monokai copies the composition model and Cursor's five steps, then adds a 28%
+pressed step for a six-step neutral ladder: 4%, 6%, 8%, 14%, 20%, and 28%. It preserves
 its own ink, content grounds, feedback colors, and text ladder. BB fields and
 outline triggers deliberately use 4% at rest for a visible hit area. Popovers
 use the opaque 4% ink layer over the conversation ground. CSS hex alpha rounds each percentage to
@@ -46,11 +47,17 @@ the nearest byte.
 - Use `--control-background` for fields and outline triggers, `--secondary`
   for secondary actions, and `--control-primary` for filled actions.
 - Menu navigation highlights use the 8% hover layer, including model and
-  reasoning selections. They do not use the 20% pressed-action layer.
+  reasoning selections. They do not use the 20% active layer.
 - Embedded frames clip their fill inside the edge and do not add a light
   outer shadow. This keeps inline visualizations and code embeds crisp.
 - Use `--state-hover`, `--surface-selected`, and `--state-active` for interaction
   layers. Ghost controls remain transparent at rest.
+- On touch, a press steps one layer past its control's hover or open state,
+  and 28% is the pressed layer. Use `--control-primary-active` (28%) for filled
+  actions, `--control-outline-active` (20%) for open or toggled-on outlines,
+  `--control-ghost-active` (14%) for closed ghosts and role-less outlines, and
+  `--control-ghost-open-active` for open ghosts: 28%, or 14% in popovers and
+  menus.
 - Keep `--input` for edges. Clip translucent control fills to `padding-box`.
   The fill must not stack under the translucent border.
 - Use the same 6% layer for user bubbles, composer shells, context cards,

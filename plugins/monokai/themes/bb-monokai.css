@@ -205,7 +205,9 @@
   --control-primary: #ebebec24;
   --control-primary-hover: #ebebec33;
   --control-primary-active: #ebebec47;
-  --control-pressed: #ebebec33;
+  --control-outline-active: #ebebec33;
+  --control-ghost-active: #ebebec24;
+  --control-ghost-open-active: #ebebec47;
   --control-primary-foreground: var(--foreground);
   --surface-recessed: #ebebec0a;
   --surface-recessed-solid: #1b1b1c;
@@ -1820,8 +1822,10 @@
  * unlayered, so the kit's own coarse-pointer press cannot show through. Each
  * press lightens one step past the fill's hover or open state: primary 20% to
  * 28%, secondary 8% to the 14% selected layer, and an open or toggled-on
- * outline 14% to the 20% active layer through --control-pressed, which
- * popovers and menus do not remap the way they remap --state-active. bb's own
+ * outline 14% to the 20% active layer through --control-outline-active, which
+ * popovers and menus do not remap the way they remap --state-active. Ghosts
+ * and role-less outlines take the kit's press, which reads the
+ * --control-ghost-active and --control-ghost-open-active tokens. bb's own
  * buttons keep bb's press, and desktop keeps none. */
 @media (pointer: coarse) {
   .dark button[data-bb-control="outline"][data-state="open"]:active:not(:disabled),
@@ -1830,7 +1834,7 @@
    * outranks the plain role selector; these tie it and come later. */
   .dark button[data-bb-control="outline"].border-input[data-state="open"]:active:not(:disabled),
   .dark button[data-bb-control="outline"].border-input[data-state="on"]:active:not(:disabled) {
-    background-color: var(--control-pressed);
+    background-color: var(--control-outline-active);
   }
 
   .dark button[data-bb-control="primary"]:active:not(:disabled) {
@@ -1857,6 +1861,8 @@
 .dark .bg-popover,
 .dark [role="menu"] {
   --state-active: var(--state-hover);
+  /* An open ghost rests at the 8% hover layer here, so its press takes 14%. */
+  --control-ghost-open-active: var(--surface-selected);
 }
 
 /* bb draws menu dividers with bg-muted, which this palette maps to the 14%

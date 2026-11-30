@@ -135,9 +135,9 @@ upstream contract changes explicitly when importing palette changes; the local
 | Subtle layer        | ink at 4%          | cards, inputs, dropdown triggers               |
 | Control layer       | ink at 6%          | user messages, composer, headers, actions      |
 | Hover layer         | ink at 8%          | controls, rows, inline code                    |
-| Selected layer      | ink at 14%         | primary actions and selected rows              |
+| Selected layer      | ink at 14%         | primary actions, selected rows, ghost press    |
 | Active layer        | ink at 20%         | primary hover, open ghosts, open-outline press |
-| Pressed layer       | ink at 28%         | primary press on touch                         |
+| Pressed layer       | ink at 28%         | primary and open-ghost press on touch          |
 | Control edge        | ink at 18%, opaque | fields, buttons, pane boundaries               |
 | Ink                 | `#E3E3DD`          | text and neutral layer source                  |
 | Accent              | `#88C0D0`          | links, mentions, search matches                |

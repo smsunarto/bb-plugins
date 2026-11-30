@@ -438,19 +438,27 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   Neutral diff gutters share the content ground. Hunk
   separators use 6% ink. Neutral diff selections and their gutters use 14%
   ink, and hover uses 8%. Change highlights retain their feedback fills.
-- Neutral in-flow surfaces use shell-ink `#EBEBEC` alpha layers, modeled on Cursor's
-  live foreground-relative ladder: 4%, 6%, 8%, 14%, 20%, and 28%. These are
+- Neutral in-flow surfaces use shell-ink `#EBEBEC` alpha layers on a six-step
+  ladder modeled on Cursor's live foreground-relative one: 4%, 6%, 8%, 14%,
+  20%, and 28%. These are
   composited over the actual parent, never flattened to a fixed control color.
   Cards and editable fields use 4%, user surfaces and secondary buttons use 6%,
   inline-code emphasis and hover use 8%,
   filled actions, selected rows, and open, toggled-on, or pressed outline
-  controls use 14%, and primary hover and open ghost buttons use 20%. On touch,
-  a press steps one layer past its control's hover or open state: an open or
-  toggled-on outline presses to 20% (`--control-pressed`, which popovers and
-  menus do not remap), and a shared filled action, whose hover is already 20%,
-  presses to the 28% pressed layer (`--control-primary-active`).
-  Dropdown triggers use the field layer and share its border and hover rules
-  across every parent. Ghost buttons stay transparent at rest.
+  controls use 14%, primary hover and open ghost buttons use the 20% active
+  layer, and 28% is the pressed layer. Dropdown triggers use the field layer
+  and share its border and hover rules across every parent. Ghost buttons stay
+  transparent at rest. On touch, a press steps one layer past its control's
+  hover or open state:
+  - a shared filled action, whose hover is already 20%, presses to 28%
+    (`--control-primary-active`);
+  - an open or toggled-on outline, at 14%, presses to 20%
+    (`--control-outline-active`, which popovers and menus do not remap);
+  - a closed ghost or role-less outline, whose hover is 8%, presses to 14%
+    (`--control-ghost-active`);
+  - an open ghost, at `--state-active`, presses to 28%, or to 14% inside
+    popovers and menus, where `--state-active` is the 8% hover layer
+    (`--control-ghost-open-active`).
 - `--input`, `--border`, `--sidebar-border`, and `--border-hairline` are the
   composer's hairline edge: 18% ink flattened opaque on the panel, so edges
   that meet at a rounded corner do not stack into a bright stub. They draw at
@@ -461,7 +469,7 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   A translucent control uses `background-clip: padding-box` so its fill does
   not compound under the border. Native select option sheets are opaque.
   Menu navigation highlights, including model/reasoning selection, use the
-  shared 8% hover layer rather than the 20% pressed-action layer.
+  shared 8% hover layer rather than the 20% active layer.
   The model-search row owns one 4% field layer with no bottom divider; its
   input stays transparent inside that field.
   Embedded frames clip their fill inside the border and have no light-colored
@@ -646,7 +654,7 @@ grammar nor the language server exposes:
 Some renderings need cooperation from language servers, not theme rules:
 
 - `"[typescript][typescriptreact]": { "editor.language.colorizedBracketPairs":
-[["(",")"],["[","]"],["{","}"]] }` — TypeScript opts `<`/`>` into bracket
+  [["(",")"],["[","]"],["{","}"]] }` — TypeScript opts `<`/`>` into bracket
   colorization (Go does not); they are absent from its own `brackets` list, so
   colorizing them buys no matching behavior while an unpaired `>` in a
   comparison can render as `unexpectedBracket` red on correct code. Narrowing
