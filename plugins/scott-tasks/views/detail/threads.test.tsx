@@ -143,7 +143,14 @@ it("blocks the dispatch shortcut until the current request completes", async () 
       { rpc: detailRpc({ listPresets: () => ({ presets: [preset] }), delegate }) },
     );
   const slot = renderDetail();
-  const trigger = await slot.findByRole("button", { name: `Dispatch to ${preset.name}` });
+  const trigger = await slot.findByRole("button", {
+    name: `Dispatch to ${preset.name}`,
+    description: "Starts an agent turn on this task.",
+  });
+  slot.getByRole("button", {
+    name: "Choose dispatch preset",
+    description: "Starts an agent turn on this task.",
+  });
   fireEvent.click(trigger);
   try {
     await slot.findByText("Dispatching…");

@@ -202,7 +202,7 @@ test("Test shows requested until its run is recorded, then that run's result", a
   const section = await routinesSection();
   fireEvent.click(await within(section).findByRole("button", { name: /Stalled crew sweep/u }));
   const panel = await within(section).findByTestId("captain-routine-panel");
-  fireEvent.click(within(panel).getByRole("button", { name: "Test" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Test run · starts agent" }));
   const outcome = await within(panel).findByTestId("captain-routine-test");
   expect(outcome.textContent).toBe("Test requested · waiting for it to reach the Captain");
   const other = {
@@ -256,7 +256,7 @@ test("a Test keeps its observed outcome after newer runs replace its history row
   const section = await routinesSection();
   fireEvent.click(await within(section).findByRole("button", { name: /Stalled crew sweep/u }));
   const panel = await within(section).findByTestId("captain-routine-panel");
-  fireEvent.click(within(panel).getByRole("button", { name: "Test" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Test run · starts agent" }));
   await within(panel).findByText(/^Test sent/u);
   state.runs = Array.from({ length: 5 }, (_, index) => ({
     ...observed,
@@ -280,7 +280,7 @@ test("reopening Routines finds the requested Test outside the visible history", 
   const { calls, routinesSection, state } = render(captainId, { routines: [routine()] });
   const section = await routinesSection();
   fireEvent.click(await within(section).findByRole("button", { name: /Stalled crew sweep/u }));
-  fireEvent.click(await within(section).findByRole("button", { name: "Test" }));
+  fireEvent.click(await within(section).findByRole("button", { name: "Test run · starts agent" }));
   await within(section).findByText(/^Test requested/u);
   const toggle = within(section).getByRole("button", { name: /^Routines/u });
   fireEvent.click(toggle);

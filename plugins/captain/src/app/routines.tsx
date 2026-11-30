@@ -760,7 +760,7 @@ function RoutineDetails({
             disabled={routine.automationId === null || pending !== undefined}
             onClick={() => run("run")}
           >
-            {pending?.action === "run" ? "Running…" : "Test"}
+            {pending?.action === "run" ? "Running…" : "Test run · starts agent"}
           </Button>
           <Button
             type="button"
@@ -1233,7 +1233,7 @@ function DraftForm({
         </Button>
         {draft.routineId === null ? (
           <span className="min-w-0 text-muted-foreground">
-            It waits for its first time; Test runs it now.
+            It waits for its first time; Test run starts it now.
           </span>
         ) : null}
       </div>

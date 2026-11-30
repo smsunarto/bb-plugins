@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   REVIEW_REQUEST_ATTRIBUTE,
@@ -307,6 +307,7 @@ export function DispatchControl({
   const dispatching = useTasksUi((state) => state.dispatchingTaskIds.has(taskId));
   const [lastPresetId, setLastPresetId] = useState(loadLastPresetId);
   const [createDialogKey, setCreateDialogKey] = useState<number | null>(null);
+  const noteId = useId();
 
   const pickPreset = async (preset: Preset) => {
     const { beginDispatch, endDispatch } = useTasksUi.getState();
@@ -359,8 +360,8 @@ export function DispatchControl({
     (presets ? [...presets].sort((a, b) => a.name.localeCompare(b.name))[0] : undefined);
 
   return (
-    <>
-      <div className={cn("flex min-w-0", className)}>
+    <div className={cn("flex min-w-0 flex-col gap-1", className)}>
+      <div className="flex min-w-0">
         <Hint
           label={
             current
@@ -371,6 +372,7 @@ export function DispatchControl({
           <Button
             size="sm"
             disabled={dispatching || !current}
+            aria-describedby={noteId}
             className={cn(
               "h-8 min-w-0 flex-1 gap-1.5 rounded-r-none max-md:pointer-coarse:h-11",
               primarySegment,
@@ -390,6 +392,7 @@ export function DispatchControl({
             <Button
               size="sm"
               aria-label="Choose dispatch preset"
+              aria-describedby={noteId}
               aria-keyshortcuts="A"
               className={cn(
                 "h-8 shrink-0 rounded-l-none border-l border-primary-foreground/25 px-1 max-md:pointer-coarse:size-11",
@@ -411,7 +414,11 @@ export function DispatchControl({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-    </>
+      {/* Says what either segment does before the click: a dispatch starts a turn at once. */}
+      <p id={noteId} className="text-xs text-muted-foreground">
+        Starts an agent turn on this task.
+      </p>
+    </div>
   );
 }
 
