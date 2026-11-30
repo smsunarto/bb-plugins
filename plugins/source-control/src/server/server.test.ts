@@ -2703,6 +2703,38 @@ describe("guide runs on a host that misses range deadlines", () => {
     expect((await guide()).state).toBe("failed");
     expect(hostCalls("range").length).toBeLessThanOrEqual(2);
   });
+
+  test("with a path review open on the checkout, the server's own opens never retry the failed guide", async () => {
+    const world = twoHosts();
+    world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+      target: { ref: "origin/main", head: "aaa1111", behind: 0, base: null, lastFetched: null },
+    });
+    world.pullRequests["scott/route-gh"] = [{ ...PR, headRefOid: "f0f0f0" }];
+    const { harness, hostCalls } = await start(world, { hostDeadlineMs: 50 });
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const key = "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh";
+    // A path review of the same checkout is open: every read of it reaches the server's guide hook.
+    const stop = harness.behavior.experimental_watchRpc("changeDetail", {
+      key: pathChangeKey({
+        hostId: "host-a",
+        path: "/Users/scott/bb-plugins",
+        branch: "scott/route-gh",
+      }),
+    });
+    world.hosts["host-a"]!.rangeHung = true;
+    await harness.behavior.callRpc("openGuide", { key });
+    const guide = async () =>
+      ((await harness.behavior.callRpc("guideForChange", { keys: [key] })) as Record<string, any>)[
+        key
+      ];
+    await vi.waitFor(async () => expect((await guide()).state).toBe("failed"), { timeout: 3000 });
+    const reads = hostCalls("range").length;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    stop();
+    expect((await guide()).state).toBe("failed");
+    expect(reads).toBeLessThanOrEqual(2);
+    expect(hostCalls("range").length).toBe(reads);
+  });
 });
 
 describe("review items and drafts", () => {
@@ -5399,12 +5431,12 @@ describe("guided diff", () => {
     expect(world.spawned).toHaveLength(2);
   });
 
-  test("a head that lands while a run is in flight gets its own run once that one fails", async () => {
+  test("a head that lands while a run is in flight leaves the failure until the page opens again", async () => {
     const { world, harness } = await opened(1);
     const key = keyOf(1);
     await harness.behavior.callRpc("openGuide", { key });
     await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
-    // A commit lands while the run reads c0ffee; the page asks for it, and the claim is held.
+    // A commit lands while the run reads c0ffee; the claim is held, so the open starts nothing.
     const host = world.hosts.h1!;
     const next = branch({
       name: "scott/g1",
@@ -5419,11 +5451,22 @@ describe("guided diff", () => {
     expect(await harness.behavior.callRpc("openGuide", { key })).toMatchObject({
       phase: "writing",
     });
-    // The run stops without a guide: the new head runs without anyone opening the page again.
+    // The run stops without a guide: it stays failed with its reason; the server starts nothing.
     await harness.behavior.emitThreadEvent("thread.idle", {
       thread: makeThreadResponse({ id: world.spawned![0]!.id }),
       lastAssistantText: "Quota reached.",
     } as never);
+    expect(await guideOf(harness, key)).toMatchObject({
+      state: "failed",
+      revision: "c0ffee",
+      problem: { detail: expect.stringContaining("Quota reached.") },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(world.spawned).toHaveLength(1);
+    // The page opens again, at d00d1e: a normal claim runs it.
+    expect(await harness.behavior.callRpc("openGuide", { key })).toMatchObject({
+      state: "running",
+    });
     await vi.waitFor(() => expect(world.spawned).toHaveLength(2));
     expect(world.spawned![1]!.pluginMetadata).toMatchObject({ revision: "d00d1e" });
   });

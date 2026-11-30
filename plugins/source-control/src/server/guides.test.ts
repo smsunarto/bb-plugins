@@ -146,6 +146,25 @@ describe("runs on their own", () => {
     expect(store.guide(KEY)?.problem).toEqual({ kind: "unavailable", detail });
   });
 
+  test("a thread arriving claims only a first run; a failed one waits for the page", async () => {
+    const { store, guides } = setup();
+    const failed = {
+      state: "failed" as const,
+      threadId: null,
+      revision: "0dd0dd",
+      guide: null,
+      problem: { kind: "failed" as const, site: "bb", detail: "Quota reached." },
+      queuedAt: 1,
+      startedAt: 1,
+      files: null,
+    };
+    store.putGuide(KEY, failed);
+    guides.open(KEY, { firstOnly: true });
+    expect(store.guide(KEY)).toMatchObject({ state: "failed", revision: "0dd0dd" });
+    // The page opens at c0ffee: a normal claim.
+    expect(guides.open(KEY)).toMatchObject({ state: "running" });
+  });
+
   test("a defect inside a start records the head it tried, so opening again at that head waits", async () => {
     const { store, guides } = setup(() => Effect.die(new Error("boom")));
     guides.open(KEY);
@@ -158,7 +177,13 @@ describe("runs on their own", () => {
     vi.useFakeTimers();
     try {
       const { store, guides, harness } = setup();
-      harness.sdk.stub("threads.output", () => new Promise(() => {}));
+      // A second deadline on the call, as an earlier version had, would be a platform timer.
+      const platformTimeout = vi.spyOn(AbortSignal, "timeout");
+      let signal: AbortSignal | undefined;
+      harness.sdk.stub("threads.output", (args: { signal?: AbortSignal }) => {
+        signal = args.signal;
+        return new Promise(() => {});
+      });
       store.putGuide(KEY, {
         state: "running",
         threadId: "guide-1",
@@ -172,12 +197,18 @@ describe("runs on their own", () => {
       guides.threadEnded("guide-1");
       await vi.advanceTimersByTimeAsync(OUTPUT_DEADLINE_MS - 1);
       expect(store.guide(KEY)?.state).toBe("running");
+      // One deadline: a single timer waits, and the call's own signal is the one it aborts.
+      expect(vi.getTimerCount()).toBe(1);
+      expect(signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(2);
+      expect(signal?.aborted).toBe(true);
+      expect(platformTimeout).not.toHaveBeenCalled();
       expect(store.guide(KEY)).toMatchObject({
         state: "failed",
         problem: { kind: "failed", detail: ENDED_SILENT },
       });
     } finally {
+      vi.restoreAllMocks();
       vi.useRealTimers();
     }
   });

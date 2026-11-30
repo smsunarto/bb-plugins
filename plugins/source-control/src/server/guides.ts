@@ -7,9 +7,10 @@
  * and reports with `source_control_write_guide`, which accepts only those
  * paths. A run whose thread ends without a guide fails with the run's last
  * message or error, on the thread's event or on the next read after a
- * restart. A Change with no files starts no run. A later head starts nothing
- * for a written guide, which carries forward until someone asks for a
- * rewrite; a failed or empty one is tried again once per head.
+ * restart. A Change with no files starts no run. Nothing on the server
+ * retries: a written guide carries forward until someone asks for a rewrite,
+ * and a failed or empty one runs again on Try again, or when a page opens the
+ * Change at another head than the one it was tried at.
  */
 import type {
   BbPluginApi,
@@ -290,6 +291,10 @@ export function expandDirectories(
 
 // ── Runs ───────────────────────────────────────────────────────────────
 
+/** A Change with no run yet: no row, or an empty one an earlier version left. */
+const neverRan = (row: GuideRow | null): boolean =>
+  row === null || (row.state === "none" && row.revision === null);
+
 /** The head bb last read for the Change, or null before it has one. */
 const headIn = (detail: ChangeDetail): string | null =>
   detail.state === "change" ? (detail.revision?.head ?? null) : null;
@@ -328,28 +333,17 @@ export function createGuides(deps: {
   /** Threads this server saw running since it started; any other is asked about once. */
   const alive = new Set<string>();
   const asking = new Set<string>();
-  /**
-   * A head a page asked for while the Change's run held the claim: the one
-   * head that run's failure starts another run for. Kept in memory; a
-   * restart forgets it, and the page asks again on its next head.
-   */
-  const heldFor = new Map<ChangeKey, string>();
 
   const changed = (key: ChangeKey) => deps.invalidate([guideTag(key)]);
 
   /**
    * The run cannot start or ended without writing: failed, keeping any
-   * earlier guide on show. A head a page asked for while this run held the
-   * claim gets its run now, once, if bb still reads that head. A head that
-   * only flips on a slow read was asked for by no one, so it starts nothing.
+   * earlier guide on show. It starts nothing itself: a head that landed
+   * meanwhile waits for Try again or the page's next open.
    */
   const fail = (key: ChangeKey, row: GuideRow, problem: Problem) => {
     store.putGuide(key, { ...row, state: "failed", problem });
     changed(key);
-    const wanted = heldFor.get(key);
-    heldFor.delete(key);
-    if (wanted !== undefined && wanted !== row.revision && headIn(deps.detail(key)) === wanted)
-      claim(key, false);
   };
 
   /** The spawn: the thread's id, or why no run can start here. */
@@ -420,7 +414,15 @@ export function createGuides(deps: {
       if (!listed.ok) return failAt(guideProblem(listed.problem), revision.head);
       // Nothing to guide: no run, and the page shows its empty state. A new head asks again.
       if (listed.files.length === 0) {
-        store.putGuide(key, { ...row, state: "none", revision: revision.head, problem: null });
+        store.putGuide(key, {
+          ...row,
+          state: "none",
+          threadId: null,
+          revision: revision.head,
+          problem: null,
+          startedAt: null,
+          files: null,
+        });
         return changed(key);
       }
       const started = yield* Effect.tryPromise({
@@ -597,25 +599,22 @@ export function createGuides(deps: {
 
   /**
    * Claims a run and starts the pump; returns the view after the claim. A
-   * page's ask for a head the running run is not on is kept for its failure.
+   * first-only claim leaves any settled row alone: it never retries.
    */
-  const claim = (key: ChangeKey, again: boolean, asked = false): GuideView => {
-    const head = headIn(deps.detail(key));
-    if (store.claimGuide(key, deps.now(), again, head)) {
+  const claim = (key: ChangeKey, again: boolean, firstOnly = false): GuideView => {
+    if (firstOnly && !neverRan(store.guide(key))) return view(key);
+    if (store.claimGuide(key, deps.now(), again, headIn(deps.detail(key)))) {
       changed(key);
       startPump();
-    } else if (asked && head !== null) {
-      const row = store.guide(key);
-      if (row?.state === "running" && row.revision !== head) heldFor.set(key, head);
     }
     return view(key);
   };
 
-  /** A page's ask: a run for where the Change's runs start; the view of the Change asked about. */
-  const claimFor = (key: ChangeKey, again: boolean): GuideView => {
+  /** A run for where the Change's runs start; the view of the Change asked about. */
+  const claimFor = (key: ChangeKey, again: boolean, firstOnly = false): GuideView => {
     const runs = deps.runsAt(key);
-    if (runs.kind === "here") return claim(key, again, true);
-    if (runs.kind === "listed") claim(runs.key, again, true);
+    if (runs.kind === "here") return claim(key, again, firstOnly);
+    if (runs.kind === "listed") claim(runs.key, again, firstOnly);
     return shown(key, runs);
   };
 
@@ -625,11 +624,13 @@ export function createGuides(deps: {
       return Object.fromEntries(keys.map((key) => [key, shown(key)]));
     },
     /**
-     * The review page opened or saw a new head, or a thread arrived at an
-     * open path review's checkout: the Change's one run, if it has none yet
-     * or the last one failed or found no files at another head.
+     * The review page opened: the Change's one run, if it has none yet or the
+     * last one failed or found no files at another head. With `firstOnly`, as
+     * the server asks when a thread arrives at an open path review's checkout
+     * or bb reads it, only a Change that never had a run starts one: the
+     * server retries nothing, so a slow read that flips the head cannot loop.
      */
-    open: (key: ChangeKey) => claimFor(key, false),
+    open: (key: ChangeKey, { firstOnly = false } = {}) => claimFor(key, false, firstOnly),
     /** "Regenerate guide" and "Try again": a new run for the current head, unless one is running. */
     rewrite: (key: ChangeKey) => claimFor(key, true),
     setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): void {
@@ -679,8 +680,6 @@ export function createGuides(deps: {
         ),
       };
       store.putGuide(key, { ...row, state: "done", guide, problem: null });
-      // A written guide carries forward to later heads.
-      heldFor.delete(key);
       changed(key);
       startPump();
       const count = guide.groups.reduce((sum, group) => sum + group.files.length, 0);

@@ -283,32 +283,67 @@ function GuideStatus({
   const [held, setHeld] = useState<string | null>(null);
   const settled = found?.title ? found.text : null;
   if (!running && held !== settled) setHeld(settled);
+  // A rewrite stays pending past its answer until the guide's read shows the run, or the
+  // answer says none started, so the button never flashes back in between.
+  const shown = phase ?? "unread";
+  const [askedAt, setAskedAt] = useState<string | null>(null);
+  const answered = !rewrite.pending && (rewrite.error !== null || rewrite.started === false);
+  if (askedAt !== null && (shown !== askedAt || answered)) setAskedAt(null);
   if (!found) return null;
   const status =
     running && held !== null ? framedRun(found, phase, Boolean(read.view?.guide), held) : found;
-  const run = status.action === "refetch" ? read.refetch : rewrite.rewrite;
+  const pending = rewrite.pending || askedAt !== null;
+  const run =
+    status.action === "refetch"
+      ? read.refetch
+      : () => {
+          setAskedAt(shown);
+          rewrite.rewrite();
+        };
   return status.title ? (
     <GuideCallout
       status={status}
       title={status.title}
-      phase={phase ?? "unread"}
+      phase={shown}
       rewrite={rewrite}
+      pending={pending}
       onAct={run}
     />
   ) : (
-    <GuideNote status={status} phase={phase ?? "unread"} rewrite={rewrite} onAct={run} />
+    <GuideNote status={status} phase={shown} rewrite={rewrite} pending={pending} onAct={run} />
   );
 }
 
-type StatusProps = { status: Status; phase: string; rewrite: Rewrite; onAct: () => void };
+type StatusProps = {
+  status: Status;
+  phase: string;
+  rewrite: Rewrite;
+  pending: boolean;
+  onAct: () => void;
+};
+
+/** Every label the callout's button shows: it is as wide as the longest, so a label never moves the layout. */
+const CALLOUT_LABELS = ["Regenerate guide", "Try again", "Starting…", "Writing…"] as const;
 
 /** A run that failed or a guide gone stale: a framed note with its action beside or under it. */
-function GuideCallout({ status, title, phase, rewrite, onAct }: StatusProps & { title: string }) {
-  const label = status.busy ?? (rewrite.pending ? "Starting…" : status.label);
+function GuideCallout({
+  status,
+  title,
+  phase,
+  rewrite,
+  pending,
+  onAct,
+}: StatusProps & { title: string }) {
+  const label = status.busy ?? (pending ? "Starting…" : status.label);
+  const labels: readonly string[] = CALLOUT_LABELS.includes(label as never)
+    ? CALLOUT_LABELS
+    : [...CALLOUT_LABELS, label];
   return (
     <section
       aria-label={title}
-      // Polite: a run failing or starting again is announced without interrupting.
+      // Polite, and announces changes while it stays mounted (a failure after Try again or
+      // Regenerate); a callout that first mounts with its text, as a page opening on a
+      // failure or a run's first failure replacing the one-line note, is not announced.
       aria-live="polite"
       className={cx(
         surface.edge,
@@ -344,11 +379,23 @@ function GuideCallout({ status, title, phase, rewrite, onAct }: StatusProps & { 
           variant="outline"
           size="sm"
           className={cx("shrink-0", COARSE_TARGET_CLASS)}
-          disabled={rewrite.pending || status.busy !== undefined}
+          disabled={pending || status.busy !== undefined}
           data-testid="sc-guide-action"
+          aria-label={label}
           onClick={onAct}
         >
-          {label}
+          {/* Every label in one cell, only the current one visible: the width of the longest. */}
+          <span className="grid">
+            {labels.map((each) => (
+              <span
+                key={each}
+                aria-hidden
+                className={cx("col-start-1 row-start-1", each !== label && "invisible")}
+              >
+                {each}
+              </span>
+            ))}
+          </span>
         </Button>
         {rewrite.error ? (
           <FieldError className="min-w-0 basis-full">{rewrite.error}</FieldError>
@@ -359,7 +406,7 @@ function GuideCallout({ status, title, phase, rewrite, onAct }: StatusProps & { 
 }
 
 /** One line on the run, with its action as a link. */
-function GuideNote({ status, phase, rewrite, onAct }: StatusProps) {
+function GuideNote({ status, phase, rewrite, pending, onAct }: StatusProps) {
   return (
     <div
       aria-live="polite"
@@ -381,11 +428,11 @@ function GuideNote({ status, phase, rewrite, onAct }: StatusProps) {
           variant="link"
           size="sm"
           className={cx(TEXT_LINK, "relative font-medium text-foreground", INLINE_HIT_CLASS)}
-          disabled={rewrite.pending}
+          disabled={pending}
           data-testid="sc-guide-action"
           onClick={onAct}
         >
-          {rewrite.pending ? "Starting…" : status.label}
+          {pending ? "Starting…" : status.label}
         </Button>
       ) : null}
       {rewrite.error ? <FieldError className="min-w-0">{rewrite.error}</FieldError> : null}

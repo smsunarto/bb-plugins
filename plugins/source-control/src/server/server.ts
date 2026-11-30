@@ -626,8 +626,9 @@ export function createSourceControl(deps: SourceControlDeps) {
         ? {}
         : { workspaceDeadlineMs: deps.workspaceDeadlineMs }),
       // Bound below: the guides are built from these Changes.
+      // A first run only: the server never retries a guide on its own.
       pathReviewsMoved: (keys) => {
-        for (const key of keys) guides.open(key);
+        for (const key of keys) guides.open(key, { firstOnly: true });
       },
       // A branch a background recheck changed reaches the thread's watchers.
       branches: createThreadBranches(bb, (threadId) =>
