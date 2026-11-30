@@ -7,6 +7,7 @@ const { CompactLongPressMenu } = await import("../src/compact-long-press-menu");
 const { DropdownMenuItem } = await import("../src/dropdown-menu");
 const { CompactViewportOverrideProvider } = await import("../src/hooks/use-compact-viewport");
 const { Popover, PopoverContent, PopoverTrigger } = await import("../src/popover");
+const { Dialog, DialogContent, DialogTitle } = await import("../src/dialog");
 
 afterEach(() => {
   cleanup();
@@ -78,6 +79,27 @@ describe("CompactLongPressMenu", () => {
       const surface = document.querySelector<HTMLElement>(`${selector}[data-state="open"]`);
       expect(surface?.classList.contains("select-none")).toBe(true);
     }
+  });
+
+  test("leaves a compact dialog's panel selectable", () => {
+    jest.useFakeTimers();
+    render(
+      <CompactViewportOverrideProvider isCompactViewport>
+        <Dialog open>
+          <DialogContent>
+            <DialogTitle>Ship it?</DialogTitle>
+            <p>Text a reader may want to copy.</p>
+          </DialogContent>
+        </Dialog>
+      </CompactViewportOverrideProvider>,
+    );
+    settle();
+    const panel = document.querySelector<HTMLElement>(
+      '[data-persistent-drawer-content][data-state="open"]',
+    );
+    expect(panel).not.toBeNull();
+    expect(panel!.classList.contains("select-none")).toBe(false);
+    expect(panel!.querySelector(".select-none")).toBeNull();
   });
 
   test("leaves a disabled target's text selectable", () => {

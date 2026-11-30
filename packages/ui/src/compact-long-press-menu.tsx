@@ -22,8 +22,9 @@ const FLING_STOP_WINDOW_MS = 100;
 
 /**
  * A held target shows no link callout or text selection: iOS starts its own
- * selection under a finger held about 500 ms, before the menu opens. Only while
- * the menu is live, so a fine pointer can still select the target's text.
+ * selection under a finger held about 500 ms, before the menu opens. Applied
+ * only while the menu is not `disabled`, so a fine pointer, which callers
+ * disable it for, can still select the target's text.
  */
 const LONG_PRESS_TARGET_STYLE: CSSProperties = {
   WebkitTouchCallout: "none",
@@ -359,8 +360,6 @@ export function CompactLongPressMenu({
           <DropdownMenu open={open} onOpenChange={handleOpenChange}>
             <DropdownMenuContent
               ref={contentRef}
-              // Opens under the finger still holding the target.
-              className="select-none"
               mobileTitle={label}
               aria-label={label}
               onPointerDownCapture={() => {

@@ -785,7 +785,7 @@ export function PersistentResponsiveDrawerShell({
         data-state={open ? "open" : "closed"}
         // A long press can open the drawer under a finger still down; iOS's
         // selection hold would then land on it and select the whole page. The
-        // panel below opts out too; bb's host CSS keeps its inputs selectable.
+        // panel stays selectable: menus opt it out through `contentClassName`.
         className="fixed inset-0 z-50 bg-black/40 select-none"
         style={{
           opacity: open ? 1 : 0,
@@ -812,7 +812,7 @@ export function PersistentResponsiveDrawerShell({
         role="dialog"
         tabIndex={-1}
         className={cn(
-          "fixed inset-x-0 bottom-0 z-50 mt-24 flex select-none max-h-[calc(92dvh-env(safe-area-inset-top,0px)-var(--bb-drawer-keyboard-inset,0px))] flex-col rounded-t-xl border bg-background pb-[var(--bb-safe-area-bottom,env(safe-area-inset-bottom))] data-[keyboard-open=true]:pb-0 outline-none",
+          "fixed inset-x-0 bottom-0 z-50 mt-24 flex max-h-[calc(92dvh-env(safe-area-inset-top,0px)-var(--bb-drawer-keyboard-inset,0px))] flex-col rounded-t-xl border bg-background pb-[var(--bb-safe-area-bottom,env(safe-area-inset-bottom))] data-[keyboard-open=true]:pb-0 outline-none",
           contentClassName,
         )}
         style={{

@@ -137,6 +137,9 @@ const DropdownMenuContent = React.forwardRef<
         open={open}
         onOpenChange={onOpenChange}
         srLabel={mobileTitle ?? "Menu"}
+        // A menu holds no text to select, and a long press can open it under a
+        // finger still down, where iOS's selection hold lands next.
+        contentClassName="select-none"
         onEscapeKeyDown={props.onEscapeKeyDown}
         onPointerDownOutside={props.onPointerDownOutside}
         onInteractOutside={props.onInteractOutside}
