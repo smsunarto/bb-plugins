@@ -1647,21 +1647,6 @@
   {
     "file": "plugins/traces/src/app/traces.css",
     "rule": "raw-color",
-    "source": "color: #9dbea9;"
-  },
-  {
-    "file": "plugins/traces/src/app/traces.css",
-    "rule": "raw-color",
-    "source": "color: #b1b6c9;"
-  },
-  {
-    "file": "plugins/traces/src/app/traces.css",
-    "rule": "raw-color",
-    "source": "color: #d1b894;"
-  },
-  {
-    "file": "plugins/traces/src/app/traces.css",
-    "rule": "raw-color",
     "source": "outline: 2px solid var(--tr-accent, #78cbb1);"
   },
   {

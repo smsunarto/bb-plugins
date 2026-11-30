@@ -555,16 +555,18 @@ body.tr-resizing {
 }
 /* Below this the actions crowd the event search to a sliver, so they take their own row
    above it and the session search spans both rows. */
-@container traces (max-width: 1100px) {
+@container traces (min-width: 700px) and (max-width: 1100px) {
   .tr-toolbar {
     grid-template-columns: calc(var(--tr-sessions) + 8px) minmax(0, 1fr);
     grid-template-areas:
       "sessions actions"
       "sessions events";
   }
+  /* The session search's border already divides the columns. */
   .tr-toolbar-actions {
     justify-content: flex-end;
     padding-bottom: 0;
+    border-left: 0;
   }
 }
 @container traces (max-width: 1000px) {

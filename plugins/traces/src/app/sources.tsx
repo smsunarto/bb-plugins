@@ -52,7 +52,8 @@ export function Sources({
         onCloseAutoFocus={(event) => event.preventDefault()}
         onAfterCloseAutoFocus={onClosed}
       >
-        <SourcesForm {...props} />
+        {/* The kit keeps the last open children through the close animation, then drops them. */}
+        {open && <SourcesForm {...props} />}
       </DialogContent>
     </Dialog>
   );
@@ -133,10 +134,11 @@ function SourcesForm({
               className="my-3"
               key={`${root.provider}:${root.path}`}
             >
-              {/* The 16px box gets a 44px hit area on touch screens. */}
-              <ItemMedia className="relative pointer-coarse:after:absolute pointer-coarse:after:-inset-3.5">
+              <ItemMedia>
+                {/* The 16px box gets a 44px hit area on touch screens. */}
                 <Checkbox
                   id={id}
+                  className="relative pointer-coarse:after:absolute pointer-coarse:after:-inset-3.5"
                   checked={root.enabled}
                   onCheckedChange={(checked) =>
                     setRoots(
