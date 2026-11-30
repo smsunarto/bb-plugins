@@ -155,7 +155,7 @@ describe("du", () => {
     // The single top-level directory becomes the root.
     expect(treemap.root.name).toBe("node_modules");
     const text = readFileSync(new URL("../gallery/data/du-node-modules.txt", import.meta.url), "utf8");
-    const rootLine = text.split("\n").find((line) => /\tnode_modules$/.test(line))!;
+    const rootLine = text.split("\n").find((line) => line.endsWith('	node_modules'))!;
     expect(treemap.root.value).toBe(Number(rootLine.split("\t")[0]) * 1024);
     const typescript = findNode(treemap.root, "node_modules/typescript")!;
     expect(typescript.value).toBe(23388 * 1024);

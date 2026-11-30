@@ -376,8 +376,8 @@ function FileRow({
           </span>
           {counted ? (
             <span className="flex shrink-0 items-center gap-1 text-[11px] tabular-nums">
-              <span className={file.additions === 0 ? "text-muted-foreground/70" : "text-success"}>+{formatNumber(file.additions)}</span>
-              <span className={file.deletions === 0 ? "text-muted-foreground/70" : "text-destructive"}>−{formatNumber(file.deletions)}</span>
+              <span className={file.additions === 0 ? "text-muted-foreground" : "text-success"}>+{formatNumber(file.additions)}</span>
+              <span className={file.deletions === 0 ? "text-muted-foreground" : "text-destructive"}>−{formatNumber(file.deletions)}</span>
               <RatioBar additions={file.additions} deletions={file.deletions} />
             </span>
           ) : (

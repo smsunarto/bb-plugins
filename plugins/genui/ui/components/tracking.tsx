@@ -104,7 +104,7 @@ function Frame({ label, children }: { label: string; children: ReactNode }) {
 function Heading({ title, meta }: { title: string; meta: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col">
-      <h3 className="m-0 text-balance text-[15px] font-semibold leading-6 tracking-[-0.01em] text-foreground">{title}</h3>
+      <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">{title}</h3>
       {meta === null ? null : <p className="m-0 text-xs leading-5 text-muted-foreground">{meta}</p>}
     </div>
   );
@@ -550,7 +550,7 @@ export function Board({ props }: { props: Props }) {
             tabIndex={index === active ? 0 : -1}
             onClick={() => select(index)}
             className={cn(
-              "flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 h-6 py-0 text-xs [@media(pointer:coarse)]:h-7 leading-5 transition-colors duration-150",
+              "flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 h-6 py-0 text-xs pointer-coarse:h-11 leading-5 transition-colors duration-150",
               FOCUS_RING,
               index === active ? "bg-background font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.08)]" : "text-muted-foreground hover:text-foreground",
             )}

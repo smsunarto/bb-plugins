@@ -127,8 +127,19 @@ describe("a block that doesn't compile", () => {
 
   it("says so once its fence closes, instead of rendering the part that compiles", () => {
     render("ui", "closed", DECISION, "broken:assistant:1");
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("This UI couldn't be rendered");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("This part of the reply didn't render");
     expect(container.querySelector('[role="radiogroup"]')).toBeNull();
+  });
+
+  it("keeps the compiler's diagnostics behind Show details", () => {
+    render("ui", "closed", DECISION, "details:assistant:1");
+    const alert = container.querySelector('[role="alert"]')!;
+    expect(alert.querySelector("ul")).toBeNull();
+    const toggle = [...alert.querySelectorAll("button")].find((button) => button.textContent === "Show details")!;
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(alert.querySelector("ul")?.textContent).toMatch(/^\d+:\d+ error: /);
+    expect(toggle.textContent).toBe("Hide details");
   });
 
   it("keeps the part that compiles when the reply ended before the fence closed", () => {

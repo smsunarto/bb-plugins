@@ -433,7 +433,7 @@ function Header({ chain }: { chain: Chain }) {
     <div ref={fade} className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 items-start gap-2">
         <Icon name={icon.name} aria-hidden className={cn("mt-[3px] size-4 shrink-0", icon.className)} />
-        <h3 className="m-0 min-w-0 flex-1 text-balance text-[15px] font-semibold leading-6 tracking-[-0.01em] text-foreground [overflow-wrap:anywhere]">{verdict.title}</h3>
+        <h3 className="m-0 min-w-0 flex-1 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground [overflow-wrap:anywhere]">{verdict.title}</h3>
       </div>
       {verdict.lines.length === 0 ? null : (
         <ul className="m-0 flex min-w-0 list-none flex-col gap-1 p-0 pl-6">

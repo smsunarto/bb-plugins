@@ -116,6 +116,8 @@ export interface Answers {
    * (no composer for the thread) straight to the thread as a message.
    */
   readonly target: "composer" | "gallery" | "direct";
+  /** Whether staged answers stand in the user's draft (answerSheet's BlockAnswers.inMessage). */
+  readonly inMessage: boolean;
   /** Stages `answer` as the answer to `question`, or withdraws it (null). With target "direct", sends it; resolves once sent (failures are shown, never thrown). */
   stage(question: string, answer: { readonly text: string; readonly selection: Selection } | null): Promise<void>;
 }

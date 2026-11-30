@@ -35,7 +35,7 @@ import {
   stepperValue,
 } from "./fieldLogic";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
-import { CAPTION, FOCUS_RING } from "./inputs";
+import { CAPTION, FOCUS_RING, ROW_TARGET } from "./inputs";
 import { RISE, useEntrance } from "./motion";
 import { keepTyping } from "../keepTyping";
 
@@ -221,10 +221,10 @@ export function Radio({ props }: { props: PropsOf<"Radio"> }) {
             <div
               // Options are positional; the same value may repeat.
               key={index}
-              className="flex w-full min-w-0 items-start gap-2 rounded-md px-1 py-1 [@media(pointer:coarse)]:py-2 transition-colors duration-150 hover:bg-surface-recessed"
+              className="relative flex w-full min-w-0 items-start gap-2 rounded-md px-1 py-1 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
             >
               <RadioGroupItem id={id} value={String(index)} {...keepTyping} className="mt-0.5 shrink-0" />
-              <Label htmlFor={id} {...keepTyping} className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-sm font-normal leading-5 text-foreground">
+              <Label htmlFor={id} {...keepTyping} className={cn("flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-sm font-normal leading-5 text-foreground", ROW_TARGET)}>
                 <span className="[overflow-wrap:anywhere]">{itemText(option.value)}</span>
                 {option.detail === null ? null : (
                   <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">

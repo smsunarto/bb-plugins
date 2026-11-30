@@ -160,7 +160,7 @@ function Summary({
   return (
     <div ref={fade} className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 flex-col">
-        <h3 className="m-0 text-balance text-[15px] font-semibold leading-6 tracking-[-0.01em] text-foreground">{heading}</h3>
+        <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">{heading}</h3>
         {caption === "" ? null : <span className="text-xs leading-5 text-muted-foreground">{caption}</span>}
       </div>
       {verdict === null ? null : (
@@ -635,7 +635,7 @@ export function Findings({ props }: { props: Props }) {
       <ReportFrame depth={depth} label={title ?? subjectHeading ?? "Findings"}>
         <CardDepthContext value={depth + 1}>
           <div className="flex min-w-0 flex-col gap-1">
-            <h3 className="m-0 text-[15px] font-semibold leading-6 text-foreground">{title ?? subjectHeading ?? "No findings"}</h3>
+            <h3 className="m-0 text-[17px] font-semibold leading-6 text-foreground">{title ?? subjectHeading ?? "No findings"}</h3>
             <p className="m-0 flex items-center gap-1 text-xs leading-5 text-muted-foreground">
               <Icon name="CircleCheck" aria-hidden className="size-3.5 text-success" />
               {verdict !== null ? `${verdict.text.replace(/: nothing open$/, "")}: no findings.` : tool === null ? "Nothing to fix." : `${tool} reported nothing.`}

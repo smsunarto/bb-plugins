@@ -218,7 +218,7 @@ function Heading({ report, verdict }: { report: AcceptanceReport; verdict: Verdi
   return (
     <div ref={fade} className="flex min-w-0 flex-col gap-1">
       <p className={cn(CAPTION, "m-0")}>{meta.join(" · ")}</p>
-      <h3 className="m-0 text-balance text-[15px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
+      <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
         <span className={TONE_TEXT[verdict.tone]}>{verdict.headline}</span>
         {verdict.headline === "No criteria" ? null : <span>: {verdict.proven}</span>}
       </h3>

@@ -40,6 +40,12 @@ import { InMessageLine, SentLine } from "./components/inputs";
 import { useAnimationsOff } from "./components/motion";
 
 const CARD = "border-0 bg-transparent p-0";
+/**
+ * Full screen on a touch screen, the toolbar's buttons are 44px boxes: they
+ * sit 4px apart, so the kit's touch areas (which grow past a small box)
+ * would overlap and a tap near one could land on the other.
+ */
+const FULL_TOOLBAR_BUTTON = "pointer-coarse:size-11";
 const MIN_HEIGHT = 80;
 const MAX_HEIGHT = 1400;
 /** How often the streaming preview redraws; the first markup goes at once. */
@@ -379,7 +385,10 @@ function AppFrame({
         onClose={() => setFull(false)}
         className={cn(
           "group/app relative m-0 block h-auto w-full max-h-none max-w-none text-foreground",
-          full ? "fixed inset-0 flex size-full flex-col rounded-none border-0 bg-background p-4 backdrop:bg-black/40" : CARD,
+          // Full screen on a phone, the padding clears the status bar, the rounded corners and the home indicator.
+          full
+            ? "fixed inset-0 flex size-full flex-col rounded-none border-0 bg-background pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(1rem,env(safe-area-inset-top))] backdrop:bg-black/40"
+            : CARD,
         )}
         style={full && bounds !== null ? { ...bounds, right: "auto", bottom: "auto" } : undefined}
       >
@@ -398,9 +407,7 @@ function AppFrame({
           style={full ? undefined : { height }}
         />
         {error === null ? null : (
-          <p className="mt-2 truncate text-xs text-destructive/80" title={error}>
-            {error}
-          </p>
+          <p className="mt-2 text-xs text-destructive [overflow-wrap:anywhere]">{error}</p>
         )}
         {note === null ? null : (
           <p role="status" className="mt-2 text-xs text-muted-foreground">
@@ -418,14 +425,17 @@ function AppFrame({
         )}
         <div
           className={cn(
-            "absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-sm transition-opacity duration-150",
-            full ? "opacity-100" : "opacity-0 focus-within:opacity-100 group-hover/app:opacity-100 [@media(hover:none)]:opacity-100",
+            "z-10 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-sm transition-opacity duration-150",
+            // Full screen, a row of its own above the app (inside the safe area), so Close never covers the app or sits under the bezel.
+            full
+              ? "order-first mb-2 self-end"
+              : "absolute right-2 top-2 opacity-0 focus-within:opacity-100 group-hover/app:opacity-100 [@media(hover:none)]:opacity-100",
           )}
         >
           {/* Full screen, the dialog is in the top layer, above the tooltips' portal, so a native title carries each hint there. */}
           <AppShareButton html={html} target={target} full={full} />
           <span className="inline-flex" title={full ? "Download as HTML" : undefined}>
-            <IconButton label="Download as HTML" onClick={download}>
+            <IconButton label="Download as HTML" onClick={download} className={full ? FULL_TOOLBAR_BUTTON : undefined}>
               <Icon name="Download" aria-hidden />
             </IconButton>
           </span>
@@ -434,6 +444,7 @@ function AppFrame({
               label={full ? "Close full screen" : "Full screen"}
               tooltip={full ? "Close full screen (Esc)" : "Full screen"}
               onClick={() => setFull((shown) => !shown)}
+              className={full ? FULL_TOOLBAR_BUTTON : undefined}
             >
               <Icon name={full ? "X" : "Maximize2"} aria-hidden />
             </IconButton>

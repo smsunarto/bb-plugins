@@ -512,7 +512,7 @@ export function Dependencies({ props }: { props: Props }) {
       ) : null}
       {empty && !audited ? (
         <div className="flex min-w-0 flex-col gap-1">
-          <h3 className="m-0 text-[15px] font-semibold leading-6 text-foreground">Dependencies</h3>
+          <h3 className="m-0 text-[17px] font-semibold leading-6 text-foreground">Dependencies</h3>
           <p className="m-0 flex items-center gap-1 text-xs leading-5 text-muted-foreground">
             <Icon name="CircleCheck" aria-hidden className="size-3.5 text-success" />
             Every dependency is on its latest version.

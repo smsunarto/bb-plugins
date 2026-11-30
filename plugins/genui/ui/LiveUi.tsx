@@ -2,12 +2,12 @@
 // (no model round trip). Shared by fenced ```ui blocks and stored ::ui UIs;
 // each caller supplies where answers go and how file links reach its thread.
 import { requestPullRequestReview } from "@bb-plugins/review-request";
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { applyWatchers, collectLoads, dataKey, evaluate, initialState, type LoadedData, type Program } from "../core";
 import { answersText } from "../core/answers";
-import type { Action, Diagnostic, UiNode, Value } from "../core/types";
+import type { Action, Diagnostic, Value } from "../core/types";
 import { GALLERY_SHEET, sheetFor, useBlockAnswers, type Selection } from "./answerSheet";
 import {
   DiagnosticList,
@@ -18,6 +18,10 @@ import {
   type SourceLanguage,
 } from "./FrameFooter";
 import { Alert, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
+import { CompactButton } from "@bb-plugins/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { Icon } from "@bb-plugins/ui/icon";
+import { cn } from "@/lib/utils";
 import { RenderNodes } from "./render";
 import { useReservedHeight } from "./reservedHeight";
 import { AnswersContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
@@ -338,8 +342,8 @@ export function useBlockAnswerTarget(
     [sheet, stateKey, mode, target, position],
   );
   return useMemo<Answers>(
-    () => ({ staged: block.staged, sent: block.sent, target: mode, stage }),
-    [block.staged, block.sent, mode, stage],
+    () => ({ staged: block.staged, sent: block.sent, target: mode, inMessage: block.inMessage, stage }),
+    [block.staged, block.sent, mode, block.inMessage, stage],
   );
 }
 
@@ -412,13 +416,32 @@ export function RenderFailure({
   diagnostics: readonly Diagnostic[];
   gallery?: GalleryExample;
 }) {
+  const [open, setOpen] = useState(false);
+  const detailsId = useId();
   return (
     <Frame source={source} diagnostics={diagnostics} gallery={gallery}>
       <Alert variant="destructive" className="text-xs">
-        <AlertTitle className="mb-1">This UI couldn't be rendered</AlertTitle>
-        {/* Local (bb-plugins): bounded so a long failure scrolls inside the card instead of filling a phone screen. */}
-        <AlertDescription className="max-h-48 overflow-y-auto">
-          <DiagnosticList diagnostics={diagnostics} />
+        <AlertTitle className="mb-1">This part of the reply didn't render</AlertTitle>
+        <AlertDescription className="text-xs">
+          <p className="m-0">The UI the agent wrote here has an error.</p>
+          {/* The compiler's diagnostics are for whoever fixes it: behind a disclosure, not in the person's way. */}
+          <Collapsible open={open} onOpenChange={setOpen}>
+            <CollapsibleTrigger asChild>
+              <CompactButton
+                variant="plain"
+                size="xs"
+                aria-controls={detailsId}
+                className="-ml-1 mt-1 gap-1 px-1 text-xs text-current hover:text-foreground [@media(pointer:coarse)]:min-h-11"
+              >
+                <Icon name="ChevronRight" aria-hidden className={cn("size-3.5 transition-transform duration-150", open && "rotate-90")} />
+                {open ? "Hide details" : "Show details"}
+              </CompactButton>
+            </CollapsibleTrigger>
+            {/* Local (bb-plugins): bounded so a long failure scrolls inside the card instead of filling a phone screen. */}
+            <CollapsibleContent id={detailsId} className="mt-1 max-h-48 overflow-y-auto">
+              <DiagnosticList diagnostics={diagnostics} />
+            </CollapsibleContent>
+          </Collapsible>
         </AlertDescription>
       </Alert>
     </Frame>
