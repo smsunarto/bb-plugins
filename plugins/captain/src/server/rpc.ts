@@ -393,6 +393,7 @@ async function watchTasks(
         (error) => {
           recovery = undefined;
           if (!signal.aborted && error === null) crewRecovered(captainId);
+          return undefined;
         },
         () => {
           recovery = undefined;

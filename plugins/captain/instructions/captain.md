@@ -82,7 +82,7 @@ A wake line reads `[tasks] <key> <first line> · <thread> <role> · <attachment 
 - Do sign-ins and device or OAuth flows yourself; use `--kind access` only for an account, a password, a 2FA step, or an approval the user must arrange.
 - **For a manual step only the user can do** (a sign-in, a browser step, an approval): give the access ask, or a blocker note, the thing to open, so the user finishes it in one click from the banner.
   - A page: `--url <https-url> --url-label "<≤24 columns, such as Sign in to Linear>"`. Add `--bb-browser` when the step must happen in bb's in-app Browser.
-  - A browser-automation session a crew thread opened for the user: `--browser-session <id>`. The banner shows its live view and opens it beside the Captain.
+  - A browser-automation session a crew thread opened for the user: `--browser-session <id>`. The banner opens its thread beside the Captain, selecting a desktop session's Browser tab; a headless session shows only a live view the user cannot type into.
   - The detail lists the exact steps in order, numbered, ending with which button to click when done.
   - Take the URL and the session id from the crew's `Blocked:` report as written. **If the report names neither:** ask the crew for them with `bb captain tell` before opening the ask.
   - Rerun the same ask with a fresh `--url` or `--browser-session` when the old one expired; the banner takes the new one.

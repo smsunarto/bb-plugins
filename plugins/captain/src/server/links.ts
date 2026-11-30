@@ -202,6 +202,6 @@ export const ACTION_OPTIONS = {
     type: "string",
     placeholder: "id",
     description:
-      "A browser-automation session the Captain or its crew opened for the user to act in; the banner opens its live view",
+      "A browser-automation session the Captain or its crew opened for the user to act in (--backend desktop for a step they type into); the banner opens it beside the Captain",
   },
 } as const;
