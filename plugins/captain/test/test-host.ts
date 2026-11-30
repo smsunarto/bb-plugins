@@ -553,6 +553,8 @@ function createFakeHostState(options: FakeOptions, root: string) {
   const timelineHold: { gate: Promise<void> | null; onCall?: () => void } = { gate: null };
   /** Threads whose archive fails. */
   const archiveFails = new Set<string>();
+  /** Threads whose `threads.events.list` rejects. */
+  const eventsFail = new Set<string>();
   const threads = new Map<string, Thread>();
   /** `providers.models` calls, and how many of the next ones fail. */
   const providerModels = { calls: 0, fails: 0 };
@@ -651,6 +653,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
     pool,
     retryDecisions,
     events,
+    eventsFail,
     timelines,
     timelineCalls,
     timelineHold,
@@ -1358,6 +1361,7 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         order?: "asc" | "desc";
         limit?: string;
       }) => {
+        if (state.eventsFail.has(threadId)) throw new Error(`events of ${threadId} failed`);
         const rows = (state.events.get(threadId) ?? [])
           .map((event, index) =>
             Object.assign(
@@ -1594,6 +1598,7 @@ export async function captainHost(options: FakeOptions = {}) {
     pool: state.pool,
     retryDecisions: state.retryDecisions,
     events: state.events,
+    eventsFail: state.eventsFail,
     timelines: state.timelines,
     timelineCalls: state.timelineCalls,
     timelineHold: state.timelineHold,

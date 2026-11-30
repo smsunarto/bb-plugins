@@ -127,10 +127,7 @@ export async function runFallbacks(
           now,
         );
       } else {
-        deps.store.setAgyTurnJudged(member.thread.id, {
-          seenUpdatedAt: member.thread.updatedAt,
-          turnSeq: verdict.turnSeq,
-        });
+        deps.store.setAgyJudgedAt(member.thread.id, member.thread.updatedAt);
       }
       continue;
     }
@@ -277,10 +274,7 @@ function isCandidate(
   meta: CrewMetadata | null,
 ): boolean {
   if (!mayHaveHitLimit(thread)) return false;
-  if (
-    thread.status !== "error" &&
-    deps.store.agyTurnJudged(thread.id)?.seenUpdatedAt === thread.updatedAt
-  ) {
+  if (thread.status !== "error" && deps.store.agyJudgedAt(thread.id) === thread.updatedAt) {
     return false;
   }
   if (
@@ -305,8 +299,8 @@ function isCandidate(
 
 /**
  * `turnSeq` is the idle agy thread's last `turn/completed` seq, read for its
- * verdict: the turn a fallback holds, or the one judged not a quota turn.
- * Null for an errored thread or when no turn was read.
+ * verdict: the turn a fallback holds. Null for an errored thread or when no
+ * turn was read.
  */
 type Verdict = { kind: "fallback" | "no" | "wait"; turnSeq: number | null };
 
@@ -318,7 +312,7 @@ const verdict = (kind: Verdict["kind"], turnSeq: number | null = null): Verdict 
 /**
  * `fallback` for a rate limit bb will not retry itself, or for an idle agy
  * thread whose last turn ended on agy's quota notice; `no` for anything else,
- * judged once per errored thread update or idle agy turn; `wait` while
+ * judged once per thread update; `wait` while
  * provider-retry may still decide or while an unattached legacy thread waits
  * for its attach.
  */
@@ -408,16 +402,14 @@ export function endsOnAgyQuotaNotice(text: string): boolean {
   return last !== undefined && AGY_QUOTA_NOTICE.test(last.trim());
 }
 
-/** An idle agy thread's verdict: `fallback` once for a last turn that ended on the quota notice. */
+/** An idle agy thread's verdict: `fallback` when its last turn ended on the quota notice. */
 async function judgeAgyTurn(
   deps: CheckDeps,
   threadId: string,
   signal?: AbortSignal,
 ): Promise<Verdict> {
   const last = await lastAgyTurn(deps, threadId, signal);
-  const judgedNo = deps.store.agyTurnJudged(threadId)?.turnSeq;
-  const quota = last.quota && last.seq !== null && last.seq !== judgedNo;
-  return verdict(quota ? "fallback" : "no", last.seq);
+  return verdict(last.quota && last.seq !== null ? "fallback" : "no", last.seq);
 }
 
 /**

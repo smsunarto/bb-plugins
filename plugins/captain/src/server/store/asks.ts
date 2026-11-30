@@ -460,6 +460,10 @@ export function noticesTables(db: Database) {
           .run(key, at, at).changes === 1
       );
     },
+    /** Drop a notice, so its condition is seen and sent afresh. */
+    forgetNotice(key: string): void {
+      db.prepare("DELETE FROM notices WHERE key = ?").run(key);
+    },
     releaseNotice(key: string, claimedAt: number): void {
       db.prepare("UPDATE notices SET sent_at = NULL WHERE key = ? AND sent_at = ?").run(
         key,

@@ -17,12 +17,7 @@ import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, roleOfPreset } from "./roles.ts";
-import {
-  isNeverAttachedCrew,
-  RECONCILE_BUDGET_MS,
-  reconcileCrew,
-  SPAWN_SDK_DEADLINE_MS,
-} from "./spawn.ts";
+import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
 import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
@@ -200,7 +195,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       bb.events.on("thread.active", ({ thread }) => {
         rearm(thread.id);
         // A thread a fallback held as failed is running again.
-        deps.store.releaseFallbackHold(thread.id);
+        releaseHold(deps, thread.id);
       });
       bb.background.service("check", {
         async start(signal) {
@@ -275,11 +270,27 @@ async function readPassSnapshot(
   }
 }
 
+/** Per-read cap and concurrency of the hold checks, well inside the pass deadline. */
+const HOLD_READ_DEADLINE_MS = 3_000;
+const HOLD_READ_CONCURRENCY = 4;
+
+/**
+ * Drop a fallback's hold on a thread that ran again. A blocked fallback's row
+ * and wake notice go with it, so a later quota turn is judged and woken afresh.
+ */
+function releaseHold(deps: Pick<CheckDeps, "store">, threadId: string): void {
+  if (deps.store.releaseFallbackHold(threadId)) {
+    deps.store.forgetNotice(NOTICE.fallbackWake(threadId));
+  }
+}
+
 /**
  * Release the fallback hold of each held thread that ran again: one now
  * running, or one with a `turn/started` after the held turn. A mark-read, pin
  * or rename moves `updatedAt` but starts no turn, so the hold stays; events
- * are read only after `updatedAt` moved since the last check.
+ * are read only after `updatedAt` moved since the last check. A read that
+ * fails or runs out its deadline keeps that hold until the next pass and
+ * never costs the rest of the pass.
  */
 async function releaseFallbackHolds(
   deps: CheckDeps,
@@ -287,33 +298,44 @@ async function releaseFallbackHolds(
   signal: AbortSignal,
 ): Promise<void> {
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const toRead: { thread: ListedThread; heldSeq: number }[] = [];
   for (const fallback of deps.store.heldFallbacks([...byId.keys()])) {
     const thread = byId.get(fallback.failedThreadId);
     if (thread === undefined || fallback.heldSeq === null) continue;
-    if (thread.status !== "idle") {
-      deps.store.releaseFallbackHold(thread.id);
-      continue;
-    }
-    if (fallback.heldCheckedAt === thread.updatedAt) continue;
-    const [started] = await withDeadline(
-      (sig) =>
-        deps.bb.sdk.threads.events.list({
-          threadId: thread.id,
-          types: ["turn/started"],
-          order: "desc",
-          limit: "1",
-          signal: sig,
-        }),
-      SPAWN_SDK_DEADLINE_MS,
-      signal,
-    );
-    signal.throwIfAborted();
-    if (started !== undefined && started.seq > fallback.heldSeq) {
-      deps.store.releaseFallbackHold(thread.id);
-    } else {
-      deps.store.setFallbackHoldChecked(thread.id, thread.updatedAt);
+    if (thread.status !== "idle") releaseHold(deps, thread.id);
+    else if (fallback.heldCheckedAt !== thread.updatedAt) {
+      toRead.push({ thread, heldSeq: fallback.heldSeq });
     }
   }
+  await mapLimit(
+    toRead,
+    HOLD_READ_CONCURRENCY,
+    async ({ thread, heldSeq }) => {
+      try {
+        const [started] = await withDeadline(
+          (sig) =>
+            deps.bb.sdk.threads.events.list({
+              threadId: thread.id,
+              types: ["turn/started"],
+              order: "desc",
+              limit: "1",
+              signal: sig,
+            }),
+          HOLD_READ_DEADLINE_MS,
+          signal,
+        );
+        signal.throwIfAborted();
+        if (started !== undefined && started.seq > heldSeq) releaseHold(deps, thread.id);
+        else deps.store.setFallbackHoldChecked(thread.id, thread.updatedAt);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        deps.bb.log.warn(
+          `fallback hold on ${thread.id} not checked, next pass retries: ${(error as Error).message}`,
+        );
+      }
+    },
+    signal,
+  );
 }
 
 function collectStalls(

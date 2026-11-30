@@ -377,12 +377,10 @@ export function ensureUnnumberedTables(db: Database): void {
     }
   }
   // One row per idle agy crew thread judged not to be a quota turn: the
-  // `updatedAt` it was read at, so a pass reads again only after a change, and
-  // the last `turn/completed` seq judged, so a verdict belongs to a turn.
-  db.exec(`CREATE TABLE IF NOT EXISTS agy_turns_judged (
+  // `updatedAt` it was read at, so a pass reads it again only after a change.
+  db.exec(`CREATE TABLE IF NOT EXISTS agy_idle_judged (
     thread_id TEXT PRIMARY KEY CHECK (thread_id GLOB 'thr_*'),
-    seen_updated_at INTEGER NOT NULL,
-    turn_seq INTEGER
+    seen_updated_at INTEGER NOT NULL
   )`);
   const crewColumns = db.prepare<[], { name: string }>("PRAGMA table_info(crew_roles)").all();
   if (!crewColumns.some(({ name }) => name === "attached_at")) {

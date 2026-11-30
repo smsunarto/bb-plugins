@@ -49,9 +49,6 @@ export type Fallback = {
   heldCheckedAt: number | null;
 };
 
-/** An idle agy crew thread judged not to be a quota turn. */
-export type AgyTurnJudged = { seenUpdatedAt: number; turnSeq: number | null };
-
 /** The fixed instructions a thread's session holds, as `configure` rendered them. */
 export type Served = {
   threadId: string;
@@ -433,11 +430,25 @@ export function fallbacksAndServedTables(db: Database) {
         .all(...threadIds)
         .flatMap((row) => toFallback(row) ?? []);
     },
-    /** The thread ran again: it no longer reads as failed. */
-    releaseFallbackHold(threadId: string): void {
-      db.prepare(
-        "UPDATE fallbacks SET held_seq = NULL WHERE failed_thread_id = ? AND held_seq IS NOT NULL",
-      ).run(threadId);
+    /**
+     * The thread ran again: it no longer reads as failed. A blocked fallback
+     * (no rung was left) is closed, so a later quota turn is judged afresh and
+     * gets its own wake: true then. A restart's row only drops the hold.
+     */
+    releaseFallbackHold(threadId: string): boolean {
+      const closed =
+        db
+          .prepare(
+            `DELETE FROM fallbacks
+             WHERE failed_thread_id = ? AND held_seq IS NOT NULL AND to_rung IS NULL`,
+          )
+          .run(threadId).changes > 0;
+      if (!closed) {
+        db.prepare(
+          "UPDATE fallbacks SET held_seq = NULL WHERE failed_thread_id = ? AND held_seq IS NOT NULL",
+        ).run(threadId);
+      }
+      return closed;
     },
     setFallbackHoldChecked(threadId: string, updatedAt: number): void {
       db.prepare("UPDATE fallbacks SET held_checked_at = ? WHERE failed_thread_id = ?").run(
@@ -445,22 +456,21 @@ export function fallbacksAndServedTables(db: Database) {
         threadId,
       );
     },
-    agyTurnJudged(threadId: string): AgyTurnJudged | null {
-      const row = db
-        .prepare<[string], { seen_updated_at: number; turn_seq: number | null }>(
-          "SELECT seen_updated_at, turn_seq FROM agy_turns_judged WHERE thread_id = ?",
-        )
-        .get(threadId);
-      return row === undefined
-        ? null
-        : { seenUpdatedAt: row.seen_updated_at, turnSeq: row.turn_seq };
+    /** The `updatedAt` an idle agy crew thread was last judged not a quota turn at. */
+    agyJudgedAt(threadId: string): number | null {
+      return (
+        db
+          .prepare<[string], { seen_updated_at: number }>(
+            "SELECT seen_updated_at FROM agy_idle_judged WHERE thread_id = ?",
+          )
+          .get(threadId)?.seen_updated_at ?? null
+      );
     },
-    setAgyTurnJudged(threadId: string, judged: AgyTurnJudged): void {
+    setAgyJudgedAt(threadId: string, updatedAt: number): void {
       db.prepare(
-        `INSERT INTO agy_turns_judged (thread_id, seen_updated_at, turn_seq) VALUES (?, ?, ?)
-         ON CONFLICT (thread_id) DO UPDATE SET
-           seen_updated_at = excluded.seen_updated_at, turn_seq = excluded.turn_seq`,
-      ).run(threadId, judged.seenUpdatedAt, judged.turnSeq);
+        `INSERT INTO agy_idle_judged (thread_id, seen_updated_at) VALUES (?, ?)
+         ON CONFLICT (thread_id) DO UPDATE SET seen_updated_at = excluded.seen_updated_at`,
+      ).run(threadId, updatedAt);
     },
     /** A Captain's fallbacks whose wake has not been sent, oldest first. */
     openFallbacks(captainId: string): Fallback[] {

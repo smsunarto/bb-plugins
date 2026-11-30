@@ -1459,6 +1459,8 @@ async function agyQuotaIdle(
     /** A later turn's last message, or null for a later turn with no item. */
     laterTurn?: string | null;
     pendingInteraction?: boolean;
+    /** Tasks keeps refusing the attach, so the thread stays never-attached crew. */
+    unattached?: boolean;
   } = {},
 ) {
   const setup = await ladderHost(ALL_READY);
@@ -1467,8 +1469,9 @@ async function agyQuotaIdle(
     role: "implement",
     rungs: [{ ...AGY, providerId: options.providerId ?? AGY.providerId }, CODEX],
   });
-  const started = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-  const failed = String(json(started.stdout).results[0]?.["thread"]);
+  if (options.unattached === true) host.tasks.failing.add("taskThreadsAttach");
+  await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+  const failed = [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
   if (options.reported === true) host.report("BBPLUGINS-1", failed);
   host.setNow(host.now() + 1_000);
   host.events.set(failed, [
@@ -1563,7 +1566,8 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
 
     runAgain(host, failed, "da6422a8c2-t9", "Picked the task back up after the reset.");
     await host.server.check.pass();
-    expect(host.server.store.fallback(failed)?.heldSeq).toBeNull();
+    // The blocked fallback closed with the hold: a later quota turn is judged afresh.
+    expect(host.server.store.fallback(failed)).toBeNull();
     host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
     await host.server.check.pass();
 
@@ -1610,22 +1614,85 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     }
   });
 
-  test("a judged idle thread is read again only after updatedAt moves, and keeps one memo row", async () => {
-    const { host, failed } = await agyQuotaIdle(ALL_READY, { lastText: "Reporting now." });
+  test("a held thread runs again into another quota: its own Blocked wake, and no stall wake", async () => {
+    const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
     await host.server.check.pass();
-    const judged = host.server.store.agyTurnJudged(failed);
-    expect(judged).toEqual({ seenUpdatedAt: host.now(), turnSeq: expect.any(Number) });
+
+    runAgain(host, failed, "da6422a8c2-t9", AGY_QUOTA_TEXT);
+    await host.server.check.pass();
+    host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
+    await host.server.check.pass();
+    await host.server.check.pass();
+
+    expect(crewSpawns(host)).toHaveLength(1);
+    expect(host.server.store.fallback(failed)?.heldSeq).not.toBeNull();
+    const blocked = new RegExp(`^\\[captain\\] Blocked: BBPLUGINS-1 Implement ${failed}`, "u");
+    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+      expect.stringMatching(blocked),
+      expect.stringMatching(blocked),
+    ]);
+  });
+
+  test("a never-attached held thread is not reused: dispatch starts a fresh one", async () => {
+    const { host, as, captainId, failed } = await agyQuotaIdle(CODEX_OUT, { unattached: true });
+    await host.server.check.pass();
+    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+      expect.stringContaining(`Blocked: BBPLUGINS-1 Implement ${failed}`),
+    ]);
+    expect(host.tasks.taskThreads.some((row) => row.threadId === failed)).toBe(false);
+
+    await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+
+    expect(crewSpawns(host)).toHaveLength(2);
+    const fresh = [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew"));
+    expect(fresh).not.toBe(failed);
+  });
+
+  test("a hold check whose events read fails costs only that hold: another thread's stall still wakes", async () => {
+    const { host, as, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
+    await host.server.check.pass();
+    host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
+    await as(["dispatch", "BBPLUGINS-2", "--role", "Implement", "--json"]);
+    const second = [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
+    host.setNow(host.now() + 1_000);
+    host.events.set(second, turnEvents("db0000000-t1", "Still on it.", host.now()));
+    host.updateThread(second, { status: "idle", updatedAt: host.now() });
+    // A mark-read moves the held thread's updatedAt, so the pass reads its events, which fail.
+    host.updateThread(failed, { status: "idle", updatedAt: host.now() });
+    host.eventsFail.add(failed);
+    host.sent.length = 0;
 
     await host.server.check.pass();
-    expect(host.server.store.agyTurnJudged(failed)).toEqual(judged);
+    host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
+    await host.server.check.pass();
+
+    const wakes = toCaptain(host, captainId).map((message) => message.text);
+    expect(wakes).toEqual([
+      expect.stringContaining(`stalled, no report since it fell due: BBPLUGINS-2 ${second}`),
+    ]);
+    expect(wakes[0]).not.toContain(failed);
+    expect(host.server.store.fallback(failed)?.heldSeq).not.toBeNull();
+    expect(
+      host.logs().some((entry) => entry.message.includes(`fallback hold on ${failed} not checked`)),
+    ).toBe(true);
+  });
+
+  test("a judged idle thread costs no events read until its updatedAt moves", async () => {
+    const { host, failed } = await agyQuotaIdle(ALL_READY, { lastText: "Reporting now." });
+    const readFailed = () =>
+      host.logs().filter((entry) => entry.message.includes(`events of ${failed} failed`)).length;
+    await host.server.check.pass();
+    expect(host.server.store.agyJudgedAt(failed)).toBe(host.now());
+
+    // Any events read now fails and is logged; an unchanged thread must not read.
+    host.eventsFail.add(failed);
+    await host.server.check.pass();
+    expect(readFailed()).toBe(0);
 
     host.setNow(host.now() + 1_000);
     host.updateThread(failed, { status: "idle", updatedAt: host.now() });
     await host.server.check.pass();
-    expect(host.server.store.agyTurnJudged(failed)).toEqual({
-      seenUpdatedAt: host.now(),
-      turnSeq: judged?.turnSeq,
-    });
+    expect(readFailed()).toBe(1);
     expect(crewSpawns(host)).toHaveLength(1);
   });
 });
