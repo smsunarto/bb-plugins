@@ -39,8 +39,8 @@
   visibility: visible;
 }
 .monokai-project-clear:focus-visible {
-  outline: 1px solid var(--ring);
-  outline-offset: 1px;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .monokai-project-clear:disabled {
   pointer-events: none;
@@ -65,6 +65,8 @@
   }
   .monokai-project-clear > svg:last-child {
     visibility: visible;
+    width: 20px;
+    height: 20px;
   }
 }
 

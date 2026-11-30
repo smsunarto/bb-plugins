@@ -76,7 +76,7 @@ describe("bb Monokai surface palette", () => {
 
   test("styles conversation links as accent text with T3's dotted hover underline", () => {
     expect(theme).toContain(
-      ".dark [data-message-column] [data-markdown-preview] a.underline,\n.dark .bb-markdown-prose a {\n  color: var(--primary);\n  text-decoration-line: none;\n}",
+      ".dark [data-message-column] [data-markdown-preview] a.underline,\n.dark .bb-markdown-prose a {\n  color: var(--primary);\n  text-decoration-line: none;\n  background-image: radial-gradient(\n    circle,\n    color-mix(in oklab, currentcolor 40%, transparent) 0.75px,",
     );
     expect(theme).toContain(
       "@media (hover: hover) {\n  .dark [data-message-column] [data-markdown-preview] a.underline:hover,\n  .dark .bb-markdown-prose a:hover {\n    background-image: radial-gradient(circle, currentcolor 0.75px, transparent 1px);",
@@ -388,16 +388,16 @@ describe("bb Monokai contract audit", () => {
     // Desktop hides both shell halftone pseudos with no dead zone above 767px
     // so only #root-compose-main-panel draws them.
     expect(theme).toContain(
-      "@media (width > 767px) {\n  .dark[data-monokai-home] [data-app-content-shell]::before,\n  .dark[data-monokai-home] [data-app-content-shell]::after {\n    display: none;",
+      '@media (width > 767px) {\n  .dark[data-monokai-home] [data-sidebar="inset"]::before,\n  .dark[data-monokai-home] [data-sidebar="inset"]::after {\n    display: none;',
     );
     // The halftone starts below the macOS title bar, which bb tints translucent.
     expect(theme).toContain(
-      "[data-app-content-shell]::after {\n  position: absolute;\n  inset: var(--bb-window-frame-top, 0px) 0 0;",
+      '[data-sidebar="inset"]::after {\n  position: absolute;\n  inset: var(--bb-window-frame-top, 0px) 0 0;',
     );
-    // Phones paint it from the content shell, which spans the status bar's
+    // Phones paint it from the inset page, which spans the status bar's
     // safe area; wider layouts keep it on the panel.
     expect(theme).toContain(
-      "@media (max-width: 767px) {\n  .dark[data-monokai-home] [data-app-content-shell] {\n    isolation: isolate;",
+      '@media (max-width: 767px) {\n  .dark[data-monokai-home] [data-sidebar="inset"] {\n    isolation: isolate;',
     );
     expect(theme).toContain(
       ".dark #root-compose-main-panel::before,\n  .dark #root-compose-main-panel::after {\n    display: none;",
@@ -407,6 +407,37 @@ describe("bb Monokai contract audit", () => {
     expect(
       halftone.slice(0, halftone.indexOf("\n}\n\n.dark #root-compose-main-panel::after")),
     ).not.toMatch(/animation|transition/);
+  });
+
+  test("never paints the halftone and the phone sidebar toggle copy on one pseudo-element host", () => {
+    // Both jobs need ::before and ::after. Sharing a host merged their
+    // declarations: the toggle wore the dither's masks and the dither vanished.
+    const host = (selector: string): string[] =>
+      selector
+        .split(",")
+        .filter((part) => /::(before|after)\s*$/.test(part))
+        .map((part) =>
+          part
+            .replace(/::(before|after)\s*$/, "")
+            .replace(/\[data-testid="app-layout-content-shell"\]/g, "[data-app-content-shell]")
+            .replace(/\.dark(\[[^\]]+\]|:not\([^)]*\))*/g, "")
+            .replace(/\[data-sidebar="inset"\] > /g, "")
+            .trim(),
+        );
+    const rules = styleRules(theme);
+    const halftone = new Set(
+      rules
+        .filter(({ body }) => body.includes("--bb-monokai-halftone"))
+        .flatMap((r) => host(r.selector)),
+    );
+    const toggle = new Set(
+      rules
+        .filter(({ selector }) => selector.includes('[data-testid="app-layout-content-shell"]::'))
+        .flatMap((r) => host(r.selector)),
+    );
+    expect(halftone.size).toBeGreaterThan(0);
+    expect(toggle.size).toBeGreaterThan(0);
+    expect([...halftone].filter((h) => toggle.has(h))).toEqual([]);
   });
 
   test("moves the outer sidebars on Capy's timing, desktop only", () => {
@@ -617,9 +648,10 @@ describe("bb Monokai contract audit", () => {
         expect(allowedComposerSelectors.has(normalizedSelector)).toBe(true);
       }
     }
-    // Keep total `*=` substring selectors at or below the pre-BBP-133 baseline (37).
+    // Keep total `*=` substring selectors at or below the pre-BBP-133 baseline
+    // (37), plus one: scrollers that draw their own mask keep it.
     const substringCount = (theme.replace(/\/\*[\s\S]*?\*\//g, "").match(/\*=/g) ?? []).length;
-    expect(substringCount).toBeLessThanOrEqual(37);
+    expect(substringCount).toBeLessThanOrEqual(38);
   });
 
   test("collapses empty phone sidebar top reserve rows only on coarse pointers while keeping header slots at chrome-row height", () => {
