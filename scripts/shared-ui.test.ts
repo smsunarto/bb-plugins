@@ -87,6 +87,27 @@ test("shared selectors match their content fingerprint", () => {
   expect(darkRule!.body).toContain(`--bb-banner-hover-primary-bg: ${BANNER_HOVER.darkPrimaryBg};`);
 });
 
+/** The index just past the `}` that closes the block whose `{` follows `from`. */
+function blockEnd(source: string, from: number) {
+  let depth = 0;
+  for (let i = source.indexOf("{", from); i !== -1 && i < source.length; i++) {
+    if (source[i] === "{") depth++;
+    else if (source[i] === "}" && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+const pressVariants = [
+  "default",
+  "destructive",
+  "outline",
+  "ghost",
+  "secondary",
+  "plain",
+  "link",
+  "danger",
+] as const satisfies readonly (keyof typeof styles)[];
+
 test("each button variant has a coarse-pointer press that outranks its hover", () => {
   const source = readFileSync("packages/ui/src/controls.css", "utf8").replace(
     /\/\*[\s\S]*?\*\//g,
@@ -94,16 +115,22 @@ test("each button variant has a coarse-pointer press that outranks its hover", (
   );
   const start = source.indexOf("@media (pointer: coarse) {");
   expect(start, "coarse press block").toBeGreaterThan(-1);
-  const end = source.indexOf("\n  }\n", start);
+  const end = blockEnd(source, start);
+  expect(end, "coarse press block closes").toBeGreaterThan(start);
   const block = source.slice(start, end);
-  const components = source.slice(0, source.indexOf("@layer utilities"));
+  const layerEnd = source.indexOf("@layer utilities");
   // Inside @layer components, after every hover and open rule it has to beat on source order.
-  expect(start).toBeLessThan(components.length);
+  expect(end).toBeLessThan(layerEnd);
   // Rules under (hover: hover) never match where a finger is the only pointer.
-  const later = components.slice(end).replace(/@media \(hover: hover\) \{[\s\S]*?\n  \}\n/g, "");
-  const variants = ["default", "destructive", "outline", "ghost", "secondary", "plain", "link"];
-  for (const variant of [...variants, "danger"] as const) {
-    const name = styles[variant as keyof typeof styles];
+  let later = source.slice(end, layerEnd);
+  for (let at = later.indexOf("@media (hover: hover)"); at !== -1;) {
+    const close = blockEnd(later, at);
+    expect(close).toBeGreaterThan(at);
+    later = later.slice(0, at) + later.slice(close);
+    at = later.indexOf("@media (hover: hover)");
+  }
+  for (const variant of pressVariants) {
+    const name = styles[variant];
     expect(block, variant).toContain(`.${name}:active`);
     // A hover rule for the same variant later in the layer would win on source order.
     expect(later, `${variant} hover after its press`).not.toMatch(
