@@ -1,9 +1,27 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 
 const theme = await readFile(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");
+// The tsconfig types only bun:test, so name the one Bun global this file uses.
+const { Bun: bun } = globalThis as unknown as {
+  Bun: { Transpiler: new (options: { loader: "ts" }) => { transformSync(code: string): string } };
+};
+const layoutScript = new bun.Transpiler({ loader: "ts" }).transformSync(
+  await readFile(new URL("../app/new-thread-layout.ts", import.meta.url), "utf8"),
+);
 let browser: Browser;
+
+/** Load bb's markup and the theme, then run the plugin's content script on it. */
+async function renderHome(page: Page, markup: string, css = theme) {
+  await page.setContent(markup);
+  await page.addStyleTag({ content: css });
+  await page.evaluate(async (code) => {
+    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    const { mountNewThreadLayout } = await import(url);
+    mountNewThreadLayout({ signal: new AbortController().signal });
+  }, layoutScript);
+}
 
 beforeAll(async () => {
   browser = await chromium.launch();
@@ -35,8 +53,19 @@ function homeMarkup(
       [data-test-pane] { height: 100vh; display: flex; flex-direction: column; }
       .column { display: flex; flex-direction: column; }
       .page { container: page / inline-size; }
-      .desktop-viewport { overflow-y: auto; flex: 1; }
-      .desktop-home { padding: 56px 16px 16px; }
+      /* bb's Tailwind utilities sit in a cascade layer under the theme. */
+      @layer utilities {
+        .desktop-viewport { min-height: 0; flex: 1; overflow-y: auto; }
+        .desktop-home {
+          display: flex;
+          flex-direction: column;
+          width: 100%;
+          max-width: 760px;
+          margin-inline: auto;
+          padding: 8px 16px 16px;
+        }
+        .desktop-home [data-testid="plugin-homepage-sections"] { margin-top: 24px; }
+      }
       .compact-home { position: relative; flex: 1; min-height: 0; }
       .compact-viewport { position: absolute; inset: 56px 0 0; overflow-y: auto; }
       .compact-composer { position: absolute; inset: auto 0 0; }
@@ -51,12 +80,13 @@ function homeMarkup(
   `;
 }
 
-// Mirror the two BB 0.50 DOM layouts that the theme rules select.
+// Mirror the two BB 0.50 RootComposeHome layouts, unlabelled wrappers included;
+// renderHome() runs the content script that marks the desktop wrapper.
 function desktopHome(composer: string, sections: string) {
   return `
     <div class="desktop-viewport">
-      <div class="page" data-monokai-compose-viewport>
-        <div class="column desktop-home" data-testid="root-compose-compact-home">
+      <div class="page">
+        <div class="desktop-home" data-testid="root-compose-compact-home">
           ${composer}
           ${sections}
         </div>
@@ -94,19 +124,25 @@ for (const [width, height] of [
     test(`centers the composer at ${width}×${height} ${withHeading ? "with" : "without"} a heading`, async () => {
       const page = await browser.newPage({ viewport: { width, height } });
       try {
-        await page.setContent(homeMarkup(false, withHeading));
-        await page.addStyleTag({ content: theme });
+        await renderHome(page, homeMarkup(false, withHeading));
 
-        const sections = await page.getByTestId("plugin-homepage-sections").boundingBox();
+        const heading = withHeading
+          ? await page.getByRole("heading", { name: "Start a thread" }).boundingBox()
+          : null;
+        const hint = withHeading
+          ? await page.getByText("Choose what to work on.").boundingBox()
+          : null;
         const composer = await page.getByTestId("root-compose-compact-composer").boundingBox();
-        if (!composer || !sections) throw new Error("Missing new-thread layout");
+        if (!composer || (withHeading && (!heading || !hint))) {
+          throw new Error("Missing new-thread layout");
+        }
         const composerBottom = composer.y + composer.height;
-        const groupStart = withHeading ? sections.y : composer.y;
+        const groupStart = heading?.y ?? composer.y;
 
         expect(groupStart).toBeGreaterThanOrEqual(0);
         expect(composerBottom).toBeLessThanOrEqual(height);
         expect((groupStart + composerBottom) / 2).toBeCloseTo(height / 2, 0);
-        if (withHeading) expect(composer.y - (sections.y + sections.height)).toBeCloseTo(0, 0);
+        if (hint) expect(composer.y - (hint.y + hint.height)).toBeCloseTo(16, 0);
       } finally {
         await page.close();
       }
@@ -117,8 +153,7 @@ for (const [width, height] of [
 test("centers the composer in a hosted pane without the root panel ID", async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   try {
-    await page.setContent(homeMarkup(false, true, { split: true }));
-    await page.addStyleTag({ content: theme });
+    await renderHome(page, homeMarkup(false, true, { split: true }));
     const heading = await page.getByRole("heading", { name: "Start a thread" }).boundingBox();
     const composer = await page.getByTestId("root-compose-compact-composer").boundingBox();
     if (!heading || !composer) throw new Error("Missing split-pane composer group");
@@ -137,17 +172,17 @@ for (const { width, height, topInset } of [
       test(`keeps the phone composer at the bottom at ${width}×${height}, ${insets ? "with" : "without"} insets, keyboard ${keyboard ? "open" : "closed"}`, async () => {
         const page = await browser.newPage({ viewport: { width, height } });
         try {
-          await page.setContent(homeMarkup(true, true, { recentCount: 18 }));
           const bottom = height - (keyboard ? 364 : insets ? 34 : 0);
           const top = insets ? topInset : 0;
-          await page.addStyleTag({
-            content:
-              `
-              [data-test-pane] { height: ${bottom}px; padding-top: ${top}px; }
-              [data-testid="plugin-homepage-sections"] { margin-top: 24px; }
-              [data-promptbox-editor-scroll] { max-height: 72px; overflow-y: auto; }
-              ` + theme,
-          });
+          await renderHome(
+            page,
+            homeMarkup(true, true, { recentCount: 18 }),
+            `
+            [data-test-pane] { height: ${bottom}px; padding-top: ${top}px; }
+            [data-testid="plugin-homepage-sections"] { margin-top: 24px; }
+            [data-promptbox-editor-scroll] { max-height: 72px; overflow-y: auto; }
+            ` + theme,
+          );
           const composer = page.getByTestId("root-compose-compact-composer");
           await composer.evaluate((element) => {
             element.innerHTML = `
