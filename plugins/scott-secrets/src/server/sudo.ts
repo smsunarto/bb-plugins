@@ -126,22 +126,24 @@ export async function runSudo(
     host: target.hostName,
     purpose: request.purpose,
     cacheMinutes,
+    previousPasswordRejected: ctx.sudoRejected.delete(target.threadId),
   };
   const answer = await ctx.bb.ui.requestInput(
     {
       threadId: target.threadId,
       rendererId: SUDO_REQUEST_RENDERER,
-      title: "Run with sudo",
+      title: clamp(`Run with sudo: ${shown}`, LABEL_MAX),
       payload,
       presentation: {
         label: {
           pending: clamp(`Requesting sudo: ${shown}`, LABEL_MAX),
-          completed: clamp(`Approved sudo: ${shown}`, LABEL_MAX),
+          completed: clamp(`Sudo password submitted: ${shown}`, LABEL_MAX),
         },
       },
-      // The command only; the submitted value holds the password.
+      // The command only; the submitted value holds the password. The record
+      // says "submitted", not "approved": sudo checks the password afterwards.
       describeSubmission: () => ({
-        title: clamp(`Approved sudo: ${shown}`, 160),
+        title: clamp(`Sudo password submitted: ${shown}`, 160),
         detail: [`\`${clamp(shown, 2000)}\``, `in \`${target.cwd}\` on ${target.hostName}`].join(
           "\n\n",
         ),
@@ -156,7 +158,9 @@ export async function runSudo(
   if (!parsed.success) cliError("The sudo approval was malformed.", "unexpected_sudo_response");
   // A rejected password is never retried, so a stale one cannot walk the
   // account into a faillock lockout.
-  return finish(await runOnHost(ctx, target, request, cacheMinutes, parsed.data.password));
+  const result = await runOnHost(ctx, target, request, cacheMinutes, parsed.data.password);
+  if (result.outcome === "auth_failed") ctx.sudoRejected.add(target.threadId);
+  return finish(result);
 }
 
 export async function forgetSudo(

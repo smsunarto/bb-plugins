@@ -11,6 +11,8 @@ export interface ServerContext {
   bb: BbPluginApi;
   host: ExperimentalHostClient<typeof hostContract>;
   sudoCacheMinutes(): Promise<number>;
+  /** Threads whose last typed sudo password was rejected; the next form says so once. */
+  sudoRejected: Set<string>;
 }
 
 export function cliError(message: string, code: string, hint?: string): never {
