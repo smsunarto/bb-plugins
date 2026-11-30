@@ -20,6 +20,8 @@ import { Label } from "@bb-plugins/ui/label";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Switch } from "@bb-plugins/ui/switch";
 import { Textarea } from "@bb-plugins/ui/textarea";
+import { BlockedAlert } from "../../app/blocked-alert.tsx";
+import { blockOf, failureText, isReadOnlyRefusal, type Block } from "../../shared/block.ts";
 import { queryClient } from "../../app/query.ts";
 import { queryKey, useRpcQuery } from "../../app/rpc.ts";
 import type { CatalogChange, CatalogListing } from "../contract.ts";
@@ -78,7 +80,10 @@ function Overview({ listing }: { listing: CatalogListing }) {
           </AlertDescription>
         </Alert>
       )}
-      {listing.published === null ? (
+      {listing.blocked !== undefined && (
+        <BlockedAlert reason={listing.blocked} readOnly={listing.readOnly === true} />
+      )}
+      {listing.blocked !== undefined ? null : listing.published === null ? (
         <Alert variant="warning" role="none">
           <AlertDescription>
             Not published since bb started. Publishing runs at startup and after each change.
@@ -171,7 +176,11 @@ function useOpenFile(selection: CatalogSelection) {
     if (updatesDocHeader) setSaving(key, "meta");
     const result = await change
       .mutateAsync(op)
-      .catch(() => null)
+      .catch((error: unknown) => {
+        // The store refuses edits: show what is stored, not an edit that never landed.
+        if (isReadOnlyRefusal(error)) updateDraft(key, () => undefined);
+        return null;
+      })
       .finally(() => {
         if (updatesDocHeader) setSaving(key, undefined);
       });
@@ -242,11 +251,12 @@ function EditorHeader(props: {
   open: OpenFile;
   editable: boolean;
   canSave: boolean;
+  readOnly: boolean;
   onSubmit: () => void;
 }) {
-  const { subject, facts: f, open, editable, canSave, onSubmit } = props;
+  const { subject, facts: f, open, editable, canSave, readOnly, onSubmit } = props;
   const [renaming, setRenaming] = useState(false);
-  const busy = open.change.isPending;
+  const { isPending } = open.change;
   return (
     <header className="pe-editor-head">
       <div className="pe-head-title">
@@ -262,6 +272,7 @@ function EditorHeader(props: {
                 variant="link"
                 size="sm"
                 className="h-auto p-0 text-xs"
+                disabled={readOnly}
                 onClick={() => setRenaming(true)}
               >
                 Rename
@@ -274,7 +285,7 @@ function EditorHeader(props: {
         <Label className="inline-flex cursor-pointer items-center gap-2 font-normal">
           <Switch
             checked={f.enabled}
-            disabled={busy}
+            disabled={isPending || readOnly}
             aria-label={`${f.name} on`}
             onCheckedChange={(next) => void open.run(f.toggle(next))}
           />
@@ -286,7 +297,7 @@ function EditorHeader(props: {
               type="button"
               variant="outline"
               size="sm"
-              disabled={open.draft === undefined || busy}
+              disabled={open.draft === undefined || isPending}
               onClick={() => updateDraft(open.key, () => undefined)}
             >
               Revert
@@ -294,11 +305,11 @@ function EditorHeader(props: {
             <Button
               type="button"
               size="sm"
-              disabled={!canSave || busy}
+              disabled={!canSave || isPending || readOnly}
               aria-keyshortcuts="Control+S Meta+S"
               onClick={onSubmit}
             >
-              {busy && isSave(open.change.variables?.op) ? "Saving…" : "Save"}
+              {isPending && isSave(open.change.variables?.op) ? "Saving…" : "Save"}
             </Button>
           </>
         )}
@@ -342,7 +353,8 @@ function ConfirmButton(props: {
   );
 }
 
-function DocToolbar({ doc, open, moved }: { doc: Doc; open: OpenFile; moved: boolean }) {
+function DocToolbar(props: { doc: Doc; open: OpenFile; moved: boolean; readOnly: boolean }) {
+  const { doc, open, moved, readOnly } = props;
   const go = useGo();
   return (
     <div className="pe-toolbar">
@@ -350,7 +362,7 @@ function DocToolbar({ doc, open, moved }: { doc: Doc; open: OpenFile; moved: boo
         label="Delete doc"
         confirm="Delete doc"
         description={`${doc.name} moves to Recently deleted, where you can restore it.`}
-        disabled={open.change.isPending || moved}
+        disabled={open.change.isPending || moved || readOnly}
         onConfirm={async () => {
           const done = await open.run({ op: "deleteDoc", id: doc.id, expectedSha256: doc.sha256 });
           if (done?.outcome !== "saved") return;
@@ -372,10 +384,11 @@ function SkillToolbar(props: {
   open: OpenFile;
   file: LoadedFile;
   moved: boolean;
+  readOnly: boolean;
 }) {
-  const { skill, path, open, file, moved } = props;
+  const { skill, path, open, file, moved, readOnly } = props;
   const go = useGo();
-  const busy = open.change.isPending;
+  const busy = open.change.isPending || readOnly;
   const isNewFile = file.sha256 === null && !moved;
   const deleteFile = async (expectedSha256: string) => {
     const done = await open.run({ op: "deleteFile", skill: skill.name, path, expectedSha256 });
@@ -399,7 +412,11 @@ function SkillToolbar(props: {
   };
   return (
     <div className="pe-toolbar">
-      <NewFileForm skill={skill} onCreate={(next) => go({ skill: skill.name, path: next })} />
+      <NewFileForm
+        skill={skill}
+        disabled={readOnly}
+        onCreate={(next) => go({ skill: skill.name, path: next })}
+      />
       {path !== "SKILL.md" && file.sha256 !== null && (
         <ConfirmButton
           label="Delete file"
@@ -545,7 +562,7 @@ function ResultNotices(props: {
       )}
       {change.isError && (
         <Alert variant="destructive" role="alert">
-          <AlertDescription>{change.error.message}</AlertDescription>
+          <AlertDescription>{failureText(change.error)}</AlertDescription>
         </Alert>
       )}
       {result?.outcome === "saved" && fresh && (
@@ -575,13 +592,15 @@ function TextEditor(props: {
   markdown: boolean;
   label: string;
   value: string;
+  readOnly: boolean;
   onChange: (text: string) => void;
   onSave: () => void;
 }) {
-  const { markdown, label, value, onChange, onSave } = props;
+  const { markdown, label, value, readOnly, onChange, onSave } = props;
   return markdown ? (
     <MarkdownEditor
       className="pe-textarea"
+      readOnly={readOnly}
       aria-label={label}
       aria-keyshortcuts="Control+S Meta+S"
       value={value}
@@ -591,6 +610,7 @@ function TextEditor(props: {
   ) : (
     <Textarea
       className="pe-textarea"
+      readOnly={readOnly}
       aria-label={label}
       aria-keyshortcuts="Control+S Meta+S"
       spellCheck={false}
@@ -606,8 +626,14 @@ function TextEditor(props: {
   );
 }
 
-function LoadedEditor(props: { subject: EditorSubject; open: OpenFile; file: LoadedFile }) {
-  const { subject, open, file } = props;
+function LoadedEditor(props: {
+  subject: EditorSubject;
+  open: OpenFile;
+  file: LoadedFile;
+  block: Block;
+}) {
+  const { subject, open, file, block } = props;
+  const readOnly = block.readOnly === true;
   const f = facts(subject);
   const { draft, key } = open;
   const editable = file.content !== null;
@@ -645,7 +671,7 @@ function LoadedEditor(props: { subject: EditorSubject; open: OpenFile; file: Loa
     await open.refetch();
   };
   const submit = () => {
-    if (draft === undefined || moved || open.change.isPending || !editable) return;
+    if (draft === undefined || moved || open.change.isPending || !editable || readOnly) return;
     void save(draft.baseSha, draft.text);
   };
   const edit = (text: string) =>
@@ -666,10 +692,11 @@ function LoadedEditor(props: { subject: EditorSubject; open: OpenFile; file: Loa
         open={open}
         editable={editable}
         canSave={draft !== undefined && !moved}
+        readOnly={readOnly}
         onSubmit={submit}
       />
       {subject.kind === "doc" ? (
-        <DocToolbar doc={subject.doc} open={open} moved={moved} />
+        <DocToolbar doc={subject.doc} open={open} moved={moved} readOnly={readOnly} />
       ) : (
         <SkillToolbar
           skill={subject.skill}
@@ -677,8 +704,10 @@ function LoadedEditor(props: { subject: EditorSubject; open: OpenFile; file: Loa
           open={open}
           file={file}
           moved={moved}
+          readOnly={readOnly}
         />
       )}
+      {block.blocked !== undefined && <BlockedAlert reason={block.blocked} readOnly={readOnly} />}
       <StateNotices subject={subject} facts={f} file={file} moved={moved} />
       <ResultNotices
         open={open}
@@ -691,6 +720,7 @@ function LoadedEditor(props: { subject: EditorSubject; open: OpenFile; file: Loa
           markdown={f.markdown}
           label={f.title}
           value={value}
+          readOnly={readOnly}
           onChange={edit}
           onSave={submit}
         />
@@ -703,7 +733,7 @@ function LoadedEditor(props: { subject: EditorSubject; open: OpenFile; file: Loa
   );
 }
 
-function CatalogEditor({ subject }: { subject: EditorSubject }) {
+function CatalogEditor({ subject, block }: { subject: EditorSubject; block: Block }) {
   const open = useOpenFile(facts(subject).selection);
   if (open.loaded.isPending) return <EditorPlaceholder />;
   if (!open.loaded.data) {
@@ -715,14 +745,21 @@ function CatalogEditor({ subject }: { subject: EditorSubject }) {
       </div>
     );
   }
-  return <LoadedEditor subject={subject} open={open} file={open.loaded.data} />;
+  return <LoadedEditor subject={subject} open={open} file={open.loaded.data} block={block} />;
 }
 
-function NewFileForm({ skill, onCreate }: { skill: Skill; onCreate: (path: string) => void }) {
+function NewFileForm(props: { skill: Skill; disabled: boolean; onCreate: (path: string) => void }) {
+  const { skill, disabled, onCreate } = props;
   const [open, setOpen] = useState(false);
   if (!open) {
     return (
-      <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
         New file
       </Button>
     );
@@ -815,7 +852,11 @@ function CatalogPageBody({ subPath }: { subPath: string }) {
   if (selection !== null && "doc" in selection) {
     const doc = listing.data.docs.find((d) => d.id === selection.doc);
     body = doc ? (
-      <CatalogEditor key={draftKey(selection)} subject={{ kind: "doc", doc }} />
+      <CatalogEditor
+        key={draftKey(selection)}
+        subject={{ kind: "doc", doc }}
+        block={blockOf(listing.data)}
+      />
     ) : (
       <Missing what="This doc" />
     );
@@ -827,6 +868,7 @@ function CatalogPageBody({ subPath }: { subPath: string }) {
     body = skill ? (
       <CatalogEditor
         key={draftKey(selection)}
+        block={blockOf(listing.data)}
         subject={{
           kind: "skill",
           skill,

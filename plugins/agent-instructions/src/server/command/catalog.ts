@@ -1,3 +1,4 @@
+import { blockOf } from "../../shared/block.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import type { AgentInstructionsContext } from "../lib/context.ts";
 
@@ -8,24 +9,30 @@ export function catalogCommand(ctx: AgentInstructionsContext) {
     options: { json: { type: "boolean", description: "Print the catalog as JSON" } },
     async run({ options }) {
       await ctx.store.reloadFromDisk("disk");
-      const skills = ctx.store.skills();
-      const docs = ctx.store.docs().map((d) => ({
-        id: d.id,
-        name: d.name,
-        enabled: d.enabled,
-        characters: d.body.length,
+      const listing = ctx.store.listing();
+      const { revision, sourcePath, conflicts, blocked, readOnly } = listing;
+      const docs = listing.docs.map(({ id, name, enabled, characters }) => ({
+        id,
+        name,
+        enabled,
+        characters,
       }));
-      const conflicts = ctx.store.conflicts();
-      const revision = ctx.store.revision();
-      const sourcePath = ctx.store.sourceDir;
+      // `skills()` adds validity and sizes that the listing leaves to the app.
+      const skills = ctx.store.skills();
+      const note = blocked === undefined ? {} : { stderr: `Blocked: ${blocked}\n` };
       if (options.json) {
-        return {
-          exitCode: 0,
-          stdout: `${JSON.stringify({ revision, sourcePath, docs, skills, conflicts }, null, 2)}\n`,
+        const body = {
+          ...blockOf({ blocked, readOnly }),
+          revision,
+          sourcePath,
+          docs,
+          skills,
+          conflicts,
         };
+        return { exitCode: 0, stdout: `${JSON.stringify(body, null, 2)}\n`, ...note };
       }
       if (skills.length === 0 && docs.length === 0 && conflicts.length === 0)
-        return { exitCode: 0, stdout: "The catalog is empty\n" };
+        return { exitCode: 0, stdout: "The catalog is empty\n", ...note };
       const lines = [
         `Revision ${revision}  (${sourcePath})`,
         ...docs.map(
@@ -37,7 +44,7 @@ export function catalogCommand(ctx: AgentInstructionsContext) {
         ),
         ...conflicts.map((c) => `conflict  ${c}`),
       ];
-      return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
+      return { exitCode: 0, stdout: `${lines.join("\n")}\n`, ...note };
     },
   });
 }

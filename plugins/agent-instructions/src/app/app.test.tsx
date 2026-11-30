@@ -1,5 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
+import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
+import { READ_ONLY_REFUSAL_CODE } from "../shared/block.ts";
 import type { Rule } from "../shared/rules.ts";
 import type { Targets } from "../shared/targets.ts";
 
@@ -42,7 +44,18 @@ async function page(
     conflictAt,
     reply,
     fetched,
-  }: { conflictAt?: number; reply?: Promise<void>; fetched?: () => Promise<void> } = {},
+    blocked,
+    readOnly,
+    refuseSaves,
+  }: {
+    conflictAt?: number;
+    reply?: Promise<void>;
+    fetched?: () => Promise<void>;
+    blocked?: string;
+    readOnly?: boolean;
+    /** Saves throw this, and the store turns read-only, as a restore block raised meanwhile. */
+    refuseSaves?: string;
+  } = {},
 ) {
   const app = await loadPluginApp(() => import("./app.tsx"));
   queryCache ??= (await import("./query.ts")).queryClient;
@@ -51,7 +64,12 @@ async function page(
   if (!panel) throw new Error("app.tsx registers one navigation page");
   expect(panel.path).toBe("instructions");
   startRevision += 100;
-  const server = { revision: startRevision, rules: saved };
+  const server: { revision: number; rules: Rule[]; blocked?: string; readOnly?: boolean } = {
+    revision: startRevision,
+    rules: saved,
+    ...(blocked === undefined ? {} : { blocked }),
+    ...(readOnly === undefined ? {} : { readOnly }),
+  };
   const saves: Rule[][] = [];
   const rpc = {
     rules: async () => {
@@ -62,6 +80,16 @@ async function page(
     targets: async () => targets,
     saveRules: async (input: unknown) => {
       const { rules, revision } = input as { rules: Rule[]; revision: number };
+      if (refuseSaves !== undefined) {
+        saves.push(rules);
+        server.blocked = refuseSaves;
+        server.readOnly = true;
+        // What the store throws while edits are refused.
+        throw new experimental_PluginRpcRefusal({
+          code: READ_ONLY_REFUSAL_CODE,
+          message: refuseSaves,
+        });
+      }
       if (conflictAt !== undefined && saves.length === conflictAt) {
         server.revision += 1;
         server.rules = [...server.rules, { ...browser, id: "rule_cli", name: "From the CLI" }];
@@ -96,6 +124,94 @@ test("a saved rule shows its scope by name", async () => {
   expect(
     sourceTextbox(slot.getByRole("textbox", { name: "Browser review instructions" })),
   ).toHaveProperty("value", "Open the page in bb's browser.");
+  slot.unmount();
+});
+
+test("the rules page shows the rules and says when publishing is blocked", async () => {
+  const { slot } = await page([browser], {
+    blocked: "Interrupted migration backups sit beside source/.",
+  });
+  await slot.findByText("Publishing and mirror sync are blocked");
+  slot.getByText("Interrupted migration backups sit beside source/.");
+  // A migration block still accepts edits, so the editor stays live.
+  expect(slot.getByRole("button", { name: "Add rule" })).toHaveProperty("disabled", false);
+  expect(slot.getByRole("textbox", { name: "Browser review instructions" })).toBeTruthy();
+  slot.unmount();
+});
+
+test("a read-only store disables every rule control and says so", async () => {
+  const { slot } = await page([browser], {
+    blocked: "Interrupted migration backups sit beside source/. Keep the right copy; then reload.",
+    readOnly: true,
+  });
+  await slot.findByText("Read-only: edits, publishing, and mirror sync are blocked");
+  expect(slot.getByRole("button", { name: "Add rule" })).toHaveProperty("disabled", true);
+  expect(slot.getByRole("switch", { name: "Browser review enabled" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(slot.getByRole("textbox", { name: "Rule name" })).toHaveProperty("disabled", true);
+  expect(slot.getByRole("button", { name: "Delete Browser review" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  fireEvent.click(slot.getByRole("button", { name: /^Scope:/ }));
+  expect(slot.getByRole("button", { name: "Any provider" })).toHaveProperty("disabled", true);
+  expect(slot.getByRole("button", { name: "Claude Code" })).toHaveProperty("disabled", true);
+  expect(slot.getByRole("textbox", { name: "Model" })).toHaveProperty("disabled", true);
+  expect(
+    sourceTextbox(slot.getByRole("textbox", { name: "Browser review instructions" })),
+  ).toHaveProperty("readOnly", true);
+  expect(slot.getByText("Read-only")).toBeTruthy();
+  slot.unmount();
+});
+
+test("a save refused because the store turned read-only reverts the edit and says why", async () => {
+  const { slot, saves, open } = await page([browser], {
+    refuseSaves: "source/ awaits restore from the interrupted migration backup. Reload to retry.",
+  });
+  const { queryClient } = await import("./query.ts");
+  const { queryKey } = await import("./rpc.ts");
+  queryClient.setQueryData(queryKey("catalog"), { revision: 1 });
+  const toggle = slot.getByRole("switch", { name: "Browser review enabled" });
+  fireEvent.click(toggle);
+  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
+  const alert = await slot.findByText("Not saved: read-only. Showing the stored rules.");
+  // The notice takes focus, so a phone scrolled down to the rule is brought to it.
+  expect(document.activeElement).toBe(alert.closest("[role=alert]"));
+  // The catalog shares the block, so its views refetch too.
+  expect(queryClient.getQueryState(queryKey("catalog"))?.isInvalidated).toBe(true);
+  // The reason stays in the banner, and the status beside Add rule says it too.
+  expect(alert.textContent).not.toContain("awaits restore");
+  expect(slot.getByRole("status").textContent).toBe("Not saved: read-only.");
+  await waitFor(() =>
+    expect(slot.getByRole("switch", { name: "Browser review enabled" })).toHaveProperty(
+      "disabled",
+      true,
+    ),
+  );
+  expect(
+    slot.getByRole("switch", { name: "Browser review enabled" }).getAttribute("aria-checked"),
+  ).toBe("true");
+  // Coming back to the page shows the notice again without moving focus to it.
+  slot.unmount();
+  const again = await open();
+  const shown = await again.findByText("Not saved: read-only. Showing the stored rules.");
+  expect(document.activeElement).not.toBe(shown.closest("[role=alert]"));
+  again.unmount();
+});
+
+test("the block notice stays after an autosave", async () => {
+  const { slot, saves } = await page([browser], {
+    blocked: "Partial source/ folder found alongside unmigrated legacy data.",
+  });
+  await slot.findByText("Publishing and mirror sync are blocked");
+  fireEvent.change(slot.getByRole("textbox", { name: "Rule name" }), {
+    target: { value: "Renamed" },
+  });
+  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
+  await act(() => new Promise((r) => setTimeout(r, 50)));
+  expect(slot.getByText("Publishing and mirror sync are blocked")).toBeTruthy();
   slot.unmount();
 });
 

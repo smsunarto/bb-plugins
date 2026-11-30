@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useId, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
@@ -10,6 +10,8 @@ import { Input } from "@bb-plugins/ui/input";
 import { Item, ItemActions, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
+import { BlockReasonText, BLOCK_SUMMARY_CLASS } from "../../app/blocked-alert.tsx";
+import { blockTitle, failureText } from "../../shared/block.ts";
 import { Hint, UnsavedDot } from "../../app/hint.tsx";
 import { queryClient } from "../../app/query.ts";
 import { RulesSection } from "../../app/rules.tsx";
@@ -58,7 +60,8 @@ function StatusLine({
   compactHome?: boolean;
 }) {
   const publish = usePublish();
-  const state = publishState(listing.published);
+  const state = publishState(listing.published, listing.blocked);
+  const blockedId = useId();
   const shadows = useRpcQuery("catalogShadows", null, { staleTime: 5 * 60_000 });
   const skills = listing.skills.length;
   return (
@@ -77,13 +80,24 @@ function StatusLine({
             variant="link"
             size="sm"
             className="h-auto p-0 text-xs"
-            disabled={publish.isPending}
+            disabled={publish.isPending || listing.blocked !== undefined}
+            aria-describedby={listing.blocked === undefined ? undefined : blockedId}
             onClick={() => publish.mutate(null)}
           >
             {publish.isPending ? "Publishing…" : "Publish"}
           </Button>
         )}
       </div>
+      {listing.blocked !== undefined && (
+        <details className="min-w-0">
+          <summary className={`pe-meta ${BLOCK_SUMMARY_CLASS}`} data-tone="bad">
+            {blockTitle(listing.readOnly === true)}
+          </summary>
+          <p id={blockedId} className="pe-meta pe-wrap mt-1 min-w-0">
+            <BlockReasonText text={listing.blocked} />
+          </p>
+        </details>
+      )}
       {compactHome && (
         <p className="pe-meta pe-wrap min-w-0">
           Folder: <code className="pe-mono">{listing.sourcePath}</code>
@@ -226,13 +240,15 @@ function InlineForm(props: {
   label: string;
   fields: FormField[];
   submit: string;
+  /** The catalog is read-only, so the row cannot open its form. */
+  disabled?: boolean;
   onSubmit: (values: Record<string, string>) => Promise<string[] | null>;
 }) {
   const [open, setOpen] = useState(false);
-  if (!open) {
+  if (!open || props.disabled === true) {
     return (
       <Item asChild size="row">
-        <button type="button" onClick={() => setOpen(true)}>
+        <button type="button" disabled={props.disabled} onClick={() => setOpen(true)}>
           <ItemTitle>+ {props.label}</ItemTitle>
         </button>
       </Item>
@@ -266,7 +282,7 @@ function InlineFormFields(props: {
               if (failed === null) props.onClose();
               else setErrors(failed);
             } catch (error) {
-              setErrors([(error as Error).message]);
+              setErrors([failureText(error)]);
             } finally {
               setBusy(false);
             }
@@ -306,7 +322,7 @@ function InlineFormFields(props: {
   );
 }
 
-function DeletedRow({ entry }: { entry: Deleted }) {
+function DeletedRow({ entry, readOnly }: { entry: Deleted; readOnly: boolean }) {
   const change = useCatalogChange();
   const [confirm, setConfirm] = useState(false);
   const failed = change.data && change.data.outcome !== "saved" ? errorsOf(change.data) : [];
@@ -328,7 +344,7 @@ function DeletedRow({ entry }: { entry: Deleted }) {
                 variant="link"
                 size="sm"
                 className="h-auto p-0 text-xs text-destructive"
-                disabled={change.isPending}
+                disabled={change.isPending || readOnly}
                 onClick={() => change.mutate({ op: "forget", ...ref })}
               >
                 Remove for good
@@ -350,7 +366,7 @@ function DeletedRow({ entry }: { entry: Deleted }) {
                 variant="link"
                 size="sm"
                 className="h-auto p-0 text-xs"
-                disabled={change.isPending}
+                disabled={change.isPending || readOnly}
                 onClick={() => change.mutate({ op: "restore", ...ref })}
               >
                 Restore
@@ -360,6 +376,7 @@ function DeletedRow({ entry }: { entry: Deleted }) {
                 variant="link"
                 size="sm"
                 className="h-auto p-0 text-xs"
+                disabled={readOnly}
                 onClick={() => setConfirm(true)}
               >
                 Remove
@@ -371,7 +388,7 @@ function DeletedRow({ entry }: { entry: Deleted }) {
       {confirm && (
         <p className="pe-meta pe-wrap px-2 pb-1">This removes the saved copy permanently.</p>
       )}
-      {[...failed, ...(change.error ? [change.error.message] : [])].map((error) => (
+      {[...failed, ...(change.error ? [failureText(change.error)] : [])].map((error) => (
         <div key={error} className="px-2 pb-1">
           <FieldError className="break-words">{error}</FieldError>
         </div>
@@ -451,6 +468,7 @@ function CatalogNav(props: { listing: CatalogListing; subPath: string; filterTex
         <InlineForm
           label="New doc"
           submit="Create"
+          disabled={listing.readOnly === true}
           fields={[{ name: "name", label: "Doc name", placeholder: "Doc name", maxLength: 80 }]}
           onSubmit={async ({ name = "" }) => {
             const result = await create({ op: "createDoc", name });
@@ -486,6 +504,7 @@ function CatalogNav(props: { listing: CatalogListing; subPath: string; filterTex
         <InlineForm
           label="New skill"
           submit="Create"
+          disabled={listing.readOnly === true}
           fields={[
             { name: "name", label: "Skill name", placeholder: "skill-name", maxLength: 64 },
             {
@@ -507,7 +526,11 @@ function CatalogNav(props: { listing: CatalogListing; subPath: string; filterTex
         <section className="pe-section" aria-label="Recently deleted">
           <h3 className="pe-label">Recently deleted</h3>
           {listing.deleted.map((entry) => (
-            <DeletedRow key={`${entry.kind}:${entry.key}`} entry={entry} />
+            <DeletedRow
+              key={`${entry.kind}:${entry.key}`}
+              entry={entry}
+              readOnly={listing.readOnly === true}
+            />
           ))}
         </section>
       )}

@@ -201,10 +201,15 @@ export function publishTrouble(published: PublishOutcome | null, name: string): 
   return failed ? `Not published: ${failed.error}` : null;
 }
 
-export function publishState(published: PublishOutcome | null): {
+export function publishState(
+  published: PublishOutcome | null,
+  blocked?: string,
+): {
   text: string;
   tone?: "bad" | "warn";
 } {
+  // A blocked store refuses every publish, so the last outcome no longer describes it.
+  if (blocked !== undefined) return { text: "Publishing blocked", tone: "bad" };
   if (published === null) return { text: "Not published since bb started", tone: "warn" };
   if (!published.ok) return { text: "Publish failed", tone: "bad" };
   const problems = published.problems.length;

@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button } from "@bb-plugins/ui/button";
 import { queryKey, useRpcMutation } from "../../app/rpc.ts";
+import { isReadOnlyRefusal } from "../../shared/block.ts";
 import type { PublishOutcome } from "../contract.ts";
 
 export function usePublish() {
@@ -76,6 +77,10 @@ export function errorsOf(result: {
 export function useCatalogChange() {
   const client = useQueryClient();
   return useRpcMutation("changeCatalog", {
+    // Rules share the block, so a read-only refusal refreshes their views too.
+    onError: (error) => {
+      if (isReadOnlyRefusal(error)) void client.invalidateQueries({ queryKey: queryKey("rules") });
+    },
     onSettled: () => client.invalidateQueries({ queryKey: queryKey("catalog") }),
   });
 }

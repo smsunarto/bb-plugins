@@ -6,7 +6,6 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
-import { FieldError } from "@bb-plugins/ui/field";
 import { Input } from "@bb-plugins/ui/input";
 import { Item, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
 import { Label } from "@bb-plugins/ui/label";
@@ -24,6 +23,8 @@ import {
 } from "../shared/rules.ts";
 import type { Target, Targets } from "../shared/targets.ts";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { NOT_SAVED_READ_ONLY } from "../shared/block.ts";
+import { BlockedAlert } from "./blocked-alert.tsx";
 import { createRulesDraft } from "./draft.ts";
 import { queryClient } from "./query.ts";
 import { queryKey, useAgentInstructionsRpc, useRpcQuery } from "./rpc.ts";
@@ -75,10 +76,12 @@ function parseModels(text: string): string[] {
 function ScopeEditor({
   when,
   targets,
+  readOnly,
   onChange,
 }: {
   when: Conditions;
   targets: Targets;
+  readOnly: boolean;
   onChange: (when: Conditions) => void;
 }) {
   // Keep the raw text so a trailing comma survives while the user types.
@@ -100,6 +103,7 @@ function ScopeEditor({
               size="sm"
               className="h-6 min-w-0 px-2 text-xs"
               pressed={when[key].length === 0}
+              disabled={readOnly}
               onPressedChange={() => onChange({ ...when, [key]: [] })}
             >
               {any}
@@ -109,6 +113,7 @@ function ScopeEditor({
               size="sm"
               aria-label={label}
               value={when[key]}
+              disabled={readOnly}
               onValueChange={(ids) => onChange({ ...when, [key]: ids })}
               className="flex-wrap justify-start gap-1"
             >
@@ -137,6 +142,7 @@ function ScopeEditor({
           value={models}
           placeholder="Any model, or globs like claude-opus-*, gpt-5*"
           className="h-7 font-mono text-xs"
+          disabled={readOnly}
           onChange={(event) => {
             setModels(event.target.value);
             onChange({ ...when, models: parseModels(event.target.value) });
@@ -152,12 +158,15 @@ export function RuleCard({
   targets,
   initiallyOpen,
   selected = false,
+  readOnly = false,
   onChange,
   onDelete,
 }: {
   rule: Rule;
   targets: Targets;
   initiallyOpen: boolean;
+  /** The store refuses edits: every control shows the stored rule and cannot change it. */
+  readOnly?: boolean;
   /** The rule the sidebar opened: scrolled into view and outlined. */
   selected?: boolean;
   onChange: (rule: Rule) => void;
@@ -181,6 +190,7 @@ export function RuleCard({
       <div className="flex items-center gap-2">
         <Switch
           checked={rule.enabled}
+          disabled={readOnly}
           aria-label={`${label} enabled`}
           onCheckedChange={(enabled) => onChange({ ...rule, enabled })}
         />
@@ -189,6 +199,7 @@ export function RuleCard({
           maxLength={80}
           aria-label="Rule name"
           placeholder="Untitled rule"
+          disabled={readOnly}
           className="h-7 min-w-0 flex-1 border-transparent bg-transparent px-1 text-sm font-medium shadow-none hover:border-input"
           onChange={(event) => onChange({ ...rule, name: event.target.value })}
         />
@@ -213,6 +224,7 @@ export function RuleCard({
           variant="ghost"
           tone="danger"
           aria-label={`Delete ${label}`}
+          disabled={readOnly}
           onClick={onDelete}
         >
           <Icon name="Trash2" className="size-3.5" aria-hidden />
@@ -222,6 +234,7 @@ export function RuleCard({
         <ScopeEditor
           when={rule.when}
           targets={targets}
+          readOnly={readOnly}
           onChange={(when) => onChange({ ...rule, when })}
         />
       </CollapsibleContent>
@@ -230,6 +243,7 @@ export function RuleCard({
         value={rule.instructions}
         maxLength={MAX_INSTRUCTIONS_LENGTH}
         placeholder="Instructions for agents this rule applies to…"
+        readOnly={readOnly}
         className="min-h-24 resize-y bg-background text-sm"
         onChange={(instructions) => onChange({ ...rule, instructions })}
       />
@@ -239,6 +253,17 @@ export function RuleCard({
 
 const rulesDraft = createRulesDraft({
   delayMs: AUTOSAVE_DELAY_MS,
+  onFailed: (refused) => {
+    // Also hand the refetch to the draft when its data is unchanged, which skips the page's
+    // `receive`: a block that cleared meanwhile must re-enable the editor.
+    void (async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKey("rules") });
+      const stored = queryClient.getQueryData<RulesState>(queryKey("rules"));
+      if (stored) rulesDraft.receive(stored);
+    })();
+    // The catalog shares the block, so its views catch up at once too.
+    if (refused) void queryClient.invalidateQueries({ queryKey: queryKey("catalog") });
+  },
   // A late response must not replace a newer revision another writer stored.
   onStored: (stored) =>
     queryClient.setQueryData<RulesState>(queryKey("rules"), (cached) =>
@@ -255,13 +280,16 @@ export function useRulesDraft(server: RulesState) {
   const client = useAgentInstructionsRpc();
   rulesDraft.connect((input) => client.call("saveRules", input));
   useLayoutEffect(() => rulesDraft.receive(server), [server]);
-  const { draft, conflict, error, save } = useSyncExternalStore(rulesDraft.subscribe, () =>
-    rulesDraft.snapshotFor(server),
+  const { draft, conflict, error, refused, save, block } = useSyncExternalStore(
+    rulesDraft.subscribe,
+    () => rulesDraft.snapshotFor(server),
   );
   return {
     draft,
     setDraft: rulesDraft.edit,
     error,
+    refused,
+    block,
     conflict,
     status: save === "idle" ? "Saved" : "Saving…",
     takeTheirs: rulesDraft.takeTheirs,
@@ -298,11 +326,35 @@ function RulesEditor({
   targets: Targets;
   selected: string | null;
 }) {
-  const { draft, setDraft, error, conflict, status, takeTheirs, keepMine } = useRulesDraft(server);
+  const { draft, setDraft, error, refused, block, conflict, status, takeTheirs, keepMine } =
+    useRulesDraft(server);
   const addRule = useAddRule(draft, setDraft);
+  const readOnly = block.readOnly === true;
+  // A refusal reverts the control the user just changed, which may sit far below the notice.
+  const notice = useRef<HTMLDivElement>(null);
+  // Only a new refusal moves the page; returning to a page that shows one keeps its scroll.
+  const wasRefused = useRef(refused);
+  useEffect(() => {
+    const fresh = refused && !wasRefused.current;
+    wasRefused.current = refused;
+    if (!fresh) return;
+    // Centred, so the sticky back bar on a phone cannot cover it and the banner shows above it.
+    notice.current?.scrollIntoView?.({ block: "center" });
+    notice.current?.focus({ preventScroll: true });
+  }, [refused]);
 
   return (
     <div className="flex flex-col gap-3">
+      {block.blocked !== undefined && <BlockedAlert reason={block.blocked} readOnly={readOnly} />}
+      {error !== null && (
+        <Alert variant="destructive" role="alert" ref={notice} tabIndex={-1}>
+          <AlertDescription className="min-w-0 break-words">
+            {refused
+              ? `${NOT_SAVED_READ_ONLY} Showing the stored rules.`
+              : `Not saved yet. ${error}`}
+          </AlertDescription>
+        </Alert>
+      )}
       {draft.length === 0 && (
         <EmptyState message="No rules yet. A rule with no scope applies to every agent." />
       )}
@@ -313,6 +365,7 @@ function RulesEditor({
           targets={targets}
           initiallyOpen={rule.id === justAdded}
           selected={rule.id === selected}
+          readOnly={readOnly}
           onChange={(next) =>
             setDraft(draft.map((candidate) => (candidate.id === next.id ? next : candidate)))
           }
@@ -326,22 +379,28 @@ function RulesEditor({
             <Button size="sm" variant="outline" onClick={takeTheirs}>
               Discard my edits
             </Button>
-            <Button size="sm" variant="outline" onClick={keepMine}>
+            <Button size="sm" variant="outline" disabled={readOnly} onClick={keepMine}>
               Overwrite with mine
             </Button>
           </div>
         </Alert>
       )}
       <div className="flex min-h-8 items-center justify-between gap-4">
-        <Button size="sm" variant="outline" className="gap-1" onClick={addRule}>
+        <Button size="sm" variant="outline" className="gap-1" disabled={readOnly} onClick={addRule}>
           <Icon name="Plus" className="size-3.5" aria-hidden />
           Add rule
         </Button>
-        {error !== null ? (
-          <FieldError>{error}</FieldError>
-        ) : (
-          conflict === null && <output className="text-xs text-muted-foreground">{status}</output>
-        )}
+        <output
+          className={`text-xs ${error === null && conflict === null ? "text-muted-foreground" : "text-destructive-text"}`}
+        >
+          {refused
+            ? NOT_SAVED_READ_ONLY
+            : error !== null || conflict !== null
+              ? "Not saved"
+              : readOnly
+                ? "Read-only"
+                : status}
+        </output>
       </div>
     </div>
   );
@@ -403,7 +462,7 @@ export function RulesSection({ subPath }: { subPath: string }) {
 
 function RuleRows({ server, selected }: { server: RulesState; selected: string | null }) {
   // The shared draft, so names typed in the editor show here before they save.
-  const { draft, setDraft } = useRulesDraft(server);
+  const { draft, setDraft, block } = useRulesDraft(server);
   const addRule = useAddRule(draft, setDraft);
   const targets = useRpcQuery("targets", null).data ?? NO_TARGETS;
   const navigate = useBbNavigate();
@@ -442,7 +501,7 @@ function RuleRows({ server, selected }: { server: RulesState; selected: string |
         );
       })}
       <Item asChild size="row">
-        <button type="button" onClick={addRule}>
+        <button type="button" disabled={block.readOnly === true} onClick={addRule}>
           <ItemTitle>+ New rule</ItemTitle>
         </button>
       </Item>

@@ -1,5 +1,5 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { formatMigrationReport, runMigration } from "../../source/migrate.ts";
+import { formatMigrationReport, runMigration, thinExportReason } from "../../source/migrate.ts";
 import type { AgentInstructionsContext } from "../lib/context.ts";
 
 export function migrateCommand(ctx: AgentInstructionsContext) {
@@ -19,20 +19,37 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
     async run({ options }) {
       const outcome = await ctx.store.withLock(async () => {
         // Checked inside the lock so a call queued behind boot's load() sees its result.
-        const restoreBlocked = ctx.store.restoreBlocked();
-        if (options.apply === true && restoreBlocked !== null) return { refused: restoreBlocked };
+        const refusal = ctx.store.migrateRefusal();
+        if (options.apply === true && refusal !== null) return { refused: refusal };
         // Explicit CLI migration fails loudly on unreadable legacy KV state rather than dropping rules silently.
         const data = await ctx.store.readLegacyData({ lenient: false });
-        const result = await runMigration({
-          data,
-          targetDir: ctx.store.sourceDir,
-          tmpDir: ctx.store.tmpDir,
-          markerPath: ctx.store.markerPath,
-          apply: options.apply === true,
-          force: options.force === true,
-        });
+        // While legacy-blocked source/ is missing, so a thin export would replace the published catalog.
+        const thin =
+          options.apply === true && options.force !== true && ctx.store.legacyBlocked()
+            ? thinExportReason(data, ctx.store.legacyDbPath)
+            : null;
+        if (thin !== null) {
+          return {
+            refused: `${thin}. To start empty, move it away and reload the plugin, or pass --force.`,
+          };
+        }
+        let result;
+        try {
+          result = await runMigration({
+            data,
+            targetDir: ctx.store.sourceDir,
+            tmpDir: ctx.store.tmpDir,
+            markerPath: ctx.store.markerPath,
+            apply: options.apply === true,
+            force: options.force === true,
+          });
+        } catch (error) {
+          // Still inside the lock, so the watcher cannot reload a source/ the swap left missing.
+          if (options.apply === true) await ctx.store.recoverAfterFailedMigration();
+          throw error;
+        }
         if (result.applied) {
-          await ctx.store.clearStaleBackups();
+          // Backups and set-aside folders from earlier swaps stay; only their owner deletes them.
           ctx.store.clearMigrationBlocked();
           ctx.store.restartWatch();
           await ctx.store.reloadUnlocked("disk");
@@ -56,7 +73,17 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
       const stdout = options.json
         ? `${JSON.stringify(report, null, 2)}\n`
         : formatMigrationReport(report);
-      return { exitCode, stdout };
+      // While a block holds, its text is the advice for the kept folders.
+      const blocked = ctx.store.migrationBlocked();
+      const notes = [
+        ...(blocked === null ? [] : [`Blocked: ${blocked}`]),
+        ...[ctx.store.leftoversNote(await ctx.store.leftovers())].filter((n) => n !== null),
+      ];
+      return {
+        exitCode,
+        stdout,
+        ...(notes.length === 0 ? {} : { stderr: `${notes.join("\n")}\n` }),
+      };
     },
   });
 }
