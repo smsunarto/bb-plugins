@@ -12,6 +12,14 @@ import { readFileSync } from "node:fs";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "../packages/ui/src/breadcrumb";
 import { BorderedButton, Button, CompactButton } from "../packages/ui/src/button";
 
 const controlsCss = readFileSync("packages/ui/src/controls.css", "utf8");
@@ -35,6 +43,7 @@ const BB_LIGHT = `:root {
   --destructive: oklch(0.45 0.19 25.8625);
   --destructive-text: oklch(0.45 0.19 25.8625);
   --input: color-mix(in oklch, var(--ink) 29.5%, var(--canvas));
+  --ring: var(--primary);
   --surface-destructive: color-mix(in oklab, var(--destructive) 6%, transparent);
 }`;
 const BB_DARK = `${BB_LIGHT}
@@ -66,6 +75,58 @@ const icon = createElement(
 
 /** A dialog, popover, or drawer surface, which Monokai remaps --state-active under. */
 const inPopover = (html: string) => `<div class="bg-popover" style="padding: 8px">${html}</div>`;
+
+/** genui Treemap's breadcrumb (Treemap.tsx), built from the kit's real
+ * components: each crumb but the last is BreadcrumbLink asChild around a link
+ * Button, so the button carries BreadcrumbLink's own classes, such as its
+ * transition-colors. `id` marks the crumb at `target`. */
+const treemapCrumbs = (id: string, names: string[], target: number) =>
+  createElement(
+    Breadcrumb,
+    { "aria-label": "Treemap level", className: "min-w-0" },
+    createElement(
+      BreadcrumbList,
+      { className: "min-w-0 items-baseline gap-x-1 gap-y-0 text-[length:inherit] sm:gap-x-1" },
+      names.flatMap((name, index) => {
+        const last = index === names.length - 1;
+        const crumb = createElement(
+          BreadcrumbItem,
+          { key: name, className: "min-w-0" },
+          last
+            ? createElement(BreadcrumbPage, { className: "truncate font-[inherit]" }, name)
+            : createElement(
+                BreadcrumbLink,
+                { asChild: true },
+                createElement(
+                  Button,
+                  {
+                    type: "button",
+                    variant: "link",
+                    size: "sm",
+                    id: index === target ? id : undefined,
+                    className:
+                      "h-auto truncate p-0 text-[length:inherit] font-normal text-muted-foreground hover:text-foreground",
+                  },
+                  name,
+                ),
+              ),
+        );
+        return last
+          ? [crumb]
+          : [
+              crumb,
+              createElement(
+                BreadcrumbSeparator,
+                { key: `${name}/`, className: "font-normal" },
+                "›",
+              ),
+            ];
+      }),
+    ),
+  );
+/** genui's Heading title line, which the breadcrumb sits in. */
+const heading = (html: string) =>
+  `<h3 style="margin: 0; font-size: 15px; line-height: 24px; font-weight: 600">${html}</h3>`;
 
 /** Radix's data-state, which ButtonProps does not name. */
 const dataState = (state: string): object => ({ "data-state": state });
@@ -207,7 +268,8 @@ const cases: Case[] = [
     node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "Open"),
     ink: true,
   },
-  // An inline link: no padding, so the press highlight must reach past its box.
+  // An inline link: no padding, so its box is little more than its glyphs,
+  // and the press must fill that box without painting past it.
   {
     id: "link-unpadded",
     node: createElement(Button, { variant: "link", className: "h-auto p-0" }, "Start again"),
@@ -224,6 +286,26 @@ const cases: Case[] = [
     node: createElement(Button, { variant: "link", className: "text-destructive" }, "Remove"),
     ink: true,
   },
+  // genui Treemap's breadcrumb: an inline link 4px from its separator. Its
+  // press must leave the separator alone.
+  {
+    id: "link-in-breadcrumb",
+    node: treemapCrumbs("link-in-breadcrumb", ["All", "src", "components"], 1),
+    wrap: heading,
+    ink: true,
+  },
+  // A crumb too long for a row that clips: the press shows on the part left
+  // on screen, and paints nothing past the row's edge.
+  {
+    id: "link-in-breadcrumb-clipped",
+    node: treemapCrumbs(
+      "link-in-breadcrumb-clipped",
+      ["All", "packages-with-a-long-generated-name", "src"],
+      1,
+    ),
+    wrap: (html) => `<div style="width: 180px; overflow: hidden">${heading(html)}</div>`,
+    ink: true,
+  },
   {
     id: "link-in-popover",
     node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "More"),
@@ -235,7 +317,10 @@ const cases: Case[] = [
 function fixture(theme: Theme) {
   const buttons = cases
     .map(({ id, node, wrap }) => {
-      const html = renderToStaticMarkup(node).replace("<button", `<button id="${id}"`);
+      const markup = renderToStaticMarkup(node);
+      const html = markup.includes(`id="${id}"`)
+        ? markup
+        : markup.replace("<button", `<button id="${id}"`);
       return `<div>${wrap ? wrap(html) : html}</div>`;
     })
     .join("\n");
@@ -245,9 +330,10 @@ function fixture(theme: Theme) {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
     @layer theme, base, components, utilities;
-    /* Tailwind preflight's button reset, which bb's page carries. */
+    /* Tailwind preflight's button and list resets, which bb's page carries. */
     @layer base {
       button { background-color: transparent; color: inherit; font: inherit; }
+      ol, ul { list-style: none; margin: 0; padding: 0; }
     }
     /* The bb utilities the cases use, in Tailwind's utilities layer. */
     @layer utilities {
@@ -258,6 +344,29 @@ function fixture(theme: Theme) {
       .text-muted-foreground { color: var(--muted-foreground); }
       .text-destructive { color: var(--destructive); }
       .border-input { border-color: var(--input); }
+      .flex { display: flex; }
+      .inline-flex { display: inline-flex; }
+      .flex-wrap { flex-wrap: wrap; }
+      .items-center { align-items: center; }
+      .items-baseline { align-items: baseline; }
+      .gap-1\\.5 { gap: 0.375rem; }
+      .gap-x-1 { column-gap: 0.25rem; }
+      .gap-y-0 { row-gap: 0; }
+      .min-w-0 { min-width: 0; }
+      .break-words { overflow-wrap: break-word; }
+      .text-sm { font-size: 0.875rem; line-height: calc(1.25 / 0.875); }
+      .text-\\[length\\:inherit\\] { font-size: inherit; }
+      .font-\\[inherit\\] { font-weight: inherit; }
+      @media (hover: hover) {
+        .hover\\:text-foreground:hover { color: var(--foreground); }
+      }
+      .transition-colors {
+        transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke;
+        transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+        transition-duration: 150ms;
+      }
+      .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .font-normal { font-weight: 400; }
     }
   </style>
   <style>${themes[theme].css}</style>
@@ -269,83 +378,189 @@ ${buttons}
 </html>`;
 }
 
-/** Changed share of pixels between two shots, and the mean lightness change across them. */
-type Delta = { changed: number; lighter: number };
+/** CSS px of page shot around each control. A press must not paint past the
+ * box, and this ring is where it would show: wider than the 4px a spread tap
+ * highlight or a focus ring reaches, and narrower than the fixture's 8px row
+ * gap and popover padding, so no neighbouring row falls inside it. */
+const PAD = 6;
 
-async function shoot(page: Page, id: string) {
-  return (await page.locator(`#${id}`).screenshot({ animations: "disabled" })).toString("base64");
+/** A padded page shot of one control, and where its border box sits in it. */
+type Shot = {
+  src: string;
+  /** The border box, in device px of the shot, cut to what its clipping
+   * ancestors leave on screen. */
+  box: { left: number; top: number; right: number; bottom: number };
+  /** Device px to skip inside the box: its border, and its rounded corners. */
+  border: number;
+  radius: number;
+};
+
+/** The part of a control's border box its clipping ancestors leave on
+ * screen, in viewport px, with the page's device pixel ratio and the box's
+ * border width and corner radius. Scrolls it to the middle first: a shot's
+ * clip is in viewport px, so the control and its ring must be on screen. */
+function visible(page: Page, id: string) {
+  return page.evaluate((target) => {
+    const element = document.getElementById(target)!;
+    element.scrollIntoView({ block: "center" });
+    let { left, top, right, bottom } = element.getBoundingClientRect();
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(parent);
+      if (overflowX === "visible" && overflowY === "visible") continue;
+      const edge = parent.getBoundingClientRect();
+      left = Math.max(left, edge.left);
+      top = Math.max(top, edge.top);
+      right = Math.min(right, edge.right);
+      bottom = Math.min(bottom, edge.bottom);
+    }
+    const style = getComputedStyle(element);
+    return {
+      x: left,
+      y: top,
+      width: right - left,
+      height: bottom - top,
+      dpr: devicePixelRatio,
+      border: Number.parseFloat(style.borderTopWidth) || 0,
+      radius: Number.parseFloat(style.borderTopLeftRadius) || 0,
+    };
+  }, id);
 }
 
-/** Decodes two element shots in the page and compares their pixels (sRGB luma, 0-255). */
-function compare(page: Page, after: string, before: string): Promise<Delta> {
+async function shoot(page: Page, id: string): Promise<Shot> {
+  const { x, y, width, height, dpr, border, radius } = await visible(page, id);
+  const buffer = await page.screenshot({
+    animations: "disabled",
+    clip: { x: x - PAD, y: y - PAD, width: width + 2 * PAD, height: height + 2 * PAD },
+  });
+  return {
+    src: buffer.toString("base64"),
+    box: {
+      left: PAD * dpr,
+      top: PAD * dpr,
+      right: (PAD + width) * dpr,
+      bottom: (PAD + height) * dpr,
+    },
+    border: Math.ceil(border * dpr),
+    radius: Math.ceil(radius * dpr),
+  };
+}
+
+/** Changed share of pixels between two shots, and the mean lightness change across them. */
+type Delta = { changed: number; lighter: number };
+/** What a press paints, split at the border box: inside it, and in the ring of
+ * page around it, where nothing the control paints at rest reaches. */
+type Measure = {
+  inside: { fromRest: Delta; fromHover: Delta };
+  outside: { fromRest: Delta; fromHover: Delta };
+  /** WCAG contrast between the ground and the furthest ink inside the box,
+   * away from its edge and corners, where the page and any spill can't count. */
+  contrast: { rest: number; press: number };
+};
+
+/** Decodes three shots of one control in the page and measures them (sRGB, 0-255). */
+function measure(page: Page, press: Shot, rest: Shot, hover: Shot): Promise<Measure> {
   return page.evaluate(
-    async ([a, b]) => {
-      const pixels = async (src: string) => {
+    async ([p, r, h]) => {
+      const decode = async (shot: Shot) => {
         const image = new Image();
-        image.src = `data:image/png;base64,${src}`;
+        image.src = `data:image/png;base64,${shot.src}`;
         await image.decode();
         const canvas = new OffscreenCanvas(image.width, image.height);
         const context = canvas.getContext("2d")!;
         context.drawImage(image, 0, 0);
-        return context.getImageData(0, 0, image.width, image.height).data;
+        return context.getImageData(0, 0, image.width, image.height);
       };
-      const [x, y] = await Promise.all([pixels(a), pixels(b)]);
+      const [pi, ri, hi] = await Promise.all([decode(p), decode(r), decode(h)]);
+      const width = Math.min(pi.width, ri.width, hi.width);
+      const height = Math.min(pi.height, ri.height, hi.height);
+      const { box, border, radius } = p;
+      // A device pixel either side of the box edge is antialiased; neither region counts it.
+      const x0 = Math.ceil(box.left) + 1;
+      const y0 = Math.ceil(box.top) + 1;
+      const x1 = Math.floor(box.right) - 1;
+      const y1 = Math.floor(box.bottom) - 1;
+      const inside = (x: number, y: number) => x >= x0 && x < x1 && y >= y0 && y < y1;
+      const outside = (x: number, y: number) =>
+        x < Math.floor(box.left) - 1 ||
+        x >= Math.ceil(box.right) + 1 ||
+        y < Math.floor(box.top) - 1 ||
+        y >= Math.ceil(box.bottom) + 1;
+      // Inside the border and clear of the rounded corners.
+      const core = (x: number, y: number) => {
+        if (x < x0 + border || x >= x1 - border || y < y0 + border || y >= y1 - border) {
+          return false;
+        }
+        const nearX = x < x0 + radius || x >= x1 - radius;
+        const nearY = y < y0 + radius || y >= y1 - radius;
+        return !(nearX && nearY);
+      };
+      const at = (image: ImageData, x: number, y: number) => (y * image.width + x) * 4;
       const luma = (d: Uint8ClampedArray, i: number) =>
         0.2126 * d[i]! + 0.7152 * d[i + 1]! + 0.0722 * d[i + 2]!;
-      let changed = 0;
-      let lighter = 0;
-      for (let i = 0; i < x.length; i += 4) {
-        const step = Math.max(
-          Math.abs(x[i]! - y[i]!),
-          Math.abs(x[i + 1]! - y[i + 1]!),
-          Math.abs(x[i + 2]! - y[i + 2]!),
-        );
-        if (step <= 8) continue;
-        changed++;
-        lighter += luma(x, i) - luma(y, i);
-      }
-      return { changed: changed / (x.length / 4), lighter: changed ? lighter / changed : 0 };
+      const delta = (a: ImageData, b: ImageData, region: (x: number, y: number) => boolean) => {
+        let total = 0;
+        let changed = 0;
+        let lighter = 0;
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            if (!region(x, y)) continue;
+            total++;
+            const i = at(a, x, y);
+            const j = at(b, x, y);
+            const step = Math.max(
+              Math.abs(a.data[i]! - b.data[j]!),
+              Math.abs(a.data[i + 1]! - b.data[j + 1]!),
+              Math.abs(a.data[i + 2]! - b.data[j + 2]!),
+            );
+            if (step <= 8) continue;
+            changed++;
+            lighter += luma(a.data, i) - luma(b.data, j);
+          }
+        }
+        return { changed: total ? changed / total : 0, lighter: changed ? lighter / changed : 0 };
+      };
+      const mode = (image: ImageData, region: (x: number, y: number) => boolean) => {
+        const counts = new Map<number, number>();
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            if (!region(x, y)) continue;
+            const i = at(image, x, y);
+            const key = (image.data[i]! << 16) | (image.data[i + 1]! << 8) | image.data[i + 2]!;
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+          }
+        }
+        let best = 0;
+        let most = 0;
+        for (const [key, count] of counts) if (count > most) [best, most] = [key, count];
+        return [(best >> 16) & 255, (best >> 8) & 255, best & 255] as [number, number, number];
+      };
+      const channel = (c: number) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+      };
+      const luminance = ([r, g, b]: readonly number[]) =>
+        0.2126 * channel(r!) + 0.7152 * channel(g!) + 0.0722 * channel(b!);
+      const contrast = (image: ImageData) => {
+        const lg = luminance(mode(image, core));
+        let most = 1;
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            if (!core(x, y)) continue;
+            const i = at(image, x, y);
+            const l = luminance([image.data[i]!, image.data[i + 1]!, image.data[i + 2]!]);
+            most = Math.max(most, (Math.max(l, lg) + 0.05) / (Math.min(l, lg) + 0.05));
+          }
+        }
+        return most;
+      };
+      return {
+        inside: { fromRest: delta(pi, ri, inside), fromHover: delta(pi, hi, inside) },
+        outside: { fromRest: delta(pi, ri, outside), fromHover: delta(pi, hi, outside) },
+        contrast: { rest: contrast(ri), press: contrast(pi) },
+      };
     },
-    [after, before] as const,
+    [press, rest, hover] as const,
   );
-}
-
-/** WCAG contrast between a shot's most common colour (its ground) and the
- * pixel furthest from it (its ink). */
-function inkContrast(page: Page, shot: string): Promise<number> {
-  return page.evaluate(async (src) => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${src}`;
-    await image.decode();
-    const canvas = new OffscreenCanvas(image.width, image.height);
-    const context = canvas.getContext("2d")!;
-    context.drawImage(image, 0, 0);
-    const d = context.getImageData(0, 0, image.width, image.height).data;
-    const channel = (c: number) => {
-      const v = c / 255;
-      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-    };
-    const luminance = (i: number) =>
-      0.2126 * channel(d[i]!) + 0.7152 * channel(d[i + 1]!) + 0.0722 * channel(d[i + 2]!);
-    const counts = new Map<number, number>();
-    for (let i = 0; i < d.length; i += 4) {
-      const key = (d[i]! << 16) | (d[i + 1]! << 8) | d[i + 2]!;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    let ground = 0;
-    let most = 0;
-    for (const [key, count] of counts) if (count > most) [ground, most] = [key, count];
-    const g = d.findIndex(
-      (_, i) => i % 4 === 0 && ((d[i]! << 16) | (d[i + 1]! << 8) | d[i + 2]!) === ground,
-    );
-    const lg = luminance(g);
-    let best = 1;
-    for (let i = 0; i < d.length; i += 4) {
-      const l = luminance(i);
-      best = Math.max(best, (Math.max(l, lg) + 0.05) / (Math.min(l, lg) + 0.05));
-    }
-    return best;
-  }, shot);
 }
 
 async function nodeId(cdp: CDPSession, id: string) {
@@ -355,7 +570,7 @@ async function nodeId(cdp: CDPSession, id: string) {
 
 /** Holds a real touch on the element's centre, through Chrome's gesture recognizer. */
 async function touch(cdp: CDPSession, page: Page, id: string, type: "down" | "up") {
-  const box = (await page.locator(`#${id}`).boundingBox())!;
+  const box = await visible(page, id);
   await cdp.send("Input.emulateTouchFromMouseEvent", {
     type: type === "down" ? "mousePressed" : "mouseReleased",
     x: Math.round(box.x + box.width / 2),
@@ -373,20 +588,26 @@ afterAll(async () => {
   await browser?.close();
 });
 
+/** The fixture on a phone: 390px wide, 3x, touch, coarse pointer, no hover. */
+async function phonePage(theme: Theme) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 3,
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await page.setContent(fixture(theme));
+  expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+  return { context, page, cdp };
+}
+
 for (const theme of Object.keys(themes) as Theme[]) {
   describe(`kit press on a phone, ${theme}`, () => {
     test("every variant's press visibly differs from its rest and its stuck hover", async () => {
-      const context = await browser.newContext({
-        viewport: { width: 390, height: 844 },
-        deviceScaleFactor: 3,
-        hasTouch: true,
-        isMobile: true,
-      });
-      const page = await context.newPage();
-      const cdp = await context.newCDPSession(page);
+      const { context, page, cdp } = await phonePage(theme);
       try {
-        await page.setContent(fixture(theme));
-        expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
         await cdp.send("DOM.enable");
         await cdp.send("CSS.enable");
         for (const { id, lightOnly, ink, monokai } of cases) {
@@ -403,38 +624,58 @@ for (const theme of Object.keys(themes) as Theme[]) {
             { timeout: 2_000 },
           );
           const press = await shoot(page, id);
-          const pressFill = await page.evaluate(
-            (target) => getComputedStyle(document.getElementById(target)!).backgroundColor,
-            id,
-          );
+          const { pressFill, pressFade } = await page.evaluate((target) => {
+            const style = getComputedStyle(document.getElementById(target)!);
+            return { pressFill: style.backgroundColor, pressFade: style.transitionDuration };
+          }, id);
+          // A link's press shows at once, even under a caller's transition
+          // utility such as BreadcrumbLink's. Shots skip transitions, so this
+          // reads the duration itself.
+          if (ink) {
+            expect(pressFade.split(", "), `${id} press fades in`).toEqual(
+              pressFade.split(", ").map(() => "0s"),
+            );
+          }
           await touch(cdp, page, id, "up");
           await cdp.send("CSS.forcePseudoState", { nodeId: node, forcedPseudoClasses: [] });
 
-          const fromRest = await compare(page, press, rest);
-          const fromHover = await compare(page, press, hover);
+          const { inside, outside, contrast } = await measure(page, press, rest, hover);
+          const seen = JSON.stringify({ inside, outside, contrast });
           // A press repaints a visible share of the control, not a hairline.
-          expect(fromRest.changed, `${id} press vs rest`).toBeGreaterThan(ink ? 0.03 : 0.08);
-          expect(fromHover.changed, `${id} press vs stuck hover`).toBeGreaterThan(
+          expect(inside.fromRest.changed, `${id} press vs rest ${seen}`).toBeGreaterThan(
+            ink ? 0.03 : 0.08,
+          );
+          expect(inside.fromHover.changed, `${id} press vs stuck hover ${seen}`).toBeGreaterThan(
             ink ? 0.03 : 0.08,
           );
           // On a dark ground every press lightens, never darkens.
           if (themes[theme].dark) {
-            expect(fromRest.lighter, `${id} press lightens past rest`).toBeGreaterThan(4);
-            expect(fromHover.lighter, `${id} press lightens past hover`).toBeGreaterThan(4);
-          }
-          // A link's re-press, over the stuck hover that already underlines it,
-          // shows on any ground and under any ink: its ink moves well past a
-          // few luma steps, or a fill repaints most of its box. Its ink keeps
-          // its contrast against the pressed ground.
-          if (ink) {
             expect(
-              fromHover.lighter > 40 || fromHover.changed > 0.5,
-              `${id} re-press is visible (${JSON.stringify(fromHover)})`,
-            ).toBe(true);
-            // AA, or no lower than at rest where the theme's own ink is below AA.
-            const restContrast = await inkContrast(page, rest);
-            expect(await inkContrast(page, press), `${id} pressed ink contrast`).toBeGreaterThan(
-              Math.min(4.5, restContrast),
+              inside.fromRest.lighter,
+              `${id} press lightens past rest ${seen}`,
+            ).toBeGreaterThan(4);
+            expect(
+              inside.fromHover.lighter,
+              `${id} press lightens past hover ${seen}`,
+            ).toBeGreaterThan(4);
+          }
+          // A press paints nothing past its box: no neighbour within a few
+          // px changes, and no clipping parent can cut part of it away.
+          expect(outside.fromRest.changed, `${id} press paints past its box ${seen}`).toBeLessThan(
+            0.01,
+          );
+          if (ink) {
+            // A link's re-press, over the stuck hover that already underlines
+            // it, shows on any ground and under any ink: a tap highlight fills
+            // most of its box.
+            expect(
+              inside.fromHover.changed,
+              `${id} re-press fills its box ${seen}`,
+            ).toBeGreaterThan(0.5);
+            // Its ink keeps its contrast against the pressed ground: AA, or no
+            // lower than at rest where the theme's own ink is below AA.
+            expect(contrast.press, `${id} pressed ink contrast ${seen}`).toBeGreaterThan(
+              Math.min(4.5, contrast.rest),
             );
           }
           if (monokai !== undefined && theme === "bb Monokai Dark") {
@@ -444,6 +685,77 @@ for (const theme of Object.keys(themes) as Theme[]) {
             const alpha = Number(/([\d.]+)\)$/.exec(pressFill)![1]);
             expect(alpha, `${id} press lands on the ladder`).toBeCloseTo(monokai, 2);
           }
+        }
+      } finally {
+        await context.close();
+      }
+    }, 60_000);
+  });
+}
+
+/** Links a keyboard user can focus and hold Space on. */
+const focusCases = ["link", "link-unpadded", "link-in-breadcrumb"];
+
+for (const theme of Object.keys(themes) as Theme[]) {
+  describe(`kit link held from the keyboard on a phone, ${theme}`, () => {
+    test("a focused link keeps its focus ring while Space holds it pressed", async () => {
+      const { context, page, cdp } = await phonePage(theme);
+      const boxShadow = (target: string) =>
+        page.evaluate((id) => getComputedStyle(document.getElementById(id)!).boxShadow, target);
+      const until = (target: string, state: string, on: boolean) =>
+        page.waitForFunction(
+          ([id, selector, want]) => document.getElementById(id)!.matches(selector) === want,
+          [target, state, on] as const,
+          { timeout: 2_000 },
+        );
+      try {
+        for (const id of focusCases) {
+          // Tab in from the control before it, so focus comes from the keyboard.
+          await page.evaluate((target) => {
+            const buttons = [...document.querySelectorAll("button")];
+            buttons[buttons.findIndex((button) => button.id === target) - 1]!.focus();
+          }, id);
+          await page.keyboard.press("Tab");
+          await until(id, ":focus-visible", true);
+          const ring = await boxShadow(id);
+          const focused = await shoot(page, id);
+
+          await page.keyboard.down("Space");
+          await until(id, ":active", true);
+          const held = await shoot(page, id);
+          const heldRing = await boxShadow(id);
+          await page.keyboard.up("Space");
+          await until(id, ":active", false);
+
+          // The same press from a finger, with no focus ring.
+          await page.evaluate((target) => document.getElementById(target)!.blur(), id);
+          await touch(cdp, page, id, "down");
+          await until(id, ":active", true);
+          expect(
+            await page.evaluate(
+              (target) => document.getElementById(target)!.matches(":focus-visible"),
+              id,
+            ),
+          ).toBe(false);
+          const tapped = await shoot(page, id);
+          await touch(cdp, page, id, "up");
+          await until(id, ":active", false);
+
+          const { inside, outside } = await measure(page, held, tapped, focused);
+          const seen = JSON.stringify({ ring, heldRing, inside, outside });
+          // The press leaves the focus ring as it was.
+          expect(heldRing, `${id} held ring ${seen}`).toBe(ring);
+          expect(ring, `${id} has a focus ring ${seen}`).not.toBe("none");
+          // And the ring shows over the press: past the box, or, where the
+          // theme draws focus inside its control, along the inside edge.
+          const ringShows = ring.includes("inset") ? inside.fromRest : outside.fromRest;
+          expect(ringShows.changed, `${id} ring shows while held ${seen}`).toBeGreaterThan(0.1);
+          // Holding it changes nothing past the box: the ring keeps its
+          // colour and stays under a neighbour 4px away, as it is at rest.
+          expect(
+            outside.fromHover.changed,
+            `${id} held press paints past its box ${seen}`,
+          ).toBeLessThan(0.01);
         }
       } finally {
         await context.close();
