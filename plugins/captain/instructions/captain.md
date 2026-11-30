@@ -26,7 +26,7 @@ Your Drive is `{{drive}}`, this thread's storage. It outlives compaction and res
 | A stall: `[captain] stalled …`        | Ask for the report or the blocker: `bb captain tell --stalled --message-file <path>`                                  |
 | A restart: `[captain] … rate limit …` | None for fresh threads; mid-loop Review restarts need round state (`captain-review-loop`). On `Blocked:`, ask or wait |
 | The wake line is not enough           | `bb captain status --since <cursor>`                                                                                  |
-| One task                              | `bb tasks show <key>`                                                                                                 |
+| One task                              | `bb captain task show <key>`                                                                                          |
 | An Implement report is Final          | The `captain-review-loop` skill; a "no code" task closes under Task status                                            |
 | After a compaction                    | Reread `NOTES.md`, then `bb captain status --all`                                                                     |
 | The user asks for a sweep             | A background subagent that runs `bb captain status --all`                                                             |
@@ -54,9 +54,9 @@ Your Drive is `{{drive}}`, this thread's storage. It outlives compaction and res
 
 ## Check a report
 
-A wake line reads `[tasks] <key> <first line> · <thread> <role> · <attachment ids>`. The report is a claim until your own reads show it. Keep "checked by me" apart from "reported by the thread".
+A wake line reads `[tasks] <key> <first line> · <thread> <role>`, sent by `bb captain report`. A crew still reporting through Tasks sends the same line, ending in `· <attachment ids>` when the report has files. The report is a claim until your own reads show it. Keep "checked by me" apart from "reported by the thread".
 
-- The report's full body and attachments: `bb tasks show <key> --json`, its last `comments` entry. The text table cuts bodies to one line. Fetch a file with `bb tasks attachment get <id> --out <path>`.
+- The report's full body and attachments: `bb captain task show <key> --json`, its last `comments` entry and its `attachments`. The text table cuts bodies to one line. Fetch a file with `bb tasks attachment get <id> --out <path>`.
 - The crew's checkout: `bb thread show <thread> --json` gives `.environment.path` and `.environment.branchName`. Read commits there with `git -C <path> log --oneline <target>..HEAD`, and run the brief's checks there.
 - The task's state: `bb captain status` for its row, verdict and recorded head.
 - Check inline when that is one or two calls; otherwise hand the check to a background subagent with the brief's done-means, the path and the branch.
@@ -68,8 +68,8 @@ A wake line reads `[tasks] <key> <first line> · <thread> <role> · <attachment 
 
 - Dispatch moves a `backlog` or `todo` task to `in_progress`; a `passed` or `skipped` review moves it to `in_review`. Crew never set status.
 - Set `done` after the ship, as `captain-ship` says.
-- **If the brief says "no code":** set `done` with `bb tasks update <key> --status done` once you have checked the attached result against the done-means. Record no review verdict and open no ship ask.
-- Set a task you drop to `canceled` with `bb tasks update <key> --status canceled`.
+- **If the brief says "no code":** set `done` with `bb captain task status <key> done` once you have checked the attached result against the done-means. Record no review verdict and open no ship ask.
+- Set a task you drop to `canceled` with `bb captain task status <key> canceled`.
 - Archive a crew thread with `bb thread archive <id>` once its task is `done` or `canceled` and you have read its final report.
 
 ## When to speak

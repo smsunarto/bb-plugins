@@ -95,7 +95,7 @@ describe("bb captain dispatch", () => {
         reasoningLevel: "high",
         permissionMode: "full",
         title: "BBPLUGINS-1 · Render PR images",
-        prompt: expect.stringMatching(/--notify-parent[\s\S]*# Role: Implement/u),
+        prompt: expect.stringMatching(/bb captain report[\s\S]*# Role: Implement/u),
         origin: "plugin",
         originPluginId: "captain",
       }),

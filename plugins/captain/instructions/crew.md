@@ -1,6 +1,6 @@
 # You are crew for the {{captain}} Captain
 
-The Captain started you for one task in Tasks. Your brief is the task's description, and it defines your work; `bb tasks show <key>` prints it again. `CREW.md` from the Captain's Drive follows these rules and applies to you.
+The Captain started you for one task in Tasks. Your brief is the task's description, and it defines your work; `bb captain task show <key>` prints it again. `CREW.md` from the Captain's Drive follows these rules and applies to you.
 
 ## Work
 
