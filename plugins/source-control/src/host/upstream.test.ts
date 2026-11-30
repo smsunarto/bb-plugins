@@ -207,7 +207,7 @@ test("GitButler's push remote with no origin: the only remote, else the remote t
   }
   git(project, "config", "branch.main.remote", "mirror");
   expect(await remote()).toBe("mirror");
-  // origin, when there is one, comes first: in a fork it is the fork.
+  // origin, when there is one, comes before the target's remote.
   git(project, "remote", "add", "origin", join(env.root, "origin.git"));
   expect(await remote()).toBe("origin");
   git(project, "config", "gitbutler.project.pushremote", "gh");

@@ -583,3 +583,52 @@ describe.skipIf(env.but === null)("a GitButler project in a fork (BBP-215)", () 
     expect(but(gb, env.root, "config", "push-remote")).toBe(pushRemote);
   });
 });
+
+/** The project cloned as origin, a contributor's fork added: never a fork (BBP-215). */
+describe.skipIf(env.but === null)("a GitButler project with a contributor's fork added", () => {
+  test("a new branch publishes to the project, never to the contributor's fork", async () => {
+    const dir = join(env.root, "gitbutler-maintainer");
+    const project = join(dir, "project.git");
+    const alice = join(dir, "alice.git");
+    const seed = join(dir, "seed");
+    const gb = join(dir, "gb");
+    await mkdir(seed, { recursive: true });
+    git(dir, "init", "--bare", "--quiet", "--initial-branch=main", project);
+    git(dir, "init", "--bare", "--quiet", "--initial-branch=main", alice);
+    git(seed, "init", "--quiet", "--initial-branch=main", ".");
+    await writeFile(join(seed, "base.txt"), "base\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "--quiet", "-m", "chore: base");
+    git(seed, "push", "--quiet", project, "main");
+    git(seed, "push", "--quiet", alice, "main");
+    git(dir, "clone", "--quiet", project, gb);
+    git(gb, "remote", "remove", "origin");
+    githubRemote(gb, "origin", "project/app", project);
+    githubRemote(gb, "alice", "alice/app", alice);
+    git(gb, "fetch", "--quiet", "origin");
+    git(gb, "fetch", "--quiet", "alice");
+    git(gb, "branch", "--quiet", "--set-upstream-to=origin/main", "main");
+    git(gb, "branch", "--quiet", "--no-track", "v3", "origin/main");
+    but(gb, env.root, "apply", "v3");
+    but(gb, env.root, "branch", "new", "nb");
+    await writeFile(join(gb, "nb.txt"), "nb\n");
+    but(gb, env.root, "commit", "--message", "feat: nb", "--branch", "nb");
+    const head = ref(gb, "refs/heads/nb")!;
+    const forge = stubForge({
+      "project/app": null,
+      "alice/app": { parent: "project/app", defaultBranch: "main" },
+    });
+    const pushed = await runButWrite(
+      gb,
+      { kind: "push", branch: "nb", force: false, acceptedLoss: [] },
+      new AbortController().signal,
+      forge,
+    );
+    expect(pushed).toEqual({ status: "done" });
+    expect(ref(project, "refs/heads/nb")).toBe(head);
+    expect(ref(alice, "refs/heads/nb")).toBeNull();
+    expect(git(gb, "config", "--get", "branch.nb.remote").trim()).toBe("origin");
+    // main tracks origin: there is nothing to ask GitHub.
+    expect(forge.asked).toEqual([]);
+  }, 60_000);
+});

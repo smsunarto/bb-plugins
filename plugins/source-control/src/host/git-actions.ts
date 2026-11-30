@@ -565,8 +565,11 @@ async function land(
   return DONE;
 }
 
-/** Runs one write in the plain checkout at `cwd`. Callers serialize writes per Git directory. */
-/** `parentOf` answers whether the checkout is a fork; the host asks GitHub. */
+/**
+ * Runs one write in the plain checkout at `cwd`. Callers serialize writes
+ * per Git directory. `parentOf` answers whether the checkout is a fork; the
+ * host asks GitHub.
+ */
 export async function runGitWrite(
   cwd: string,
   action: VcsAction,

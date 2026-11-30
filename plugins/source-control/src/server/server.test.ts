@@ -6711,7 +6711,7 @@ test("Ship all refuses a branch no listed checkout has, and ships a pull request
   expect(world.messages!["thread-a"]![0]).toContain("only to the remote branch of its own name");
 });
 
-test("Ship all tracks a pull request's branch where this thread's checkout has it, and ships one no checkout here has untracked (BBP-215)", async () => {
+test("Ship all ships a pull request no listed checkout has untracked, writing no config, and tracks one this thread's checkout has (BBP-215)", async () => {
   const world = twoHosts();
   delete world.threads["thread-b"];
   world.pullRequests["scott/route-gh"] = [PR];
@@ -6760,6 +6760,32 @@ test("Ship all never tracks another thread's checkout on the same host (BBP-215)
   expect(tracked(hostCalls("vcsAction"))).toEqual([
     { path: "/Users/scott/bb-plugins", branch: "scott/route-gh" },
   ]);
+});
+
+test("Ship all refuses a branch only another thread's checkout on the same host has, tracking nothing (BBP-215)", async () => {
+  const world = twoHosts();
+  delete world.threads["thread-b"];
+  // thread-a works on another branch; thread-c, on the same host, has scott/route-gh.
+  world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+    checkedOut: "scott/mine",
+    stacks: [{ key: "scott/mine", branches: [branch({ name: "scott/mine" })], assigned: [] }],
+  });
+  const other = "/Users/scott/bb-plugins-other";
+  world.threads["thread-c"] = { hostId: "host-a", path: other };
+  world.hosts["host-a"]!.checkouts = { [other]: workspace(other) };
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  world.hosts["host-a"]!.action = { status: "done" };
+  const changes = [{ key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: null }];
+  expect(
+    await harness.behavior.callRpc("shipGroup", { threadId: "thread-a", changes }),
+  ).toMatchObject({
+    ok: false,
+    message: expect.stringContaining("Ship it from the thread that works on it"),
+  });
+  expect(tracked(hostCalls("vcsAction"))).toEqual([]);
+  expect(world.messages?.["thread-a"] ?? []).toHaveLength(0);
 });
 
 test("Ship all tracks the branch only on the receiving thread's host: another host's checkout is never waited on (BBP-215)", async () => {

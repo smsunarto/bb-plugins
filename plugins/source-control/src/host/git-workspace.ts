@@ -122,9 +122,10 @@ export type Upstream = "own" | "none" | "other" | "fork";
 type Settings = Awaited<ReturnType<typeof remoteSettings>>;
 
 /**
- * The remote to ask the forge about before a write, or null: the branch
- * tracks its own name on it, nothing configured sends git's push elsewhere,
- * and another remote could be a fork of it.
+ * The remote whose repository `origin` may be a fork of, before a write, or
+ * null: the branch tracks its own name there, and nothing configured sends
+ * git's push elsewhere. `findFork` asks GitHub only when that remote is not
+ * `origin` and both are on GitHub.
  */
 function forkQuestion(settings: Settings, branch: string): string | null {
   const remote = settings.branchRemote;
@@ -133,32 +134,31 @@ function forkQuestion(settings: Settings, branch: string): string | null {
     remote !== null &&
     remote !== "." &&
     !settings.configuredPush &&
-    !settings.defaultPush &&
-    settings.remotes.size > 1;
+    !settings.defaultPush;
   return asks ? remote : null;
 }
 
 /**
- * Where the branch publishes, from its settings and the fork its checkout is
- * (null when it is none, or nobody asked): its push remote, and its
- * upstream's remote when the upstream has the branch's own name. An upstream
- * naming another branch is never the branch's remote: Source Control never
- * publishes a branch onto another branch's name. Nor is a fork's default
- * branch's upstream, on the upstream project: it publishes to the fork. A
- * `branch.<b>.pushRemote` other than its upstream's remote is git's own
+ * Where the branch publishes, from its settings and whether `origin` is a
+ * fork of the remote it tracks (null when not, or nobody asked): its push
+ * remote, and its upstream's remote when the upstream has the branch's own
+ * name. An upstream naming another branch is never the branch's remote:
+ * Source Control never publishes a branch onto another branch's name. Nor
+ * is a fork's default branch's upstream, on the upstream project: it
+ * publishes to `origin`, the fork. A push remote other than its upstream's
+ * remote (`branch.<b>.pushRemote` or `remote.pushDefault`) is git's own
  * triangular push: it pulls from the upstream and publishes to that remote.
  */
 function publication(settings: Settings, branch: string, fork: Fork | null) {
   const tracked = settings.branchMerge === `refs/heads/${branch}` ? settings.branchRemote : null;
   // `fork` was asked about the remote `tracked` names.
   const forkDefault = fork !== null && branch === fork.defaultBranch;
-  const triangular =
-    tracked !== null && settings.configuredPush !== null && settings.configuredPush !== tracked;
+  const gitPush = settings.configuredPush || settings.defaultPush;
+  const triangular = tracked !== null && gitPush !== null && gitPush !== tracked;
   const branchRemote = forkDefault || triangular ? null : tracked;
   const pushRemote = forkDefault
     ? fork.fork
-    : settings.configuredPush ||
-      settings.defaultPush ||
+    : gitPush ||
       settings.projectPush ||
       (branchRemote !== "." ? branchRemote : null) ||
       defaultRemote(settings.remotes.keys());
@@ -169,15 +169,16 @@ function publication(settings: Settings, branch: string, fork: Fork | null) {
   return { branchRemote, pushRemote, upstream };
 }
 
-/** The fork the branch's checkout is, asking the forge only when the branch may publish to one. */
+/** Whether `origin` is a fork of the remote the branch tracks, asking GitHub only when it may be. */
 async function forkFor(
   settings: Settings,
   branch: string,
   parentOf: ParentOf | undefined,
   signal: AbortSignal,
 ): Promise<Fork | null> {
-  const upstream = parentOf ? forkQuestion(settings, branch) : null;
-  return upstream ? findFork(settings.remotes, upstream, parentOf!, signal) : null;
+  if (!parentOf) return null;
+  const upstream = forkQuestion(settings, branch);
+  return upstream ? findFork(settings.remotes, upstream, parentOf, signal) : null;
 }
 
 /**

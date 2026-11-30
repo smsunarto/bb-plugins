@@ -1,15 +1,26 @@
 /**
- * The forge's word on forks (BBP-215): GitHub's answer for a repository,
- * read so that only a definite answer counts, remembered, and asked only of
- * remotes that could be a fork of the upstream.
+ * GitHub's word on forks (BBP-215): its answer for a repository, read so
+ * that only a definite answer counts, bounded, remembered for a while, and
+ * asked only about `origin`.
  */
 import { expect, test } from "vitest";
+import { githubRepo } from "../core/ids.ts";
 import type { Exec, RunResult } from "../forge/github.ts";
-import { stubForge } from "../../test/forge.ts";
-import { cachedParentOf, findFork, ghParentOf, UNKNOWN_MS, type ParentOf } from "./fork.ts";
+import { stubForge, type Parents } from "../../test/forge.ts";
+import {
+  cachedParentOf,
+  findFork,
+  ghParentOf,
+  KNOWN_MS,
+  RETRY_MS,
+  UNKNOWN_MS,
+  type ForgeParent,
+  type ParentOf,
+} from "./fork.ts";
 
 const signal = new AbortController().signal;
 const REPO = { owner: "me", name: "app" };
+const PARENT: ForgeParent = { repo: { owner: "project", name: "app" }, defaultBranch: "main" };
 
 /** A `gh` that answers every call with `result`, logging its arguments. */
 function gh(result: RunResult | Error): Exec & { calls: string[][] } {
@@ -23,13 +34,10 @@ function gh(result: RunResult | Error): Exec & { calls: string[][] } {
 }
 const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: "" });
 
-test("GitHub's answer: a fork's parent and its default branch, null for none, undefined when it cannot say", async () => {
+test("GitHub's answer, from github.com: a fork's parent and its default branch, null for none, undefined when it cannot say", async () => {
   const fork = gh(ok('[true,"project/app","main"]\n'));
-  expect(await ghParentOf(fork)(REPO, signal)).toEqual({
-    repo: { owner: "project", name: "app" },
-    defaultBranch: "main",
-  });
-  expect(fork.calls[0]!.slice(0, 2)).toEqual(["api", "repos/me/app"]);
+  expect(await ghParentOf(fork)(REPO, signal)).toEqual(PARENT);
+  expect(fork.calls[0]!.slice(0, 4)).toEqual(["api", "--hostname", "github.com", "repos/me/app"]);
   expect(await ghParentOf(gh(ok("[false,null,null]")))(REPO, signal)).toBeNull();
   for (const unknown of [
     { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" },
@@ -42,45 +50,115 @@ test("GitHub's answer: a fork's parent and its default branch, null for none, un
     expect(await ghParentOf(gh(unknown))(REPO, signal)).toBeUndefined();
 });
 
-test("a definite answer is kept; an unanswered question waits UNKNOWN_MS before it is asked again", async () => {
-  let now = 0;
-  const answers: Awaited<ReturnType<ParentOf>>[] = [undefined, null];
-  let asked = 0;
-  const parentOf = cachedParentOf(
-    async () => {
-      asked += 1;
-      return answers.shift();
-    },
-    () => now,
-  );
-  expect(await parentOf(REPO, signal)).toBeUndefined();
-  expect(await parentOf(REPO, signal)).toBeUndefined();
-  expect(asked).toBe(1);
-  now += UNKNOWN_MS;
-  expect(await parentOf({ owner: "ME", name: "App" }, signal)).toBeNull();
-  expect(await parentOf(REPO, signal)).toBeNull();
-  expect(asked).toBe(2);
+test("names a remote URL gives are ones GitHub could hold", () => {
+  expect(githubRepo("git@github.com:me/app.git")).toEqual(REPO);
+  for (const url of [
+    "git@github.com:../user",
+    "git@github.com:me/app?x",
+    "https://github.com/./app",
+    "https://github.com.evil.com/me/app",
+  ])
+    expect(githubRepo(url)).toBeNull();
 });
 
-test("only another GitHub remote is asked about, origin first, and only a fork of the upstream's repository counts", async () => {
+/** A forge answering from `answers` in turn, counting its questions; `hang` never answers. */
+function turns(...answers: (ForgeParent | null | undefined | "hang")[]) {
+  let asked = 0;
+  const parentOf: ParentOf = (_repo, bound) => {
+    asked += 1;
+    const answer = answers.shift();
+    if (answer !== "hang") return Promise.resolve(answer);
+    return new Promise((resolve) => bound.addEventListener("abort", () => resolve(undefined)));
+  };
+  return { parentOf, asked: () => asked };
+}
+
+test("a definite answer is kept for KNOWN_MS; a refusal is asked again after UNKNOWN_MS", async () => {
+  let now = 0;
+  const forge = turns(undefined, PARENT, null);
+  const parentOf = cachedParentOf(forge.parentOf, { now: () => now });
+  expect(await parentOf(REPO, signal)).toBeUndefined();
+  now += UNKNOWN_MS - 1;
+  expect(await parentOf(REPO, signal)).toBeUndefined();
+  now += 1;
+  expect(await parentOf({ owner: "ME", name: "App" }, signal)).toEqual(PARENT);
+  now += KNOWN_MS - 1;
+  expect(await parentOf(REPO, signal)).toEqual(PARENT);
+  expect(forge.asked()).toBe(2);
+  // A project can rename its default branch, or a fork its parent.
+  now += 1;
+  expect(await parentOf(REPO, signal)).toBeNull();
+  expect(forge.asked()).toBe(3);
+});
+
+test("a question that never answers gives up within its bound, and is asked again after RETRY_MS", async () => {
+  let now = 0;
+  const forge = turns("hang", PARENT);
+  const parentOf = cachedParentOf(forge.parentOf, { now: () => now, timeoutMs: 50 });
+  const start = performance.now();
+  expect(await parentOf(REPO, signal)).toBeUndefined();
+  expect(performance.now() - start).toBeLessThan(1_000);
+  now += RETRY_MS - 1;
+  expect(await parentOf(REPO, signal)).toBeUndefined();
+  now += 1;
+  expect(await parentOf(REPO, signal)).toEqual(PARENT);
+});
+
+test("callers asking at once share one question, and one who gives up leaves no answer behind", async () => {
+  let answer: (value: ForgeParent) => void = () => {};
+  let asked = 0;
+  const parentOf = cachedParentOf(() => {
+    asked += 1;
+    return new Promise((resolve) => (answer = resolve));
+  });
+  const cancel = new AbortController();
+  const leaving = parentOf(REPO, cancel.signal);
+  const staying = parentOf(REPO, signal);
+  cancel.abort();
+  expect(await leaving).toBeUndefined();
+  answer(PARENT);
+  expect(await staying).toEqual(PARENT);
+  expect(await parentOf(REPO, signal)).toEqual(PARENT);
+  expect(asked).toBe(1);
+  // One who had given up before asking is answered nothing, and leaves nothing behind either.
+  const other = { owner: "me", name: "other" };
+  expect(await parentOf(other, AbortSignal.abort())).toBeUndefined();
+  answer(PARENT);
+  expect(await parentOf(other, signal)).toEqual(PARENT);
+});
+
+test("only origin is asked about, and only a fork of the tracked remote's repository counts", async () => {
   const remotes = new Map([
-    ["mirror", "https://github.com/someone/app.git"],
+    ["alice", "https://github.com/alice/app.git"],
     ["upstream", "git@github.com:project/app.git"],
     ["local", "/srv/app.git"],
     ["origin", "https://github.com/me/app.git"],
   ]);
   const forge = stubForge({
-    "me/app": { parent: "else/app", defaultBranch: "main" },
-    "someone/app": { parent: "Project/App", defaultBranch: "trunk" },
+    "me/app": { parent: "project/app", defaultBranch: "trunk" },
+    "alice/app": { parent: "project/app", defaultBranch: "main" },
   });
   expect(await findFork(remotes, "upstream", forge, signal)).toEqual({
-    fork: "mirror",
+    fork: "origin",
     upstream: "upstream",
     defaultBranch: "trunk",
   });
-  expect(forge.asked).toEqual(["me/app", "someone/app"]);
-  // An upstream that is not on GitHub asks nothing.
+  expect(forge.asked).toEqual(["me/app"]);
+  // origin a fork of another repository, or one GitHub cannot say about: none, whatever alice is.
+  const notForks: Parents[] = [{ "me/app": { parent: "else/app", defaultBranch: "main" } }, {}];
+  for (const parents of notForks) {
+    const other = stubForge({
+      ...parents,
+      "alice/app": { parent: "project/app", defaultBranch: "main" },
+    });
+    expect(await findFork(remotes, "upstream", other, signal)).toBeNull();
+    expect(other.asked).toEqual(["me/app"]);
+  }
+  // No question when the branch tracks origin, a remote off GitHub, or there is no origin on GitHub.
   const none = stubForge({});
+  expect(await findFork(remotes, "origin", none, signal)).toBeNull();
   expect(await findFork(remotes, "local", none, signal)).toBeNull();
+  const noOrigin = new Map([...remotes].filter(([name]) => name !== "origin"));
+  expect(await findFork(noOrigin, "upstream", none, signal)).toBeNull();
   expect(none.asked).toEqual([]);
 });

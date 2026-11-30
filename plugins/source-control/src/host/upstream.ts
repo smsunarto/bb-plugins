@@ -122,9 +122,9 @@ export function splitRemoteRef(
  * (`targetRemote`); and the push remote: GitButler's own setting, else the
  * target's remote-tracking branch's remote, else `origin`, else the only
  * remote, else the remote the local target branch tracks. `but` 0.23
- * records its target as `refs/heads/<name>`, which names no remote. `but`
- * itself would take the local target's remote before `origin`; in a fork
- * that is the upstream project, so `origin` comes first here.
+ * records its target as `refs/heads/<name>`, which names no remote, so
+ * `origin`, the clone's own remote, stands in before it. Whether `origin` is
+ * a fork is GitHub's to say (fork.ts), never this order's.
  */
 export async function projectRemotes(cwd: string, signal: AbortSignal) {
   const values = await configValues(

@@ -26,6 +26,7 @@ import type { Checkout } from "./checkout.ts";
 import { runBut } from "./cli.ts";
 import { readBaseHistory } from "./history.ts";
 import { parseOplog } from "./parse.ts";
+import { hostParentOf, primeFork } from "./fork.ts";
 import { forget, share } from "./memo.ts";
 import { act, hostFailure, problemOf, providers, resolveCheckout } from "./providers.ts";
 import { rangeCommits, rangeFiles, rangePatches, resolveBase } from "./range.ts";
@@ -255,13 +256,18 @@ export default experimental_defineHostEntry({
       if (resolved.state === "detached")
         return { status: "conflict" as const, detail: "The checkout has no branch checked out." };
       const { commonDir } = resolved.checkout;
+      const configOnly = action.kind === "track";
+      // Push and track may ask GitHub whether the checkout is a fork: asked here, bounded and
+      // remembered, so a slow GitHub never holds the repository's write queue.
+      if (action.kind === "push" || configOnly)
+        await primeFork(resolved.checkout.path, hostParentOf, signal).catch(() => undefined);
       return oneAtATime(commonDir, async () => {
-        // Nothing read before the write is handed out after it; `track` forgets only once it wrote.
-        if (action.kind !== "track") forget();
-        // Any other write reads again inside the queue, since a write queued before it may have
-        // moved it. `track` writes only config, so the checkout as first read serves it.
         let current = resolved;
-        if (action.kind !== "track") {
+        if (!configOnly) {
+          // Nothing read before the write is handed out after it; `track` forgets only once it wrote.
+          forget();
+          // Read again inside the queue: a write queued before this one may have moved it.
+          // `track` writes only config, so the checkout as first read serves it.
           const again = await resolveCheckout(path, readAs, signal);
           if (again.state !== "checkout" || again.provider !== resolved.provider)
             return { status: "conflict" as const, detail: "The checkout changed while waiting." };
@@ -273,8 +279,9 @@ export default experimental_defineHostEntry({
         const untouched =
           result.status === "confirm" ||
           result.status === "conflict" ||
-          (action.kind === "track" && result.status === "upToDate");
+          (configOnly && result.status === "upToDate");
         if (untouched) return result;
+        // The change signal forgets too; this holds when that signal fails.
         forget();
         await changed(commonDir, context, path).catch(() => undefined);
         return result;
