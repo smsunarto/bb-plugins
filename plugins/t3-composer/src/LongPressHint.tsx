@@ -2,11 +2,15 @@ import { useCallback, useRef, type ReactElement } from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { CompactLongPressMenu } from "@bb-plugins/ui/compact-long-press-menu";
 import { DropdownMenuItem, DropdownMenuLabel } from "@bb-plugins/ui/dropdown-menu";
-import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import {
+  CompactViewportOverrideProvider,
+  useIsCompactViewport,
+} from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Icon, type IconProps } from "@bb-plugins/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { haptic } from "@bb-plugins/ui/lib/native-shell";
+import { cn } from "@/lib/utils";
 
 /** A secondary action the long-press drawer lists under the header. */
 export interface LongPressAction {
@@ -63,9 +67,13 @@ function restoreFocusAfter(previous: HTMLElement | null) {
  * Only coarse pointers get it: bb's menu also opens on a mouse right-click and
  * has no anchor above the compact breakpoint. The override keeps the drawer
  * form on a tablet, whose width would otherwise ask for a floating menu.
+ *
+ * A fine pointer gets the same wrappers, disabled and passing the viewport
+ * through, so a change of pointer never remounts the control.
  */
 export function LongPressHint({ label, header, actions, disabled, children }: LongPressHintProps) {
   const coarse = usePointerCoarse();
+  const compact = useIsCompactViewport();
   const focusBeforeHold = useRef<HTMLElement | null>(null);
   const onOpenChange = useCallback((open: boolean) => {
     if (!open) return;
@@ -74,12 +82,11 @@ export function LongPressHint({ label, header, actions, disabled, children }: Lo
       active instanceof HTMLElement && active !== document.body ? active : null;
     haptic("light");
   }, []);
-  if (!coarse) return children;
   return (
-    <CompactViewportOverrideProvider isCompactViewport>
+    <CompactViewportOverrideProvider isCompactViewport={coarse || compact}>
       <CompactLongPressMenu
         label={label}
-        disabled={disabled}
+        disabled={disabled || !coarse}
         onOpenChange={onOpenChange}
         items={
           <LongPressItems
@@ -90,14 +97,14 @@ export function LongPressHint({ label, header, actions, disabled, children }: Lo
         }
       >
         {/* iOS starts a text selection under a held finger unless the target opts out. */}
-        <Slot className="select-none">{children}</Slot>
+        <Slot className={coarse ? "select-none" : undefined}>{children}</Slot>
       </CompactLongPressMenu>
     </CompactViewportOverrideProvider>
   );
 }
 
 /**
- * bb's drawer rows keep its text size and grow to touch size only below its
+ * bb's drawer rows keep its text size and reach touch size only below its
  * compact breakpoint. The forced drawer on a tablet sits above it, so the rows
  * take bb's phone padding here, and 44px, the touch-target minimum, everywhere.
  */
@@ -124,24 +131,31 @@ function LongPressItems(props: {
           )}
         </DropdownMenuLabel>
       )}
-      {props.actions?.map((action) => (
-        <DropdownMenuItem
-          key={action.key}
-          disabled={action.disabled}
-          variant={action.destructive ? "destructive" : "default"}
-          className={TOUCH_ROW_CLASS}
-          onSelect={() => {
-            action.onSelect();
-            restoreFocusAfter(props.focusBeforeHold.current);
-          }}
-        >
-          {action.icon ? <Icon name={action.icon} aria-hidden /> : null}
-          <span className="min-w-0 flex-1">{action.label}</span>
-          {action.disabled && action.reason ? (
-            <span className="shrink-0 text-sm text-muted-foreground">{action.reason}</span>
-          ) : null}
-        </DropdownMenuItem>
-      ))}
+      {props.actions?.map((action) => {
+        // bb fades a disabled row whole. A reason fades the label and icon alone, so the
+        // text that says why stays readable.
+        const reason = action.disabled ? action.reason : undefined;
+        return (
+          <DropdownMenuItem
+            key={action.key}
+            disabled={action.disabled}
+            variant={action.destructive ? "destructive" : "default"}
+            className={cn(TOUCH_ROW_CLASS, reason && "data-[disabled]:opacity-100")}
+            onSelect={() => {
+              action.onSelect();
+              restoreFocusAfter(props.focusBeforeHold.current);
+            }}
+          >
+            {action.icon ? (
+              <Icon name={action.icon} aria-hidden className={cn(reason && "opacity-50")} />
+            ) : null}
+            <span className={cn("min-w-0 flex-1", reason && "opacity-50")}>{action.label}</span>
+            {reason ? (
+              <span className="shrink-0 text-sm text-muted-foreground">{reason}</span>
+            ) : null}
+          </DropdownMenuItem>
+        );
+      })}
     </>
   );
 }

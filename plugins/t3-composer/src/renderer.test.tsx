@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { fireEvent, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
@@ -1352,12 +1352,19 @@ describe("long-press drawers in the composer", () => {
 
       touchHold(star);
       const drawer = openDrawer()!;
-      // The drawer covers the row, so it names the model.
+      // The drawer covers the row, so it names the model, to sight and to a screen reader.
       expect(drawerHeader(drawer)?.textContent).toBe("Sonnet 5.5");
+      expect(screen.getByRole("dialog", { name: "Sonnet 5.5" })).toBe(drawer);
       expect(drawerRows(drawer).map((row) => row.textContent)).toEqual(["Add to favorites"]);
-      // Neither the header, Enter on the row, nor the row's tap picks the model under it.
+      // Neither the header, Space or Enter on the row, nor the row's tap picks the model under it.
       touchTap(drawerHeader(drawer)!);
       fireEvent.keyDown(drawerRows(drawer)[0]!, { key: " " });
+      fireEvent.keyDown(drawerRows(drawer)[0]!, { key: "Enter" });
+      // Nor does an arrow move focus from the drawer to the next model, as the row's own would.
+      drawerRows(drawer)[0]!.focus();
+      fireEvent.keyDown(drawerRows(drawer)[0]!, { key: "ArrowDown" });
+      fireEvent.keyDown(drawerRows(drawer)[0]!, { key: "ArrowUp" });
+      expect(drawer.contains(document.activeElement)).toBe(true);
       touchTap(drawerRows(drawer)[0]!);
       vi.useRealTimers();
 
@@ -1521,6 +1528,95 @@ describe("long-press drawers in the composer", () => {
       expect(slot.composer.selections.at(-1)).toMatchObject({ reasoningLevel: "high" });
     } finally {
       slot.lifecycle.unmount();
+    }
+  });
+
+  // A tablet with a hardware keyboard.
+  it("keeps a drawer's keys out of a tablet's effort panel, and one Escape closes only the drawer", async () => {
+    stubMatchMedia(TABLET_MEDIA);
+    const { slot } = await mountComposer(
+      {},
+      undefined,
+      pickerOptions({ ...OPUS_HIGH, reasoningLevel: "max" }),
+    );
+    try {
+      const traits = await slot.findByRole("button", { name: "Effort: Max" });
+      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      const speed = await slot.findByRole("menuitem", { name: /^Speed: Normal/ });
+      const panel = speed.closest<HTMLElement>("[data-t3-composer-menu]")!;
+      const slider = panel.querySelector<HTMLElement>('[role="slider"]')!;
+      vi.useFakeTimers();
+
+      touchHold(speed);
+      const drawer = openDrawer()!;
+      const [row] = drawerRows(drawer);
+      row!.focus();
+      for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]) {
+        fireEvent.keyDown(row!, { key });
+      }
+      expect(document.activeElement).toBe(row);
+      expect(slider.getAttribute("aria-valuetext")).toBe("Max");
+      expect(slot.composer.selections).toHaveLength(0);
+
+      fireEvent.keyDown(row!, { key: "Escape" });
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(openDrawer()).toBeNull();
+      expect(panel.isConnected && panel.getAttribute("data-state")).toBe("open");
+      // Focus is back on the toggle, whose tooltip is now the top layer, then the panel.
+      expect(document.activeElement).toBe(speed);
+      const escape = () => {
+        fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+        act(() => {
+          vi.advanceTimersByTime(400);
+        });
+      };
+      const openTooltip = () => document.querySelector('[role="tooltip"]');
+      expect(openTooltip()).not.toBeNull();
+      escape();
+      expect(openTooltip()).toBeNull();
+      expect(panel.getAttribute("data-state")).toBe("open");
+      escape();
+      expect(document.querySelector('[data-t3-composer-menu][data-state="open"]')).toBeNull();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("closes only the star's drawer on a tablet's first Escape, then the model picker", async () => {
+    stubMatchMedia(TABLET_MEDIA);
+    freshDevice();
+    const server = starServer();
+    const { slot } = await mountComposer({}, undefined, {
+      ...pickerOptions(OPUS_HIGH),
+      rpc: server.rpc,
+    });
+    try {
+      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
+      const sonnet = await slot.findByRole("option", { name: /Sonnet 5\.5/ });
+      const picker = document.querySelector<HTMLElement>("[data-t3-model-picker-popover]")!;
+      vi.useFakeTimers();
+
+      touchHold(sonnet.querySelector("[data-t3-favorite-toggle]")!);
+      const [row] = drawerRows(openDrawer()!);
+      fireEvent.keyDown(row!, { key: "Escape" });
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(openDrawer()).toBeNull();
+      expect(picker.getAttribute("data-state")).toBe("open");
+
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(
+        document.querySelector('[data-t3-model-picker-popover][data-state="open"]'),
+      ).toBeNull();
+    } finally {
+      slot.lifecycle.unmount();
+      freshDevice();
     }
   });
 });

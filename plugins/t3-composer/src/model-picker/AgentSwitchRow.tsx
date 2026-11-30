@@ -36,7 +36,7 @@ export function AgentSwitchRow({ option, on, pending, large, onToggle }: AgentSw
   return (
     // The description is the row's title, which a touch screen never shows.
     <LongPressHint
-      label={option.description ?? option.label}
+      label={option.label}
       disabled={option.description === undefined}
       header={{ title: option.label, description: option.description }}
       actions={[

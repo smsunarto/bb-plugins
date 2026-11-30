@@ -411,6 +411,11 @@ function readPersistentDrawerStack(ownerDocument: Document): PersistentDrawerSta
   return isPersistentDrawerStack(stack) ? stack : undefined;
 }
 
+/** The panel of the open drawer that takes Escape and Tab, the last one opened. */
+export function topPersistentDrawerPanel(ownerDocument: Document): HTMLElement | null {
+  return readPersistentDrawerStack(ownerDocument)?.entries.at(-1)?.panel() ?? null;
+}
+
 function getDrawerFocusableElements(panel: HTMLElement): HTMLElement[] {
   return Array.from(
     panel.querySelectorAll<HTMLElement>(PERSISTENT_DRAWER_FOCUSABLE_SELECTOR),

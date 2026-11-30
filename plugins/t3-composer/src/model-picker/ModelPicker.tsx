@@ -542,7 +542,8 @@ function ModelRow(props: {
         "group relative flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-sm",
         props.large
           ? "min-h-11 py-1 outline-none focus-visible:ring-1 focus-visible:ring-ring active:bg-foreground/[0.09]"
-          : "min-h-7 py-1",
+          : // A touch screen's popover rows fit the star's 44px target.
+            "min-h-7 py-1 pointer-coarse:min-h-11",
         props.selected && "bg-foreground/[0.06] text-foreground",
         props.highlighted && "bg-foreground/[0.09] text-accent-foreground",
       )}
@@ -576,9 +577,9 @@ function ModelRow(props: {
           </kbd>
         ) : null}
         <TooltipHint
-          label={favoriteLabel}
           // The drawer covers the row, so it names the model the action is for.
-          header={{ title: item.model.displayName }}
+          label={item.model.displayName}
+          tooltip={favoriteLabel}
           actions={[
             {
               key: "favorite",
@@ -601,7 +602,8 @@ function ModelRow(props: {
               event.stopPropagation();
               props.onToggleFavorite();
             }}
-            className="-mr-1"
+            // 44px to a finger, reaching into the row's own padding, not its neighbours'.
+            className="-mr-1 pointer-coarse:-my-1 pointer-coarse:size-11"
           >
             <Icon
               name="Star"

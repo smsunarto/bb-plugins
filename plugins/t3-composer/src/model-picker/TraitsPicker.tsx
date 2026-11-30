@@ -411,7 +411,7 @@ function ResetButton(props: { label: string; hidden: boolean; onSelect(): void }
           props.onSelect();
         }}
         className={cn(
-          "size-8 justify-center rounded-md p-0 text-muted-foreground data-[highlighted]:text-foreground",
+          "size-8 justify-center rounded-md p-0 text-muted-foreground pointer-coarse:size-11 data-[highlighted]:text-foreground",
           props.hidden && "invisible",
         )}
       >
