@@ -81,17 +81,52 @@ export function hasLegacyCatalog(data: LegacyData): boolean {
   return data.docs.length > 0 || data.skills.length > 0 || data.rules.length > 0;
 }
 
+/** Why a re-export would empty or thin the published catalog, and how many legacy rules it keeps. */
+export type ThinExport = { reason: string; rules: number };
+
 /**
  * Why re-exporting `data` from `dbPath` over a published catalog would empty it, or null when
  * data.db holds docs or skills. Legacy KV rules alone don't count: they would come back while
- * the published docs and skills are removed.
+ * the published docs and skills are removed. `exported` is how many docs and skills the first
+ * export held (from migration.json), or null when unknown; none means any published now were
+ * added since.
  */
-export function thinExportReason(data: LegacyData, dbPath: string): string | null {
+export function thinExport(
+  data: LegacyData,
+  dbPath: string,
+  exported: number | null,
+): ThinExport | null {
   if (data.docs.length > 0 || data.skills.length > 0) return null;
   const rules = data.rules.length;
-  return rules === 0
-    ? `${dbPath} holds no docs, skills, or rules, so an export would be empty`
-    : `${dbPath} holds no docs or skills, so an export would bring back only ${rules} legacy ${rules === 1 ? "rule" : "rules"} and remove the published docs and skills`;
+  if (rules === 0) {
+    return {
+      reason: `${dbPath} holds no docs, skills, or rules, so an export would be empty`,
+      rules,
+    };
+  }
+  const removed =
+    exported === null
+      ? "remove any published docs and skills"
+      : exported === 0
+        ? "remove any docs and skills added since the migration"
+        : "remove the published docs and skills";
+  return {
+    reason: `${dbPath} holds no docs or skills, so an export would bring back only ${rules} legacy ${rules === 1 ? "rule" : "rules"} and ${removed}`,
+    rules,
+  };
+}
+
+/** How many docs and skills the export that wrote `markerPath` held, or null when unknown. */
+export async function exportedCatalogSize(markerPath: string): Promise<number | null> {
+  try {
+    const marker = JSON.parse(await readFile(markerPath, "utf8")) as unknown;
+    if (typeof marker !== "object" || marker === null) return null;
+    const docs = Reflect.get(marker, "docs");
+    const skills = Reflect.get(marker, "skills");
+    return typeof docs === "number" && typeof skills === "number" ? docs + skills : null;
+  } catch {
+    return null;
+  }
 }
 
 export type PlannedFile = {

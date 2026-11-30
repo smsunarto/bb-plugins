@@ -56,13 +56,18 @@ export function createRulesDraft({
   delayMs,
   onStored,
   onFailed,
+  now = Date.now,
 }: {
   delayMs: number;
   onStored: (state: RulesState) => void;
   /** A save threw; `refused` when the store refused it as read-only. */
   onFailed?: (refused: boolean) => void;
+  /** The clock `receive`'s `receivedAt` is read from. */
+  now?: () => number;
 }) {
   let snapshot = emptyDraft();
+  // When the shown refusal began; only a state received since then may clear it.
+  let refusedAt = 0;
   // The newest stored state seen from any source. Revisions only move forward.
   let newest: RulesState | null = null;
   let saveRules: SaveRules | null = null;
@@ -90,6 +95,7 @@ export function createRulesDraft({
   /** Drops what is unsaved, as the store refuses edits, and says so. */
   function refuse() {
     clearTimeout(timer);
+    refusedAt = now();
     const shown =
       newest !== null && newest.revision > snapshot.base.revision ? newest : snapshot.base;
     snapshot = {
@@ -168,6 +174,7 @@ export function createRulesDraft({
       epoch++;
       clearTimeout(timer);
       timer = undefined;
+      refusedAt = 0;
       snapshot = emptyDraft();
       newest = null;
       saveRules = null;
@@ -194,13 +201,18 @@ export function createRulesDraft({
       saveRules = next;
     },
     /**
-     * Takes in stored rules from a fetch. Only a newer revision replaces the
-     * rules, so a late or cached fetch never rolls back a save made since; its
-     * block always counts.
+     * Takes in stored rules from a fetch that arrived at `receivedAt`. Only a newer revision
+     * replaces the rules, so a late or cached fetch never rolls back a save made since. A block
+     * always counts, but lifting one that refused an edit takes a state received since the
+     * refusal: a failed refetch hands back the cached state from before it.
      */
-    receive(stored: RulesState) {
+    receive(stored: RulesState, receivedAt?: number) {
       seen(stored);
-      const changed = takeBlock(stored);
+      const stale =
+        snapshot.refused &&
+        stored.readOnly !== true &&
+        (receivedAt === undefined || receivedAt < refusedAt);
+      const changed = !stale && takeBlock(stored);
       const { base, draft, conflict, save } = snapshot;
       const unsaved = draft !== base.rules || conflict !== null;
       if (snapshot.block.readOnly === true && unsaved && save !== "sending") {

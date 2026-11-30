@@ -1,6 +1,14 @@
 import { MarkdownEditor } from "@bb-plugins/markdown-editor";
 import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import {
   AlertDialog,
@@ -36,6 +44,7 @@ import type { Target, Targets } from "../shared/targets.ts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { NOT_SAVED_READ_ONLY } from "../shared/block.ts";
 import { BlockedAlert } from "./blocked-alert.tsx";
+import { useRefusalFocus } from "./refusal-notice.ts";
 import { createRulesDraft } from "./draft.ts";
 import { queryClient } from "./query.ts";
 import { queryKey, useAgentInstructionsRpc, useRpcQuery } from "./rpc.ts";
@@ -295,12 +304,13 @@ export function RuleCard({
 const rulesDraft = createRulesDraft({
   delayMs: AUTOSAVE_DELAY_MS,
   onFailed: (refused) => {
-    // Also hand the refetch to the draft when its data is unchanged, which skips the page's
-    // `receive`: a block that cleared meanwhile must re-enable the editor.
+    // Also hand the refetch to the draft when no page is open to `receive` it. Refetching
+    // inactive queries too cancels any fetch begun before the refusal, so a state that
+    // arrives after it was computed after it.
     void (async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKey("rules") });
-      const stored = queryClient.getQueryData<RulesState>(queryKey("rules"));
-      if (stored) rulesDraft.receive(stored);
+      await queryClient.invalidateQueries({ queryKey: queryKey("rules"), refetchType: "all" });
+      const state = queryClient.getQueryState<RulesState>(queryKey("rules"));
+      if (state?.data) rulesDraft.receive(state.data, state.dataUpdatedAt);
     })();
     // The catalog shares the block, so its views catch up at once too.
     if (refused) void queryClient.invalidateQueries({ queryKey: queryKey("catalog") });
@@ -312,19 +322,29 @@ const rulesDraft = createRulesDraft({
     ),
 });
 
+export const rulesDraftSnapshotForTest = () => rulesDraft.snapshot();
+
 export function resetRulesDraftForTest() {
   justAdded = null;
   rulesDraft.resetForTest();
 }
 
-export function useRulesDraft(server: RulesState) {
+/**
+ * The draft for `server`, the rules query's data; `receivedAt` gives when it arrived. That is
+ * read only while a refusal is shown: reading a query's `dataUpdatedAt` re-renders its page on
+ * every refetch, even one with unchanged data.
+ */
+export function useRulesDraft(server: RulesState, receivedAt: () => number) {
   const client = useAgentInstructionsRpc();
   rulesDraft.connect((input) => client.call("saveRules", input));
-  useLayoutEffect(() => rulesDraft.receive(server), [server]);
   const { draft, conflict, error, refused, save, block } = useSyncExternalStore(
     rulesDraft.subscribe,
     () => rulesDraft.snapshotFor(server),
   );
+  // Keyed on the arrival time too while refused: a refetch with unchanged data keeps
+  // `server`'s identity, yet may be what lifts the refusal.
+  const stamp = refused ? receivedAt() : undefined;
+  useLayoutEffect(() => rulesDraft.receive(server, stamp), [server, stamp]);
   return {
     draft,
     setDraft: rulesDraft.edit,
@@ -360,15 +380,17 @@ function useAddRule(draft: Rule[], setDraft: (rules: Rule[]) => void) {
 
 function RulesEditor({
   server,
+  receivedAt,
   targets,
   selected,
 }: {
   server: RulesState;
+  receivedAt: () => number;
   targets: Targets;
   selected: string | null;
 }) {
   const { draft, setDraft, error, refused, block, conflict, status, takeTheirs, keepMine } =
-    useRulesDraft(server);
+    useRulesDraft(server, receivedAt);
   const addRule = useAddRule(draft, setDraft);
   const readOnly = block.readOnly === true;
   const compact = useIsCompactViewport();
@@ -382,23 +404,17 @@ function RulesEditor({
   const visibleRules =
     compact && selectedRule !== undefined && !showAllOnCompact ? [selectedRule] : draft;
   // A refusal reverts the control the user just changed, which may sit far below the notice.
-  const notice = useRef<HTMLDivElement>(null);
-  // Only a new refusal moves the page; returning to a page that shows one keeps its scroll.
-  const wasRefused = useRef(refused);
-  useEffect(() => {
-    const fresh = refused && !wasRefused.current;
-    wasRefused.current = refused;
-    if (!fresh) return;
-    // Centred, so the sticky back bar on a phone cannot cover it and the banner shows above it.
-    notice.current?.scrollIntoView?.({ block: "center" });
-    notice.current?.focus({ preventScroll: true });
-  }, [refused]);
+  // Centred, so the sticky back bar on a phone cannot cover it and the banner shows above it.
+  // Once the block clears, Add rule is the control to go back to.
+  const add = useRef<HTMLButtonElement>(null);
+  const returnTo = useCallback(() => add.current, []);
+  const notice = useRefusalFocus<HTMLDivElement>(refused, { scroll: "center", returnTo });
 
   return (
     <div className="flex flex-col gap-3">
       {block.blocked !== undefined && <BlockedAlert reason={block.blocked} readOnly={readOnly} />}
       {error !== null && (
-        <Alert variant="destructive" role="alert" ref={notice} tabIndex={-1}>
+        <Alert variant="destructive" role="alert" {...notice}>
           <AlertDescription className="min-w-0 break-words">
             {refused
               ? `${NOT_SAVED_READ_ONLY} Showing the stored rules.`
@@ -448,6 +464,7 @@ function RulesEditor({
       )}
       <div className="flex min-h-8 items-center justify-between gap-4">
         <Button
+          ref={add}
           size="sm"
           variant="outline"
           className={`gap-1 ${TOUCH_TARGET}`}
@@ -487,7 +504,14 @@ function Loaded({ selected }: { selected: string | null }) {
   if (!rules.data || !targets.data) {
     return <p className="text-xs text-muted-foreground">Loading…</p>;
   }
-  return <RulesEditor server={rules.data} targets={targets.data} selected={selected} />;
+  return (
+    <RulesEditor
+      server={rules.data}
+      receivedAt={() => rules.dataUpdatedAt}
+      targets={targets.data}
+      selected={selected}
+    />
+  );
 }
 
 export function RulesPage({ selected }: { selected: string | null }) {
@@ -515,7 +539,11 @@ export function RulesSection({ subPath }: { subPath: string }) {
     <section className="pe-section" aria-label="Rules">
       <h3 className="pe-label">Rules</h3>
       {rules.data ? (
-        <RuleRows server={rules.data} selected={parseRulesRoute(subPath)?.rule ?? null} />
+        <RuleRows
+          server={rules.data}
+          receivedAt={() => rules.dataUpdatedAt}
+          selected={parseRulesRoute(subPath)?.rule ?? null}
+        />
       ) : rules.isError ? (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{rules.error.message}</AlertDescription>
@@ -527,9 +555,17 @@ export function RulesSection({ subPath }: { subPath: string }) {
   );
 }
 
-function RuleRows({ server, selected }: { server: RulesState; selected: string | null }) {
+function RuleRows({
+  server,
+  receivedAt,
+  selected,
+}: {
+  server: RulesState;
+  receivedAt: () => number;
+  selected: string | null;
+}) {
   // The shared draft, so names typed in the editor show here before they save.
-  const { draft, setDraft, block } = useRulesDraft(server);
+  const { draft, setDraft, block } = useRulesDraft(server, receivedAt);
   const addRule = useAddRule(draft, setDraft);
   const targets = useRpcQuery("targets", null).data ?? NO_TARGETS;
   const navigate = useBbNavigate();

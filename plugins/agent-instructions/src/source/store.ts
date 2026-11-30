@@ -5,7 +5,7 @@ import { readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { CatalogChange, CatalogListing, ChangeResult } from "../catalog/contract.ts";
 import { editableText, linksInto, pathError } from "../catalog/edit-rules.ts";
-import { READ_ONLY_REFUSAL_CODE } from "../shared/block.ts";
+import { readOnlyRefusal } from "../shared/block.ts";
 import { compose, rulesSchema, type Rule, type RulesState, type Session } from "../shared/rules.ts";
 import {
   deleteSyncFileAndPrune,
@@ -42,7 +42,9 @@ import {
   hasExistingSourceFiles,
   hasLegacyCatalog,
   hasMigrationMarker,
-  thinExportReason,
+  exportedCatalogSize,
+  thinExport,
+  type ThinExport,
   openReadOnlySqlite,
   parseLegacyRules,
   readLegacySqlite,
@@ -404,13 +406,10 @@ class FileSourceStore {
     }
   }
 
-  /** Refuses, as `forbidden`, while source/ may not hold the catalog (see `restoreBlockedReason`). */
+  /** Refuses as read-only while source/ may not hold the catalog (see `restoreBlockedReason`). */
   private assertSourceWritable(): void {
     if (this.restoreBlockedReason === null) return;
-    throw new experimental_PluginRpcRefusal({
-      code: READ_ONLY_REFUSAL_CODE,
-      message: this.restoreBlockedReason,
-    });
+    throw new experimental_PluginRpcRefusal(readOnlyRefusal(this.restoreBlockedReason));
   }
 
   /**
@@ -553,11 +552,31 @@ class FileSourceStore {
     if (note !== null) this.bb.log.warn(note);
   }
 
+  /** The step that starts empty while only data.db is left: it then holds nothing to restore. */
+  startEmptyStep(): string {
+    return `move ${this.legacyDbPath} out of ${this.pluginDir} and reload the plugin`;
+  }
+
+  /** Why re-exporting `data` would thin the published catalog (see `thinExport`), or null. */
+  async thinExport(data: LegacyData): Promise<ThinExport | null> {
+    return thinExport(data, this.legacyDbPath, await exportedCatalogSize(this.markerPath));
+  }
+
+  /** False when legacy KV rules are stored but cannot be parsed, which strict `migrate` refuses. */
+  async legacyRulesReadable(): Promise<boolean> {
+    try {
+      parseLegacyRules(await this.bb.storage.kv.get(LEGACY_KV_KEY));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Blocks when source/ is missing although it was exported from a data.db still here: creating
    * an empty source/ would publish an empty catalog over the published one. The advice offers
-   * `migrate --apply` only when data.db (or the legacy KV rules) holds a catalog to export; the
-   * operator starts empty by moving data.db away.
+   * `migrate --apply` only when data.db holds docs or skills to export (legacy KV rules alone
+   * don't qualify); the operator starts empty by moving data.db away.
    */
   private async blockIfOnlyLegacyLeft(): Promise<void> {
     if (await pathExists(this.sourceDir)) return;
@@ -566,21 +585,28 @@ class FileSourceStore {
     const db = this.legacyDbPath;
     const held =
       "Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one.";
-    const startEmpty = `To start empty, move ${db} out of ${this.pluginDir} and reload the plugin.`;
-    let thin: string | null;
+    const startEmpty = this.startEmptyStep();
+    let thin: ThinExport | null;
     try {
-      thin = thinExportReason(await this.readLegacyData({ lenient: true }), db);
+      thin = await this.thinExport(await this.readLegacyData({ lenient: true }));
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      thin = `${db} cannot be read (${msg}), so there is no catalog to export from it`;
+      thin = {
+        reason: `${db} cannot be read (${msg}), so there is no catalog to export from it`,
+        rules: 0,
+      };
     }
+    // Strict `migrate --apply` refuses unreadable KV rules; inside this block `--force` skips them.
+    const exportCommand = (await this.legacyRulesReadable())
+      ? "Run `bb agent-instructions migrate --apply` to export it again"
+      : "The legacy rules saved before the migration cannot be read, so run `bb agent-instructions migrate --apply --force` to export it again without them";
     this.blockRecovery(
       thin === null
         ? `source/ is missing, and ${db} still holds the catalog it was exported from. ${held} ` +
-            `Run \`bb agent-instructions migrate --apply\` to export it again; changes made after that export are not in data.db. ` +
-            `To start empty instead, move ${db} out of ${this.pluginDir} and reload the plugin.`
-        : `source/ is missing, and ${thin}. ${held} ${startEmpty}` +
-            (thin.includes("legacy rule")
+            `${exportCommand}; changes made after that export are not in data.db. ` +
+            `To start empty instead, ${startEmpty}.`
+        : `source/ is missing, and ${thin.reason}. ${held} To start empty, ${startEmpty}.` +
+            (thin.rules > 0
               ? " To restore only those rules anyway, run `bb agent-instructions migrate --apply --force`."
               : ""),
       "legacy",

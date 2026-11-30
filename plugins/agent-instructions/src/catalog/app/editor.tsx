@@ -1,6 +1,6 @@
 import { MarkdownEditor } from "@bb-plugins/markdown-editor";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
-import { useId, useState, type ReactNode } from "react";
+import { useCallback, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,7 +22,14 @@ import { Switch } from "@bb-plugins/ui/switch";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { BlockedAlert } from "../../app/blocked-alert.tsx";
 import { claimEscape, TOUCH_TARGET } from "../../app/keys.ts";
-import { blockOf, failureText, isReadOnlyRefusal, type Block } from "../../shared/block.ts";
+import { useClearedRefusal, useRefusalFocus } from "../../app/refusal-notice.ts";
+import {
+  blockOf,
+  failureText,
+  isReadOnlyRefusal,
+  NOT_SAVED_READ_ONLY,
+  type Block,
+} from "../../shared/block.ts";
 import { queryClient } from "../../app/query.ts";
 import { queryKey, useRpcQuery } from "../../app/rpc.ts";
 import type { CatalogChange, CatalogListing } from "../contract.ts";
@@ -251,9 +258,11 @@ function EditorHeader(props: {
   editable: boolean;
   canSave: boolean;
   readOnly: boolean;
+  /** The On switch, a control every file has. */
+  toggle: RefObject<HTMLButtonElement | null>;
   onSubmit: () => void;
 }) {
-  const { subject, facts: f, open, editable, canSave, readOnly, onSubmit } = props;
+  const { subject, facts: f, open, editable, canSave, readOnly, toggle, onSubmit } = props;
   const [renaming, setRenaming] = useState(false);
   const { isPending } = open.change;
   return (
@@ -283,6 +292,7 @@ function EditorHeader(props: {
       <div className="pe-actions pe-wrap-actions">
         <Label className="inline-flex cursor-pointer items-center gap-2 font-normal">
           <Switch
+            ref={toggle}
             checked={f.enabled}
             disabled={isPending || readOnly}
             aria-label={`${f.name} on`}
@@ -516,8 +526,10 @@ function ResultNotices(props: {
   file: LoadedFile;
   moved: boolean;
   onOverwrite: () => void;
+  /** A read-only refusal to show, with its notice's focus props, or null. */
+  refusal: ReturnType<typeof useRefusalFocus<HTMLDivElement>> | null;
 }) {
-  const { open, file, moved, onOverwrite } = props;
+  const { open, file, moved, onOverwrite, refusal } = props;
   const { change } = open;
   const result = change.data;
   const failed = result && result.outcome !== "saved" ? errorsOf(result) : [];
@@ -561,7 +573,12 @@ function ResultNotices(props: {
           </AlertDescription>
         </Alert>
       )}
-      {change.isError && (
+      {refusal !== null && (
+        <Alert variant="destructive" role="alert" {...refusal}>
+          <AlertDescription>{NOT_SAVED_READ_ONLY}</AlertDescription>
+        </Alert>
+      )}
+      {change.isError && !isReadOnlyRefusal(change.error) && (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{failureText(change.error)}</AlertDescription>
         </Alert>
@@ -589,6 +606,9 @@ function ResultNotices(props: {
   );
 }
 
+/** Something that takes keyboard focus. */
+type Focusable = { focus(): void };
+
 function TextEditor(props: {
   markdown: boolean;
   label: string;
@@ -596,10 +616,13 @@ function TextEditor(props: {
   readOnly: boolean;
   onChange: (text: string) => void;
   onSave: () => void;
+  /** Set to what focuses the text: the body of a Markdown file, not its frontmatter. */
+  handle: RefObject<Focusable | null>;
 }) {
-  const { markdown, label, value, readOnly, onChange, onSave } = props;
+  const { markdown, label, value, readOnly, onChange, onSave, handle } = props;
   return markdown ? (
     <MarkdownEditor
+      ref={handle}
       className="pe-textarea"
       readOnly={readOnly}
       aria-label={label}
@@ -610,6 +633,9 @@ function TextEditor(props: {
     />
   ) : (
     <Textarea
+      ref={(element) => {
+        handle.current = element;
+      }}
       className="pe-textarea"
       readOnly={readOnly}
       aria-label={label}
@@ -632,9 +658,17 @@ function LoadedEditor(props: {
   open: OpenFile;
   file: LoadedFile;
   block: Block;
+  receivedAt: () => number;
 }) {
-  const { subject, open, file, block } = props;
+  const { subject, open, file, block, receivedAt } = props;
   const readOnly = block.readOnly === true;
+  const refused = useClearedRefusal(open.change, { readOnly, receivedAt });
+  // Once the block clears, the text is the control to go back to (Save has nothing to save);
+  // a file with no text editor goes back to its On switch.
+  const text = useRef<Focusable | null>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const returnTo = useCallback(() => text.current ?? toggle.current, []);
+  const refusal = useRefusalFocus<HTMLDivElement>(refused, { scroll: "nearest", returnTo });
   const f = facts(subject);
   const { draft, key } = open;
   const editable = file.content !== null;
@@ -694,6 +728,7 @@ function LoadedEditor(props: {
         editable={editable}
         canSave={draft !== undefined && !moved}
         readOnly={readOnly}
+        toggle={toggle}
         onSubmit={submit}
       />
       {subject.kind === "doc" ? (
@@ -715,6 +750,7 @@ function LoadedEditor(props: {
         file={file}
         moved={moved}
         onOverwrite={() => draft && void save(file.sha256, draft.text)}
+        refusal={refused ? refusal : null}
       />
       {editable && (
         <TextEditor
@@ -722,6 +758,7 @@ function LoadedEditor(props: {
           label={f.title}
           value={value}
           readOnly={readOnly}
+          handle={text}
           onChange={edit}
           onSave={submit}
         />
@@ -734,7 +771,16 @@ function LoadedEditor(props: {
   );
 }
 
-function CatalogEditor({ subject, block }: { subject: EditorSubject; block: Block }) {
+function CatalogEditor({
+  subject,
+  block,
+  receivedAt,
+}: {
+  subject: EditorSubject;
+  block: Block;
+  /** When the listing `block` came from arrived. */
+  receivedAt: () => number;
+}) {
   const open = useOpenFile(facts(subject).selection);
   if (open.loaded.isPending) return <EditorPlaceholder />;
   if (!open.loaded.data) {
@@ -746,7 +792,15 @@ function CatalogEditor({ subject, block }: { subject: EditorSubject; block: Bloc
       </div>
     );
   }
-  return <LoadedEditor subject={subject} open={open} file={open.loaded.data} block={block} />;
+  return (
+    <LoadedEditor
+      subject={subject}
+      open={open}
+      file={open.loaded.data}
+      block={block}
+      receivedAt={receivedAt}
+    />
+  );
 }
 
 function NewFileForm(props: { skill: Skill; disabled: boolean; onCreate: (path: string) => void }) {
@@ -855,6 +909,7 @@ function CatalogPageBody({ subPath }: { subPath: string }) {
         key={draftKey(selection)}
         subject={{ kind: "doc", doc }}
         block={blockOf(listing.data)}
+        receivedAt={() => listing.dataUpdatedAt}
       />
     ) : (
       <Missing what="This doc" />
@@ -868,6 +923,7 @@ function CatalogPageBody({ subPath }: { subPath: string }) {
       <CatalogEditor
         key={draftKey(selection)}
         block={blockOf(listing.data)}
+        receivedAt={() => listing.dataUpdatedAt}
         subject={{
           kind: "skill",
           skill,

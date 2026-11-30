@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Rule, RulesState } from "../shared/rules.ts";
+import { NOT_SAVED_READ_ONLY, readOnlyRefusal as readOnlyRefusalOf } from "../shared/block.ts";
 import { createRulesDraft } from "./draft.ts";
 
 function rule(id: string): Rule {
@@ -164,9 +165,12 @@ test.each(["success", "conflict", "failure"] as const)(
   },
 );
 
-/** What the store throws while edits are refused: an RPC refusal with the `forbidden` code. */
+/** What the store throws while edits are refused, as the client receives it. */
 const readOnlyRefusal = () =>
-  Object.assign(new Error("source/ awaits restore from a backup."), { code: "forbidden" });
+  Object.assign(
+    new Error("source/ awaits restore from a backup."),
+    readOnlyRefusalOf("source/ awaits restore from a backup."),
+  );
 
 test("a block that clears without a new revision lets a failed save keep its edit", async () => {
   const failures: boolean[] = [];
@@ -247,13 +251,57 @@ test("a save that fails after the store turned read-only reverts, whatever the f
 });
 
 test("a refusal notice clears once the block does", async () => {
-  const draft = createRulesDraft({ delayMs: 0, onStored: () => {} });
+  let clock = 100;
+  const draft = createRulesDraft({ delayMs: 0, onStored: () => {}, now: () => clock });
   draft.connect(() => Promise.reject(readOnlyRefusal()));
-  draft.receive({ revision: 5, rules: [rule("a")] });
+  draft.receive({ revision: 5, rules: [rule("a")] }, 50);
   draft.edit([rule("mine")]);
   await until(draft, () => draft.snapshot().refused);
   // The plugin reloads with the block resolved, at the same revision.
-  draft.receive({ revision: 5, rules: [rule("a")] });
+  clock = 200;
+  draft.receive({ revision: 5, rules: [rule("a")] }, 150);
 
   expect(draft.snapshot()).toMatchObject({ refused: false, error: null, block: {} });
+});
+
+// BBP-208 round-4 L4, the reviewer's repro: after a refusal, a state without the block that was
+// received before it (a failed refetch hands back the cached one) must not re-enable editing.
+test("a block-free state received before a refusal keeps the editors read-only", async () => {
+  let clock = 100;
+  const draft = createRulesDraft({ delayMs: 0, onStored: () => {}, now: () => clock });
+  draft.connect(() => Promise.reject(readOnlyRefusal()));
+  draft.receive({ revision: 5, rules: [rule("a")] }, 50);
+  draft.edit([rule("mine")]);
+  await until(draft, () => draft.snapshot().refused);
+  clock = 200;
+
+  // The cached state from before the refusal, with and without its arrival time.
+  draft.receive({ revision: 5, rules: [rule("a")] }, 50);
+  draft.receive({ revision: 5, rules: [rule("a")] });
+  expect(draft.snapshot()).toMatchObject({
+    refused: true,
+    error: NOT_SAVED_READ_ONLY,
+    block: { readOnly: true },
+  });
+  expect(names(draft)).toEqual(["a"]);
+
+  // A state that carries a block always counts, however old.
+  draft.receive({ revision: 5, rules: [rule("a")], blocked: "Backups.", readOnly: true }, 50);
+  expect(draft.snapshot().block).toEqual({ blocked: "Backups.", readOnly: true });
+
+  // A fetch received since the refusal that reports no block lifts it.
+  draft.receive({ revision: 5, rules: [rule("a")] }, 150);
+  expect(draft.snapshot()).toMatchObject({ refused: false, error: null, block: {} });
+});
+
+test("a forbidden refusal without the read-only code keeps the edit and its message", async () => {
+  const draft = createRulesDraft({ delayMs: 0, onStored: () => {} });
+  draft.connect(() =>
+    Promise.reject(Object.assign(new Error("Not allowed here."), { code: "forbidden" })),
+  );
+  draft.receive({ revision: 5, rules: [rule("a")] });
+  draft.edit([rule("mine")]);
+  await until(draft, () => draft.snapshot().error !== null);
+  expect(draft.snapshot()).toMatchObject({ refused: false, error: "Not allowed here.", block: {} });
+  expect(names(draft)).toEqual(["mine"]);
 });
