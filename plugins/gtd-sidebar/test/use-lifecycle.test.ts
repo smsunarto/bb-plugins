@@ -49,6 +49,7 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
   const { createElement, Fragment } = await import("react");
   const { Toaster } = await import("sonner");
   const { useLifecycle } = await import("../hooks/use-lifecycle.ts");
+  const { SnoozeUndos } = await import("../lib/snooze-undos.ts");
   const { useHiddenWorkerActivity } = await import("../hooks/use-hidden-worker-activity.ts");
   const { buildInboxTree } = await import("../lib/inbox-tree.ts");
   const { makeThreadResponse } = await import("@get-bb/plugin-sdk/testing");
@@ -580,6 +581,53 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
       child: slot.getByRole("status").textContent,
     };
   }
+
+  describe("useLifecycle snooze ledger", () => {
+    // Only a snooze whose Undo can still be clicked is kept.
+    it.each([true, false])("forgets a snooze once its toast closes (ok=%s)", async (ok) => {
+      const until = snoozeUntilTomorrow(new Date());
+      const ledgers = new Set<InstanceType<typeof SnoozeUndos>>();
+      const add = SnoozeUndos.prototype.add;
+      SnoozeUndos.prototype.add = function (this: InstanceType<typeof SnoozeUndos>, ...args) {
+        ledgers.add(this);
+        return add.apply(this, args);
+      };
+      try {
+        const slot = renderSlot(
+          { component: SnoozeProbe },
+          { until },
+          {
+            rpc: {
+              listLifecycle: () => ({ rows: [] }),
+              snooze: () =>
+                ok
+                  ? {
+                      ok: true,
+                      rows: [{ threadId: "t", snoozedUntil: until, snoozedAt: Date.now() }],
+                    }
+                  : { ok: false, reason: "Refused", rows: [] },
+              unsnooze: () => ({ ok: true, rows: [] }),
+            } as never,
+          },
+        );
+        await flush();
+        fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
+        const [ledger] = ledgers;
+        assert.ok(ledger);
+        assert.equal(ledger.size, 1);
+        await settle();
+        assert.equal(ledger.size, ok ? 1 : 0, "a refused snooze offers no Undo");
+        // Sonner closes a toast after its duration.
+        await act(async () => {
+          jest.advanceTimersByTime(10_000);
+        });
+        await settle();
+        assert.equal(ledger.size, 0);
+      } finally {
+        SnoozeUndos.prototype.add = add;
+      }
+    });
+  });
 
   describe("useLifecycle", () => {
     /** The stored rows after parking the family until `until`. */
