@@ -33,8 +33,8 @@ per agent. The toolbar talks to bb's own origin, so annotating through
 ## What you get
 
 With Vimium enabled, press **Escape**, then **A** within 1.5 seconds to open
-feedback mode. Press **Escape** alone to exit. You can also assign a shortcut to **Toggle Agentation feedback
-mode** in bb's Keyboard settings or run it from the command palette. The
+feedback mode. Press **Escape** alone to exit. You can also assign a shortcut to **Annotate bb UI
+(Agentation)** in bb's Keyboard settings or run it from the command palette. The
 toolbar's built-in Cmd/Ctrl+Shift+F shortcut also remains available.
 
 | Surface                    | What it does                                                      |
@@ -149,7 +149,7 @@ usage. User errors (unknown id, missing reason) exit 1 with a hint.
 | --------------------------------- | ------------------------------------------- |
 | Days to keep resolved annotations | Retention for the nightly prune. Default 7. |
 
-Toolbar visibility is live state, not a setting. Use **Toggle Agentation toolbar**
+Toolbar visibility is live state, not a setting. Use **Annotate bb UI**
 in the sidebar footer, or `bb agentation toolbar off`.
 
 When Agentation has no saved theme, it starts with the opposite of bb's resolved

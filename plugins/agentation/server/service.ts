@@ -506,13 +506,14 @@ export class AnnotationService {
   async resolveThreadTitles(
     annotations: readonly StoredAnnotation[],
   ): Promise<Record<string, string>> {
-    const threadIds = [
-      ...new Set(
-        annotations.flatMap((annotation) =>
-          annotation.bb.threadId ? [annotation.bb.threadId] : [],
-        ),
-      ),
-    ];
+    return this.resolveThreadTitlesById(
+      annotations.flatMap((annotation) => (annotation.bb.threadId ? [annotation.bb.threadId] : [])),
+    );
+  }
+
+  /** Display titles for threads; a thread bb cannot read is left out. */
+  async resolveThreadTitlesById(ids: readonly string[]): Promise<Record<string, string>> {
+    const threadIds = [...new Set(ids)];
 
     const entries = await Promise.all(
       threadIds.map(async (threadId) => {

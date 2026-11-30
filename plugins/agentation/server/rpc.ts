@@ -75,6 +75,12 @@ export const rpcContract = defineRpcContract({
       threadTitles: z.record(z.string(), z.string()),
     }),
   },
+  resolveThreadTitles: {
+    experimental_description:
+      "Display titles for threads the review panel names; unreadable threads are omitted.",
+    input: z.object({ threadIds: z.array(z.string().min(1)).max(100) }).strict(),
+    output: z.object({ threadTitles: z.record(z.string(), z.string()) }),
+  },
   discardStagedAnnotations: {
     experimental_description: "Dismiss staged annotations so they leave the composer banner.",
     input: z.object({ annotationIds: z.array(z.string()).min(1) }).strict(),
@@ -218,6 +224,10 @@ export function registerRpc(bb: BbPluginApi, service: AnnotationService): void {
           annotations,
           threadTitles: await service.resolveThreadTitles(annotations),
         });
+      },
+
+      async resolveThreadTitles(input) {
+        return { threadTitles: await service.resolveThreadTitlesById(input.threadIds) };
       },
 
       discardStagedAnnotations(input) {

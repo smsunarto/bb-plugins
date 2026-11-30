@@ -37,6 +37,7 @@ import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport"
 import { cn } from "@/lib/utils";
 import { Icon } from "@bb-plugins/ui/icon";
 import type { StoredAnnotation } from "@/lib/afs.ts";
+import { FEEDBACK_ICON, MENTION_ICON } from "@/lib/icons.ts";
 import {
   ANNOTATION_MENTION_PROVIDER,
   annotationMentionItemId,
@@ -361,6 +362,11 @@ const ACTION_BUTTON_CLASS = "mx-px shrink-0";
 const CHIP_CLASS =
   "h-8 shrink-0 gap-1 rounded-[10px] border border-[color-mix(in_srgb,var(--foreground)_10%,transparent)] bg-background px-2 text-[13px] font-normal text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_6%,var(--background))]";
 
+// A phone user taps these; Apple's 44px minimum there, the compact kit sizes elsewhere.
+const TOUCH_BUTTON_CLASS = "max-md:min-h-11 pointer-coarse:min-h-11";
+const TOUCH_ICON_BUTTON_CLASS =
+  "shrink-0 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
+
 function annotationCountLabel(count: number): string {
   return `${count} annotation${count === 1 ? "" : "s"}`;
 }
@@ -395,7 +401,13 @@ function AnnotationsAction({
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
     closeTimer.current = null;
   };
-  useEffect(() => cancelClose, []);
+  // On unmount, drop a pending hover close. Reads only the ref, so it runs once.
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
 
   const changeOpen = (next: boolean) => {
     cancelClose();
@@ -424,7 +436,14 @@ function AnnotationsAction({
 
   // Mentioning the last waiting annotation unmounts the chip before its list
   // finishes closing; run the pending step (focusing the composer) anyway.
-  useEffect(() => () => runAfterClose(), []);
+  useEffect(
+    () => () => {
+      const after = afterClose.current;
+      afterClose.current = null;
+      after?.();
+    },
+    [],
+  );
 
   // Compact windows show the list as a modal drawer, which opens by tap only.
   const isHover = (event: PointerEvent) => event.pointerType === "mouse" && !isCompact;
@@ -474,7 +493,7 @@ function AnnotationsAction({
           )}
         >
           <Icon
-            name="ChatFeedback"
+            name={FEEDBACK_ICON}
             className={cn("size-4 shrink-0", asChip && "text-muted-foreground")}
             aria-hidden="true"
           />
@@ -547,18 +566,20 @@ function AnnotationsActionContent({
             type="button"
             size="sm"
             variant="ghost"
+            className={TOUCH_BUTTON_CLASS}
             disabled={isMutating}
             onClick={() => {
               onMention(rows);
               dismiss(onReturnFocus);
             }}
           >
-            <Icon name="AtSign" aria-hidden="true" />
+            <Icon name={MENTION_ICON} aria-hidden="true" />
             Mention all
           </CompactButton>
           <CompactButton
             type="button"
             size="sm"
+            className={TOUCH_BUTTON_CLASS}
             disabled={isMutating}
             onClick={() =>
               onSend(
@@ -574,6 +595,7 @@ function AnnotationsActionContent({
             size="icon-sm"
             variant="ghost"
             tone="danger"
+            className={TOUCH_ICON_BUTTON_CLASS}
             disabled={isMutating}
             aria-label="Discard all staged annotations"
             onClick={() => {
@@ -657,25 +679,26 @@ function AnnotationRow({
           </div>
           <p className="break-words whitespace-pre-wrap text-foreground">{parts.comment}</p>
         </ItemContent>
-        <ItemActions className="shrink-0 gap-0">
+        {/* Send and Discard sit a full gap apart so a missed tap lands on neither. */}
+        <ItemActions className="shrink-0 gap-1 max-md:gap-2 pointer-coarse:gap-2">
           <CompactButton
             size="icon-sm"
             variant="ghost"
             tone="muted"
-            className="shrink-0"
+            className={TOUCH_ICON_BUTTON_CLASS}
             disabled={disabled}
             aria-label="Mention annotation in composer"
             aria-describedby={descriptionId}
             onClick={onMention}
           >
-            <Icon name="AtSign" aria-hidden="true" />
+            <Icon name={MENTION_ICON} aria-hidden="true" />
           </CompactButton>
           {onSend === null ? null : (
             <CompactButton
               size="icon-sm"
               variant="ghost"
               tone="muted"
-              className="shrink-0"
+              className={TOUCH_ICON_BUTTON_CLASS}
               disabled={disabled}
               aria-label={
                 isSending ? "Sending annotation to this thread" : "Send annotation to this thread"
@@ -690,7 +713,7 @@ function AnnotationRow({
             size="icon-sm"
             variant="ghost"
             tone="danger"
-            className="shrink-0"
+            className={TOUCH_ICON_BUTTON_CLASS}
             disabled={disabled}
             aria-label={isDiscarding ? "Discarding annotation" : "Discard annotation"}
             aria-describedby={descriptionId}

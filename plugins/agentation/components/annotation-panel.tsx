@@ -13,7 +13,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 
-import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Alert, AlertAction, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Card, CardContent } from "@bb-plugins/ui/card";
@@ -28,7 +28,9 @@ import { Separator } from "@bb-plugins/ui/separator";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { cn } from "@/lib/utils";
+import { toggleFeedbackMode } from "@/lib/feedback-toggle.ts";
 import { broadcastType, sharedRequest } from "@/lib/shared-request.ts";
+import { annotationPlaceLabel, annotationTargetLabel } from "@/lib/staging-display.ts";
 import type { rpcContract } from "@/server.ts";
 import type {
   AnnotationRouting,
@@ -41,11 +43,14 @@ import type {
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
 const statusFilters = [
-  { id: "open", label: "Open", statuses: ["pending", "acknowledged"] },
-  { id: "resolved", label: "Resolved", statuses: ["resolved"] },
-  { id: "dismissed", label: "Dismissed", statuses: ["dismissed"] },
-  { id: "all", label: "All", statuses: null },
+  { id: "open", label: "Open", statuses: ["pending", "acknowledged"], empty: "Nothing open." },
+  { id: "resolved", label: "Resolved", statuses: ["resolved"], empty: "Nothing resolved yet." },
+  { id: "dismissed", label: "Dismissed", statuses: ["dismissed"], empty: "Nothing dismissed." },
+  { id: "all", label: "All", statuses: null, empty: "No annotations yet." },
 ] as const;
+
+// Controls a phone user taps get Apple's 44px minimum; desktop keeps the kit's sizes.
+const TOUCH_TARGET = "max-md:min-h-11 pointer-coarse:min-h-11";
 
 type FilterId = (typeof statusFilters)[number]["id"];
 
@@ -69,9 +74,12 @@ function useAnnotations(filter: FilterId) {
   const [annotations, setAnnotations] = useState<StoredAnnotation[]>([]);
   const [routings, setRoutings] = useState<Record<string, AnnotationRouting>>({});
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestSeq = useRef(0);
+  // Which filter the shown list belongs to, so a failed switch never leaves
+  // one filter's cards under another filter's tab.
+  const loadedFor = useRef<string | null>(null);
 
   const statuses = useMemo(
     () => statusFilters.find((entry) => entry.id === filter)?.statuses ?? null,
@@ -80,8 +88,9 @@ function useAnnotations(filter: FilterId) {
 
   const refresh = useCallback(() => {
     const seq = ++requestSeq.current;
+    const key = statuses?.join(",") ?? "all";
     return Promise.all([
-      sharedRequest(`listAnnotations:${statuses?.join(",") ?? "all"}`, () =>
+      sharedRequest(`listAnnotations:${key}`, () =>
         rpc.call("listAnnotations", {
           sessionId: null,
           statuses: statuses ? [...statuses] : null,
@@ -95,16 +104,20 @@ function useAnnotations(filter: FilterId) {
         setAnnotations(annotationResult.annotations);
         setRoutings(annotationResult.routings);
         setSessions(sessionResult.sessions);
+        loadedFor.current = key;
+        setHasLoaded(true);
         setError(null);
         return undefined;
       })
       .catch((cause: unknown) => {
         if (seq !== requestSeq.current) return;
+        if (loadedFor.current !== key) {
+          loadedFor.current = null;
+          setAnnotations([]);
+          setRoutings({});
+          setHasLoaded(false);
+        }
         setError(cause instanceof Error ? cause.message : String(cause));
-      })
-      .finally(() => {
-        if (seq !== requestSeq.current) return;
-        setIsLoading(false);
       });
   }, [rpc, statuses]);
 
@@ -158,7 +171,61 @@ function useAnnotations(filter: FilterId) {
     [statuses],
   );
 
-  return { annotations, routings, sessions, isLoading, error, apply };
+  const retry = useCallback(() => {
+    setError(null);
+    void refresh();
+  }, [refresh]);
+
+  return { annotations, routings, sessions, hasLoaded, error, retry, apply };
+}
+
+/** Titles fetched so far; `null` marks a thread bb could not read. */
+type ThreadTitles = Readonly<Record<string, string | null>>;
+
+/**
+ * Thread titles for the headings and assignment badges, fetched after the list
+ * renders so a slow thread lookup never holds the annotations back. Each id is
+ * asked for once per panel mount.
+ */
+function useThreadTitles(threadIds: readonly string[]): ThreadTitles {
+  const rpc = useRpc<typeof rpcContract>();
+  const [titles, setTitles] = useState<ThreadTitles>({});
+  const requested = useRef(new Set<string>());
+  const key = [...new Set(threadIds)].sort().join(",");
+
+  useEffect(() => {
+    // The RPC takes at most 100 ids; any beyond wait for the next change.
+    const missing = key
+      .split(",")
+      .filter((id) => id && !requested.current.has(id))
+      .slice(0, 100);
+    if (missing.length === 0) return;
+    for (const id of missing) requested.current.add(id);
+    // A title is a fact about the thread, so a late answer is still right
+    // after the list moves on; nothing here is superseded.
+    rpc
+      .call("resolveThreadTitles", { threadIds: missing })
+      .then(({ threadTitles }) => {
+        setTitles((current) => {
+          const next: Record<string, string | null> = { ...current };
+          for (const id of missing) next[id] = threadTitles[id] ?? null;
+          return next;
+        });
+        return undefined;
+      })
+      .catch(() => {
+        // Settle the headings as unavailable rather than shimmer forever, and
+        // ask again the next time the set of threads changes.
+        for (const id of missing) requested.current.delete(id);
+        setTitles((current) => {
+          const next: Record<string, string | null> = { ...current };
+          for (const id of missing) next[id] ??= null;
+          return next;
+        });
+      });
+  }, [key, rpc]);
+
+  return titles;
 }
 
 /** What one card's action changed, from that action's own answer. */
@@ -181,60 +248,99 @@ function useReconnectRefresh(refresh: () => Promise<void>): void {
 
 type AnnotationAction = "acknowledge" | "resolve" | "dismiss" | "reopen" | "delete";
 
+function routingLabel(routing: AnnotationRouting, threadTitles: ThreadTitles): string {
+  if (routing.state !== "assigned") return routing.state;
+  const title = threadTitles[routing.threadId];
+  return title ? `sent to ${title}` : "sent to a thread";
+}
+
 function AnnotationBadges({
   annotation,
   routing,
+  threadTitles,
 }: {
   annotation: StoredAnnotation;
   routing: AnnotationRouting | undefined;
+  threadTitles: ThreadTitles;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <span className="font-mono text-xs text-foreground">{annotation.element}</span>
+      <Badge variant="outline" className="min-w-0 max-w-full font-mono">
+        <span className="truncate">{annotationTargetLabel(annotation.element)}</span>
+      </Badge>
       <Badge variant={statusBadge[annotation.status]}>{annotation.status}</Badge>
       {routing ? (
-        <Badge variant={routing.state === "assigned" ? "info" : "secondary"}>
-          {routing.state === "assigned" ? `assigned: ${routing.threadId}` : routing.state}
+        <Badge
+          variant={routing.state === "assigned" ? "info" : "outline"}
+          className="min-w-0 max-w-full"
+        >
+          <span className="truncate">{routingLabel(routing, threadTitles)}</span>
         </Badge>
       ) : null}
       {annotation.severity ? (
         <Badge variant={severityBadge[annotation.severity]}>{annotation.severity}</Badge>
       ) : null}
       {annotation.intent ? <Badge variant="outline">{annotation.intent}</Badge> : null}
-      <Badge variant="outline">
-        {annotation.bb.pluginId ? `plugin: ${annotation.bb.pluginId}` : "bb shell"}
-      </Badge>
-      {annotation.bb.surface ? <Badge variant="outline">{annotation.bb.surface}</Badge> : null}
     </div>
   );
 }
 
+function DetailRow({
+  label,
+  value,
+  mono = false,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+}) {
+  return (
+    <div className="flex min-w-0 gap-1">
+      <dt className="shrink-0 font-medium">{label}:</dt>
+      <dd className={cn("min-w-0 break-words", mono && "font-mono")}>{value}</dd>
+    </div>
+  );
+}
+
+/** What an agent needs to find the element; folded away from a person reading the backlog. */
 function AnnotationDetails({ annotation }: { annotation: StoredAnnotation }) {
   return (
-    <dl className="mt-2 flex flex-col gap-1 text-[11px] text-muted-foreground">
-      <div className="truncate">
-        <dt className="inline font-medium">Selector: </dt>
-        <dd className="inline font-mono">{annotation.elementPath}</dd>
-      </div>
-      {annotation.reactComponents ? (
-        <div className="truncate">
-          <dt className="inline font-medium">React: </dt>
-          <dd className="inline font-mono">{annotation.reactComponents}</dd>
-        </div>
-      ) : null}
-      {annotation.sourceFile ? (
-        <div className="truncate">
-          <dt className="inline font-medium">Source: </dt>
-          <dd className="inline font-mono">{annotation.sourceFile}</dd>
-        </div>
-      ) : null}
-      {annotation.selectedText ? (
-        <div className="truncate">
-          <dt className="inline font-medium">Selected: </dt>
-          <dd className="inline">“{annotation.selectedText}”</dd>
-        </div>
-      ) : null}
-    </dl>
+    <details className="group/details mt-2 text-xs text-muted-foreground">
+      <summary
+        className={cn(
+          "inline-flex cursor-pointer list-none items-center gap-1 rounded-sm select-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden",
+          TOUCH_TARGET,
+        )}
+      >
+        <span
+          aria-hidden="true"
+          className="inline-block transition-transform group-open/details:rotate-90"
+        >
+          ›
+        </span>
+        Details
+      </summary>
+      <dl className="mt-1 flex flex-col gap-1">
+        <DetailRow
+          label="Owner"
+          value={
+            annotation.bb.pluginId
+              ? `${annotation.bb.pluginId} plugin${annotation.bb.surface ? ` · ${annotation.bb.surface}` : ""}`
+              : "bb shell"
+          }
+        />
+        {annotation.selectedText ? (
+          <DetailRow label="Selected" value={`“${annotation.selectedText}”`} />
+        ) : null}
+        <DetailRow label="Selector" value={annotation.elementPath} mono />
+        {annotation.reactComponents ? (
+          <DetailRow label="React" value={annotation.reactComponents} mono />
+        ) : null}
+        {annotation.sourceFile ? (
+          <DetailRow label="Source" value={annotation.sourceFile} mono />
+        ) : null}
+      </dl>
+    </details>
   );
 }
 
@@ -288,54 +394,93 @@ function AnnotationActions({
     <div className="mt-3 flex flex-wrap items-center gap-2">
       {!isClosed ? (
         <>
-          <Button size="sm" variant="outline" disabled={isBusy} onClick={() => onMutate("resolve")}>
+          <Button
+            size="sm"
+            variant="outline"
+            className={TOUCH_TARGET}
+            disabled={isBusy}
+            onClick={() => onMutate("resolve")}
+          >
             Resolve
           </Button>
-          <Button size="sm" variant="ghost" disabled={isBusy} onClick={() => onMutate("dismiss")}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={TOUCH_TARGET}
+            disabled={isBusy}
+            onClick={() => onMutate("dismiss")}
+          >
             Dismiss
           </Button>
         </>
       ) : (
-        <Button size="sm" variant="outline" disabled={isBusy} onClick={() => onMutate("reopen")}>
+        <Button
+          size="sm"
+          variant="outline"
+          className={TOUCH_TARGET}
+          disabled={isBusy}
+          onClick={() => onMutate("reopen")}
+        >
           Reopen
         </Button>
       )}
-      <Button size="sm" variant="ghost" disabled={isBusy} onClick={() => onMutate("delete")}>
-        Delete
-      </Button>
       {assigned ? (
-        <Button size="sm" variant="ghost" onClick={() => onOpenThread(assigned.threadId)}>
+        <Button
+          size="sm"
+          variant="ghost"
+          className={TOUCH_TARGET}
+          onClick={() => onOpenThread(assigned.threadId)}
+        >
           Open assigned thread
         </Button>
       ) : null}
       {sourceThreadId ? (
-        <Button size="sm" variant="ghost" onClick={() => onOpenThread(sourceThreadId)}>
+        <Button
+          size="sm"
+          variant="ghost"
+          className={TOUCH_TARGET}
+          onClick={() => onOpenThread(sourceThreadId)}
+        >
           Open source thread
         </Button>
       ) : null}
       {!isClosed && assigned ? (
-        <Button size="sm" variant="ghost" disabled={isBusy} onClick={onRestage}>
+        <Button
+          size="sm"
+          variant="ghost"
+          className={TOUCH_TARGET}
+          disabled={isBusy}
+          onClick={onRestage}
+        >
           Stage again
         </Button>
       ) : null}
+      {/* Delete is permanent, so it sits apart from the recoverable actions and reads as danger. */}
+      <Button
+        size="sm"
+        variant="ghost"
+        tone="danger"
+        className={cn("ml-auto", TOUCH_TARGET)}
+        disabled={isBusy}
+        onClick={() => onMutate("delete")}
+      >
+        Delete
+      </Button>
     </div>
   );
 }
 
 function AnnotationReplyForm({
-  assigned,
   isBusy,
   reply,
   onReplyChange,
   onSubmit,
 }: {
-  assigned: boolean;
   isBusy: boolean;
   reply: string;
   onReplyChange: (value: string) => void;
   onSubmit: (message: string) => void;
 }) {
-  const disabled = !assigned || isBusy;
   return (
     <form
       className="mt-2"
@@ -346,19 +491,20 @@ function AnnotationReplyForm({
         onSubmit(message);
       }}
     >
-      <InputGroup data-disabled={disabled}>
+      <InputGroup data-disabled={isBusy} className={TOUCH_TARGET}>
         <InputGroupInput
           value={reply}
-          placeholder={
-            assigned
-              ? "Reply in the assigned thread…"
-              : "Send this annotation to a thread before replying"
-          }
-          disabled={disabled}
+          aria-label="Reply in the assigned thread"
+          placeholder="Reply in the assigned thread…"
+          disabled={isBusy}
           onChange={(event) => onReplyChange(event.target.value)}
         />
         <InputGroupAddon align="inline-end">
-          <InputGroupButton type="submit" disabled={disabled || reply.trim().length === 0}>
+          <InputGroupButton
+            type="submit"
+            className={TOUCH_TARGET}
+            disabled={isBusy || reply.trim().length === 0}
+          >
             Reply
           </InputGroupButton>
         </InputGroupAddon>
@@ -370,11 +516,13 @@ function AnnotationReplyForm({
 function AnnotationCard({
   annotation,
   routing,
+  threadTitles,
   rpc,
   onChanged,
 }: {
   annotation: StoredAnnotation;
   routing: AnnotationRouting | undefined;
+  threadTitles: ThreadTitles;
   rpc: Rpc;
   onChanged: (update: CardUpdate) => void;
 }) {
@@ -428,20 +576,34 @@ function AnnotationCard({
   const assigned = routing?.state === "assigned" ? routing : null;
 
   return (
-    <Card size="xs" className={cn(isClosed && "opacity-60")}>
+    <Card size="xs">
       <CardContent>
-        <AnnotationBadges annotation={annotation} routing={routing} />
+        {/* The person's own words lead; a closed item steps back to muted ink, not opacity. */}
+        <p
+          className={cn(
+            "text-sm break-words whitespace-pre-wrap",
+            isClosed ? "text-muted-foreground" : "text-foreground",
+          )}
+        >
+          {annotation.comment}
+        </p>
 
-        <p className="mt-2 text-sm text-foreground">{annotation.comment}</p>
+        <div className="mt-2">
+          <AnnotationBadges annotation={annotation} routing={routing} threadTitles={threadTitles} />
+        </div>
 
-        <AnnotationDetails annotation={annotation} />
         <AnnotationThread thread={annotation.thread} />
 
         {annotation.resolution ? (
           <p className="mt-2 text-xs text-muted-foreground">
-            <span className="font-medium">Outcome:</span> {annotation.resolution}
+            <span className="font-medium text-foreground">
+              {annotation.status === "resolved" ? "Outcome" : "Agent note"}:
+            </span>{" "}
+            {annotation.resolution}
           </p>
         ) : null}
+
+        <AnnotationDetails annotation={annotation} />
 
         <AnnotationActions
           annotation={annotation}
@@ -453,22 +615,97 @@ function AnnotationCard({
           onOpenThread={(threadId) => navigate.toThread(threadId)}
         />
 
-        <AnnotationReplyForm
-          assigned={assigned !== null}
-          isBusy={isBusy}
-          reply={reply}
-          onReplyChange={setReply}
-          onSubmit={submitReply}
-        />
+        {assigned ? (
+          <AnnotationReplyForm
+            isBusy={isBusy}
+            reply={reply}
+            onReplyChange={setReply}
+            onSubmit={submitReply}
+          />
+        ) : null}
       </CardContent>
     </Card>
+  );
+}
+
+function PanelEmptyState({ filter }: { filter: FilterId }) {
+  const line = statusFilters.find((entry) => entry.id === filter)?.empty;
+  const teaches = filter === "open" || filter === "all";
+  return (
+    <EmptyStatePanel className="flex flex-col items-center gap-1">
+      <p className="text-sm text-foreground">{line}</p>
+      {teaches ? (
+        <>
+          <p className="max-w-prose text-xs text-muted-foreground">
+            Click any element in bb, including one a plugin draws, and say what should change. Your
+            note waits as a chip in every thread's composer until you send it.
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            className={cn("mt-2", TOUCH_TARGET)}
+            onClick={() => void toggleFeedbackMode()}
+          >
+            Start annotating
+          </Button>
+        </>
+      ) : null}
+    </EmptyStatePanel>
+  );
+}
+
+/** One annotated page, headed by where it was: a thread's title or the route's label. */
+function SessionGroup({
+  heading: fallbackHeading,
+  annotations,
+  routings,
+  threadTitles,
+  rpc,
+  onChanged,
+}: {
+  heading: string;
+  annotations: StoredAnnotation[];
+  routings: Record<string, AnnotationRouting>;
+  threadTitles: ThreadTitles;
+  rpc: Rpc;
+  onChanged: (update: CardUpdate) => void;
+}) {
+  const first = annotations[0];
+  const heading = first ? annotationPlaceLabel(first.bb, threadTitles) : fallbackHeading;
+  const count = annotations.length;
+  return (
+    <section className="flex flex-col gap-2">
+      <header className="flex items-center justify-between gap-2">
+        {heading === null ? (
+          <Skeleton className="h-4 w-40" aria-label="Loading thread title" />
+        ) : (
+          <h2 className="truncate text-sm font-medium text-foreground">{heading}</h2>
+        )}
+        <Badge variant="count">
+          {count} annotation{count === 1 ? "" : "s"}
+        </Badge>
+      </header>
+      <div className="flex flex-col gap-2">
+        {annotations.map((annotation) => (
+          <AnnotationCard
+            key={annotation.id}
+            annotation={annotation}
+            routing={routings[annotation.id]}
+            threadTitles={threadTitles}
+            rpc={rpc}
+            onChanged={onChanged}
+          />
+        ))}
+      </div>
+    </section>
   );
 }
 
 export function AnnotationPanel() {
   const rpc = useRpc<typeof rpcContract>();
   const [filter, setFilter] = useState<FilterId>("open");
-  const { annotations, routings, sessions, isLoading, error, apply } = useAnnotations(filter);
+  const { annotations, routings, sessions, hasLoaded, error, retry, apply } =
+    useAnnotations(filter);
 
   const grouped = useMemo(() => {
     const bySession = new Map<string, StoredAnnotation[]>();
@@ -485,6 +722,38 @@ export function AnnotationPanel() {
     [sessions],
   );
 
+  const threadIds = useMemo(
+    () => [
+      ...annotations.flatMap((annotation) =>
+        annotation.bb.threadId ? [annotation.bb.threadId] : [],
+      ),
+      ...Object.values(routings).flatMap((routing) =>
+        routing.state === "assigned" ? [routing.threadId] : [],
+      ),
+    ],
+    [annotations, routings],
+  );
+  const threadTitles = useThreadTitles(threadIds);
+  const anyStaged = annotations.some(
+    (annotation) =>
+      routings[annotation.id]?.state === "staged" &&
+      (annotation.status === "pending" || annotation.status === "acknowledged"),
+  );
+
+  const errorAlert = error ? (
+    <Alert variant="destructive" role="alert">
+      <AlertDescription className="pr-20">
+        {hasLoaded ? "Could not refresh annotations: " : "Could not load annotations: "}
+        {error}
+      </AlertDescription>
+      <AlertAction>
+        <Button size="sm" variant="outline" className={TOUCH_TARGET} onClick={retry}>
+          Retry
+        </Button>
+      </AlertAction>
+    </Alert>
+  ) : null;
+
   return (
     // Under bb Monokai on a phone the page runs under the home indicator and pads its end by it.
     <div className="h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] pb-[var(--plugin-page-bottom-inset,0px)] overflow-y-auto">
@@ -500,57 +769,43 @@ export function AnnotationPanel() {
           className="flex-wrap justify-start"
         >
           {statusFilters.map((entry) => (
-            <ToggleGroupItem key={entry.id} value={entry.id} className="px-3">
+            <ToggleGroupItem key={entry.id} value={entry.id} className={cn("px-3", TOUCH_TARGET)}>
               {entry.label}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
 
-        {error ? (
-          <Alert variant="destructive" role="none">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : isLoading ? (
-          <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading annotations">
-            <Skeleton className="h-20 w-full" />
-            <Skeleton className="h-20 w-full" />
-          </div>
+        {errorAlert}
+
+        {anyStaged ? (
+          <p className="text-xs text-muted-foreground">
+            Staged notes wait as an annotations chip in every thread's composer. Send one from there
+            to discuss it with an agent.
+          </p>
+        ) : null}
+
+        {/* Nothing loaded for this filter: a skeleton while it loads, only the alert if it failed. */}
+        {!hasLoaded ? (
+          error ? null : (
+            <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading annotations">
+              <Skeleton className="h-20 w-full" />
+              <Skeleton className="h-20 w-full" />
+            </div>
+          )
         ) : grouped.length === 0 ? (
-          <EmptyStatePanel>
-            <p className="text-sm text-foreground">No annotations here yet.</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Open Agentation from the sidebar footer, click any element — including one drawn by a
-              plugin — and describe what should change.
-            </p>
-          </EmptyStatePanel>
+          <PanelEmptyState filter={filter} />
         ) : (
-          grouped.map(([sessionId, sessionAnnotations]) => {
-            const session = sessionsById.get(sessionId);
-            return (
-              <section key={sessionId} className="flex flex-col gap-2">
-                <header className="flex items-center justify-between gap-2">
-                  <h2 className="truncate text-sm font-medium text-foreground">
-                    {session?.route ?? sessionId}
-                  </h2>
-                  <Badge variant="count">
-                    {sessionAnnotations.length} annotation
-                    {sessionAnnotations.length === 1 ? "" : "s"}
-                  </Badge>
-                </header>
-                <div className="flex flex-col gap-2">
-                  {sessionAnnotations.map((annotation) => (
-                    <AnnotationCard
-                      key={annotation.id}
-                      annotation={annotation}
-                      routing={routings[annotation.id]}
-                      rpc={rpc}
-                      onChanged={apply}
-                    />
-                  ))}
-                </div>
-              </section>
-            );
-          })
+          grouped.map(([sessionId, sessionAnnotations]) => (
+            <SessionGroup
+              key={sessionId}
+              heading={sessionsById.get(sessionId)?.route ?? sessionId}
+              annotations={sessionAnnotations}
+              routings={routings}
+              threadTitles={threadTitles}
+              rpc={rpc}
+              onChanged={apply}
+            />
+          ))
         )}
       </div>
     </div>
@@ -565,7 +820,8 @@ export function AnnotationPanelHeader() {
   const load = useCallback(
     () =>
       sharedRequest("getConfig", () => rpc.call("getConfig"))
-        .then((result) => setPending(result.counts.pending))
+        // Matches the Open filter, which lists acknowledged items too.
+        .then((result) => setPending(result.counts.pending + result.counts.acknowledged))
         .catch(() => {
           // Keep the last count visible while the connection recovers.
         }),
@@ -604,13 +860,13 @@ export function AgentationSettingsSection() {
         surface. Elements drawn by a plugin are attributed to that plugin automatically.
       </p>
       <p>
-        New annotations enter a shared staging area. Every open thread shows the staged batch above
-        its composer, where you can assign the batch to that thread.
+        Turn on annotating from the sidebar footer, the command palette, or Ctrl/Cmd+Shift+F, then
+        click any element and write a note. New notes wait as an annotations chip in every thread's
+        composer: send them to that thread, or mention them in a message.
       </p>
       <p>
-        Agents read assigned feedback with the <code>agentation_*</code> tools or{" "}
-        <code>bb agentation pending</code>. Resolving an annotation removes its marker from every
-        open bb window.
+        The agent that receives a note can reply, resolve, or dismiss it, and this page tracks each
+        one. Resolving a note removes its marker from every open bb window.
       </p>
     </div>
   );

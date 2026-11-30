@@ -4,6 +4,14 @@
 
 ### Patch Changes
 
+- The review panel leads each card with the note's text, names the clicked element as people do (`button "Dismissed"` instead of a React component chain), and heads each group with the source thread's title or the page's label instead of a route id. An assigned card reads `sent to <thread title>`. Selector, React, source and owner fold into a closed **Details** disclosure.
+- Closed cards keep full contrast (muted text instead of 60% opacity), and metadata is 12px instead of 11px.
+- Only assigned annotations show a reply field; while any open note is staged, one line under the filter says where to send it. The header's `N open` now counts what the **Open** filter lists (pending plus acknowledged). An agent's note on an open item reads `Agent note`; `Outcome` is kept for resolved items.
+- A failed load or refresh shows an alert with **Retry**. A failed refresh keeps the list on screen; a failed filter switch clears the previous filter's cards. Each filter has its own empty line, and **Open** and **All** add a **Start annotating** button.
+- **Delete** sits apart from **Dismiss** at the end of the row with danger styling.
+- The footer action, staging chip and mention buttons use the plugin's declared glyphs; bb drew the old `ChatFeedback` and `AtSign` names as its Zap fallback. The footer button is named **Annotate bb UI** and the command **Annotate bb UI (Agentation)**.
+- Panel, drawer and staging-list controls are at least 44px on phones, with a gap between Send and Discard. The toolbar sits clear of the phone's home indicator.
+- Settings help and the plugin description describe the current flow without AFS jargon.
 - Annotations an agent acknowledged no longer return to staging when its turn ends or after a restart; only ones it never picked up do. An acknowledgement belongs to one assignment: staging an annotation again sets it back to pending, so the next thread's agent acknowledges it again. Deleting a thread returns everything assigned to it to staging. Mentioning an assigned annotation in another thread gives that thread its details without moving it; stage it again to move it. Agents are told, in the skill and in every sent batch, to acknowledge what they take on. Mention context no longer carries a `Status` line (agents read status with `bb agentation show`), and says whether the mention sends the annotation to the thread or only references one another thread holds or that is closed, so agents acknowledge only what was sent to them.
 - Staged-annotation rows name a captured thread as `from <thread>` instead of `thread: <thread>`, so the label no longer reads as the assignee.
 - **Discard all** in the composer's staged-annotation list discards the batch at once instead of asking for confirmation. Discarded feedback stays recoverable from the panel's Dismissed view.

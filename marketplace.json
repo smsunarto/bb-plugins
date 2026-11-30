@@ -8,7 +8,7 @@
     {
       "id": "agentation",
       "displayName": "Agentation",
-      "description": "Point at any part of the bb UI — including plugin surfaces — and turn it into structured AFS 1.1 feedback that bb agents can read, answer, and resolve.",
+      "description": "Point at any part of the bb UI — including plugin surfaces — and leave a note that bb agents can read, answer, and resolve.",
       "icon": {
         "url": "plugins/agentation/assets/icon.svg"
       },
