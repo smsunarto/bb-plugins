@@ -36,21 +36,18 @@ test("deriveProviderOptions bills a Google Cloud project only when it is on and 
   assert.deepEqual(derive({ googleCloudProject: "example-ai" }), {});
   assert.deepEqual(derive({ googleCloudBilling: true }), {});
   assert.deepEqual(derive({ googleCloudBilling: true, googleCloudProject: "  " }), {});
-  assert.deepEqual(
-    derive({ googleCloudBilling: true, googleCloudProject: " example-ai " }),
-    {
-      acpLaunchSpec: {
-        displayName: "Antigravity",
-        command: "agy",
-        args: ["acp"],
-        env: {
-          AGY_ADC_AUTH: "true",
-          GOOGLE_CLOUD_PROJECT: "example-ai",
-          GOOGLE_CLOUD_LOCATION: "global",
-        },
+  assert.deepEqual(derive({ googleCloudBilling: true, googleCloudProject: " example-ai " }), {
+    acpLaunchSpec: {
+      displayName: "Antigravity",
+      command: "agy",
+      args: ["acp"],
+      env: {
+        AGY_ADC_AUTH: "true",
+        GOOGLE_CLOUD_PROJECT: "example-ai",
+        GOOGLE_CLOUD_LOCATION: "global",
       },
     },
-  );
+  });
   assert.deepEqual(
     (
       derive({
