@@ -377,7 +377,7 @@ function ScriptsInfoRowContent({ threadId, projectId }: ExperimentalThreadInfoPr
       projectId,
       projectName,
       script,
-      returnFocus:
+      returnFocus: () =>
         menuRef.current ??
         (document.activeElement instanceof HTMLElement ? document.activeElement : null),
     });

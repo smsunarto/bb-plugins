@@ -394,7 +394,9 @@ function SudoRequestForm({ interaction, submit, cancel }: PluginPendingInteracti
     try {
       await submit({ approved: true, password });
     } catch (reason) {
-      setError(actionErrorMessage(reason, "Could not submit password. The request may have expired."));
+      setError(
+        actionErrorMessage(reason, "Could not submit password. The request may have expired."),
+      );
       setBusy(null);
     }
   };
