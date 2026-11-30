@@ -1,4 +1,5 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
+import { formatLeftovers } from "../../source/store.ts";
 import type { AgentInstructionsContext } from "../lib/context.ts";
 import { callerHost } from "../lib/targets.ts";
 
@@ -23,12 +24,10 @@ export function pathCommand(ctx: AgentInstructionsContext) {
       // beside the server's source/ they belong to.
       const { backups, strays } =
         resolved.role === "server" ? await ctx.store.leftovers() : { backups: [], strays: [] };
+      const kept = formatLeftovers({ backups, strays });
       const notes = [
         ...(blocked === null ? [] : [`Warning: do not edit this folder yet. ${blocked}`]),
-        ...(backups.length === 0 ? [] : [`Migration backups beside it: ${backups.join(", ")}`]),
-        ...(strays.length === 0
-          ? []
-          : [`Folders set aside by a restore beside it: ${strays.join(", ")}`]),
+        ...(kept === null ? [] : [kept]),
       ];
       const warning = notes.length === 0 ? {} : { stderr: `${notes.join("\n")}\n` };
       if (options.json) {

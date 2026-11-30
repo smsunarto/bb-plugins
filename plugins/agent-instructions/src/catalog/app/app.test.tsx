@@ -437,6 +437,19 @@ test("overview and sidebar surface sync conflicts, and editor footer shows path 
   docEditor.unmount();
 });
 
+test("the overview says when publishing is blocked, and still shows the catalog", async () => {
+  const fake = server({
+    catalog: () => listing({ blocked: "Interrupted migration backups sit beside source/." }),
+  });
+  const overview = await page("global", fake);
+  await overview.findByText(
+    "Publishing and mirror sync are blocked: Interrupted migration backups sit beside source/.",
+  );
+  await overview.findByText("/data/plugins/agent-instructions/source");
+  expect(overview.queryByText(/Not published since bb started/)).toBeNull();
+  overview.unmount();
+});
+
 test("live sourceChanged refreshes an unmodified open editor and flags a pre-save conflict on unsaved drafts", async () => {
   let rev = 3;
   const fake = server({

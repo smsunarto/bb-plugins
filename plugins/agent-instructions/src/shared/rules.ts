@@ -53,6 +53,8 @@ export const rulesSchema = z
 export const rulesStateSchema = z.object({
   revision: z.number().int().nonnegative(),
   rules: rulesSchema,
+  /** Why publishing and mirror sync are blocked, when they are; rules may still be served. */
+  blocked: z.string().optional(),
 });
 
 /** `saved: false` means the save was based on an old revision. The state is current. */

@@ -78,7 +78,14 @@ function Overview({ listing }: { listing: CatalogListing }) {
           </AlertDescription>
         </Alert>
       )}
-      {listing.published === null ? (
+      {listing.blocked !== undefined && (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription className="pe-wrap min-w-0">
+            Publishing and mirror sync are blocked: {listing.blocked}
+          </AlertDescription>
+        </Alert>
+      )}
+      {listing.blocked !== undefined ? null : listing.published === null ? (
         <Alert variant="warning" role="none">
           <AlertDescription>
             Not published since bb started. Publishing runs at startup and after each change.

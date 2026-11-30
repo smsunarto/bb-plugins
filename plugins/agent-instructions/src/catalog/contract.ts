@@ -28,6 +28,8 @@ export const publishOutcome = z.discriminatedUnion("ok", [
 export type PublishOutcome = z.infer<typeof publishOutcome>;
 
 export const catalogListing = z.object({
+  /** Why publishing and mirror sync are blocked, when they are; the catalog may still load. */
+  blocked: z.string().optional(),
   revision: z.number(),
   /** Server folder holding the editable source files. */
   sourcePath: z.string(),

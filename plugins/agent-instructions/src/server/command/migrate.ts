@@ -1,5 +1,6 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { formatMigrationReport, runMigration } from "../../source/migrate.ts";
+import { formatLeftovers } from "../../source/store.ts";
 import type { AgentInstructionsContext } from "../lib/context.ts";
 
 export function migrateCommand(ctx: AgentInstructionsContext) {
@@ -63,16 +64,11 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
       const stdout = options.json
         ? `${JSON.stringify(report, null, 2)}\n`
         : formatMigrationReport(report);
-      const { backups, strays } = await ctx.store.leftovers();
-      const kept = [...backups, ...strays];
+      const kept = formatLeftovers(await ctx.store.leftovers());
       return {
         exitCode,
         stdout,
-        ...(kept.length === 0
-          ? {}
-          : {
-              stderr: `Kept beside source/ for you to inspect and delete by hand: ${kept.join(", ")}\n`,
-            }),
+        ...(kept === null ? {} : { stderr: `${kept}; inspect them and delete them by hand\n` }),
       };
     },
   });

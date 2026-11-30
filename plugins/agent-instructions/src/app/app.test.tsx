@@ -42,7 +42,13 @@ async function page(
     conflictAt,
     reply,
     fetched,
-  }: { conflictAt?: number; reply?: Promise<void>; fetched?: () => Promise<void> } = {},
+    blocked,
+  }: {
+    conflictAt?: number;
+    reply?: Promise<void>;
+    fetched?: () => Promise<void>;
+    blocked?: string;
+  } = {},
 ) {
   const app = await loadPluginApp(() => import("./app.tsx"));
   queryCache ??= (await import("./query.ts")).queryClient;
@@ -51,7 +57,11 @@ async function page(
   if (!panel) throw new Error("app.tsx registers one navigation page");
   expect(panel.path).toBe("instructions");
   startRevision += 100;
-  const server = { revision: startRevision, rules: saved };
+  const server = {
+    revision: startRevision,
+    rules: saved,
+    ...(blocked === undefined ? {} : { blocked }),
+  };
   const saves: Rule[][] = [];
   const rpc = {
     rules: async () => {
@@ -96,6 +106,17 @@ test("a saved rule shows its scope by name", async () => {
   expect(
     sourceTextbox(slot.getByRole("textbox", { name: "Browser review instructions" })),
   ).toHaveProperty("value", "Open the page in bb's browser.");
+  slot.unmount();
+});
+
+test("the rules page shows the rules and says when publishing is blocked", async () => {
+  const { slot } = await page([browser], {
+    blocked: "Interrupted migration backups sit beside source/.",
+  });
+  await slot.findByText(
+    "Publishing and mirror sync are blocked: Interrupted migration backups sit beside source/.",
+  );
+  expect(slot.getByRole("textbox", { name: "Browser review instructions" })).toBeTruthy();
   slot.unmount();
 });
 

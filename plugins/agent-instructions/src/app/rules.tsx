@@ -303,6 +303,13 @@ function RulesEditor({
 
   return (
     <div className="flex flex-col gap-3">
+      {server.blocked !== undefined && (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription className="min-w-0 break-words">
+            Publishing and mirror sync are blocked: {server.blocked}
+          </AlertDescription>
+        </Alert>
+      )}
       {draft.length === 0 && (
         <EmptyState message="No rules yet. A rule with no scope applies to every agent." />
       )}

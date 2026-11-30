@@ -698,6 +698,12 @@ export async function hasMigrationMarker(markerPath: string): Promise<boolean> {
 
 /** File beside `source/` that journals a migration swap and names its backup folder. */
 export const RESTORE_MARKER_FILE = "restore-pending.json";
+/** Prefix of the folder a swap moves the replaced `source/` to. */
+export const BACKUP_PREFIX = ".source-backup-";
+/** Prefix of a `source/` a restore set aside instead of deleting. */
+export const STRAY_PREFIX = ".source-stray-";
+/** Prefix of a swap's staging folders, which hold nothing worth keeping. */
+export const STAGE_PREFIX = ".source-migrating-";
 
 /**
  * `restore`: the backup holds the authoritative catalog and boot moves it back to `source/`.
@@ -705,25 +711,34 @@ export const RESTORE_MARKER_FILE = "restore-pending.json";
  */
 export type RestoreMarker = { backup: string; state: "restore" | "drop" };
 
-export async function writeRestoreMarker(
+/**
+ * Reads the swap journal: null when absent, `"unreadable"` when it cannot be parsed or names no
+ * backup. A BBP-136 marker (`{ backup }` only) reads as `restore`.
+ */
+export async function readRestoreMarker(
   path: string,
-  tmpDir: string,
-  marker: RestoreMarker,
-): Promise<void> {
-  await writeJsonAtomic(path, tmpDir, marker);
+): Promise<RestoreMarker | "unreadable" | null> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "unreadable";
+  }
+  try {
+    const parsed = JSON.parse(text) as Partial<RestoreMarker>;
+    const backup = parsed.backup;
+    if (typeof backup !== "string" || !backup.startsWith(BACKUP_PREFIX) || backup.includes("/")) {
+      return "unreadable";
+    }
+    return { backup, state: parsed.state === "drop" ? "drop" : "restore" };
+  } catch {
+    return "unreadable";
+  }
 }
 
-/** Reads the swap journal. A BBP-136 marker (`{ backup }` only) reads as `restore`. */
-export async function readRestoreMarker(path: string): Promise<RestoreMarker | null> {
-  try {
-    const parsed = JSON.parse(await readFile(path, "utf8")) as Partial<RestoreMarker>;
-    if (typeof parsed.backup !== "string" || !/^\.source-backup-[\w-]+$/.test(parsed.backup)) {
-      return null;
-    }
-    return { backup: parsed.backup, state: parsed.state === "drop" ? "drop" : "restore" };
-  } catch {
-    return null;
-  }
+/** Best-effort removal of the swap journal; a leftover one names a gone backup and is cleared later. */
+export async function clearRestoreMarker(path: string): Promise<void> {
+  await rm(path, { force: true }).catch(() => undefined);
 }
 
 const REMOVE_RETRY_DELAYS_MS = [0, 50, 250];
@@ -767,16 +782,17 @@ async function swapJournaled(args: {
 }): Promise<string | undefined> {
   const { stageDir, target, suffix, tmpDir } = args;
   const parentDir = dirname(target);
-  const backupName = `.source-backup-${suffix}`;
+  const backupName = `${BACKUP_PREFIX}${suffix}`;
   const backupDir = join(parentDir, backupName);
   const restoreMarker = join(parentDir, RESTORE_MARKER_FILE);
   if (await pathExists(restoreMarker)) {
     throw new Error(
-      `${restoreMarker} records an earlier swap that has not finished; reload the plugin so boot completes it, then retry.`,
+      `${restoreMarker} records an earlier swap that has not finished. Reload the plugin so boot finishes it, then retry. ` +
+        `If the marker stays, inspect it and the backup it names, delete what you no longer need by hand, and retry.`,
     );
   }
   // Written before anything moves: if this fails, nothing has.
-  await writeRestoreMarker(restoreMarker, tmpDir, { backup: backupName, state: "restore" });
+  await writeJsonAtomic(restoreMarker, tmpDir, { backup: backupName, state: "restore" });
   await rename(target, backupDir);
   try {
     await rename(stageDir, target);
@@ -787,14 +803,14 @@ async function swapJournaled(args: {
       () => true,
       () => false,
     );
-    if (restored) await rm(restoreMarker, { force: true }).catch(() => undefined);
+    if (restored) await clearRestoreMarker(restoreMarker);
     throw error;
   }
   // Commit point: from here the new folder is authoritative and the backup disposable.
   // Before `migration.json`, so a crash never pairs that marker with a restore of the old tree.
-  await writeRestoreMarker(restoreMarker, tmpDir, { backup: backupName, state: "drop" });
+  await writeJsonAtomic(restoreMarker, tmpDir, { backup: backupName, state: "drop" });
   if (!(await removeWithRetry(backupDir))) return backupDir;
-  await rm(restoreMarker, { force: true }).catch(() => undefined);
+  await clearRestoreMarker(restoreMarker);
   return undefined;
 }
 
@@ -855,8 +871,8 @@ export async function runMigration(args: {
   const parentDir = dirname(resolvedTarget);
   await mkdir(parentDir, { recursive: true });
   const suffix = randomBytes(6).toString("hex");
-  const stageDir = join(parentDir, `.source-migrating-${suffix}`);
-  const stageTmpDir = join(parentDir, `.source-migrating-tmp-${suffix}`);
+  const stageDir = join(parentDir, `${STAGE_PREFIX}${suffix}`);
+  const stageTmpDir = join(parentDir, `${STAGE_PREFIX}tmp-${suffix}`);
 
   let verification: MigrationVerification;
   let backupLeft: string | undefined;

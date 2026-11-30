@@ -18,14 +18,21 @@ export function catalogCommand(ctx: AgentInstructionsContext) {
       const conflicts = ctx.store.conflicts();
       const revision = ctx.store.revision();
       const sourcePath = ctx.store.sourceDir;
+      const blocked = ctx.store.migrationBlocked();
+      const note = blocked === null ? {} : { stderr: `Blocked: ${blocked}\n` };
       if (options.json) {
-        return {
-          exitCode: 0,
-          stdout: `${JSON.stringify({ revision, sourcePath, docs, skills, conflicts }, null, 2)}\n`,
+        const body = {
+          ...(blocked === null ? {} : { blocked }),
+          revision,
+          sourcePath,
+          docs,
+          skills,
+          conflicts,
         };
+        return { exitCode: 0, stdout: `${JSON.stringify(body, null, 2)}\n`, ...note };
       }
       if (skills.length === 0 && docs.length === 0 && conflicts.length === 0)
-        return { exitCode: 0, stdout: "The catalog is empty\n" };
+        return { exitCode: 0, stdout: "The catalog is empty\n", ...note };
       const lines = [
         `Revision ${revision}  (${sourcePath})`,
         ...docs.map(
@@ -37,7 +44,7 @@ export function catalogCommand(ctx: AgentInstructionsContext) {
         ),
         ...conflicts.map((c) => `conflict  ${c}`),
       ];
-      return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
+      return { exitCode: 0, stdout: `${lines.join("\n")}\n`, ...note };
     },
   });
 }
