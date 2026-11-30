@@ -75,24 +75,52 @@ struct Account: Decodable {
 
     var disabled: Bool { status == "disabled" }
 
-    /// The menu bar's smallest-scope limit and its tooltip name: the lowest percent left
-    /// among the windows the server picked (src/server/lib/smallest-scope.ts).
-    func menuBarWindow(at now: Date) -> (label: String, window: UsageWindow)? {
-        menuBar.windows
-            .compactMap { pick -> (label: String, window: UsageWindow)? in
-                windows.indices.contains(pick.index) ? (label: pick.label, window: windows[pick.index]) : nil
+    /// What the menu bar shows at `now`. Mirrors `menuBarShown` in src/server/lib/smallest-scope.ts,
+    /// which states and tests the rule: a used-up window wins (0% left, blocked, or the pool says the
+    /// account is exhausted), the latest reset first; otherwise the lowest smallest-scope window.
+    func menuBarWindow(at now: Date) -> MenuBarShown? {
+        typealias Entry = (candidate: MenuBarPick.Candidate, window: UsageWindow)
+        func resolve(_ picks: [MenuBarPick.Candidate]) -> [Entry] {
+            picks.compactMap { windows.indices.contains($0.index) ? ($0, windows[$0.index]) : nil }
+        }
+        func lowest(_ entries: [Entry]) -> Entry? {
+            entries.reduce(nil as Entry?) { best, entry in
+                guard let best else { return entry }
+                return entry.window.remaining(at: now) < best.window.remaining(at: now) ? entry : best
             }
-            .min { $0.window.remaining(at: now) < $1.window.remaining(at: now) }
+        }
+        let smallest = resolve(menuBar.windows)
+        let unreset = (smallest + resolve(menuBar.limits)).filter { $0.window.resetDate.map { $0 > now } ?? true }
+        var usedUp = unreset.filter { $0.window.blocked == true || $0.window.remaining(at: now) <= 0 }
+        if usedUp.isEmpty, status == "exhausted", let stopped = lowest(unreset) { usedUp = [stopped] }
+        let binding = usedUp.reduce(nil as Entry?) { best, entry in
+            guard let best else { return entry }
+            return entry.window.stopsLonger(than: best.window) ? entry : best
+        }
+        if let binding { return MenuBarShown(candidate: binding.candidate, window: binding.window, exhausted: true) }
+        return lowest(smallest).map { MenuBarShown(candidate: $0.candidate, window: $0.window, exhausted: false) }
     }
+}
+
+/// A window the menu bar item shows. `exhausted` marks a used-up window, which stops the account.
+struct MenuBarShown {
+    let candidate: MenuBarPick.Candidate
+    let window: UsageWindow
+    let exhausted: Bool
 }
 
 struct MenuBarPick: Decodable {
     struct Candidate: Decodable {
         let index: Int
         let label: String
+        /// The name in "Codex weekly limit reached".
+        let limitLabel: String
     }
 
+    /// The smallest scope.
     let windows: [Candidate]
+    /// Longer shared limits, which show only once used up.
+    let limits: [Candidate]
     let fallback: String?
 }
 
@@ -133,8 +161,19 @@ struct UsageWindow: Decodable {
     let model: String?
     /// Optional pool heading when an account reports separate model groups (e.g. Antigravity).
     let group: String?
+    /// The provider reports this limit hit, whatever its percent says (Antigravity).
+    let blocked: Bool?
 
     var resetDate: Date? { date(resetAt) }
+
+    /// Of two used-up windows, whether this one holds the account longer: a known reset
+    /// beats none, then the later reset, then the longer window.
+    func stopsLonger(than other: UsageWindow) -> Bool {
+        let reset = { (window: UsageWindow) in window.resetDate?.timeIntervalSince1970 ?? -.infinity }
+        if reset(self) != reset(other) { return reset(self) > reset(other) }
+        let length = { (window: UsageWindow) in window.windowMinutes.map(Double.init) ?? .infinity }
+        return length(self) > length(other)
+    }
 
     /// The pool keeps a window's last reading until its next read, so a window whose
     /// reset has passed is shown as the fresh window it now is.
@@ -760,17 +799,26 @@ struct MenuBarText {
     let tooltip: String
     let accessibilityLabel: String
     let stale: Bool
+    /// A used-up window is shown, styled like the cards' exhausted state.
+    let exhausted: Bool
 
     init(provider: Provider?, providerId: String, now: Date) {
         let account = provider?.accounts.first { $0.current } ?? provider?.accounts.first
         let shown = account?.menuBarWindow(at: now)
-        let title = shown.map { Format.percent($0.window.remaining(at: now)) } ?? "–"
+        // A used-up window stops the account, so it reads 0% even when the pool blocks it a little early.
+        let title = shown.map { $0.exhausted ? "0%" : Format.percent($0.window.remaining(at: now)) } ?? "–"
         let stale = provider?.error != nil || account?.error != nil
         let name = provider?.name ?? providerId
-        let detail = shown.map { "\($0.label) \(title) left" } ?? "No usage reading"
-        let fallback = [shown == nil ? nil : account?.menuBar.fallback].compactMap { $0 }
+        let detail = shown.map { shown in
+            guard shown.exhausted else { return "\(shown.candidate.label) \(title) left" }
+            let reset = shown.window.resetDate.map { ", resets \(Format.countdown(to: $0, now: now))" } ?? ""
+            return "\(name) \(shown.candidate.limitLabel) limit reached\(reset)"
+        } ?? "No usage reading"
+        // The fallback line explains a missing smallest scope, which a used-up window overrides.
+        let fallback = [shown?.exhausted == false ? account?.menuBar.fallback : nil].compactMap { $0 }
         self.title = title
         self.stale = stale
+        exhausted = shown?.exhausted == true
         tooltip = ([account.map { "\(name) · \($0.identity)" } ?? name, detail] + fallback).joined(separator: "\n")
         accessibilityLabel = ([name, detail] + fallback + (stale ? ["not up to date"] : [])).joined(separator: ", ")
     }
@@ -805,13 +853,18 @@ final class ProviderItem: NSObject, NSMenuDelegate {
     func remove() { NSStatusBar.system.removeStatusItem(statusItem) }
 
     /// The current account's smallest-scope limit: the shortest window the provider has,
-    /// which the server picks per account (src/server/lib/smallest-scope.ts).
+    /// or a used-up window, chosen as src/server/lib/smallest-scope.ts `menuBarShown` states.
     func render() {
         guard let button = statusItem.button else { return }
         let text = MenuBarText(provider: store.provider(providerId), providerId: providerId, now: store.now)
-        button.attributedTitle = NSAttributedString(
-            string: text.title,
-            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)])
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
+        ]
+        // The cards' exhausted color (AccountCard.routing), so a stopped account reads at a glance.
+        // appearsDisabled dims title text to alpha 0.25 (64/255 measured on macOS 27, dark and
+        // light) but leaves an explicit color alone, so a stale reading dims its orange to match.
+        if text.exhausted { attributes[.foregroundColor] = NSColor.systemOrange.withAlphaComponent(text.stale ? 0.25 : 1) }
+        button.attributedTitle = NSAttributedString(string: text.title, attributes: attributes)
         button.appearsDisabled = text.stale
         button.toolTip = text.tooltip
         button.setAccessibilityLabel(text.accessibilityLabel)
@@ -1026,7 +1079,7 @@ enum UsageBarApp {
                     guard CommandLine.arguments[1] == "--menu-bar" else { continue }
                     let texts = snapshot.providers.map { provider in
                         let text = MenuBarText(provider: provider, providerId: provider.id, now: at ?? Date())
-                        return ["id": provider.id, "title": text.title, "tooltip": text.tooltip]
+                        return ["id": provider.id, "title": text.title, "tooltip": text.tooltip, "exhausted": text.exhausted] as [String: Any]
                     }
                     FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: texts) + Data("\n".utf8))
                 } catch {

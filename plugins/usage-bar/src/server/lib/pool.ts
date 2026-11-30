@@ -61,6 +61,8 @@ export interface MenuWindow {
   model: string | null;
   /** Optional pool heading when an account reports separate model groups (e.g. Antigravity). */
   group?: string | null;
+  /** The provider reports this limit hit, whatever its percent says (Antigravity). */
+  blocked?: boolean;
 }
 
 export interface MenuAccount {

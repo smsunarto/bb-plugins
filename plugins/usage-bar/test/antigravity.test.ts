@@ -27,7 +27,7 @@ function used(): unknown {
   const body = structuredClone(recorded) as typeof recorded;
   const [gemini, thirdParty] = body.command.data.groups;
   gemini!.buckets[0]!.remaining_fraction = 0.375;
-  // agy omits a zero remaining_fraction (`omitempty`): this bucket is exhausted.
+  // A missing remaining_fraction reads as 0 left (agy 1.5.20 sends 0): this bucket is exhausted.
   delete (thirdParty!.buckets[0] as { remaining_fraction?: number }).remaining_fraction;
   return body;
 }
