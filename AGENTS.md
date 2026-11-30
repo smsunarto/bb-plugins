@@ -130,6 +130,8 @@ When you add, rename, or remove a catalog plugin, update both files in the same 
 
 Use BB's bundled `bb-plugin-authoring` skill and its `references/testing.md` for SDK tests and the live plugin loop.
 
+To drive a plugin in this thread's test instance and capture browser proof, read [verify-bb-plugins](.agents/skills/verify-bb-plugins/SKILL.md). It launches the instance, health-checks it, and maps each plugin's entry points.
+
 - Review UI and capture visual evidence in the test instance's web browser, not the desktop app. Enable the Monokai plugin, select the **bb Monokai** theme, and set appearance to **Dark** there. Confirm the rendered UI uses both before evaluating it.
 - Run focused tests with `@get-bb/plugin-sdk/testing`, `/testing/app`, or `/testing/host` for the affected contracts.
 - Use `bb plugin dev` on the test-owned source when the affected plugin is not already watched on that test instance. Inspect its source, status, logs, or RPC with commands routed to the same test server.
