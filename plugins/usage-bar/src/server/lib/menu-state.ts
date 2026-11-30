@@ -1,3 +1,4 @@
+import type { AntigravityBilling } from "./antigravity-billing.ts";
 import { type AccountExtras, type ExtrasUpdate, NO_EXTRAS } from "./extras.ts";
 import type { MenuProvider, MenuSnapshot } from "./pool.ts";
 import { menuBarPick } from "./smallest-scope.ts";
@@ -11,6 +12,8 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
   let source: Source | null = null;
   /** Read from its own CLI, so a Codex or Claude failure never hides or resets it. */
   let antigravity: MenuProvider | null = null;
+  /** Read from the Antigravity plugin, which owns the setting. */
+  let billing: AntigravityBilling | null = null;
   let identity = "";
   let generation = 0;
   let error: string | null = null;
@@ -53,6 +56,11 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
       antigravity = next;
       changed();
     },
+    setBilling(next: AntigravityBilling | null) {
+      if (JSON.stringify(next) === JSON.stringify(billing)) return;
+      billing = next;
+      if (antigravity) changed();
+    },
     snapshot(): MenuSnapshot {
       const providers = antigravity
         ? [...(source?.providers ?? []), antigravity]
@@ -62,7 +70,7 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
         providers: (providers ?? []).map((provider) => {
           // Extras are keyed by source account id, which an Antigravity id could collide with.
           const own = provider === antigravity;
-          return Object.assign({}, provider, {
+          return Object.assign({}, provider, own ? { billing } : undefined, {
             error: own ? (provider.error ?? null) : error,
             accounts: provider.accounts.map((account) =>
               Object.assign(

@@ -22,6 +22,7 @@ const KILL_GRACE_MS = 2_000;
 const helperMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("menuOpened") }),
   z.object({ type: z.literal("refresh") }),
+  z.object({ type: z.literal("setBilling"), enabled: z.boolean() }),
   z.object({ type: z.literal("openBb") }),
   z.object({ type: z.literal("quit") }),
 ]);
@@ -115,6 +116,9 @@ export function createMenuHost(
           // The helper shows refreshing on its own, so always send the server's next value.
           if (parsed.data.type === "refresh") current.written.delete("refreshing");
           void context.experimental_emitSignal("menu", { type: parsed.data.type }).catch(() => {});
+          break;
+        case "setBilling":
+          void context.experimental_emitSignal("menu", parsed.data).catch(() => {});
           break;
         case "openBb":
           spawn("open", ["-b", BB_BUNDLE_ID], { stdio: "ignore" }).on("error", () => {});

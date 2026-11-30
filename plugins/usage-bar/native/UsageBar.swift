@@ -2,7 +2,7 @@
 //
 // The plugin's server spawns this process and owns its lifetime. It reads one JSON
 // message per line on stdin (`snapshot`, `refreshing`) and writes one per line on
-// stdout (`menuOpened`, `refresh`, `openBb`, `quit`). It exits when stdin closes,
+// stdout (`menuOpened`, `refresh`, `setBilling`, `openBb`, `quit`). It exits when stdin closes,
 // so it never outlives bb.
 //
 // The look follows CodexBar (https://github.com/steipete/CodexBar, MIT): one status
@@ -25,6 +25,14 @@ struct Provider: Decodable {
     let accounts: [Account]
     /// Why this provider's last read failed. Antigravity is read apart from Codex and Claude.
     let error: String?
+    /// Antigravity only: whether its turns bill a Google Cloud project instead of the plan.
+    let billing: Billing?
+}
+
+/// plugins/usage-bar/src/server/lib/antigravity-billing.ts: `AntigravityBilling`.
+struct Billing: Decodable {
+    let enabled: Bool
+    let project: String
 }
 
 struct Account: Decodable {
@@ -148,6 +156,10 @@ final class Store: ObservableObject {
 enum Wire {
     static func send(_ type: String) {
         FileHandle.standardOutput.write(Data("{\"type\":\"\(type)\"}\n".utf8))
+    }
+
+    static func setBilling(_ enabled: Bool) {
+        FileHandle.standardOutput.write(Data("{\"type\":\"setBilling\",\"enabled\":\(enabled)}\n".utf8))
     }
 }
 
@@ -758,7 +770,8 @@ final class ProviderItem: NSObject, NSMenuDelegate {
 
     private func shape(_ provider: Provider?) -> [String] {
         guard let provider else { return [] }
-        return provider.accounts.map(\.id) + [provider.error == nil ? "" : "error", notice(provider) ?? ""]
+        let billing = provider.billing.map { "\($0.enabled) \($0.project)" } ?? ""
+        return provider.accounts.map(\.id) + [provider.error == nil ? "" : "error", notice(provider) ?? "", billing]
     }
 
     private func build(_ menu: NSMenu) {
@@ -783,6 +796,9 @@ final class ProviderItem: NSObject, NSMenuDelegate {
             item.toolTip = "Claude Code does not expose full-reset inventory. Check the signed-in account in Claude."
             menu.addItem(item)
         }
+        if let billing = provider.billing {
+            menu.addItem(billingItem(billing))
+        }
         menu.addItem(action("Refresh", symbol: "arrow.clockwise", key: "r", selector: #selector(refresh)))
         menu.addItem(action("Open bb", symbol: "macwindow", key: "o", selector: #selector(openBb)))
         menu.addItem(action("Quit Usage Bar", symbol: "xmark.rectangle", key: "q", selector: #selector(quit)))
@@ -803,6 +819,28 @@ final class ProviderItem: NSObject, NSMenuDelegate {
         item.target = self
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         return item
+    }
+
+    /// Checked while Antigravity bills the Google Cloud project through Vertex AI.
+    private func billingItem(_ billing: Billing) -> NSMenuItem {
+        let title = billing.project.isEmpty ? "Bill to Google Cloud" : "Bill to \(billing.project)"
+        let item = action(title, symbol: "cloud", key: "", selector: #selector(toggleBilling))
+        item.state = billing.enabled ? .on : .off
+        if billing.project.isEmpty {
+            // No action, so the menu greys it out.
+            item.action = nil
+            item.toolTip = "Set a Google Cloud project in bb's Antigravity settings first."
+        } else {
+            item.toolTip = billing.enabled
+                ? "Antigravity bills \(billing.project) through Vertex AI. Threads switch back to the plan at their next turn after you turn this off."
+                : "Bill Antigravity to \(billing.project) through Vertex AI instead of the plan, from each thread's next turn. Gemini models only."
+        }
+        return item
+    }
+
+    @objc private func toggleBilling() {
+        guard let billing = store.provider(providerId)?.billing else { return }
+        Wire.setBilling(!billing.enabled)
     }
 
     @objc private func openClaudeUsage() {

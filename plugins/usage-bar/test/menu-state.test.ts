@@ -232,3 +232,46 @@ test("menu opening cannot supersede a manual source refresh", async () => {
     extraUsage: { kind: "balance", balance: 5 },
   });
 });
+
+const antigravityProvider: MenuProvider = {
+  id: "antigravity",
+  name: "Antigravity",
+  accounts: [
+    {
+      id: "agy",
+      identity: "Antigravity CLI",
+      plan: null,
+      status: "ready",
+      current: true,
+      lastUsedAt: null,
+      observedAt: 1,
+      heldUntil: null,
+      error: null,
+      inFlight: 0,
+      windows: [],
+    },
+  ],
+};
+
+test("Google Cloud billing rides only on the Antigravity provider and redraws only on change", () => {
+  let draws = 0;
+  const state = createMenuState(new AbortController().signal, () => draws++);
+  state.setSource(source("a@example.com", async () => ({})));
+  draws = 0;
+  // No Antigravity item yet, so nothing shows the setting.
+  state.setBilling({ enabled: false, project: "example-ai" });
+  expect(draws).toBe(0);
+  state.setAntigravity(antigravityProvider);
+  const [codex, antigravity] = state.snapshot().providers;
+  expect(codex).not.toHaveProperty("billing");
+  expect(antigravity?.billing).toEqual({ enabled: false, project: "example-ai" });
+  draws = 0;
+  state.setBilling({ enabled: false, project: "example-ai" });
+  expect(draws).toBe(0);
+  state.setBilling({ enabled: true, project: "example-ai" });
+  expect(draws).toBe(1);
+  expect(state.snapshot().providers[1]?.billing?.enabled).toBe(true);
+  // Without the Antigravity plugin the toggle disappears.
+  state.setBilling(null);
+  expect(state.snapshot().providers[1]?.billing).toBeNull();
+});

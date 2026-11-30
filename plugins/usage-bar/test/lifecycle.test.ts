@@ -15,6 +15,7 @@ import { createMenuHost } from "../src/host/host.ts";
 import type { AntigravityReader } from "../src/server/lib/antigravity.ts";
 import type { MenuProvider } from "../src/server/lib/pool.ts";
 import { usageBarPlugin } from "../src/server/server.ts";
+import type { BillingClient } from "../src/server/lib/antigravity-billing.ts";
 
 /**
  * Load the plugin and start its menu service the way bb does. The Antigravity
@@ -23,9 +24,10 @@ import { usageBarPlugin } from "../src/server/server.ts";
 async function startMenu(
   options: CreateFakePluginHostOptions,
   readAntigravity: AntigravityReader = async () => null,
+  billing?: BillingClient,
 ) {
   const { bb, harness } = createFakePluginHost({ pluginId: "usage-bar", ...options });
-  await usageBarPlugin({ readAntigravity })(bb);
+  await usageBarPlugin({ readAntigravity, ...(billing === undefined ? {} : { billing }) })(bb);
   const service = harness.behavior.runService("menu-bar");
   return {
     harness,
@@ -325,6 +327,39 @@ test("Quit from the menu stops the helper and releases the worker lease", async 
     // Later renders neither restart the helper nor retain the worker again.
     expect(await render()).toEqual({ status: "ok" });
     expect(host.experimental_getRetainedWorkerLeaseCount()).toBe(0);
+  } finally {
+    await host.experimental_dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the menu's billing item reaches the server as a setBilling signal", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "usage-bar-helper-"));
+  const binary = join(dir, "UsageBar");
+  // Chooses the billing item once, then waits for the host to stop it.
+  await writeFile(
+    binary,
+    `#!/bin/sh\necho '{"type":"setBilling","enabled":true}'\nexec sleep 30\n`,
+    { mode: 0o755 },
+  );
+  const host = experimental_createHostEntryHarness(
+    createMenuHost("darwin", {
+      build: async () => ({ binary, dir }),
+      spawnHelper: (file, args) => spawn(file, args, { stdio: "pipe" }),
+      killGraceMs: 100,
+    }),
+  );
+  try {
+    expect(
+      await host.experimental_call("render", {
+        snapshot: { error: null, providers: [] },
+        refreshing: false,
+      }),
+    ).toEqual({ status: "ok" });
+    await waitFor(() => host.experimental_getSignals().length > 0);
+    expect(
+      host.experimental_getSignals().map(({ signal, payload }) => ({ signal, payload })),
+    ).toEqual([{ signal: "menu", payload: { type: "setBilling", enabled: true } }]);
   } finally {
     await host.experimental_dispose();
     await rm(dir, { recursive: true, force: true });
@@ -832,5 +867,67 @@ test("with no Mac that can draw the menu, polls never run agy", async () => {
   } finally {
     await menu.stop();
     jest.useRealTimers();
+  }
+});
+
+test("the Antigravity menu's billing item flips the Antigravity plugin's setting and redraws", async () => {
+  let enabled = false;
+  const sets: boolean[] = [];
+  const billing: BillingClient = {
+    get: async () => ({ enabled, project: "example-ai" }),
+    set: async (next) => {
+      sets.push(next);
+      enabled = next;
+      return { enabled, project: "example-ai" };
+    },
+  };
+  const provider = {
+    id: "antigravity" as const,
+    name: "Antigravity",
+    accounts: [
+      {
+        id: "agy",
+        identity: "Antigravity CLI",
+        plan: null,
+        status: "ready" as const,
+        current: true,
+        lastUsedAt: null,
+        observedAt: 1,
+        heldUntil: null,
+        error: null,
+        inFlight: 0,
+        windows: [],
+      },
+    ],
+  };
+  const { harness, stop } = await startMenu(
+    {
+      dataDir: "/srv/bb",
+      sdk: {
+        hosts: { list: async () => [makeHostResponse({ id: "mac", status: "connected" })] },
+        plugins: { experimental_discoverRpc: async () => [] },
+      },
+      experimental_callHostRpc: () => ({ status: "ok" }),
+    },
+    async () => provider,
+    billing,
+  );
+  const shownBilling = () => {
+    const input = harness.inspection.experimental_hostRpcCalls.at(-1)?.input as
+      | { snapshot: { providers: { id: string; billing?: unknown }[] } }
+      | undefined;
+    return input?.snapshot.providers.find(({ id }) => id === "antigravity")?.billing;
+  };
+  try {
+    await waitFor(() => shownBilling() !== undefined);
+    expect(shownBilling()).toEqual({ enabled: false, project: "example-ai" });
+    await harness.behavior.experimental_emitHostSignal("mac", "menu", {
+      type: "setBilling",
+      enabled: true,
+    });
+    await waitFor(() => (shownBilling() as { enabled?: boolean } | undefined)?.enabled === true);
+    expect(sets).toEqual([true]);
+  } finally {
+    await stop();
   }
 });

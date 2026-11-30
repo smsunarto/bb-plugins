@@ -4,6 +4,11 @@ import { Data, Effect, FiberSet, Schedule } from "effect";
 import { z } from "zod";
 import { menuHostContract, menuHostSignals } from "../../shared/host-contract.ts";
 import { type AntigravityReader, createAntigravityReader } from "./antigravity.ts";
+import {
+  type AntigravityBilling,
+  type BillingClient,
+  createBillingClient,
+} from "./antigravity-billing.ts";
 import { createMenuState } from "./menu-state.ts";
 import type { MenuProvider } from "./pool.ts";
 import { POOL_PLUGIN_ID, createSourceReader } from "./sources.ts";
@@ -72,6 +77,39 @@ function antigravityPublisher(
 }
 
 /**
+ * The Antigravity plugin's Google Cloud billing setting into the menu state. It is a
+ * local RPC, so polls read it alongside quota while a Mac can draw the menu, and a
+ * timeout keeps the last value. The menu's toggle writes it, then reads back what
+ * the setting really is, so a refused change keeps showing the old state.
+ */
+function billingPublisher(
+  billing: BillingClient,
+  signal: AbortSignal,
+  set: (next: AntigravityBilling | null) => void,
+  hosts: { drawable: boolean },
+  log: BbPluginApi["log"],
+) {
+  const read = singleFlight(() => billing.get(signal));
+  const publish = (refresh: boolean) =>
+    refresh || hosts.drawable
+      ? read.pipe(Effect.match({ onSuccess: set, onFailure: () => {} }))
+      : Effect.void;
+  const toggle = (enabled: boolean) =>
+    sdkCall((signal) => billing.set(enabled, signal)).pipe(
+      Effect.timeout(POLL_MS),
+      Effect.match({
+        onSuccess: set,
+        onFailure: (error) =>
+          log.warn(
+            `usage-bar: turning Antigravity Google Cloud billing ${enabled ? "on" : "off"} failed: ${String(error instanceof SdkError ? error.cause : error)}`,
+          ),
+      }),
+      Effect.andThen(publish(true)),
+    );
+  return { publish, toggle };
+}
+
+/**
  * Read quota for the lifetime of the background service and push the menu to
  * every connected host. Each Mac's host entry draws it in that Mac's menu bar,
  * so the items appear on the Mac you use even when the bb server runs elsewhere.
@@ -79,6 +117,7 @@ function antigravityPublisher(
 export const menuBar = Effect.fn("menuBar")(function* (
   bb: BbPluginApi,
   readAntigravity: AntigravityReader = createAntigravityReader(undefined, undefined, bb.log),
+  billing: BillingClient = createBillingClient(bb),
 ) {
   // Dev bb instances auto-install workspace plugins and would each draw duplicate items.
   if (
@@ -189,8 +228,15 @@ export const menuBar = Effect.fn("menuBar")(function* (
     Effect.promise(() =>
       state.publish(() => runPromise(refresh ? refreshRead : pollRead), refresh),
     );
+  const { publish: publishBilling, toggle: setBilling } = billingPublisher(
+    billing,
+    signal,
+    state.setBilling,
+    hosts,
+    bb.log,
+  );
   const publish = (refresh: boolean) =>
-    Effect.all([publishSource(refresh), publishAntigravity(refresh)], {
+    Effect.all([publishSource(refresh), publishAntigravity(refresh), publishBilling(refresh)], {
       concurrency: "unbounded",
       discard: true,
     });
@@ -221,6 +267,8 @@ export const menuBar = Effect.fn("menuBar")(function* (
     if (refreshing) return Effect.void;
     refreshing = true;
     render();
+    // The setting is local and changes only by a write, so Refresh re-reads it without waiting.
+    run(publishBilling(true));
     // Antigravity does not go through Account Pooler, so it refreshes alongside it.
     return Effect.all(
       [refreshPool.pipe(Effect.andThen(publishSource(true))), publishAntigravity(true)],
@@ -241,7 +289,13 @@ export const menuBar = Effect.fn("menuBar")(function* (
   yield* Effect.acquireRelease(
     Effect.sync(() =>
       client.experimental_onSignal("menu", ({ payload }) => {
-        run(payload.type === "refresh" ? refreshAll : publish(false));
+        run(
+          payload.type === "refresh"
+            ? refreshAll
+            : payload.type === "setBilling"
+              ? setBilling(payload.enabled)
+              : publish(false),
+        );
       }),
     ),
     (stopSignals) => Effect.sync(stopSignals),

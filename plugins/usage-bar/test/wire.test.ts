@@ -115,6 +115,27 @@ test.skipIf(process.platform !== "darwin")(
 );
 
 test.skipIf(process.platform !== "darwin")(
+  "the helper decodes Antigravity's Google Cloud billing, set or missing",
+  async () => {
+    const state = createMenuState(new AbortController().signal, () => {});
+    const live = await liveSnapshot();
+    const antigravity = live.providers.find((provider) => provider.id === "antigravity")!;
+    state.setAntigravity(antigravity);
+    for (const billing of [
+      { enabled: true, project: "example-ai" },
+      { enabled: false, project: "" },
+      null,
+    ]) {
+      state.setBilling(billing);
+      const snapshot = state.snapshot();
+      expect(snapshot.providers.at(-1)?.billing).toEqual(billing);
+      expect(await decode(snapshot)).toEqual({ status: 0, stderr: "" });
+    }
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
   "the helper decodes a pool snapshot with every extra",
   async () => {
     const accounts = accountListSchema.parse([
