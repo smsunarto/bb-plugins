@@ -1,31 +1,58 @@
-import { useCallback, type ReactElement, type ReactNode } from "react";
+import { useCallback, useRef, type ReactElement } from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { CompactLongPressMenu } from "@bb-plugins/ui/compact-long-press-menu";
 import { DropdownMenuItem, DropdownMenuLabel } from "@bb-plugins/ui/dropdown-menu";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Icon, type IconProps } from "@bb-plugins/ui/icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { haptic } from "@bb-plugins/ui/lib/native-shell";
 
-/** A secondary action the long-press drawer lists under the label. */
+/** A secondary action the long-press drawer lists under the header. */
 export interface LongPressAction {
   key: string;
   label: string;
   icon?: IconProps["name"];
   destructive?: boolean;
   disabled?: boolean;
+  /** Why the action is disabled, shown after its label. */
+  reason?: string;
   onSelect(): void;
 }
 
-interface LongPressHintProps {
-  /** The tooltip's text: the drawer's visible header and accessible name. */
+/** The drawer's heading: what the control is, and optionally what it does. */
+export interface LongPressHeader {
+  title: string;
+  description?: string;
+}
+
+export interface LongPressHintProps {
+  /** The drawer's accessible name, and its header unless `header` says otherwise. */
   label: string;
-  /** The drawer's header when it differs from `label`, such as a multi-line list. */
-  header?: ReactNode;
+  /**
+   * The visible header. `false` shows none, for an icon button whose only action
+   * row already names it, as iOS does.
+   */
+  header?: LongPressHeader | false;
   actions?: readonly LongPressAction[];
   disabled?: boolean;
   /** One element that takes pointer handlers, as for a Radix `asChild` trigger. */
   children: ReactElement;
+}
+
+/**
+ * Bring focus back after an action that removed the control along with its drawer,
+ * which would otherwise leave focus on `<body>`: to what had it before the hold,
+ * such as the editor, when that is still there to take it.
+ */
+function restoreFocusAfter(previous: HTMLElement | null) {
+  if (previous === null) return;
+  window.requestAnimationFrame(() => {
+    const active = previous.ownerDocument.activeElement;
+    if (active !== null && active !== previous.ownerDocument.body) return;
+    if (!previous.isConnected || previous.closest("[inert], [aria-hidden='true']") !== null) return;
+    previous.focus({ preventScroll: true });
+  });
 }
 
 /**
@@ -39,8 +66,13 @@ interface LongPressHintProps {
  */
 export function LongPressHint({ label, header, actions, disabled, children }: LongPressHintProps) {
   const coarse = usePointerCoarse();
+  const focusBeforeHold = useRef<HTMLElement | null>(null);
   const onOpenChange = useCallback((open: boolean) => {
-    if (open) haptic("light");
+    if (!open) return;
+    const active = document.activeElement;
+    focusBeforeHold.current =
+      active instanceof HTMLElement && active !== document.body ? active : null;
+    haptic("light");
   }, []);
   if (!coarse) return children;
   return (
@@ -49,7 +81,13 @@ export function LongPressHint({ label, header, actions, disabled, children }: Lo
         label={label}
         disabled={disabled}
         onOpenChange={onOpenChange}
-        items={<LongPressItems label={label} header={header} actions={actions} />}
+        items={
+          <LongPressItems
+            header={header === undefined ? { title: label } : header}
+            actions={actions}
+            focusBeforeHold={focusBeforeHold}
+          />
+        }
       >
         {/* iOS starts a text selection under a held finger unless the target opts out. */}
         <Slot className="select-none">{children}</Slot>
@@ -58,21 +96,32 @@ export function LongPressHint({ label, header, actions, disabled, children }: Lo
   );
 }
 
+/**
+ * bb's drawer rows keep its text size and grow to touch size only below its
+ * compact breakpoint. The forced drawer on a tablet sits above it, so the rows
+ * take bb's phone padding here, and 44px, the touch-target minimum, everywhere.
+ */
+const TOUCH_ROW_CLASS = "min-h-11 py-2";
+
 function LongPressItems(props: {
-  label: string;
-  header?: ReactNode;
+  header: LongPressHeader | false;
   actions?: readonly LongPressAction[];
+  focusBeforeHold: { current: HTMLElement | null };
 }) {
-  // An icon button whose tooltip names its own action shows that action alone, as iOS does.
-  const repeated =
-    props.header === undefined && props.actions?.some((action) => action.label === props.label);
+  const { header } = props;
   return (
     <>
-      {repeated ? null : (
-        // bb's thread drawer heads its rows with this label; the compact one drops unknown
-        // props, so the marker rides on its text.
-        <DropdownMenuLabel className="whitespace-pre-line break-words">
-          <span data-t3-long-press-label="">{props.header ?? props.label}</span>
+      {header === false ? null : (
+        // bb's thread drawer heads its rows with this label.
+        <DropdownMenuLabel className="whitespace-pre-line break-words text-sm">
+          {header.description === undefined ? (
+            header.title
+          ) : (
+            <>
+              <span className="block font-medium text-foreground">{header.title}</span>
+              <span className="block font-normal">{header.description}</span>
+            </>
+          )}
         </DropdownMenuLabel>
       )}
       {props.actions?.map((action) => (
@@ -80,12 +129,51 @@ function LongPressItems(props: {
           key={action.key}
           disabled={action.disabled}
           variant={action.destructive ? "destructive" : "default"}
-          onSelect={action.onSelect}
+          className={TOUCH_ROW_CLASS}
+          onSelect={() => {
+            action.onSelect();
+            restoreFocusAfter(props.focusBeforeHold.current);
+          }}
         >
           {action.icon ? <Icon name={action.icon} aria-hidden /> : null}
-          {action.label}
+          <span className="min-w-0 flex-1">{action.label}</span>
+          {action.disabled && action.reason ? (
+            <span className="shrink-0 text-sm text-muted-foreground">{action.reason}</span>
+          ) : null}
         </DropdownMenuItem>
       ))}
     </>
+  );
+}
+
+type TooltipContentProps = Parameters<typeof TooltipContent>[0];
+
+/**
+ * A control's hover tooltip and its touch long-press drawer from one label: the
+ * tooltip shows `label` (or `tooltip`), and the drawer heads with it.
+ */
+export function TooltipHint({
+  tooltip,
+  side = "top",
+  sideOffset,
+  tooltipClassName,
+  children,
+  ...hint
+}: LongPressHintProps & {
+  /** The tooltip's text when it differs from the drawer's header. */
+  tooltip?: string;
+  side?: TooltipContentProps["side"];
+  sideOffset?: number;
+  tooltipClassName?: string;
+}) {
+  return (
+    <Tooltip>
+      <LongPressHint {...hint}>
+        <TooltipTrigger asChild>{children}</TooltipTrigger>
+      </LongPressHint>
+      <TooltipContent side={side} sideOffset={sideOffset} className={tooltipClassName}>
+        {tooltip ?? hint.label}
+      </TooltipContent>
+    </Tooltip>
   );
 }

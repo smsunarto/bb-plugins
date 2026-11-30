@@ -3,9 +3,8 @@
 import type { ReactNode } from "react";
 import { Button } from "@bb-plugins/ui/button";
 import { DropdownMenuItem } from "@bb-plugins/ui/dropdown-menu";
-import { Icon } from "@bb-plugins/ui/icon";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
-import { LongPressHint } from "../LongPressHint";
+import { Icon, type IconProps } from "@bb-plugins/ui/icon";
+import { TooltipHint, type LongPressHeader } from "../LongPressHint";
 import { FastBolt } from "./glyphs";
 import { DEFAULT_SERVICE_TIER, type SpeedTrait } from "./traits";
 
@@ -41,8 +40,8 @@ export function PanelIconButton(props: {
   large: boolean;
   label: string;
   tooltip: string;
-  /** The long-press drawer's row for the press; defaults to `label`. */
-  actionLabel?: string;
+  /** The touch long-press drawer: what the button is, and its press as a row. */
+  hint: { header: LongPressHeader; action: string; icon: IconProps["name"] };
   active: boolean;
   disabled?: boolean;
   data: Record<`data-${string}`, string>;
@@ -83,18 +82,16 @@ export function PanelIconButton(props: {
     </DropdownMenuItem>
   );
   return (
-    <Tooltip>
-      <LongPressHint
-        label={props.tooltip}
-        disabled={props.disabled}
-        actions={[
-          { key: "press", label: props.actionLabel ?? props.label, onSelect: props.onPress },
-        ]}
-      >
-        <TooltipTrigger asChild>{control}</TooltipTrigger>
-      </LongPressHint>
-      <TooltipContent side="top">{props.tooltip}</TooltipContent>
-    </Tooltip>
+    <TooltipHint
+      label={props.tooltip}
+      header={props.hint.header}
+      disabled={props.disabled}
+      actions={[
+        { key: "press", label: props.hint.action, icon: props.hint.icon, onSelect: props.onPress },
+      ]}
+    >
+      {control}
+    </TooltipHint>
   );
 }
 
@@ -111,7 +108,14 @@ export function SpeedToggle(props: {
       large={props.large}
       label={label}
       tooltip={next.description ? `${label}: ${next.description}` : label}
-      actionLabel={`Switch to ${next.label}`}
+      hint={{
+        header: {
+          title: `Speed: ${current.label}`,
+          description: next.description ? `${next.label}: ${next.description}` : undefined,
+        },
+        action: `Switch to ${next.label}`,
+        icon: "Zap",
+      }}
       active={active !== null}
       data={{ "data-t3-speed-toggle": "" }}
       onPress={() => props.onChange(next.id)}

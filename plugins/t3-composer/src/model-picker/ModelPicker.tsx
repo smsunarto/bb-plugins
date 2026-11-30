@@ -26,7 +26,7 @@ import {
   type CatalogProvider,
   type ModelCatalog,
 } from "./catalog";
-import { LongPressHint } from "../LongPressHint";
+import { TooltipHint } from "../LongPressHint";
 import { starKey } from "../starred-models/contract";
 import { useStarredModels } from "../starred-models/useStarredModels";
 import { rankModelSearch } from "./model-search";
@@ -575,48 +575,45 @@ function ModelRow(props: {
             {props.jumpLabel}
           </kbd>
         ) : null}
-        <Tooltip>
-          <LongPressHint
-            label={favoriteLabel}
-            actions={[
-              {
-                key: "favorite",
-                label: favoriteLabel,
-                icon: "Star",
-                onSelect: props.onToggleFavorite,
-              },
-            ]}
+        <TooltipHint
+          label={favoriteLabel}
+          // The drawer covers the row, so it names the model the action is for.
+          header={{ title: item.model.displayName }}
+          actions={[
+            {
+              key: "favorite",
+              label: favoriteLabel,
+              icon: "Star",
+              onSelect: props.onToggleFavorite,
+            },
+          ]}
+        >
+          {/* Pointer shortcut; keyboard users favorite the highlighted model with Mod+D. */}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            tone="muted"
+            tabIndex={-1}
+            aria-hidden
+            data-t3-favorite-toggle={item.isFavorite ? "on" : "off"}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onToggleFavorite();
+            }}
+            className="-mr-1"
           >
-            <TooltipTrigger asChild>
-              {/* Pointer shortcut; keyboard users favorite the highlighted model with Mod+D. */}
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                tone="muted"
-                tabIndex={-1}
-                aria-hidden
-                data-t3-favorite-toggle={item.isFavorite ? "on" : "off"}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  props.onToggleFavorite();
-                }}
-                className="-mr-1"
-              >
-                <Icon
-                  name="Star"
-                  className={cn(
-                    "size-3",
-                    item.isFavorite
-                      ? "fill-current text-warning"
-                      : "opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100 [@media(pointer:coarse)]:opacity-100",
-                  )}
-                />
-              </Button>
-            </TooltipTrigger>
-          </LongPressHint>
-          <TooltipContent side="top">{favoriteLabel}</TooltipContent>
-        </Tooltip>
+            <Icon
+              name="Star"
+              className={cn(
+                "size-3",
+                item.isFavorite
+                  ? "fill-current text-warning"
+                  : "opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100 [@media(pointer:coarse)]:opacity-100",
+              )}
+            />
+          </Button>
+        </TooltipHint>
         {/* Last, and always reserved, so stars and the check keep fixed columns. */}
         <Icon name="Check" aria-hidden className={cn("size-3.5", !props.selected && "invisible")} />
       </div>
@@ -735,16 +732,9 @@ function RailButton(props: {
   );
   return (
     <div className="relative w-full" data-t3-rail-tab={props.tab}>
-      <Tooltip>
-        <LongPressHint label={props.label}>
-          <TooltipTrigger asChild>
-            {props.disabled ? <span className="relative block w-full">{button}</span> : button}
-          </TooltipTrigger>
-        </LongPressHint>
-        <TooltipContent side="left" sideOffset={8}>
-          {props.label}
-        </TooltipContent>
-      </Tooltip>
+      <TooltipHint label={props.label} side="left" sideOffset={8}>
+        {props.disabled ? <span className="relative block w-full">{button}</span> : button}
+      </TooltipHint>
     </div>
   );
 }

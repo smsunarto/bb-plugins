@@ -3,8 +3,8 @@ import { experimental_useComposerRenderer } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { useComposerHandle } from "./composer-handle";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
-import { LongPressHint } from "./LongPressHint";
+import { TooltipHint } from "./LongPressHint";
+import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 
 export function SaveDraftAction({ available }: { available: boolean }) {
   const composer = useComposerHandle();
@@ -34,31 +34,28 @@ export function SaveDraftAction({ available }: { available: boolean }) {
     }
   };
 
+  const label = "Save draft";
   return (
     <TooltipProvider delayDuration={300}>
-      <Tooltip>
-        <LongPressHint
-          label="Save draft"
+      <TooltipHint
+        label={label}
+        header={false}
+        disabled={disabled}
+        actions={[{ key: "save", label, icon: "EditFile", onSelect: save }]}
+      >
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          data-t3-composer-save-draft=""
+          aria-label={label}
           disabled={disabled}
-          actions={[{ key: "save", label: "Save draft", icon: "EditFile", onSelect: save }]}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={save}
         >
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              data-t3-composer-save-draft=""
-              aria-label="Save draft"
-              disabled={disabled}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={save}
-            >
-              <Icon name="EditFile" className="size-4" />
-            </Button>
-          </TooltipTrigger>
-        </LongPressHint>
-        <TooltipContent side="top">Save draft</TooltipContent>
-      </Tooltip>
+          <Icon name="EditFile" className="size-4" />
+        </Button>
+      </TooltipHint>
     </TooltipProvider>
   );
 }
