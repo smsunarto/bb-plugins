@@ -19,6 +19,7 @@ import {
   type ThreadShelf,
 } from "../lib/lifecycle";
 import { gtdSidebarRpcContract } from "../lib/rpc-contract";
+import { SnoozeUndos } from "../lib/snooze-undos";
 import { rosterFamilyIds } from "../lib/thread-family";
 import { useCommittedEvent } from "./use-committed-event";
 import { useOrderedWrites } from "./use-ordered-writes";
@@ -26,12 +27,8 @@ import { usePaintGate } from "./use-paint-gate";
 
 const LIFECYCLE_READ = {};
 
-interface SnoozeRequest {
-  superseded: boolean;
-}
-
 type LifecycleAction =
-  | { kind: "snooze"; snoozedUntil: number; request: SnoozeRequest }
+  | { kind: "snooze"; snoozedUntil: number }
   | { kind: "wake" }
   | { kind: "undo"; canWake: () => Promise<boolean> };
 
@@ -80,7 +77,8 @@ export interface LifecycleApi {
  *
  * Snooze and explicit wake draw on the click using the sidebar's roster.
  * Writes go out one at a time in click order. A toast Undo waits in that
- * queue and only predicts a wake when BB sends it. BB's prediction holds
+ * queue and only predicts a wake when BB sends it; `SnoozeUndos` decides
+ * then whether it still applies. BB's prediction holds
  * the write until a read taken after it lands. A failed write drops it.
  * Before the first read lands, writes draw over the
  * rows the newest write answered with. The backend's database stays the
@@ -130,7 +128,7 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
       nextPrediction.current = null;
     }
   });
-  const latestSnoozeByThread = useRef(new Map<string, SnoozeRequest>());
+  const [undos] = useState(() => new SnoozeUndos());
   const base = data?.rows ?? writes.answer?.rows;
   // bb keeps an unchanged read's rows, so a refresh that changes nothing
   // leaves the map, and the sidebar's partition, alone.
@@ -166,16 +164,9 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
     return () => clearTimeout(timer);
   }, [now, drawn]);
 
+  const familyOf = useCommittedEvent((threadId: string) => rosterFamilyIds(threads, threadId));
   const write = useCommittedEvent((threadId: string, action: LifecycleAction) => {
-    const threadIds = rosterFamilyIds(threads, threadId);
-    if (action.kind === "snooze") {
-      // A newer snooze supersedes an Undo for any overlapping family.
-      for (const id of threadIds) {
-        const previous = latestSnoozeByThread.current.get(id);
-        if (previous) previous.superseded = true;
-        latestSnoozeByThread.current.set(id, action.request);
-      }
-    }
+    const threadIds = familyOf(threadId);
     const family = new Set(threadIds);
     const prediction: LifecyclePrediction = {
       threadIds,
@@ -215,35 +206,41 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
       // a second snooze replaces the toast instead of stacking another, and a
       // failed write replaces it with the error.
       snooze: (threadId, snoozedUntil) => {
-        const request: SnoozeRequest = { superseded: false };
         const toastId = `snooze-${threadId}`;
+        // Why the write parked nothing, or null once it parked the family.
+        const failure = write(threadId, { kind: "snooze", snoozedUntil }).then(
+          (answer) => (answer?.ok ? null : (answer?.reason ?? "Couldn’t snooze the thread.")),
+          (error: unknown) =>
+            error instanceof Error ? error.message : "Couldn’t snooze the thread.",
+        );
+        const undo = undos.add(
+          threadId,
+          familyOf(threadId),
+          failure.then((reason) => reason === null),
+        );
         // A refusal (a thread that stays open) writes nothing: the refreshed
         // read drops the prediction, and the reason takes the place of
         // "Snoozed until". Sonner merges an update into the toast it
         // replaces, so the Undo is cleared explicitly.
-        const fail = (message: string) => toast.error(message, { id: toastId, action: undefined });
-        const snoozed = (async () => {
-          try {
-            const answer = await write(threadId, { kind: "snooze", snoozedUntil, request });
-            if (answer?.ok) return true;
-            fail(answer?.reason ?? "Couldn’t snooze the thread.");
-          } catch (error: unknown) {
-            fail(error instanceof Error ? error.message : "Couldn’t snooze the thread.");
-          }
-          return false;
-        })();
+        const fail = (message: string) => {
+          undo.close();
+          toast.error(message, { id: toastId, action: undefined });
+        };
+        void failure.then((reason) => reason !== null && fail(reason));
+        // Sonner calls neither close callback when the action is taken.
         toast(`Snoozed until ${formatWakeTime(snoozedUntil, new Date())}`, {
           id: toastId,
+          onAutoClose: undo.close,
+          onDismiss: undo.close,
           action: {
             label: "Undo",
-            onClick: () =>
-              wake(threadId, {
-                kind: "undo",
-                canWake: async () => (await snoozed) && !request.superseded,
-              }),
+            onClick: () => {
+              const canWake = undo.undo();
+              if (canWake) wake(threadId, { kind: "undo", canWake });
+            },
           },
         });
       },
     };
-  }, [drawn, now, shelvesReady, write]);
+  }, [drawn, familyOf, now, shelvesReady, undos, write]);
 }
