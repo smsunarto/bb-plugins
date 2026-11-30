@@ -12,6 +12,14 @@ import { readFileSync } from "node:fs";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "../packages/ui/src/breadcrumb";
 import { BorderedButton, Button, CompactButton } from "../packages/ui/src/button";
 
 const controlsCss = readFileSync("packages/ui/src/controls.css", "utf8");
@@ -67,6 +75,58 @@ const icon = createElement(
 
 /** A dialog, popover, or drawer surface, which Monokai remaps --state-active under. */
 const inPopover = (html: string) => `<div class="bg-popover" style="padding: 8px">${html}</div>`;
+
+/** genui Treemap's breadcrumb (Treemap.tsx), built from the kit's real
+ * components: each crumb but the last is BreadcrumbLink asChild around a link
+ * Button, so the button carries BreadcrumbLink's own classes, such as its
+ * transition-colors. `id` marks the crumb at `target`. */
+const treemapCrumbs = (id: string, names: string[], target: number) =>
+  createElement(
+    Breadcrumb,
+    { "aria-label": "Treemap level", className: "min-w-0" },
+    createElement(
+      BreadcrumbList,
+      { className: "min-w-0 items-baseline gap-x-1 gap-y-0 text-[length:inherit] sm:gap-x-1" },
+      names.flatMap((name, index) => {
+        const last = index === names.length - 1;
+        const crumb = createElement(
+          BreadcrumbItem,
+          { key: name, className: "min-w-0" },
+          last
+            ? createElement(BreadcrumbPage, { className: "truncate font-[inherit]" }, name)
+            : createElement(
+                BreadcrumbLink,
+                { asChild: true },
+                createElement(
+                  Button,
+                  {
+                    type: "button",
+                    variant: "link",
+                    size: "sm",
+                    id: index === target ? id : undefined,
+                    className:
+                      "h-auto truncate p-0 text-[length:inherit] font-normal text-muted-foreground hover:text-foreground",
+                  },
+                  name,
+                ),
+              ),
+        );
+        return last
+          ? [crumb]
+          : [
+              crumb,
+              createElement(
+                BreadcrumbSeparator,
+                { key: `${name}/`, className: "font-normal" },
+                "›",
+              ),
+            ];
+      }),
+    ),
+  );
+/** genui's Heading title line, which the breadcrumb sits in. */
+const heading = (html: string) =>
+  `<h3 style="margin: 0; font-size: 15px; line-height: 24px; font-weight: 600">${html}</h3>`;
 
 /** Radix's data-state, which ButtonProps does not name. */
 const dataState = (state: string): object => ({ "data-state": state });
@@ -208,7 +268,8 @@ const cases: Case[] = [
     node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "Open"),
     ink: true,
   },
-  // An inline link: no padding, so the press highlight must reach past its box.
+  // An inline link: no padding, so its box is little more than its glyphs,
+  // and the press must fill that box without painting past it.
   {
     id: "link-unpadded",
     node: createElement(Button, { variant: "link", className: "h-auto p-0" }, "Start again"),
@@ -225,24 +286,24 @@ const cases: Case[] = [
     node: createElement(Button, { variant: "link", className: "text-destructive" }, "Remove"),
     ink: true,
   },
-  // genui Treemap's breadcrumb: a truncating inline link 4px from its
-  // separator, in a row that clips. Its press must reach neither the
-  // separator nor past the row's edge.
+  // genui Treemap's breadcrumb: an inline link 4px from its separator. Its
+  // press must leave the separator alone.
   {
     id: "link-in-breadcrumb",
-    node: createElement(
-      Button,
-      {
-        variant: "link",
-        size: "sm",
-        // BreadcrumbLink adds transition-colors, which outranks the kit's layer.
-        className:
-          "transition-colors h-auto truncate p-0 text-inherit-size font-normal text-muted-foreground",
-      },
-      "src",
+    node: treemapCrumbs("link-in-breadcrumb", ["All", "src", "components"], 1),
+    wrap: heading,
+    ink: true,
+  },
+  // A crumb too long for a row that clips: the press shows on the part left
+  // on screen, and paints nothing past the row's edge.
+  {
+    id: "link-in-breadcrumb-clipped",
+    node: treemapCrumbs(
+      "link-in-breadcrumb-clipped",
+      ["All", "packages-with-a-long-generated-name", "src"],
+      1,
     ),
-    wrap: (html) =>
-      `<h3 style="margin: 0; font-size: 15px; line-height: 24px; font-weight: 600"><ol style="display: flex; align-items: baseline; column-gap: 4px; margin: 0; padding: 0; list-style: none; overflow: hidden; color: var(--muted-foreground)"><li style="display: inline-flex; align-items: center; min-width: 0">${html}</li><li aria-hidden="true" style="font-weight: 400">›</li><li class="truncate" style="color: var(--foreground)">components</li></ol></h3>`,
+    wrap: (html) => `<div style="width: 180px; overflow: hidden">${heading(html)}</div>`,
     ink: true,
   },
   {
@@ -256,7 +317,10 @@ const cases: Case[] = [
 function fixture(theme: Theme) {
   const buttons = cases
     .map(({ id, node, wrap }) => {
-      const html = renderToStaticMarkup(node).replace("<button", `<button id="${id}"`);
+      const markup = renderToStaticMarkup(node);
+      const html = markup.includes(`id="${id}"`)
+        ? markup
+        : markup.replace("<button", `<button id="${id}"`);
       return `<div>${wrap ? wrap(html) : html}</div>`;
     })
     .join("\n");
@@ -266,9 +330,10 @@ function fixture(theme: Theme) {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
     @layer theme, base, components, utilities;
-    /* Tailwind preflight's button reset, which bb's page carries. */
+    /* Tailwind preflight's button and list resets, which bb's page carries. */
     @layer base {
       button { background-color: transparent; color: inherit; font: inherit; }
+      ol, ul { list-style: none; margin: 0; padding: 0; }
     }
     /* The bb utilities the cases use, in Tailwind's utilities layer. */
     @layer utilities {
@@ -279,6 +344,22 @@ function fixture(theme: Theme) {
       .text-muted-foreground { color: var(--muted-foreground); }
       .text-destructive { color: var(--destructive); }
       .border-input { border-color: var(--input); }
+      .flex { display: flex; }
+      .inline-flex { display: inline-flex; }
+      .flex-wrap { flex-wrap: wrap; }
+      .items-center { align-items: center; }
+      .items-baseline { align-items: baseline; }
+      .gap-1\\.5 { gap: 0.375rem; }
+      .gap-x-1 { column-gap: 0.25rem; }
+      .gap-y-0 { row-gap: 0; }
+      .min-w-0 { min-width: 0; }
+      .break-words { overflow-wrap: break-word; }
+      .text-sm { font-size: 0.875rem; line-height: calc(1.25 / 0.875); }
+      .text-\\[length\\:inherit\\] { font-size: inherit; }
+      .font-\\[inherit\\] { font-weight: inherit; }
+      @media (hover: hover) {
+        .hover\\:text-foreground:hover { color: var(--foreground); }
+      }
       .transition-colors {
         transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke;
         transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
@@ -286,8 +367,6 @@ function fixture(theme: Theme) {
       }
       .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .font-normal { font-weight: 400; }
-      /* Treemap's text-[length:inherit]. */
-      .text-inherit-size { font-size: inherit; }
     }
   </style>
   <style>${themes[theme].css}</style>
@@ -304,51 +383,65 @@ ${buttons}
  * highlight or a focus ring reaches, and narrower than the fixture's 8px row
  * gap and popover padding, so no neighbouring row falls inside it. */
 const PAD = 6;
-const DPR = 3;
 
 /** A padded page shot of one control, and where its border box sits in it. */
 type Shot = {
   src: string;
-  /** The border box, in device px of the shot. */
+  /** The border box, in device px of the shot, cut to what its clipping
+   * ancestors leave on screen. */
   box: { left: number; top: number; right: number; bottom: number };
   /** Device px to skip inside the box: its border, and its rounded corners. */
   border: number;
   radius: number;
 };
 
-async function shoot(page: Page, id: string): Promise<Shot> {
-  // The clip is in viewport px, so the control and its ring must be on screen.
-  await page.evaluate(
-    (target) => document.getElementById(target)!.scrollIntoView({ block: "center" }),
-    id,
-  );
-  const box = (await page.locator(`#${id}`).boundingBox())!;
-  const { border, radius } = await page.evaluate((target) => {
-    const style = getComputedStyle(document.getElementById(target)!);
+/** The part of a control's border box its clipping ancestors leave on
+ * screen, in viewport px, with the page's device pixel ratio and the box's
+ * border width and corner radius. Scrolls it to the middle first: a shot's
+ * clip is in viewport px, so the control and its ring must be on screen. */
+function visible(page: Page, id: string) {
+  return page.evaluate((target) => {
+    const element = document.getElementById(target)!;
+    element.scrollIntoView({ block: "center" });
+    let { left, top, right, bottom } = element.getBoundingClientRect();
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(parent);
+      if (overflowX === "visible" && overflowY === "visible") continue;
+      const edge = parent.getBoundingClientRect();
+      left = Math.max(left, edge.left);
+      top = Math.max(top, edge.top);
+      right = Math.min(right, edge.right);
+      bottom = Math.min(bottom, edge.bottom);
+    }
+    const style = getComputedStyle(element);
     return {
+      x: left,
+      y: top,
+      width: right - left,
+      height: bottom - top,
+      dpr: devicePixelRatio,
       border: Number.parseFloat(style.borderTopWidth) || 0,
       radius: Number.parseFloat(style.borderTopLeftRadius) || 0,
     };
   }, id);
+}
+
+async function shoot(page: Page, id: string): Promise<Shot> {
+  const { x, y, width, height, dpr, border, radius } = await visible(page, id);
   const buffer = await page.screenshot({
     animations: "disabled",
-    clip: {
-      x: box.x - PAD,
-      y: box.y - PAD,
-      width: box.width + 2 * PAD,
-      height: box.height + 2 * PAD,
-    },
+    clip: { x: x - PAD, y: y - PAD, width: width + 2 * PAD, height: height + 2 * PAD },
   });
   return {
     src: buffer.toString("base64"),
     box: {
-      left: PAD * DPR,
-      top: PAD * DPR,
-      right: (PAD + box.width) * DPR,
-      bottom: (PAD + box.height) * DPR,
+      left: PAD * dpr,
+      top: PAD * dpr,
+      right: (PAD + width) * dpr,
+      bottom: (PAD + height) * dpr,
     },
-    border: Math.ceil(border * DPR),
-    radius: Math.ceil(radius * DPR),
+    border: Math.ceil(border * dpr),
+    radius: Math.ceil(radius * dpr),
   };
 }
 
@@ -477,7 +570,7 @@ async function nodeId(cdp: CDPSession, id: string) {
 
 /** Holds a real touch on the element's centre, through Chrome's gesture recognizer. */
 async function touch(cdp: CDPSession, page: Page, id: string, type: "down" | "up") {
-  const box = (await page.locator(`#${id}`).boundingBox())!;
+  const box = await visible(page, id);
   await cdp.send("Input.emulateTouchFromMouseEvent", {
     type: type === "down" ? "mousePressed" : "mouseReleased",
     x: Math.round(box.x + box.width / 2),
@@ -495,20 +588,26 @@ afterAll(async () => {
   await browser?.close();
 });
 
+/** The fixture on a phone: 390px wide, 3x, touch, coarse pointer, no hover. */
+async function phonePage(theme: Theme) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 3,
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await page.setContent(fixture(theme));
+  expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+  return { context, page, cdp };
+}
+
 for (const theme of Object.keys(themes) as Theme[]) {
   describe(`kit press on a phone, ${theme}`, () => {
     test("every variant's press visibly differs from its rest and its stuck hover", async () => {
-      const context = await browser.newContext({
-        viewport: { width: 390, height: 844 },
-        deviceScaleFactor: 3,
-        hasTouch: true,
-        isMobile: true,
-      });
-      const page = await context.newPage();
-      const cdp = await context.newCDPSession(page);
+      const { context, page, cdp } = await phonePage(theme);
       try {
-        await page.setContent(fixture(theme));
-        expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
         await cdp.send("DOM.enable");
         await cdp.send("CSS.enable");
         for (const { id, lightOnly, ink, monokai } of cases) {
@@ -529,11 +628,14 @@ for (const theme of Object.keys(themes) as Theme[]) {
             const style = getComputedStyle(document.getElementById(target)!);
             return { pressFill: style.backgroundColor, pressFade: style.transitionDuration };
           }, id);
-          // The press shows at once, even under a caller's transition utility.
-          // Shots skip transitions, so this reads the duration itself.
-          expect(pressFade.split(", "), `${id} press fades in`).toEqual(
-            pressFade.split(", ").map(() => "0s"),
-          );
+          // A link's press shows at once, even under a caller's transition
+          // utility such as BreadcrumbLink's. Shots skip transitions, so this
+          // reads the duration itself.
+          if (ink) {
+            expect(pressFade.split(", "), `${id} press fades in`).toEqual(
+              pressFade.split(", ").map(() => "0s"),
+            );
+          }
           await touch(cdp, page, id, "up");
           await cdp.send("CSS.forcePseudoState", { nodeId: node, forcedPseudoClasses: [] });
 
@@ -597,14 +699,7 @@ const focusCases = ["link", "link-unpadded", "link-in-breadcrumb"];
 for (const theme of Object.keys(themes) as Theme[]) {
   describe(`kit link held from the keyboard on a phone, ${theme}`, () => {
     test("a focused link keeps its focus ring while Space holds it pressed", async () => {
-      const context = await browser.newContext({
-        viewport: { width: 390, height: 844 },
-        deviceScaleFactor: 3,
-        hasTouch: true,
-        isMobile: true,
-      });
-      const page = await context.newPage();
-      const cdp = await context.newCDPSession(page);
+      const { context, page, cdp } = await phonePage(theme);
       const boxShadow = (target: string) =>
         page.evaluate((id) => getComputedStyle(document.getElementById(id)!).boxShadow, target);
       const until = (target: string, state: string, on: boolean) =>
@@ -614,8 +709,6 @@ for (const theme of Object.keys(themes) as Theme[]) {
           { timeout: 2_000 },
         );
       try {
-        await page.setContent(fixture(theme));
-        expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
         for (const id of focusCases) {
           // Tab in from the control before it, so focus comes from the keyboard.
           await page.evaluate((target) => {
@@ -654,11 +747,15 @@ for (const theme of Object.keys(themes) as Theme[]) {
           expect(heldRing, `${id} held ring ${seen}`).toBe(ring);
           expect(ring, `${id} has a focus ring ${seen}`).not.toBe("none");
           // And the ring shows over the press: past the box, or, where the
-          // theme draws focus inside its control, along the inside edge. A
-          // clipping row cuts bb's outer ring to its sides, which the press
-          // does not change.
+          // theme draws focus inside its control, along the inside edge.
           const ringShows = ring.includes("inset") ? inside.fromRest : outside.fromRest;
-          expect(ringShows.changed, `${id} ring shows while held ${seen}`).toBeGreaterThan(0.05);
+          expect(ringShows.changed, `${id} ring shows while held ${seen}`).toBeGreaterThan(0.1);
+          // Holding it changes nothing past the box: the ring keeps its
+          // colour and stays under a neighbour 4px away, as it is at rest.
+          expect(
+            outside.fromHover.changed,
+            `${id} held press paints past its box ${seen}`,
+          ).toBeLessThan(0.01);
         }
       } finally {
         await context.close();
