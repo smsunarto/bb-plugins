@@ -206,7 +206,7 @@
   --control-primary-hover: #ebebec33;
   --control-primary-active: #ebebec47;
   --control-outline-active: #ebebec33;
-  --control-ghost-active: #ebebec24;
+  --control-quiet-active: #ebebec24;
   --control-ghost-open-active: #ebebec47;
   --control-primary-foreground: var(--foreground);
   --surface-recessed: #ebebec0a;
@@ -1825,7 +1825,7 @@
  * outline 14% to the 20% active layer through --control-outline-active, which
  * popovers and menus do not remap the way they remap --state-active. Ghosts
  * and role-less outlines take the kit's press, which reads the
- * --control-ghost-active and --control-ghost-open-active tokens. bb's own
+ * --control-quiet-active and --control-ghost-open-active tokens. bb's own
  * buttons keep bb's press, and desktop keeps none. */
 @media (pointer: coarse) {
   .dark button[data-bb-control="outline"][data-state="open"]:active:not(:disabled),

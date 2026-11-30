@@ -207,6 +207,12 @@ const cases: Case[] = [
     node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "Open"),
     ink: true,
   },
+  // An inline link: no padding, so the press highlight must reach past its box.
+  {
+    id: "link-unpadded",
+    node: createElement(Button, { variant: "link", className: "h-auto p-0" }, "Start again"),
+    ink: true,
+  },
   // Monokai's foreground ink is near white, with little room left to brighten.
   {
     id: "link-foreground",
@@ -246,6 +252,8 @@ function fixture(theme: Theme) {
     /* The bb utilities the cases use, in Tailwind's utilities layer. */
     @layer utilities {
       .bg-popover { background-color: var(--popover); }
+      .h-auto { height: auto; }
+      .p-0 { padding: 0; }
       .text-foreground { color: var(--foreground); }
       .text-muted-foreground { color: var(--muted-foreground); }
       .text-destructive { color: var(--destructive); }
@@ -300,6 +308,44 @@ function compare(page: Page, after: string, before: string): Promise<Delta> {
     },
     [after, before] as const,
   );
+}
+
+/** WCAG contrast between a shot's most common colour (its ground) and the
+ * pixel furthest from it (its ink). */
+function inkContrast(page: Page, shot: string): Promise<number> {
+  return page.evaluate(async (src) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${src}`;
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    const d = context.getImageData(0, 0, image.width, image.height).data;
+    const channel = (c: number) => {
+      const v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    const luminance = (i: number) =>
+      0.2126 * channel(d[i]!) + 0.7152 * channel(d[i + 1]!) + 0.0722 * channel(d[i + 2]!);
+    const counts = new Map<number, number>();
+    for (let i = 0; i < d.length; i += 4) {
+      const key = (d[i]! << 16) | (d[i + 1]! << 8) | d[i + 2]!;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    let ground = 0;
+    let most = 0;
+    for (const [key, count] of counts) if (count > most) [ground, most] = [key, count];
+    const g = d.findIndex(
+      (_, i) => i % 4 === 0 && ((d[i]! << 16) | (d[i + 1]! << 8) | d[i + 2]!) === ground,
+    );
+    const lg = luminance(g);
+    let best = 1;
+    for (let i = 0; i < d.length; i += 4) {
+      const l = luminance(i);
+      best = Math.max(best, (Math.max(l, lg) + 0.05) / (Math.min(l, lg) + 0.05));
+    }
+    return best;
+  }, shot);
 }
 
 async function nodeId(cdp: CDPSession, id: string) {
@@ -377,17 +423,19 @@ for (const theme of Object.keys(themes) as Theme[]) {
             expect(fromHover.lighter, `${id} press lightens past hover`).toBeGreaterThan(4);
           }
           // A link's re-press, over the stuck hover that already underlines it,
-          // moves its ink far enough to see on any ground: toward a light
-          // ground, or brighter on a dark one.
-          // A link's re-press, over the stuck hover that already underlines it,
-          // shows on any ground and under any ink: its ink lightens well past
-          // a few luma steps, or a fill lightens most of its box.
+          // shows on any ground and under any ink: its ink moves well past a
+          // few luma steps, or a fill repaints most of its box. Its ink keeps
+          // its contrast against the pressed ground.
           if (ink) {
-            expect(fromHover.lighter, `${id} re-press lightens`).toBeGreaterThan(4);
             expect(
               fromHover.lighter > 40 || fromHover.changed > 0.5,
               `${id} re-press is visible (${JSON.stringify(fromHover)})`,
             ).toBe(true);
+            // AA, or no lower than at rest where the theme's own ink is below AA.
+            const restContrast = await inkContrast(page, rest);
+            expect(await inkContrast(page, press), `${id} pressed ink contrast`).toBeGreaterThan(
+              Math.min(4.5, restContrast),
+            );
           }
           if (monokai !== undefined && theme === "bb Monokai Dark") {
             expect(pressFill, `${id} press fills with Monokai ink`).toMatch(

@@ -525,7 +525,7 @@ const darkTokenEntries: Record<string, string> = {
   // --state-active to the hover layer; this press keeps 20% inside them.
   "--control-outline-active": roleValues["layer.active"],
   // Closed ghosts and role-less outlines hover at 8%.
-  "--control-ghost-active": roleValues["layer.selected"],
+  "--control-quiet-active": roleValues["layer.selected"],
   // Open ghosts rest at --state-active: 20% here, 8% in popovers and menus.
   "--control-ghost-open-active": roleValues["layer.pressed"],
   "--control-primary-foreground": "var(--foreground)",
