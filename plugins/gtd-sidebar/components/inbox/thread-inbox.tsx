@@ -99,6 +99,7 @@ import {
   windowSegments,
   type InboxWindowSegment,
 } from "../../lib/inbox-window";
+import { handOffRowFocus } from "../../lib/row-focus";
 
 // The Settled shelf is a view of bb's archive, so the host list is asked for
 // archived threads too; `isShelvedThread` cuts it to the shelf's window.
@@ -1085,9 +1086,12 @@ function useRowCommands({
         return;
       case "snooze":
         if (staysOpen(command.threadId)) return;
+        // The row leaves for the Snoozed shelf; focus stays in this one.
+        handOffRowFocus(document, command.threadId);
         lifecycle.snooze(command.threadId, command.until);
         return;
       case "restore":
+        handOffRowFocus(document, command.threadId);
         if (command.shelf === "snoozed") lifecycle.unsnooze(command.threadId);
         else unsettle(command.threadId);
         return;
