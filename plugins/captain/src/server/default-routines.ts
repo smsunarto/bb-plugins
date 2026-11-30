@@ -181,13 +181,15 @@ function markAllSeeded(deps: SeedDeps, captainId: string): void {
 }
 
 /**
- * Read the Captain thread to decide whether defaults should be seeded now.
+ * Read the Captain thread to decide whether its defaults should be seeded or
+ * updated now (`purpose` names which in the retry warning).
  * Deleted threads are marked seeded so later passes skip them quietly;
  * archived threads are recorded in `archived` and skipped without failing maintenance.
  */
-async function checkTarget(
+export async function checkTarget(
   deps: SeedDeps,
   captain: RoutineOwner,
+  purpose: "seeded" | "updated" = "seeded",
 ): Promise<{ state: "ready" | "skip" } | { state: "retry"; warning: string }> {
   if (!deps.isLiveInStore(captain.threadId)) return { state: "skip" };
   try {
@@ -210,7 +212,7 @@ async function checkTarget(
     }
     return {
       state: "retry",
-      warning: `default routines of ${captain.name} not seeded yet: ${errorMessage(error)}`,
+      warning: `default routines of ${captain.name} not ${purpose} yet: ${errorMessage(error)}`,
     };
   }
 }

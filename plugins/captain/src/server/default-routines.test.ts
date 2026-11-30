@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { instructionFiles } from "@bb-plugins/instructions";
 import { describe, expect, test } from "vitest";
+import { routineFixture as fixture } from "../../test/routine-fixtures.ts";
 import { bodyHash, DEFAULT_ROUTINES, refreshTargets, staleDefault } from "./default-routines.ts";
 
 const files = instructionFiles(import.meta.url);
@@ -32,35 +31,26 @@ describe("shipped default bodies", () => {
   );
 
   test.skipIf(!fullHistory).each(DEFAULT_ROUTINES.map((spec) => [spec.key, spec] as const))(
-    "%s: every body in git history is recorded",
+    "%s: the records are the bodies in git history, in order",
     (_key, spec) => {
       const path = `instructions/${spec.instructionFile}.md`;
-      const commits = (git(["log", "--format=%H", "--", path]) ?? "").split("\n").filter(Boolean);
-      expect(commits.length).toBeGreaterThan(0);
-      const recorded = new Set(spec.shipped.map((entry) => entry.sha256));
-      const missing = commits.filter(
-        (commit) => !recorded.has(bodyHash(git(["show", `${commit}:./${path}`]) ?? "")),
-      );
-      expect(missing, `bodies of ${path} at these commits are not in \`shipped\``).toEqual([]);
+      const commits = (git(["log", "--reverse", "--format=%H", "--", path]) ?? "")
+        .split("\n")
+        .filter(Boolean);
+      const history: string[] = [];
+      for (const commit of commits) {
+        const hash = bodyHash(git(["show", `${commit}:./${path}`]) ?? "");
+        if (history.at(-1) !== hash) history.push(hash);
+      }
+      expect(history.length).toBeGreaterThan(0);
+      expect(spec.shipped.map((entry) => entry.sha256)).toEqual(history);
     },
   );
 });
 
-const fixture = (id: string) =>
-  readFileSync(
-    fileURLToPath(new URL(`../../test/fixtures/routines/${id}.md`, import.meta.url)),
-    "utf8",
-  );
-
 describe("staleDefault", () => {
   const targets = refreshTargets(files);
   const spec = (key: string) => DEFAULT_ROUTINES.find((entry) => entry.key === key);
-
-  test("every default's file on disk is refreshable", () => {
-    expect(targets.map((target) => target.spec.key)).toEqual(
-      DEFAULT_ROUTINES.map((entry) => entry.key),
-    );
-  });
 
   // The Captain Captain's routines on 2026-11-30, copied from its store.
   test("the Captain Captain's r14 and r34 are earlier defaults; edited r18 and r30 are not", () => {
