@@ -324,8 +324,8 @@ function AccountPicker({
           className={cx(
             "shrink-0 gap-2 font-normal text-muted-foreground",
             phone
-              ? "h-8 px-1 text-[14px] leading-5"
-              : "h-6 self-start px-2 text-[12px] leading-4 max-md:pointer-coarse:h-9",
+              ? "h-8 px-1 text-[14px] leading-5 max-md:pointer-coarse:h-11"
+              : "h-6 self-start px-2 text-[12px] leading-4 max-md:pointer-coarse:h-11",
           )}
         >
           {phone ? null : (
@@ -394,16 +394,18 @@ function Filters({ counts, variant }: { counts: Record<Filter, number>; variant:
             value={option.id}
             data-testid={`sc-filter-${option.id}`}
             className={cx(
-              "h-auto min-w-0 flex-1 overflow-hidden",
+              // No overflow clip here: it would cut the kit's 44px tap area; the label truncates instead.
+              "h-auto min-w-0 flex-1",
               phone
                 ? "rounded-md py-2 text-[14px] leading-5"
                 : "rounded-sm px-1 py-1 text-[12px] leading-4",
               // The nav variant also fills the phone's sidebar sheet, where a finger needs more room.
               !phone && "max-md:pointer-coarse:py-2",
+              "max-md:pointer-coarse:min-h-11",
               "data-[state=on]:font-semibold",
             )}
           >
-            <span className="truncate">
+            <span className="min-w-0 truncate">
               {option.label} {counts[option.id]}
             </span>
           </ToggleGroupItem>

@@ -92,7 +92,7 @@ export function FileName({ path }: { path: string }) {
 }
 
 const ROW =
-  "flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 ps-3 pe-3 text-start text-[12px] leading-4 -outline-offset-2 transition-colors duration-150 hover:bg-surface-raised aria-expanded:bg-surface-raised motion-reduce:transition-none";
+  "flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 ps-3 pe-3 max-md:pointer-coarse:h-11 text-start text-[12px] leading-4 -outline-offset-2 transition-colors duration-150 hover:bg-surface-raised aria-expanded:bg-surface-raised motion-reduce:transition-none";
 
 /** One file. Memoized on its change object, so opening one row redraws only two. */
 const FileRow = memo(function FileRow({
@@ -247,7 +247,10 @@ export function FileRowsSkeleton({ rows = 3, label }: { rows?: number; label: st
   return (
     <div aria-busy="true" aria-label={label} className="flex flex-col">
       {Array.from({ length: rows }, (_, index) => (
-        <div key={index} className="flex h-8 items-center gap-2 ps-3 pe-3">
+        <div
+          key={index}
+          className="flex h-8 items-center gap-2 ps-3 pe-3 max-md:pointer-coarse:h-11"
+        >
           <Skeleton className={cx("h-3", ["w-3/4", "w-1/2", "w-2/3"][index % 3]!)} />
           <Skeleton className="ms-auto size-3.5" />
         </div>

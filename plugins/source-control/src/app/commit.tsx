@@ -20,7 +20,7 @@ import {
 } from "@bb-plugins/ui/select";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { Field, FieldDescription, FieldLabel } from "@bb-plugins/ui/field";
-import { Pending, ReasonHint } from "./ui.tsx";
+import { COARSE_TARGET_CLASS, Pending, ReasonHint } from "./ui.tsx";
 
 /**
  * Opening moves focus to the message; closing returns it to Commit. Escape
@@ -191,6 +191,7 @@ function CommitOpener({
           variant="outline"
           ref={opener}
           disabled={off}
+          className={COARSE_TARGET_CLASS}
           data-host-bound="commit"
           data-testid="sc-commit-open"
           aria-label={`Commit ${plural(files, "file")}`}

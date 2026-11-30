@@ -49,7 +49,7 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Item } from "@bb-plugins/ui/item";
 import { Button } from "@bb-plugins/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
-import { ReasonHint, TEXT_LINK } from "../ui.tsx";
+import { INLINE_HIT_CLASS, ReasonHint, TEXT_LINK } from "../ui.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useNow } from "./hooks.ts";
 import { FocusContext, useIsFocused, type Spot } from "./review-focus.ts";
@@ -535,7 +535,7 @@ function ReviewUnread({ error, refetch }: { error: string | null; refetch: () =>
           <Button
             variant="link"
             size="sm"
-            className={cx(TEXT_LINK, "text-[11px] font-medium")}
+            className={cx(TEXT_LINK, "relative text-[12px] font-medium", INLINE_HIT_CLASS)}
             onClick={refetch}
           >
             Try again

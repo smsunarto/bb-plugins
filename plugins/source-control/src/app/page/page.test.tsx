@@ -806,6 +806,8 @@ test("the sidebar omits the Changes heading, keeps the account picker aligned st
     const item = slot.getByTestId(`sc-filter-${id}`);
     expect(item.className).toContain("flex-1");
     expect(item.className).toContain("px-1");
-    expect(item.className).toContain("overflow-hidden");
+    // The item does not clip, so the kit's 44px tap area survives; its label truncates.
+    expect(item.className).not.toContain("overflow-hidden");
+    expect(item.querySelector("span")?.className).toContain("truncate");
   }
 });

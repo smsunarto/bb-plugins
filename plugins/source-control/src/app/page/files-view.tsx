@@ -686,7 +686,8 @@ export const FileCard = memo(function FileCard({
             checked={viewed}
             label={`Viewed ${file.path}`}
             testId="sc-viewed-check"
-            className="pe-3"
+            // The label is the hit area: 44px under a finger, the box still 16px.
+            className="pe-3 max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-3.5"
             onChange={(next) => onViewed(file, next)}
           />
         ) : null}

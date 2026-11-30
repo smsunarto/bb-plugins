@@ -11,10 +11,10 @@ import { useState } from "react";
 import { describeProblem, type Target } from "../core/change.ts";
 import { BASE_HISTORY_MAX, BASE_HISTORY_PAGE, type BaseCommit } from "../core/history.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { absoluteTime, shortAge, shortId } from "./format.ts";
+import { absoluteTime, cx, shortAge, shortId } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
-import { DISCLOSURE, DisclosureChevron } from "./ui.tsx";
+import { COARSE_ROW_CLASS, DISCLOSURE, DisclosureChevron } from "./ui.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
@@ -108,11 +108,7 @@ function History({ threadId, from, now }: { threadId: string; from: string; now:
   return (
     <>
       {commits.length === 0 ? (
-        <EmptyState
-          className="mx-3 my-2"
-          messageClassName="m-0"
-          message="Nothing before the common base."
-        />
+        <EmptyState className="mx-3 my-2" messageClassName="m-0" message="No earlier commits." />
       ) : (
         <ul className="m-0 list-none p-0" aria-label="Before the common base">
           {commits.map((commit) => (
@@ -155,7 +151,7 @@ export function BaseCard({
     <Collapsible asChild open={open} onOpenChange={setOpen}>
       <section className={className} aria-label="Common base" data-testid="sc-base-card">
         <header className="flex min-h-10 min-w-0 items-center px-3 py-2">
-          <CollapsibleTrigger className={DISCLOSURE}>
+          <CollapsibleTrigger className={cx(DISCLOSURE, COARSE_ROW_CLASS)}>
             <DisclosureChevron open={open} />
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-[13px] leading-5 font-semibold text-foreground">
