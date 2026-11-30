@@ -7,10 +7,12 @@ import {
   type NoteItem,
   type NoteKind,
 } from "../contract/queue.ts";
+import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { asksTag, notesTag } from "../contract/rpc.ts";
 import { ASK_TEXT_MAX } from "./asks.ts";
 import { CREW_TASK_KEY } from "./crew.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
+import { actionColumns, browserOf, linkOf } from "./store/asks.ts";
 import {
   extractTimelineTurns,
   type TimelineSnapshotLike,
@@ -41,7 +43,15 @@ export type Note = {
   messageSeq: number | null;
   seenAt: number | null;
   dismissedAt: number | null;
+  /** A blocker's direct link; null when it has none. */
+  link: ItemLink | null;
+  /** A blocker's browser-automation session; null when it has none. */
+  browser: BrowserSessionRef | null;
 };
+
+/** What a note's post or rerun may carry beyond its line and detail. */
+export type NoteAction = { link: ItemLink | null; browser: BrowserSessionRef | null };
+const NO_ACTION: NoteAction = { link: null, browser: null };
 
 type NoteRecord = {
   id: string;
@@ -54,6 +64,10 @@ type NoteRecord = {
   message_seq: number | null;
   seen_at: number | null;
   dismissed_at: number | null;
+  link_url: string | null;
+  link_label: string | null;
+  link_bb_browser: number | null;
+  browser_session: string | null;
 };
 
 /** Dismissed and expired notes are pruned this long after posting; open blockers never are. */
@@ -70,7 +84,17 @@ const toNote = (row: NoteRecord): Note => ({
   messageSeq: row.message_seq,
   seenAt: row.seen_at,
   dismissedAt: row.dismissed_at,
+  link: linkOf(row),
+  browser: browserOf(row.browser_session),
 });
+
+/** Columns added after the table first shipped, each added once to an older table. */
+const NOTE_ACTION_COLUMNS = [
+  "link_url TEXT",
+  "link_label TEXT",
+  "link_bb_browser INTEGER",
+  "browser_session TEXT",
+] as const;
 
 /**
  * On the banner at `now`: undismissed, and a blocker, or an answer or result
@@ -102,6 +126,18 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
   );
   CREATE INDEX IF NOT EXISTS notes_on_banner ON notes (captain_id, posted_at)
     WHERE dismissed_at IS NULL`);
+  // A blocker's direct action (BBP-210), added to a table that may predate it.
+  const columns = new Set(
+    db
+      .prepare<[], { name: string }>("PRAGMA table_info(notes)")
+      .all()
+      .map(({ name }) => name),
+  );
+  for (const column of NOTE_ACTION_COLUMNS) {
+    if (!columns.has(column.split(" ")[0] as string)) {
+      db.exec(`ALTER TABLE notes ADD COLUMN ${column}`);
+    }
+  }
   const windows = (now: number) => [now - NOTE_TTL_MS, now - NOTE_SEEN_TTL_MS] as const;
   const q = {
     select: db.prepare<[string], NoteRecord>("SELECT * FROM notes WHERE id = ?"),
@@ -124,15 +160,19 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
       "SELECT MAX(CAST(substr(id, 2) AS INTEGER)) AS last FROM notes",
     ),
     insert: db.prepare(
-      `INSERT INTO notes (id, captain_id, kind, task_key, text, detail, posted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO notes (id, captain_id, kind, task_key, text, detail, posted_at,
+         link_url, link_label, link_bb_browser, browser_session)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ),
     // The newest row stays, so ids never repeat; an open blocker stays until cleared.
     prune: db.prepare(
       `DELETE FROM notes WHERE posted_at < ? AND id != ?
          AND NOT (kind = 'blocker' AND dismissed_at IS NULL)`,
     ),
-    setDetail: db.prepare("UPDATE notes SET detail = ? WHERE id = ? AND dismissed_at IS NULL"),
+    setDetail: db.prepare(
+      `UPDATE notes SET detail = ?, link_url = ?, link_label = ?, link_bb_browser = ?,
+         browser_session = ? WHERE id = ? AND dismissed_at IS NULL`,
+    ),
     dismiss: db.prepare(
       "UPDATE notes SET dismissed_at = ?, dismissed_by = ? WHERE id = ? AND dismissed_at IS NULL",
     ),
@@ -169,7 +209,8 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
     },
     /** Insert under the next short id, `n1`, `n2`, …, and prune old closed notes. */
     post(
-      note: Pick<Note, "captainId" | "kind" | "taskKey" | "text" | "detail" | "postedAt">,
+      note: Pick<Note, "captainId" | "kind" | "taskKey" | "text" | "detail" | "postedAt"> &
+        Partial<NoteAction>,
     ): Note {
       return db.transaction(() => {
         const id = `n${(q.last.get()?.last ?? 0) + 1}`;
@@ -181,13 +222,15 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
           note.text,
           note.detail,
           note.postedAt,
+          ...actionColumns(note.link ?? null, note.browser ?? null),
         );
         q.prune.run(note.postedAt - NOTE_KEEP_MS, id);
         return toNote(q.select.get(id) as NoteRecord);
       })();
     },
-    setDetail(id: string, detail: string): void {
-      q.setDetail.run(detail, id);
+    /** Replace an open note's detail, link and browser session together. */
+    setDetail(id: string, detail: string, action: NoteAction = NO_ACTION): void {
+      q.setDetail.run(detail, ...actionColumns(action.link, action.browser), id);
     },
     /** True only when this call dismissed it. */
     dismiss(id: string, by: NoteDismisser, at: number): boolean {
@@ -251,20 +294,34 @@ function noteTags(captainId: string, kind: NoteKind): string[] {
 export function postNote(
   deps: NoteDeps,
   captainId: string,
-  draft: { kind: NoteKind; text: string; taskKey: string | null; detail: string },
+  draft: {
+    kind: NoteKind;
+    text: string;
+    taskKey: string | null;
+    detail: string;
+  } & Partial<NoteAction>,
 ): { note: Note; state: PostState } {
   const text = draft.text.trim();
   const taskKey = draft.taskKey?.trim().toUpperCase() || null;
   const detail = draft.detail.trim();
+  const action: NoteAction = { link: draft.link ?? null, browser: draft.browser ?? null };
   const blockers = noteBlockers({ text, taskKey });
+  if (draft.kind !== "blocker" && (action.link !== null || action.browser !== null)) {
+    blockers.push({
+      reason: "only a blocker note takes --url or --browser-session",
+      fix: "post it with --kind blocker, or put the link in --detail",
+    });
+  }
   if (blockers.length > 0) throw new Refusal(blockers);
   const now = deps.now();
   const existing = deps.notes.findOnBanner(captainId, draft.kind, taskKey, text, now);
   if (existing !== null) {
-    if (existing.detail === detail) return { note: existing, state: "exists" };
-    deps.notes.setDetail(existing.id, detail);
+    if (existing.detail === detail && sameAction(existing, action)) {
+      return { note: existing, state: "exists" };
+    }
+    deps.notes.setDetail(existing.id, detail, action);
     deps.bb.rpc.experimental_invalidate(noteTags(captainId, existing.kind));
-    return { note: { ...existing, detail }, state: "updated" };
+    return { note: { ...existing, detail, ...action }, state: "updated" };
   }
   const note = deps.notes.post({
     captainId,
@@ -273,9 +330,17 @@ export function postNote(
     text,
     detail,
     postedAt: now,
+    ...action,
   });
   deps.bb.rpc.experimental_invalidate(noteTags(captainId, note.kind));
   return { note, state: "posted" };
+}
+
+/** Whether a stored note already carries this link and browser session. */
+export function sameAction(stored: NoteAction, next: NoteAction): boolean {
+  return (
+    JSON.stringify([stored.link, stored.browser]) === JSON.stringify([next.link, next.browser])
+  );
 }
 
 /** The note an id such as `n3` names on this Captain, or a refusal. */
@@ -327,6 +392,8 @@ export function toNoteItem(note: Note, captainProjectId: string | null): NoteIte
     captainProjectId: captainProjectId === "" ? null : captainProjectId,
     seenAt: note.seenAt,
     expiresAt: noteExpiresAt(note.kind, note.postedAt, note.seenAt),
+    ...(note.link === null ? {} : { link: note.link }),
+    ...(note.browser === null ? {} : { browser: note.browser }),
     snoozedUntil: null,
     skipOrder: null,
   };
@@ -358,6 +425,8 @@ export function noteCliItem(note: Note, state: string): Item {
       expiresAt: noteExpiresAt(note.kind, note.postedAt, note.seenAt),
       messageSeq: visibleMessageSeq(note.messageSeq),
       dismissed: note.dismissedAt !== null,
+      ...(note.link === null ? {} : { link: note.link }),
+      ...(note.browser === null ? {} : { browser: note.browser }),
     },
   };
 }

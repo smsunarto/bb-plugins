@@ -19,10 +19,12 @@ import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
   crewThreadState,
+  isActive,
   joinCrew,
   listChildren,
   readInteractions,
   type ListedThread,
+  type Pending,
 } from "./crew.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
@@ -154,6 +156,8 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
     ...(ship === null ? {} : { ship }),
     ...(messageSeq === null ? {} : { messageSeq }),
     ...(captainProjectId === null || captainProjectId === "" ? {} : { captainProjectId }),
+    ...(ask.link === null ? {} : { link: ask.link }),
+    ...(ask.browser === null ? {} : { browser: ask.browser }),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,
   };
@@ -192,49 +196,25 @@ export async function crewItems(
     deps.bb.sdk.threads.get({ threadId: captainId, signal }).catch(() => null),
   ]);
   // Interactions need only the threads: they are read while Tasks answers.
+  // The Captain's own pending forms are read with the crew's, so a secret
+  // request there shows on its banner too. bb's thread read has no pending
+  // flag, but a form only waits inside a running turn, so an idle Captain
+  // costs no read.
   const [rows, interactions] = await Promise.all([
     crew.rows,
-    readInteractions(
-      deps,
-      threads.filter((thread) => thread.hasPendingInteraction).map((thread) => thread.id),
-    ),
+    readInteractions(deps, waitingThreads(captainId, own, threads)),
   ]);
   const now = deps.now();
   const items: (BlockedItem | HealthItem)[] = [];
-  if (own?.status === "error") {
-    const key = NOTICE.captainHealth(captainId, own.updatedAt);
-    items.push({
-      kind: "health",
-      key,
-      title: "Captain thread errored",
-      detail: null,
-      task: null,
-      since: own.updatedAt,
-      action: { kind: "retry-thread", threadId: captainId },
-      ...deps.store.noticeDefer(key),
-    });
-  }
+  if (own?.status === "error") items.push(captainErrored(deps, captainId, own.updatedAt));
+  items.push(...ownSecretItems(deps, captainId, interactions.get(captainId) ?? []));
   for (const member of joinCrew(deps, threads, rows)) {
     const state = crewState(member, now);
     const task = member.rows[0]?.task.key ?? null;
     if (state === "blocked") {
       const role = member.role === null ? null : ROLE_SPECS[member.role].label;
       const pending = interactions.get(member.thread.id) ?? [];
-      // The flag can outlive the interaction for a moment; the row needs one.
-      for (const entry of pending) {
-        const key = NOTICE.blocked(entry.id);
-        items.push({
-          kind: "blocked",
-          key,
-          threadId: member.thread.id,
-          title: entry.note,
-          interactionKind: entry.kind,
-          task,
-          role,
-          since: entry.createdAt,
-          ...deps.store.noticeDefer(key),
-        });
-      }
+      items.push(...blockedItems(deps, member.thread.id, { task, role }, pending));
     }
     const comment = member.rows[0]?.lastNotifyingComment;
     if (state === "undeliverable" && comment) {
@@ -252,6 +232,90 @@ export async function crewItems(
     }
   }
   return items;
+}
+
+/** The threads whose interactions to read: crew flagged as waiting, and the Captain mid-turn. */
+function waitingThreads(
+  captainId: string,
+  own: { status: string } | null,
+  threads: readonly ListedThread[],
+): string[] {
+  const ids = threads.filter((thread) => thread.hasPendingInteraction).map((thread) => thread.id);
+  return own !== null && isActive(own.status) ? [...ids, captainId] : ids;
+}
+
+/** One row per pending interaction of a crew thread; the flag can outlive the interaction for a moment. */
+function blockedItems(
+  deps: Pick<QueueDeps, "store">,
+  threadId: string,
+  about: { task: string | null; role: string | null },
+  pending: readonly Pending[],
+): BlockedItem[] {
+  return pending.map((entry) => {
+    const key = NOTICE.blocked(entry.id);
+    const item: BlockedItem = {
+      kind: "blocked",
+      key,
+      threadId,
+      title: entry.note,
+      interactionKind: entry.kind,
+      task: about.task,
+      role: about.role,
+      since: entry.createdAt,
+      ...deps.store.noticeDefer(key),
+    };
+    if (entry.secret !== undefined) item.secret = entry.secret;
+    return item;
+  });
+}
+
+/** The health row for an errored Captain thread, retried from the banner. */
+function captainErrored(
+  deps: Pick<QueueDeps, "store">,
+  captainId: string,
+  updatedAt: number,
+): HealthItem {
+  const key = NOTICE.captainHealth(captainId, updatedAt);
+  return {
+    kind: "health",
+    key,
+    title: "Captain thread errored",
+    detail: null,
+    task: null,
+    since: updatedAt,
+    action: { kind: "retry-thread", threadId: captainId },
+    ...deps.store.noticeDefer(key),
+  };
+}
+
+/**
+ * The Captain's own pending secret requests as banner rows. Only those: the
+ * Captain's other prompts are in front of the user already.
+ */
+function ownSecretItems(
+  deps: Pick<QueueDeps, "store">,
+  captainId: string,
+  pending: readonly Pending[],
+): BlockedItem[] {
+  return pending.flatMap((entry): BlockedItem[] => {
+    if (entry.secret === undefined) return [];
+    const key = NOTICE.blocked(entry.id);
+    return [
+      {
+        kind: "blocked",
+        key,
+        threadId: captainId,
+        title: entry.note,
+        interactionKind: entry.kind,
+        secret: entry.secret,
+        task: null,
+        // Names who asks on the banner: "Captain needs secrets: …".
+        role: "Captain",
+        since: entry.createdAt,
+        ...deps.store.noticeDefer(key),
+      },
+    ];
+  });
 }
 
 const ROSTER_STATE_RANK: Readonly<Record<CrewState, number>> = {

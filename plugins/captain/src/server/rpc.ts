@@ -480,14 +480,27 @@ function createCrewWatch(
     let last: string | null = null;
     while (!signal.aborted) {
       try {
-        const threads = await listChildren(bb, captainId, false, signal);
+        // The Captain's own pending forms too: an answered one has no event.
+        const [threads, own] = await Promise.all([
+          listChildren(bb, captainId, false, signal),
+          bb.sdk.threads.interactions
+            .list({ threadId: captainId })
+            .then((list) =>
+              list
+                .filter((each) => each.status === "pending")
+                .map((each) => each.id)
+                .join("+"),
+            )
+            .catch(() => "-"),
+        ]);
         if (signal.aborted) return;
-        const shape = threads
-          .map(
+        const shape = [
+          own,
+          ...threads.map(
             (thread) =>
               `${thread.id}:${thread.title ?? ""}:${thread.status}:${thread.hasPendingInteraction}`,
-          )
-          .join(",");
+          ),
+        ].join(",");
         if (last !== null && shape !== last) {
           changed(captainId);
           bb.rpc.experimental_invalidate([crewTag(captainId)]);

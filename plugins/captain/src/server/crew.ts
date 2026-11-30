@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CrewState } from "../contract/rpc.ts";
+import type { SecretRequestRef } from "../contract/queue.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker } from "./output.ts";
@@ -365,7 +366,55 @@ type Interaction = Awaited<
 >[number];
 
 /** One pending interaction of a blocked thread, as status and the banner show it. */
-export type Pending = { id: string; kind: string; note: string; createdAt: number };
+export type Pending = {
+  id: string;
+  kind: string;
+  note: string;
+  createdAt: number;
+  /** Set for a `bb secret request` form: its variable names and purpose, never a value. */
+  secret?: SecretRequestRef;
+};
+
+/** Plugins whose `secret-request` form is `bb secret request`: scott-secrets and bb's builtin. */
+const SECRET_PLUGINS: ReadonlySet<string> = new Set(["scott-secrets", "secrets"]);
+const SECRET_RENDERER = "secret-request";
+const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+/** A request names at most this many variables on the banner; the form shows all. */
+const SECRET_NAMES_MAX = 20;
+const SECRET_PURPOSE_MAX = 300;
+
+/**
+ * What a pending secret request asks for, read from its form data: only each
+ * field's `name` and the request's `purpose`. Nothing else in the payload is
+ * read, and a pending form holds no value; the values arrive only in the
+ * resolution, which this never touches. Null for any other interaction.
+ */
+export function secretRequestOf(interaction: unknown): SecretRequestRef | null {
+  const { origin, payload } = interaction as {
+    origin?: { kind?: unknown; pluginId?: unknown; rendererId?: unknown };
+    payload?: { data?: unknown };
+  };
+  if (
+    origin?.kind !== "plugin" ||
+    typeof origin.pluginId !== "string" ||
+    !SECRET_PLUGINS.has(origin.pluginId) ||
+    origin.rendererId !== SECRET_RENDERER
+  ) {
+    return null;
+  }
+  const data = (payload?.data ?? {}) as { fields?: unknown; purpose?: unknown };
+  const fields = Array.isArray(data.fields) ? (data.fields as unknown[]) : [];
+  const names = fields
+    .map((field) => (field as { name?: unknown } | null)?.name)
+    .filter((name): name is string => typeof name === "string" && VARIABLE_NAME.test(name))
+    .slice(0, SECRET_NAMES_MAX);
+  if (names.length === 0) return null;
+  const purpose =
+    typeof data.purpose === "string" && data.purpose.trim() !== ""
+      ? data.purpose.replace(/\s+/gu, " ").trim().slice(0, SECRET_PURPOSE_MAX)
+      : null;
+  return { names, purpose };
+}
 
 /** Pending interactions of the blocked threads, one call each, in parallel. */
 export async function readInteractions(
@@ -380,12 +429,17 @@ export async function readInteractions(
           threadId,
           list
             .filter((interaction) => interaction.status === "pending")
-            .map((interaction) => ({
-              id: interaction.id,
-              kind: (interaction.payload as { kind: string }).kind,
-              note: describeInteraction(interaction),
-              createdAt: interaction.createdAt,
-            })),
+            .map((interaction) => {
+              const pending: Pending = {
+                id: interaction.id,
+                kind: (interaction.payload as { kind: string }).kind,
+                note: describeInteraction(interaction),
+                createdAt: interaction.createdAt,
+              };
+              const secret = secretRequestOf(interaction);
+              if (secret !== null) pending.secret = secret;
+              return pending;
+            }),
         ];
       } catch (error) {
         return [

@@ -14,8 +14,10 @@ The Captain started you for one task in Tasks. Your brief is the task's descript
 
 ## Secrets and approvals
 
-- Request every secret and sudo password in your first turn, before the long work, with `bb secret request` or `bb secret sudo`.
+- Request every secret and sudo password in your first turn, before the long work, with `bb secret request` or `bb secret sudo`. The form reaches the user through the Captain's banner.
 - Never type a credential into a comment, a message or a question to the Captain.
+- **When the user must act anywhere else** (sign in, a browser step, an approval): stop and report `Blocked:`. The body names the exact URL, the browser-automation session id if you opened one, and the steps in order. Never leave the only path to the step inside your own thread.
+- **If the step happens in a browser you drive:** open it with `bb browser-automation open`, desktop sessions on the machine the Captain's rules name, go to the page, then report its session id and stop.
 
 ## Report
 

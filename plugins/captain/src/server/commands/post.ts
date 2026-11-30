@@ -1,8 +1,9 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
 import { NOTE_KINDS, type NoteKind } from "../../contract/queue.ts";
+import { ACTION_OPTIONS, parseAction } from "../links.ts";
 import { dismissNote, noteCliItem, postNote } from "../notes.ts";
-import { guard, render } from "../output.ts";
+import { guard, Refusal, render } from "../output.ts";
 import { textOption } from "./ask.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
@@ -41,6 +42,7 @@ export function postCommand(deps: CommandDeps) {
         placeholder: "path",
         description: "Read the detail from this UTF-8 file on the invoking machine",
       },
+      ...ACTION_OPTIONS,
       captain: CAPTAIN_OPTION,
       json: JSON_OPTION,
     },
@@ -49,6 +51,24 @@ export function postCommand(deps: CommandDeps) {
       const json = input.options.json;
       return guard("captain post", json, async () => {
         const { captain } = await actingFor(deps, ctx, { captain: input.options.captain });
+        const flags = {
+          url: input.options.url,
+          urlLabel: input.options["url-label"],
+          bbBrowser: input.options["bb-browser"],
+          browserSession: input.options["browser-session"],
+        };
+        if (
+          (flags.url !== undefined || flags.browserSession !== undefined) &&
+          input.options.kind !== "blocker"
+        ) {
+          throw new Refusal([
+            {
+              reason: `only a blocker note takes --url or --browser-session; this is ${input.options.kind}`,
+              fix: "post it with --kind blocker, or put the link in --detail",
+            },
+          ]);
+        }
+        const action = await parseAction(deps.bb, captain.threadId, flags, deps.now());
         const detail = await textOption(
           deps,
           ctx,
@@ -61,6 +81,7 @@ export function postCommand(deps: CommandDeps) {
           text: input.positionals.text,
           taskKey: input.options.task ?? null,
           detail,
+          ...action,
         });
         return render([noteCliItem(note, state)], json);
       });

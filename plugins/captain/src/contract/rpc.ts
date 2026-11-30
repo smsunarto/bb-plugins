@@ -10,6 +10,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
+import { BROWSER_SESSION_ID, checkLinkUrl, LINK_URL_MAX } from "./link.ts";
 import { ASK_KINDS, NOTE_KINDS } from "./queue.ts";
 import {
   shipDiffResultSchema,
@@ -32,6 +33,35 @@ const threadId = z.string().regex(/^thr_[A-Za-z0-9_-]+$/u);
 const askId = z.string().regex(/^a\d+$/u);
 const defer = { snoozedUntil: z.number().nullable(), skipOrder: z.number().nullable() };
 
+/** A banner link: checked again here, so no RPC reply can carry another scheme or host. */
+const itemLink = z
+  .object({
+    url: z
+      .string()
+      .max(LINK_URL_MAX)
+      .refine((url) => checkLinkUrl(url).ok, { message: "not an allowed banner link" }),
+    label: z.string().min(1).max(80),
+    bbBrowser: z.boolean(),
+  })
+  .strict();
+
+const browserSession = z
+  .object({
+    sessionId: z.string().regex(BROWSER_SESSION_ID),
+    threadId,
+    hostId: z.string().min(1).max(160),
+    backend: z.enum(["desktop", "local"]),
+  })
+  .strict();
+
+/** A pending secret request's names and purpose; never a value. */
+const secretRequest = z
+  .object({
+    names: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u)).min(1),
+    purpose: z.string().nullable(),
+  })
+  .strict();
+
 const askItem = z
   .object({
     kind: z.literal("ask"),
@@ -50,6 +80,8 @@ const askItem = z
     ship: shipPreviewSchema.nullable().optional(),
     messageSeq: z.number().int().nonnegative().nullable().optional(),
     captainProjectId: z.string().min(1).nullable().optional(),
+    link: itemLink.nullable().optional(),
+    browser: browserSession.nullable().optional(),
     ...defer,
   })
   .strict();
@@ -89,6 +121,8 @@ const noteItem = z
     captainProjectId: z.string().min(1).nullable(),
     seenAt: z.number().nullable(),
     expiresAt: z.number().nullable(),
+    link: itemLink.nullable().optional(),
+    browser: browserSession.nullable().optional(),
     ...defer,
   })
   .strict();
@@ -100,6 +134,7 @@ const blockedItem = z
     threadId,
     title: z.string(),
     interactionKind: z.string(),
+    secret: secretRequest.nullable().optional(),
     task: z.string().nullable(),
     role: z.string().nullable(),
     since: z.number(),

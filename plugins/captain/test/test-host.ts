@@ -599,6 +599,8 @@ function createFakeHostState(options: FakeOptions, root: string) {
   } = { gate: null, afterCapture: null };
   /** Each `interactions.list` call's thread, in order. */
   const interactionReads: string[] = [];
+  /** browser-automation's sessions by owning thread, as its `list` RPC returns them. */
+  const browserSessions = new Map<string, Record<string, unknown>[]>();
   /** Thread metadata by `<threadId> <pluginId>`, as other plugins read it. */
   const metadata = new Map<string, Record<string, unknown>>();
   /** Messages held by a spawn's `sendAt`, until sent now. */
@@ -662,6 +664,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
     threadLists,
     crewSnapshotHold,
     interactionReads,
+    browserSessions,
     metadata,
     queued,
     busy,
@@ -1409,6 +1412,9 @@ async function callFakePluginRpc(
         : { own: input["level"], ancestorCap: null },
     );
   }
+  if (args.pluginId === "browser-automation" && args.method === "list") {
+    return args.outputSchema.parse(state.browserSessions.get(String(input["threadId"])) ?? []);
+  }
   throw new Error(`unexpected plugin ${args.pluginId}`);
 }
 
@@ -1587,6 +1593,7 @@ export async function captainHost(options: FakeOptions = {}) {
     sdkReads: state.sdkReads,
     crewSnapshotHold: state.crewSnapshotHold,
     interactionReads: state.interactionReads,
+    browserSessions: state.browserSessions,
     metadata: state.metadata,
     queued: state.queued,
     busy: state.busy,

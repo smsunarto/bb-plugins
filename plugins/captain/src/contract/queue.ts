@@ -4,7 +4,10 @@
  * without the server.
  */
 
+import type { BrowserSessionRef, ItemLink } from "./link.ts";
 import type { ShipPath, ShipPreview } from "./ship.ts";
+
+export type { BrowserSessionRef, ItemLink };
 
 export const ASK_KINDS = ["decision", "ship", "access", "improve"] as const;
 export type AskKind = (typeof ASK_KINDS)[number];
@@ -36,9 +39,19 @@ export type AskItem = {
   messageSeq?: number | null;
   /** The Captain thread's own project id, for deep-linking `#msg=<seq>` across split panes. */
   captainProjectId?: string | null;
+  /** An access ask's direct link, its primary button; absent when it has none. */
+  link?: ItemLink | null;
+  /** An access ask's browser-automation session, opened from the banner; absent when none. */
+  browser?: BrowserSessionRef | null;
   snoozedUntil: number | null;
   skipOrder: number | null;
 };
+
+/**
+ * What a pending secret request asks for: the variable names and the purpose,
+ * never a value. Read from the request's own form data.
+ */
+export type SecretRequestRef = { names: string[]; purpose: string | null };
 
 /** A crew thread paused on a bb interaction: a form, an approval or a question. */
 export type BlockedItem = {
@@ -49,6 +62,11 @@ export type BlockedItem = {
   title: string;
   /** The interaction payload's kind, such as `approval` or `form`. */
   interactionKind: string;
+  /**
+   * Set for a pending `bb secret request` form, in a crew thread or in the
+   * Captain's own (`threadId` is then the Captain's); absent otherwise.
+   */
+  secret?: SecretRequestRef | null;
   task: string | null;
   role: string | null;
   since: number;
@@ -108,6 +126,10 @@ export type NoteItem = {
   seenAt: number | null;
   /** When it leaves the banner on its own; null for a blocker, which never does. */
   expiresAt: number | null;
+  /** A blocker's direct link, its primary button; absent when it has none. */
+  link?: ItemLink | null;
+  /** A blocker's browser-automation session, opened from the banner; absent when none. */
+  browser?: BrowserSessionRef | null;
   /** Notes take no Later or Skip; always null from the server. */
   snoozedUntil: number | null;
   skipOrder: number | null;

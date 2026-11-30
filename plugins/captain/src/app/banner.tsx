@@ -36,12 +36,14 @@ import {
   NOTE_TAB_LIMIT,
   nextWake,
   orderQueue,
+  type AskItem,
   type HealthItem,
   type QueueItem,
 } from "../contract/queue.ts";
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
+import { BrowserPreview, directActions, secretTitle } from "./banner-actions.tsx";
 import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
 import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
 export { TAP };
@@ -119,6 +121,12 @@ export type Action = {
   recommended?: boolean;
   /** Hover tooltip describing what the action does and its shortcut when applicable. */
   tooltip?: string;
+  /** Opens the manual step (a link, a browser, a form) rather than answering: key `O`, not a number. */
+  direct?: boolean;
+  /** The host a direct link opens, shown on its button. */
+  host?: string;
+  /** A leading icon for a direct action. */
+  icon?: string;
 };
 
 type ActiveTasksRead = {
@@ -327,9 +335,30 @@ function QueueBody({
       />
     );
   }
-  if (!model.detail) return null;
+  const browser = item.kind === "ask" || item.kind === "note" ? (item.browser ?? null) : null;
+  const preview = browser?.backend === "local" ? <BrowserPreview session={browser} /> : null;
+  if (item.kind === "blocked" && item.secret) {
+    return (
+      <div className="col-start-2 flex min-w-0 flex-col gap-0.5 text-xs leading-snug text-muted-foreground max-sm:col-span-2 max-sm:col-start-1">
+        {item.secret.purpose ? (
+          <p dir="auto" className="m-0 wrap-anywhere">
+            {item.secret.purpose}
+          </p>
+        ) : null}
+        <p className="m-0">
+          Enter {item.secret.names.length === 1 ? "it" : "them"} in the secure form; Captain never
+          sees the value.
+        </p>
+      </div>
+    );
+  }
+  if (!model.detail) {
+    return preview ? (
+      <div className="col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">{preview}</div>
+    ) : null;
+  }
   return (
-    <div className="col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">
+    <div className="col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1">
       {model.plan ? (
         <PlanPreview
           key={item.key}
@@ -346,6 +375,7 @@ function QueueBody({
           onExpand={() => model.see(item)}
         />
       )}
+      {preview}
     </div>
   );
 }
@@ -504,7 +534,7 @@ function useAskCardModel({
   const actions =
     item === undefined || disabled
       ? []
-      : itemActions(item, { answer, navigate, sdk, fail, shipCaution });
+      : itemActions(item, { answer, navigate, sdk, fail, shipCaution, captainId, root });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabStrip = tabs.length > 1;
   const showHeader = showTabStrip || kind !== "plan" || laterCount > 0 || hasTasksToggle;
@@ -939,6 +969,15 @@ function QueueAskFooter({
           item={item}
           onDismiss={model.dismiss}
           onJump={() => model.see(item)}
+          leading={model.actions.map((action, index) => (
+            <ActionButton
+              key={action.label}
+              action={action}
+              index={index}
+              bannerKind={model.kind}
+              className="max-sm:col-span-full"
+            />
+          ))}
         />
       ) : editing ? (
         <div key={item.key} ref={focusReturnRef} data-captain-answer-row="" className={ANSWER_ROW}>
@@ -1072,7 +1111,10 @@ function AnswerChoices({
   compactShipRow: boolean;
 }) {
   if (actions.length === 0 && !plan) return null;
-  const oddLastAction = !singleInlineRow && !compactShipRow && actions.length % 2 === 1 && !plan;
+  const directCount = actions.filter((each) => each.direct).length;
+  // A direct action takes its own row on a phone, so the answers pair up below it.
+  const oddLastAction =
+    !singleInlineRow && !compactShipRow && (actions.length - directCount) % 2 === 1 && !plan;
   const layoutClass = compactShipRow
     ? `${HORIZONTAL_SCROLL} ${ANSWERS_BASE} shrink-0`
     : singleInlineRow
@@ -1084,10 +1126,12 @@ function AnswerChoices({
         <ActionButton
           key={action.label}
           action={action}
-          index={index}
+          index={action.direct ? index : index - directCount}
           bannerKind={kind}
           className={
-            oddLastAction && index === actions.length - 1 ? "max-sm:col-span-full" : undefined
+            action.direct || (oddLastAction && index === actions.length - 1)
+              ? "max-sm:col-span-full"
+              : undefined
           }
         />
       ))}
@@ -1373,7 +1417,9 @@ function shortcut(
   if (document.activeElement !== target) return undefined;
   if (target.matches("input, textarea, select, [contenteditable]")) return undefined;
   const key = event.key.toLowerCase();
-  if (/^[1-9]$/u.test(key)) return actions[Number(key) - 1]?.run;
+  // Numbers answer; a direct action (a link, a browser, a form) opens with O.
+  if (/^[1-9]$/u.test(key)) return actions.filter((each) => !each.direct)[Number(key) - 1]?.run;
+  if (key === "o") return actions.find((each) => each.direct)?.run;
   // Enter on a focused button is that button's own click. A held Enter repeats
   // onto the banner when the button it pressed goes away; that is no answer.
   if (key === "enter") {
@@ -1697,6 +1743,39 @@ function Heading({
   );
 }
 
+/** A direct action opens with O; an answer takes its number among the answers. */
+function actionShortcut(action: Action, index: number): string | undefined {
+  if (action.direct) return "O";
+  return index < 9 ? String(index + 1) : undefined;
+}
+
+/** A direct action's leading icon; nothing for an answer. */
+function DirectIcon({ name }: { name: string | undefined }) {
+  if (name === undefined) return null;
+  return (
+    <Icon
+      name={name}
+      className="size-3.5!"
+      aria-hidden
+      data-icon="inline-start"
+      fallback="ExternalLink"
+    />
+  );
+}
+
+/** The host a link opens, on its button, so the destination is never hidden behind a label. */
+function LinkHost({ host }: { host: string | undefined }) {
+  if (host === undefined) return null;
+  return (
+    <span
+      data-captain-link-host=""
+      className="min-w-0 shrink truncate font-normal opacity-70 [unicode-bidi:plaintext]"
+    >
+      {host}
+    </span>
+  );
+}
+
 /**
  * One answer; the recommended one says so. A long answer wraps inside the
  * phone card (a new ask's options are capped at 12 columns, but older asks
@@ -1739,10 +1818,12 @@ export function ActionButton({
           "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
         className,
       )}
-      aria-keyshortcuts={shortcuts && index < 9 ? String(index + 1) : undefined}
+      aria-keyshortcuts={shortcuts ? actionShortcut(action, index) : undefined}
       {...(bannerKind && action.tooltip !== undefined ? { title: action.tooltip } : {})}
+      {...(action.host === undefined ? {} : { "aria-description": `Opens ${action.host}` })}
       onClick={action.run}
     >
+      <DirectIcon name={action.icon} />
       {action.recommended ? (
         <Icon
           name={bannerKind === "ship" ? "GitMerge" : "Star"}
@@ -1759,6 +1840,7 @@ export function ActionButton({
       >
         {action.label}
       </span>
+      <LinkHost host={action.host} />
       {action.recommended ? (
         <span
           className={bannerKind ? "sr-only" : "shrink-0 font-normal whitespace-nowrap opacity-70"}
@@ -1934,6 +2016,7 @@ function useToggleShown({
 
 function title(item: QueueItem): string {
   if (item.kind === "blocked") {
+    if (item.secret) return secretTitle(item.role ?? "Crew", item.secret);
     return `${item.role ?? "Crew"} needs you: ${item.title}`;
   }
   return item.kind === "ask" || item.kind === "note" ? item.text : item.title;
@@ -1947,55 +2030,78 @@ export function itemActions(
     sdk: ReturnType<typeof useSdk>;
     fail: (error: unknown) => void;
     shipCaution?: boolean;
+    /** The banner's Captain and root, which a Captain's own secret form needs. */
+    captainId?: string;
+    root?: HTMLElement | null;
   },
 ): Action[] {
+  // A link, browser session or secret form comes first and is the primary
+  // button; an item without one keeps exactly its old buttons.
+  const direct: Action[] = directActions(item, ctx);
+  const leads = direct.length > 0;
   switch (item.kind) {
     case "ask":
-      return item.options.map((option, index) => {
-        const keyHint = index < 9 ? ` (${index + 1})` : "";
-        if (item.askKind === "ship" && isShipApproval(option)) {
-          const caution = ctx.shipCaution ?? isShipCaution(item.ship);
-          const shipHint =
-            item.ship?.path === "direct" || item.shipPath === "direct"
-              ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
-              : item.ship?.pr != null
-                ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
-                : "ship this reviewed head";
-          return {
-            label: SHIP_ANSWER,
-            run: () => ctx.answer(item.id, SHIP_ANSWER),
-            primary: index === 0 && !caution,
-            recommended: index === 0 && !caution,
-            tooltip: `Ship — ${shipHint}${keyHint}`,
-          };
-        }
-        if (item.askKind === "ship" && option === HOLD_ANSWER) {
-          return {
-            label: "Don’t ship",
-            run: () => ctx.answer(item.id, option),
-            primary: index === 0,
-            recommended: index === 0,
-            tooltip: `Don’t ship — keep open without shipping${keyHint}`,
-          };
-        }
-        return {
-          label: option,
-          run: () => ctx.answer(item.id, option),
-          primary: index === 0,
-          // A Captain lists its recommendation first.
-          recommended: index === 0,
-          tooltip: `${option}${keyHint}`,
-        };
-      });
+      return [...direct, ...askActions(item, ctx, leads)];
     case "blocked":
-      return [
-        { label: "Open thread", primary: true, run: () => ctx.navigate.toThread(item.threadId) },
-      ];
+      return leads
+        ? direct
+        : [
+            {
+              label: "Open thread",
+              primary: true,
+              // A split keeps the Captain in view while the user finishes it.
+              run: () => ctx.navigate.toThread(item.threadId, { split: true }),
+            },
+          ];
     case "health":
       return healthActions(item, ctx);
     case "note":
-      return [];
+      return direct;
   }
+}
+
+function askActions(
+  item: AskItem,
+  ctx: Parameters<typeof itemActions>[1],
+  /** A direct action leads, so no option is the primary button. */
+  leads: boolean,
+): Action[] {
+  return item.options.map((option, index) => {
+    const keyHint = index < 9 ? ` (${index + 1})` : "";
+    if (item.askKind === "ship" && isShipApproval(option)) {
+      const caution = ctx.shipCaution ?? isShipCaution(item.ship);
+      const shipHint =
+        item.ship?.path === "direct" || item.shipPath === "direct"
+          ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
+          : item.ship?.pr != null
+            ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
+            : "ship this reviewed head";
+      return {
+        label: SHIP_ANSWER,
+        run: () => ctx.answer(item.id, SHIP_ANSWER),
+        primary: index === 0 && !caution && !leads,
+        recommended: index === 0 && !caution,
+        tooltip: `Ship — ${shipHint}${keyHint}`,
+      };
+    }
+    if (item.askKind === "ship" && option === HOLD_ANSWER) {
+      return {
+        label: "Don’t ship",
+        run: () => ctx.answer(item.id, option),
+        primary: index === 0 && !leads,
+        recommended: index === 0,
+        tooltip: `Don’t ship — keep open without shipping${keyHint}`,
+      };
+    }
+    return {
+      label: option,
+      run: () => ctx.answer(item.id, option),
+      primary: index === 0 && !leads,
+      // A Captain lists its recommendation first.
+      recommended: index === 0,
+      tooltip: `${option}${keyHint}`,
+    };
+  });
 }
 
 function healthActions(item: HealthItem, ctx: Parameters<typeof itemActions>[1]): Action[] {

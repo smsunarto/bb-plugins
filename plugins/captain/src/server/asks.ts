@@ -1,3 +1,4 @@
+import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { activeTasksTag, asksTag } from "../contract/rpc.ts";
 import {
   HOLD_ANSWER,
@@ -52,6 +53,10 @@ export type AskDraft = {
   text: string;
   detail: string | Refusal;
   options: string[];
+  /** An access ask's direct link; a rerun with another replaces it. */
+  link?: ItemLink | null;
+  /** An access ask's browser-automation session; a rerun with another replaces it. */
+  browser?: BrowserSessionRef | null;
 };
 
 /** Draft blockers other than the new ask's column limit and task lookup. */
@@ -331,6 +336,8 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
       detail: draft.detail.trim(),
       options,
       askedAt: deps.now(),
+      link: draft.link ?? null,
+      browser: draft.browser ?? null,
     });
   return { ask, existing, task, options };
 }
@@ -346,7 +353,9 @@ export async function openAsk(
   captain: Captain,
   draft: AskDraft,
 ): Promise<{ item: Item; notes: string[] }> {
-  const { ask, existing, task, options } = recordAsk(deps, captain, draft);
+  const recorded = recordAsk(deps, captain, draft);
+  const { existing, task, options } = recorded;
+  const ask = refreshAction(deps, recorded.ask, existing, draft);
   const { text, taskKey } = ask;
   const notes: string[] = [];
   if (existing === null && task !== null) {
@@ -384,6 +393,22 @@ export async function openAsk(
   }
   notes.push(...ignoredOptions(existing, options));
   return { item: askItem(ask, existing === null ? "open" : "exists"), notes };
+}
+
+/**
+ * A rerun of an open ask with a different link or browser session takes the
+ * new ones: a sign-in URL or a browser session expires, so the newest wins. A
+ * rerun that names neither keeps what is stored.
+ */
+function refreshAction(deps: CommandDeps, ask: Ask, existing: Ask | null, draft: AskDraft): Ask {
+  if (existing === null) return ask;
+  const link = draft.link ?? null;
+  const browser = draft.browser ?? null;
+  if (link === null && browser === null) return ask;
+  if (JSON.stringify([ask.link, ask.browser]) === JSON.stringify([link, browser])) return ask;
+  deps.store.setAskAction(ask.id, link, browser);
+  deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
+  return { ...ask, link, browser };
 }
 
 /** A rerun of an open ask keeps its stored options; say so when it gave different ones. */
@@ -425,6 +450,8 @@ export function askItem(ask: Ask, state: string): Item {
       answer: ask.answer,
       answeredBy: ask.answeredBy,
       delivered: ask.answerDeliveredAt !== null,
+      ...(ask.link === null ? {} : { link: ask.link }),
+      ...(ask.browser === null ? {} : { browser: ask.browser }),
     },
   };
 }
