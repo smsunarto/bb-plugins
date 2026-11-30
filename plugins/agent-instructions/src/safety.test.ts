@@ -1626,3 +1626,180 @@ for (const [state, [reason, seed]] of Object.entries(publishOnlyBlocks)) {
     expect((await rpc.runCli(["publish"])).exitCode).not.toBe(0);
   });
 }
+
+/** The block reason `list --json` reports, or undefined. */
+async function blockOfInstance(instance: Awaited<ReturnType<typeof bootAgain>>) {
+  const list = JSON.parse((await instance.harness.behavior.runCli(["list", "--json"])).stdout);
+  return {
+    blocked: list.blocked as string | undefined,
+    readOnly: list.readOnly as boolean | undefined,
+  };
+}
+
+/** Disposes `instance` and boots again, letting any boot publish finish. */
+async function reboot(dataDir: string, instance: Awaited<ReturnType<typeof bootAgain>>) {
+  await instance.harness.lifecycle.dispose();
+  const next = await bootAgain(dataDir);
+  await publishesSettled(dataDir, "agent-instructions");
+  return next;
+}
+
+/** The published catalog is still the migrated one: nothing empty replaced it. */
+async function expectCatalogPublished(dataDir: string) {
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+}
+
+// R5 #1: The reviewer's repro. With the drop marker's backup and the marker both deleted,
+// source/ is missing and data.db still holds the catalog, so boot stays blocked rather than
+// publishing an empty catalog; `migrate --apply` then exports it and lifts the block.
+test("R5 #1: deleting a drop marker's backup and marker keeps boot blocked until migrate --apply", async () => {
+  const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated("r5-1-");
+  await instance.harness.lifecycle.dispose();
+  const backupDir = join(pluginDir, ".source-backup-bbbbbb");
+  const markerPath = join(pluginDir, "restore-pending.json");
+  await fsPromises.rename(sourceDir, backupDir);
+  await writeText(markerPath, JSON.stringify({ backup: ".source-backup-bbbbbb", state: "drop" }));
+  let current = await bootAgain(dataDir);
+  expect((await blockOfInstance(current)).readOnly).toBe(true);
+
+  await fsPromises.rm(backupDir, { recursive: true });
+  await fsPromises.rm(markerPath);
+  current = await reboot(dataDir, current);
+  const block = await blockOfInstance(current);
+  expect(block.blocked).toStartWith(
+    `source/ is missing, and ${join(pluginDir, "data.db")} still holds`,
+  );
+  expect(block.readOnly).toBe(true);
+  expect(existsSync(sourceDir)).toBe(false);
+  await expectCatalogPublished(dataDir);
+  // Edits would create source/, so they are refused too.
+  expect((await current.harness.behavior.runCli(["add", "a rule"])).exitCode).not.toBe(0);
+  expect(existsSync(sourceDir)).toBe(false);
+
+  // The advice's command works here and lifts the block.
+  const mig = await current.harness.behavior.runCli(["migrate", "--apply"]);
+  expect(mig.exitCode).toBe(0);
+  expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
+  expect(await readFile(join(sourceDir, "instructions/doc_1.md"), "utf8")).toContain("Doc 1 body.");
+  expect((await current.harness.behavior.runCli(["add", "a rule"])).exitCode).toBe(0);
+  await publishesSettled(dataDir, "agent-instructions");
+  await expectCatalogPublished(dataDir);
+});
+
+// R5 #2: Every restore-block reason, followed in its printed order, in another order, and
+// stopped part-way with a reload, either stays blocked with the published catalog intact or
+// restores it. Only the explicit start-empty path (moving data.db away) publishes nothing.
+test("R5 #2: an unnamed backup with source/ missing starts empty only once data.db is moved away", async () => {
+  const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated("r5-2-");
+  await instance.harness.lifecycle.dispose();
+  const backupDir = join(pluginDir, ".source-backup-cccccc");
+  await fsPromises.rename(sourceDir, backupDir);
+  let current = await bootAgain(dataDir);
+  const { blocked } = await blockOfInstance(current);
+  const dbPath = join(pluginDir, "data.db");
+  expect(blocked).toContain(
+    `To start empty instead, delete every backup, move ${dbPath} (if present) out of ${pluginDir}, and reload the plugin.`,
+  );
+
+  // Stopped part-way: the backups are gone but data.db remains, so boot stays blocked.
+  await fsPromises.rm(backupDir, { recursive: true });
+  current = await reboot(dataDir, current);
+  expect((await blockOfInstance(current)).blocked).toStartWith("source/ is missing, and");
+  expect(existsSync(sourceDir)).toBe(false);
+  await expectCatalogPublished(dataDir);
+
+  // The explicit choice: with data.db moved away nothing could restore it, so boot starts empty.
+  await fsPromises.rename(dbPath, join(dataDir, "data.db.moved"));
+  current = await reboot(dataDir, current);
+  expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
+  expect(existsSync(sourceDir)).toBe(true);
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8").catch(() => "")).not.toContain(
+    "Doc 1 body.",
+  );
+});
+
+test("R5 #3: an unnamed backup with source/ missing restores by its printed step", async () => {
+  const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated("r5-3-");
+  await instance.harness.lifecycle.dispose();
+  const backupDir = join(pluginDir, ".source-backup-cccccc");
+  await fsPromises.rename(sourceDir, backupDir);
+  let current = await bootAgain(dataDir);
+  expect((await blockOfInstance(current)).blocked).toContain(
+    `Move the right backup to ${sourceDir}, delete the rest, and reload the plugin.`,
+  );
+  await fsPromises.rename(backupDir, sourceDir);
+  current = await reboot(dataDir, current);
+  expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
+  await expectCatalogPublished(dataDir);
+});
+
+test("R5 #4: a drop marker with source/ missing restores, or starts empty only explicitly", async () => {
+  const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated("r5-4-");
+  await instance.harness.lifecycle.dispose();
+  const backupDir = join(pluginDir, ".source-backup-bbbbbb");
+  const markerPath = join(pluginDir, "restore-pending.json");
+  const dbPath = join(pluginDir, "data.db");
+  await fsPromises.rename(sourceDir, backupDir);
+  await writeText(markerPath, JSON.stringify({ backup: ".source-backup-bbbbbb", state: "drop" }));
+  let current = await bootAgain(dataDir);
+  const { blocked } = await blockOfInstance(current);
+  expect(blocked).toContain(
+    `To restore it, move ${backupDir} to ${sourceDir} and reload the plugin.`,
+  );
+  expect(blocked).toContain(
+    `To start empty instead, delete ${backupDir} and ${markerPath}, move ${dbPath} (if present) out of ${pluginDir}, and reload the plugin.`,
+  );
+  expect(blocked).not.toContain("migrate --apply");
+
+  // Start-empty steps out of order: data.db first, then a reload, keeps the backup's block.
+  await fsPromises.rename(dbPath, join(dataDir, "data.db.moved"));
+  current = await reboot(dataDir, current);
+  expect((await blockOfInstance(current)).readOnly).toBe(true);
+  // Only the marker deleted: the backup is now unnamed, still blocked.
+  await fsPromises.rm(markerPath);
+  current = await reboot(dataDir, current);
+  expect((await blockOfInstance(current)).blocked).toStartWith("source/ is missing, and no");
+  await expectCatalogPublished(dataDir);
+  // The restore step, even after the detour, brings the catalog back.
+  await fsPromises.rename(backupDir, sourceDir);
+  current = await reboot(dataDir, current);
+  expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
+  await expectCatalogPublished(dataDir);
+});
+
+test("R5 #5: a failed restore and a backup beside source/ name steps that keep the catalog", async () => {
+  const failed = await bootWithUnrestoredBackup("r5-5a-");
+  const failedReason = (await blockOfInstance(failed.blocked)).blocked;
+  expect(failedReason).toContain(
+    `reload the plugin to retry, or move the backup to ${failed.sourceDir} and reload.`,
+  );
+  expect(failedReason).not.toContain("migrate --apply");
+
+  const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated("r5-5b-");
+  await instance.harness.lifecycle.dispose();
+  const backupDir = join(pluginDir, ".source-backup-dddddd");
+  await fsPromises.cp(sourceDir, backupDir, { recursive: true });
+  let current = await bootAgain(dataDir);
+  expect((await blockOfInstance(current)).blocked).toContain(
+    `Keep the right copy: delete the backups to keep source/, or move ${sourceDir} away, move one backup to ${sourceDir}, and delete the rest; then reload the plugin.`,
+  );
+  // Replacing source/ stopped part-way (moved away, backup not yet moved in) stays blocked.
+  await fsPromises.rename(sourceDir, join(dataDir, "source.moved"));
+  current = await reboot(dataDir, current);
+  expect((await blockOfInstance(current)).readOnly).toBe(true);
+  expect(existsSync(sourceDir)).toBe(false);
+  await fsPromises.rename(backupDir, sourceDir);
+  current = await reboot(dataDir, current);
+  expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
+  await expectCatalogPublished(dataDir);
+});
+
+test("R5 #6: a missing source/ without data.db starts empty as before", async () => {
+  const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated("r5-6-");
+  await fsPromises.rm(join(pluginDir, "data.db"));
+  await fsPromises.rm(sourceDir, { recursive: true });
+  const current = await reboot(dataDir, instance);
+  expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
+  expect(existsSync(sourceDir)).toBe(true);
+});

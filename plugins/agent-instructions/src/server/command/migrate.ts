@@ -19,8 +19,8 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
     async run({ options }) {
       const outcome = await ctx.store.withLock(async () => {
         // Checked inside the lock so a call queued behind boot's load() sees its result.
-        const restoreBlocked = ctx.store.restoreBlocked();
-        if (options.apply === true && restoreBlocked !== null) return { refused: restoreBlocked };
+        const refusal = ctx.store.migrateRefusal();
+        if (options.apply === true && refusal !== null) return { refused: refusal };
         // Explicit CLI migration fails loudly on unreadable legacy KV state rather than dropping rules silently.
         const data = await ctx.store.readLegacyData({ lenient: false });
         let result;

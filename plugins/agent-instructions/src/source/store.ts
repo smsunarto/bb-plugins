@@ -274,6 +274,12 @@ class FileSourceStore {
    * publish over the live catalog. `restorePendingPath` journals each swap (see `RestoreMarker`).
    */
   private restoreBlockedReason: string | null = null;
+  /**
+   * `legacy` when the only copy left is the legacy data.db, which `migrate --apply` exports
+   * again; `backup` when a backup or restore marker holds the catalog, which migrate would
+   * orphan.
+   */
+  private restoreBlockKind: "backup" | "legacy" | null = null;
 
   private currentManifest: SyncManifest = Object.create(null) as SyncManifest;
   private currentLastWalk: WalkResult = {
@@ -349,8 +355,18 @@ class FileSourceStore {
     return this.restoreBlockedReason;
   }
 
+  /** Why `migrate --apply` is refused: a backup or marker holds the catalog it would replace. */
+  migrateRefusal(): string | null {
+    return this.restoreBlockKind === "backup" ? this.restoreBlockedReason : null;
+  }
+
+  /** After `migrate --apply` wrote source/: lifts the publish block, and a block it resolved. */
   clearMigrationBlocked(): void {
     this.migrationBlockedReason = null;
+    if (this.restoreBlockKind === "legacy") {
+      this.restoreBlockedReason = null;
+      this.restoreBlockKind = null;
+    }
   }
 
   /** Backup and set-aside folders beside `source/`, as absolute paths. */
@@ -394,8 +410,9 @@ class FileSourceStore {
    * Blocks writes, reloads, publishing, mirror sync, and migrate. Boot still serves a present
    * `source/` read-only, so agents keep their rules while the operator decides.
    */
-  private blockRecovery(reason: string): void {
+  private blockRecovery(reason: string, kind: "backup" | "legacy" = "backup"): void {
     this.restoreBlockedReason = reason;
+    this.restoreBlockKind = kind;
     this.migrationBlockedReason = reason;
     this.bb.log.error(reason);
   }
@@ -489,7 +506,8 @@ class FileSourceStore {
       this.blockRecovery(
         `source/ is missing although its last migration committed (${this.restorePendingPath} marks ${namedPath} for removal). ` +
           `That backup holds the catalog from before the migration and is kept. Publishing, mirror sync, and edits stay blocked. ` +
-          `Move ${namedPath} to ${this.sourceDir} to use the pre-migration catalog, or delete it and run \`bb agent-instructions migrate --apply\` to export again; then delete ${this.restorePendingPath} and reload the plugin.`,
+          `To restore it, move ${namedPath} to ${this.sourceDir} and reload the plugin. ` +
+          `To start empty instead, delete ${namedPath} and ${this.restorePendingPath}, move ${this.legacyDbPath} (if present) out of ${this.pluginDir}, and reload the plugin.`,
       );
       return { ...none, blocked: true };
     }
@@ -512,10 +530,11 @@ class FileSourceStore {
         sourcePresent
           ? `Interrupted migration backups sit beside source/ in ${this.pluginDir}, and no ${RESTORE_MARKER_FILE} says which copy holds the catalog. ${listed}. ` +
               `Nothing is restored or deleted automatically, so publishing, mirror sync, and edits stay blocked; agents keep source/'s rules meanwhile. ` +
-              `Keep the right copy: delete the backups to keep source/, or replace ${this.sourceDir} with one backup and delete the rest; then reload the plugin.`
+              `Keep the right copy: delete the backups to keep source/, or move ${this.sourceDir} away, move one backup to ${this.sourceDir}, and delete the rest; then reload the plugin.`
           : `source/ is missing, and no ${RESTORE_MARKER_FILE} names which interrupted migration backup in ${this.pluginDir} to restore. ${listed}. ` +
               `Nothing is restored automatically, so publishing, mirror sync, and edits stay blocked. ` +
-              `Move the right backup to ${this.sourceDir} and delete the rest, or delete them all to start empty; then reload the plugin.`,
+              `Move the right backup to ${this.sourceDir}, delete the rest, and reload the plugin. ` +
+              `To start empty instead, delete every backup, move ${this.legacyDbPath} (if present) out of ${this.pluginDir}, and reload the plugin.`,
       );
       return;
     }
@@ -524,6 +543,24 @@ class FileSourceStore {
       kept === null ? DELETE_BY_HAND : "removing the backup failed, and the next boot retries",
     );
     if (note !== null) this.bb.log.warn(note);
+  }
+
+  /**
+   * Blocks when source/ is missing although it was exported from a data.db still here: creating
+   * an empty source/ would publish an empty catalog over the published one. The operator starts
+   * empty by moving data.db away.
+   */
+  private async blockIfOnlyLegacyLeft(): Promise<void> {
+    if (await pathExists(this.sourceDir)) return;
+    if (!(await hasMigrationMarker(this.markerPath))) return;
+    if (!(await pathExists(this.legacyDbPath))) return;
+    this.blockRecovery(
+      `source/ is missing, and ${this.legacyDbPath} still holds the catalog it was exported from. ` +
+        `Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. ` +
+        `Run \`bb agent-instructions migrate --apply\` to export it again; changes made after that export are not in data.db. ` +
+        `To start empty instead, move ${this.legacyDbPath} out of ${this.pluginDir} and reload the plugin.`,
+      "legacy",
+    );
   }
 
   /** Loads a present `source/` once, read-only, while recovery is blocked. */
@@ -559,6 +596,7 @@ class FileSourceStore {
   async load(): Promise<void> {
     await this.withLock(async () => {
       await this.recoverInterruptedMigrationDirs();
+      if (this.restoreBlockedReason === null) await this.blockIfOnlyLegacyLeft();
       if (this.restoreBlockedReason !== null) {
         // Serve a present source/ read-only so agents keep their rules; never create one.
         await this.loadBlockedSnapshot();
