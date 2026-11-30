@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   REVIEW_REQUEST_ATTRIBUTE,
@@ -24,6 +24,7 @@ import {
   type ThreadPullRequestInfo,
 } from "../../shared/source-control.js";
 import { errorMessage } from "../../shared/errors.js";
+import { threadAgentName } from "../../shared/task-thread.js";
 import { PR_STATE_META, THREAD_STATUS_META, formatRelativeTime, isActiveThread } from "./meta.js";
 import { PresetDialog, savePresetDraft } from "../manage/preset-dialog.js";
 import { ConfirmDialog } from "../../components/confirm-dialog.js";
@@ -197,6 +198,12 @@ function useRefreshOpenPullRequests(threadIds: readonly string[]) {
   }, [idsKey]);
 }
 
+/**
+ * The thread whose side panel shows this task, when the detail view renders in
+ * a thread tab. Its card says so instead of offering to open the open thread.
+ */
+export const CurrentThreadIdContext = createContext<string | null>(null);
+
 function ThreadCard({
   thread,
   pullRequest,
@@ -209,6 +216,7 @@ function ThreadCard({
   onDetach: () => void;
 }) {
   const navigate = useBbNavigate();
+  const isCurrent = useContext(CurrentThreadIdContext) === thread.threadId;
   const meta = THREAD_STATUS_META[thread.liveStatus];
   return (
     <div className="mb-2 min-w-0 rounded-md border border-border-hairline bg-card px-3 py-2">
@@ -219,7 +227,7 @@ function ThreadCard({
           {meta.label}
         </span>
         <span>
-          {thread.presetName} · {formatRelativeTime(thread.attachedAt)}
+          {threadAgentName(thread)} · {formatRelativeTime(thread.attachedAt)}
         </span>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-2">
@@ -230,15 +238,19 @@ function ThreadCard({
           openOnGitHub={(url) => void navigate.openUrl(url)}
           threadId={thread.threadId}
         />
-        <Button
-          variant="link"
-          size="sm"
-          className="h-7 shrink-0 gap-1 p-0 max-md:pointer-coarse:h-11"
-          onClick={() => navigate.toThread(thread.threadId)}
-        >
-          Open thread
-          <Icon name="ArrowUpRight" className="size-3" />
-        </Button>
+        {isCurrent ? (
+          <span className="text-xs text-muted-foreground">This thread</span>
+        ) : (
+          <Button
+            variant="link"
+            size="sm"
+            className="h-7 shrink-0 gap-1 p-0 max-md:pointer-coarse:h-11"
+            onClick={() => navigate.toThread(thread.threadId)}
+          >
+            Open thread
+            <Icon name="ArrowUpRight" className="size-3" />
+          </Button>
+        )}
         <Hint label="Detach from task">
           <CompactButton
             variant="ghost"
@@ -349,21 +361,30 @@ export function DispatchControl({
   return (
     <>
       <div className={cn("flex min-w-0", className)}>
-        <Button
-          size="sm"
-          disabled={dispatching || !current}
-          className={cn(
-            "h-8 min-w-0 flex-1 gap-1 rounded-r-none max-md:pointer-coarse:h-11",
-            primarySegment,
-          )}
-          onClick={() => {
-            if (current) void pickPreset(current);
-          }}
+        <Hint
+          label={
+            current
+              ? `Start an agent on this task with ${current.name} (${current.modelId}). Press A to choose another preset.`
+              : "Press A to choose a preset."
+          }
         >
-          <span className="truncate">
-            {dispatching ? "Dispatching…" : (current?.name ?? "Dispatch")}
-          </span>
-        </Button>
+          <Button
+            size="sm"
+            disabled={dispatching || !current}
+            className={cn(
+              "h-8 min-w-0 flex-1 gap-1.5 rounded-r-none max-md:pointer-coarse:h-11",
+              primarySegment,
+            )}
+            onClick={() => {
+              if (current) void pickPreset(current);
+            }}
+          >
+            <Icon name="Bot" className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">
+              {dispatching ? "Dispatching…" : current ? `Dispatch to ${current.name}` : "Dispatch"}
+            </span>
+          </Button>
+        </Hint>
         <DropdownMenu {...menu} open={menu ? menu.open && !dispatching : undefined}>
           <DropdownMenuTrigger asChild disabled={dispatching || !current}>
             <Button

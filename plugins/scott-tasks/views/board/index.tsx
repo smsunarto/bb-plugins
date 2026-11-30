@@ -36,7 +36,14 @@ import {
   visibleBoardStatuses,
 } from "./drop-position.js";
 import { PriorityIcon, StatusIcon } from "../list/icons.js";
-import { activeWorkLabel, partitionLabels, PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
+import {
+  activeWorkLabel,
+  formatDueDate,
+  isTaskOverdue,
+  partitionLabels,
+  PRIORITY_LABELS,
+  STATUS_LABELS,
+} from "../list/lib.js";
 import { byManualOrder } from "../../shared/sort.js";
 import { ViewEmptyState } from "../../components/empty-state.js";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
@@ -208,12 +215,9 @@ interface DragPointer {
 
 function WorkingAgentsChip({ threads }: { threads: readonly TaskThread[] }) {
   if (threads.length === 0) return null;
-  const label = threads.length === 1 ? threads[0]!.presetName : `${threads.length} agents`;
+  const label = activeWorkLabel(threads);
   return (
-    <span
-      title={activeWorkLabel(threads)}
-      className="flex min-w-0 items-center gap-1 font-medium text-foreground dark:text-success-foreground"
-    >
+    <span className="flex min-w-0 items-center gap-1 font-medium text-foreground dark:text-success-foreground">
       <StatusDot tone="success" size="sm" pulse />
       <span className="truncate">{label}</span>
     </span>
@@ -230,11 +234,10 @@ function cardDescription(
 ): string {
   const parts: string[] = [];
   if (task.priority !== "none") parts.push(`${PRIORITY_LABELS[task.priority]} priority`);
-  if (workingThreads.length === 1) {
-    parts.push(`${workingThreads[0]!.presetName}: ${activeWorkLabel(workingThreads)}`);
-  } else if (workingThreads.length > 1) {
-    parts.push(activeWorkLabel(workingThreads));
+  if (task.dueDate !== null) {
+    parts.push(`${isTaskOverdue(task) ? "Overdue, due" : "Due"} ${formatDueDate(task.dueDate)}`);
   }
+  if (workingThreads.length > 0) parts.push(activeWorkLabel(workingThreads));
   if (labels.length > 0) parts.push(`Labels: ${labels.map((label) => label.name).join(", ")}`);
   if (subTotal > 0) parts.push(`${subDone} of ${subTotal} sub-tasks done`);
   if (attachmentCount > 0) {
@@ -243,12 +246,31 @@ function cardDescription(
   return parts.join(". ");
 }
 
+function DueDateChip({ task }: { task: Task }) {
+  if (task.dueDate === null) return null;
+  const overdue = isTaskOverdue(task);
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground",
+        overdue && "font-medium text-warning-text",
+      )}
+    >
+      <Icon name={overdue ? "AlertCircle" : "Clock"} className="size-3" aria-hidden />
+      {overdue ? "Overdue · " : ""}
+      {formatDueDate(task.dueDate)}
+    </span>
+  );
+}
+
 function TaskCardFooter({
+  task,
   labels,
   subDone,
   subTotal,
   attachmentCount,
 }: {
+  task: Task;
   labels: readonly Label[];
   subDone: number;
   subTotal: number;
@@ -259,9 +281,10 @@ function TaskCardFooter({
     MAX_VISIBLE_CARD_LABELS,
   );
   const hasCounts = subTotal > 0 || attachmentCount > 0;
-  if (labels.length === 0 && !hasCounts) return null;
+  if (labels.length === 0 && !hasCounts && task.dueDate === null) return null;
   return (
     <span className="mt-2 flex flex-wrap items-center gap-1.5">
+      <DueDateChip task={task} />
       {visibleLabels.map((label) => (
         <Badge key={label.id} variant="outline" className="max-w-full gap-1">
           <StatusDot tone="current" size="sm" style={{ color: label.color }} />
@@ -357,6 +380,7 @@ const TaskCard = memo(function TaskCard({
         {task.title}
       </span>
       <TaskCardFooter
+        task={task}
         labels={labels}
         subDone={subDone}
         subTotal={subTotal}

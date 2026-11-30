@@ -55,7 +55,12 @@ function ProjectIcon({ color }: { color: string }) {
 }
 
 function WorkingDot() {
-  return <span aria-hidden className="size-1.5 shrink-0 animate-pulse rounded-full bg-success" />;
+  return (
+    <span
+      aria-hidden
+      className="size-1.5 shrink-0 animate-pulse rounded-full bg-success motion-reduce:animate-none"
+    />
+  );
 }
 
 function RowCount({ value }: { value: number }) {

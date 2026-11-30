@@ -26,7 +26,7 @@ import { TasksDataRoot } from "../../shell/data-root.js";
 import { useTasksLiveQuery } from "../../shell/data.js";
 import { PANEL_PATH, tasksRouteToSubPath } from "../../shell/routes.js";
 import { isActiveThread, THREAD_STATUS_META } from "../detail/meta.js";
-import { formatDueDate, localIsoDate, PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
+import { formatDueDate, isTaskOverdue, PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
 
 /** Primary precedence for task + meta; lower than Captain (10) for sibling threads. */
 const TASKS_PRIMARY_PRIORITY = 10;
@@ -40,15 +40,6 @@ interface SiblingThreadItem {
   attachedAt: string;
   isActive: boolean;
   isCurrent: boolean;
-}
-
-function isTaskOverdue(task: Task): boolean {
-  return (
-    task.dueDate !== null &&
-    task.status !== "done" &&
-    task.status !== "canceled" &&
-    task.dueDate < localIsoDate(0)
-  );
 }
 
 function taskButtonAriaLabel(task: Task): string {

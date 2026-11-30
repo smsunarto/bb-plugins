@@ -42,6 +42,23 @@ describe("splitSystemBody", () => {
       { text: "You changed the status", bold: false },
     ]);
   });
+
+  it("shows stored ISO dates and CLI author names as the UI reads them", () => {
+    const [prefix, author] = splitSystemBody("Due date changed to 2026-11-28 by cli", "cli");
+    expect(prefix?.text).not.toContain("2026-11-28");
+    expect(prefix?.text).toContain("Nov");
+    expect(author).toEqual({ text: "Command line", bold: true });
+    expect(splitSystemBody("Thread 2026-11-28 retro attached by You", "You")[0]?.text).toBe(
+      "Thread 2026-11-28 retro attached by ",
+    );
+    expect(splitSystemBody("Due date changed to 2026-13-45 by You", "You")[0]?.text).toBe(
+      "Due date changed to 2026-13-45 by ",
+    );
+    expect(splitSystemBody("Status changed to Done by agent (thr_1)", "agent (thr_1)")[1]).toEqual({
+      text: "Agent",
+      bold: true,
+    });
+  });
 });
 
 describe("commentByline", () => {
@@ -79,7 +96,7 @@ describe("commentByline", () => {
   it("falls back to the author name when the thread title is unresolved", () => {
     expect(commentByline({ ...base, source: { ...agentSource, threadTitle: null } })).toEqual({
       kind: "text",
-      name: "agent (thr_worker)",
+      name: "Agent",
     });
   });
 

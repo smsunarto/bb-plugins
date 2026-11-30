@@ -196,7 +196,7 @@ function LabelsSection() {
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  className="text-muted-foreground opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+                  className="text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:pointer-coarse:size-11"
                   aria-label={`Edit label ${label.name}`}
                   onClick={() => setEditingId(label.id)}
                 >
@@ -205,11 +205,11 @@ function LabelsSection() {
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  className="text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+                  className="text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:pointer-coarse:size-11"
                   aria-label={`Delete label ${label.name}`}
                   onClick={() => void askDelete(label)}
                 >
-                  <Icon name="Trash2" className="size-3.5" />
+                  <Icon name="scott-tasks/trash" className="size-3.5" />
                 </Button>
               </div>
             )}
@@ -331,11 +331,11 @@ function PresetsSection() {
                   {preset.instructions === "" ? "—" : preset.instructions}
                 </TableCell>
                 <TableCell className="px-3 py-2">
-                  <span className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
+                  <span className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      className="text-muted-foreground"
+                      className="text-muted-foreground max-md:pointer-coarse:size-11"
                       aria-label={`Edit preset ${preset.name}`}
                       onClick={() => setDialog({ key: Date.now(), editing: preset })}
                     >
@@ -344,7 +344,7 @@ function PresetsSection() {
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      className="text-muted-foreground hover:text-destructive"
+                      className="text-muted-foreground hover:text-destructive max-md:pointer-coarse:size-11"
                       aria-label={`Delete preset ${preset.name}`}
                       onClick={() => {
                         setError(null);
@@ -354,7 +354,7 @@ function PresetsSection() {
                           .catch((deleteError: unknown) => setError(errorMessage(deleteError)));
                       }}
                     >
-                      <Icon name="Trash2" className="size-3.5" />
+                      <Icon name="scott-tasks/trash" className="size-3.5" />
                     </Button>
                   </span>
                 </TableCell>
@@ -465,7 +465,7 @@ function FolderRow({
           <Button
             size="icon-xs"
             variant="ghost"
-            className="text-muted-foreground"
+            className="text-muted-foreground max-md:pointer-coarse:size-11"
             aria-label={`Rename folder ${folder.name}`}
             onClick={() => {
               setDraftName(folder.name);
@@ -477,11 +477,11 @@ function FolderRow({
           <Button
             size="icon-xs"
             variant="ghost"
-            className="text-muted-foreground hover:text-destructive"
+            className="text-muted-foreground hover:text-destructive max-md:pointer-coarse:size-11"
             aria-label={`Delete folder ${folder.name}`}
             onClick={onDelete}
           >
-            <Icon name="Trash2" className="size-3.5" />
+            <Icon name="scott-tasks/trash" className="size-3.5" />
           </Button>
         </>
       )}

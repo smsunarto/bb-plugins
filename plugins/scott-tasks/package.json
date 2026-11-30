@@ -39,7 +39,9 @@
         "dark": "./assets/logo-dark.svg"
       },
       "experimental_icons": {
-        "plugin": "./assets/icon.svg"
+        "plugin": "./assets/icon.svg",
+        "tag": "./assets/icons/tag.svg",
+        "trash": "./assets/icons/trash.svg"
       }
     },
     "server": "./server.ts",

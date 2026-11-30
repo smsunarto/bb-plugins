@@ -71,7 +71,7 @@ export function LabelsEditor({
           aria-keyshortcuts="L"
           className="relative z-10 min-w-0 gap-1 px-1 pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:pb-4"
         >
-          {children ?? <Icon name="Tag" className="size-3.5 text-subtle-foreground" />}
+          {children ?? <Icon name="scott-tasks/tag" className="size-3.5 text-subtle-foreground" />}
         </Button>
       }
     />

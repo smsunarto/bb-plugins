@@ -5,7 +5,6 @@ import type {
 } from "@get-bb/plugin-sdk";
 import { experimental_useAppPanel, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { cn } from "@/lib/utils";
-import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -16,6 +15,7 @@ import { TasksDataRoot } from "../../shell/data-root.js";
 import { useTasksLiveQuery } from "../../shell/data.js";
 import { PANEL_PATH, tasksRouteToSubPath } from "../../shell/routes.js";
 import { DetailView } from "../detail/index.js";
+import { CurrentThreadIdContext } from "../detail/threads.js";
 import { PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
 import { PriorityIcon, StatusIcon } from "../list/icons.js";
 
@@ -63,7 +63,7 @@ function OpenInTasksButton({ label, subPath }: { label: string; subPath?: string
   const navigate = useBbNavigate();
   return (
     <Button
-      className="relative z-10 shrink-0"
+      className="relative z-10 shrink-0 max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-1.5"
       size="icon-sm"
       variant="ghost"
       aria-label={label}
@@ -126,9 +126,20 @@ function TaskDirectiveCardContent({ attributes }: PluginMessageDirectiveProps) {
 
   if (!validKey) {
     return (
-      <Alert variant="destructive" role="none" className="my-3">
-        <AlertDescription>Invalid task link. Expected a task key like TSK-4.</AlertDescription>
-      </Alert>
+      <CardShell dashed>
+        <div className="flex min-w-0 flex-1 items-center gap-2 px-1">
+          <Icon
+            name="AlertCircle"
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+            {taskKey === ""
+              ? "Task link has no key. Task keys look like ABC-12."
+              : `“${taskKey}” isn't a task key. Task keys look like ABC-12.`}
+          </span>
+        </div>
+      </CardShell>
     );
   }
 
@@ -158,7 +169,11 @@ function TaskDirectiveCardContent({ attributes }: PluginMessageDirectiveProps) {
     return (
       <CardShell dashed>
         <div className="flex min-w-0 flex-1 items-center gap-2 px-1">
-          <StatusIcon status="backlog" />
+          <Icon
+            name="FileQuestion"
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
           <span className="shrink-0 font-mono text-xs text-muted-foreground">{taskKey}</span>
           <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
             {fallbackTitle
@@ -206,7 +221,7 @@ function TaskDirectiveCardContent({ attributes }: PluginMessageDirectiveProps) {
     <CardShell interactive>
       <button
         type="button"
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-1 focus-visible:after:ring-ring"
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-primary"
         aria-label={embedAriaLabel(task)}
         onClick={openInSidePanel}
       >
@@ -233,7 +248,7 @@ function TaskDirectiveCardContent({ attributes }: PluginMessageDirectiveProps) {
   );
 }
 
-function TaskEmbedPanelContent({ params }: ExperimentalThreadActionTabProps) {
+function TaskEmbedPanelContent({ params, threadId }: ExperimentalThreadActionTabProps) {
   const taskKey = isRecord(params) && typeof params.taskKey === "string" ? params.taskKey : null;
   if (taskKey === null || !TASK_KEY_PATTERN.test(taskKey.trim())) {
     return (
@@ -252,7 +267,9 @@ function TaskEmbedPanelContent({ params }: ExperimentalThreadActionTabProps) {
         />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <DetailView taskKey={taskKey.trim()} />
+        <CurrentThreadIdContext.Provider value={threadId}>
+          <DetailView taskKey={taskKey.trim()} />
+        </CurrentThreadIdContext.Provider>
       </div>
     </div>
   );

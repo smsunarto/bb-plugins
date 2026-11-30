@@ -201,6 +201,8 @@ interface TasksEditorProps {
   value: string;
   onChange(markdown: string): void;
   placeholder?: string;
+  /** The editable surface's accessible name, read once when the editor mounts. */
+  ariaLabel?: string;
   readOnly?: boolean;
   variant?: "doc" | "comment";
   onUploadImage?: (file: File) => Promise<{ url: string; attachmentId: string }>;
@@ -217,6 +219,7 @@ export function TasksEditor({
   value,
   onChange,
   placeholder,
+  ariaLabel,
   readOnly = false,
   variant = "doc",
   onUploadImage,
@@ -238,6 +241,7 @@ export function TasksEditor({
   const reason = inspected.value === value ? inspected.reason : null;
   const [source, setSource] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const ariaLabelRef = useRef(ariaLabel);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
@@ -353,6 +357,7 @@ export function TasksEditor({
       content: initialValueRef.current,
       autofocus: false,
       editorProps: {
+        attributes: ariaLabelRef.current === undefined ? {} : { "aria-label": ariaLabelRef.current },
         handleDOMEvents: {
           click: (_view, event) =>
             handleEditorLinkClick(event, {
@@ -571,10 +576,17 @@ export function TasksEditor({
           }}
           className="flex-wrap justify-start gap-2"
         >
-          <ToggleGroupItem value="rich" disabled={!!reason} className="h-6 px-1 text-xs">
+          <ToggleGroupItem
+            value="rich"
+            disabled={!!reason}
+            className="h-6 px-1 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-3"
+          >
             Rich text
           </ToggleGroupItem>
-          <ToggleGroupItem value="source" className="h-6 px-1 text-xs">
+          <ToggleGroupItem
+            value="source"
+            className="h-6 px-1 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-3"
+          >
             Markdown source
           </ToggleGroupItem>
         </ToggleGroup>

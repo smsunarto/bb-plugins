@@ -157,6 +157,7 @@ function NewTaskComposer({
         value={description}
         onChange={onDescriptionChange}
         placeholder="Description — rich text, round-trips as markdown for agents"
+        ariaLabel="Description"
         className="mt-2 min-h-16 flex-auto overflow-y-auto"
         onAttachFiles={onStageFiles}
       />

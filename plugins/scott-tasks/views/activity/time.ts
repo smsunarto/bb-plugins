@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { DisplayComment } from "../../shared/contract.js";
+import { formatDueDate } from "../list/lib.js";
 
 type CommentByline =
   | { kind: "thread-link"; threadId: string; title: string }
@@ -10,7 +11,27 @@ export function commentByline(comment: DisplayComment): CommentByline {
   if (source.kind === "agent" && source.threadTitle !== null) {
     return { kind: "thread-link", threadId: source.threadId, title: source.threadTitle };
   }
-  return { kind: "text", name: comment.authorName };
+  return { kind: "text", name: authorDisplayName(comment.authorName) };
+}
+
+/**
+ * The name a person reads for a stored author. The CLI records "cli", or
+ * "agent (<threadId>)" when an agent ran it, which are internal names.
+ */
+export function authorDisplayName(authorName: string): string {
+  if (authorName === "cli") return "Command line";
+  if (/^agent \(.+\)$/u.test(authorName)) return "Agent";
+  return authorName;
+}
+
+const DUE_DATE_CHANGE = /^Due date changed to (\d{4}-\d{2}-\d{2}) /u;
+
+/** Shows the ISO date the server stores in "Due date changed to 2026-11-28 by …" as the UI's dates. */
+function formatSystemText(text: string): string {
+  const iso = DUE_DATE_CHANGE.exec(text)?.[1];
+  if (iso === undefined) return text;
+  const formatted = formatDueDate(iso);
+  return formatted === "Invalid Date" ? text : text.replace(iso, formatted);
 }
 
 export function formatRelativeTime(iso: string, nowMs: number): string {
@@ -34,11 +55,11 @@ export function splitSystemBody(body: string, authorName: string): SystemBodySeg
   if (authorName.trim() !== "" && body.endsWith(suffix)) {
     const prefix = body.slice(0, body.length - authorName.length);
     return [
-      { text: prefix, bold: false },
-      { text: authorName, bold: true },
+      { text: formatSystemText(prefix), bold: false },
+      { text: authorDisplayName(authorName), bold: true },
     ];
   }
-  return [{ text: body, bold: false }];
+  return [{ text: formatSystemText(body), bold: false }];
 }
 
 export function formatFileSize(sizeBytes: number): string {

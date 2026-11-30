@@ -11,6 +11,7 @@ import {
 } from "../../shell/collections.js";
 import { useTasksUi } from "../../shell/ui-store.js";
 import { Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -106,12 +107,13 @@ export function BulkSelectionBar({
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
-            variant="ghost"
+            variant="outline"
             size="sm"
-            className="max-md:pointer-coarse:h-11"
+            className="gap-1 max-md:pointer-coarse:h-11"
             disabled={disabled}
           >
             Set status
+            <Icon name="ChevronDown" className="size-3.5" aria-hidden />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" mobileTitle="Set status">
@@ -123,7 +125,13 @@ export function BulkSelectionBar({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Button variant="ghost" size="sm" className="max-md:pointer-coarse:h-11" onClick={onClear}>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="gap-1 text-muted-foreground max-md:pointer-coarse:h-11"
+        onClick={onClear}
+      >
+        <Icon name="X" className="size-3.5" aria-hidden />
         Clear selection
       </Button>
     </div>

@@ -167,12 +167,16 @@ describe("Task directive card", () => {
   });
 
   it("rejects malformed keys without calling the backend", () => {
-    const malformed: Record<string, string>[] = [{}, { key: "  " }, { key: "not a key" }];
-    for (const attributes of malformed) {
+    const malformed: [Record<string, string>, string][] = [
+      [{}, "Task link has no key. Task keys look like ABC-12."],
+      [{ key: "  " }, "Task link has no key. Task keys look like ABC-12."],
+      [{ key: "not a key" }, "“not a key” isn't a task key. Task keys look like ABC-12."],
+    ];
+    for (const [attributes, message] of malformed) {
       const slot = renderSlot(app.messageDirectives[0]!, directiveProps(attributes), {
         rpc: {},
       });
-      slot.getByText("Invalid task link. Expected a task key like TSK-4.");
+      slot.getByText(message);
       expect(slot.rpcCalls).toHaveLength(0);
       cleanup();
     }

@@ -179,7 +179,7 @@ function SystemEvent({ comment, nowMs }: { comment: Comment; nowMs: number }) {
             <span key={index}>{segment.text}</span>
           ),
         )}
-        <span className="text-muted-foreground/70">
+        <span className="text-muted-foreground">
           {" · "}
           {formatRelativeTime(comment.createdAt, nowMs)}
         </span>
@@ -294,6 +294,7 @@ export function CommentComposer({ taskId, notificationTarget }: ComposerProps) {
         onChange={setBody}
         variant="comment"
         placeholder="Leave a comment… @-mention tasks and threads to link them"
+        ariaLabel="Comment"
         className="min-h-11"
         mentionItems={mentionItems}
         onOpenThread={(threadId) => navigate.toThread(threadId)}
@@ -386,7 +387,7 @@ export function AgentNotificationControl({
             if (enabled) onCheckedChange(pressed);
           }}
           className={cn(
-            "size-7 min-w-0 p-0",
+            "size-7 min-w-0 p-0 max-md:pointer-coarse:size-11",
             !enabled &&
               "cursor-not-allowed opacity-60 hover:bg-transparent hover:text-muted-foreground",
           )}
