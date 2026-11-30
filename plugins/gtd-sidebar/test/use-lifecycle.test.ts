@@ -657,6 +657,59 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
         ["snooze", "snooze", "unsnooze"],
       );
     });
+
+    it("keeps a re-snooze's toast and Undo when an earlier snooze fails after its window", async () => {
+      const until = snoozeUntilTomorrow(new Date());
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      let calls = 0;
+      const slot = renderSlot(
+        { component: SnoozeProbe },
+        { until },
+        {
+          rpc: {
+            listLifecycle: () => ({ rows: [] }),
+            snooze: async () => {
+              if (++calls > 1) {
+                return {
+                  ok: true,
+                  rows: [{ threadId: "t", snoozedUntil: until, snoozedAt: Date.now() }],
+                };
+              }
+              await pending;
+              return { ok: false, reason: "Refused", rows: [] };
+            },
+            unsnooze: () => ({ ok: true, rows: [] }),
+          } as never,
+        },
+      );
+      await flush();
+      fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
+      await settle();
+      // The first write is still pending when its Undo window ends.
+      await act(async () => {
+        jest.advanceTimersByTime(UNDO_WINDOW_MS + 1);
+      });
+      await settle();
+      fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
+      await settle();
+      finish();
+      await settle();
+      await settle();
+      assert.deepEqual(toastTitles(), ["Snoozed until tomorrow, 9:00 AM"]);
+      const undo = toastUndo();
+      assert.ok(undo, "the newer toast keeps its Undo");
+      fireEvent.click(undo);
+      await settle();
+      assert.deepEqual(
+        slot.inspection.rpcCalls
+          .filter(({ method }) => method !== "listLifecycle")
+          .map(({ method }) => method),
+        ["snooze", "snooze", "unsnooze"],
+      );
+    });
   });
 
   describe("useLifecycle", () => {

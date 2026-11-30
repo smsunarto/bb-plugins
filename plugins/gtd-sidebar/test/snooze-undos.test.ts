@@ -93,12 +93,47 @@ describe("SnoozeUndos", () => {
     assert.equal(await canWake?.(), true);
   });
 
-  it("stops every window on dispose", () => {
+  // A write slower than the window: a re-snooze after it must still replace
+  // the first toast, or the first write's late failure takes the newer over.
+  it("keeps a snooze past its window until its write answers", async () => {
     const undos = new SnoozeUndos();
-    let expired = 0;
-    undos.add("a", ["a"], wrote, () => expired++);
-    undos.dispose();
+    let answer!: (wrote: boolean) => void;
+    const first = undos.add(
+      "a",
+      ["a"],
+      new Promise<boolean>((resolve) => (answer = resolve)),
+      noop,
+    );
+    jest.advanceTimersByTime(UNDO_WINDOW_MS + 1);
+    await Promise.resolve();
+    const second = undos.add("a", ["a"], wrote, noop);
+    answer(false);
+    assert.equal(first.fail(), false, "the first toast is no longer the newest");
+    assert.equal(await second.undo()?.(), true);
+  });
+
+  it("forgets a snooze once its window has ended and its write answered", async () => {
+    const undos = new SnoozeUndos();
+    undos.add("a", ["a"], wrote, noop);
     jest.advanceTimersByTime(UNDO_WINDOW_MS);
-    assert.equal(expired, 0);
+    await Promise.resolve();
+    // Nothing is left to replace, so the new toast's failure may say why.
+    assert.equal(undos.add("a", ["a"], refused, noop).fail(), true);
+  });
+
+  // bb's Toaster outlives the sidebar, so a toast's Undo would otherwise act
+  // on a ledger that no longer knows the later snoozes.
+  it("withdraws every open Undo and closes its toast on dispose", () => {
+    const undos = new SnoozeUndos();
+    const closed: string[] = [];
+    const child = undos.add("child", ["child"], wrote, () => closed.push("child"));
+    const parent = undos.add("parent", ["parent", "child"], wrote, () => closed.push("parent"));
+    assert.ok(parent.undo());
+    undos.dispose();
+    assert.deepEqual(closed, ["child"], "a taken Undo's toast is already gone");
+    assert.equal(child.undo(), null);
+    assert.equal(child.fail(), false, "a late failure takes no toast over");
+    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    assert.deepEqual(closed, ["child"]);
   });
 });
