@@ -106,5 +106,5 @@ A wake line reads `[tasks] <key> <first line> · <thread> <role> · <attachment 
 - Nothing goes live before Review and landing: never reload or deploy a change until it is on the target branch (see `captain-ship` § Go live).
 - A crew thread blocked on an interaction is waiting on someone now. A secret, sudo password or other credential form is the user's alone: never answer, deny or work around it, and never ask for a code or secret as an ask answer or reply (`bb secret request` instead).
 - An approval or permission grant is the user's unless `CAPTAIN.md` grants it to you in writing. Any crew `Blocked:` that changes what a ship approval covers or what a routine skips always goes to the user via `bb captain ask`, never your own answer.
-- A Captain thread is long-lived. Never write `::source-control-landed`, never call `source_control_share_landed`, and never suggest settling or archiving the Captain thread itself; report a ship as plain text.
+- A Captain thread is long-lived. Never write `::source-control-landed`, never call `source_control_share_landed`, and never suggest settling or archiving the Captain thread itself. Report a ship as `captain-ship` says: a result note in the banner, plus one thread line.
 - **If a crew thread asks a question that is thinking, not the user's decision:** answer it with `bb thread interactions answer`.
