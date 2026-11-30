@@ -8,8 +8,11 @@ import { COLOR_HEX, COLOR_LABEL, COLORS, type ColorId } from "./model.ts";
 import type { Tool } from "./gesture.ts";
 import type { Editor } from "./use-editor.ts";
 
+/** The text tool's glyph (Lucide "Type"), which bb's icon set lacks. */
+export const TEXT_GLYPH = "M4 7V4h16v3 M9 20h6 M12 4v16";
+
 /** Lucide paths for the two tools bb has no icon for. */
-function Glyph({ d }: { d: string }) {
+export function Glyph({ d }: { d: string }) {
   return (
     <svg
       aria-hidden
@@ -37,7 +40,7 @@ const TOOLS: readonly { id: Tool; label: string; key: string; glyph: ReactNode }
     ),
   },
   { id: "rect", label: "Rectangle", key: "R", glyph: <Icon name="Square" aria-hidden /> },
-  { id: "text", label: "Text", key: "T", glyph: <Glyph d="M4 7V4h16v3 M9 20h6 M12 4v16" /> },
+  { id: "text", label: "Text", key: "T", glyph: <Glyph d={TEXT_GLYPH} /> },
   {
     id: "pin",
     label: "Numbered comment",

@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useRef,
+  useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -15,15 +16,17 @@ import { cn } from "@bb-plugins/ui/utils";
 import {
   COLOR_HEX,
   labelInk,
+  markLabels,
   MAX_COMMENT_LENGTH,
   MAX_PINS,
   MAX_TEXT_LENGTH,
   pinNumbers,
-  pinsOf,
   type ColorId,
   type PinShape,
+  type Shape,
   type TextShape,
 } from "./model.ts";
+import { Glyph, TEXT_GLYPH } from "./toolbar.tsx";
 import { fieldRequest, type EditInTextBox, type Editor } from "./use-editor.ts";
 
 const MAX_PROMPT_LENGTH = 4000;
@@ -36,15 +39,18 @@ export function AnnotatorSidebar({
   prompt,
   onPromptChange,
   edit,
+  collapsible,
 }: {
   editor: Editor;
   prompt: string;
   onPromptChange: (value: string) => void;
   edit: EditInTextBox | null;
+  /** On a phone's sheet, the marks fold away under one row so the image keeps the screen. */
+  collapsible: boolean;
 }) {
   return (
     <aside
-      aria-label="Comments and prompt"
+      aria-label="Prompt and marks"
       className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-3"
     >
       <PromptField
@@ -65,10 +71,7 @@ export function AnnotatorSidebar({
             ))
         }
       />
-      {editor.selected?.kind === "text" ? (
-        <TextField editor={editor} shape={editor.selected} edit={edit} />
-      ) : null}
-      <Comments editor={editor} edit={edit} />
+      <Marks editor={editor} edit={edit} collapsible={collapsible} />
     </aside>
   );
 }
@@ -170,30 +173,6 @@ function ShapeField({
   );
 }
 
-function TextField({
-  editor,
-  shape,
-  edit,
-}: {
-  editor: Editor;
-  shape: TextShape;
-  edit: EditInTextBox | null;
-}) {
-  return (
-    <Field className="gap-1.5">
-      <FieldLabel className="text-xs text-muted-foreground">Text</FieldLabel>
-      <ShapeField
-        editor={editor}
-        shape={shape}
-        label="Text"
-        value={shape.text}
-        maxLength={MAX_TEXT_LENGTH}
-        edit={edit}
-      />
-    </Field>
-  );
-}
-
 function PromptField({
   value,
   onChange,
@@ -236,80 +215,149 @@ function PromptField({
   );
 }
 
-function Comments({ editor, edit }: { editor: Editor; edit: EditInTextBox | null }) {
+/**
+ * Every mark, in the order it was made: a comment's field, a text mark's field, or a rectangle's
+ * name to select it by. So each mark can be found, selected, edited and deleted without the image;
+ * the canvas keys then move and resize the one selected.
+ */
+function Marks({
+  editor,
+  edit,
+  collapsible,
+}: {
+  editor: Editor;
+  edit: EditInTextBox | null;
+  collapsible: boolean;
+}) {
   const coarse = usePointerCoarse();
-  const pins = pinsOf(editor.shapes);
-  const numbers = pinNumbers(editor.shapes);
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const { shapes } = editor;
+  const labels = markLabels(shapes);
+  const numbers = pinNumbers(shapes);
+  const shown = !collapsible || open;
   return (
-    <section aria-label="Comments" className="flex flex-col gap-1.5">
-      <h3 className="m-0 text-xs font-medium text-muted-foreground">Comments</h3>
-      {pins.length === 0 ? (
-        <p className="m-0 text-sm text-muted-foreground">
-          Choose the comment tool, then {coarse ? "tap" : "click"} the image to pin a numbered
-          comment.
-        </p>
+    <section aria-label="Marks" className="flex flex-col gap-1.5">
+      {collapsible ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={listId}
+          onClick={() => setOpen((value) => !value)}
+          className="-mx-3 flex min-h-11 items-center gap-2 px-3 text-left text-xs font-medium text-muted-foreground"
+        >
+          <Icon name={open ? "ChevronDown" : "ChevronRight"} className="size-4" aria-hidden />
+          Marks{shapes.length ? ` (${shapes.length})` : ""}
+        </button>
       ) : (
-        <ol className="m-0 flex list-none flex-col gap-2 p-0">
-          {pins.map((pin) => (
-            <PinRow
-              key={pin.id}
-              editor={editor}
-              pin={pin}
-              number={numbers.get(pin.id) ?? 0}
-              selected={pin.id === editor.selected?.id}
-              edit={edit}
-            />
-          ))}
-        </ol>
+        <h3 className="m-0 text-xs font-medium text-muted-foreground">Marks</h3>
       )}
-      {editor.pinCount >= MAX_PINS ? (
-        <p className="m-0 text-xs text-muted-foreground">
-          That's the most comments one image can carry ({MAX_PINS}).
-        </p>
+      {shown ? (
+        <div id={listId} className="flex flex-col gap-1.5">
+          {shapes.length === 0 ? (
+            <p className="m-0 text-sm text-muted-foreground">
+              {coarse
+                ? "Choose a tool, then tap the image. Pinch to zoom in."
+                : "Choose a tool, then click the image, or focus the image and press Enter."}
+            </p>
+          ) : (
+            <ol className="m-0 flex list-none flex-col gap-2 p-0">
+              {shapes.map((shape) => (
+                <MarkRow
+                  key={shape.id}
+                  editor={editor}
+                  shape={shape}
+                  label={labels.get(shape.id) ?? ""}
+                  number={numbers.get(shape.id) ?? 0}
+                  selected={shape.id === editor.selected?.id}
+                  edit={edit}
+                />
+              ))}
+            </ol>
+          )}
+          {editor.pinCount >= MAX_PINS ? (
+            <p className="m-0 text-xs text-muted-foreground">
+              That's the most comments one image can carry ({MAX_PINS}).
+            </p>
+          ) : null}
+        </div>
       ) : null}
     </section>
   );
 }
 
-function PinRow({
+function MarkRow({
   editor,
-  pin,
+  shape,
+  label,
   number,
   selected,
   edit,
 }: {
   editor: Editor;
-  pin: PinShape;
+  shape: Shape;
+  label: string;
   number: number;
   selected: boolean;
   edit: EditInTextBox | null;
 }) {
-  // A pin selected on the image brings its row into view; the panel may be scrolled away from it.
+  // A mark selected on the image brings its row into view; the panel may be scrolled away from it.
   const row = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (selected) row.current?.scrollIntoView?.({ block: "nearest" });
   }, [selected]);
   return (
     <li ref={row} className="flex items-start gap-2" aria-current={selected || undefined}>
-      <PinBadge color={pin.color} number={number} selected={selected} />
+      {shape.kind === "pin" ? (
+        <PinBadge color={shape.color} number={number} selected={selected} />
+      ) : (
+        <span
+          aria-hidden
+          className={cn(
+            "mt-2 flex size-6 shrink-0 items-center justify-center rounded-full",
+            selected && "ring-2 ring-ring ring-offset-2 ring-offset-popover",
+          )}
+          style={{ color: COLOR_HEX[shape.color] }}
+        >
+          {shape.kind === "rect" ? (
+            <Icon name="Square" className="size-4" />
+          ) : (
+            <Glyph d={TEXT_GLYPH} />
+          )}
+        </span>
+      )}
       <div className="min-w-0 flex-1">
-        <ShapeField
-          editor={editor}
-          shape={pin}
-          number={number}
-          label={`Comment ${number}`}
-          value={pin.comment}
-          placeholder="Comment"
-          maxLength={MAX_COMMENT_LENGTH}
-          edit={edit}
-        />
+        {shape.kind === "rect" ? (
+          <Button
+            variant="ghost"
+            aria-pressed={selected}
+            className="w-full justify-start pointer-coarse:h-11"
+            onClick={() => {
+              editor.flush();
+              editor.select(shape.id);
+            }}
+          >
+            {label}
+          </Button>
+        ) : (
+          <ShapeField
+            editor={editor}
+            shape={shape}
+            number={number}
+            label={shape.kind === "pin" ? `Comment ${number}` : label}
+            value={shape.kind === "pin" ? shape.comment : shape.text}
+            placeholder={shape.kind === "pin" ? "Comment" : undefined}
+            maxLength={shape.kind === "pin" ? MAX_COMMENT_LENGTH : MAX_TEXT_LENGTH}
+            edit={edit}
+          />
+        )}
       </div>
       <Button
         variant="ghost"
         size="icon"
         className="shrink-0 pointer-coarse:size-11"
-        aria-label={`Delete comment ${number}`}
-        onClick={() => editor.remove(pin.id)}
+        aria-label={`Delete ${shape.kind === "pin" ? `comment ${number}` : label.toLowerCase()}`}
+        onClick={() => editor.remove(shape.id)}
       >
         <Icon name="Trash2" aria-hidden />
       </Button>

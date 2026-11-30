@@ -233,6 +233,11 @@ function seedThreadPage() {
   window.history.pushState({ key: "thread", idx: 1 }, "", "/thread");
 }
 const tool = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+/** On a phone, opens the marks list the sheet folds away. */
+function showMarks() {
+  const toggle = screen.queryByRole("button", { name: /^Marks/, expanded: false });
+  if (toggle) fireEvent.click(toggle);
+}
 /**
  * Checks focus is on `element`. A failed `expect` prints the elements it compares, and from them
  * the editor's whole canvas scene, which takes seconds per failed poll; this prints a name instead.
@@ -420,6 +425,42 @@ test("two fingers zoom and pan; the first finger's mark is dropped, and taps lan
   fireEvent.wheel(stage, { ctrlKey: true, deltaY: -200, clientX: 0, clientY: 0 });
   expect(layer().scaleX()).toBeCloseTo(Math.E);
   expect(layer().x()).toBe(0);
+});
+
+test("the panel lists every mark; a rectangle is selected from its row and moved by keys", async () => {
+  render();
+  const stage = (await openImage()) as HTMLElement;
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
+  tool("Text");
+  // Clear of the selected rectangle's handles.
+  await press(stage, { x: 85, y: 30 });
+  const list = within(screen.getByRole("region", { name: "Marks" }));
+  expect(list.getByRole("textbox", { name: "Text 1" })).toHaveProperty("value", "Text");
+  const rectangle = list.getByRole("button", { name: "Rectangle 1" });
+  fireEvent.click(rectangle);
+  expect(rectangle.getAttribute("aria-pressed")).toBe("true");
+  stage.focus();
+  fireEvent.keyDown(stage, { key: "ArrowRight" });
+  expect(marks()[0]!.x()).toBe(11);
+  fireEvent.click(list.getByRole("button", { name: "Delete rectangle 1" }));
+  expect(marks()).toHaveLength(1);
+  expect(screen.getByRole("status").textContent).toBe("Rectangle 1 removed");
+});
+
+test("on a phone the sheet folds the marks away under one row", async () => {
+  coarse = true;
+  render();
+  const stage = await openImage();
+  tool("Numbered comment");
+  await press(stage, { x: 20, y: 20 });
+  done();
+  const toggle = screen.getByRole("button", { name: "Marks (1)" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("textbox", { name: "Comment 1" })).toBeNull();
+  // The prompt stays in view however many marks there are.
+  expect(screen.getByRole("textbox", { name: "Prompt" })).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(screen.getByRole("textbox", { name: "Comment 1" })).toBeTruthy();
 });
 
 test("Cancel discards without writing anything", async () => {
@@ -776,6 +817,7 @@ test("on a phone, a new pin opens the text box; Done saves the comment as one st
     focus.restore();
   }
   expect(textBox()).toBeNull();
+  showMarks();
   const comment = screen.getByRole("textbox", { name: "Comment 1" });
   expect(comment).toHaveProperty("value", "Button is cut off");
   // The sheet's field only shows the text, so no keyboard rises over the image.
@@ -805,6 +847,7 @@ test("on a phone, tapping a field opens it; Cancel, Escape and back discard only
   const first = await screen.findByRole("dialog", { name: "Edit Comment 1" });
   fireEvent.change(first.querySelector("textarea")!, { target: { value: "Kept" } });
   fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
+  showMarks();
   const comment = screen.getByRole("textbox", { name: "Comment 1" });
 
   const discardWith = async (discard: () => void) => {
@@ -882,6 +925,7 @@ test("with a mouse, fields stay editable in place and no text box opens", async 
   const stage = await openImage();
   tool("Numbered comment");
   await press(stage, { x: 20, y: 20 });
+  showMarks();
   const comment = screen.getByRole("textbox", { name: "Comment 1" });
   expect(comment).toHaveProperty("readOnly", false);
   fireEvent.click(comment);
@@ -973,6 +1017,7 @@ test("on a phone, fields say they open the editor, and open from the keyboard to
   await press(stage, { x: 20, y: 20 });
   expect(within(textBox()!).getByRole("textbox")).toHaveProperty("maxLength", 500);
   done();
+  showMarks();
   const comment = screen.getByRole("textbox", { name: "Comment 1" });
   const prompt = screen.getByRole("textbox", { name: "Prompt" });
   for (const field of [comment, prompt]) {

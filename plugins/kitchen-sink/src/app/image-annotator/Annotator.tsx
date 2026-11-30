@@ -237,6 +237,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
           prompt={prompt}
           onPromptChange={setPrompt}
           edit={textBox.edit}
+          collapsible={phone && !floating}
         />
         {footer}
       </>
