@@ -58,6 +58,8 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   };
 
   let coarsePointer = true;
+  // Reduced by default: most flows here assert end states, not animation.
+  let reducedMotion = true;
   const mediaListeners = new Map<string, Set<() => void>>();
   function setCoarsePointer(next: boolean) {
     coarsePointer = next;
@@ -65,7 +67,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   }
   dom.window.matchMedia = (query) => ({
     get matches() {
-      if (query === "(prefers-reduced-motion: reduce)") return true;
+      if (query === "(prefers-reduced-motion: reduce)") return reducedMotion;
       if (query === "(pointer: coarse)") return coarsePointer;
       return false;
     },
@@ -254,6 +256,9 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   const { ThreadInbox } = await import("../components/inbox/thread-inbox.tsx");
   const { openNewCaptain } = await import("../lib/sidebar-actions-bridge.ts");
   const { IOS_LONG_PRESS_MS } = await import("../hooks/use-ios-long-press.ts");
+  const { labelRevealDelayMs, SWIPE_LABEL_FADE_MS, SWIPE_SETTLE_MS } =
+    await import("../lib/swipe-settle.ts");
+  const { SIDEBAR_REFRESH_MAX_WAIT_MS } = await import("../hooks/use-sidebar-refresh.ts");
 
   function makeThread(
     id: string,
@@ -439,6 +444,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   afterEach(() => {
     cleanup();
     setCoarsePointer(true);
+    reducedMotion = true;
     delete (window as { bb?: unknown }).bb;
   });
 
@@ -572,6 +578,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     }
 
     it("keeps the archive colour while an overscrolled release settles back to open", async () => {
+      reducedMotion = false;
       const host = makeHost([makeThread("t1")]);
       const view = mountInbox(host, true);
       const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
@@ -592,6 +599,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     });
 
     it("keeps the archive colour while a full-swipe release slides the row home", async () => {
+      reducedMotion = false;
       const host = makeHost([makeThread("t1")]);
       const view = mountInbox(host, true);
       const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
@@ -612,7 +620,8 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       assert.equal(swipeParts(row).backdrop, null);
     });
 
-    it("shows a covered tile's label only once the row has settled open", async () => {
+    it("fades each covered label in once the settle slide uncovers its tile", () => {
+      reducedMotion = false;
       const host = makeHost([makeThread("t1")]);
       const view = mountInbox(host, true);
       const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
@@ -622,12 +631,121 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
         dispatchTouch(row, "touchmove", 130, 20);
       });
       assert.deepEqual(swipeParts(row).labels(), ["1", "0", "0"]);
+      const fading = () =>
+        Array.from(row.querySelectorAll("[data-gtd-swipe-tile-inner]")).map((node) =>
+          node.hasAttribute("data-gtd-swipe-label-fade"),
+        );
+      // The row slides from 100px to the 192px it opens to.
+      const pin = labelRevealDelayMs(1, 100, 192, 192)!;
+      const read = labelRevealDelayMs(2, 100, 192, 192)!;
+      assert.ok(pin > 0 && pin < read, `Pin at ${pin}ms, Read at ${read}ms`);
+      assert.ok(
+        read + SWIPE_LABEL_FADE_MS <= SWIPE_SETTLE_MS,
+        "Read's fade ends within the settle",
+      );
+      jest.useFakeTimers();
+      try {
+        act(() => {
+          dispatchTouch(row, "touchend", 130, 20);
+        });
+        assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
+        assert.deepEqual(swipeParts(row).labels(), ["1", "0", "0"]);
+        act(() => {
+          jest.advanceTimersByTime(pin - 1);
+        });
+        assert.deepEqual(swipeParts(row).labels(), ["1", "0", "0"], "Pin is still covered");
+        act(() => {
+          jest.advanceTimersByTime(1);
+        });
+        assert.deepEqual(swipeParts(row).labels(), ["1", "1", "0"]);
+        assert.deepEqual(fading(), [false, true, false]);
+        act(() => {
+          jest.advanceTimersByTime(read - pin - 1);
+        });
+        assert.deepEqual(swipeParts(row).labels(), ["1", "1", "0"], "Read is still covered");
+        act(() => {
+          jest.advanceTimersByTime(1);
+        });
+        assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
+        assert.deepEqual(fading(), [false, true, true]);
+        act(() => {
+          jest.advanceTimersByTime(SWIPE_SETTLE_MS);
+        });
+        assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
+        // The settle's end leaves the fades running.
+        assert.deepEqual(fading(), [false, true, true]);
+        act(() => {
+          dispatchTouch(row, "touchstart", 200, 20);
+          dispatchTouch(row, "touchmove", 150, 20);
+        });
+        assert.deepEqual(fading(), [false, false, false], "a drag sets labels at once");
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    // A flick can end before React mounts the tray: its labels then start
+    // hidden and rise on the settle's schedule, not at the target at once.
+    it("raises the labels of a tray that mounts mid-settle on the same schedule", () => {
+      reducedMotion = false;
+      const host = makeHost([makeThread("t1")]);
+      const view = mountInbox(host, true);
+      const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+      const pin = labelRevealDelayMs(1, 100, 192, 192)!;
+      const read = labelRevealDelayMs(2, 100, 192, 192)!;
+      jest.useFakeTimers();
+      try {
+        act(() => {
+          dispatchTouch(row, "touchstart", 20, 20);
+          dispatchTouch(row, "touchmove", 130, 20);
+          dispatchTouch(row, "touchend", 130, 20);
+        });
+        assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
+        assert.deepEqual(swipeParts(row).labels(), ["0", "0", "0"]);
+        act(() => {
+          jest.advanceTimersByTime(0);
+        });
+        assert.deepEqual(swipeParts(row).labels(), ["1", "0", "0"], "Archive is already uncovered");
+        act(() => {
+          jest.advanceTimersByTime(pin);
+        });
+        assert.deepEqual(swipeParts(row).labels(), ["1", "1", "0"]);
+        act(() => {
+          jest.advanceTimersByTime(read - pin);
+        });
+        assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("shows every uncovered label as the row settles under reduced motion", () => {
+      const host = makeHost([makeThread("t1")]);
+      const view = mountInbox(host, true);
+      const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+      act(() => {
+        dispatchTouch(row, "touchstart", 20, 20);
+        dispatchTouch(row, "touchmove", 130, 20);
+      });
+      assert.deepEqual(swipeParts(row).labels(), ["1", "0", "0"]);
       act(() => {
         dispatchTouch(row, "touchend", 130, 20);
       });
       assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
-      assert.deepEqual(swipeParts(row).labels(), ["1", "0", "0"]);
-      await waitPastSettle();
+      assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
+    });
+
+    it("drops the archive colour at once when an overscrolled release settles under reduced motion", () => {
+      const host = makeHost([makeThread("t1")]);
+      const view = mountInbox(host, true);
+      const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
+      act(() => {
+        dispatchTouch(row, "touchstart", 20, 20);
+        dispatchTouch(row, "touchmove", 240, 20);
+        dispatchTouch(row, "touchend", 240, 20);
+      });
+      assert.equal(row.getAttribute("data-gtd-swipe-state"), "open");
+      assert.equal(swipeParts(row).backdrop?.style.opacity, "0");
       assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
     });
 
@@ -729,16 +847,59 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
         });
         assert.equal(host.calls.captainRefetch, 1);
         await act(async () => {
-          jest.advanceTimersByTime(9_000);
+          jest.advanceTimersByTime(SIDEBAR_REFRESH_MAX_WAIT_MS - 1);
         });
         assert.equal(scroller.getAttribute("data-gtd-pull-state"), "refreshing");
         await act(async () => {
-          jest.advanceTimersByTime(1_500);
+          jest.advanceTimersByTime(1);
         });
+        // The indicator's settle transition, then idle.
         await act(async () => {
-          jest.advanceTimersByTime(500);
+          jest.runOnlyPendingTimers();
         });
         assert.equal(scroller.getAttribute("data-gtd-pull-state"), "idle");
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("closes the pull spinner after 10s when gtd-sidebar's own reads never land", async () => {
+      const listeners = new Set<() => void>();
+      const host = makeHost([makeThread("t1")]);
+      host.rpcRefreshing = {
+        current: false,
+        listeners,
+        set(value: boolean) {
+          this.current = value;
+          for (const listener of listeners) listener();
+        },
+      };
+      const view = mountInbox(host, true);
+      const scroller = view.container.querySelector(
+        "[data-gtd-thread-scroll='compact']",
+      ) as HTMLElement;
+      scroller.scrollTop = 0;
+
+      jest.useFakeTimers();
+      try {
+        act(() => {
+          dispatchTouch(scroller, "touchstart", 120, 40);
+          dispatchTouch(scroller, "touchmove", 120, 220);
+          dispatchTouch(scroller, "touchend", 120, 220);
+        });
+        assert.equal(host.rpcRefreshing.current, true);
+        await act(async () => {
+          jest.advanceTimersByTime(SIDEBAR_REFRESH_MAX_WAIT_MS - 1);
+        });
+        assert.equal(scroller.getAttribute("data-gtd-pull-state"), "refreshing");
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+        });
+        await act(async () => {
+          jest.runOnlyPendingTimers();
+        });
+        assert.equal(scroller.getAttribute("data-gtd-pull-state"), "idle");
+        assert.equal(host.rpcRefreshing.current, true, "the read is still pending");
       } finally {
         jest.useRealTimers();
       }

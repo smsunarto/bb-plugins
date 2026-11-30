@@ -1778,7 +1778,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(rowIds(view.slot), ["root", "child", "grandchild", "sibling"]);
       assert.equal((host.actions.open as ReturnType<typeof actions>["open"]).mock.calls.length, 0);
     });
+  });
 
+  describe("project groups", () => {
     it("groups roots by project and keeps a cross-project child under its parent", () => {
       const host = hostState([
         thread("root"),
@@ -2219,7 +2221,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     );
   });
 
-  describe("committed row commands", () => {
+  describe("machine colors", () => {
     function globeColors(view: ReturnType<typeof mount>, hostIds: readonly string[]) {
       return waitFor(() => {
         const globes = hostIds.map((id) =>
@@ -2303,7 +2305,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       );
       assert.equal(server, machineColors(["host-g"])("host-g"));
     });
+  });
 
+  describe("committed row commands", () => {
     it("draws no toolbar filters and lets plugin settings hide groups", async () => {
       const host = hostState([
         thread("studio", { host: { id: "host-a", name: "Studio" } }),
@@ -2762,7 +2766,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         }
       },
     );
+  });
 
+  describe("row menus and rename", () => {
     it("opens the one menu for whichever row asked last, and marks that row", async () => {
       const currentActions = actions();
       const view = mount(
@@ -3175,6 +3181,38 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           .getAttribute("data-sidebar-windowed-nav")!
           .startsWith(`${all[mounted.length]}:one `),
       );
+    });
+
+    it("sizes unmounted compact rows for the pointer: 44px under a finger, 40px under a mouse", () => {
+      layout.viewport = 200;
+      layout.rowHeight = 44;
+      const base = dom.window.matchMedia;
+      try {
+        for (const [coarse, size] of [
+          [true, 48],
+          [false, 44],
+        ] as const) {
+          dom.window.matchMedia = (query) => ({
+            ...base(query),
+            matches: query === "(pointer: coarse)" ? coarse : base(query).matches,
+          });
+          const view = mount(hostState(threads), { isCompactViewport: true });
+          const mounted = rowIds(view.slot);
+          assert.ok(mounted.length < 20, `mounted ${mounted.length} rows`);
+          const placeholder = view.slot.container.querySelector<HTMLElement>(
+            "[data-sidebar-windowed-nav]",
+          )!;
+          // Each unmounted row stands in at its estimate plus the 4px gap.
+          assert.equal(
+            placeholder.style.height,
+            `${(40 - mounted.length) * size}px`,
+            `coarse ${coarse}`,
+          );
+          cleanup();
+        }
+      } finally {
+        dom.window.matchMedia = base;
+      }
     });
 
     it("keeps following rows mounted through a rapid close and reopen of a large group", async () => {

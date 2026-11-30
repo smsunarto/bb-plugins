@@ -12,6 +12,7 @@ import {
 import { cn } from "@bb-plugins/ui/utils";
 import { Icon } from "@bb-plugins/ui/icon";
 import { haptic } from "@bb-plugins/ui/lib/native-shell";
+import { getMediaQuerySnapshot, REDUCED_MOTION_QUERY } from "@bb-plugins/ui/hooks/use-media-query";
 import {
   beginSwipeDrag,
   computeSwipeBounds,
@@ -20,6 +21,7 @@ import {
   SWIPE_TILE_WIDTH_PX,
   type SwipeDragState,
 } from "../../lib/swipe-gesture";
+import { labelRevealDelayMs, SWIPE_SETTLE_MS, tileLabelOpacity } from "../../lib/swipe-settle";
 
 export type SwipeActionTone = "destructive" | "primary" | "info";
 export type SwipeActionIcon = "Archive" | "Mail" | "MailOpen" | "Pin" | "PinOff";
@@ -43,11 +45,6 @@ const TONE_CLASS: Readonly<Record<SwipeActionTone, string>> = {
 
 /** How long a trailing synthetic click is swallowed after a swipe or dismiss tap. */
 const SWIPE_CLICK_SUPPRESS_MS = 320;
-/** Matches `.gtd-swipe-content` settle duration plus a small margin. */
-const SWIPE_SETTLE_MS = 250;
-/** Minimum uncovered width before a tile's label fades in (prevents mid-drag clipping). */
-const TILE_LABEL_FADE_START_PX = 52;
-const TILE_LABEL_FADE_END_PX = 62;
 
 type SwipeRowPhase = "closed" | "dragging" | "armed" | "open";
 
@@ -57,6 +54,7 @@ type SwipeRowPhase = "closed" | "dragging" | "armed" | "open";
  * - `hold`: while a settle animates, keep the backdrop's colour as it was and
  *   show no label the target would hide or the row still covers, so the
  *   colour never drops out and a label never clips under the sliding row.
+ *   Each covered label then fades in once the slide uncovers its tile.
  */
 type FadeMode = "follow" | "hold";
 
@@ -66,17 +64,6 @@ interface SwipeVisualState {
 }
 
 const RESTING_VISUAL: SwipeVisualState = { phase: "closed", animating: false };
-
-/** Label opacity for the tile at `index` when the row sits at `offset`. */
-function tileLabelOpacity(index: number, offset: number, revealWidth: number): number {
-  const uncovered =
-    offset >= revealWidth ? SWIPE_TILE_WIDTH_PX : offset - index * SWIPE_TILE_WIDTH_PX;
-  if (uncovered <= TILE_LABEL_FADE_START_PX) return 0;
-  if (uncovered >= TILE_LABEL_FADE_END_PX) return 1;
-  const opacity =
-    (uncovered - TILE_LABEL_FADE_START_PX) / (TILE_LABEL_FADE_END_PX - TILE_LABEL_FADE_START_PX);
-  return Math.round(opacity * 100) / 100;
-}
 
 /**
  * Writes an inline opacity only when it changes. Opacity reads back as written,
@@ -481,6 +468,8 @@ export function SwipeableThreadRow({
   const armedRef = useRef(false);
   const revealWidthRef = useRef(actions.length * SWIPE_TILE_WIDTH_PX);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settleRef = useRef<{ from: number; startedAt: number } | null>(null);
+  const labelTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const tileInnersRef = useRef<{ tray: HTMLElement; nodes: HTMLElement[] } | null>(null);
 
   const latestRef = useRef({ actions, disabled });
@@ -489,12 +478,18 @@ export function SwipeableThreadRow({
     revealWidthRef.current = actions.length * SWIPE_TILE_WIDTH_PX;
   });
 
+  const clearLabelTimers = useCallback(() => {
+    for (const timer of labelTimersRef.current) clearTimeout(timer);
+    labelTimersRef.current = [];
+  }, []);
+
   const clearSettleTimer = useCallback(() => {
+    clearLabelTimers();
     if (settleTimerRef.current !== null) {
       clearTimeout(settleTimerRef.current);
       settleTimerRef.current = null;
     }
-  }, []);
+  }, [clearLabelTimers]);
 
   /** The tray's label nodes, queried again only when the tray or its tiles remount. */
   const getTileInners = useCallback((tray: HTMLElement): readonly HTMLElement[] => {
@@ -541,9 +536,7 @@ export function SwipeableThreadRow({
         for (let i = 0; i < tileInners.length; i++) {
           const node = tileInners[i]!;
           let opacity = tileLabelOpacity(i, offset, revealWidth);
-          if (fades === "hold" && node.style.opacity !== "") {
-            opacity = Math.min(opacity, Number(node.style.opacity));
-          }
+          if (fades === "hold") opacity = Math.min(opacity, Number(node.style.opacity || 0));
           writeOpacity(node, String(opacity));
         }
       }
@@ -553,6 +546,42 @@ export function SwipeableThreadRow({
       }
     },
     [getTileInners],
+  );
+
+  /** Ends label fades, so a drag or a new settle sets labels at once. */
+  const stopLabelFades = useCallback(() => {
+    if (trayRef.current === null) return;
+    for (const node of getTileInners(trayRef.current)) {
+      node.removeAttribute("data-gtd-swipe-label-fade");
+    }
+  }, [getTileInners]);
+
+  /**
+   * During a settle from `from` to the current offset, fades each label `hold`
+   * kept down in once the slide uncovers its tile, `elapsed` ms in.
+   */
+  const raiseLabels = useCallback(
+    (from: number, elapsed: number) => {
+      clearLabelTimers();
+      if (trayRef.current === null) return;
+      const to = offsetRef.current;
+      const revealWidth = revealWidthRef.current;
+      getTileInners(trayRef.current).forEach((node, index) => {
+        const opacity = tileLabelOpacity(index, to, revealWidth);
+        if (opacity <= Number(node.style.opacity || 0)) return;
+        const delay = labelRevealDelayMs(index, from, to, revealWidth);
+        if (delay === null) return;
+        const timer = setTimeout(
+          () => {
+            node.setAttribute("data-gtd-swipe-label-fade", "");
+            writeOpacity(node, String(opacity));
+          },
+          Math.max(0, delay - elapsed),
+        );
+        labelTimersRef.current.push(timer);
+      });
+    },
+    [clearLabelTimers, getTileInners],
   );
 
   const clearTransforms = useCallback(() => {
@@ -577,6 +606,7 @@ export function SwipeableThreadRow({
       getOffset: () => offsetRef.current,
       applyOffset: (offset, revealWidth, armed) => {
         clearSettleTimer();
+        stopLabelFades();
         applyTransforms(offset, revealWidth, armed, "follow");
       },
       setDragging: (armed) => {
@@ -597,8 +627,15 @@ export function SwipeableThreadRow({
           );
           return;
         }
+        const from = offsetRef.current;
         clearSettleTimer();
-        applyTransforms(targetOffset, revealWidth, false, "hold");
+        stopLabelFades();
+        // app.css drops the slide under reduced motion, so the row is already
+        // at its target: show the settle's end values now.
+        const reduceMotion = getMediaQuerySnapshot(REDUCED_MOTION_QUERY);
+        applyTransforms(targetOffset, revealWidth, false, reduceMotion ? "follow" : "hold");
+        settleRef.current = { from, startedAt: performance.now() };
+        if (!reduceMotion) raiseLabels(from, 0);
         const nextPhase: SwipeRowPhase = targetOffset > 0 ? "open" : "closed";
         setVisual({ phase: nextPhase, animating: true });
         settleTimerRef.current = setTimeout(() => {
@@ -623,7 +660,15 @@ export function SwipeableThreadRow({
       clearSettleTimer();
       unregister();
     };
-  }, [controller, threadId, applyTransforms, clearTransforms, clearSettleTimer]);
+  }, [
+    controller,
+    threadId,
+    applyTransforms,
+    clearTransforms,
+    clearSettleTimer,
+    stopLabelFades,
+    raiseLabels,
+  ]);
 
   // Reset immediately if swipe disables mid-gesture (rename or long-press sheet opens).
   useEffect(() => {
@@ -645,15 +690,23 @@ export function SwipeableThreadRow({
   // Sync transforms onto newly mounted tray/armed-badge elements before paint
   // without reading offsetRef during render.
   useLayoutEffect(() => {
-    if (showSurface || isArmed) {
-      applyTransforms(
-        offsetRef.current,
-        revealWidthRef.current,
-        armedRef.current || isArmed,
-        settleTimerRef.current === null ? "follow" : "hold",
-      );
+    if (!showSurface && !isArmed) return;
+    // Under reduced motion a settle shows its end values from the start.
+    const settling =
+      settleTimerRef.current !== null && !getMediaQuerySnapshot(REDUCED_MOTION_QUERY);
+    applyTransforms(
+      offsetRef.current,
+      revealWidthRef.current,
+      armedRef.current || isArmed,
+      settling ? "hold" : "follow",
+    );
+    // A tray that mounts mid-settle, as after a quick flick, raises its
+    // labels on the same schedule.
+    const settle = settleRef.current;
+    if (settling && settle !== null) {
+      raiseLabels(settle.from, performance.now() - settle.startedAt);
     }
-  }, [showSurface, isArmed, applyTransforms]);
+  }, [showSurface, isArmed, applyTransforms, raiseLabels]);
 
   return (
     <div
