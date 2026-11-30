@@ -22,7 +22,7 @@ function CardTitle({ title, nested }: { title: string | null; nested: boolean })
     <h3
       className={cn(
         "m-0 text-balance text-foreground",
-        nested ? "text-sm font-medium leading-5" : "text-[15px] font-semibold leading-6 tracking-[-0.01em]",
+        nested ? "text-sm font-medium leading-5" : "text-[17px] font-semibold leading-6 tracking-[-0.01em]",
       )}
     >
       {title}

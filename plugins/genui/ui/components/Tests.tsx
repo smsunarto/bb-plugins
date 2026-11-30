@@ -617,7 +617,7 @@ function Summary({ run, title }: { run: TestRun; title: string | null }) {
       <div className="flex min-w-0 items-start gap-2">
         <StatusMark status={failed > 0 ? "failed" : passed > 0 ? "passed" : "skipped"} className="mt-[3px] size-4" />
         <div className="flex min-w-0 flex-1 flex-col">
-          <h3 className="m-0 text-balance text-[15px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
+          <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
             {title ?? verdict}
           </h3>
           {title === null ? null : <span className="text-xs leading-5 text-muted-foreground">{verdict}</span>}
@@ -687,7 +687,7 @@ export function Tests({ props }: { props: Props }) {
   const body =
     run.tests.length === 0 ? (
       <div className="flex min-w-0 flex-col gap-1">
-        <h3 className="m-0 text-[15px] font-semibold leading-6 text-foreground">{title ?? "Tests"}</h3>
+        <h3 className="m-0 text-[17px] font-semibold leading-6 text-foreground">{title ?? "Tests"}</h3>
         <p className="m-0 text-xs leading-5 text-muted-foreground">No tests ran.</p>
       </div>
     ) : (

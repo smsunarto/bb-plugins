@@ -104,7 +104,7 @@ function Frame({ label, children }: { label: string; children: ReactNode }) {
 function Heading({ title, meta }: { title: string; meta: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col">
-      <h3 className="m-0 text-balance text-[15px] font-semibold leading-6 tracking-[-0.01em] text-foreground">{title}</h3>
+      <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">{title}</h3>
       {meta === null ? null : <p className="m-0 text-xs leading-5 text-muted-foreground">{meta}</p>}
     </div>
   );

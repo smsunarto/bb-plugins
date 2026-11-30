@@ -164,7 +164,7 @@ function ComponentSection({
 }) {
   return (
     <section data-gallery-component={name} className="flex flex-col gap-1">
-      {titled ? <h3 className="text-sm font-medium text-foreground">{name}</h3> : null}
+      {titled ? <h3 className="m-0 text-lg font-semibold text-foreground">{name}</h3> : null}
       {files.length === 0 ? <Notice>No example yet.</Notice> : null}
       <div className="flex flex-col gap-5">
         {files.map((file) => (

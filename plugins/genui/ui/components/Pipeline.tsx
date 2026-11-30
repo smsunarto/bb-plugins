@@ -537,7 +537,7 @@ function Header({ run }: { run: PipelineRun }) {
     <div ref={fade} className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 items-start gap-2">
         <StatusMark status={run.status} className="mt-[3px] size-4" />
-        <h3 className="m-0 min-w-0 flex-1 text-balance text-[15px] font-semibold leading-6 tracking-[-0.01em] text-foreground [overflow-wrap:anywhere]">
+        <h3 className="m-0 min-w-0 flex-1 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground [overflow-wrap:anywhere]">
           {title}
         </h3>
         {run.url === null ? null : <OutLink url={run.url} label="Open the run" />}
