@@ -22,10 +22,11 @@ import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { recordCrewTasks } from "./owners.ts";
+import { pushReportUndeliverable, retryReports } from "./reports.ts";
 
 /**
- * The background check: one pass a minute while any Captain has live crew or
- * an answer still being retried, otherwise idle until a Captain gains a child.
+ * The background check: one pass a minute while any Captain has live crew, or
+ * an answer or report wake still being retried, otherwise idle until a Captain gains a child.
  * A pass wakes a Captain once per stall, retries undelivered answers, tells
  * live Captain and crew threads about edits to their instruction files, and
  * sends the once-only pushes. Every once-only effect is claimed in `notices`
@@ -122,6 +123,10 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
 
   async function runPass(signal: AbortSignal | undefined): Promise<PassResult> {
     signal?.throwIfAborted();
+    // Retry the wakes of `bb captain report` reports a send missed. A report
+    // that turns undeliverable pushes from its settle, whatever its crew is doing.
+    await retryReports(deps, signal);
+    signal?.throwIfAborted();
     const captains = deps.store
       .liveCaptains()
       .map(({ archivedAt: _archived, ...captain }) => captain);
@@ -161,6 +166,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
       deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0 ||
+      deps.store.owesReports() ||
       deps.issues.owesMirrors() ||
       deps.issues.owesCarries();
     return { busy, skipped };
@@ -572,13 +578,16 @@ async function pushUndeliverable(
     signal.throwIfAborted();
     const comment = row.lastNotifyingComment;
     if (comment?.delivery.state !== "undeliverable") continue;
-    if (!deps.store.claimNotice(NOTICE.undeliverablePush(comment.id), now)) continue;
-    const warning = await sendPush(deps.bb, {
-      title: `Report not delivered: ${row.task.key}`,
-      body: `${captain.name} Captain · ${row.threadId} · ${comment.delivery.reason ?? "unknown"}`,
-      threadId: captain.threadId,
-    });
-    if (warning !== null) deps.bb.log.warn(warning);
+    await pushReportUndeliverable(
+      { ...deps, now: () => now },
+      {
+        commentId: comment.id,
+        taskKey: row.task.key,
+        threadId: row.threadId,
+        captainId: captain.threadId,
+      },
+      comment.delivery.reason ?? "unknown",
+    );
   }
 }
 

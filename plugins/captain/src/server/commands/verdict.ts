@@ -1,7 +1,7 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import {
   ASK_TEXT_MAX,
-  captainComment,
+  captainCommentOnce,
   FULL_SHA,
   openAsk,
   shipBlockers,
@@ -93,22 +93,6 @@ async function moveToInReview(
   }
 }
 
-async function postReasonOnce(
-  deps: CommandDeps,
-  captain: Captain,
-  task: TrackerTask,
-  body: string,
-): Promise<string | null> {
-  const author = `${captain.name} Captain`;
-  const posted = await deps.tracker
-    .listComments(task.id)
-    .then((comments) => comments.some((c) => c.body === body && c.authorName === author))
-    .catch(() => false);
-  if (posted) return null;
-  const warning = await captainComment(deps, captain, task.id, body);
-  return warning === null ? null : `warning: ${warning}`;
-}
-
 async function prepareShipAsk(
   deps: CommandDeps,
   captain: Captain,
@@ -161,7 +145,7 @@ async function applyVerdict(
   }
   if (reason !== null) {
     const body = `Verdict: ${field} ${value}${head === null ? "" : ` at ${head}`}. ${reason}`;
-    const commentNote = await postReasonOnce(deps, captain, task, body);
+    const commentNote = await captainCommentOnce(deps, captain, task.id, body);
     if (commentNote !== null) notes.push(commentNote);
   }
   const items: Item[] = [

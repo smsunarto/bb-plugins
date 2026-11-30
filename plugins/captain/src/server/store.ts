@@ -313,6 +313,21 @@ export const MIGRATIONS: readonly string[] = [
    WHERE carried_at IS NULL`,
   `INSERT INTO issue_verdicts_carried (task_id, task_key)
    SELECT task_id, MIN(task_key) FROM task_owners GROUP BY task_id`,
+  // Reports posted with `bb captain report`, whose wake Captain sends itself:
+  // `wake_text` is the line it sends to `captain_id`, set only on these rows,
+  // so a report carried from Tasks, which Tasks wakes for, is never sent
+  // twice. `next_attempt_at` is when
+  // the next send may be claimed: the post time at first, then each claim's
+  // backoff, null once the wake settles. `delivery_attempts` counts finished
+  // sends, so a send cut off by a reload is not counted.
+  "ALTER TABLE crew_reports ADD COLUMN captain_id TEXT",
+  "ALTER TABLE crew_reports ADD COLUMN wake_text TEXT",
+  "ALTER TABLE crew_reports ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE crew_reports ADD COLUMN next_attempt_at INTEGER",
+  // Wakes Captain still owes, by when the next send may go; only owed wakes
+  // carry a `next_attempt_at`. A task's reports in post order, as `task show` lists them.
+  "CREATE INDEX crew_reports_due ON crew_reports (next_attempt_at, id)",
+  "CREATE INDEX crew_reports_by_task ON crew_reports (task_id, created_at, id)",
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);
@@ -507,6 +522,26 @@ export type CrewReportInput = Pick<
   "threadId" | "taskId" | "taskKey" | "createdAt" | "notify" | "delivery"
 > & { commentId: string };
 
+/** A report posted with `bb captain report` or `bb captain milestone`. */
+export type PostedReportInput = {
+  threadId: string;
+  taskId: string;
+  taskKey: string;
+  commentId: string;
+  firstLine: string;
+  createdAt: number;
+  /** For a notifying report: the Captain it wakes and the line it sends. Null for a milestone. */
+  wake: { captainId: string; text: string } | null;
+};
+
+/** A notifying report whose wake Captain sends, with its send count so far. */
+export type OwnedReport = CrewReport & {
+  captainId: string;
+  wakeText: string;
+  attempts: number;
+  nextAttemptAt: number | null;
+};
+
 /** Delivery states that never change again, so a late read must not move them back. */
 export const FINAL_DELIVERY: ReadonlySet<string> = new Set(["delivered", "undeliverable"]);
 
@@ -694,6 +729,10 @@ type CrewReportRecord = {
   created_at: number;
   delivery_state: string | null;
   delivery_reason: string | null;
+  captain_id: string | null;
+  wake_text: string | null;
+  delivery_attempts: number;
+  next_attempt_at: number | null;
 };
 
 /** Ids as one JSON parameter for `IN (SELECT value FROM json_each(?))`: one statement for any count. */
@@ -762,6 +801,18 @@ function toCrewReport(row: CrewReportRecord): CrewReport {
             state: row.delivery_state,
             ...(row.delivery_reason === null ? {} : { reason: row.delivery_reason }),
           },
+  };
+}
+
+/** A report row as an owned report when Captain sends its wake, else null. */
+function toOwnedReport(row: CrewReportRecord): OwnedReport | null {
+  if (row.wake_text === null || row.captain_id === null) return null;
+  return {
+    ...toCrewReport(row),
+    captainId: row.captain_id,
+    wakeText: row.wake_text,
+    attempts: row.delivery_attempts,
+    nextAttemptAt: row.next_attempt_at,
   };
 }
 
@@ -888,6 +939,135 @@ function prepareIssueStatements(db: Database) {
 
 export type Store = ReturnType<typeof openStore>;
 
+/** Statements for reports posted with `bb captain report` and `milestone`. */
+function prepareReportStatements(db: Database) {
+  return {
+    post: db.prepare<
+      [
+        string,
+        string,
+        string,
+        string,
+        string,
+        number,
+        number,
+        string | null,
+        number | null,
+        string | null,
+        string | null,
+        number | null,
+      ],
+      CrewReportRecord
+    >(
+      `INSERT INTO crew_reports (thread_id, task_id, task_key, comment_id, first_line, notify,
+         created_at, delivery_state, delivery_updated_at, captain_id, wake_text, next_attempt_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+    ),
+    byId: db.prepare<[number], CrewReportRecord>("SELECT * FROM crew_reports WHERE id = ?"),
+    ofTask: db.prepare<[string], CrewReportRecord>(
+      "SELECT * FROM crew_reports WHERE task_id = ? ORDER BY created_at, id",
+    ),
+    due: db.prepare<[number, number], CrewReportRecord>(
+      `SELECT * FROM crew_reports
+       WHERE next_attempt_at <= ? AND wake_text IS NOT NULL AND delivery_state = 'pending'
+       ORDER BY next_attempt_at, id LIMIT ?`,
+    ),
+    owed: db.prepare<[], { id: number }>(
+      `SELECT id FROM crew_reports
+       WHERE next_attempt_at >= 0 AND wake_text IS NOT NULL AND delivery_state = 'pending'
+       ORDER BY next_attempt_at LIMIT 1`,
+    ),
+    claim: db.prepare(
+      `UPDATE crew_reports SET next_attempt_at = ?
+       WHERE id = ? AND delivery_attempts = ? AND next_attempt_at IS ?
+         AND delivery_state = 'pending' AND wake_text IS NOT NULL`,
+    ),
+    settle: db.prepare(
+      `UPDATE crew_reports SET delivery_state = ?, delivery_reason = ?, delivery_updated_at = ?,
+         delivery_attempts = delivery_attempts + ?,
+         next_attempt_at = CASE WHEN ? = 'pending' THEN next_attempt_at END
+       WHERE id = ? AND delivery_state = 'pending' AND wake_text IS NOT NULL`,
+    ),
+  };
+}
+
+const asReport = (row: CrewReportRecord): OwnedReport | CrewReport =>
+  toOwnedReport(row) ?? toCrewReport(row);
+
+/** The store's report methods, kept apart from `openStore` so it stays readable. */
+function reportMethods(report: ReturnType<typeof prepareReportStatements>) {
+  return {
+    /**
+     * Record a report Captain posted to the tracker. A notifying one starts
+     * `pending`, its first send due at once; a milestone has no delivery.
+     */
+    postReport(input: PostedReportInput): OwnedReport | CrewReport {
+      const { wake } = input;
+      const row = report.post.get(
+        input.threadId,
+        input.taskId,
+        input.taskKey,
+        input.commentId,
+        input.firstLine,
+        wake === null ? 0 : 1,
+        input.createdAt,
+        wake === null ? null : "pending",
+        wake === null ? null : input.createdAt,
+        wake?.captainId ?? null,
+        wake?.text ?? null,
+        wake === null ? null : input.createdAt,
+      );
+      if (row === undefined) throw new Error("crew report not stored");
+      return asReport(row);
+    },
+    /** One report by its row id, with its wake when Captain sends it. */
+    crewReport(id: number): OwnedReport | CrewReport | null {
+      const row = report.byId.get(id);
+      return row === undefined ? null : asReport(row);
+    },
+    /** Every report on record for this task, oldest first. */
+    reportsOfTask(taskId: string): CrewReport[] {
+      return report.ofTask.all(taskId).map(toCrewReport);
+    },
+    /** Reports whose Captain-sent wake is pending and due by `now`, the longest due first. */
+    dueReports(now: number, limit: number): OwnedReport[] {
+      return report.due.all(now, limit).flatMap((row) => toOwnedReport(row) ?? []);
+    },
+    /** Whether any Captain-sent wake is still pending. */
+    owesReports(): boolean {
+      return report.owed.get() !== undefined;
+    },
+    /**
+     * Claim the next send of a report's wake: set when the one after may go.
+     * False when another send claimed it first, so one send goes at a time.
+     */
+    claimReportAttempt(
+      claim: Pick<OwnedReport, "id" | "attempts" | "nextAttemptAt">,
+      nextAttemptAt: number,
+    ): boolean {
+      return (
+        report.claim.run(nextAttemptAt, claim.id, claim.attempts, claim.nextAttemptAt).changes > 0
+      );
+    },
+    /**
+     * Settle a pending Captain-sent wake after a send: `delivered`,
+     * `undeliverable` with its reason, or still `pending` with the send's
+     * error. `sent` counts the send toward the cap. A settled wake never moves again.
+     */
+    settleReport(
+      id: number,
+      delivery: { state: "delivered" | "undeliverable" | "pending"; reason?: string },
+      at: number,
+      sent: boolean,
+    ): boolean {
+      const { state } = delivery;
+      return (
+        report.settle.run(state, delivery.reason ?? null, at, sent ? 1 : 0, state, id).changes > 0
+      );
+    },
+  };
+}
+
 export function openStore(bb: Pick<BbPluginApi, "storage">) {
   const db: Database = bb.storage.database();
   bb.storage.migrate(db, migrationsFor(db));
@@ -978,6 +1158,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     };
   };
   const issue = prepareIssueStatements(db);
+  const reports = reportMethods(prepareReportStatements(db));
   const selectRoutine = db.prepare<[string], RoutineRecord>("SELECT * FROM routines WHERE id = ?");
   const toRoutine = (row: RoutineRecord): Routine => ({
     id: row.id,
@@ -1042,6 +1223,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
   });
 
   return {
+    ...reports,
     /** Every Captain not archived, oldest first. */
     liveCaptains(): CaptainRow[] {
       return db

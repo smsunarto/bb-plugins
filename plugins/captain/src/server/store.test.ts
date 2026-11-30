@@ -109,7 +109,9 @@ describe("Captain storage migration histories", () => {
     expect(taskOwners).toMatch(/^CREATE TABLE task_owners \(/u);
     expect(askBackfill).toMatch(/^UPDATE asks\b/u);
     expect(
-      issueTables.map((sql) => /^(?:CREATE (?:TABLE|INDEX)|INSERT INTO) (\w+)/u.exec(sql)?.[1]),
+      issueTables.map(
+        (sql) => /^(?:CREATE (?:TABLE|INDEX)|INSERT INTO|ALTER TABLE) (\w+)/u.exec(sql)?.[1],
+      ),
     ).toEqual([
       "issue_threads",
       "issue_threads_by_task",
@@ -122,6 +124,13 @@ describe("Captain storage migration histories", () => {
       "issue_verdicts_carried",
       "issue_verdicts_uncarried",
       "issue_verdicts_carried",
+      // `bb captain report` wakes: captain_id, wake_text, delivery_attempts, next_attempt_at.
+      "crew_reports",
+      "crew_reports",
+      "crew_reports",
+      "crew_reports",
+      "crew_reports_due",
+      "crew_reports_by_task",
     ]);
     expect(MIGRATIONS.slice(firstIssueSlot - 6, firstIssueSlot)).toEqual([
       askHead,

@@ -495,6 +495,8 @@ export async function captainHost(options: FakeOptions = {}) {
   const permissionModes = new Map<string, "accept-edits" | "auto" | "full">();
   /** Threads whose sends fail. */
   const sendFails = new Set<string>();
+  /** Sender threads bb refuses as `parent_thread_invalid`; a send without a sender still lands. */
+  const refusedSenders = new Set<string>();
   const interactions = new Map<string, unknown[]>();
   /** The Account Pooler as `status.get` reports it; no routing by default, so every rung is eligible. */
   const pool: { status: FakePool } = { status: { routing: {}, accounts: [] } };
@@ -1087,8 +1089,19 @@ export async function captainHost(options: FakeOptions = {}) {
             return { ok: true, delivery: "sent" } as never;
           },
         },
-        get: async ({ threadId }) => {
-          await threadHolds.get;
+        get: async ({ threadId, signal }) => {
+          // A held read ends when its signal aborts, as bb's request does.
+          if (threadHolds.get !== null && signal !== undefined) {
+            await Promise.race([
+              threadHolds.get,
+              new Promise<never>((_, reject) => {
+                signal.throwIfAborted();
+                signal.addEventListener("abort", () => reject(signal.reason as Error), {
+                  once: true,
+                });
+              }),
+            ]);
+          } else await threadHolds.get;
           const thread = threads.get(threadId);
           // As bb answers a thread it no longer has: HTTP 404.
           if (thread === undefined)
@@ -1099,6 +1112,11 @@ export async function captainHost(options: FakeOptions = {}) {
           // Held before the write, as a slow bb is: the message lands when released.
           await threadHolds.send;
           if (sendFails.has(args.threadId)) throw new Error(`thread ${args.threadId} is busy`);
+          if (args.senderThreadId !== undefined && refusedSenders.has(args.senderThreadId)) {
+            throw Object.assign(new Error("sender is not a valid parent"), {
+              code: "parent_thread_invalid",
+            });
+          }
           if (threadFaults.send !== null) throw threadFaults.send;
           const target = threads.get(args.threadId);
           const catalogEntry =
@@ -1415,6 +1433,7 @@ export async function captainHost(options: FakeOptions = {}) {
     pushes,
     sent,
     sendFails,
+    refusedSenders,
     threadFaults,
     permissionModes,
     interactions,
@@ -1559,6 +1578,8 @@ function makeFakeSpawnedThread(
     parentThreadId: args.parentThreadId ?? null,
     parentNotifications: args.parentNotifications ?? "auto",
     originPluginId: args.originPluginId ?? null,
+    // bb gives every spawned thread an environment; its files are on that machine.
+    environmentId: "env_mac",
     createdAt: clock,
     updatedAt: clock,
   });

@@ -229,4 +229,124 @@ describe("crew flow end to end", () => {
       }),
     ]);
   });
+
+  test("the same flow with bb captain report in place of bb tasks comment --notify-parent", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins"]);
+    const as = runAs(host, captainId);
+    const crewRun = (threadId: string) => (argv: string[]) =>
+      host.harness.behavior.runCli(argv, { threadId });
+
+    const created = await as([
+      "create",
+      "--project",
+      "BBPLUGINS",
+      "--title",
+      "Add tracker seam",
+      "--description",
+      "You are a crew thread for the Plugins Captain.\n\nRefactor behind a tracker backend.",
+      "--status",
+      "todo",
+      "--json",
+    ]);
+    expect(created.exitCode).toBe(0);
+    const taskKey = String(parseJson<CliJson>(created.stdout).results[0]?.["id"] ?? "");
+    expect(taskKey).toMatch(/^BBPLUGINS-\d+$/u);
+
+    host.setNow(10_000);
+    const implDispatch = await as(["dispatch", taskKey, "--role", "Implement", "--json"]);
+    expect(implDispatch.exitCode).toBe(0);
+    const implThreadId = String(parseJson<CliJson>(implDispatch.stdout).results[0]?.["thread"]);
+    expect(implThreadId).toMatch(/^thr_/u);
+
+    // Implement reports through Captain, which wakes its Captain itself.
+    host.setNow(20_000);
+    host.sent.length = 0;
+    const implReport = await crewRun(implThreadId)([
+      "report",
+      taskKey,
+      "--body",
+      `Final: implemented tracker seam\n\nHead: ${HEAD_SHA}`,
+      "--json",
+    ]);
+    expect(implReport.exitCode, implReport.stderr).toBe(0);
+    expect(parseJson<CliJson>(implReport.stdout).results[0]).toMatchObject({
+      id: taskKey,
+      ok: true,
+      state: "reported",
+      delivery: { state: "delivered" },
+    });
+    expect(host.sent.filter((message) => message.threadId === captainId)).toEqual([
+      expect.objectContaining({
+        text: expect.stringMatching(
+          new RegExp(
+            `^\\[tasks\\] ${taskKey} Final: implemented tracker seam · ${implThreadId}`,
+            "u",
+          ),
+        ),
+        senderThreadId: implThreadId,
+      }),
+    ]);
+    host.updateThread(implThreadId, { status: "idle", updatedAt: 20_000 });
+
+    host.setNow(25_000);
+    const afterImplReport = await as(["status", "--all", "--json"]);
+    const afterImplBody = parseJson<StatusJson>(afterImplReport.stdout);
+    expect(afterImplBody.counts).toMatchObject({ idle: 1, stalled: 0, ready: 0 });
+    const implRow = afterImplBody.rows.find((row) => row.thread === implThreadId);
+    expect(implRow).toMatchObject({ id: taskKey, state: "idle", role: "Implement", task: taskKey });
+    expect(implRow?.note).toMatch(/reported .+ ago/u);
+    expect(implRow?.note).toContain("in_progress");
+
+    host.setNow(30_000);
+    const reviewDispatch = await as(["dispatch", taskKey, "--role", "Review", "--json"]);
+    expect(reviewDispatch.exitCode).toBe(0);
+    const reviewThreadId = String(parseJson<CliJson>(reviewDispatch.stdout).results[0]?.["thread"]);
+    expect(reviewThreadId).not.toBe(implThreadId);
+
+    host.setNow(40_000);
+    const reviewReport = await crewRun(reviewThreadId)([
+      "report",
+      taskKey,
+      "--body",
+      `Final: review passed at ${HEAD_SHA}`,
+    ]);
+    expect(reviewReport.exitCode, reviewReport.stderr).toBe(0);
+    host.updateThread(reviewThreadId, { status: "idle", updatedAt: 40_000 });
+
+    host.setNow(45_000);
+    const verdict = await as([
+      "verdict",
+      taskKey,
+      "review",
+      "passed",
+      "--head",
+      HEAD_SHA,
+      "--reason",
+      "All checks passed",
+      "--json",
+    ]);
+    expect(verdict.exitCode).toBe(0);
+
+    const readyStatusBody = parseJson<StatusJson>((await as(["status", "--json"])).stdout);
+    expect(readyStatusBody.counts).toMatchObject({ ready: 1, stalled: 0 });
+    expect(
+      readyStatusBody.rows.find((row) => row.state === "ready" && row.task === taskKey),
+    ).toMatchObject({ id: taskKey, state: "ready", thread: null, head: HEAD_SHA });
+
+    const shown = await as(["task", "show", taskKey, "--json"]);
+    expect(shown.exitCode).toBe(0);
+    const reports = (JSON.parse(shown.stdout) as { reports: Record<string, unknown>[] }).reports;
+    expect(
+      reports.map((report) => [report["threadId"], report["firstLine"], report["notify"]]),
+    ).toEqual([
+      [implThreadId, "Final: implemented tracker seam", true],
+      [reviewThreadId, `Final: review passed at ${HEAD_SHA}`, true],
+    ]);
+
+    const readyTasks = (await host.callRpc("tasks", { captainId })) as OverviewTasksJson;
+    expect(readyTasks.tasks).toEqual([
+      expect.objectContaining({ key: taskKey, status: "in_review", ready: true }),
+    ]);
+  });
 });

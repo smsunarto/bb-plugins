@@ -1,5 +1,8 @@
-import type { BbPluginApi, PluginCliContext } from "@get-bb/plugin-sdk";
-import { isAbsolute, resolve } from "node:path";
+import {
+  experimental_resolveHostPath,
+  type BbPluginApi,
+  type PluginCliContext,
+} from "@get-bb/plugin-sdk";
 import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
 import { Refusal } from "./output.ts";
 import type { Captain, Registry } from "./registry.ts";
@@ -148,11 +151,23 @@ export async function actingFor(
   return { captain, crew: role.kind === "crew" };
 }
 
-/** The machine a CLI call came from: the calling thread's host, else the server's. */
+/**
+ * The machine a CLI call came from: the calling thread's host, else, for the
+ * user's terminal, the server's. A thread with no environment is refused: its
+ * files are on no machine Captain can name, and the server's disk is not it.
+ */
 async function callerHostId(bb: Pick<BbPluginApi, "sdk">, ctx: PluginCliContext): Promise<string> {
   if (ctx.threadId !== undefined) {
     const { environmentId } = await bb.sdk.threads.get({ threadId: ctx.threadId });
-    if (environmentId) return (await bb.sdk.environments.get({ environmentId })).hostId;
+    if (!environmentId) {
+      throw new Refusal([
+        {
+          reason: `${ctx.threadId} has no environment, so its files cannot be read`,
+          fix: "pass the text inline instead of a file",
+        },
+      ]);
+    }
+    return (await bb.sdk.environments.get({ environmentId })).hostId;
   }
   const { primaryHostId } = await bb.sdk.system.config();
   if (primaryHostId === null) {
@@ -170,17 +185,17 @@ export async function readCallerFile(
   ctx: PluginCliContext,
   path: string,
 ): Promise<string> {
-  const hostId = await callerHostId(bb, ctx);
-  let absolute: string;
-  if (isAbsolute(path)) absolute = resolve(path);
-  else if (ctx.cwd !== undefined) absolute = resolve(ctx.cwd, path);
-  else
+  // Resolved as the caller's machine reads paths, not the server's.
+  const absolute = experimental_resolveHostPath({ rootPath: ctx.cwd ?? "", path });
+  if (absolute === null) {
     throw new Refusal([
       {
-        reason: `relative path without a working directory: ${path}`,
+        reason: `${JSON.stringify(path)} does not resolve to a path on the calling machine`,
         fix: "pass an absolute path",
       },
     ]);
+  }
+  const hostId = await callerHostId(bb, ctx);
   let file;
   try {
     file = await bb.sdk.files.read({ hostId, path: absolute });
