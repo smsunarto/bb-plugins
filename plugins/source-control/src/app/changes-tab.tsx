@@ -11,7 +11,7 @@ import {
   experimental_useTabVisible as useTabVisible,
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   describeProblem,
   forgeIsBehind,
@@ -504,8 +504,9 @@ function FailedBody({
 
 const PR_LABEL = { open: "Open", closed: "Closed", merged: "Merged" } as const;
 
+/** The pull request's state; "No GitHub" names the forge, never the push state, which the branch pill shows. */
 function chipLabel(forge: ForgeValue | undefined, onGitHub: boolean): string {
-  if (!onGitHub) return "Local";
+  if (!onGitHub) return "No GitHub";
   if (forge === undefined) return "Unknown";
   if (forge === null) return "No PR";
   return forge.isDraft && forge.state === "open" ? "Draft" : PR_LABEL[forge.state];
@@ -606,6 +607,73 @@ function headerNote(
 }
 
 /** "· #482 · 3 commits", the part of board B's second line after the branch. */
+/** A branch name that wraps after its slashes, never inside a segment. */
+function BranchName({ name }: { name: string }) {
+  const parts = name.split("/");
+  return (
+    <span translate="no">
+      {parts.map((part, index) => (
+        // oxlint-disable-next-line react/no-array-index-key -- segments repeat, and their order is fixed
+        <Fragment key={index}>
+          {part}
+          {index < parts.length - 1 ? (
+            <>
+              /<wbr />
+            </>
+          ) : null}
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+/** Under the title: the branch (when the title is the pull request's), counts, size, and read state. */
+function LocalLine({
+  name,
+  pr,
+  branch,
+  uncommitted,
+  readState,
+}: {
+  name: string | null;
+  pr: ForgeValue | undefined;
+  branch: Branch | null;
+  uncommitted: number;
+  readState: string | null;
+}) {
+  return (
+    <span
+      className="flex min-w-0 flex-wrap items-center gap-x-2 text-[12px] leading-4"
+      data-testid="sc-local-line"
+    >
+      {/* With no pull request the title is the branch: the line does not repeat it. */}
+      {!name ? (
+        <span className="text-muted-foreground">This thread has no branch of its own here</span>
+      ) : pr ? (
+        <span className="min-w-0 truncate font-mono text-muted-foreground">{name}</span>
+      ) : null}
+      <span className="text-muted-foreground">
+        {name && !pr ? "" : "· "}
+        {headerCounts(pr, branch)}
+      </span>
+      {pr ? (
+        <>
+          <span className="font-mono text-success-foreground">+{pr.additions}</span>
+          <span className="font-mono text-destructive-text">−{pr.deletions}</span>
+        </>
+      ) : null}
+      {!pr && uncommitted > 0 ? (
+        <span className="text-muted-foreground">· {uncommitted} uncommitted</span>
+      ) : null}
+      {readState ? (
+        <span className="shrink-0 text-muted-foreground" data-testid="sc-read-state">
+          {readState}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function headerCounts(pr: ForgeValue | undefined, branch: Branch | null): string {
   const commits = pr ? pr.commits : branch ? branch.commits.length + branch.moreCommits : 0;
   return [pr ? `#${pr.number}` : null, plural(commits, "commit")].filter(Boolean).join(" · ");
@@ -734,10 +802,12 @@ function ThisThread({
           <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2">
             <PullRequestChip threadId={threadId} forge={pr} onGitHub={onGitHub} />
             <span
-              className="min-w-0 flex-1 truncate text-[16px] leading-6 font-semibold text-foreground"
+              // Two lines, then clipped: the branch is not repeated below, so a narrow panel still shows it.
+              className="line-clamp-2 min-w-0 flex-1 text-[16px] leading-6 font-semibold break-words text-foreground"
               data-testid="sc-title"
+              title={pr ? pr.title : (name ?? undefined)}
             >
-              {pr ? pr.title : (name ?? "No branch")}
+              {pr ? pr.title : name ? <BranchName name={name} /> : "No branch"}
             </span>
           </div>
           <HeaderActions
@@ -749,31 +819,13 @@ function ThisThread({
             vcs={vcs}
           />
         </div>
-        <span
-          className="flex min-w-0 flex-wrap items-center gap-x-2 text-[12px] leading-4"
-          data-testid="sc-local-line"
-        >
-          {name ? (
-            <span className="min-w-0 truncate font-mono text-muted-foreground">{name}</span>
-          ) : (
-            <span className="text-muted-foreground">This thread has no branch of its own here</span>
-          )}
-          <span className="text-(--tertiary-foreground)">· {headerCounts(pr, branch)}</span>
-          {pr ? (
-            <>
-              <span className="font-mono text-success-foreground">+{pr.additions}</span>
-              <span className="font-mono text-destructive-text">−{pr.deletions}</span>
-            </>
-          ) : null}
-          {!pr && uncommitted > 0 ? (
-            <span className="text-(--tertiary-foreground)">· {uncommitted} uncommitted</span>
-          ) : null}
-          {readState ? (
-            <span className="shrink-0 text-muted-foreground" data-testid="sc-read-state">
-              {readState}
-            </span>
-          ) : null}
-        </span>
+        <LocalLine
+          name={name}
+          pr={pr}
+          branch={branch}
+          uncommitted={uncommitted}
+          readState={readState}
+        />
       </div>
       <Chips chips={chips} />
       {note ? (

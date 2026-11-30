@@ -2,7 +2,7 @@
 import { afterEach, expect, test } from "vitest";
 import { mountHeaderIcon } from "./header-icon.ts";
 
-const ours = (label: string) => label === "#482 · Draft" || label === "Local, not pushed";
+const ours = (label: string) => label === "#482 · Draft" || label === "Unpushed";
 const settle = () => new Promise((done) => setTimeout(done, 0));
 const icons = (root: ParentNode = document) => root.querySelectorAll("[data-sc-header-icon]");
 
@@ -41,10 +41,10 @@ test("a header that mounts later, and a button bb relabels, get one icon each", 
   const button = document.querySelector("button")!;
   expect(icons(button)).toHaveLength(1);
   // React sets a relabelled button's text, which replaces its children.
-  button.textContent = "Local, not pushed";
+  button.textContent = "Unpushed";
   await settle();
   expect(icons(button)).toHaveLength(1);
-  expect(button.textContent).toBe("Local, not pushed");
+  expect(button.textContent).toBe("Unpushed");
   abort.abort();
 });
 
@@ -55,7 +55,7 @@ test("stopping the script takes the icons out and stops adding them", async () =
   expect(icons()).toHaveLength(1);
   abort.abort();
   expect(icons()).toHaveLength(0);
-  document.body.append(header("Local, not pushed"));
+  document.body.append(header("Unpushed"));
   await settle();
   expect(icons()).toHaveLength(0);
 });

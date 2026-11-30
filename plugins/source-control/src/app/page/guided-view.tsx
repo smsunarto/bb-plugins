@@ -47,7 +47,7 @@ import { cx, plural } from "../format.ts";
 import { useGuide, useRewriteGuide, type GuideRead, type Rewrite } from "../guide-data.ts";
 import { useChangeReview } from "../review-data.ts";
 import { ViewerContext } from "../review-ui.tsx";
-import { Hint, TEXT_LINK } from "../ui.tsx";
+import { COARSE_TARGET_CLASS, Hint, INLINE_HIT_CLASS, TEXT_LINK } from "../ui.tsx";
 import {
   ColumnContext,
   DiffColumn,
@@ -279,7 +279,7 @@ function GuideStatus({
         <Button
           variant="outline"
           size="sm"
-          className="shrink-0"
+          className={cx("shrink-0", COARSE_TARGET_CLASS)}
           disabled={rewrite.pending}
           data-testid="sc-guide-action"
           onClick={run}
@@ -311,7 +311,7 @@ function GuideStatus({
         <Button
           variant="link"
           size="sm"
-          className={cx(TEXT_LINK, "font-medium text-foreground")}
+          className={cx(TEXT_LINK, "relative font-medium text-foreground", INLINE_HIT_CLASS)}
           disabled={rewrite.pending}
           data-testid="sc-guide-action"
           onClick={run}
@@ -391,19 +391,24 @@ const GroupIntro = memo(function GroupIntro({
     >
       {phone ? (
         <>
-          <span className="font-mono text-[12px] leading-4 text-(--tertiary-foreground)">
-            {index + 1} of {total}
-            {first ? " · read this first" : null}
-          </span>
+          {/* One group is the whole list: "1 of 1" counts nothing. */}
+          {total > 1 ? (
+            <span className="font-mono text-[12px] leading-4 text-(--tertiary-foreground)">
+              {index + 1} of {total}
+              {first ? " · read this first" : null}
+            </span>
+          ) : null}
           <h2 className="m-0 text-[19px] leading-6 font-semibold tracking-[-0.01em] text-foreground">
             {title}
           </h2>
         </>
       ) : (
         <div className="flex min-w-0 items-baseline gap-2">
-          <span className="shrink-0 font-mono text-[12px] leading-6 text-(--tertiary-foreground)">
-            {index + 1} of {total}
-          </span>
+          {total > 1 ? (
+            <span className="shrink-0 font-mono text-[12px] leading-6 text-(--tertiary-foreground)">
+              {index + 1} of {total}
+            </span>
+          ) : null}
           <h2 className="m-0 min-w-0 text-[16px] leading-6 font-semibold text-foreground">
             {title}
           </h2>

@@ -26,7 +26,7 @@ import { useHostGate } from "./host-gate.ts";
 import { cx, plural, squashMessage } from "./format.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { CompactButton } from "@bb-plugins/ui/button";
-import { COARSE_ICON_TARGET_CLASS, Pending, ReasonHint } from "./ui.tsx";
+import { COARSE_ICON_TARGET_CLASS, COARSE_TARGET_CLASS, Pending, ReasonHint } from "./ui.tsx";
 import { Input } from "@bb-plugins/ui/input";
 import { Textarea } from "@bb-plugins/ui/textarea";
 
@@ -202,7 +202,9 @@ export function Confirm({
     <Box
       ref={root}
       {...(look ? { variant: look.variant, role: "none" } : {})}
-      className={cx("flex flex-wrap items-center gap-2", !look && "text-[12px]")}
+      // Inside a toned alert, Cancel and any field keep the foreground: the tone is the alert's, and a
+      // Cancel in it would read louder than the answer.
+      className={cx("flex flex-wrap items-center gap-2", look ? "text-foreground" : "text-[12px]")}
     >
       <p
         id={promptId}
@@ -807,6 +809,7 @@ function ActionRow({
           size="sm"
           variant="outline"
           disabled={busy}
+          className={COARSE_TARGET_CLASS}
           data-host-bound="push"
           aria-label={`${pushLabel} ${branch.name}`}
           onClick={() => onPush(force)}
@@ -820,11 +823,12 @@ function ActionRow({
           size="sm"
           variant="outline"
           disabled={busy}
+          className={COARSE_TARGET_CLASS}
           data-host-bound="land"
           aria-label={`Land ${branch.name}`}
           onClick={onLand}
         >
-          <Pending pending={running === "land"} icon="ArrowDown" />
+          <Pending pending={running === "land"} icon="GitMerge" />
           Land
         </CompactButton>
       ) : null}
@@ -832,7 +836,7 @@ function ActionRow({
       <CompactButton
         size="sm"
         variant="ghost"
-        className="ms-auto shrink-0 text-muted-foreground"
+        className={cx("ms-auto shrink-0 text-muted-foreground", COARSE_TARGET_CLASS)}
         disabled={busy}
         data-host-bound="rename"
         aria-label={`Rename ${branch.name}`}
@@ -845,7 +849,10 @@ function ActionRow({
       <CompactButton
         size="sm"
         variant="ghost"
-        className="shrink-0 text-muted-foreground enabled:hover:text-destructive"
+        className={cx(
+          "shrink-0 text-muted-foreground enabled:hover:text-destructive",
+          COARSE_TARGET_CLASS,
+        )}
         disabled={busy}
         data-host-bound="delete"
         aria-label={`Delete ${branch.name}`}

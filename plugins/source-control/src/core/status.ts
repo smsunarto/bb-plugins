@@ -72,6 +72,23 @@ const unpushed = (branch: Branch | null) => !!branch && UNPUSHED.has(branch.stat
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 
+/**
+ * The words every surface uses for a Change's states, so the header, the
+ * strip, the cards, the tab and the review list never name one state two
+ * ways, on any device. Chips and lines share them.
+ */
+export const STATE_WORDS = {
+  /** Commits the remote lacks, whether or not the branch was ever pushed. */
+  unpushed: "Unpushed",
+  pushed: "Pushed",
+  conflicted: "Conflicted",
+  conflictsWith: (base: string) => `Conflicts with ${base}`,
+  checksFailed: (count: number) => `${plural(count, "check")} failed`,
+  checksRunning: (count: number) => `${plural(count, "check")} running`,
+  findings: (count: number) => plural(count, "finding"),
+  uncommitted: (count: number) => `${count} uncommitted`,
+} as const;
+
 function checksOf(pr: PullRequest | null | undefined) {
   return pr?.checks ?? { passed: 0, failed: 0, pending: 0 };
 }
@@ -160,12 +177,6 @@ function approvalStep(pr: PullRequest | null | undefined): ShipStep {
   );
 }
 
-/**
- * Committed, Pushed, the pull request, Checks, Approval, Merged: where the
- * Change is on its way in. With no GitHub remote it can never get a pull
- * request, so the path ends at Pushed when the branch has a remote to push
- * to, else at Committed.
- */
 /** Whether the Change has commits, and whether all of them are on the remote. */
 function progress(summary: ChangeSummary): { committed: boolean; pushed: boolean } {
   const { branch, pullRequest: pr } = summary;
@@ -182,7 +193,7 @@ function progress(summary: ChangeSummary): { committed: boolean; pushed: boolean
 
 export const changeStateSchema = z
   .object({
-    /** "Draft", "Open", "Merged", "Closed", "Pushed", "Unpushed" or "Local branch". */
+    /** "Draft", "Open", "Merged", "Closed", "Pushed" or "Unpushed". */
     label: z.string(),
     tone: z.enum(["local", "pushed", "draft", "open", "merged", "closed"]),
     /** The pull request's number, when there is one. */
@@ -207,28 +218,41 @@ export function changeState(summary: ChangeSummary): ChangeState {
   }
   const { pushed } = progress(summary);
   const noPullRequest = pr === null;
-  if (pushed) return { label: "Pushed", tone: "pushed", number: null, noPullRequest };
-  if (summary.branch?.remote)
-    return { label: "Unpushed", tone: "local", number: null, noPullRequest };
-  return { label: "Local branch", tone: "local", number: null, noPullRequest };
+  if (pushed) return { label: STATE_WORDS.pushed, tone: "pushed", number: null, noPullRequest };
+  return { label: STATE_WORDS.unpushed, tone: "local", number: null, noPullRequest };
 }
 
+/** Commits made, with uncommitted files still in the checkout: committing is not over. */
+function committedStep(summary: ChangeSummary, committed: boolean): ShipStep {
+  const { uncommitted, pullRequest: pr } = summary;
+  if (!committed) return step("committed", "Committed", uncommitted > 0 ? "current" : "todo");
+  if (uncommitted === 0 || pr?.state === "merged" || pr?.state === "closed")
+    return step("committed", "Committed", "done");
+  return step("committed", "Committed", "current", [
+    { text: STATE_WORDS.uncommitted(uncommitted), tone: "warning" },
+  ]);
+}
+
+/**
+ * Committed, Pushed, the pull request, Checks, Approval, Merged: where the
+ * Change is on its way in. With no GitHub remote it can never get a pull
+ * request, so the path ends at Pushed when the branch has, or can get, a
+ * remote branch, else at Committed.
+ */
 export function shipPath(summary: ChangeSummary): ShipStep[] {
   const { branch, pullRequest: pr } = summary;
   const { committed, pushed } = progress(summary);
+  // A remote branch, or a push remote a never-pushed branch would go to.
+  const pushable = !!branch?.remote || (!!branch && branch.push !== "none");
   const steps = [
-    step(
-      "committed",
-      "Committed",
-      committed ? "done" : summary.uncommitted > 0 ? "current" : "todo",
-    ),
+    committedStep(summary, committed),
     step(
       "pushed",
       "Pushed",
-      pushed ? "done" : committed && (summary.onGitHub || !!branch?.remote) ? "current" : "todo",
+      pushed ? "done" : committed && (summary.onGitHub || pushable) ? "current" : "todo",
     ),
   ];
-  if (!summary.onGitHub && !pr) return branch?.remote ? steps : steps.slice(0, 1);
+  if (!summary.onGitHub && !pr) return pushable ? steps : steps.slice(0, 1);
   return [...steps, pullRequestStep(pr), checksStep(pr), approvalStep(pr), mergedStep(pr)];
 }
 
@@ -237,7 +261,7 @@ function mergedStep(pr: PullRequest | null | undefined): ShipStep {
   if (pr?.state === "merged") return step("merged", "Merged", "done");
   if (conflictsWithBase(pr))
     return step("merged", "Merged", "failed", [
-      { text: `Conflicts with ${pr!.baseRef}`, tone: "error" },
+      { text: STATE_WORDS.conflictsWith(pr!.baseRef), tone: "error" },
     ]);
   return step("merged", "Merged", "todo");
 }
@@ -247,7 +271,7 @@ function mergedStep(pr: PullRequest | null | undefined): ShipStep {
 export type ChipTone = "neutral" | "warning" | "error" | "success" | "merged";
 export type AttentionChip = {
   id: string;
-  /** Count first and capitalised: "4 Findings", "2 Running". */
+  /** In `STATE_WORDS`, as the status line says it: "4 findings", "2 checks running". */
   label: string;
   tone: ChipTone;
   icon: "dot" | "cross" | "check" | null;
@@ -260,25 +284,41 @@ export function attentionChips(summary: ChangeSummary): AttentionChip[] {
   const chips: AttentionChip[] = [];
   const add = (chip: AttentionChip) => chips.push(chip);
   if (summary.findings > 0)
-    add({ id: "findings", label: `${summary.findings} Findings`, tone: "neutral", icon: null });
+    add({
+      id: "findings",
+      label: STATE_WORDS.findings(summary.findings),
+      tone: "neutral",
+      icon: null,
+    });
   if (pr?.state === "merged") {
     add({ id: "merged", label: "Merged", tone: "merged", icon: null });
     return chips;
   }
   if (summary.conflicted)
-    add({ id: "conflicted", label: "Conflicted", tone: "error", icon: "cross" });
+    add({ id: "conflicted", label: STATE_WORDS.conflicted, tone: "error", icon: "cross" });
   if (conflictsWithBase(pr))
-    add({ id: "conflicts", label: "Conflicts", tone: "error", icon: "cross" });
-  if (failed > 0) add({ id: "failed", label: `${failed} Failed`, tone: "error", icon: "cross" });
+    add({
+      id: "conflicts",
+      label: STATE_WORDS.conflictsWith(pr!.baseRef),
+      tone: "error",
+      icon: "cross",
+    });
+  if (failed > 0)
+    add({ id: "failed", label: STATE_WORDS.checksFailed(failed), tone: "error", icon: "cross" });
   if (pending > 0)
-    add({ id: "running", label: `${pending} Running`, tone: "warning", icon: "dot" });
+    add({
+      id: "running",
+      label: STATE_WORDS.checksRunning(pending),
+      tone: "warning",
+      icon: "dot",
+    });
   if (pr?.reviewDecision === "changes-requested")
     add({ id: "changes", label: "Changes requested", tone: "error", icon: null });
   if (readyToMerge(pr)) add({ id: "ready", label: "Ready to merge", tone: "success", icon: null });
   if (pr && failed === 0 && pending === 0 && passed > 0)
     add({ id: "passed", label: "Passed", tone: "success", icon: "check" });
   if (!pr && summary.branch && (unpushed(summary.branch) || !summary.branch.remote))
-    add({ id: "local", label: "Local", tone: "neutral", icon: null });
+    add({ id: "local", label: STATE_WORDS.unpushed, tone: "neutral", icon: null });
   return chips;
 }
 
@@ -287,14 +327,16 @@ export function attentionChips(summary: ChangeSummary): AttentionChip[] {
 /** Before a pull request, or before GitHub has answered: how far the branch got. */
 function unpublishedLine(summary: ChangeSummary): string {
   if (commitCount(summary.branch) === 0)
-    return summary.uncommitted > 0 ? `${summary.uncommitted} uncommitted` : "No commits yet";
-  if (unpushed(summary.branch) || !summary.branch?.remote) return "Local, not pushed";
-  return summary.pullRequest === null ? "Pushed, no pull request" : "Pushed";
+    return summary.uncommitted > 0
+      ? STATE_WORDS.uncommitted(summary.uncommitted)
+      : "No commits yet";
+  if (unpushed(summary.branch) || !summary.branch?.remote) return STATE_WORDS.unpushed;
+  return summary.pullRequest === null ? "Pushed, no pull request" : STATE_WORDS.pushed;
 }
 
 function draftLine(summary: ChangeSummary, pending: number): string {
-  if (summary.findings > 0) return `Draft · ${plural(summary.findings, "finding")} to settle`;
-  if (pending > 0) return `Draft · ${plural(pending, "check")} running`;
+  if (summary.findings > 0) return `Draft · ${STATE_WORDS.findings(summary.findings)} to settle`;
+  if (pending > 0) return `Draft · ${STATE_WORDS.checksRunning(pending)}`;
   return "Draft";
 }
 
@@ -304,13 +346,13 @@ export function statusLine(summary: ChangeSummary): string {
   const { failed, pending } = checksOf(pr);
   if (pr?.state === "merged") return "Merged";
   if (pr?.state === "closed") return "Closed";
-  if (summary.conflicted) return "Conflicted";
+  if (summary.conflicted) return STATE_WORDS.conflicted;
   if (!pr) return unpublishedLine(summary);
-  if (conflictsWithBase(pr)) return `Conflicts with ${pr.baseRef}`;
-  if (failed > 0) return `${plural(failed, "check")} failed`;
+  if (conflictsWithBase(pr)) return STATE_WORDS.conflictsWith(pr.baseRef);
+  if (failed > 0) return STATE_WORDS.checksFailed(failed);
   if (pr.reviewDecision === "changes-requested") return "Changes requested";
   if (pr.isDraft) return draftLine(summary, pending);
-  if (pending > 0) return `${plural(pending, "check")} running`;
+  if (pending > 0) return STATE_WORDS.checksRunning(pending);
   return readyToMerge(pr) ? "Ready to merge" : "Review requested";
 }
 

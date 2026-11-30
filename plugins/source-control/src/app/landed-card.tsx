@@ -38,6 +38,8 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Item } from "@bb-plugins/ui/item";
+import { cx } from "./format.ts";
+import { COARSE_TARGET_CLASS } from "./ui.tsx";
 
 /** bb's own Archive, which the sidebar calls Settle. */
 const ARCHIVE_KEYS = ["bb--core/archive"];
@@ -67,7 +69,12 @@ export function LandedDirective({ attributes, source, message }: PluginMessageDi
   const target = parseLandedAttributes(attributes);
   if (!target)
     return (
-      <code data-bb-plugin="source-control" data-testid="sc-landed-invalid">
+      // The prose's size, not the timeline's larger code style: it is a note, not content.
+      <code
+        data-bb-plugin="source-control"
+        data-testid="sc-landed-invalid"
+        className="font-mono text-[12px] leading-4 break-all text-muted-foreground"
+      >
         {source}
       </code>
     );
@@ -128,15 +135,8 @@ function useLanded(target: LandedListed, threadId: string) {
 function LandedCard({ target, threadId }: { target: LandedListed; threadId: string }) {
   const { read, retry } = useLanded(target, threadId);
   const data = read.state === "ready" ? read.landed : undefined;
-  const total = target.prs.length + target.commits.length;
-  const done = data ? total - notLanded(data).length : 0;
-  const status = data
-    ? done === total
-      ? "Landed"
-      : `${done} of ${total} landed`
-    : read.state === "failed"
-      ? "Unavailable"
-      : "Checking";
+  const failed = read.state === "failed";
+  const look = landedLook(read, target.prs.length + target.commits.length);
   return (
     <section
       data-bb-plugin="source-control"
@@ -145,12 +145,12 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
       className="my-3 w-full max-w-[576px] overflow-hidden rounded-[8px] border border-solid border-border bg-background text-[12px] leading-4 text-foreground"
     >
       <div className="flex items-start gap-2 p-3 pb-2">
-        <Icon name="CircleCheck" className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <Icon name={look.icon} className={cx("size-4 shrink-0", look.iconTone)} aria-hidden />
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
             <span>Source Control</span>
-            <span aria-live="polite" className={status === "Landed" ? "text-success" : ""}>
-              {status}
+            <span aria-live="polite" className={look.textTone}>
+              {look.status}
             </span>
           </div>
           <h3 className="m-0 mt-1 text-[12px] font-medium">
@@ -178,13 +178,14 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
         ))}
       </ul>
       {read.state === "failed" ? (
-        <Alert variant="destructive" className="mx-3 my-2 w-auto">
+        <Alert variant="warning" className="mx-3 my-2 w-auto">
           <AlertDescription>
-            {read.message}{" "}
+            {failedText(read.message)}{" "}
             <Button
               variant="link"
               size="sm"
-              className="h-auto p-0 text-[11px] underline"
+              // A 44px target under a finger, around the inline link.
+              className="relative h-auto p-0 text-[12px] underline max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-x-2 max-md:pointer-coarse:after:-inset-y-2.5"
               onClick={retry}
             >
               Retry
@@ -193,10 +194,44 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
         </Alert>
       ) : null}
       <div className="px-3 pt-1 pb-3">
-        <SettleButton threadId={threadId} />
+        <SettleButton threadId={threadId} unverified={failed} />
       </div>
     </section>
   );
+}
+
+/** The card's status word, glyph and tones: a failed read warns rather than looking settled. */
+function landedLook(read: Read, total: number) {
+  if (read.state === "failed")
+    return {
+      status: "Couldn't check",
+      icon: "AlertTriangle",
+      iconTone: "text-warning",
+      textTone: "text-warning-text",
+    };
+  if (read.state !== "ready")
+    return {
+      status: "Checking",
+      icon: "CircleCheck",
+      iconTone: "text-muted-foreground",
+      textTone: "",
+    };
+  const done = total - notLanded(read.landed).length;
+  return done === total
+    ? { status: "Landed", icon: "CircleCheck", iconTone: "text-success", textTone: "text-success" }
+    : {
+        status: `${done} of ${total} landed`,
+        icon: "CircleCheck",
+        iconTone: "text-muted-foreground",
+        textTone: "",
+      };
+}
+
+/** The failed read, with the step that fixes the common case: no GitHub account can see the repository. */
+function failedText(message: string): string {
+  if (message.startsWith("No signed-in GitHub account can see"))
+    return `${message} Sign in with gh auth login on a host with access, then retry.`;
+  return message;
 }
 
 /** `1 commit`, `2 commits`; empty for none. */
@@ -273,7 +308,7 @@ type StoredThread = Awaited<ReturnType<PluginBrowserBbSdk["threads"]["get"]>>;
  * cleanup and Undo toast all apply. The sidebar's live list answers for an
  * active thread; a thread missing from it is read from bb.
  */
-function SettleButton({ threadId }: { threadId: string }) {
+function SettleButton({ threadId, unverified }: { threadId: string; unverified: boolean }) {
   const sidebar = useSidebarThreads();
   const row = sidebar.threads.find((each) => each.id === threadId);
   const sdk = useSdk();
@@ -308,13 +343,19 @@ function SettleButton({ threadId }: { threadId: string }) {
   if (resolved && resolved.target.archivedAt === null && isLongLivedThread(resolved.thread))
     return <StaysOpenButton />;
   if (resolved && resolved.target.archivedAt === null)
-    return <ArchiveButton target={resolved.target} onDone={() => setAsked((n) => n + 1)} />;
+    return (
+      <ArchiveButton
+        target={resolved.target}
+        unverified={unverified}
+        onDone={() => setAsked((n) => n + 1)}
+      />
+    );
   const settled = resolved !== null;
   return (
     <CompactButton
       size="sm"
       variant="outline"
-      className="w-full gap-1 max-md:pointer-coarse:h-9 max-md:pointer-coarse:text-[14px]"
+      className={cx("w-full gap-1", COARSE_TARGET_CLASS)}
       disabled
     >
       {settled ? "Settled" : "Settle thread"}
@@ -333,7 +374,7 @@ function StaysOpenButton() {
         variant="outline"
         data-testid="sc-landed-settle"
         aria-describedby={reasonId}
-        className="w-full gap-1 max-md:pointer-coarse:h-9 max-md:pointer-coarse:text-[14px]"
+        className={cx("w-full gap-1", COARSE_TARGET_CLASS)}
         disabled
       >
         Settle thread
@@ -345,11 +386,14 @@ function StaysOpenButton() {
   );
 }
 
+/** Settle thread; while bb could not check that the work landed, the quieter "Settle anyway". */
 function ArchiveButton({
   target,
+  unverified,
   onDone,
 }: {
   target: PluginThreadActionTarget;
+  unverified: boolean;
   onDone: () => void;
 }) {
   const [entry] = useThreadActions(target, { keys: ARCHIVE_KEYS });
@@ -357,9 +401,9 @@ function ArchiveButton({
   return (
     <CompactButton
       size="sm"
-      variant="default"
+      variant={unverified ? "outline" : "default"}
       data-testid="sc-landed-settle"
-      className="w-full gap-1 max-md:pointer-coarse:h-9 max-md:pointer-coarse:text-[14px]"
+      className={cx("w-full gap-1", COARSE_TARGET_CLASS)}
       disabled={!entry || entry.action.disabled === true || running}
       onClick={() => {
         if (!entry) return;
@@ -374,7 +418,7 @@ function ArchiveButton({
           });
       }}
     >
-      Settle thread
+      {unverified ? "Settle anyway" : "Settle thread"}
       <Icon name="Check" className="size-3" aria-hidden />
     </CompactButton>
   );

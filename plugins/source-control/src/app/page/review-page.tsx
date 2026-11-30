@@ -208,7 +208,13 @@ function AskButton({ compact }: { compact?: boolean }) {
         onClick={(event) => ask({ trigger: event.currentTarget })}
         className={cx(
           "bg-surface-raised hover:bg-surface-recessed",
-          compact ? "w-7 px-0" : "gap-2",
+          // Compact, a 28px square that a pseudo-element widens to 44px under a finger.
+          compact
+            ? cx(
+                "relative w-7 px-0",
+                "max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-2",
+              )
+            : "gap-2",
         )}
       >
         <BotIcon />
@@ -446,7 +452,7 @@ function ReviewTabs({
             key={tab.id}
             value={tab.id}
             data-testid={`sc-tab-${tab.id}`}
-            className="cursor-pointer gap-2 rounded-none border-b-2 border-solid border-b-transparent px-0 py-2 text-[13px] leading-5 font-normal hover:text-foreground data-[state=active]:border-b-foreground data-[state=active]:bg-transparent data-[state=active]:font-semibold data-[state=active]:shadow-none"
+            className="cursor-pointer gap-2 rounded-none border-b-2 border-solid border-b-transparent px-0 py-2 text-[13px] max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:py-3 leading-5 font-normal hover:text-foreground data-[state=active]:border-b-foreground data-[state=active]:bg-transparent data-[state=active]:font-semibold data-[state=active]:shadow-none"
           >
             {tab.label}
             {tab.count !== null ? <Badge variant="count">{tab.count}</Badge> : null}
@@ -562,8 +568,8 @@ function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
             size="icon"
             aria-label="Back to changes"
             onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
-            // The pseudo-element widens the tap target to 36px without moving the title.
-            className="relative size-5 after:absolute after:-inset-2 [&_svg]:size-3"
+            // The pseudo-element widens the tap target to 36px, and to 44px under a finger, without moving the title.
+            className="relative size-5 after:absolute after:-inset-2 max-md:pointer-coarse:after:-inset-3 [&_svg]:size-3"
           >
             <Chevron className="rotate-90" />
           </Button>

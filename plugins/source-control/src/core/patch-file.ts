@@ -412,13 +412,18 @@ class Parser {
     }
   }
 
-  private readMailMessage(start: number): void {
-    this.checkOverrides();
+  /** Where the mail's message and diffstat end: its first file, next mail, or signature. */
+  private mailMessageEnd(): number {
     let end = this.at;
     while (end < this.lines.length && !this.lines[end]!.startsWith("diff --git ")) {
       if (MAIL_START.test(this.lines[end]!) || this.lines[end] === "-- ") break;
       end++;
     }
+    return end;
+  }
+
+  /** The `---` line between the message and its diffstat, before `end`; -1 when there is none. */
+  private mailSeparator(end: number): number {
     let separator = end - 1;
     while (
       separator >= this.at &&
@@ -426,7 +431,13 @@ class Parser {
     ) {
       separator--;
     }
-    if (separator < this.at || this.lines[separator] !== "---") separator = -1;
+    return separator < this.at || this.lines[separator] !== "---" ? -1 : separator;
+  }
+
+  private readMailMessage(start: number): void {
+    this.checkOverrides();
+    const end = this.mailMessageEnd();
+    const separator = this.mailSeparator(end);
     const messageEnd = separator < 0 ? end : separator;
     for (; this.at < messageEnd; this.at++) {
       if (COMBINED_DIFF.test(this.now()!))

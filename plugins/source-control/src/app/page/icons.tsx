@@ -15,7 +15,7 @@ const STATE_STROKE: Record<RowState, string> = {
 };
 
 const LABEL: Record<RowState, string> = {
-  local: "Local branch",
+  local: "No pull request",
   draft: "Draft pull request",
   open: "Open pull request",
   merged: "Merged pull request",

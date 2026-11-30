@@ -105,7 +105,9 @@ test("a checkout named by path shows its unpushed branch, where it is, and ships
   expect(card.textContent).toContain("Load zsh plugins lazily");
   expect(card.textContent).toContain(BRANCH);
   expect(card.textContent).toContain("2 commits");
-  expect(card.textContent).toContain(`dev-pc:${PATH}`);
+  // The host and folder show; the full path is on hover.
+  expect(card.textContent).toContain(`dev-pc · ${PATH.split("/").at(-1)}`);
+  expect(card.querySelector(`[title="dev-pc:${PATH}"]`)).toBeTruthy();
   slot.getByTestId("sc-card-ship").click();
   await waitFor(() => expect(shipped).toEqual([{ threadId: "thread-a", at: key }]));
   expect(await slot.findByText("Asked the agent to ship it.")).toBeTruthy();
@@ -201,5 +203,5 @@ test("a path bb cannot read as one is refused without asking the server", () => 
     cleanup();
   }
   const { slot } = render({ branch: "two words" }, work(branch()));
-  expect(slot.getByTestId("sc-card-invalid").textContent).toContain("not a branch name");
+  expect(slot.getByTestId("sc-card-invalid").textContent).toContain("not one git allows");
 });

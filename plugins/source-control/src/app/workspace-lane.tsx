@@ -248,7 +248,7 @@ const CommitRow = memo(function CommitRow({
         type="button"
         className={cx(
           // The card clips outside the row, so the focus outline is drawn inside it.
-          "group relative flex w-full min-w-0 cursor-pointer items-stretch text-start text-[13px] leading-5 hover:bg-surface-raised focus-visible:-outline-offset-2 aria-expanded:bg-surface-raised",
+          "group relative flex w-full min-w-0 cursor-pointer items-stretch text-start text-[13px] leading-5 max-md:pointer-coarse:min-h-11 hover:bg-surface-raised focus-visible:-outline-offset-2 aria-expanded:bg-surface-raised",
           commit.conflicted && "bg-[color-mix(in_oklab,var(--destructive)_10%,transparent)]",
         )}
         onClick={() => onToggle(commitKey(where, commit.id))}
@@ -290,6 +290,8 @@ const CommitRow = memo(function CommitRow({
             <time
               dateTime={commit.createdAt ?? undefined}
               title={commit.createdAt ? absoluteTime(commit.createdAt) : undefined}
+              // Out of the row's name, which would otherwise change every minute.
+              aria-hidden
               className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
             >
               {age}
@@ -396,7 +398,7 @@ function ChangesCard({
             attention && !empty && "bg-[color-mix(in_oklab,var(--warning)_12%,transparent)]",
           )}
         >
-          <CollapsibleTrigger className="flex min-h-6 min-w-0 flex-[1_1_11rem] cursor-pointer items-center gap-2 rounded-sm text-start focus-visible:-outline-offset-2 disabled:cursor-default">
+          <CollapsibleTrigger className="flex min-h-6 min-w-0 flex-[1_1_11rem] cursor-pointer max-md:pointer-coarse:min-h-11 items-center gap-2 rounded-sm text-start focus-visible:-outline-offset-2 disabled:cursor-default">
             <Icon
               name="ChevronDown"
               className={cx(

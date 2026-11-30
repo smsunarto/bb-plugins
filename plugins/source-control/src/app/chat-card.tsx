@@ -12,6 +12,7 @@
  * pull request anywhere, resolved on the server as the cutover's cards are.
  */
 import {
+  experimental_Icon as Icon,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   useRealtimeConnectionState,
   type PluginMessageDirectiveProps,
@@ -27,7 +28,7 @@ import { cx, plural, shortId } from "./format.ts";
 import { useNow } from "./page/hooks.ts";
 import { OpenReviewButton } from "./open-review-button.tsx";
 import { StateBadge } from "./page/rail.tsx";
-import type { ChangeState } from "../core/status.ts";
+import { STATE_WORDS, type ChangeState } from "../core/status.ts";
 import { useChangeReview, useReviewActions } from "./review-data.ts";
 import { MergeButton, mergeTarget, readyToMerge, useChangeMerge, useMergePhase } from "./merge.tsx";
 import { latestBatch } from "./review-model.ts";
@@ -95,9 +96,9 @@ function ChecksChip({ rows }: { rows: readonly CheckRow[] }) {
   if (rows.length === 0) return null;
   const [text, variant, dot] =
     failed > 0
-      ? ([`${failed} Failed`, "danger", "bg-destructive"] as const)
+      ? ([STATE_WORDS.checksFailed(failed), "danger", "bg-destructive"] as const)
       : running > 0
-        ? ([`${running} Running`, "warning", "bg-warning"] as const)
+        ? ([STATE_WORDS.checksRunning(running), "warning", "bg-warning"] as const)
         : (["Passed", "success", "bg-success"] as const);
   return (
     <Badge variant={variant} data-testid="sc-card-checks">
@@ -115,18 +116,17 @@ export function CardSkeleton() {
       aria-label="Reading this change"
       data-testid="sc-card-loading"
     >
-      <div className="flex flex-col gap-2 p-3">
-        <Skeleton className="h-4 w-56 max-w-full" />
-        <Skeleton className="h-5 w-80 max-w-full" />
+      {/* The loaded card's rows at their sizes, so the timeline does not move when it reads. */}
+      <div className="flex min-w-0 items-start gap-2 p-3">
+        <span aria-hidden className="h-5 w-4 shrink-0" />
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <Skeleton className="h-4 w-56 max-w-full" />
+          <Skeleton className="h-5 w-80 max-w-full" />
+        </div>
       </div>
-      <div className="flex flex-col gap-3 border-t border-solid border-border px-3 py-3">
-        <Skeleton className="h-3 w-64 max-w-full" />
-        <Skeleton className="h-3 w-72 max-w-full" />
-        <Skeleton className="h-3 w-52 max-w-full" />
-      </div>
-      <div className="flex gap-2 px-3 pt-1 pb-3">
-        <Skeleton className="h-7 flex-1" />
-        <Skeleton className="h-7 flex-1" />
+      <div className="flex min-w-0 flex-wrap gap-2 px-3 pt-1 pb-3">
+        <Skeleton className={cx("h-7", CARD_ACTION_CLASS)} />
+        <Skeleton className={cx("h-7", CARD_ACTION_CLASS)} />
       </div>
     </div>
   );
@@ -184,17 +184,17 @@ function CardHeader({
   else if (detail.problem) stale = `${describeProblem(detail.problem)} This is what bb last read.`;
   const size = [
     detail.files !== null ? (
-      <span key="files" className="text-[11px] leading-4 text-(--tertiary-foreground)">
+      <span key="files" className="text-[12px] leading-4 text-muted-foreground">
         {plural(detail.files, "file")}
       </span>
     ) : null,
     detail.additions !== null ? (
-      <span key="add" className="font-mono text-[11px] leading-4 text-success-foreground">
+      <span key="add" className="font-mono text-[12px] leading-4 text-success-foreground">
         +{detail.additions}
       </span>
     ) : null,
     detail.deletions !== null ? (
-      <span key="del" className="font-mono text-[11px] leading-4 text-destructive-text">
+      <span key="del" className="font-mono text-[12px] leading-4 text-destructive-text">
         −{detail.deletions}
       </span>
     ) : null,
@@ -205,9 +205,12 @@ function CardHeader({
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <StateBadge state={chip.state} label={chip.label} className="h-4 leading-3" />
-          <span className="min-w-0 truncate font-mono text-[11px] leading-4 text-(--tertiary-foreground)">
-            {row.number !== null ? `#${row.number} · ${row.branch}` : row.branch}
-          </span>
+          {/* A local Change is titled by its branch: the line does not repeat it. */}
+          {row.number !== null || row.title !== row.branch ? (
+            <span className="min-w-0 truncate font-mono text-[12px] leading-4 text-muted-foreground">
+              {row.number !== null ? `#${row.number} · ${row.branch}` : row.branch}
+            </span>
+          ) : null}
           <span className="flex shrink-0 items-center gap-2">{size}</span>
         </div>
         <div className="flex min-w-0 items-center gap-2">
@@ -448,23 +451,32 @@ function HandWritten({
   if (targets) return <LegacyCards targets={targets} threadId={threadId} />;
   const problem =
     pr !== undefined
-      ? "This is not a pull request bb can read. Name it as owner/repo#123 or by its GitHub URL."
+      ? "bb can't show this pull request: its link is not owner/repo#123 or a GitHub URL."
       : checkout && "problem" in checkout
         ? checkout.problem
         : null;
-  if (problem)
-    return (
-      <span
-        data-bb-plugin="source-control"
-        data-testid="sc-card-invalid"
-        className="text-[12px] leading-4 text-muted-foreground"
-      >
-        {problem}
-      </span>
-    );
+  if (problem) return <InvalidNote>{problem}</InvalidNote>;
   if (checkout && !("problem" in checkout))
     return <CheckoutCard threadId={threadId} path={checkout.path} branch={checkout.branch} />;
   return <ThreadCard threadId={threadId} />;
+}
+
+/**
+ * A directive bb could not read, said to the reader: one line each, with a
+ * glyph, so several in one message stay apart instead of running together.
+ */
+function InvalidNote({ children }: { children: string }) {
+  return (
+    <span
+      data-bb-plugin="source-control"
+      data-testid="sc-card-invalid"
+      role="note"
+      className="my-1 flex max-w-[576px] min-w-0 items-start gap-1.5 text-[12px] leading-4 text-muted-foreground"
+    >
+      <Icon name="AlertCircle" aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span className="min-w-0">{children}</span>
+    </span>
+  );
 }
 
 function OneChange({
@@ -475,16 +487,7 @@ function OneChange({
   threadId: string;
 }) {
   const parsed = parseDirective(attributes);
-  if (!parsed)
-    return (
-      <span
-        data-bb-plugin="source-control"
-        data-testid="sc-card-invalid"
-        className="text-[12px] leading-4 text-muted-foreground"
-      >
-        This link to a change is not one bb can read.
-      </span>
-    );
+  if (!parsed) return <InvalidNote>bb can't show this change: its link is incomplete.</InvalidNote>;
   return (
     <OwnChangeCard
       key={parsed.key}

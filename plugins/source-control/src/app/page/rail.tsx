@@ -41,14 +41,14 @@ const STATE_LOOK: Record<
   RowState,
   { label: string; variant: NonNullable<BadgeProps["variant"]>; className?: string }
 > = {
-  local: { label: "Unpushed", variant: "outline" },
+  local: { label: "No PR", variant: "outline" },
   draft: { label: "Draft", variant: "secondary" },
   open: { label: "Open", variant: "success" },
   merged: { label: "Merged", variant: "outline", className: MERGED_BADGE },
   closed: { label: "Closed", variant: "danger" },
 };
 
-/** A Change's state as a pill: Unpushed, Draft, Open, Merged or Closed, or `label` in that state's tone. */
+/** A Change's state as a pill: No PR, Draft, Open, Merged or Closed, or `label` in that state's tone. */
 export function StateBadge({
   state,
   label,

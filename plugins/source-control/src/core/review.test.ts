@@ -113,7 +113,7 @@ describe("mergeChanges", () => {
     expect(asked.counts).toEqual({ all: 4, mine: 3, asked: 1 });
   });
 
-  const failed = { id: "failed", label: "1 Failed", tone: "error", icon: "cross" } as const;
+  const failed = { id: "failed", label: "1 check failed", tone: "error", icon: "cross" } as const;
   const passed = { id: "passed", label: "Passed", tone: "success", icon: "check" } as const;
   test.each([
     ["after problems, before good news", "open", [failed, passed], ["failed", "asked", "passed"]],

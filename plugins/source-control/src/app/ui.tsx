@@ -28,6 +28,15 @@ export function Pending({ pending, icon }: { pending: boolean; icon?: string }) 
 
 /** A control's 44px touch target under a finger on a phone, Apple's minimum. */
 export const COARSE_TARGET_CLASS = "max-md:pointer-coarse:h-11 max-md:pointer-coarse:text-[14px]";
+/** A row or disclosure's 44px touch height under a finger on a phone; its width is already the row's. */
+export const COARSE_ROW_CLASS = "max-md:pointer-coarse:min-h-11";
+/**
+ * A small inline control's touch target under a finger on a phone, widened by
+ * a pseudo-element so the layout does not move; the control needs `relative`.
+ */
+export const INLINE_HIT_CLASS =
+  "max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-x-2 max-md:pointer-coarse:after:-inset-y-3";
+
 /** An icon button's 44px square touch target under a finger on a phone. */
 export const COARSE_ICON_TARGET_CLASS = "max-md:pointer-coarse:size-11";
 
