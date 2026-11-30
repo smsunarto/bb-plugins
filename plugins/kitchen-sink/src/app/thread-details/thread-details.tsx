@@ -11,6 +11,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -21,12 +22,19 @@ import {
 import { toast } from "sonner";
 
 import type { ProjectScript, ProjectScriptEdit } from "../../shared/thread-details.ts";
+import { Button } from "@bb-plugins/ui/button";
+import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
-import { ShareButton, ShareIcon, useShareAction } from "@bb-plugins/ui/share-button";
+import { ShareIcon } from "@bb-plugins/ui/share-button";
 import { canShare } from "@bb-plugins/ui/lib/native-shell";
-import { threadSharePayload } from "../lib/share-thread.ts";
+import { threadSharePayload, useThreadShare } from "../lib/share-thread.ts";
 import { queryClient } from "../query.ts";
-import { queryKey, useRpcMutation as usePluginMutation, useRpcQuery } from "../rpc.ts";
+import {
+  queryKey,
+  useKitchenSinkRpc,
+  useRpcMutation as usePluginMutation,
+  useRpcQuery,
+} from "../rpc.ts";
 import { MenuItem, MenuLabel, MenuSeparator, RowMenu } from "./rows.tsx";
 import { ScriptDialog, type ScriptDraft } from "./script-dialog.tsx";
 
@@ -54,6 +62,7 @@ function useSidebarThread(threadId: string) {
   return {
     thread: sidebar.threads.find((candidate) => candidate.id === threadId) ?? null,
     projects: sidebar.projects,
+    loading: sidebar.status === "loading",
   };
 }
 
@@ -65,14 +74,38 @@ function useSidebarThread(threadId: string) {
  */
 const lastRunByThread = new Map<string, string>();
 
+/**
+ * Threads whose scripts row takes focus on its next render: a delete closes the
+ * dialog and can remove the menu trigger focus was meant to return to.
+ */
+const focusScriptsRowFor = new Set<string>();
+
+function requestScriptsRowFocus(threadId: string) {
+  focusScriptsRowFor.add(threadId);
+  // A row that is not on screen (bb's narrow-pane popover closed) must not grab focus later.
+  setTimeout(() => focusScriptsRowFor.delete(threadId), 1_000);
+}
+
+/** The scripts row's own button, found by the marker its label carries. */
+function scriptsRowButton(threadId: string): HTMLElement | null {
+  for (const marker of document.querySelectorAll<HTMLElement>("[data-kitchen-sink-scripts-row]"))
+    if (marker.dataset.kitchenSinkScriptsRow === threadId) return marker.closest("button");
+  return null;
+}
+
+/** Focus the scripts menu, else the scripts row. */
+function focusScriptsRow(threadId: string, menu: HTMLElement | null) {
+  (menu?.isConnected ? menu : scriptsRowButton(threadId))?.focus();
+}
+
 interface ScriptEditorRequest {
   threadId: string;
   projectId: string;
   projectName: string | null;
   /** The script being edited, or null to add one. */
   script: ProjectScript | null;
-  /** Focus target after closing, when it is still in the document. */
-  returnFocus: HTMLElement | null;
+  /** Resolves the focus target when the dialog closes, after the rows re-render. */
+  returnFocus(): HTMLElement | null;
 }
 
 let editorRequest: ScriptEditorRequest | null = null;
@@ -87,12 +120,15 @@ function subscribeEditor(listener: () => void) {
 }
 
 function Workspace({ threadId, projectId }: CardProps) {
-  const { thread, projects } = useSidebarThread(threadId);
+  const { thread, projects, loading } = useSidebarThread(threadId);
   const checkout = thread?.environment?.id ? thread.environment : null;
   const [lastRunId, setLastRunId] = useState(() => lastRunByThread.get(threadId) ?? null);
   const scriptsMenu = useRef<HTMLButtonElement>(null);
   const scriptsState = useProjectScripts(projectId, checkout !== null);
-  if (!thread) return null;
+  if (!thread) {
+    // Hold the machine row's place while bb's thread list loads.
+    return loading ? <CardRow icon="Laptop" label={<LoadingLabel>Loading…</LoadingLabel>} /> : null;
+  }
   const projectName = projects.find((candidate) => candidate.id === projectId)?.name ?? null;
   return (
     <>
@@ -113,10 +149,7 @@ function Workspace({ threadId, projectId }: CardProps) {
               projectId,
               projectName,
               script,
-              // The menu's trigger after an edit; the clicked row after Add.
-              returnFocus:
-                scriptsMenu.current ??
-                (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+              returnFocus: returnFocusFor(threadId, scriptsMenu),
             })
           }
         />
@@ -124,6 +157,20 @@ function Workspace({ threadId, projectId }: CardProps) {
       <ShareThreadRow thread={thread} />
     </>
   );
+}
+
+/**
+ * Where focus returns when the script editor closes: the scripts menu after an
+ * edit, the row that was clicked after Add, else the scripts row itself.
+ */
+function returnFocusFor(threadId: string, menu: RefObject<HTMLButtonElement | null>) {
+  const opener =
+    menu.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  return () => {
+    if (opener?.isConnected) return opener;
+    if (menu.current?.isConnected) return menu.current;
+    return scriptsRowButton(threadId);
+  };
 }
 
 /** The project's scripts, read while the rows need them. */
@@ -148,43 +195,83 @@ export function ScriptEditorOverlay() {
 }
 
 function ScriptEditor({ request }: { request: ScriptEditorRequest }) {
-  const { projectId, script } = request;
-  const returnFocus = useRef(request.returnFocus);
+  const { projectId, script, threadId } = request;
+  const rpc = useKitchenSinkRpc();
   const save = usePluginMutation("saveProjectScript", {
     onSuccess: (result) =>
       queryClient.setQueryData(queryKey("projectScripts", { projectId }), result),
   });
   const close = () => setEditorRequest(null);
-  const saveEdit = (edit: ProjectScriptEdit, done: string) =>
+  const saveEdit = (edit: ProjectScriptEdit, done: (before: readonly ProjectScript[]) => void) => {
+    const before =
+      queryClient.getQueryData<{ scripts: ProjectScript[] }>(
+        queryKey("projectScripts", { projectId }),
+      )?.scripts ?? [];
     save.mutate(
       { projectId, edit },
       {
         onSuccess: () => {
           close();
-          toast.success(done);
+          done(before);
         },
         onError: (error) =>
           toast.error("Could not save the script", { description: error.message }),
       },
     );
+  };
   return (
     <ScriptDialog
       script={script}
       projectName={request.projectName}
       pending={save.isPending}
-      returnFocus={returnFocus}
+      returnFocus={request.returnFocus}
       onClose={close}
       onDelete={() => {
-        if (script) saveEdit({ kind: "delete", scriptId: script.id }, `Deleted ${script.name}`);
+        if (!script) return;
+        saveEdit({ kind: "delete", scriptId: script.id }, (before) => {
+          requestScriptsRowFocus(threadId);
+          const index = Math.max(
+            0,
+            before.findIndex((candidate) => candidate.id === script.id),
+          );
+          // Scripts are shared by every thread in the project, so a mis-tap must be reversible.
+          toast.success(`Deleted ${script.name}`, {
+            // Long enough to notice the mistake and reach Undo.
+            duration: 10_000,
+            action: {
+              label: "Undo",
+              onClick: () => void restoreScript(rpc, projectId, script, index),
+            },
+          });
+        });
       }}
       onSave={(draft: ScriptDraft) =>
         saveEdit(
           { kind: "upsert", script: { id: script?.id ?? crypto.randomUUID(), ...draft } },
-          script ? `Saved ${draft.name}` : `Added ${draft.name}`,
+          () => toast.success(script ? `Saved ${draft.name}` : `Added ${draft.name}`),
         )
       }
     />
   );
+}
+
+/** Undo a delete: put the script back where it was in the project's list. */
+async function restoreScript(
+  rpc: ReturnType<typeof useKitchenSinkRpc>,
+  projectId: string,
+  script: ProjectScript,
+  index: number,
+) {
+  try {
+    const result = await rpc.call("saveProjectScript", {
+      projectId,
+      edit: { kind: "upsert", script, index },
+    });
+    queryClient.setQueryData(queryKey("projectScripts", { projectId }), result);
+    toast.success(`Restored ${script.name}`);
+  } catch (error) {
+    toast.error(`Could not restore ${script.name}`, { description: errorMessage(error) });
+  }
 }
 
 /** A terminal pending to open, so a slow host is not asked twice; one that cannot be shown is closed. */
@@ -209,7 +296,9 @@ function useThreadTerminal(threadId: string) {
       if (await navigate.experimental_openTerminal({ terminalId: terminal.id })) return;
       // A script nobody can see should not keep running.
       await sdk.terminals.close({ terminalId: terminal.id, mode: "force" }).catch(() => undefined);
-      toast.error("This view has no terminal panel.");
+      toast.error("This view has no terminal panel.", {
+        description: "Open the thread in the main window to use a terminal.",
+      });
     } catch (error) {
       toast.error(failure, { description: errorMessage(error) });
     } finally {
@@ -243,6 +332,8 @@ function MachineRow({
               <MenuItem
                 icon="Copy"
                 detail={checkout.path}
+                // A path's useful end is its last folders.
+                truncateDetail="start"
                 onSelect={() => void copy(checkout.path!, "Copied the path")}
               >
                 Copy path
@@ -275,21 +366,22 @@ function ShareThreadInfoRowContent({ threadId }: ExperimentalThreadInfoProps) {
     () => threadSharePayload({ href: thread?.href, title: thread?.displayTitle }),
     [thread?.href, thread?.displayTitle],
   );
-  if (payload === null) return null;
+  const onShare = useThreadShare(payload);
+  if (onShare === null) return null;
   return (
     <DetailRow icon="Link" label="Link">
-      <ShareButton
-        payload={payload}
+      <Button
+        type="button"
         variant="plain"
         size="sm"
-        iconPosition="end"
-        iconClassName="shrink-0 text-muted-foreground"
+        onClick={onShare}
         // The Button sizes its glyph by descendant rule, which beats a class on the
         // glyph: size it from here, at the 12px of the panel's other row icons.
         className="h-auto min-w-0 max-w-full justify-start gap-1.5 border-0 px-0 py-0 text-left text-[length:inherit] font-normal leading-[inherit] text-foreground hover:text-foreground/80 [&_svg]:size-3 max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:-my-2.5 max-md:pointer-coarse:py-2 max-md:pointer-coarse:[&_svg]:size-4"
       >
         <span className="truncate">Share thread link</span>
-      </ShareButton>
+        <ShareIcon className="shrink-0 text-muted-foreground" />
+      </Button>
     </DetailRow>
   );
 }
@@ -299,7 +391,7 @@ function ShareThreadRow({ thread }: { thread: PluginSidebarThread }) {
     () => threadSharePayload({ href: thread.href, title: thread.displayTitle }),
     [thread.href, thread.displayTitle],
   );
-  const onShare = useShareAction(payload);
+  const onShare = useThreadShare(payload);
   if (onShare === null || payload === null) return null;
   return (
     <CardRow
@@ -328,7 +420,15 @@ function ScriptsRow({
 }) {
   const terminal = useThreadTerminal(threadId);
   const isCoarse = usePointerCoarse();
-  if (state.state === "loading") return <CardRow icon="Play" label="Loading scripts…" />;
+  const scriptsList = state.state === "ready" ? state.scripts : null;
+  useEffect(() => {
+    // After a delete, the row re-renders without the script; give it focus back.
+    if (scriptsList === null || !focusScriptsRowFor.has(threadId)) return;
+    focusScriptsRowFor.delete(threadId);
+    focusScriptsRow(threadId, menuRef.current);
+  }, [scriptsList, threadId, menuRef]);
+  if (state.state === "loading")
+    return <CardRow icon="Play" label={<LoadingLabel>Loading scripts…</LoadingLabel>} />;
   if (state.state === "failed") {
     return (
       <>
@@ -357,12 +457,18 @@ function ScriptsRow({
   };
   const preferred = scripts.find((script) => script.id === lastRunId) ?? scripts[0];
   if (!preferred) {
-    return <CardRow icon="Plus" label="Add project script" onClick={() => onEdit(null)} />;
+    return (
+      <CardRow
+        icon="Plus"
+        label={<ScriptsRowLabel threadId={threadId}>Add project script</ScriptsRowLabel>}
+        onClick={() => onEdit(null)}
+      />
+    );
   }
   return (
     <CardRow
       icon="Play"
-      label={`Run ${preferred.name}`}
+      label={<ScriptsRowLabel threadId={threadId}>{`Run ${preferred.name}`}</ScriptsRowLabel>}
       title={preferred.command}
       disabled={terminal.pending}
       onClick={() => run(preferred)}
@@ -392,6 +498,20 @@ function ScriptsRow({
         </RowMenu>
       }
     />
+  );
+}
+
+/** The scripts row's label, marked so focus can find the row's button after a delete. */
+function ScriptsRowLabel({ threadId, children }: { threadId: string; children: ReactNode }) {
+  return <span data-kitchen-sink-scripts-row={threadId}>{children}</span>;
+}
+
+/** A loading label that keeps its row's place but stays blank for a fast load. */
+function LoadingLabel({ children }: { children: string }) {
+  return (
+    <span className="text-muted-foreground" aria-busy="true">
+      <DelayedLoading>{children}</DelayedLoading>
+    </span>
   );
 }
 

@@ -48,5 +48,6 @@ function applyEdit(current: ProjectScript[], edit: ProjectScriptEdit): ProjectSc
   if (index >= 0) return current.map((script, at) => (at === index ? edit.script : script));
   if (current.length >= MAX_PROJECT_SCRIPTS)
     throw new Error(`A project keeps at most ${MAX_PROJECT_SCRIPTS} scripts.`);
-  return [...current, edit.script];
+  const at = Math.min(edit.index ?? current.length, current.length);
+  return [...current.slice(0, at), edit.script, ...current.slice(at)];
 }
