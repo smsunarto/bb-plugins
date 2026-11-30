@@ -1,6 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -794,3 +795,193 @@ test("R2 #6 & #8: 80-char boundary doc name trims cleanly and >5 MiB legacy file
   });
   expect(plan8.errors.some((e) => e.includes("exceeds") || e.includes("sync limit"))).toBe(true);
 });
+
+async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 3_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error("timed out waiting for condition");
+}
+
+/** Boots the plugin beside a connected remote host `host_mac`, recording every host RPC it makes. */
+async function bootWithRemoteHost(dataDir: string, hostDataDir: string) {
+  const machine = experimental_createHostEntryHarness(hostEntry, {
+    experimental_paths: { dataDir: hostDataDir, tempDir: join(hostDataDir, "tmp") },
+  });
+  cleanup.push(() => machine.experimental_dispose());
+  const calls: string[] = [];
+  let inFlight = 0;
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "agent-instructions",
+    dataDir,
+    experimental_callHostRpc: async (call) => {
+      calls.push(`${call.hostId}:${call.method}`);
+      inFlight++;
+      try {
+        return await machine.experimental_call(call.method as never, call.input as never);
+      } finally {
+        inFlight--;
+      }
+    },
+    sdk: {
+      subscribe: () => () => undefined,
+      system: { config: async () => ({ primaryHostId: "host_server" }) as never },
+      hosts: {
+        list: async () => [
+          makeHostResponse({ id: "host_server", name: "Server", status: "connected" }),
+          makeHostResponse({ id: "host_mac", name: "Mac", status: "connected" }),
+        ],
+      },
+      providers: { list: async () => [] },
+      projects: { list: async () => [] },
+    },
+  });
+  cleanup.push(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const service = harness.behavior.runService("mirror-sync");
+  cleanup.push(async () => {
+    service.controller.abort();
+    await service.done;
+  });
+  return { harness, calls, idle: () => inFlight === 0 };
+}
+
+// R3 #1: `migrate --apply` that lifts a boot-time block must mirror-sync and re-watch every
+// connected host, both when the export changed source/ and when it already matched.
+for (const variant of ["changed", "matching"] as const) {
+  test(`R3 #1: migrate --apply after a blocked boot re-watches remote mirrors (source ${variant})`, async () => {
+    const dataDir = await makeTemp(`r3-1-${variant}-server-`);
+    const hostDataDir = await makeTemp(`r3-1-${variant}-host-`);
+    const pluginDir = join(dataDir, "plugins/agent-instructions");
+    await mkdir(pluginDir, { recursive: true });
+    createLegacyDb(join(pluginDir, "data.db"));
+    if (variant === "changed") {
+      await writeText(join(pluginDir, "source/instructions/doc_1.md"), "Partial doc.\n");
+    } else {
+      // Write exactly what migration exports, then drop the marker so boot sees partial state.
+      const seed = await runMigration({
+        data: {
+          docs: [
+            { id: "doc_1", name: "Doc One", body: "Doc 1 body.", enabled: true, position: 0 },
+            { id: "doc_2", name: "Doc Two", body: "Doc 2 body.", enabled: true, position: 1 },
+          ],
+          skills: [],
+          rules: [],
+          deleted: [],
+        },
+        targetDir: join(pluginDir, "source"),
+        tmpDir: join(pluginDir, ".tmp"),
+        markerPath: join(pluginDir, "migration.json"),
+        apply: true,
+      });
+      expect(seed.applied).toBe(true);
+      await fsPromises.rm(join(pluginDir, "migration.json"));
+    }
+
+    const { harness, calls, idle } = await bootWithRemoteHost(dataDir, hostDataDir);
+    await new Promise((r) => setTimeout(r, 100));
+    // Blocked boot: the mirror is neither synced nor watched.
+    expect(calls.filter((c) => c.startsWith("host_mac:"))).toEqual([]);
+
+    const mig = await harness.behavior.runCli(["migrate", "--apply", "--force"]);
+    expect(mig.exitCode).toBe(0);
+    await waitFor(() => calls.includes("host_mac:mirrorEnsureWatch"));
+    await waitFor(async () => existsSync(join(hostDataDir, "mirror/instructions/doc_1.md")));
+    await waitFor(idle);
+    expect(await readFile(join(hostDataDir, "mirror/instructions/doc_1.md"), "utf8")).toContain(
+      "Doc 1 body.",
+    );
+  });
+}
+
+// R3 #2: When boot cannot move an interrupted swap's backup back to source/, nothing may create
+// an empty source/, publish, or mirror-sync; the next boot restores the backup instead of deleting it.
+test("R3 #2: failed backup restore blocks boot without creating source/, and the next boot restores it", async () => {
+  const dataDir = await makeTemp("r3-2-server-");
+  const pluginDir = join(dataDir, "plugins/agent-instructions");
+  const sourceDir = join(pluginDir, "source");
+  const backupDir = join(pluginDir, ".source-backup-aaaaaa");
+  await mkdir(pluginDir, { recursive: true });
+  createLegacyDb(join(pluginDir, "data.db"));
+  const sdk = {
+    hosts: { list: async () => [] },
+    providers: { list: async () => [] },
+    projects: { list: async () => [] },
+  };
+
+  // Boot 0 migrates and publishes the legacy catalog, then a swap "crashes" with source/ moved aside.
+  const first = createFakePluginHost({ pluginId: "agent-instructions", dataDir, sdk });
+  cleanup.push(() => first.harness.lifecycle.dispose());
+  await plugin(first.bb);
+  await waitFor(() => existsSync(join(dataDir, "skills/alpha")));
+  await first.harness.lifecycle.dispose();
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
+  await fsPromises.rename(sourceDir, backupDir);
+
+  // Boot 1: restoring the backup fails; mkdir would still succeed.
+  const realRename = fsPromises.rename;
+  const renameSpy = spyOn(fsPromises, "rename").mockImplementation(async (from, to) => {
+    if (String(from) === backupDir && String(to) === sourceDir) {
+      throw Object.assign(new Error("EBUSY: injected"), { code: "EBUSY" });
+    }
+    return realRename(from, to);
+  });
+  cleanup.push(() => renameSpy.mockRestore());
+  const second = createFakePluginHost({ pluginId: "agent-instructions", dataDir, sdk });
+  cleanup.push(() => second.harness.lifecycle.dispose());
+  await plugin(second.bb);
+  renameSpy.mockRestore();
+  await new Promise((r) => setTimeout(r, 150));
+
+  expect(existsSync(sourceDir)).toBe(false);
+  expect(existsSync(backupDir)).toBe(true);
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
+  // No trigger may publish, re-migrate, or write a source/ the next boot would treat as restored.
+  expect((await second.harness.behavior.runCli(["publish"])).exitCode).not.toBe(0);
+  const forced = await second.harness.behavior.runCli(["migrate", "--apply", "--force"]);
+  expect(forced.exitCode).not.toBe(0);
+  expect((await second.harness.behavior.runCli(["add", "a new rule"])).exitCode).not.toBe(0);
+  expect(existsSync(sourceDir)).toBe(false);
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+  await second.harness.lifecycle.dispose();
+  expect(existsSync(backupDir)).toBe(true);
+
+  // Boot 2: the restore succeeds, the backup is gone, and publishing resumes.
+  const third = createFakePluginHost({ pluginId: "agent-instructions", dataDir, sdk });
+  cleanup.push(() => third.harness.lifecycle.dispose());
+  await plugin(third.bb);
+  expect(existsSync(join(sourceDir, "instructions/doc_1.md"))).toBe(true);
+  expect(existsSync(backupDir)).toBe(false);
+  const pub = await third.harness.behavior.runCli(["publish"]);
+  expect(pub.exitCode).toBe(0);
+  expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+});
+
+// R3 #3: Falsy-but-present KV values are unreadable legacy state, not "no rules".
+for (const raw of ["", 0, false] as const) {
+  test(`R3 #3: KV state ${JSON.stringify(raw)} fails explicit migrate but still boots`, async () => {
+    const dataDir = await makeTemp("r3-3-falsy-kv-");
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "agent-instructions",
+      dataDir,
+      sdk: {
+        hosts: { list: async () => [] },
+        providers: { list: async () => [] },
+        projects: { list: async () => [] },
+      },
+    });
+    cleanup.push(() => harness.lifecycle.dispose());
+    await bb.storage.kv.set("state", raw);
+    await plugin(bb);
+
+    // Lenient boot ignores it and stays unblocked.
+    expect((await harness.behavior.runCli(["publish"])).exitCode).toBe(0);
+    const cliRes = await harness.behavior.runCli(["migrate"]);
+    expect(cliRes.exitCode).not.toBe(0);
+    expect(cliRes.stdout).not.toContain("PASS — 0 mismatches");
+  });
+}

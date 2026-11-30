@@ -147,6 +147,12 @@ export function openSourceStore(bb: BbPluginApi) {
   let persistedRulesHash: string | null = null;
   let booted = false;
   let migrationBlockedReason: string | null = null;
+  /**
+   * Set when boot found `source/` missing beside an interrupted swap's backup and could not move
+   * the backup back. Until a later boot restores it, nothing may create `source/`: an empty one
+   * would publish as an empty catalog, and the next boot would delete the backup as stale.
+   */
+  let unrestoredBackup: string | null = null;
 
   let manifest: SyncManifest = Object.create(null) as SyncManifest;
   let lastWalk: WalkResult = { manifest, symlinks: [], tooLarge: [], truncated: false };
@@ -633,13 +639,19 @@ export function openSourceStore(bb: BbPluginApi) {
       }
     }
     const rawKv = await bb.storage.kv.get(LEGACY_KV_KEY);
-    const legacyRules = rawKv
-      ? parseLegacyRules(rawKv, {
-          lenient: options.lenient,
-          onWarning: (msg) => bb.log.warn(msg),
-        })
-      : [];
+    // parseLegacyRules treats only null/undefined as absent, so falsy junk such as "" or 0 still fails strict parsing.
+    const legacyRules = parseLegacyRules(rawKv, {
+      lenient: options.lenient,
+      onWarning: (msg) => bb.log.warn(msg),
+    });
     return { ...sqliteData, rules: legacyRules };
+  }
+
+  /** Throws while an interrupted swap's backup still waits to become `source/` again. */
+  function assertSourceWritable(): void {
+    if (unrestoredBackup !== null) {
+      throw new Error(migrationBlockedReason ?? `source/ awaits restore from ${unrestoredBackup}`);
+    }
   }
 
   /** Cleans up any interrupted migration staging/backup folders on boot. */
@@ -659,9 +671,12 @@ export function openSourceStore(bb: BbPluginApi) {
         await rename(join(pluginDir, latestBackup), sourceDir);
         sourcePresent = true;
       } catch (error) {
-        bb.log.error(
-          `failed to restore interrupted migration backup ${latestBackup}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        const msg = error instanceof Error ? error.message : String(error);
+        unrestoredBackup = join(pluginDir, latestBackup);
+        migrationBlockedReason =
+          `source/ is missing and restoring it from the interrupted migration backup ${unrestoredBackup} failed: ${msg}. ` +
+          `Publishing, mirror sync, and edits stay blocked so the backup is kept; reload the plugin to retry, or move the backup to ${sourceDir} and reload.`;
+        bb.log.error(migrationBlockedReason);
       }
     }
     for (const entry of entries) {
@@ -726,6 +741,7 @@ export function openSourceStore(bb: BbPluginApi) {
 
   /** Writes `nextRules` to `source/rules/*.md` and removes only previously valid deleted rule files. */
   async function writeRulesUnlocked(nextRules: Rule[]): Promise<void> {
+    assertSourceWritable();
     const validated = rulesSchema.parse(nextRules);
     const seenLower = new Set<string>();
     for (const rule of validated) {
@@ -774,6 +790,7 @@ export function openSourceStore(bb: BbPluginApi) {
   }
 
   async function applyCatalogChangeUnlocked(change: CatalogChange): Promise<ChangeResult> {
+    assertSourceWritable();
     // Always refresh from disk first so external edits are caught as conflicts before writing.
     await reloadFromDiskUnlocked("disk");
     await ensureSourceFolders(sourceDir);
@@ -1070,14 +1087,22 @@ export function openSourceStore(bb: BbPluginApi) {
     /** Non-null when boot detected an incomplete or failed migration state. */
     migrationBlocked: (): string | null => migrationBlockedReason,
     publishBlocked: (): string | null => migrationBlockedReason,
+    /** The interrupted swap's backup boot could not move back to `source/`, if any. */
+    unrestoredBackup: (): string | null => unrestoredBackup,
     clearMigrationBlocked(): void {
-      migrationBlockedReason = null;
+      // Only a boot that moves the backup back to source/ lifts that block.
+      if (unrestoredBackup === null) migrationBlockedReason = null;
     },
 
     /** Loads the source folder (auto-migrating once if legacy data exists and source is empty). */
     async load(): Promise<void> {
       await withLock(async () => {
         await recoverInterruptedMigrationDirs();
+        if (unrestoredBackup !== null) {
+          // Leave source/ absent and the catalog empty; the next boot retries the restore.
+          booted = true;
+          return;
+        }
         await ensureSourceFolders(sourceDir);
         await loadPersistedRevisions();
         await maybeAutoMigrate();

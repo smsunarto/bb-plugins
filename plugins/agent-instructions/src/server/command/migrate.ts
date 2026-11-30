@@ -17,6 +17,14 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
       json: { type: "boolean", description: "Print the migration report as JSON" },
     },
     async run({ options }) {
+      const unrestored = ctx.store.unrestoredBackup();
+      if (options.apply === true && unrestored !== null) {
+        // A new source/ would make the next boot delete the backup as stale, losing its edits.
+        return {
+          exitCode: 1,
+          stderr: `Refusing to migrate: ${ctx.store.migrationBlocked() ?? `source/ awaits restore from ${unrestored}`}\n`,
+        };
+      }
       const report = await ctx.store.withLock(async () => {
         // Explicit CLI migration fails loudly on unreadable legacy KV state rather than dropping rules silently.
         const data = await ctx.store.readLegacyData({ lenient: false });
@@ -38,6 +46,9 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
 
       if (report.applied) {
         await ctx.publisher.run();
+        // Boot skipped mirror sync and watch setup while migration was blocked, and the reload
+        // above emits nothing when the files already matched, so sync and re-watch every host now.
+        void ctx.sync.syncAllConnected({ ensureWatch: true });
       }
 
       const exitCode = report.verification.ok ? 0 : 1;
