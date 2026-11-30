@@ -445,10 +445,22 @@ function sourceProblemLine(
   return { problem: describeProblem(problem), label, failed: at === null };
 }
 
+/** How a checkout's problem reads in the footer. */
+type CheckoutState = "slow" | "not refreshed" | "couldn't read";
+const STATE_ORDER: readonly CheckoutState[] = ["slow", "not refreshed", "couldn't read"];
+
+function checkoutState(checkout: CheckoutProblem): CheckoutState {
+  if (checkout.problem.kind === "host-slow") return "slow";
+  return checkout.at === null ? "couldn't read" : "not refreshed";
+}
+
 /**
  * A connected host whose problems are some checkouts' own, worded like the
- * host's own line: `Dev PC slow · read 3 min ago · rampage-client`. Slow wins
- * the wording when any checkout is slow; the full problem waits in the tooltip.
+ * host's own line: `Dev PC slow · read 3 min ago · rampage-client`. Checkouts
+ * in different states are counted, `Dev PC · 1 slow, 1 couldn't read · 2
+ * checkouts`, so a failure shows without hovering, in the failure's tone. The
+ * age shows only when every checkout named has a read; the full problems,
+ * each with its checkout, wait in the tooltip.
  */
 function checkoutsProblemLine(
   where: string,
@@ -457,22 +469,30 @@ function checkoutsProblemLine(
 ): ProblemLine {
   const which =
     checkouts.length === 1 ? folderName(checkouts[0]!.path) : `${checkouts.length} checkouts`;
-  const slow = checkouts.some((each) => each.problem.kind === "host-slow");
+  const states = checkouts.map(checkoutState);
+  const kinds = STATE_ORDER.filter((state) => states.includes(state));
+  const failed = kinds.includes("couldn't read");
   const read = checkouts.flatMap((each) => (each.at === null ? [] : [each.at]));
-  const at = read.length > 0 ? Math.min(...read) : null;
-  const problem = checkouts.map((each) => describeProblem(each.problem)).join(" ");
-  if (slow)
-    return {
-      problem,
-      label: line(`${where} slow`, at === null ? "not read yet" : ageOf(at, now, true), which),
-      failed: false,
-    };
-  if (at === null) return { problem, label: line(`Couldn't read ${where}`, which), failed: true };
-  return {
-    problem,
-    label: line(`${where} not refreshed`, ageOf(at, now, false), which),
-    failed: false,
-  };
+  const at = read.length === checkouts.length ? Math.min(...read) : null;
+  const problem = checkouts
+    .map((each) =>
+      checkouts.length === 1
+        ? describeProblem(each.problem)
+        : `${folderName(each.path)}: ${describeProblem(each.problem)}`,
+    )
+    .join(" ");
+  if (kinds.length > 1) {
+    const counts = kinds.map(
+      (kind) => `${states.filter((state) => state === kind).length} ${kind}`,
+    );
+    return { problem, label: line(where, counts.join(", "), which), failed };
+  }
+  const only = kinds[0]!;
+  if (only === "couldn't read")
+    return { problem, label: line(`Couldn't read ${where}`, which), failed };
+  const age =
+    at !== null ? ageOf(at, now, only === "slow") : read.length === 0 ? "not read yet" : null;
+  return { problem, label: line(`${where} ${only}`, age, which), failed };
 }
 
 function SourceLine({

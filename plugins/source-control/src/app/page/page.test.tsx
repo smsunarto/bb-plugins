@@ -266,7 +266,7 @@ test("a slow checkout's footer line puts the state and age before a long folder 
   expect(line.querySelector(".bg-warning")).not.toBeNull();
 });
 
-test("a slow checkout never read yet is still reading, not an error, and slow wins a mixed group", async () => {
+test("a slow checkout never read yet is still reading, not an error; a failure beside it is counted in its tone", async () => {
   const slow = (path: string, at: number | null) => ({
     path,
     problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
@@ -296,9 +296,24 @@ test("a slow checkout never read yet is still reading, not an error, and slow wi
         keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
       ),
   });
+  // The failure shows without hovering, and no age covers the checkout never read.
+  const both = await mixed.findByTestId("sc-source-problem");
+  expect(both.textContent).toMatch(/^studio-mac · 1 slow, 1 couldn't read · 2 checkouts/);
+  expect(both.textContent).not.toContain("min ago");
+  expect(both.textContent).toContain("broken: Reading from studio-mac failed.");
+  expect(both.querySelector(".bg-destructive")).not.toBeNull();
   // Under a minute old, slow shows no age rather than one that sounds fresh.
-  expect((await mixed.findByTestId("sc-source-problem")).textContent).toMatch(
-    /^studio-mac slow · 2 checkouts/,
+  checkouts = [slow("/w/verify-cold", Date.now() - 20_000)];
+  cleanup();
+  resetNavStores();
+  const fresh = render({
+    hostChanges: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
+      ),
+  });
+  expect((await fresh.findByTestId("sc-source-problem")).textContent).toMatch(
+    /^studio-mac slow · verify-cold/,
   );
 });
 

@@ -1,7 +1,7 @@
 /**
  * The Changes nav's sources, each read on its own while watched: one inbox
  * per forge account, and one list per host from the placement table, never
- * a host listing. Hosts are read three at a time.
+ * a host listing. Checkouts are read three at a time across every host.
  */
 import { Effect, Semaphore } from "effect";
 import type { Placement, Problem, WorkspaceValue } from "../core/change.ts";
@@ -27,8 +27,8 @@ export const INBOX_BACKOFF_MS = 5 * 60_000;
 export const HOST_LIST_MS = 60_000;
 /** How often the hosts with stored checkouts are checked against bb's machines. */
 export const HOST_PRUNE_MS = 5 * 60_000;
-/** Hosts read at once while the page is open. */
-export const HOST_CONCURRENCY = 3;
+/** Checkouts read at once, across every host, while the page is open. */
+export const CHECKOUT_CONCURRENCY = 3;
 
 /**
  * Every branch of a checkout as rows, from its last read and the stored pull
@@ -91,7 +91,7 @@ function hostRows(store: Store, hostId: string, connected: boolean): HostRows {
   };
 }
 
-/** Whether bb has the host connected; a slow or failed answer counts as connected. */
+/** How long the list waits for bb to say whether a host is connected; past it, or on a failed answer, it counts as connected. */
 const CONNECTED_LOOKUP_MS = 2_000;
 
 /** How long to wait before an inbox is due again. */
@@ -111,7 +111,7 @@ export function createReviewSources(deps: {
   knownHosts: Effect.Effect<readonly string[], unknown>;
 }) {
   const { store } = deps;
-  const hosts = Semaphore.makeUnsafe(HOST_CONCURRENCY);
+  const checkoutPermits = Semaphore.makeUnsafe(CHECKOUT_CONCURRENCY);
   /** Accounts whose inbox was asked for, so a header can find a pull request in one. */
   const logins = new Set<string>();
 
@@ -174,17 +174,16 @@ export function createReviewSources(deps: {
     }),
   );
 
-  /** While someone watches a host's list: read its checkouts now, then once a minute, each holding one of three permits. */
+  /** While someone watches a host's list: read its checkouts now, then once a minute, each holding one of the shared permits. */
   const watchHost = (hostId: string) =>
     Effect.gen(function* () {
       while (true) {
         // A permit per checkout, not per host: a slow checkout holds one for at most its
-        // deadline, and the other hosts' reads go between this host's.
-        // Every checkout, slow ones too: the list's Retry only refetches these rows,
-        // so this once-a-minute pass is what clears a checkout that recovered.
+        // deadline, and the other hosts' reads go between this host's. A checkout that
+        // stays slow is read on its back-off; the list's Retry reads it at once.
         yield* Effect.forEach(
           checkoutsOn(store, hostId),
-          (each) => hosts.withPermit(deps.local.readCheckout(each)),
+          (each) => checkoutPermits.withPermit(deps.local.readWhenDue(each)),
           { discard: true },
         );
         yield* Effect.sleep(HOST_LIST_MS);
@@ -262,6 +261,15 @@ export function createReviewSources(deps: {
         { concurrency: "unbounded" },
       ).pipe(Effect.map((entries): Record<string, HostRows> => Object.fromEntries(entries))),
     watchHost,
+    /** The list's Retry: read the host's checkouts that have a problem now, back-off or not. */
+    retryHost: (hostId: string) =>
+      Effect.forEach(
+        checkoutsOn(store, hostId).filter(
+          (each) => store.local(each.hostId, each.path).problem !== null,
+        ),
+        (each) => checkoutPermits.withPermit(deps.local.readCheckout(each)),
+        { discard: true },
+      ),
     forgetHost,
     pruneRemovedHosts,
     /** The pull request row any asked-for inbox holds for the Change. */

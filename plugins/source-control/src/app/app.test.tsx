@@ -365,6 +365,7 @@ test("a first read that runs past its deadline is still reading, not an error", 
   expect(failed.textContent).toContain("Still reading this checkout");
   expect(failed.textContent).toContain("dev-pc took longer than 30 s to read rampage-client.");
   expect(failed.getAttribute("role")).toBe("status");
+  expect(failed.querySelector(".bg-warning")).not.toBeNull();
   expect(failed.querySelector(".bg-destructive")).toBeNull();
 });
 

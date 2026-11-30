@@ -318,6 +318,10 @@ function registerRpc(
       pageSources: (_input, context) =>
         runtime.run(changes.review.pageSources(), context.experimental_signal),
       inbox: ({ keys }) => changes.review.inbox(keys),
+      retryHost: async ({ hostId }, context) => {
+        await runtime.run(changes.review.retryHost(hostId), context.experimental_signal);
+        return { ok: true as const };
+      },
       hostChanges: ({ keys }, context) =>
         runtime.run(changes.review.hostChanges(keys), context.experimental_signal),
       checkoutHosts: () => changes.review.checkoutHosts(),

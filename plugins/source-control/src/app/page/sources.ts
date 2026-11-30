@@ -7,6 +7,7 @@
  */
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
+  experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -130,7 +131,7 @@ const NO_ROWS: readonly ChangeRow[] = Object.freeze([]);
 const NO_CHECKOUTS: readonly CheckoutProblem[] = Object.freeze([]);
 
 /** Whether a source has rows, and whether its last read hit a problem. */
-function statusOf(read: unknown, troubled: boolean): SourceStatus {
+function statusOf(read: { at: number } | null | undefined, troubled: boolean): SourceStatus {
   if (!read && !troubled) return "pending";
   if (!read) return "failed";
   return troubled ? "stale" : "ready";
@@ -223,15 +224,23 @@ export function useChangeSources(): ChangeSources {
     () => (hosts ?? []).filter((host) => stopped.has(host.hostId)),
     [hosts, stopped],
   );
+  const retryHost = useRpcMutation({ contract: sourceControlContract, method: "retryHost" });
   const refetchHosts = useRef(local.refetchKeys);
   const refetchInbox = useRef(inbox.refetchKeys);
+  const retryHostNow = useRef(retryHost.mutate);
   useLayoutEffect(() => {
     refetchHosts.current = local.refetchKeys;
     refetchInbox.current = inbox.refetchKeys;
+    retryHostNow.current = retryHost.mutate;
   });
   const refetch = useMemo(
     () => ({
-      refetchHost: (id: string) => void refetchHosts.current([id]),
+      // Retry reads the host's troubled checkouts on the host, then the rows again.
+      refetchHost: (id: string) =>
+        void retryHostNow
+          .current({ hostId: id })
+          .catch(() => undefined)
+          .finally(() => void refetchHosts.current([id])),
       refetchAccount: (login: string) => void refetchInbox.current([login]),
     }),
     [],

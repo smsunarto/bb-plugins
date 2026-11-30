@@ -82,10 +82,13 @@ export function createPlacements(deps: {
   };
   const names = new Map<string, string>();
 
-  /** The host's record; `GONE` when bb answers that it has no such machine; null when bb did not answer. */
+  /**
+   * The host's record; `GONE` when bb answers that it has no such machine;
+   * null when bb did not answer. Interrupting it, as a timeout does, cancels the request.
+   */
   const lookup = (hostId: string) =>
-    Effect.promise(() =>
-      bb.sdk.hosts.get({ hostId }).then(
+    Effect.promise((signal) =>
+      bb.sdk.hosts.get({ hostId, signal }).then(
         (record) => record,
         (error: unknown) => (isNotFound(error) ? GONE : null),
       ),

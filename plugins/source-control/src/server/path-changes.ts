@@ -58,7 +58,7 @@ const unavailable = (detail: string): Problem => ({ kind: "unavailable", detail 
 
 export function createPathChanges(deps: {
   store: Store;
-  local: Pick<LocalReads, "readCheckout" | "seen">;
+  local: Pick<LocalReads, "readCheckout" | "readWhenDue" | "seen">;
 }) {
   const { store } = deps;
   /** Open path reviews, by key: read while open. */
@@ -167,6 +167,12 @@ export function createPathChanges(deps: {
       const placement = resolve(key)?.placement;
       return placement ? deps.local.readCheckout(placement) : Effect.void;
     });
+  /** The open review's once-a-minute read: a checkout that stays slow waits out its back-off. */
+  const refreshWhenDue = (key: ChangeKey) =>
+    Effect.suspend(() => {
+      const placement = resolve(key)?.placement;
+      return placement ? deps.local.readWhenDue(placement) : Effect.void;
+    });
 
   return {
     state,
@@ -220,7 +226,8 @@ export function createPathChanges(deps: {
         watched.set(key, (watched.get(key) ?? 0) + 1);
         while (true) {
           const now = state(key);
-          if (now?.kind !== "missing" || now.problem.kind !== "unavailable") yield* refresh(key);
+          if (now?.kind !== "missing" || now.problem.kind !== "unavailable")
+            yield* refreshWhenDue(key);
           yield* Effect.sleep(PATH_READ_MS);
         }
       }).pipe(

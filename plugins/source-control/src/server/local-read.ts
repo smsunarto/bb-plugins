@@ -221,8 +221,9 @@ export function createLocalReads(deps: {
     Effect.gen(function* () {
       const { hostId, path } = placement;
       const previous = store.local(hostId, path);
+      // Only the checkout's own workspace read backs off its reads: a slow range or
+      // diff read says nothing about how long `but status` takes.
       yield* noteSlow(placement, previous, failure, "A range read of");
-      trackSlow(checkoutId(placement), failure.problem);
       if (!store.setLocal(hostId, path, failed(previous, failure.problem))) return;
       announce(store.threadsAt(hostId, path));
       deps.checkoutRead?.(hostId, path);
@@ -233,6 +234,9 @@ export function createLocalReads(deps: {
     /** Whether bb has the host connected now. */
     connected: placements.connected,
     due,
+    /** A background read: the checkout's read, unless it is slow and backing off. */
+    readWhenDue: (placement: Placement) =>
+      Effect.suspend(() => (due(placement) ? readCheckout(placement) : Effect.succeed(false))),
     callHost,
     /** What this lifetime's last read of the checkout found; null before its first read. */
     seen: (placement: Placement): CheckoutSeen | null => seen.get(checkoutId(placement)) ?? null,

@@ -153,6 +153,7 @@ export function createReview(deps: {
     inbox: sources.inbox,
     watchInbox: sources.watchInbox,
     hostChanges: sources.hostChanges,
+    retryHost: sources.retryHost,
     checkoutHosts: sources.checkoutHosts,
     watchHost: sources.watchHost,
     forgetHost: sources.forgetHost,
