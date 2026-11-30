@@ -17,7 +17,7 @@ import {
   type TodoSnapshot,
 } from "../../shared/rpiv-todo.ts";
 import { surface } from "@bb-plugins/ui/surface";
-import { Button, buttonVariants } from "../components/ui/button.tsx";
+import { Button } from "../components/ui/button.tsx";
 import { usePointerCoarse } from "../components/ui/hooks/use-pointer-coarse.ts";
 import { Item } from "../components/ui/item.tsx";
 import { Spinner } from "../components/ui/spinner.tsx";
@@ -39,9 +39,9 @@ function StatusGlyph({ status }: { status: TodoItem["status"] }) {
     return <CheckIcon className="rpiv-todo-icon text-muted-foreground" />;
   }
   if (status === "in_progress") {
-    // The card's ink is foreground, which the in-progress row's text also uses. It takes
-    // the other glyphs' size and no margin, so it sits where they do in a row.
-    return <Spinner className="rpiv-todo-icon" />;
+    // Foreground, as the in-progress row's text is, whatever ink a row button gives it. It
+    // takes the other glyphs' size and no margin, so it sits where they do in a row.
+    return <Spinner className="rpiv-todo-icon text-foreground" />;
   }
   return <SquareIcon className="rpiv-todo-icon text-muted-foreground" />;
 }
@@ -71,28 +71,40 @@ function useScrollHint(listEl: HTMLUListElement | null, enabled: boolean) {
 function CoarseTodoRow({ item, onExpandChange }: { item: TodoItem; onExpandChange?: () => void }) {
   const [expanded, setExpanded] = useState(false);
   const [truncated, setTruncated] = useState(false);
-  const [primaryEl, setPrimaryEl] = useState<HTMLSpanElement | null>(null);
-  const [secondaryEl, setSecondaryEl] = useState<HTMLSpanElement | null>(null);
+  const primaryRef = useRef<HTMLSpanElement>(null);
+  const secondaryRef = useRef<HTMLSpanElement>(null);
+  const observer = useRef<ResizeObserver | null>(null);
   const active = item.status === "in_progress";
   const current = active && item.activeForm ? item.activeForm : null;
-  const contentKey = `${item.status}\0${item.text}\0${current ?? ""}`;
-
-  useEffect(() => {
-    if (expanded || typeof ResizeObserver === "undefined") return;
-    // A new observer reports each target once. The text spans remount on a content change
-    // (keyed below), so a rename re-measures even when no size changes.
-    const observer = new ResizeObserver(() => {
-      setTruncated(
-        (primaryEl !== null && primaryEl.scrollWidth > primaryEl.clientWidth + 1) ||
-          (secondaryEl !== null && secondaryEl.scrollWidth > secondaryEl.clientWidth + 1),
-      );
-    });
-    if (primaryEl) observer.observe(primaryEl);
-    if (secondaryEl) observer.observe(secondaryEl);
-    return () => observer.disconnect();
-  }, [expanded, primaryEl, secondaryEl]);
-
   const canToggle = truncated || expanded;
+
+  // One observer for the row's life.
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const overflows = (span: HTMLSpanElement | null) =>
+      span !== null && span.scrollWidth > span.clientWidth + 1;
+    const rows = new ResizeObserver(() =>
+      setTruncated(overflows(primaryRef.current) || overflows(secondaryRef.current)),
+    );
+    observer.current = rows;
+    return () => {
+      rows.disconnect();
+      observer.current = null;
+    };
+  }, []);
+
+  // Observing a span reports it once, so new text re-measures even when no size changes. The
+  // spans are new nodes when the row turns into a button or back. An open row isn't measured.
+  const measured = expanded ? null : `${canToggle}\0${item.text}\0${current ?? ""}`;
+  useEffect(() => {
+    const rows = observer.current;
+    if (!rows) return;
+    rows.disconnect();
+    if (measured === null) return;
+    if (primaryRef.current) rows.observe(primaryRef.current);
+    if (secondaryRef.current) rows.observe(secondaryRef.current);
+  }, [measured]);
+
   const wrapClass = expanded ? "whitespace-normal break-words" : "truncate";
   // One geometry for both forms, so a row that starts or stops truncating keeps its place.
   const rowClass = `h-auto min-h-11 w-full min-w-0 justify-start gap-2 rounded-sm border-0 px-0 py-1 text-left text-xs font-normal ${
@@ -102,14 +114,13 @@ function CoarseTodoRow({ item, onExpandChange }: { item: TodoItem; onExpandChang
     <>
       <StatusGlyph status={item.status} />
       <span
-        key={contentKey}
         className={`min-w-0 flex-1 text-left text-xs ${active ? "text-foreground" : "text-muted-foreground"}`}
       >
-        <span ref={setPrimaryEl} className={`block ${wrapClass}`}>
+        <span ref={primaryRef} className={`block ${wrapClass}`}>
           #{item.id} {item.text}
         </span>
         {current ? (
-          <span ref={setSecondaryEl} className={`mt-1 block text-muted-foreground ${wrapClass}`}>
+          <span ref={secondaryRef} className={`mt-1 block text-muted-foreground ${wrapClass}`}>
             {current}
           </span>
         ) : null}
@@ -142,11 +153,9 @@ function CoarseTodoRow({ item, onExpandChange }: { item: TodoItem; onExpandChang
             {content}
           </Button>
         ) : (
-          // A row that fits has nothing to reveal, so it is not a control.
-          <div
-            {...KEEP_COMPOSER_FOCUS}
-            className={`${buttonVariants({ variant: "plain", size: "sm" })} ${rowClass} cursor-default`}
-          >
+          // A row that fits has nothing to reveal, so it is not a control, nor takes a control's
+          // ink or hover.
+          <div {...KEEP_COMPOSER_FOCUS} className={`flex select-none ${rowClass} cursor-default`}>
             {content}
           </div>
         )}

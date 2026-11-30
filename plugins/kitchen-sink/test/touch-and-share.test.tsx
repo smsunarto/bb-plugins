@@ -473,6 +473,7 @@ describe("kitchen-sink touch UI", () => {
     const fireResize = () => {
       act(() => {
         for (const entry of observers) {
+          if (entry.targets.size === 0) continue;
           for (const target of entry.targets) {
             expect(target.isConnected).toBe(true);
             syncElementMetrics(target);
@@ -499,9 +500,9 @@ describe("kitchen-sink touch UI", () => {
       unobserve(target: Element) {
         this.entry.targets.delete(target);
       }
+      // A disconnected observer can observe again, so it stays listed; one with no targets gets no resize.
       disconnect() {
         this.entry.targets.clear();
-        observers.delete(this.entry);
       }
     } as unknown as typeof ResizeObserver;
 
@@ -514,6 +515,8 @@ describe("kitchen-sink touch UI", () => {
     await waitFor(() => expect(toggle(longText)?.getAttribute("aria-expanded")).toBe("false"));
     const shortRow = rowControl(`#2 ${shortText}`);
     expect(toggle(shortText)).toBeNull();
+    // Each row keeps one observer through content changes and its button/div swaps.
+    const created = observers.size;
     expect(shortRow.tagName).toBe("DIV");
     expect(shortRow.hasAttribute("tabindex")).toBe(false);
     expect(shortRow.hasAttribute("aria-expanded")).toBe(false);
@@ -545,7 +548,7 @@ describe("kitchen-sink touch UI", () => {
     });
     expect(toggle(shortText)).toBeNull();
 
-    // Content change 2: rename activeForm under the same id (no resize) -> re-measures via contentKey.
+    // Content change 2: rename activeForm under the same id (no resize) -> re-observing re-measures.
     currentItems = [
       { id: "1", text: longText, status: "in_progress", activeForm: "Working" },
       { id: "2", text: shortText, status: "in_progress", activeForm: longActiveForm },
@@ -555,6 +558,8 @@ describe("kitchen-sink touch UI", () => {
     });
     await coarse.findByText(longActiveForm);
     await waitFor(() => expect(toggle(shortText)?.getAttribute("aria-expanded")).toBe("false"));
+
+    expect(observers.size).toBe(created);
 
     // Resize: the container widens so both rows fit -> the observer fires and neither row stays a button.
     availableWidth = 800;
