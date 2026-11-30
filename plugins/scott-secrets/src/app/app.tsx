@@ -332,7 +332,7 @@ function SudoRequestForm({ interaction, submit, cancel }: PluginPendingInteracti
       </Field>
       <Actions
         busy={busy}
-        submitLabel="Run as root"
+        submitLabel={`Run as root · allow ${request.cacheMinutes} min`}
         cancelLabel="Deny"
         onCancel={() => void onCancel()}
       />
