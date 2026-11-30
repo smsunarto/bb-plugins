@@ -9,6 +9,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { isImageAttachment, isVideoAttachment, wrappedIndex } from "./attachments";
 import { useComposerHandle } from "./composer-handle";
+import { LongPressHint, TooltipHint, type LongPressAction } from "./LongPressHint";
 import {
   groupContextMentions,
   withoutMentions,
@@ -16,7 +17,7 @@ import {
 } from "./context-mentions";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
+import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 function resolveAttachmentPreviewSrc(
@@ -100,9 +101,7 @@ function ImageUploadPreview({ file }: { file: File }) {
   );
 }
 
-function FileAttachmentName({ name, path }: { name: string; path: string }) {
-  const resolveMentionLink = useComposerRenderer().input.resolveMentionLink;
-  const open = resolveMentionLink({ kind: "attachment", path, label: name });
+function FileAttachmentName({ name, open }: { name: string; open: (() => void) | null }) {
   if (!open) {
     return <span className="truncate">{name}</span>;
   }
@@ -124,22 +123,70 @@ function FileTile({
   name,
   children,
   footer,
+  onOpen,
+  onRemove,
 }: {
   name: string;
   children?: ReactNode;
   footer: ReactNode;
+  onOpen?: () => void;
+  onRemove?: () => void;
 }) {
+  const actions: LongPressAction[] = [];
+  if (onOpen) actions.push({ key: "open", label: "Open", icon: "ExternalLink", onSelect: onOpen });
+  if (onRemove) {
+    actions.push({
+      key: "remove",
+      label: "Remove",
+      icon: "X",
+      destructive: true,
+      onSelect: onRemove,
+    });
+  }
   return (
-    <div data-t3-attachment-file="" className={FILE_TILE_CLASS} title={name}>
-      <span className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
-        <Icon name="File" className="size-6" />
-      </span>
-      <span className="flex h-9 min-w-0 shrink-0 items-center gap-1 bg-[color-mix(in_srgb,var(--foreground)_6%,transparent)] px-2 text-[13px] text-foreground">
-        <Icon name="File" className="size-4 shrink-0" />
-        {footer}
-      </span>
-      {children}
-    </div>
+    <LongPressHint label={name} actions={actions}>
+      <div data-t3-attachment-file="" className={FILE_TILE_CLASS} title={name}>
+        <span className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
+          <Icon name="File" className="size-6" />
+        </span>
+        <span className="flex h-9 min-w-0 shrink-0 items-center gap-1 bg-[color-mix(in_srgb,var(--foreground)_6%,transparent)] px-2 text-[13px] text-foreground">
+          <Icon name="File" className="size-4 shrink-0" />
+          {footer}
+        </span>
+        {children}
+      </div>
+    </LongPressHint>
+  );
+}
+
+/** An attached file's tile, opened from its name or from its long-press drawer. */
+function AttachedFileTile({
+  attachment,
+  onRemove,
+}: {
+  attachment: ComposerAttachment;
+  onRemove?: () => void;
+}) {
+  const resolveMentionLink = useComposerRenderer().input.resolveMentionLink;
+  const resolved = resolveMentionLink({
+    kind: "attachment",
+    path: attachment.path,
+    label: attachment.name,
+  });
+  const open = resolved ? () => resolved() : null;
+  return (
+    <FileTile
+      name={attachment.name}
+      onOpen={open ?? undefined}
+      onRemove={onRemove}
+      footer={
+        <span className="flex min-w-0 flex-1">
+          <FileAttachmentName name={attachment.name} open={open} />
+        </span>
+      }
+    >
+      {onRemove ? <RemoveButton label={`Remove ${attachment.name}`} onRemove={onRemove} /> : null}
+    </FileTile>
   );
 }
 
@@ -177,6 +224,15 @@ function ContextMentionChip({ group }: { group: ContextMentionGroup }) {
     icon: first.icon,
   });
   const keys = new Set(group.mentions.map((mention) => `${mention.from}:${mention.to}`));
+  const names = group.mentions.map((mention) => mention.label).join("\n");
+  const remove = () =>
+    composer.replace((current) =>
+      withoutMentions(current, (mention) => keys.has(`${mention.from}:${mention.to}`)),
+    );
+  const actions: LongPressAction[] = [
+    ...(open ? [{ key: "open", label: "Open", icon: "ExternalLink", onSelect: () => open() }] : []),
+    { key: "remove", label: "Remove", icon: "X", destructive: true, onSelect: remove },
+  ];
   const label = (
     <>
       <Icon name="MessageSquare" className="size-4 shrink-0 text-muted-foreground" />
@@ -189,40 +245,31 @@ function ContextMentionChip({ group }: { group: ContextMentionGroup }) {
       className="relative inline-flex h-8 shrink-0 items-center rounded-[10px] border border-[color-mix(in_srgb,var(--foreground)_10%,transparent)] bg-background text-[13px] text-foreground"
     >
       <TooltipProvider delayDuration={300}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            {open ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={open}
-                className={CONTEXT_CHIP_LABEL_CLASS}
-              >
-                {label}
-              </Button>
-            ) : (
-              <span className={cn("inline-flex items-center", CONTEXT_CHIP_LABEL_CLASS)}>
-                {label}
-              </span>
-            )}
-          </TooltipTrigger>
-          <TooltipContent side="top" className="whitespace-pre-line">
-            {group.mentions.map((mention) => mention.label).join("\n")}
-          </TooltipContent>
-        </Tooltip>
+        <TooltipHint label={names} actions={actions} tooltipClassName="whitespace-pre-line">
+          {open ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={open}
+              className={CONTEXT_CHIP_LABEL_CLASS}
+            >
+              {label}
+            </Button>
+          ) : (
+            <span className={cn("inline-flex items-center", CONTEXT_CHIP_LABEL_CLASS)}>
+              {label}
+            </span>
+          )}
+        </TooltipHint>
       </TooltipProvider>
       <Button
         type="button"
         variant="ghost"
         size="icon"
         onMouseDown={(event) => event.preventDefault()}
-        onClick={() =>
-          composer.replace((current) =>
-            withoutMentions(current, (mention) => keys.has(`${mention.from}:${mention.to}`)),
-          )
-        }
+        onClick={remove}
         aria-label={`Remove ${group.label}`}
         className="mr-1 size-6 rounded-full text-muted-foreground"
       >
@@ -275,22 +322,11 @@ export function AttachmentPreview({
     <>
       <div data-t3-attachments="" className="flex flex-wrap items-end gap-2 p-1">
         {nonImageAttachments.map((attachment) => (
-          <FileTile
+          <AttachedFileTile
             key={attachment.path}
-            name={attachment.name}
-            footer={
-              <span className="flex min-w-0 flex-1">
-                <FileAttachmentName name={attachment.name} path={attachment.path} />
-              </span>
-            }
-          >
-            {onRemoveAttachment ? (
-              <RemoveButton
-                label={`Remove ${attachment.name}`}
-                onRemove={() => onRemoveAttachment(attachment.path)}
-              />
-            ) : null}
-          </FileTile>
+            attachment={attachment}
+            onRemove={onRemoveAttachment ? () => onRemoveAttachment(attachment.path) : undefined}
+          />
         ))}
         {fileUploads.map((upload) => (
           <FileUploadPreview key={upload.id} file={upload.file} />

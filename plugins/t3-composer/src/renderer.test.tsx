@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { fireEvent, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ComposerDraftSnapshot,
@@ -22,6 +22,8 @@ import {
   type StarredModelsChange,
 } from "./starred-models/contract";
 import { resetStarredModelsForTest } from "./starred-models/useStarredModels";
+import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../test-setup";
+import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "./test-touch";
 
 // The SDK harness draws other plugins' actions as nothing; mark where BB's group mounts.
 // Its failed-recordings list has no buttons; draw BB's Discard so a press can reach one.
@@ -1322,6 +1324,203 @@ describe("Save draft SDK action", () => {
     } finally {
       slot.lifecycle.unmount();
       editor.lifecycle.unmount();
+    }
+  });
+});
+
+// On a touch screen a hold on these controls opens bb's long-press drawer instead of a tooltip.
+describe("long-press drawers in the composer", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  // A touch screen does not autofocus the editor, so nothing races the sheet for focus.
+  it("stars a model from the star's drawer without picking it", async () => {
+    stubMatchMedia(PHONE_MEDIA);
+    freshDevice();
+    const server = starServer();
+    const { slot } = await mountComposer({}, undefined, {
+      ...pickerOptions(OPUS_HIGH),
+      rpc: server.rpc,
+    });
+    try {
+      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
+      const sonnet = await slot.findByRole("option", { name: /Sonnet 5\.5/ });
+      const star = sonnet.querySelector("[data-t3-favorite-toggle]")!;
+      vi.useFakeTimers();
+
+      touchHold(star);
+      const drawer = openDrawer()!;
+      // The drawer covers the row, so it names the model.
+      expect(drawerHeader(drawer)?.textContent).toBe("Sonnet 5.5");
+      expect(drawerRows(drawer).map((row) => row.textContent)).toEqual(["Add to favorites"]);
+      // Neither the header, Enter on the row, nor the row's tap picks the model under it.
+      touchTap(drawerHeader(drawer)!);
+      fireEvent.keyDown(drawerRows(drawer)[0]!, { key: " " });
+      touchTap(drawerRows(drawer)[0]!);
+      vi.useRealTimers();
+
+      await waitFor(() =>
+        expect(server.state.models).toEqual([
+          { providerId: "claude-code", model: "claude-sonnet-5-5" },
+        ]),
+      );
+      expect(slot.composer.selections).toHaveLength(0);
+      expect(slot.getByRole("dialog", { name: "Model" }).getAttribute("data-state")).toBe("open");
+    } finally {
+      slot.lifecycle.unmount();
+      freshDevice();
+    }
+  });
+
+  it("keeps focus in the sheet when a favorite's drawer removes its row", async () => {
+    stubMatchMedia(PHONE_MEDIA);
+    freshDevice();
+    const server = starServer([{ providerId: "claude-code", model: "claude-sonnet-5-5" }]);
+    const { slot } = await mountComposer({}, undefined, {
+      ...pickerOptions(OPUS_HIGH),
+      rpc: server.rpc,
+    });
+    try {
+      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
+      const sheet = await slot.findByRole("dialog", { name: "Model" });
+      await slot.findByRole("option", { name: /Sonnet 5\.5.*favorite/ });
+      fireEvent.click(slot.getByRole("button", { name: "Favorites" }));
+      await waitFor(() => expect(slot.getAllByRole("option")).toHaveLength(1));
+      const favorite = slot.getByRole("option");
+      vi.useFakeTimers();
+
+      touchHold(favorite.querySelector("[data-t3-favorite-toggle]")!);
+      const [row] = drawerRows(openDrawer()!);
+      expect(row?.textContent).toBe("Remove from favorites");
+      touchTap(row!);
+      vi.useRealTimers();
+
+      await waitFor(() => expect(slot.queryByRole("option")).toBeNull());
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(sheet.contains(document.activeElement)).toBe(true);
+    } finally {
+      slot.lifecycle.unmount();
+      freshDevice();
+    }
+  });
+
+  it("says why Send is disabled when its button is held", async () => {
+    stubMatchMedia(PHONE_MEDIA);
+    const { slot } = await mountComposer({
+      submission: {
+        enter: {
+          kind: "send",
+          requiresInput: true,
+          shortcut: { label: "Enter", ariaKeyshortcuts: "Enter" },
+          run: vi.fn(),
+        },
+        modifier: null,
+        showModifierInMenu: false,
+        disabled: true,
+        disabledReason: "Pick a project first",
+      },
+    });
+    try {
+      const wrapper = await waitFor(() => {
+        const found = slot.container.querySelector("[data-promptbox-submit-disabled-reason]");
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      const send = wrapper.querySelector("button")!;
+      expect(send.disabled).toBe(true);
+      vi.useFakeTimers();
+
+      touchHold(send);
+      expect(drawerHeader(openDrawer()!)?.textContent).toBe("Pick a project first");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("names a rail tab from its drawer", async () => {
+    stubMatchMedia(PHONE_MEDIA);
+    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
+    try {
+      fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
+      const codex = await slot.findByRole("button", { name: "Codex" });
+      vi.useFakeTimers();
+
+      touchHold(codex);
+      const drawer = openDrawer()!;
+      expect(drawerHeader(drawer)?.textContent).toBe("Codex");
+      expect(drawerRows(drawer)).toEqual([]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("saves a draft from Save draft's drawer", async () => {
+    stubMatchMedia(PHONE_MEDIA);
+    const { slot: editor, renderer, scope } = await mountComposer();
+    const slot = renderSlot(
+      { component: () => <SaveDraft available /> },
+      {},
+      { composer: { scope, text: "A draft" }, composerRenderer: renderer },
+    );
+    try {
+      const button = await slot.findByRole("button", { name: "Save draft" });
+      vi.useFakeTimers();
+
+      touchHold(button);
+      const drawer = openDrawer()!;
+      // The row names the icon button, so the drawer has no header to repeat it.
+      expect(drawerHeader(drawer)).toBeNull();
+      const rows = drawerRows(drawer);
+      expect(rows.map((row) => row.textContent)).toEqual(["Save draft"]);
+      expect(slot.inspection.composer.submits).toEqual([]);
+      touchTap(rows[0]!);
+      vi.useRealTimers();
+
+      await waitFor(() =>
+        expect(slot.inspection.composer.submits).toEqual([
+          { experimental_mode: "queue-if-active", experimental_data: { kind: "draft" } },
+        ]),
+      );
+    } finally {
+      slot.lifecycle.unmount();
+      editor.lifecycle.unmount();
+    }
+  });
+
+  it("switches speed and resets effort from drawers in a tablet's effort panel", async () => {
+    stubMatchMedia(TABLET_MEDIA);
+    const { slot } = await mountComposer(
+      {},
+      undefined,
+      pickerOptions({ ...OPUS_HIGH, reasoningLevel: "max" }),
+    );
+    try {
+      const traits = await slot.findByRole("button", { name: "Effort: Max" });
+      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      const speed = await slot.findByRole("menuitem", { name: /^Speed: Normal/ });
+      const reset = await slot.findByRole("menuitem", { name: /^Reset effort/ });
+      vi.useFakeTimers();
+
+      touchHold(speed);
+      let drawer = openDrawer()!;
+      // The header carries the state; the row, with the bolt, the action. No text repeats.
+      expect(drawerHeader(drawer)?.textContent).toBe("Speed: Normal");
+      expect(drawerRows(drawer).map((row) => row.textContent)).toEqual(["Switch to Fast"]);
+      expect(drawerRows(drawer)[0]!.querySelector('[data-icon="Zap"]')).not.toBeNull();
+      touchTap(drawerRows(drawer)[0]!);
+      expect(slot.composer.selections.at(-1)).toMatchObject({ serviceTier: "fast" });
+
+      touchHold(reset);
+      drawer = openDrawer()!;
+      expect(drawerHeader(drawer)).toBeNull();
+      const [row] = drawerRows(drawer);
+      expect(row?.textContent).toMatch(/^Reset effort/);
+      touchTap(row!);
+      expect(slot.composer.selections.at(-1)).toMatchObject({ reasoningLevel: "high" });
+    } finally {
+      slot.lifecycle.unmount();
     }
   });
 });

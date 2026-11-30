@@ -26,6 +26,7 @@
     "./coarse-pointer-sizing": "./src/coarse-pointer-sizing.ts",
     "./collapsible": "./src/collapsible.tsx",
     "./command": "./src/command.tsx",
+    "./compact-long-press-menu": "./src/compact-long-press-menu.tsx",
     "./context-menu": "./src/context-menu.tsx",
     "./delayed-loading": "./src/delayed-loading.tsx",
     "./dialog": "./src/dialog.tsx",

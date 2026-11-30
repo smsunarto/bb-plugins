@@ -3,63 +3,87 @@
 import { useId } from "react";
 import { Switch } from "@bb-plugins/ui/switch";
 import { cn } from "@/lib/utils";
+import { LongPressHint } from "../LongPressHint";
 import { DaybreakGlyph } from "./glyphs";
 import type { AgentSwitchTrait } from "./traits";
 
 /** The row's switch, for the panel's arrow keys; a disabled one cannot take focus, so they pass it by. */
 export const AGENT_SWITCH = '[role="switch"][data-t3-agent-switch]:not(:disabled)';
 
-export function AgentSwitchRow(props: {
+interface AgentSwitchRowProps {
   option: AgentSwitchTrait;
   /** Null until BB's picker has been read. */
   on: boolean | null;
   pending: boolean;
   large: boolean;
   onToggle(): void;
-}) {
-  const { option, on, large } = props;
+}
+
+/**
+ * Whether a press can flip the switch, and why not. Unknown, a press could not say which
+ * way it goes. In flight it stays enabled, so focus can return to it, and the panel ignores
+ * a second press until the first lands.
+ */
+function switchState(option: AgentSwitchTrait, on: boolean | null) {
+  if (option.fixed !== undefined) return { disabled: true, note: "Set by this model" };
+  if (on === null) return { disabled: true, note: "Checking…" };
+  return { disabled: false, note: null };
+}
+
+export function AgentSwitchRow({ option, on, pending, large, onToggle }: AgentSwitchRowProps) {
   const id = useId();
-  const fixed = option.fixed !== undefined;
-  const checking = on === null;
-  // Unknown, a press could not say which way it goes. In flight it stays enabled, so focus
-  // can return to it, and the panel ignores a second press until the first lands.
-  const disabled = fixed || checking;
-  const note = fixed ? "Set by this model" : checking ? "Checking…" : null;
+  const { disabled, note } = switchState(option, on);
   return (
-    // The whole row is the switch's label, so a tap anywhere on it toggles.
-    <label
-      htmlFor={id}
-      data-t3-agent-switch-row=""
-      title={option.description}
-      className={cn(
-        "flex w-full min-w-0 items-center gap-3 rounded-lg",
-        large ? "min-h-12 px-3" : "min-h-8 px-2",
-        disabled || props.pending ? "cursor-default" : "cursor-pointer active:bg-state-active",
-      )}
+    // The description is the row's title, which a touch screen never shows.
+    <LongPressHint
+      label={option.description ?? option.label}
+      disabled={option.description === undefined}
+      header={{ title: option.label, description: option.description }}
+      actions={[
+        {
+          key: "toggle",
+          label: `${on === true ? "Turn off" : "Turn on"} ${option.label}`,
+          disabled: disabled || pending,
+          reason: note ?? undefined,
+          onSelect: onToggle,
+        },
+      ]}
     >
-      <DaybreakGlyph
-        className={cn("shrink-0 text-muted-foreground", large ? "size-5" : "size-4")}
-      />
-      <span
-        className={cn("min-w-0 flex-1 truncate text-foreground", large ? "text-base" : "text-sm")}
+      {/* The whole row is the switch's label, so a tap anywhere on it toggles. */}
+      <label
+        htmlFor={id}
+        data-t3-agent-switch-row=""
+        title={option.description}
+        className={cn(
+          "flex w-full min-w-0 items-center gap-3 rounded-lg",
+          large ? "min-h-12 px-3" : "min-h-8 px-2",
+          disabled || pending ? "cursor-default" : "cursor-pointer active:bg-state-active",
+        )}
       >
-        {option.label}
-      </span>
-      {/* One line either way, so the panel keeps its height once the value is read. */}
-      {note ? (
-        <span className={cn("shrink-0 text-muted-foreground", large ? "text-sm" : "text-xs")}>
-          {note}
+        <DaybreakGlyph
+          className={cn("shrink-0 text-muted-foreground", large ? "size-5" : "size-4")}
+        />
+        <span
+          className={cn("min-w-0 flex-1 truncate text-foreground", large ? "text-base" : "text-sm")}
+        >
+          {option.label}
         </span>
-      ) : null}
-      <Switch
-        id={id}
-        data-t3-agent-switch={option.id}
-        size={large ? "default" : "sm"}
-        checked={on === true}
-        disabled={disabled}
-        aria-busy={checking || props.pending || undefined}
-        onCheckedChange={() => props.onToggle()}
-      />
-    </label>
+        {/* One line either way, so the panel keeps its height once the value is read. */}
+        {note ? (
+          <span className={cn("shrink-0 text-muted-foreground", large ? "text-sm" : "text-xs")}>
+            {note}
+          </span>
+        ) : null}
+        <Switch
+          id={id}
+          data-t3-agent-switch={option.id}
+          size={large ? "default" : "sm"}
+          checked={on === true}
+          disabled={disabled}
+          aria-busy={on === null || pending || undefined}
+          onCheckedChange={() => onToggle()}
+        />
+      </label>
+    </LongPressHint>
   );
 }
