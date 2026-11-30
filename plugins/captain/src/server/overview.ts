@@ -341,15 +341,33 @@ function crewByTask(
     }
   }
   return new Map(
-    [...best].map(([key, { member }]) => [
-      key,
-      {
-        threadId: member.thread.id,
-        role: member.role === null ? null : ROLE_SPECS[member.role].label,
-        state: crewThreadState(member.thread),
-      },
-    ]),
+    [...best].map(([key, { member, attachedAt }]) => {
+      const reportedAt = lastReportAt(member);
+      // Its stretch began when it was last told, or for crew never told (adopted), when attached.
+      const attached = Date.parse(attachedAt);
+      const told = member.crewRole?.reportDueSince ?? (Number.isFinite(attached) ? attached : null);
+      const since = told === null ? reportedAt : Math.max(told, reportedAt ?? 0);
+      return [
+        key,
+        {
+          threadId: member.thread.id,
+          role: member.role === null ? null : ROLE_SPECS[member.role].label,
+          state: crewThreadState(member.thread),
+          since,
+          reportedAt,
+        },
+      ];
+    }),
   );
+}
+
+/** When a crew thread last posted a report on any of its tasks; null when never. */
+function lastReportAt(member: CrewThread): number | null {
+  const times = member.rows.flatMap((row) => {
+    const at = Date.parse(row.lastNotifyingComment?.createdAt ?? "");
+    return Number.isNaN(at) ? [] : [at];
+  });
+  return times.length === 0 ? null : Math.max(...times);
 }
 
 /** At most this many cards; the header counts every file. */

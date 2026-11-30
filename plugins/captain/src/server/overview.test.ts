@@ -158,6 +158,23 @@ describe("tasks", () => {
     expect(listing).toMatchObject({ total: 6, truncated: false, crewError: null, unavailable: [] });
   });
 
+  test("each crew carries when its stretch began and when it last reported", async () => {
+    const { host, as, tasks, own } = await overviewHost();
+    own("BBPLUGINS-1", { status: "in_progress" });
+    host.setNow(10_000);
+    const crew = await dispatch(as, "BBPLUGINS-1");
+    // Dispatch alone starts the clock.
+    let listing = await tasks();
+    expect(listing.tasks[0]?.crew).toMatchObject({ since: expect.any(Number) });
+    host.server.store.setReportDue(crew, 20_000);
+    listing = await tasks();
+    expect(listing.tasks[0]?.crew).toMatchObject({ since: 20_000, reportedAt: null });
+    host.setNow(50_000);
+    host.report("BBPLUGINS-1", crew, "Final: done");
+    listing = await tasks();
+    expect(listing.tasks[0]?.crew).toMatchObject({ since: 50_000, reportedAt: 50_000 });
+  });
+
   test("pages past Tasks' page size and ranks the whole set before taking the rows", async () => {
     const { host, tasks, own } = await overviewHost();
     const passed = { value: "passed", head: null, writtenAt: new Date(0).toISOString() };

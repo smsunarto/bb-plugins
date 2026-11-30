@@ -3,7 +3,9 @@ import { experimental_Icon as Icon, UrlLink, useBbNavigate } from "@get-bb/plugi
 import type { RefCallback } from "react";
 import { type CaptainTaskItem, type CrewState, isWaitingOnShip } from "../contract/rpc.ts";
 import { isGithubCompareUrl, sourceControlLinkTitle } from "../contract/ship.ts";
+import { crewWaitingOn } from "../contract/crew-activity.ts";
 import { TAP } from "./banner-tokens.ts";
+import { CrewClock } from "./elapsed.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@bb-plugins/ui/utils";
@@ -73,7 +75,10 @@ export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
           tone: "active",
         };
       case "idle":
-        return { label: `${role} idle`, tone: "muted" };
+        // It reported since it was last told: the Captain holds the next move.
+        return crewWaitingOn(crew) === "captain"
+          ? { label: `${role} waiting on Captain`, tone: "active" }
+          : { label: `${role} idle`, tone: "muted" };
     }
   }
   if (task.status === "in_review") return { label: "In review", tone: "muted" };
@@ -85,11 +90,31 @@ export function taskUrl(key: string): string {
   return `/plugins/scott-tasks/tasks/task/${encodeURIComponent(key)}`;
 }
 
-function bannerCrewIcon(crew: NonNullable<CaptainTaskItem["crew"]>, waitingOnShip: boolean) {
+/**
+ * Who a task's crew waits on. A ready task waits on ship, not on the Captain,
+ * even though its crew reported and sits idle.
+ */
+function taskWaitingOn(task: CaptainTaskItem): "user" | "captain" | null {
+  if (task.crew === null) return null;
+  const on = crewWaitingOn(task.crew);
+  return on === "captain" && isWaitingOnShip(task) ? null : on;
+}
+
+function bannerCrewIcon(task: CaptainTaskItem, crew: NonNullable<CaptainTaskItem["crew"]>) {
+  const waitingOnShip = isWaitingOnShip(task);
+  const onCaptain = taskWaitingOn(task) === "captain";
   return {
-    name: waitingOnShip ? "GitMerge" : CREW_GLYPH[crew.state].icon,
+    name: waitingOnShip ? "GitMerge" : onCaptain ? "Clock" : CREW_GLYPH[crew.state].icon,
     showOnMobile: crew.state === "errored" || crew.state === "needs-input" || waitingOnShip,
   };
+}
+
+/** Who the crew waits on, said in a row's tooltip; empty when it waits on no one. */
+function waitingLine(task: CaptainTaskItem): string {
+  const on = taskWaitingOn(task);
+  if (on === "user") return "\nBlocked on you: it waits on a bb question or approval";
+  if (on === "captain") return "\nReported; waiting on the Captain's next step";
+  return "";
 }
 
 function BannerTaskRow({
@@ -107,9 +132,9 @@ function BannerTaskRow({
   const role = crew?.role ?? "Crew";
   const state = formatActiveTaskState(task);
   const toneClass = ACTIVE_TONE_CLASS[state.tone];
-  const tooltip = `${task.key} ${task.title}\n${state.label}`;
+  const tooltip = `${task.key} ${task.title}\n${state.label}${waitingLine(task)}`;
   const waitingOnShip = isWaitingOnShip(task);
-  const icon = crew === null ? null : bannerCrewIcon(crew, waitingOnShip);
+  const icon = crew === null ? null : bannerCrewIcon(task, crew);
   // A task waiting on ship opens its change, as the ship ask's links card does.
   // One element either way, so a focused row keeps focus when its link arrives.
   const change = waitingOnShip ? (task.sourceControl ?? null) : null;
@@ -163,6 +188,7 @@ function BannerTaskRow({
             className={cn("size-3 shrink-0", !icon.showOnMobile && "max-sm:hidden")}
           />
           <span>{state.label}</span>
+          {waitingOnShip ? null : <CrewClock crew={crew} className="opacity-75" />}
         </CompactButton>
       )}
     </li>
@@ -202,9 +228,11 @@ export function TaskRow({
   const crew = task.crew;
   const role = crew?.role ?? "Crew";
   const status = task.ready ? "Ready to ship" : (STATUS_LABEL[task.status] ?? task.status);
-  const crewText = crew === null ? null : `${role} ${CREW_LABEL[crew.state]}`;
+  const onCaptain = taskWaitingOn(task) === "captain";
+  const crewText =
+    crew === null ? null : `${role} ${onCaptain ? "waiting on Captain" : CREW_LABEL[crew.state]}`;
   const sub = crewText === null ? status : `${status} · ${crewText}`;
-  const tooltip = `${task.key} ${task.title}\n${sub}`;
+  const tooltip = `${task.key} ${task.title}\n${sub}${waitingLine(task)}`;
   return (
     <li ref={rowRef} className="flex min-w-0 items-center">
       <Item
@@ -220,6 +248,9 @@ export function TaskRow({
           </span>
         </a>
       </Item>
+      {crew === null || isWaitingOnShip(task) ? null : (
+        <CrewClock crew={crew} className="shrink-0 ps-1 text-xs leading-5 text-muted-foreground" />
+      )}
       {crew === null ? null : (
         // Button takes no title, so this wrapper gives the button the row's tooltip.
         <span title={tooltip} className="me-1 flex shrink-0">
@@ -227,11 +258,19 @@ export function TaskRow({
             type="button"
             size="icon"
             variant="ghost"
-            aria-label={`Open ${task.key}'s ${role} thread, ${CREW_LABEL[crew.state]}`}
-            className={cn(TAP, "size-8", CREW_GLYPH[crew.state].tone)}
+            aria-label={`Open ${task.key}'s ${role} thread, ${onCaptain ? "waiting on Captain" : CREW_LABEL[crew.state]}`}
+            className={cn(
+              TAP,
+              "size-8",
+              onCaptain ? "text-timeline-accent" : CREW_GLYPH[crew.state].tone,
+            )}
             onClick={() => navigate.toThread(crew.threadId)}
           >
-            <Icon name={CREW_GLYPH[crew.state].icon} aria-hidden className="size-4" />
+            <Icon
+              name={onCaptain ? "Clock" : CREW_GLYPH[crew.state].icon}
+              aria-hidden
+              className="size-4"
+            />
           </Button>
         </span>
       )}

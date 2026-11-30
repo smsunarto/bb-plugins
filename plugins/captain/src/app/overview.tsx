@@ -60,8 +60,9 @@ import { cn } from "@bb-plugins/ui/utils";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
-import { SnoozedList } from "./snooze.tsx";
+import { SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
 import { TaskRow } from "./task-status.tsx";
+import { ClockLive } from "./elapsed.tsx";
 
 const NO_INPUT = {};
 
@@ -132,77 +133,83 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
       data-testid="captain-overview"
       className="h-full min-h-0 overflow-y-auto overscroll-contain"
     >
-      {/* On a phone the tab runs to the screen's bottom edge: the last row clears the home indicator. */}
-      <div className="flex min-w-0 flex-col gap-3 p-2 pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] text-sm leading-5">
-        <Section
-          id="needs"
-          title="Needs you"
-          count={asked?.length}
-          collapsed={collapsed.needs}
-          onToggle={toggle}
-        >
-          <ReadState read={asks} rows={2}>
-            {asked === undefined ? null : asked.length === 0 ? (
-              <Empty>Nothing needs you.</Empty>
-            ) : (
-              <NeedsYouRows captainId={threadId} items={asked} now={now} />
-            )}
-            <SnoozedList captainId={threadId} items={snoozed} now={now} />
-          </ReadState>
-        </Section>
-        <Section
-          id="tasks"
-          title="Tasks"
-          count={listed === undefined ? undefined : `${listed.total}${listed.truncated ? "+" : ""}`}
-          collapsed={collapsed.tasks}
-          onToggle={toggle}
-        >
-          <ReadState
-            read={tasks}
-            rows={3}
-            line
-            partialProblem={listed?.crewError ? `Crew unavailable · ${listed.crewError}` : null}
+      <ClockLive value={visible}>
+        {/* On a phone the tab runs to the screen's bottom edge: the last row clears the home indicator. */}
+        <div className="flex min-w-0 flex-col gap-3 p-2 pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] text-sm leading-5">
+          <Section
+            id="needs"
+            title="Needs you"
+            count={asked?.length}
+            collapsed={collapsed.needs}
+            onToggle={toggle}
           >
-            {listed === undefined ? null : <TasksBody listing={listed} />}
-          </ReadState>
-        </Section>
-        <Section
-          id="routines"
-          title="Routines"
-          count={scheduled?.routines.length}
-          collapsed={collapsed.routines}
-          onToggle={toggle}
-          action={
-            <NewRoutineButton
-              captainId={threadId}
-              onOpen={() => collapsed.routines && toggle("routines")}
-            />
-          }
-        >
-          <ReadState read={routines} rows={1}>
-            {scheduled === undefined ? null : (
-              <RoutinesBody
+            <ReadState read={asks} rows={2}>
+              {asked === undefined ? null : asked.length === 0 ? (
+                <Empty>Nothing needs you.</Empty>
+              ) : (
+                <NeedsYouRows captainId={threadId} items={asked} now={now} />
+              )}
+              <SnoozedList captainId={threadId} items={snoozed} now={now} />
+            </ReadState>
+          </Section>
+          <Section
+            id="tasks"
+            title="Tasks"
+            count={
+              listed === undefined ? undefined : `${listed.total}${listed.truncated ? "+" : ""}`
+            }
+            collapsed={collapsed.tasks}
+            onToggle={toggle}
+          >
+            <ReadState
+              read={tasks}
+              rows={3}
+              line
+              partialProblem={listed?.crewError ? `Crew unavailable · ${listed.crewError}` : null}
+            >
+              {listed === undefined ? null : <TasksBody listing={listed} />}
+            </ReadState>
+          </Section>
+          <Section
+            id="routines"
+            title="Routines"
+            count={scheduled?.routines.length}
+            collapsed={collapsed.routines}
+            onToggle={toggle}
+            action={
+              <NewRoutineButton
                 captainId={threadId}
-                listing={scheduled}
-                visible={visible}
-                onRetry={() => void routines.refetch()}
+                onOpen={() => collapsed.routines && toggle("routines")}
               />
-            )}
-          </ReadState>
-        </Section>
-        <Section
-          id="drive"
-          title="Drive"
-          count={drived === undefined ? undefined : `${drived.total}${drived.truncated ? "+" : ""}`}
-          collapsed={collapsed.drive}
-          onToggle={toggle}
-          action={<OpenDrive folder={drived?.folder ?? null} />}
-        >
-          <ReadState read={drive} rows={0} cards>
-            {drived === undefined ? null : <DriveBody threadId={threadId} listing={drived} />}
-          </ReadState>
-        </Section>
-      </div>
+            }
+          >
+            <ReadState read={routines} rows={1}>
+              {scheduled === undefined ? null : (
+                <RoutinesBody
+                  captainId={threadId}
+                  listing={scheduled}
+                  visible={visible}
+                  onRetry={() => void routines.refetch()}
+                />
+              )}
+            </ReadState>
+          </Section>
+          <Section
+            id="drive"
+            title="Drive"
+            count={
+              drived === undefined ? undefined : `${drived.total}${drived.truncated ? "+" : ""}`
+            }
+            collapsed={collapsed.drive}
+            onToggle={toggle}
+            action={<OpenDrive folder={drived?.folder ?? null} />}
+          >
+            <ReadState read={drive} rows={0} cards>
+              {drived === undefined ? null : <DriveBody threadId={threadId} listing={drived} />}
+            </ReadState>
+          </Section>
+        </div>
+      </ClockLive>
     </div>
   );
 }
@@ -349,6 +356,11 @@ function useCollapsed(threadId: string): [Collapsed, (id: SectionId) => void] {
     },
     [setCollapsed],
   );
+  // The banner's Later chip shows the snoozed list, which sits under Needs you.
+  const expandNeeds = useCallback(() => {
+    setCollapsed((current) => (current.needs ? { ...current, needs: false } : current));
+  }, [setCollapsed]);
+  useOnRevealSnoozed(threadId, expandNeeds);
   return [collapsed, toggle];
 }
 

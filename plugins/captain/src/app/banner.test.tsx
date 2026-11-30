@@ -2573,3 +2573,29 @@ test("an option's detail is in its tooltip, and each tab previews its whole line
   expect(preview.textContent).toContain("Pick the queue backend for builds");
   expect(preview.textContent).toMatch(/PLUG-8 · decision ask · 5m ago/u);
 });
+
+test("in the banner a working crew shows its elapsed time and a reported crew waits on the Captain", async () => {
+  const tasks: CaptainTaskItem[] = [
+    {
+      key: "BBP-301",
+      title: "Port the build",
+      status: "in_progress",
+      ready: false,
+      crew: { threadId: "thr_w", role: "Implement", state: "working", since: Date.now() - 125_000 },
+      updatedAt: NOW,
+    },
+    {
+      key: "BBP-302",
+      title: "Fix the flake",
+      status: "in_progress",
+      ready: false,
+      crew: { threadId: "thr_r", role: "Review", state: "idle", since: NOW, reportedAt: NOW },
+      updatedAt: NOW,
+    },
+  ];
+  const { slot } = render(CAPTAIN, [], { tasks });
+  const list = await slot.findByTestId("captain-in-progress-list");
+  expect(list.querySelector("[data-captain-elapsed]")?.textContent).toMatch(/^2m 0\ds$/u);
+  const reported = within(list).getByRole("button", { name: /BBP-302's Review thread/u });
+  expect(reported.textContent).toContain("Review waiting on Captain");
+});

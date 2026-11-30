@@ -239,6 +239,10 @@ const captainTask = z
         /** The crew role's label, such as Implement; null when it is not known. */
         role: z.string().nullable(),
         state: z.enum(CREW_STATES),
+        /** When its current stretch began: its last tell or its last report, whichever is later. */
+        since: z.number().nullable().optional(),
+        /** When it last posted a report; null when it never has. */
+        reportedAt: z.number().nullable().optional(),
       })
       .strict()
       .nullable(),

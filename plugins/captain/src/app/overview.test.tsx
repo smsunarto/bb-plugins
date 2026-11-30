@@ -12,6 +12,7 @@ import {
 } from "../contract/rpc.ts";
 import type { RoutineView } from "../contract/routines.ts";
 import { resetDraftCache } from "./other-drafts.ts";
+import { revealSnoozed } from "./snooze.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const tab = app.tabs.find((each) => each.id === "overview")!;
@@ -783,6 +784,39 @@ test("snoozed asks and crew fold under Snoozed, each with its wake time and Unsn
   );
 });
 
+test("the Later chip's reveal expands a collapsed Needs you onto the snoozed list", async () => {
+  const { slot } = render({
+    asks: [{ ...decision, snoozedUntil: NOW + 3_600_000 }],
+    tasks: [],
+    files: [],
+  });
+  const needs = await slot.findByRole("region", { name: "Needs you" });
+  const header = within(needs).getAllByRole("button", { name: /Needs you/u })[0]!;
+  if (header.getAttribute("aria-expanded") === "true") fireEvent.click(header);
+  expect(header.getAttribute("aria-expanded")).toBe("false");
+  act(() => revealSnoozed(CAPTAIN));
+  await waitFor(() => expect(header.getAttribute("aria-expanded")).toBe("true"));
+  const toggle = await within(needs).findByRole("button", { name: /Snoozed\s*1/u });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(within(needs).getByText("Pick the cache backend")).toBeTruthy();
+});
+
+test("a Later chip reveal before the Overview mounts still expands a collapsed Needs you", async () => {
+  window.localStorage.setItem(
+    `captain:overview:${CAPTAIN}`,
+    JSON.stringify({ needs: true, tasks: false, routines: false, drive: false }),
+  );
+  act(() => revealSnoozed(CAPTAIN));
+  const { slot } = render({
+    asks: [{ ...decision, snoozedUntil: NOW + 3_600_000 }],
+    tasks: [],
+    files: [],
+  });
+  const needs = await slot.findByRole("region", { name: "Needs you" });
+  const header = within(needs).getAllByRole("button", { name: /Needs you/u })[0]!;
+  await waitFor(() => expect(header.getAttribute("aria-expanded")).toBe("true"));
+});
+
 test("Unsnooze all brings every snoozed item back", async () => {
   const deferred: unknown[] = [];
   const asks = [
@@ -867,4 +901,62 @@ test("an option's detail shows under its label in the Overview", async () => {
   expect(redis.textContent).toContain("Shared by every builder");
   expect(redis.getAttribute("aria-description")).toContain("Shared by every builder");
   await closeOpenAsk();
+});
+
+test("a working crew row ticks its elapsed time; a crew that reported says it waits on the Captain", async () => {
+  const working = task({
+    key: "BBP-60",
+    title: "Port the build",
+    crew: { threadId: "thr_w", role: "Implement", state: "working", since: Date.now() - 65_000 },
+  });
+  const reported = task({
+    key: "BBP-61",
+    title: "Fix the flake",
+    crew: {
+      threadId: "thr_r",
+      role: "Implement",
+      state: "idle",
+      since: NOW - 600_000,
+      reportedAt: NOW - 600_000,
+    },
+  });
+  const { slot } = render({ asks: [], tasks: [working, reported], files: [] });
+  const tasksSection = await slot.findByRole("region", { name: "Tasks" });
+  const clock = await waitFor(() => {
+    const found = tasksSection.querySelector("[data-captain-elapsed]");
+    if (found === null) throw new Error("no elapsed time");
+    return found;
+  });
+  expect(clock.textContent).toMatch(/^1m 0\ds$/u);
+  const before = clock.textContent;
+  await waitFor(() => expect(clock.textContent).not.toBe(before), { timeout: 2_500 });
+  const waiting = within(tasksSection).getByRole("button", {
+    name: "Open BBP-61's Implement thread, waiting on Captain",
+  });
+  expect(waiting.className).toContain("text-timeline-accent");
+  expect(tasksSection.textContent).toContain("10m ago");
+});
+
+test("a ready task whose crew reported waits on ship, not on the Captain", async () => {
+  const ready = task({
+    key: "BBP-62",
+    title: "Ship the share button",
+    ready: true,
+    status: "in_review",
+    crew: {
+      threadId: "thr_s",
+      role: "Review",
+      state: "idle",
+      since: NOW - 600_000,
+      reportedAt: NOW - 600_000,
+    },
+  });
+  const { slot } = render({ asks: [], tasks: [ready], files: [] });
+  const tasksSection = await slot.findByRole("region", { name: "Tasks" });
+  const crewButton = await within(tasksSection).findByRole("button", {
+    name: "Open BBP-62's Review thread, idle",
+  });
+  expect(crewButton.className).not.toContain("text-timeline-accent");
+  expect(tasksSection.textContent).not.toContain("waiting on Captain");
+  expect(tasksSection.textContent).not.toContain("ago");
 });
