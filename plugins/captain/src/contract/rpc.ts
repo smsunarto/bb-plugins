@@ -320,8 +320,16 @@ const adoptOptionsSchema = z
     roles: z.array(z.object({ value: z.enum(LADDER_ROLES), label: z.string() }).strict()),
     /** Tasks did not answer: tasks are missing, and only Captains and repos show. */
     tasksError: z.string().nullable(),
+    /**
+     * The live Captain the thread is crew of now, if any. Adopting into another
+     * Captain moves it there (`adopt` with `moveFrom`).
+     */
+    current: z.object({ id: threadId, name: z.string() }).strict().nullable(),
   })
   .strict();
+
+/** What the user wants the Captain to do with an adopted thread; one line. */
+export const ADOPT_GOAL_MAX = 500;
 
 const adoptInputSchema = z
   .object({
@@ -343,6 +351,18 @@ const adoptInputSchema = z
         })
         .strict(),
     ]),
+    /** Sent to the Captain once the thread is crew, so it acts on it. */
+    goal: z
+      .string()
+      .trim()
+      .max(ADOPT_GOAL_MAX)
+      .regex(/^[^\r\n]*$/u)
+      .optional(),
+    /**
+     * The Captain the thread is crew of now, when the user chose to move it:
+     * refused if the thread has moved since the dialog read it.
+     */
+    moveFrom: threadId.optional(),
   })
   .strict();
 

@@ -18,6 +18,7 @@ import {
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
 import {
+  ADOPT_GOAL_MAX,
   ADOPT_TITLE_MAX,
   captainContract,
   type AdoptInput,
@@ -102,9 +103,10 @@ const disabledItem = (detail: string): PluginThreadAction => ({
 
 /**
  * Hidden while no Captain is live and for a Captain's own thread; disabled for
- * an archived thread and for its parent Captain's crew on a task. A Captain's
- * child on no task, such as one whose adopt stopped before the attach, stays
- * enabled so the dialog can finish it.
+ * an archived thread, and for its parent Captain's crew on a task unless
+ * another Captain is live to move it to. A Captain's child on no task, such as
+ * one whose adopt stopped before the attach, stays enabled so the dialog can
+ * finish it.
  */
 export function adoptItem({
   thread,
@@ -116,10 +118,18 @@ export function adoptItem({
   if (data === null || data === undefined || data.captains.size === 0) return null;
   if (data.captains.has(thread.id)) return null;
   const parent = thread.parentThreadId;
-  if (parent !== null && data.captains.has(parent) && data.crewOf[thread.id] === parent) {
-    return disabledItem("Already a Captain's crew");
-  }
+  const crewOfParent =
+    parent !== null && data.captains.has(parent) && data.crewOf[thread.id] === parent;
+  if (crewOfParent && data.captains.size === 1) return disabledItem("Already a Captain's crew");
   if (thread.archivedAt !== null) return disabledItem("Archived");
+  if (crewOfParent) {
+    return {
+      label: ADOPT_LABEL,
+      detail: "Move to another Captain",
+      icon: ADOPT_ICON,
+      run: () => openAdopt(thread.id),
+    };
+  }
   return { label: ADOPT_LABEL, icon: ADOPT_ICON, run: () => openAdopt(thread.id) };
 }
 
@@ -230,12 +240,17 @@ function FormSkeleton() {
   );
 }
 
-/** The Captain whose repos include the thread's project, else the first. */
+/**
+ * The Captain whose repos include the thread's project, else the first; never
+ * the one it is crew of already while another can take it.
+ */
 function defaultCaptain(options: AdoptOptions): CaptainOption | undefined {
-  const own = options.captains.find((captain) =>
+  const others = options.captains.filter((captain) => captain.id !== options.current?.id);
+  const pool = others.length > 0 ? others : options.captains;
+  const own = pool.find((captain) =>
     captain.repos.some((repo) => repo.bbProjectId === options.thread.projectId),
   );
-  return own ?? options.captains[0];
+  return own ?? pool[0];
 }
 
 /** The repo a new task goes in: the thread's own project's, else the Captain's first. */
@@ -247,7 +262,13 @@ function defaultRepo(captain: CaptainOption | undefined, projectId: string): str
 const roleLabel = (options: AdoptOptions, role: Role) =>
   options.roles.find((each) => each.value === role)?.label ?? role;
 
-type Submitted = { captainId: string; captain: string; role: string; result: AdoptResult };
+type Submitted = {
+  captainId: string;
+  captain: string;
+  role: string;
+  moved: boolean;
+  result: AdoptResult;
+};
 
 type Fields = {
   captain: CaptainOption;
@@ -256,11 +277,14 @@ type Fields = {
   title: string;
   repo: string;
   role: Role;
+  goal: string;
+  /** The Captain the thread is crew of now, when the picked one is another: Adopt moves it. */
+  moveFrom: string | null;
 };
 
 /** What Adopt sends for the fields, and whether it may: the Captain can take it and the task is free. */
 function adoptInput(fields: Fields): { input: AdoptInput; valid: boolean } {
-  const { captain, task, title, repo, role } = fields;
+  const { captain, task, title, repo, role, goal, moveFrom } = fields;
   const creating = task === NEW_TASK;
   const picked = captain.tasks.find((each) => each.key === task);
   const free = creating
@@ -274,6 +298,8 @@ function adoptInput(fields: Fields): { input: AdoptInput; valid: boolean } {
       task: creating
         ? { kind: "new", projectKey: repo, title: title.trim() }
         : { kind: "existing", key: task },
+      ...(goal.trim() === "" ? {} : { goal: goal.trim() }),
+      ...(moveFrom === null ? {} : { moveFrom }),
     },
     valid: captain.blockers.length === 0 && free,
   };
@@ -288,6 +314,7 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
   const [title, setTitle] = useState(() => options.thread.title.slice(0, ADOPT_TITLE_MAX));
   const [repo, setRepo] = useState(() => defaultRepo(captain, options.thread.projectId));
   const [role, setRole] = useState<Role>("implement");
+  const [goal, setGoal] = useState("");
   const adopt = useRpcMutation({ contract: captainContract, method: "adopt" });
   const [submitted, setSubmitted] = useState<Submitted | null>(null);
   const first = useRef<HTMLButtonElement>(null);
@@ -309,14 +336,30 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
     );
     setSubmitted(null);
   };
-  const fields = { captain, threadId: options.thread.id, task, title, repo, role };
+  const current = options.current;
+  const moving = current !== null && current.id !== captain.id ? current : null;
+  const fields = {
+    captain,
+    threadId: options.thread.id,
+    task,
+    title,
+    repo,
+    role,
+    goal,
+    moveFrom: moving?.id ?? null,
+  };
   const { input, valid } = adoptInput(fields);
   const ready = valid && !adopt.isPending;
   const creating = task === NEW_TASK;
   const submit = async () => {
     setSubmitted(null);
     // The names shown on success are the ones sent, not whatever the fields hold by then.
-    const sent = { captainId: captain.id, captain: captain.name, role: roleLabel(options, role) };
+    const sent = {
+      captainId: captain.id,
+      captain: captain.name,
+      role: roleLabel(options, role),
+      moved: moving !== null,
+    };
     try {
       setSubmitted({ ...sent, result: await adopt.mutate(input) });
     } catch {
@@ -361,14 +404,28 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
           />
         ) : null}
         <RoleField options={options} value={role} onChange={setRole} />
+        <GoalField value={goal} onChange={setGoal} />
       </fieldset>
+      {moving === null ? null : (
+        <Alert role="none" data-testid="captain-adopt-move">
+          <AlertDescription>
+            {moving.name} has this thread now. Adopting moves it to {captain.name}.
+          </AlertDescription>
+        </Alert>
+      )}
       <Problems blockers={blockers} error={adopt.error?.message ?? null} />
       <DialogFooter>
         <Button type="button" variant="outline" className={TOUCH} onClick={closeAdopt}>
           Cancel
         </Button>
         <Button type="submit" className={TOUCH} disabled={!ready}>
-          {adopt.isPending ? "Adopting…" : "Adopt"}
+          {adopt.isPending
+            ? moving === null
+              ? "Adopting…"
+              : "Moving…"
+            : moving === null
+              ? "Adopt"
+              : `Move to ${captain.name}`}
         </Button>
       </DialogFooter>
     </form>
@@ -392,6 +449,24 @@ export function adoptedDetail(detail: string): string[] {
     });
 }
 
+/** Optional: what the Captain should do with the thread, sent to it once the thread is crew. */
+function GoalField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <KitField className="gap-1.5">
+      <FieldLabel htmlFor="captain-adopt-goal">What should the Captain do with this?</FieldLabel>
+      <Input
+        id="captain-adopt-goal"
+        value={value}
+        maxLength={ADOPT_GOAL_MAX}
+        placeholder="Optional, such as finish the fix and open a PR"
+        className={TOUCH}
+        onChange={(event) => onChange(event.target.value.replace(/[\r\n]+/gu, " "))}
+      />
+      <FieldDescription>The Captain gets this as soon as the thread is its crew.</FieldDescription>
+    </KitField>
+  );
+}
+
 function Adopted({ submitted }: { submitted: Submitted }) {
   const navigate = useBbNavigate();
   const done = useRef<HTMLButtonElement>(null);
@@ -401,7 +476,8 @@ function Adopted({ submitted }: { submitted: Submitted }) {
   return (
     <>
       <output className="block text-sm">
-        Adopted into {submitted.captain} as {submitted.role} on {result.task}
+        {submitted.moved ? "Moved to" : "Adopted into"} {submitted.captain} as {submitted.role} on{" "}
+        {result.task}
         {result.created ? " (new task)" : ""}.
       </output>
       {[...adoptedDetail(result.detail), ...result.warnings].map((line) => (

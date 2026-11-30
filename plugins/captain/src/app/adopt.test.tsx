@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { captainContract, type AdoptOptions, type AdoptResult } from "../contract/rpc.ts";
-import { adoptedDetail, openAdopt, type AdoptData } from "./adopt.tsx";
+import { adoptItem, adoptedDetail, openAdopt, type AdoptData } from "./adopt.tsx";
 
 Element.prototype.scrollIntoView ??= () => {};
 Element.prototype.hasPointerCapture ??= () => false;
@@ -71,6 +71,7 @@ const base: AdoptOptions = {
     { value: "review", label: "Review" },
   ],
   tasksError: null,
+  current: null,
 };
 const adopted: AdoptResult = {
   ok: true,
@@ -318,4 +319,54 @@ test("the CLI's adopt detail reads as what happens next", () => {
     "Its brief was not sent: offline",
     "permission is auto",
   ]);
+});
+
+test("crew of another Captain: the dialog says so and its button moves the thread", async () => {
+  const options: AdoptOptions = {
+    ...base,
+    captains: [
+      captain(CAPTAIN, "Plugins", {
+        blockers: [
+          { reason: "thr_side is already crew of the Plugins Captain", fix: "nothing to do" },
+        ],
+      }),
+      captain("thr_b", "Rampage"),
+    ],
+    current: { id: CAPTAIN, name: "Plugins" },
+  };
+  const { slot, adoptInput } = render({ options });
+  act(() => openAdopt("thr_side"));
+  // It starts on the other Captain, never the one it is crew of.
+  const move = await slot.findByRole("button", { name: "Move to Rampage" });
+  expect(slot.getByTestId("captain-adopt-move").textContent).toBe(
+    "Plugins has this thread now. Adopting moves it to Rampage.",
+  );
+  fireEvent.click(move);
+  await slot.findByText(/Moved to Rampage as Implement on BBP-2/u);
+  expect(adoptInput()).toMatchObject({ captainId: "thr_b", moveFrom: CAPTAIN });
+  close(slot);
+});
+
+test("the optional goal goes with the adopt, trimmed, and is left out when empty", async () => {
+  const { slot, adoptInput } = render();
+  await open(slot);
+  fireEvent.change(slot.getByLabelText("What should the Captain do with this?"), {
+    target: { value: "  Finish the fix and open a PR  " },
+  });
+  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
+  await slot.findByText(/Adopted into Plugins/u);
+  expect(adoptInput()).toMatchObject({ goal: "Finish the fix and open a PR" });
+  expect(adoptInput()).not.toHaveProperty("moveFrom");
+  close(slot);
+});
+
+test("the menu item moves crew when another Captain is live, and stays disabled with one", () => {
+  const thread = { id: "thr_side", parentThreadId: CAPTAIN, archivedAt: null } as never;
+  const crewOf = { thr_side: CAPTAIN };
+  expect(adoptItem({ thread, data: { captains: new Set([CAPTAIN]), crewOf } })).toMatchObject({
+    disabled: true,
+  });
+  expect(
+    adoptItem({ thread, data: { captains: new Set([CAPTAIN, "thr_b"]), crewOf } }),
+  ).toMatchObject({ detail: "Move to another Captain" });
 });

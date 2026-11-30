@@ -140,7 +140,7 @@ export type TasksClient = ReturnType<typeof createTasksClient>;
  */
 export type TasksCrewRuntime = Pick<
   TasksClient,
-  "listPresets" | "createPreset" | "crewSnapshot" | "taskThreads" | "attachThread"
+  "listPresets" | "createPreset" | "crewSnapshot" | "taskThreads" | "attachThread" | "detachThread"
 >;
 
 export function createTasksClient(
@@ -368,6 +368,10 @@ export function createTasksClient(
       signal?: AbortSignal,
     ): Promise<void> {
       await call("taskThreadsAttach", input, z.object({ threadId: z.string() }), signal);
+    },
+    /** Take a thread off a task, as a move to another Captain does with its old task. */
+    async detachThread(input: { taskId: string; threadId: string }): Promise<void> {
+      await call("taskThreadsDetach", input, z.object({ threadId: z.string() }));
     },
     /** Each thread's task rows, in calls of at most Tasks' cap; no call for no threads. `signal` cancels it. */
     async crewSnapshot(

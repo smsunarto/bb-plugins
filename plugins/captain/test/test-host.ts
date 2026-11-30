@@ -872,6 +872,14 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
     }
     return { threadId: input["threadId"] };
   },
+  taskThreadsDetach: (state, input) => {
+    const index = state.tasks.taskThreads.findIndex(
+      (row) => row.taskId === input["taskId"] && row.threadId === input["threadId"],
+    );
+    if (index === -1) throw new Error(`Thread ${String(input["threadId"])} is not attached`);
+    state.tasks.taskThreads.splice(index, 1);
+    return { threadId: input["threadId"] };
+  },
   crewSnapshot: async (state, input) => {
     if (state.crewSnapshotHold.gate !== null) await state.crewSnapshotHold.gate;
     const ids = new Set(input["threadIds"] as string[]);

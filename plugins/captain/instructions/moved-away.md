@@ -1,0 +1,1 @@
+[captain] The user moved {{thread}} from your crew to the {{target}} Captain, onto {{task}}, and detached it from {{from}}. It is no longer your crew. If {{from}} still needs work, dispatch a new thread for it.

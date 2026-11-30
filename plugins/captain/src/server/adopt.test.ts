@@ -643,3 +643,125 @@ describe("a half-finished adopt can be finished from the dialog", () => {
     expect(host.tasks.taskThreads).toHaveLength(1);
   });
 });
+
+describe("moving crew between Captains and the adoption goal", () => {
+  /** thr_side as live crew of Plugins on BBPLUGINS-1, with a second Captain, Other. */
+  async function crewOfPlugins() {
+    const setup = await adoptHost();
+    const { host, captainId, adopt } = setup;
+    const otherId = await newCaptain(host, ["--name", "Other", "--repo", "bb-plugins"]);
+    expect(await adopt({ task: EXISTING })).toMatchObject({ ok: true });
+    expect(host.threads.get("thr_side")?.parentThreadId ?? null).toBe(captainId);
+    return { ...setup, otherId };
+  }
+
+  test("adoptOptions names the current Captain and lets only another one take the thread", async () => {
+    const { options, captainId, otherId } = await crewOfPlugins();
+    const read = await options();
+    expect(read.current).toEqual({ id: captainId, name: "Plugins" });
+    const blockers = Object.fromEntries(read.captains.map((each) => [each.id, each.blockers]));
+    expect(blockers[captainId]).toEqual([
+      expect.objectContaining({ reason: "thr_side is already crew of the Plugins Captain" }),
+    ]);
+    expect(blockers[otherId]).toEqual([]);
+  });
+
+  test("without moveFrom a move is still refused, by the menu and by dispatch --thread", async () => {
+    const { adopt, otherId, host } = await crewOfPlugins();
+    expect(reasons(await adopt({ captainId: otherId, task: NEW }))).toEqual([
+      "thr_side is already crew of the Plugins Captain",
+    ]);
+    expect(creates(host)).toHaveLength(0);
+    const other = await host.harness.behavior.runCli(
+      ["dispatch", "BBPLUGINS-1", "--role", "Review", "--thread", "thr_side"],
+      { threadId: otherId },
+    );
+    expect(other.exitCode).not.toBe(0);
+    expect(other.stdout + other.stderr).toContain(
+      "Adopt into Captain from the thread's menu moves it",
+    );
+  });
+
+  test("moveFrom moves the thread in one step and tells the Captain it left once", async () => {
+    const { host, adopt, captainId, otherId } = await crewOfPlugins();
+    const result = await adopt({ captainId: otherId, task: NEW, moveFrom: captainId });
+    expect(result).toMatchObject({ ok: true, task: "BBPLUGINS-3", created: true });
+    expect(host.threads.get("thr_side")?.parentThreadId).toBe(otherId);
+    expect(host.server.store.crewRole("thr_side")?.captainId).toBe(otherId);
+    // It leaves its old task: only the new one holds it in Tasks.
+    expect(
+      host.tasks.taskThreads
+        .filter((row) => row.threadId === "thr_side")
+        .map((row) => host.tasks.tasks.find((task) => task.id === row.taskId)?.key),
+    ).toEqual(["BBPLUGINS-3"]);
+    const told = host.sent.filter(({ threadId }) => threadId === captainId);
+    expect(told.map(({ text }) => text)).toEqual([
+      "[captain] The user moved thr_side from your crew to the Other Captain, onto BBPLUGINS-3, and detached it from BBPLUGINS-1. It is no longer your crew. If BBPLUGINS-1 still needs work, dispatch a new thread for it.",
+    ]);
+  });
+
+  test("a move whose new attach fails finishes as a plain adopt into the new Captain", async () => {
+    const { host, adopt, options, captainId, otherId } = await crewOfPlugins();
+    const disarm = failTasksMethod(host, "taskThreadsAttach");
+    expect((await adopt({ captainId: otherId, task: EXISTING, moveFrom: captainId })).ok).toBe(
+      false,
+    );
+    disarm();
+    const read = await options();
+    // Nothing strands it: the dialog offers the Captain it was moving to, with no blocker.
+    expect(read.current).toEqual({ id: otherId, name: "Other" });
+    expect(read.captains.find((each) => each.id === otherId)?.blockers).toEqual([]);
+    expect(await adopt({ captainId: otherId, task: EXISTING })).toMatchObject({ ok: true });
+    expect(host.server.store.crewRole("thr_side")?.captainId).toBe(otherId);
+  });
+
+  test("a Captain's child that is not its crew can be moved too", async () => {
+    const { host, captainId, adopt, options } = await adoptHost();
+    const otherId = await newCaptain(host, ["--name", "Other", "--repo", "bb-plugins"]);
+    host.updateThread("thr_side", { parentThreadId: captainId });
+    const read = await options();
+    expect(read.current).toEqual({ id: captainId, name: "Plugins" });
+    expect(read.captains.find((each) => each.id === otherId)?.blockers).toEqual([]);
+    expect(await adopt({ captainId: otherId, task: NEW, moveFrom: captainId })).toMatchObject({
+      ok: true,
+      warnings: [],
+    });
+    expect(
+      host.sent.filter(({ threadId }) => threadId === captainId).map(({ text }) => text),
+    ).toEqual([
+      expect.stringMatching(
+        /^\[captain\] The user moved thr_side, a thread under you that was not your crew, to the Other Captain, onto BBPLUGINS-\d+\. It is no longer under you\.$/u,
+      ),
+    ]);
+  });
+
+  test("a stale moveFrom is refused and nothing moves", async () => {
+    const { host, adopt, otherId } = await crewOfPlugins();
+    const result = await adopt({ captainId: otherId, task: NEW, moveFrom: otherId });
+    expect(reasons(result)).toEqual([
+      "thr_side is no longer crew of the Captain the dialog showed",
+    ]);
+    expect(creates(host)).toHaveLength(0);
+  });
+
+  test("a goal reaches the Captain that now has the thread", async () => {
+    const { host, adopt, captainId } = await adoptHost();
+    const result = await adopt({ task: EXISTING, goal: "  Finish the flicker fix and open a PR " });
+    expect(result).toMatchObject({ ok: true, warnings: [] });
+    expect(
+      host.sent.filter(({ threadId }) => threadId === captainId).map(({ text }) => text),
+    ).toEqual([
+      '[captain] The user adopted thr_side onto BBPLUGINS-1 as Implement and asked: "Finish the flicker fix and open a PR". Turn that into its next step, and send it with `bb captain tell BBPLUGINS-1 --role Implement --message-file <path>`.',
+    ]);
+  });
+
+  test("a goal that cannot be sent comes back as a warning; the adoption stands", async () => {
+    const { host, adopt, captainId } = await adoptHost();
+    host.sendFails.add(captainId);
+    const result = await adopt({ task: EXISTING, goal: "Ship it today" });
+    expect(result).toMatchObject({ ok: true, task: "BBPLUGINS-1" });
+    expect(result.ok ? result.warnings : []).toEqual([
+      expect.stringContaining("your goal did not reach the Captain"),
+    ]);
+  });
+});

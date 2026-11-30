@@ -8,6 +8,7 @@ import {
   LIVE_STATUSES,
   readCrew,
   resolveTask,
+  steer,
   steerCrew,
   tasksBlocker,
   type CrewThread,
@@ -36,6 +37,13 @@ export type AdoptFlags = {
   baseBranch: string | undefined;
   /** `--rung`: start on this rung, eligible or not; null when it is not a whole number from 1. */
   rung: number | null | undefined;
+  /** The Captain the thread is crew of now, when the user chose to move it here. */
+  moveFrom?: string;
+  /**
+   * Runs once every refusal has passed and before anything is written, such
+   * as a move detaching the thread from its old task. A throw stops the adopt.
+   */
+  beforeWrite?: (task: TrackerTask) => Promise<void>;
 };
 
 type Adoptee = Awaited<ReturnType<CommandDeps["bb"]["sdk"]["threads"]["get"]>>;
@@ -83,6 +91,8 @@ export function adoptionBlockers(
   captain: Captain,
   thread: Pick<Adoptee, "id" | "originKind" | "archivedAt" | "parentThreadId">,
   retry: { task: string; role: string } | null,
+  /** The Captain the user chose to move the thread from; its parent then is no blocker. */
+  moveFrom?: string,
 ): Blocker[] {
   const threadId = thread.id;
   const blockers: Blocker[] = [];
@@ -102,10 +112,10 @@ export function adoptionBlockers(
     blockers.push({ reason: `${threadId} is a Captain`, fix: "pass a crew thread" });
   }
   const parent = deps.registry.get(thread.parentThreadId ?? null);
-  if (parent !== null && parent.threadId !== captain.threadId) {
+  if (parent !== null && parent.threadId !== captain.threadId && parent.threadId !== moveFrom) {
     blockers.push({
       reason: `${threadId} is crew of the ${parent.name} Captain`,
-      fix: `bb thread update ${threadId} --clear-parent-thread first`,
+      fix: `Adopt into Captain from the thread's menu moves it in one step, or run bb thread update ${threadId} --clear-parent-thread first`,
     });
   }
   return blockers;
@@ -257,6 +267,8 @@ export async function checkAdoption(
   captain: Captain,
   roleName: string,
   threadId: string,
+  /** The Captain the user chose to move the thread from. */
+  moveFrom?: string,
 ): Promise<Blocker[]> {
   const flags: AdoptFlags = {
     again: false,
@@ -266,7 +278,7 @@ export async function checkAdoption(
   };
   const plan = await validateAdoption(deps, captain, [], [roleName], flags, true);
   if ("blockers" in plan) return plan.blockers;
-  return adoptionBlockers(deps, captain, await readAdoptee(deps, threadId), null);
+  return adoptionBlockers(deps, captain, await readAdoptee(deps, threadId), null, moveFrom);
 }
 
 async function writeAdoptionMetadata(
@@ -424,10 +436,13 @@ async function adopt(
   flags: AdoptFlags,
 ): Promise<{ item: Item; notes: string[] }> {
   const thread = await readAdoptee(deps, threadId);
-  const blockers = adoptionBlockers(deps, captain, thread, {
-    task: task.key,
-    role: ROLE_SPECS[role].label,
-  });
+  const blockers = adoptionBlockers(
+    deps,
+    captain,
+    thread,
+    { task: task.key, role: ROLE_SPECS[role].label },
+    flags.moveFrom,
+  );
   if (blockers.length > 0) throw new Refusal(blockers);
   const other = crewOnTask(crew, task.key, role).find((member) => member.thread.id !== threadId);
   if (other !== undefined && !flags.again) {
@@ -445,6 +460,7 @@ async function adopt(
     return { item, notes: [] };
   }
 
+  await flags.beforeWrite?.(task);
   deps.store.beginAdoption(threadId, captain.threadId, task);
   if (thread.parentThreadId !== captain.threadId || thread.parentNotifications !== "stuck") {
     await deps.bb.sdk.threads.update({
@@ -578,12 +594,14 @@ async function menuBlocker(
   threadId: string,
   parentId: string | null,
   retryOnto?: (live: ReadonlyMap<string, string>) => Promise<string | null>,
+  /** The user chose to move the thread away from this Captain, so its crew is no blocker. */
+  moveFrom?: string,
 ): Promise<Blocker | null> {
   if (deps.registry.get(threadId) !== null) {
     return { reason: `${threadId} is a Captain`, fix: "pick a thread that is not a Captain" };
   }
   const parent = deps.registry.get(parentId);
-  if (parent === null) return null;
+  if (parent === null || parent.threadId === moveFrom) return null;
   if (deps.store.crewRole(threadId)?.captainId !== parent.threadId) {
     const live = (await liveTasks(deps, [threadId])).get(threadId);
     if (live === undefined) return null;
@@ -603,6 +621,9 @@ async function menuBlocker(
 export async function adoptOptions(deps: CommandDeps, threadId: string): Promise<AdoptOptions> {
   const thread = await readAdoptee(deps, threadId);
   const menu = await menuBlocker(deps, thread.id, thread.parentThreadId ?? null);
+  // A Captain's child, crew or not: adopting into another Captain moves it there.
+  const parent = deps.registry.get(thread.parentThreadId ?? null);
+  const current = parent !== null && deps.registry.get(thread.id) === null ? parent : null;
   const errors: string[] = [];
   const tasksRead =
     <T>(fallback: T) =>
@@ -628,9 +649,10 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
         ),
         readCrew(deps, captain.threadId).catch(tasksRead<CrewThread[]>([])),
       ]);
+      const moving = current !== null && current.threadId !== captain.threadId;
       const blockers = [
-        ...(menu === null ? [] : [menu]),
-        ...adoptionBlockers(deps, captain, thread, null),
+        ...(menu === null || moving ? [] : [menu]),
+        ...adoptionBlockers(deps, captain, thread, null, moving ? current.threadId : undefined),
       ];
       return {
         id: captain.threadId,
@@ -655,6 +677,7 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
     captains,
     roles: LADDER_ROLES.map((role) => ({ value: role, label: ROLE_SPECS[role].label })),
     tasksError: errors[0] ?? null,
+    current: current === null ? null : { id: current.threadId, name: current.name },
   };
 }
 
@@ -686,15 +709,27 @@ export async function adoptFromMenu(
   return await deps.taskGuard(`adopt:${input.threadId}`, async () => {
     const thread = await readAdoptee(deps, input.threadId);
     const { task } = input;
+    const from = moveSource(deps, captain, thread, input.moveFrom);
+    // The tasks it leaves: detached once the move passes every check, and named to the old Captain.
+    const leaving: ReadonlyMap<string, string> =
+      from === null
+        ? new Map()
+        : ((await liveTasks(deps, [thread.id])).get(thread.id) ?? new Map());
     const marked = memo(async () => {
       if (task.kind !== "new") throw new Error("only a new task has a marked task");
       return await markedTask(deps, captain, task.projectKey, task.title, thread.id);
     });
-    const menu = await menuBlocker(deps, thread.id, thread.parentThreadId ?? null, async (live) => {
-      if (task.kind === "new") return (await marked()).earlier?.id ?? null;
-      for (const [id, key] of live) if (key === task.key.toUpperCase()) return id;
-      return (await deps.tracker.getTaskByKey(task.key))?.id ?? null;
-    });
+    const menu = await menuBlocker(
+      deps,
+      thread.id,
+      thread.parentThreadId ?? null,
+      async (live) => {
+        if (task.kind === "new") return (await marked()).earlier?.id ?? null;
+        for (const [id, key] of live) if (key === task.key.toUpperCase()) return id;
+        return (await deps.tracker.getTaskByKey(task.key))?.id ?? null;
+      },
+      from?.threadId,
+    );
     if (menu !== null) throw new Refusal([menu]);
     const role = ROLE_SPECS[input.role].label;
     let key: string;
@@ -702,7 +737,7 @@ export async function adoptFromMenu(
     if (task.kind === "existing") {
       key = task.key;
     } else {
-      const blockers = await checkAdoption(deps, captain, role, thread.id);
+      const blockers = await checkAdoption(deps, captain, role, thread.id, from?.threadId);
       if (blockers.length > 0) throw new Refusal(dedupe(blockers));
       ({ key, created } = await taskFromTitle(
         deps,
@@ -720,6 +755,12 @@ export async function adoptFromMenu(
         dryRun: false,
         baseBranch: undefined,
         rung: undefined,
+        ...(from === null
+          ? {}
+          : {
+              moveFrom: from.threadId,
+              beforeWrite: (target: TrackerTask) => detachFrom(deps, thread.id, leaving, target),
+            }),
       }),
     );
     if (item.state === "exists") {
@@ -738,14 +779,74 @@ export async function adoptFromMenu(
         },
       ]);
     }
+    const told = await tellCaptains(deps, {
+      captain,
+      from,
+      thread: thread.id,
+      task: key,
+      role,
+      leaving: [...leaving.values()],
+      goal: input.goal?.trim() || null,
+    });
     return {
       ok: true,
       task: key,
       created,
       detail: item.detail ?? "",
-      warnings: notes,
+      warnings: [...notes, ...told],
     };
   });
+}
+
+/**
+ * Take a moving thread off the tasks it leaves, so the old Captain's task no
+ * longer counts it as crew. A failure refuses the move before it writes
+ * anything else; a rerun detaches only what is still attached.
+ */
+async function detachFrom(
+  deps: CommandDeps,
+  threadId: string,
+  leaving: ReadonlyMap<string, string>,
+  target: TrackerTask,
+): Promise<void> {
+  for (const [taskId, key] of leaving) {
+    if (taskId === target.id) continue;
+    try {
+      await deps.tasks.detachThread({ taskId, threadId });
+    } catch (error) {
+      if (!(error instanceof TasksError)) throw error;
+      throw new Refusal([
+        {
+          reason: `${threadId} could not leave ${key}: ${error.message}`,
+          fix: "press Move again; it detaches what is still attached",
+        },
+      ]);
+    }
+  }
+}
+
+/**
+ * The Captain the user chose to move the thread away from, or null when it
+ * moves from none. Refused when the dialog's view is out of date: the thread
+ * is no longer that Captain's crew, or it already is the target's.
+ */
+function moveSource(
+  deps: CommandDeps,
+  captain: Captain,
+  thread: Pick<Adoptee, "id" | "parentThreadId">,
+  moveFrom: string | undefined,
+): Captain | null {
+  if (moveFrom === undefined) return null;
+  const parent = deps.registry.get(thread.parentThreadId ?? null);
+  if (moveFrom === captain.threadId || parent?.threadId !== moveFrom) {
+    throw new Refusal([
+      {
+        reason: `${thread.id} is no longer crew of the Captain the dialog showed`,
+        fix: "close the dialog and open Adopt into Captain again",
+      },
+    ]);
+  }
+  return parent;
 }
 
 /** What a task made from a thread's title carries, so a retry finds it instead of making another. */
@@ -885,4 +986,43 @@ function memo<T>(read: () => Promise<T>): () => Promise<T> {
 function dedupe(blockers: readonly Blocker[]): Blocker[] {
   const seen = new Set<string>();
   return blockers.filter((blocker) => !seen.has(blocker.reason) && seen.add(blocker.reason));
+}
+
+/**
+ * After an adopt from the dialog: the user's goal to the Captain that now has
+ * the thread, and, after a move, one note to the Captain it left. Each send is
+ * best effort; a failed one comes back as a warning, and the adopt stands.
+ */
+async function tellCaptains(
+  deps: CommandDeps,
+  sent: {
+    captain: Captain;
+    from: Captain | null;
+    thread: string;
+    task: string;
+    role: string;
+    leaving: readonly string[];
+    goal: string | null;
+  },
+): Promise<string[]> {
+  const warnings: string[] = [];
+  const { captain, from, thread, task, role, goal } = sent;
+  if (from !== null) {
+    const left = sent.leaving.filter((key) => key !== task.toUpperCase()).join(", ");
+    // A child that was never crew left no task behind: say so, not "detached".
+    const text =
+      left === ""
+        ? deps.files.read("moved-away-child", { thread, target: captain.name, task })
+        : deps.files.read("moved-away", { thread, target: captain.name, task, from: left });
+    await steer(deps.bb, from.threadId, text, null).catch((error: unknown) =>
+      warnings.push(`the ${from.name} Captain was not told: ${(error as Error).message}`),
+    );
+  }
+  if (goal !== null) {
+    const text = deps.files.read("adopted-goal", { thread, task, role, goal });
+    await steer(deps.bb, captain.threadId, text, null).catch((error: unknown) =>
+      warnings.push(`your goal did not reach the Captain: ${(error as Error).message}`),
+    );
+  }
+  return warnings;
 }
