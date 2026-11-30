@@ -1,4 +1,4 @@
-import { isNonImeKey } from "@/lib/ime-keyboard";
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 
 export function isModifierSubmitKeyEvent(
   event: Pick<

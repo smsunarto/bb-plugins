@@ -1,6 +1,6 @@
 import type { ComposerDraftSnapshot } from "@get-bb/plugin-sdk/app";
 import type { Editor } from "@tiptap/react";
-import { isImeComposing, isNonImeKey } from "@/lib/ime-keyboard";
+import { isImeComposing, isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { areDraftsEqual, isDraftEmpty } from "./composer-draft";
 import { blurPromptEditor } from "./ComposerEditorSlot";
 import {

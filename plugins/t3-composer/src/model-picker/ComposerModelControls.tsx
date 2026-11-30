@@ -10,6 +10,7 @@ import {
 } from "react";
 import { type ComposerSelection, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { usePickerComposer } from "../composer-handle";
+import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
@@ -122,7 +123,7 @@ function ModelControls(props: { hasFallback: boolean }) {
 
   // BB's own picker handles its cycle shortcuts; where these pickers replace it, they do.
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (!ownPickers || !selection || event.isComposing || event.defaultPrevented) return;
+    if (!ownPickers || !selection || isImeComposing(event) || event.defaultPrevented) return;
     const platform = currentPlatform();
     const command = matchModelShortcut(
       event,

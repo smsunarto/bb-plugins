@@ -1,13 +1,25 @@
-// @vitest-environment jsdom
+import { afterEach, describe, expect, jest, test } from "bun:test";
+import { installDom } from "@bb-plugins/testing";
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { isImeComposing, isNonImeKey } from "./ime-keyboard";
+installDom();
+const { cleanup, fireEvent, render, screen } = await import("@testing-library/react");
+const { isImeComposing, isNonImeKey } = await import("../src/lib/ime-keyboard");
 
 afterEach(cleanup);
 
+describe("isImeComposing", () => {
+  test("detects Chromium isComposing and Safari's post-compositionend keyCode 229", () => {
+    expect(isImeComposing({ key: "Enter", isComposing: true, keyCode: 13 })).toBe(true);
+    expect(isImeComposing({ key: "Enter", isComposing: false, keyCode: 229 })).toBe(true);
+    expect(isImeComposing({ key: "Enter", isComposing: false, keyCode: 13 })).toBe(false);
+    expect(
+      isImeComposing({ key: "Escape", nativeEvent: { isComposing: false, keyCode: 229 } }),
+    ).toBe(true);
+  });
+});
+
 describe("isNonImeKey", () => {
-  it.each([
+  test.each([
     ["rejects a Chromium composition keystroke", { key: "Enter", isComposing: true }, false],
     [
       "rejects the Safari keystroke right after compositionend",
@@ -19,12 +31,12 @@ describe("isNonImeKey", () => {
     expect(isNonImeKey(new KeyboardEvent("keydown", init), init.key)).toBe(expected);
   });
 
-  it("does not match a different key", () => {
+  test("does not match a different key", () => {
     expect(isNonImeKey(new KeyboardEvent("keydown", { key: "Tab" }), "Enter")).toBe(false);
   });
 
-  it("reads composition state through React keyboard events", () => {
-    const seen = vi.fn();
+  test("reads composition state through React keyboard events", () => {
+    const seen = jest.fn();
     render(
       <input
         aria-label="field"

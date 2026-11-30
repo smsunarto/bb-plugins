@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import type { Task } from "../../shared/contract.js";
 import { hasOpenOverlay } from "../../shell/keyboard.js";
-import { isImeComposing } from "@/lib/ime-keyboard";
+import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isBareKey } from "../../components/task-property-pickers.js";
 
 export interface PendingFocus {

@@ -44,6 +44,7 @@
     "./item": "./src/item.tsx",
     "./kbd": "./src/kbd.tsx",
     "./label": "./src/label.tsx",
+    "./lib/ime-keyboard": "./src/lib/ime-keyboard.ts",
     "./lib/native-shell": "./src/lib/native-shell.ts",
     "./lib/portal-scope": "./src/lib/portal-scope.ts",
     "./lib/shared-resize-observer": "./src/lib/shared-resize-observer.ts",

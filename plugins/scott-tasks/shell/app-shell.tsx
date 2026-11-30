@@ -22,7 +22,7 @@ import { ManagePanel } from "../views/manage/manage-panel.js";
 import { ViewEmptyState } from "../components/empty-state.js";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
-import { isNonImeKey } from "@/lib/ime-keyboard";
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { TasksDataRoot } from "./data-root.js";
 import { useTasksPageFrame } from "./page-frame.js";
 import { useTasksUi } from "./ui-store.js";

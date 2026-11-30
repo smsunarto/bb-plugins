@@ -1,6 +1,6 @@
 # Third-party notices
 
-Composer implementation and vendored UI: BB, copyright (c) 2026 Michael Yong, MIT. Forked from `plugins/composer` at d4fa9cb1251d8b2a11a5e32b6934a89792a27358, a commit absent from get-bb/bb's main whose plugin content matches main at 21d5db72c; synced through b0ddaad731 (latest `plugins/composer` change 9f72ff5aeb), except #7786, #8074 and the responsive-overlay hunk of #7793 (see README). `lib/shared-resize-observer.ts` is copied from `packages/shared-ui` at 2d04779a1 and `lib/ime-keyboard.ts` is copied from `packages/shared-ui` at b91c67ff54. The original MIT license is retained in LICENSE.
+Composer implementation and vendored UI: BB, copyright (c) 2026 Michael Yong, MIT. Forked from `plugins/composer` at d4fa9cb1251d8b2a11a5e32b6934a89792a27358, a commit absent from get-bb/bb's main whose plugin content matches main at 21d5db72c; synced through b0ddaad731 (latest `plugins/composer` change 9f72ff5aeb), except #7786 and #8074 (see README). `@bb-plugins/ui`'s `lib/shared-resize-observer.ts` is copied from `packages/shared-ui` at 2d04779a1 and its `lib/ime-keyboard.ts` from `packages/shared-ui` at b91c67ff54. The original MIT license is retained in LICENSE.
 
 Composer styling and send artwork adapted from T3 Code at f6a9315d19284422e2f2718e487c16acda4ba24e (`ComposerSurface.tsx`, `ComposerControl.tsx`, `ChatComposer.tsx`, `ComposerPrimaryActions.tsx`).
 

@@ -52,7 +52,7 @@ import { useComposerHandle } from "./composer-handle";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { blurActiveKeyboardInputWithin } from "@bb-plugins/ui/overlay-trigger";
-import { isImeComposing, isNonImeKey } from "@/lib/ime-keyboard";
+import { isImeComposing, isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import {
   observedBorderBoxBlockSize,
   observeSharedResize,

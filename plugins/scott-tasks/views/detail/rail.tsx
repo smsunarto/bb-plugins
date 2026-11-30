@@ -39,7 +39,7 @@ import {
 } from "@bb-plugins/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
 import { Icon } from "@bb-plugins/ui/icon";
-import { isImeComposing } from "@/lib/ime-keyboard";
+import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { cn } from "@/lib/utils";
 

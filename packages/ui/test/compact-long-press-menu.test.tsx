@@ -114,6 +114,27 @@ describe("CompactLongPressMenu", () => {
     expect(popover()).toBeNull();
   });
 
+  test.each([
+    ["Chromium", { isComposing: true }],
+    ["Safari, after compositionend", { keyCode: 229 }],
+  ])("keeps the drawer open on an Escape that cancels IME composition (%s)", (_name, init) => {
+    jest.useFakeTimers();
+    renderInRow(
+      () => {},
+      () => {},
+    );
+    const drawer = openWithRightClick(screen.getByRole("button", { name: "star" }));
+    const [row] = drawer.querySelectorAll<HTMLElement>('[role="menuitem"]');
+
+    fireEvent.keyDown(row!, { key: "Escape", ...init });
+    settle();
+    expect(openDrawer()).toBe(drawer);
+
+    fireEvent.keyDown(row!, { key: "Escape" });
+    settle();
+    expect(openDrawer()).toBeNull();
+  });
+
   test("closes only the drawer on Escape when focus has left it", () => {
     jest.useFakeTimers();
     render(

@@ -13,6 +13,7 @@ import {
 } from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { DropdownMenu, DropdownMenuContent } from "./dropdown-menu";
+import { isNonImeKey } from "./lib/ime-keyboard";
 import { topPersistentDrawerPanel } from "./responsive-overlay";
 
 const LONG_PRESS_MS = 700;
@@ -310,7 +311,7 @@ export function CompactLongPressMenu({
   // the top drawer takes it wherever focus is.
   const contentRef = useRef<HTMLDivElement>(null);
   const closeOnEscape = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (!isNonImeKey(event, "Escape") || event.defaultPrevented) return;
     const content = contentRef.current;
     const top = content ? topPersistentDrawerPanel(content.ownerDocument) : null;
     if (!content || !top?.contains(content)) return;
