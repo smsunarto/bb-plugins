@@ -236,6 +236,71 @@ it("applies a queued bulk status after an earlier label edit settles in server o
   expect(slot.queryByText(/Skipped because/)).toBeNull();
 });
 
+it("applies a queued bulk status when its status edit is refused while a label edit is pending", async () => {
+  const { rpc, task, store, project, harness } = setup(6);
+  const first = store.tasks.createLabel({ projectId: project.id, name: "L1", color: "#ef4444" });
+  const second = store.tasks.createLabel({ projectId: project.id, name: "L2", color: "#3b82f6" });
+  await harness.callRpc("updateTask", { taskId: task("REV-6").id, labelIds: [second.id] });
+  const labels = gate();
+  const status = gate();
+  let labelsSent = false;
+  let labelsConfirmed = false;
+  const statusSent: string[] = [];
+  const handlers: Rpc = {
+    ...rpc,
+    updateTask: async (input) => {
+      if (input.labelIds !== undefined) {
+        labelsSent = true;
+        await labels.opened;
+        const result = await rpc.updateTask(input);
+        labelsConfirmed = true;
+        return result;
+      }
+      if (input.status !== undefined && input.taskId === task("REV-6").id) {
+        statusSent.push(input.status);
+        if (statusSent.length === 1) {
+          await status.opened;
+          throw new Error("Status change refused");
+        }
+      }
+      return rpc.updateTask(input);
+    },
+  };
+  const slot = renderSlot(app.navPanels[0]!, { subPath: "all" }, { rpc: handlers });
+  try {
+    const row = await slot.findByRole("button", { name: /Open REV-6/ });
+    fireEvent.keyDown(row, { key: "l" });
+    fireEvent.click(await slot.findByRole("menuitemcheckbox", { name: "L1" }));
+    await waitFor(() => expect(labelsSent).toBe(true));
+    fireEvent.keyDown(await slot.findByRole("menu"), { key: "Escape" });
+    row.focus();
+    fireEvent.keyDown(row, { key: "s" });
+    const done = await slot.findByRole("menuitem", { name: /Done/ });
+    await act(async () => fireEvent.click(done));
+    await waitFor(() => expect(statusSent).toEqual(["done"]));
+    await setAllDone(slot);
+    await waitFor(() => expect(task("REV-5").status).toBe("done"));
+    // The user's Done is refused while the label edit is still in flight; the bulk then
+    // writes Done itself rather than wait for the labels.
+    status.open();
+    await waitFor(() => expect(statusSent).toEqual(["done", "done"]));
+    expect(labelsConfirmed).toBe(false);
+    labels.open();
+    await waitFor(() =>
+      expect(tasksCollection.get(task("REV-6").id)?.labelIds).toEqual([first.id, second.id]),
+    );
+  } finally {
+    labels.open();
+    status.open();
+  }
+  await waitFor(() => expect(task("REV-6").status).toBe("done"));
+  expect((await rpc.getTask({ taskId: task("REV-6").id })).task?.labelIds).toEqual([
+    first.id,
+    second.id,
+  ]);
+  expect(slot.queryByText(/Skipped because|Still saving/)).toBeNull();
+});
+
 it("applies a queued bulk status after an earlier edit is refused and rolls back", async () => {
   const { rpc, task } = setup(6);
   const priority = gate();
