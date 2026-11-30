@@ -15,7 +15,11 @@ export interface AnnotateRequest {
   /** The image as the page shows it: an API URL, `data:`, `blob:` or a web URL. */
   readonly src: string;
   readonly alt: string;
+  /** Where the picture was on screen when a click opened it, so the editor grows from there. */
+  readonly from?: Rect;
 }
+
+import type { Rect } from "./travel.ts";
 
 type Listener = () => void;
 

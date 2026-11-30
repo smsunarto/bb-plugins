@@ -52,19 +52,25 @@ export function appendToDraft(
   };
 }
 
-/** Resolves true once the draft holds the image, false when `signal` aborted first. */
-export async function sendAnnotation(args: SendAnnotationArgs): Promise<boolean> {
+/** What the draft received: the image as sent, and its file name. */
+export interface Sent {
+  readonly png: Blob;
+  readonly filename: string;
+}
+
+/** Resolves with what was sent once the draft holds the image, null when `signal` aborted first. */
+export async function sendAnnotation(args: SendAnnotationArgs): Promise<Sent | null> {
   const { signal } = args;
   // The renderer loads with the editor; this only waits if Add comes first.
   const burn = args.burn ?? (await import("./marks.ts")).burnPng;
   const filename = annotatedFilename(args.name);
   const [png, projectId] = await Promise.all([burn(args.source, args.shapes), args.projectId()]);
-  if (signal.aborted) return false;
+  if (signal.aborted) return null;
   const attachment = await args.upload(projectId, png, filename);
-  if (signal.aborted) return false;
+  if (signal.aborted) return null;
   const description = describeAnnotation(filename, args.image, args.shapes);
   const prompt = args.prompt.trim();
   const block = prompt ? `${description}\n\n${prompt}` : description;
   args.composer.replace((current) => appendToDraft(current, block, attachment));
-  return true;
+  return { png, filename };
 }

@@ -367,7 +367,9 @@ function sendArgs(overrides: Partial<Parameters<typeof sendAnnotation>[0]> = {})
 test("send uploads a new PNG and never touches the original image", async () => {
   const { args, replaced, uploads } = sendArgs();
   const original = [...new Uint8Array(await args.source.arrayBuffer())];
-  expect(await sendAnnotation(args)).toBe(true);
+  const sent = await sendAnnotation(args);
+  expect(sent?.filename).toBe("photo-annotated.png");
+  expect(sent?.png.type).toBe("image/png");
   expect(uploads).toEqual([
     { projectId: "proj_1", type: "image/png", filename: "photo-annotated.png" },
   ]);
@@ -392,6 +394,6 @@ test("a send cancelled while uploading leaves the draft alone", async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   controller.abort();
   finishUpload(attachment);
-  expect(await sent).toBe(false);
+  expect(await sent).toBeNull();
   expect(replaced).toEqual([]);
 });

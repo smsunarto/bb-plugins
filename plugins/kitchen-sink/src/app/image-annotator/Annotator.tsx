@@ -12,12 +12,14 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { toast } from "sonner";
 import { Button } from "@bb-plugins/ui/button";
@@ -39,10 +41,11 @@ import {
   type AnnotateRequest,
 } from "./request.ts";
 import { canvasMeasure } from "./raster.ts";
-import { sendAnnotation } from "./send.ts";
+import { sendAnnotation, type Sent } from "./send.ts";
 import { AnnotatorSidebar, PromptField, promptEdit } from "./sidebar.tsx";
 import { handleEditorBack, TextBox } from "./TextBox.tsx";
 import { Toolbar } from "./toolbar.tsx";
+import { arrive, depart, prefersReducedMotion, setHidden, type Rect } from "./travel.ts";
 import {
   useEditor,
   useEditorKeys,
@@ -169,11 +172,22 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState<AbortController | null>(null);
   const keys = useEditorKeys(editor, prompt);
-  const sentTo = useRef<PluginComposerApi | null>(null);
+  const { markSent, onCloseAutoFocus } = useFocusAfterSend();
   /** On a phone, typing happens in a full-screen text box, never over the image and the sheet. */
   const phone = usePointerCoarse();
   const root = useRef<HTMLDivElement>(null);
   const textBox = useTextBox(editor, phone, root);
+  const stageBox = useRef<HTMLDivElement>(null);
+  const chrome = useRef<HTMLDivElement>(null);
+  const overlay = useRef<HTMLDivElement>(null);
+  useArrival({
+    from: request.from,
+    url: loaded.state === "ready" ? loaded.url : null,
+    fit,
+    root,
+    stageBox,
+    chrome,
+  });
   const name = imageName(request.src, request.alt, location.href);
 
   // Closing (Cancel, Escape, another image) stops an add still in flight.
@@ -207,7 +221,8 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
         signal: controller.signal,
       });
       if (!added) return;
-      sentTo.current = target;
+      markSent(target);
+      await leaveFor(added, { root, stageBox, chrome, overlay });
       closeAnnotator(request.id);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -233,6 +248,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
   const layout: LayoutProps = {
     setFrame,
     fit,
+    stageBox,
     stage: <StageArea loaded={loaded} alt={request.alt} editor={editor} fit={fit} />,
     toolbar: <Toolbar editor={editor} compact={compact} />,
     panel: compact ? (
@@ -263,7 +279,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
     >
       <DialogPrimitive.Portal>
         {/* bb stays in view behind the editor, dimmed. */}
-        <DialogOverlay className="bg-black/80" />
+        <DialogOverlay ref={overlay} className="bg-black/80" />
         <DialogPrimitive.Content
           {...scope}
           // Radix leaves this off; other plugins' key handlers (vimium) read it to stand aside.
@@ -282,12 +298,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
             textBox.close();
           }}
           onKeyDown={keys.onKeyDown}
-          onCloseAutoFocus={(event) => {
-            // After Add to composer, the caret goes to the composer, not back to the thumbnail.
-            if (!sentTo.current) return;
-            event.preventDefault();
-            sentTo.current.focus();
-          }}
+          onCloseAutoFocus={onCloseAutoFocus}
           ref={root}
           // bb sets --bb-shell-height to the space above a phone keyboard, which the text box fills.
           className="fixed inset-x-0 top-0 z-50 h-[var(--bb-shell-height,100dvh)] text-foreground outline-none"
@@ -299,8 +310,10 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
           </output>
           {/* The text box covers the editor; nothing behind it takes focus or clicks. */}
           <div
+            ref={chrome}
             inert={textBox.open || undefined}
-            className={cn("size-full", textBox.shielded && "pointer-events-none")}
+            // No taps during the text box's guard or while the image leaves for the composer.
+            className={cn("size-full", (textBox.shielded || sending) && "pointer-events-none")}
           >
             {floating ? (
               <FloatingLayout {...layout} area={area} />
@@ -318,6 +331,8 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
 interface LayoutProps {
   setFrame: (frame: HTMLDivElement | null) => void;
   fit: Size | null;
+  /** The image's own box, where the travel lands and leaves from. */
+  stageBox: RefObject<HTMLDivElement | null>;
   stage: ReactNode;
   toolbar: ReactNode;
   panel: ReactNode;
@@ -326,6 +341,7 @@ interface LayoutProps {
 /** The image's place: an edge once it shows; while it loads or failed, `stage` fills it. */
 function ImageBox({
   fit,
+  stageBox,
   stage,
   above,
   children,
@@ -341,7 +357,9 @@ function ImageBox({
       style={{ width: fit.width + 2 * MAT, height: fit.height + 2 * MAT }}
     >
       {above}
-      <div className="size-full overflow-hidden rounded-sm">{stage}</div>
+      <div ref={stageBox} className="size-full overflow-hidden rounded-sm">
+        {stage}
+      </div>
       {children}
     </div>
   );
@@ -355,6 +373,7 @@ function FloatingLayout({
   setFrame,
   area,
   fit,
+  stageBox,
   stage,
   toolbar,
   panel,
@@ -370,6 +389,7 @@ function FloatingLayout({
     >
       <ImageBox
         fit={fit}
+        stageBox={stageBox}
         stage={stage}
         above={
           <div
@@ -399,6 +419,7 @@ function StackedLayout({
   setFrame,
   area,
   fit,
+  stageBox,
   stage,
   toolbar,
   panel,
@@ -416,7 +437,7 @@ function StackedLayout({
         ref={setFrame}
         className="flex min-h-16 min-w-0 flex-1 items-center justify-center p-[7px]"
       >
-        <ImageBox fit={fit} stage={stage} />
+        <ImageBox fit={fit} stageBox={stageBox} stage={stage} />
       </div>
       <div
         className={cn(
@@ -508,6 +529,84 @@ function PromptBar({ actions, children }: { actions: Actions; children: ReactNod
       </div>
     </div>
   );
+}
+
+/**
+ * Where the caret goes once the editor closes: after Add to composer, to the composer, not back to
+ * the thumbnail. `markSent` records the composer once the image is added.
+ */
+function useFocusAfterSend() {
+  const sentTo = useRef<PluginComposerApi | null>(null);
+  const onCloseAutoFocus = useCallback((event: Event) => {
+    if (!sentTo.current) return;
+    event.preventDefault();
+    sentTo.current.focus();
+  }, []);
+  const markSent = useCallback((composer: PluginComposerApi) => {
+    sentTo.current = composer;
+  }, []);
+  return { markSent, onCloseAutoFocus };
+}
+
+/** The marked-up image flies into the composer's new attachment, when the editor is still there. */
+async function leaveFor(
+  sent: Sent,
+  parts: Record<"root" | "stageBox" | "chrome" | "overlay", RefObject<HTMLDivElement | null>>,
+): Promise<void> {
+  const [host, stage, editor] = [parts.root.current, parts.stageBox.current, parts.chrome.current];
+  if (!host || !stage || !editor) return;
+  await depart({ ...sent, host, stage, editor, overlay: parts.overlay.current });
+}
+
+/** How long the editor waits for its image before it shows without the travel. */
+const ARRIVAL_WAIT_MS = 400;
+
+/**
+ * Opened by a click on a picture, the editor stays hidden until its image is ready, then the image
+ * grows from that picture into place while the editor fades in. An image slower than
+ * `ARRIVAL_WAIT_MS`, a shortcut, or a preference for less motion shows the editor at once.
+ * Hiding is a style on the editor, not state, so the arrival costs no render.
+ */
+function useArrival({
+  from,
+  url,
+  fit,
+  root,
+  stageBox,
+  chrome,
+}: {
+  from: Rect | undefined;
+  url: string | null;
+  fit: Size | null;
+  root: RefObject<HTMLDivElement | null>;
+  stageBox: RefObject<HTMLDivElement | null>;
+  chrome: RefObject<HTMLDivElement | null>;
+}): void {
+  const waiting = useRef(from !== undefined && !prefersReducedMotion(window));
+  const cancel = useRef<(() => void) | null>(null);
+  // Before the first paint, so the editor never shows in place first.
+  useLayoutEffect(() => {
+    const editor = chrome.current;
+    if (!waiting.current || !editor) return;
+    setHidden(editor, true);
+    const timer = setTimeout(() => {
+      waiting.current = false;
+      setHidden(editor, false);
+    }, ARRIVAL_WAIT_MS);
+    return () => {
+      clearTimeout(timer);
+      setHidden(editor, false);
+      cancel.current?.();
+    };
+  }, [chrome]);
+  useLayoutEffect(() => {
+    if (!waiting.current || !from || !url || !fit) return;
+    const [host, stage, editor] = [root.current, stageBox.current, chrome.current];
+    if (!host || !stage || !editor) return;
+    waiting.current = false;
+    setHidden(editor, false);
+    cancel.current = arrive({ host, src: url, from, stage, editor });
+  }, [from, url, fit, root, stageBox, chrome]);
 }
 
 /** Once a text box took a history entry, back with no box open closes the editor, asking first. */

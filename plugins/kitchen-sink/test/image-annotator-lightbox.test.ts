@@ -156,6 +156,26 @@ test("Annotate closes bb's lightbox and hands over the shown image", async () =>
   controller.abort();
 });
 
+test("a click hands over where the picture was, so the editor grows from it; the A key does not", async () => {
+  const opened: { from?: unknown }[] = [];
+  const controller = new window.AbortController();
+  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
+  const dialog = lightbox();
+  document.body.append(dialog);
+  await flush();
+  const image = dialog.querySelector("img")!;
+  // A 400×200 picture shown whole in a 300×300 box.
+  image.getBoundingClientRect = () => ({ x: 0, y: 0, width: 300, height: 300 }) as DOMRect;
+  Object.defineProperties(image, { naturalWidth: { value: 400 }, naturalHeight: { value: 200 } });
+  (buttons()[0] as HTMLButtonElement).click();
+  expect(opened[0]?.from).toEqual({ x: 0, y: 75, width: 300, height: 150 });
+  document.body.append(dialog);
+  await flush();
+  dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  expect(opened[1]?.from).toBeUndefined();
+  controller.abort();
+});
+
 test("the A key annotates; typed, modified and other keys do not", async () => {
   const opened: unknown[] = [];
   const controller = new window.AbortController();

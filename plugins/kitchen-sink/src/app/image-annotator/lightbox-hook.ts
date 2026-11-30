@@ -17,6 +17,7 @@
  */
 
 import type { AnnotateRequest } from "./request.ts";
+import { containRect } from "./travel.ts";
 import { isTyping } from "./typing.ts";
 
 /** bb's lightbox close button, for an image or a video. */
@@ -97,7 +98,7 @@ export function mountLightboxAnnotate(
   document: Document,
   signal: AbortSignal,
   availability: Availability,
-  open: (image: Pick<AnnotateRequest, "src" | "alt">) => void,
+  open: (image: Pick<AnnotateRequest, "src" | "alt" | "from">) => void,
 ): () => void {
   const owner = document.defaultView;
   if (!owner || signal.aborted) return () => {};
@@ -106,7 +107,8 @@ export function mountLightboxAnnotate(
   /** Each decorated lightbox and the controller that removes its listeners. */
   const decorated = new Map<Element, AbortController>();
 
-  function annotate(dialog: Element): void {
+  /** `clicked`: the image grows from the lightbox; a shortcut opens the editor at once. */
+  function annotate(dialog: Element, clicked: boolean): void {
     if (!availability.get() || dialog.querySelector("video")) return;
     const image = dialog.querySelector("img");
     const close = dialog.querySelector<HTMLButtonElement>(CLOSE);
@@ -114,9 +116,15 @@ export function mountLightboxAnnotate(
     const src = image.currentSrc || image.src;
     if (!src) return;
     const alt = image.alt;
+    // One read, on the click, before the lightbox goes: where the picture shows inside its box.
+    const box = clicked ? image.getBoundingClientRect() : null;
+    const from =
+      box && box.width > 0 && box.height > 0
+        ? containRect(box, { width: image.naturalWidth, height: image.naturalHeight })
+        : undefined;
     // Close bb's lightbox first: it traps Tab and Escape, so the two dialogs never stack.
     close.click();
-    open({ src, alt });
+    open({ src, alt, from });
   }
 
   function decorate(dialog: Element): void {
@@ -137,7 +145,7 @@ export function mountLightboxAnnotate(
       "click",
       (event) => {
         event.stopPropagation();
-        annotate(dialog);
+        annotate(dialog, true);
       },
       { signal: controller.signal },
     );
@@ -150,7 +158,7 @@ export function mountLightboxAnnotate(
         if (key.key.toLowerCase() !== "a" || isTyping(key.target)) return;
         if (!availability.get() || dialog.querySelector("video")) return;
         key.preventDefault();
-        annotate(dialog);
+        annotate(dialog, false);
       },
       { signal: controller.signal },
     );
