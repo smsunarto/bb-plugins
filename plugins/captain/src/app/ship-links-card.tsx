@@ -15,6 +15,7 @@ import type { AskItem } from "../contract/queue.ts";
 import {
   buildReviewLink,
   buildShipLinks,
+  sourceControlLinkTitle,
   threadMessageUrl,
   type ShipLinks,
   type ShipPreview,
@@ -67,11 +68,7 @@ function SourceControlLinkItem({
 }) {
   const isChange = sourceControl.kind === "change";
   const heading = isChange ? "Source Control" : isPr ? "GitHub" : "GitHub compare";
-  const title = isChange
-    ? `Open ${sourceControl.label} in Source Control`
-    : isPr
-      ? `Open ${sourceControl.label} on GitHub`
-      : `Compare ${sourceControl.label} on GitHub`;
+  const title = sourceControlLinkTitle(sourceControl, isPr);
   return (
     <UrlLink
       href={sourceControl.href}

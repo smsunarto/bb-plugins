@@ -1,7 +1,8 @@
 import { surface } from "@bb-plugins/ui/surface";
-import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { experimental_Icon as Icon, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { RefCallback } from "react";
-import type { CaptainTaskItem, CrewState } from "../contract/rpc.ts";
+import { type CaptainTaskItem, type CrewState, isWaitingOnShip } from "../contract/rpc.ts";
+import { isGithubCompareUrl, sourceControlLinkTitle } from "../contract/ship.ts";
 import { TAP } from "./banner-tokens.ts";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Item } from "@bb-plugins/ui/item";
@@ -57,6 +58,7 @@ export function activeWorkTasks(tasks: readonly CaptainTaskItem[] | undefined): 
  * such as "Implement working", "Review running", or "Waiting on ship".
  */
 export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
+  if (isWaitingOnShip(task)) return { label: "Waiting on ship", tone: "success" };
   const crew = task.crew;
   if (crew !== null) {
     const role = crew.role ?? "Crew";
@@ -71,12 +73,9 @@ export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
           tone: "active",
         };
       case "idle":
-        return task.ready
-          ? { label: "Waiting on ship", tone: "success" }
-          : { label: `${role} idle`, tone: "muted" };
+        return { label: `${role} idle`, tone: "muted" };
     }
   }
-  if (task.ready) return { label: "Waiting on ship", tone: "success" };
   if (task.status === "in_review") return { label: "In review", tone: "muted" };
   return { label: "In progress", tone: "muted" };
 }
@@ -86,11 +85,10 @@ export function taskUrl(key: string): string {
   return `/plugins/scott-tasks/tasks/task/${encodeURIComponent(key)}`;
 }
 
-function bannerCrewIcon(crew: NonNullable<CaptainTaskItem["crew"]>, ready: boolean) {
-  const readyIdle = crew.state === "idle" && ready;
+function bannerCrewIcon(crew: NonNullable<CaptainTaskItem["crew"]>, waitingOnShip: boolean) {
   return {
-    name: readyIdle ? "GitMerge" : CREW_GLYPH[crew.state].icon,
-    showOnMobile: crew.state === "errored" || crew.state === "needs-input" || readyIdle,
+    name: waitingOnShip ? "GitMerge" : CREW_GLYPH[crew.state].icon,
+    showOnMobile: crew.state === "errored" || crew.state === "needs-input" || waitingOnShip,
   };
 }
 
@@ -110,12 +108,18 @@ function BannerTaskRow({
   const state = formatActiveTaskState(task);
   const toneClass = ACTIVE_TONE_CLASS[state.tone];
   const tooltip = `${task.key} ${task.title}\n${state.label}`;
-  const icon = crew === null ? null : bannerCrewIcon(crew, task.ready);
+  const waitingOnShip = isWaitingOnShip(task);
+  const icon = crew === null ? null : bannerCrewIcon(crew, waitingOnShip);
+  // A task waiting on ship opens its change, as the ship ask's links card does.
+  // One element either way, so a focused row keeps focus when its link arrives.
+  const change = waitingOnShip ? (task.sourceControl ?? null) : null;
+  const opens =
+    change === null ? "" : `\n${sourceControlLinkTitle(change, !isGithubCompareUrl(change.href))}`;
   return (
     <li ref={rowRef} className={cn("flex min-w-0 items-center", divider && surface.divider)}>
-      <a
-        href={taskUrl(task.key)}
-        title={tooltip}
+      <UrlLink
+        href={change?.href ?? taskUrl(task.key)}
+        title={`${tooltip}${opens}`}
         className={cn(
           TAP,
           surface.bannerHover,
@@ -137,7 +141,7 @@ function BannerTaskRow({
             {state.label}
           </span>
         ) : null}
-      </a>
+      </UrlLink>
       {crew === null || icon === null ? null : (
         <CompactButton
           type="button"
@@ -167,7 +171,8 @@ function BannerTaskRow({
 
 /**
  * One task row shared by Overview and the Captain banner. Both open the task
- * in Tasks and its crew thread from the trailing control; Overview keeps an
+ * in Tasks (in the banner, a task waiting on ship opens its change instead)
+ * and its crew thread from the trailing control; Overview keeps an
  * icon-only thread button while the banner pairs the shared crew glyph with the
  * active state label and stacks the key under the title on phones so long and
  * RTL titles stay readable.

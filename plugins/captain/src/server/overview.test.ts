@@ -21,6 +21,7 @@ import {
   DRIVE_EXCERPT_BYTES,
   driveTag,
 } from "../contract/rpc.ts";
+import type { ShipSummary } from "../contract/ship.ts";
 import { readInside } from "./drive.ts";
 import { DRIVE_WALK_MAX, listDrive, TASKS_READ_MAX, TASKS_SHOWN, watchDrive } from "./overview.ts";
 import { captainHost, newCaptain, SERVER_HOST } from "../../test/test-host.ts";
@@ -849,6 +850,136 @@ describe("activeTasks banner read", () => {
       "BBPLUGINS-3",
     ]);
     expect(listing.total).toBe(4);
+  });
+
+  test("a ready task carries the link to its change from the newest ship ask at its reviewed head", async () => {
+    const { host, captainId, as, rpc, tasks, own } = await overviewHost();
+    const HEAD = "a".repeat(40);
+    const OLD = "b".repeat(40);
+    const reviewed = (head: string | null) => ({
+      fields: new Map([
+        ["review", { value: "passed", head, writtenAt: "2026-04-01T00:00:00.000Z" }],
+      ]),
+    });
+    const snapshot = (head: string, overrides: Partial<ShipSummary>): string =>
+      JSON.stringify({
+        path: "pr",
+        head,
+        mergeBase: null,
+        targetBranch: "main",
+        repo: "smsunarto/bb-plugins",
+        crewBranch: null,
+        pr: null,
+        verdict: "passed",
+        reviewRounds: 1,
+        note: null,
+        commits: [],
+        commitsTruncated: false,
+        files: [],
+        filesTruncated: false,
+        totalAdditions: 0,
+        totalDeletions: 0,
+        checks: { status: "none", passed: 0, pending: 0, failed: 0, total: 0, items: [] },
+        checksCapturedAt: null,
+        checksStale: false,
+        headMoved: null,
+        unavailableReason: null,
+        diffAvailable: true,
+        ...overrides,
+      } satisfies ShipSummary);
+    const pr = (number: number, headBranch: string) => ({
+      path: "pr" as const,
+      pr: {
+        number,
+        title: "Change",
+        url: `https://github.com/smsunarto/bb-plugins/pull/${number}`,
+        state: "open" as const,
+        baseBranch: "main",
+        headSha: HEAD,
+        headBranch,
+        headOwner: "smsunarto",
+      },
+    });
+    let askedAt = 1_000;
+    const shipAsk = (owner: string, taskKey: string, head: string, shipData: string | null) =>
+      host.server.store.openAsk({
+        captainId: owner,
+        taskKey,
+        kind: "ship",
+        head,
+        verdict: "passed",
+        shipData,
+        text: `Ship ${taskKey}?`,
+        detail: "",
+        options: ["Ship", "Hold"],
+        askedAt: askedAt++,
+      });
+
+    own("BBPLUGINS-1", { status: "in_review", ...reviewed(HEAD) });
+    shipAsk(captainId, "BBPLUGINS-1", HEAD, snapshot(HEAD, pr(40, "scott/old")));
+    // Another Captain's newer ask on the same task is not this Captain's change.
+    shipAsk("thr_other", "BBPLUGINS-1", HEAD, snapshot(HEAD, pr(99, "scott/other")));
+    // The newest of this Captain's asks wins, answered or not.
+    const newest = shipAsk(captainId, "BBPLUGINS-1", HEAD, snapshot(HEAD, pr(41, "scott/new")));
+    host.server.store.answerAsk(newest.id, "Hold", "user", askedAt);
+
+    own("BBPLUGINS-2", { status: "in_review", ...reviewed(HEAD) });
+    shipAsk(captainId, "BBPLUGINS-2", HEAD, snapshot(HEAD, { path: "direct" }));
+
+    // Its only ship ask covers an older head: no link to a change review moved past.
+    own("BBPLUGINS-3", { status: "in_review", ...reviewed(HEAD) });
+    shipAsk(captainId, "BBPLUGINS-3", OLD, snapshot(OLD, pr(43, "scott/three")));
+    // Ready with no ship ask, and a ship ask with no snapshot: no link.
+    own("BBPLUGINS-4", { status: "in_review", ...reviewed(HEAD) });
+    own("BBPLUGINS-5", { status: "in_review", ...reviewed(HEAD) });
+    shipAsk(captainId, "BBPLUGINS-5", HEAD, null);
+    // Not ready: no link even with a ship ask on record.
+    own("BBPLUGINS-6", { status: "in_progress" });
+    shipAsk(captainId, "BBPLUGINS-6", HEAD, snapshot(HEAD, pr(44, "scott/six")));
+    // A review with a short or no head names no change: no link, never an ask at another head.
+    own("BBPLUGINS-7", { status: "in_review", ...reviewed("abc1234") });
+    shipAsk(captainId, "BBPLUGINS-7", HEAD, snapshot(HEAD, pr(45, "scott/seven")));
+    own("BBPLUGINS-8", { status: "in_review", ...reviewed(null) });
+    shipAsk(captainId, "BBPLUGINS-8", HEAD, snapshot(HEAD, pr(46, "scott/eight")));
+    // A superseded ask is skipped for the newest one still standing at the head.
+    own("BBPLUGINS-9", { status: "in_review", ...reviewed(HEAD) });
+    shipAsk(captainId, "BBPLUGINS-9", HEAD, snapshot(HEAD, pr(47, "scott/nine-kept")));
+    const superseded = shipAsk(
+      captainId,
+      "BBPLUGINS-9",
+      HEAD,
+      snapshot(HEAD, pr(48, "scott/nine")),
+    );
+    host.server.store.answerAsk(superseded.id, "Superseded", "captain", askedAt);
+    // Ready, but its crew is still working: not waiting on ship, so no link.
+    own("BBPLUGINS-10", { status: "in_review", ...reviewed(HEAD) });
+    shipAsk(captainId, "BBPLUGINS-10", HEAD, snapshot(HEAD, pr(49, "scott/ten")));
+    host.updateThread(await dispatch(as, "BBPLUGINS-10"), { status: "active" });
+
+    const listing = (await rpc("activeTasks", { captainId })) as {
+      tasks: (Listing["tasks"][number] & { sourceControl?: unknown })[];
+    };
+    const byKey = new Map(listing.tasks.map((task) => [task.key, task]));
+    expect(byKey.get("BBPLUGINS-1")?.sourceControl).toEqual({
+      kind: "change",
+      key: "gh:smsunarto/bb-plugins:smsunarto:scott/new",
+      href: "/plugins/source-control/source-control/c/gh%253Asmsunarto%252Fbb-plugins%253Asmsunarto%253Ascott%252Fnew/overview",
+      label: "PR #41",
+    });
+    expect(byKey.get("BBPLUGINS-2")?.sourceControl).toEqual({
+      kind: "external",
+      href: `https://github.com/smsunarto/bb-plugins/compare/main...${HEAD}`,
+      label: "main...aaaaaaa",
+    });
+    expect(byKey.get("BBPLUGINS-9")?.sourceControl).toMatchObject({ label: "PR #47" });
+    expect(byKey.get("BBPLUGINS-10")?.crew?.state).toBe("working");
+    for (const key of [3, 4, 5, 6, 7, 8, 10].map((n) => `BBPLUGINS-${n}`)) {
+      expect(byKey.get(key)).toBeDefined();
+      expect(byKey.get(key)).not.toHaveProperty("sourceControl");
+    }
+
+    // The Overview's tasks read keeps its rows as they were.
+    for (const task of (await tasks()).tasks) expect(task).not.toHaveProperty("sourceControl");
   });
 
   test("while watched, activeTasks polls only active statuses, refreshes activeTasksTag on active changes, and ignores backlog/todo edits", async () => {

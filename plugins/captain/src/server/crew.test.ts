@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { isShipApproval } from "../contract/ship.ts";
+import { activeTasksTag, asksTag } from "../contract/rpc.ts";
 import {
   captainHost,
   crewSpawns,
@@ -670,6 +671,18 @@ describe("bb captain verdict", () => {
         },
       },
     ]);
+  });
+
+  test("opening a ship ask refreshes the banner's active tasks after the ask is stored", async () => {
+    const { host, captainId, as } = await crewHost();
+    const batches = host.harness.inspection.experimental_rpcInvalidations;
+
+    await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", "a".repeat(40), "--ship"]);
+
+    // The verdict's own refresh runs before the ask exists; the ask's batch refreshes again.
+    const opened = batches.find((batch) => batch?.includes(asksTag(captainId)));
+    expect(host.server.store.ask("a1")?.kind).toBe("ship");
+    expect(opened).toContain(activeTasksTag(captainId));
   });
 
   test("a review verdict without --ship supersedes a ship ask for another head or a failed review", async () => {

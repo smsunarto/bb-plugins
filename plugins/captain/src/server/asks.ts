@@ -1,5 +1,11 @@
-import { asksTag } from "../contract/rpc.ts";
-import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER, type ShipPath } from "../contract/ship.ts";
+import { activeTasksTag, asksTag } from "../contract/rpc.ts";
+import {
+  HOLD_ANSWER,
+  isShipApproval,
+  SHIP_ANSWER,
+  SUPERSEDED_ANSWER,
+  type ShipPath,
+} from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { steer } from "./crew.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
@@ -180,7 +186,7 @@ export function shipBlockers(taskKey: string, review: string | null): Blocker[] 
 export const FULL_SHA = /^[0-9a-f]{40}$/u;
 
 /** The answer that closes a ship ask a newer head replaced; it is never delivered. */
-export const SUPERSEDED = "Superseded";
+export const SUPERSEDED = SUPERSEDED_ANSWER;
 
 /**
  * Close the task's open ship asks that no longer match its review verdict:
@@ -358,7 +364,14 @@ export async function openAsk(
     const warning = await captainComment(deps, captain, task.id, body);
     if (warning !== null) notes.push(`warning: ${warning}`);
   }
-  if (existing === null) deps.bb.rpc.experimental_invalidate([asksTag(captain.threadId)]);
+  if (existing === null) {
+    // A ship ask carries the link the banner's waiting-on-ship row opens, so its
+    // active tasks read refreshes too: the verdict refreshed it before the ask existed.
+    deps.bb.rpc.experimental_invalidate([
+      asksTag(captain.threadId),
+      ...(ask.kind === "ship" ? [activeTasksTag(captain.threadId)] : []),
+    ]);
+  }
   const pushKey = NOTICE.askPush(ask.id);
   if (deps.store.noticeSentAt(pushKey) === null) {
     const warning = await sendPush(deps.bb, {

@@ -22,6 +22,8 @@ export function shortSha(sha: string): string {
 
 export const SHIP_ANSWER = "Ship" as const;
 export const HOLD_ANSWER = "Hold" as const;
+/** The answer that closes a ship ask a newer head replaced; it is never delivered. */
+export const SUPERSEDED_ANSWER = "Superseded" as const;
 /** Pre-rename approval answer kept so already-answered asks still ship. */
 const LEGACY_SHIP_ANSWER = "Merge" as const;
 
@@ -197,6 +199,20 @@ export function githubCompareUrl(repo: string, targetBranch: string, head: strin
   const [owner, name] = repo.split("/");
   if (!owner || !name) return null;
   return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/compare/${encodeURIComponent(targetBranch)}...${encodeURIComponent(head)}`;
+}
+
+/** Whether `href` is a GitHub compare, as `githubCompareUrl` builds for a direct ship. */
+export function isGithubCompareUrl(href: string): boolean {
+  return /^https:\/\/github\.com\/[^/]+\/[^/]+\/compare\//u.test(href);
+}
+
+/**
+ * Tooltip for a Source Control / GitHub link: the change in Source Control,
+ * the PR on GitHub (`isPr`), or the pinned compare on GitHub.
+ */
+export function sourceControlLinkTitle(link: ShipSourceControlLink, isPr: boolean): string {
+  if (link.kind === "change") return `Open ${link.label} in Source Control`;
+  return isPr ? `Open ${link.label} on GitHub` : `Compare ${link.label} on GitHub`;
 }
 
 /** Internal BB route to a specific message in a thread (`#msg=<seq>`). */
