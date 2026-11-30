@@ -111,6 +111,42 @@ function stopsLonger(left: MenuWindow, right: MenuWindow): boolean {
   return length(left) > length(right);
 }
 
+interface Entry {
+  candidate: MenuBarCandidate;
+  window: MenuWindow;
+}
+
+function stoppedBy({ candidate, window }: Entry): MenuBarShown {
+  return {
+    candidate,
+    exhausted: true,
+    reached: `${candidate.limitLabel} limit reached`,
+    resetAt: window.resetAt,
+  };
+}
+
+/** Why an account the pool reports exhausted stops, or null once a reset may have lifted that. */
+function poolStop(
+  account: Pick<MenuAccount, "statusUntil" | "restriction">,
+  unreset: Entry[],
+  now: number,
+): MenuBarShown | null {
+  const restriction = account.restriction;
+  if (restriction != null && (restriction.resetAt === null || now < restriction.resetAt))
+    return {
+      candidate: null,
+      exhausted: true,
+      reached: restriction.reached ?? "account used up",
+      resetAt: restriction.resetAt,
+    };
+  if (account.statusUntil != null && now >= account.statusUntil) return null;
+  // No reset has passed since the read, so the unreset windows are those the pool judged.
+  const refused = unreset.filter(({ window }) => window.rejected === true);
+  return refused.length === 1
+    ? stoppedBy(refused[0]!)
+    : { candidate: null, exhausted: true, reached: "account used up", resetAt: null };
+}
+
 /**
  * What the account's menu bar item shows at `now`. Mirrored by
  * `Account.menuBarWindow(at:)` in native/UsageBar.swift.
@@ -119,14 +155,17 @@ function stopsLonger(left: MenuWindow, right: MenuWindow): boolean {
  *   provider reports blocked. Of several, the one that holds the account longest
  *   shows: the latest reset first. Any Antigravity group's counts, since agy does not
  *   say which group the account is using.
- * - An account the pool reports exhausted names the window the pool refused, then
- *   its restriction ("spend limit reached"), and otherwise names nothing: "account
- *   used up". The status holds until `statusUntil`, the first reset after the read,
- *   since that reset may have lifted it; a refused window holds until its own reset.
+ * - An account the pool reports exhausted names its restriction first ("spend limit
+ *   reached"), as the pool's `blockingResetAt` does. A restriction holds until its own
+ *   reset, or until the next read when it has none.
+ * - Otherwise an exhausted account names the window the pool refused, when only one
+ *   is refused, and else nothing: "account used up". Codex's usage endpoint refuses
+ *   every window at once, so several refused windows name no limit. This holds until
+ *   `statusUntil`, the first reset after the read, since that reset may have lifted it.
  * - A passed reset reads full, so the item recovers on its own between snapshots.
  * - Otherwise the item shows the lowest percent left in the smallest scope.
  *
- * The helper draws a used-up account as 0% in orange, with "<Provider> <reached>".
+ * The helper draws a stopped account as 0% in orange, with "<Provider> <reached>".
  */
 export function menuBarShown(
   account: Pick<MenuAccount, "status" | "statusUntil" | "restriction" | "windows"> & {
@@ -142,32 +181,16 @@ export function menuBarShown(
   const smallest = resolve(account.menuBar.windows);
   const all = [...smallest, ...resolve(account.menuBar.limits)];
   const unreset = all.filter(({ window }) => window.resetAt === null || window.resetAt > now);
-  const exhausted = account.status === "exhausted";
-  let usedUp = unreset.filter(
-    ({ window }) => window.blocked === true || remainingAt(window, now) <= 0,
-  );
-  if (usedUp.length === 0 && exhausted) usedUp = unreset.filter(({ window }) => window.rejected);
-  const binding = usedUp.reduce<(typeof all)[number] | null>(
-    (best, entry) => (best === null || stopsLonger(entry.window, best.window) ? entry : best),
-    null,
-  );
-  if (binding !== null)
-    return {
-      candidate: binding.candidate,
-      exhausted: true,
-      reached: `${binding.candidate.limitLabel} limit reached`,
-      resetAt: binding.window.resetAt,
-    };
-  if (exhausted && (account.statusUntil == null || now < account.statusUntil)) {
-    const restriction = account.restriction ?? null;
-    return {
-      candidate: null,
-      exhausted: true,
-      reached: restriction?.reached ?? "account used up",
-      resetAt: restriction?.resetAt ?? null,
-    };
-  }
-  const shown = smallest.reduce<(typeof all)[number] | null>(
+  const usedUp = unreset
+    .filter(({ window }) => window.blocked === true || remainingAt(window, now) <= 0)
+    .reduce<Entry | null>(
+      (best, entry) => (best === null || stopsLonger(entry.window, best.window) ? entry : best),
+      null,
+    );
+  if (usedUp !== null) return stoppedBy(usedUp);
+  const stop = account.status === "exhausted" ? poolStop(account, unreset, now) : null;
+  if (stop !== null) return stop;
+  const shown = smallest.reduce<Entry | null>(
     (best, entry) =>
       best === null || remainingAt(entry.window, now) < remainingAt(best.window, now)
         ? entry

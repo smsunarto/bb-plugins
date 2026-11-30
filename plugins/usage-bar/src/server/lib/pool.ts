@@ -71,7 +71,10 @@ export interface MenuWindow {
   group?: string | null;
   /** The provider reports this limit hit, whatever its percent says (Antigravity). */
   blocked?: boolean;
-  /** The pool's last verdict refused requests on this window. It names the limit an exhausted account hit. */
+  /**
+   * The pool's last verdict refused requests on this window. Codex's usage endpoint
+   * sets it on every window at once, so it names a limit only when one window has it.
+   */
   rejected?: boolean;
   /** The provider says this limit does not currently apply (agy `disabled`), so the menu bar skips it. */
   inactive?: boolean;
@@ -91,11 +94,11 @@ export interface MenuAccount {
   plan: string | null;
   status: AccountSummary["status"];
   /**
-   * The first window reset after the pool reported `status`. A reset may lift an
-   * "exhausted" status, so it holds only until then. Null when no reset was due.
+   * Exhausted accounts only: the first window reset after the pool reported `status`.
+   * A reset may lift the status, so it holds only until then. Null when no reset was due.
    */
   statusUntil?: number | null;
-  /** An account-wide stop the pool reports. */
+  /** Exhausted accounts only: an account-wide stop the pool reports. */
   restriction?: MenuRestriction | null;
   /** The best observable guess at the pool's active account. It drives the menu bar percent. */
   current: boolean;
@@ -213,19 +216,19 @@ function withVerdict(
 }
 
 /** What each pool restriction stops (bb `plugins/account-pool/src/codex-adapter.ts`). */
-const RESTRICTIONS: [RegExp, string][] = [
-  [/^spend_control_reached$/u, "spend limit reached"],
-  [/^workspace_(?:owner|member)_credits_depleted$/u, "workspace credits used up"],
-  [/^workspace_(?:owner|member)_usage_limit_reached$/u, "workspace usage limit reached"],
-];
+const RESTRICTIONS: Record<string, string> = {
+  spend_control_reached: "spend limit reached",
+  workspace_owner_credits_depleted: "workspace credits used up",
+  workspace_member_credits_depleted: "workspace credits used up",
+  workspace_owner_usage_limit_reached: "workspace usage limit reached",
+  workspace_member_usage_limit_reached: "workspace usage limit reached",
+};
 
 /** The pool keeps a restriction past its reset, so one that has passed by the read names nothing. */
 function restriction(account: AccountSummary, now: number): MenuRestriction | null {
   const stop = account.usageRestriction;
-  if (stop === null || stop === undefined || (stop.resetAt !== null && stop.resetAt <= now))
-    return null;
-  const reached = RESTRICTIONS.find(([reason]) => reason.test(stop.reason))?.[1] ?? null;
-  return { reached, resetAt: stop.resetAt };
+  if (stop == null || (stop.resetAt !== null && stop.resetAt <= now)) return null;
+  return { reached: RESTRICTIONS[stop.reason] ?? null, resetAt: stop.resetAt };
 }
 
 /**
@@ -286,12 +289,12 @@ function currentAccountId(accounts: AccountSummary[]): string | null {
 }
 
 /**
- * The first reset after `now` among the limits the pool's status reads, the hidden
+ * The first reset after `now` among the windows the pool's status reads, the hidden
  * Claude session included. It stays the same across reads until that reset passes.
  */
 function nextReset(account: AccountSummary, now: number): number | null {
-  const resets = [...account.limitWindows, account.usageRestriction].flatMap((limit) =>
-    limit?.resetAt != null && limit.resetAt > now ? [limit.resetAt] : [],
+  const resets = account.limitWindows.flatMap(({ resetAt }) =>
+    resetAt !== null && resetAt > now ? [resetAt] : [],
   );
   return resets.length > 0 ? Math.min(...resets) : null;
 }
@@ -316,8 +319,9 @@ export function poolProviders(
           identity: account.email ?? account.label,
           plan: planName(account),
           status: account.status,
-          statusUntil: nextReset(account, now),
-          restriction: restriction(account, now),
+          // Only an exhausted account reads these, so others send constants and skip redraws.
+          statusUntil: account.status === "exhausted" ? nextReset(account, now) : null,
+          restriction: account.status === "exhausted" ? restriction(account, now) : null,
           current: account.id === currentId,
           lastUsedAt: account.lastUsedAt,
           observedAt: account.observedAt,

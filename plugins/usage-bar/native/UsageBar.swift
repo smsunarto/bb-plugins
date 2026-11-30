@@ -80,39 +80,41 @@ struct Account: Decodable {
 
     /// What the menu bar shows at `now`. Mirrors `menuBarShown` in src/server/lib/smallest-scope.ts,
     /// which states and tests the rule: a used-up window wins (0% left or blocked), the latest reset
-    /// first; then, for an account the pool reports exhausted, the window it refused, its
-    /// restriction, or nothing named; otherwise the lowest smallest-scope window.
+    /// first; then, for an account the pool reports exhausted, its restriction, the one window it
+    /// refused, or nothing named; otherwise the lowest smallest-scope window.
     func menuBarWindow(at now: Date) -> MenuBarShown? {
         typealias Entry = (candidate: MenuBarPick.Candidate, window: UsageWindow)
         func resolve(_ picks: [MenuBarPick.Candidate]) -> [Entry] {
             picks.compactMap { windows.indices.contains($0.index) ? ($0, windows[$0.index]) : nil }
         }
+        func stopped(_ entry: Entry) -> MenuBarShown {
+            .stopped(reached: "\(entry.candidate.limitLabel) limit reached", resetDate: entry.window.resetDate)
+        }
         let smallest = resolve(menuBar.windows)
         let unreset = (smallest + resolve(menuBar.limits)).filter { $0.window.resetDate.map { $0 > now } ?? true }
-        let exhausted = status == "exhausted"
-        var usedUp = unreset.filter { $0.window.blocked == true || $0.window.remaining(at: now) <= 0 }
-        if usedUp.isEmpty, exhausted { usedUp = unreset.filter { $0.window.rejected == true } }
-        let binding = usedUp.reduce(nil as Entry?) { best, entry in
-            guard let best else { return entry }
-            return entry.window.stopsLonger(than: best.window) ? entry : best
-        }
-        if let binding {
-            return MenuBarShown(
-                candidate: binding.candidate, window: binding.window, exhausted: true,
-                reached: "\(binding.candidate.limitLabel) limit reached", resetDate: binding.window.resetDate
-            )
-        }
-        if exhausted, date(statusUntil).map({ now < $0 }) ?? true {
-            return MenuBarShown(
-                candidate: nil, window: nil, exhausted: true,
-                reached: restriction?.reached ?? "account used up", resetDate: date(restriction?.resetAt)
-            )
+        let usedUp = unreset
+            .filter { $0.window.blocked == true || $0.window.remaining(at: now) <= 0 }
+            .reduce(nil as Entry?) { best, entry in
+                guard let best else { return entry }
+                return entry.window.stopsLonger(than: best.window) ? entry : best
+            }
+        if let usedUp { return stopped(usedUp) }
+        if status == "exhausted" {
+            if let restriction, date(restriction.resetAt).map({ now < $0 }) ?? true {
+                return .stopped(reached: restriction.reached ?? "account used up", resetDate: date(restriction.resetAt))
+            }
+            if date(statusUntil).map({ now < $0 }) ?? true {
+                // No reset has passed since the read, so the unreset windows are those the pool judged.
+                let refused = unreset.filter { $0.window.rejected == true }
+                if refused.count == 1 { return stopped(refused[0]) }
+                return .stopped(reached: "account used up", resetDate: nil)
+            }
         }
         let shown = smallest.reduce(nil as Entry?) { best, entry in
             guard let best else { return entry }
             return entry.window.remaining(at: now) < best.window.remaining(at: now) ? entry : best
         }
-        return shown.map { MenuBarShown(candidate: $0.candidate, window: $0.window, exhausted: false, reached: nil, resetDate: nil) }
+        return shown.map { .left($0.candidate, $0.window) }
     }
 }
 
@@ -123,15 +125,16 @@ struct Restriction: Decodable {
     let resetAt: Double?
 }
 
-/// What the menu bar item draws. `exhausted` marks a stopped account; `candidate` and `window`
-/// are nil when the pool stops it without naming a window.
-struct MenuBarShown {
-    let candidate: MenuBarPick.Candidate?
-    let window: UsageWindow?
-    let exhausted: Bool
-    /// Why the account stops, after the provider name: "weekly limit reached".
-    let reached: String?
-    let resetDate: Date?
+/// What the menu bar item draws: a window's percent left, or a stopped account.
+enum MenuBarShown {
+    case left(MenuBarPick.Candidate, UsageWindow)
+    /// Why the account stops, after the provider name ("weekly limit reached"), and when that resets.
+    case stopped(reached: String, resetDate: Date?)
+
+    var exhausted: Bool {
+        guard case .stopped = self else { return false }
+        return true
+    }
 }
 
 struct MenuBarPick: Decodable {
@@ -833,17 +836,22 @@ struct MenuBarText {
         let account = provider?.accounts.first { $0.current } ?? provider?.accounts.first
         let shown = account?.menuBarWindow(at: now)
         // A used-up window stops the account, so it reads 0% even when the pool blocks it a little early.
-        let title = shown.map { shown in
-            guard !shown.exhausted, let window = shown.window else { return "0%" }
-            return Format.percent(window.remaining(at: now))
-        } ?? "–"
-        let stale = provider?.error != nil || account?.error != nil
         let name = provider?.name ?? providerId
-        let detail = shown.map { shown in
-            if !shown.exhausted, let candidate = shown.candidate { return "\(candidate.label) \(title) left" }
-            let reset = shown.resetDate.map { ", resets \(Format.countdown(to: $0, now: now))" } ?? ""
-            return "\(name) \(shown.reached ?? "account used up")\(reset)"
-        } ?? "No usage reading"
+        let title: String
+        let detail: String
+        switch shown {
+        case let .left(candidate, window)?:
+            title = Format.percent(window.remaining(at: now))
+            detail = "\(candidate.label) \(title) left"
+        case let .stopped(reached, resetDate)?:
+            title = "0%"
+            let reset = resetDate.map { ", resets \(Format.countdown(to: $0, now: now))" } ?? ""
+            detail = "\(name) \(reached)\(reset)"
+        case nil:
+            title = "–"
+            detail = "No usage reading"
+        }
+        let stale = provider?.error != nil || account?.error != nil
         // The fallback line explains a missing smallest scope, which a used-up window overrides.
         let fallback = [shown?.exhausted == false ? account?.menuBar.fallback : nil].compactMap { $0 }
         self.title = title

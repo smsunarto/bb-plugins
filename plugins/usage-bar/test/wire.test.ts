@@ -11,6 +11,7 @@ import antigravityUsage from "./fixtures/antigravity-usage.json";
 import liveAntigravity from "./fixtures/antigravity-usage-live.json";
 import exhaustedAntigravity from "./fixtures/antigravity-usage-weekly-exhausted.json";
 import livePool from "./fixtures/pool-accounts.json";
+import { codexPool, RESET_T } from "./fixtures/codex-pool.ts";
 
 const NOW = Date.parse("2026-10-01T05:00:00Z");
 const NO_FAMILIES = { fable: null, sonnet: null, opus: null, haiku: null, other: null };
@@ -203,73 +204,73 @@ test.skipIf(process.platform !== "darwin")(
   120_000,
 );
 
-/** Review repro: codex-2 in use, session 40% used (resets T+3h), weekly 99.5% used (resets T), read at T-1m. */
-const RESET_T = Date.parse("2026-11-30T02:00:00Z");
-function exhaustedCodex(weeklyStatus: string | null) {
-  const pool = structuredClone(livePool);
-  const account = pool.find((account) => account.id === "codex-2")!;
-  account.inFlight = 1;
-  account.status = "exhausted";
-  account.limitWindows[0]!.utilization = 0.4;
-  account.limitWindows[0]!.resetAt = RESET_T + 3 * 3_600_000;
-  account.limitWindows[1]!.utilization = 0.995;
-  account.limitWindows[1]!.resetAt = RESET_T;
-  (account.limitWindows[1] as { status: string | null }).status = weeklyStatus;
-  return pool;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+/** The Codex item as the helper draws it at `at`, for codex-2 read at `readAt`. */
+async function codexItem(options: Parameters<typeof codexPool>[0], at: number, readAt: number) {
+  const texts = await menuBar(await liveSnapshot(liveAntigravity, codexPool(options), readAt), at);
+  return texts.find((text) => text.id === "codex");
 }
+const codexText = (title: string, line: string, exhausted: boolean) => ({
+  id: "codex",
+  title,
+  tooltip: `Codex · codex2@example.com\n${line}`,
+  exhausted,
+});
 
 test.skipIf(process.platform !== "darwin")(
-  "the pool's exhausted status names the refused window, or none, and lapses at the next reset",
+  "the pool's exhausted status names its one refused window, or none, and lapses at the next reset",
   async () => {
-    const codex = async (weeklyStatus: string | null, at: number) =>
-      (
-        await menuBar(
-          await liveSnapshot(liveAntigravity, exhaustedCodex(weeklyStatus), RESET_T - 60_000),
-          at,
-        )
-      ).find((text) => text.id === "codex");
-    expect(await codex("rejected", RESET_T - 1_000)).toEqual({
-      id: "codex",
-      title: "0%",
-      tooltip: "Codex · codex2@example.com\nCodex weekly limit reached, resets in 1m",
-      exhausted: true,
+    // Review repro: session 40% used (resets T+3h), weekly 99.5% used (resets T), read at T-1m.
+    const repro = (sessionStatus: "allowed" | "rejected", weeklyStatus: "rejected" | null) => ({
+      session: { used: 0.4, resetAt: RESET_T + 3 * HOUR, status: sessionStatus },
+      weekly: { used: 0.995, resetAt: RESET_T, status: weeklyStatus },
     });
-    expect(await codex(null, RESET_T - 1_000)).toEqual({
-      id: "codex",
-      title: "0%",
-      tooltip: "Codex · codex2@example.com\nCodex account used up",
-      exhausted: true,
-    });
-    // After the weekly resets, the status from before it no longer marks the session.
-    for (const status of ["rejected", null])
-      expect(await codex(status, RESET_T + 1_000)).toEqual({
-        id: "codex",
-        title: "60%",
-        tooltip: "Codex · codex2@example.com\nSession 60% left",
-        exhausted: false,
-      });
+    const read = RESET_T - 60_000;
+    expect(await codexItem(repro("allowed", "rejected"), RESET_T - 1_000, read)).toEqual(
+      codexText("0%", "Codex weekly limit reached, resets in 1m", true),
+    );
+    // bb main refuses both windows at once, and a status with no refused window names none.
+    for (const [session, weekly] of [
+      ["rejected", "rejected"],
+      ["allowed", null],
+    ] as const) {
+      expect(await codexItem(repro(session, weekly), RESET_T - 1_000, read)).toEqual(
+        codexText("0%", "Codex account used up", true),
+      );
+      // After the weekly resets, the status from before it no longer marks the session.
+      expect(await codexItem(repro(session, weekly), RESET_T + 1_000, read)).toEqual(
+        codexText("60%", "Session 60% left", false),
+      );
+    }
   },
   120_000,
 );
 
 test.skipIf(process.platform !== "darwin")(
-  "the pool's restriction names the account-wide limit and its reset",
+  "the pool's restriction names the account-wide limit before refused windows, until its reset",
   async () => {
-    const pool = structuredClone(livePool);
-    const account = pool.find((account) => account.id === "codex-2")!;
-    account.inFlight = 1;
-    account.status = "exhausted";
-    account.usageRestriction = {
-      reason: "spend_control_reached",
-      resetAt: Date.parse("2026-11-30T23:33:00Z"),
-    } as never;
-    const texts = await menuBar(await liveSnapshot(liveAntigravity, pool), LIVE_AT);
-    expect(texts.find((text) => text.id === "codex")).toEqual({
-      id: "codex",
-      title: "0%",
-      tooltip: "Codex · codex2@example.com\nCodex spend limit reached, resets in 1d",
-      exhausted: true,
-    });
+    // bb 0.50.1 sends spend control with allowed windows; bb main refuses both windows too.
+    for (const status of ["allowed", "rejected"] as const) {
+      const options = {
+        session: { used: 0.3, resetAt: RESET_T + HOUR, status },
+        weekly: { used: 0.5, resetAt: RESET_T + 6 * DAY, status },
+        restriction: { reason: "spend_control_reached", resetAt: RESET_T + DAY },
+      };
+      expect(await codexItem(options, RESET_T + 2 * HOUR, RESET_T)).toEqual(
+        codexText("0%", "Codex spend limit reached, resets in 22h", true),
+      );
+    }
+    // A workspace hard stop has no reset, so it holds through window resets until the next read.
+    const hardStop = {
+      session: { used: 0.1, resetAt: RESET_T + HOUR, status: "allowed" as const },
+      weekly: { used: 0.2, resetAt: RESET_T + 6 * DAY, status: "allowed" as const },
+      restriction: { reason: "workspace_member_credits_depleted", resetAt: null },
+    };
+    expect(await codexItem(hardStop, RESET_T + HOUR + 1_000, RESET_T)).toEqual(
+      codexText("0%", "Codex workspace credits used up", true),
+    );
   },
   120_000,
 );

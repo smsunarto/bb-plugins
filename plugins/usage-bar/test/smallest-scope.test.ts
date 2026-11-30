@@ -13,6 +13,7 @@ import { menuBarPick, menuBarShown } from "../src/server/lib/smallest-scope.ts";
 import liveAntigravity from "./fixtures/antigravity-usage-live.json";
 import exhaustedAntigravity from "./fixtures/antigravity-usage-weekly-exhausted.json";
 import livePool from "./fixtures/pool-accounts.json";
+import { codexAccount, codexPool, RESET_T } from "./fixtures/codex-pool.ts";
 
 const FALLBACK_SESSION = "No session reading, so this shows the next-shortest limit";
 
@@ -284,85 +285,142 @@ test("Codex: a used-up weekly wins over the session", () => {
   expect(shown("codex", account, EXHAUSTED_AT)).toEqual(["Session", null, false]);
 });
 
-/** Review repro: session 40% used (resets T+3h), weekly 99.5% used (resets T), read at T-1m. */
-const RESET_T = Date.parse("2026-11-30T02:00:00Z");
-const exhaustedCodex = (weeklyStatus: string | null) =>
-  codex2((account) => {
-    account.status = "exhausted";
-    account.limitWindows[0]!.utilization = 0.4;
-    account.limitWindows[0]!.resetAt = RESET_T + 3 * 3_600_000;
-    account.limitWindows[1]!.utilization = 0.995;
-    account.limitWindows[1]!.resetAt = RESET_T;
-    (account.limitWindows[1] as { status: string | null }).status = weeklyStatus;
-  }, RESET_T - 60_000);
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const READ = RESET_T - 60_000;
+/** codex-2 read at `readAt`, as shownAt draws it at `at`. */
+const codexAt = (options: Parameters<typeof codexPool>[0], at: number, readAt = READ) =>
+  shownAt("codex", codexAccount(codexPool(options), readAt), at);
+const left = (label: string, limitLabel: string) => ({
+  candidate: { index: label === "Session" ? 0 : 1, label, limitLabel },
+  exhausted: false,
+  reached: null,
+  resetAt: null,
+});
+const usedUp = (reached: string, resetAt: number | null = null) => ({
+  candidate: null,
+  exhausted: true,
+  reached,
+  resetAt,
+});
 
-test("Codex: a window the pool refused names the limit an exhausted account hit", () => {
-  const account = exhaustedCodex("rejected");
-  expect(shownAt("codex", account, RESET_T - 1_000)).toEqual({
-    candidate: { index: 1, label: "Weekly", limitLabel: "weekly" },
-    exhausted: true,
-    reached: "weekly limit reached",
-    resetAt: RESET_T,
-  });
-  // A refused window with credits left keeps the account ready, so it stops nothing.
-  expect(shown("codex", { ...account, status: "ready" }, RESET_T - 1_000)).toEqual([
-    "Session",
-    null,
-    false,
-  ]);
+test("Codex: one window the pool refused names the limit an exhausted account hit", () => {
+  // bb 0.50.1, and Codex's header verdict: one window refused, here below 100%.
+  for (const source of ["usage", "header"] as const) {
+    const options = {
+      session: { used: 0.4, resetAt: RESET_T + 3 * HOUR, status: "allowed" as const, source },
+      weekly: { used: 0.995, resetAt: RESET_T, status: "rejected" as const, source },
+    };
+    expect(codexAt(options, RESET_T - 1_000)).toEqual({
+      candidate: { index: 1, label: "Weekly", limitLabel: "weekly" },
+      exhausted: true,
+      reached: "weekly limit reached",
+      resetAt: RESET_T,
+    });
+    // A refused window with credits left keeps the account ready, so it stops nothing.
+    expect(codexAt({ ...options, status: "ready" }, RESET_T - 1_000)).toEqual(
+      left("Session", "session"),
+    );
+  }
+});
+
+test("Claude: a refused weekly names itself", () => {
+  // Claude's header verdicts are per window: claude-3, in use, refused at 98%.
+  const accounts = structuredClone(livePool);
+  const claude = accounts.find((account) => account.id === "claude-3")!;
+  claude.status = "exhausted";
+  claude.limitWindows[0]!.utilization = 0.98;
+  claude.limitWindows[0]!.status = "rejected";
+  claude.limitWindows[0]!.source = "header";
+  const account = poolProviders(accountListSchema.parse(accounts), READ_AT)
+    .find((provider) => provider.id === "claude")!
+    .accounts.find((account) => account.id === "claude-3")!;
+  expect(shown("claude", account, READ_AT)).toEqual(["Weekly", "weekly limit reached", true]);
+});
+
+test("Codex on bb main: both windows refused names no window", () => {
+  // codexQuotaFromUsage sets every window to the account-wide `rate_limit.allowed`.
+  const session = { used: 0.995, resetAt: RESET_T + 2 * HOUR, status: "rejected" as const };
+  const weekly = { used: 0.4, resetAt: RESET_T + 6 * DAY, status: "rejected" as const };
+  expect(codexAt({ session, weekly }, RESET_T)).toEqual(usedUp("account used up"));
+  // Header verdicts that refuse both windows name none either.
+  const header = { source: "header" as const };
+  expect(
+    codexAt({ session: { ...session, ...header }, weekly: { ...weekly, ...header } }, RESET_T),
+  ).toEqual(usedUp("account used up"));
 });
 
 test("Codex: a stale exhausted status doesn't mark the session after the weekly resets", () => {
-  for (const status of ["rejected", null]) {
-    const account = exhaustedCodex(status);
-    expect(account.statusUntil).toBe(RESET_T);
-    expect(shownAt("codex", account, RESET_T + 1_000)).toEqual({
-      candidate: { index: 0, label: "Session", limitLabel: "session" },
-      exhausted: false,
-      reached: null,
-      resetAt: null,
-    });
-  }
+  // Review repros: session 40% used (resets T+3h), weekly 99.5% or 100% used (resets T), read at T-1m.
+  for (const weekly of [0.995, 1])
+    for (const [sessionStatus, weeklyStatus] of [
+      ["allowed", "rejected"],
+      ["rejected", "rejected"],
+      ["allowed", null],
+    ] as const) {
+      const options = {
+        session: { used: 0.4, resetAt: RESET_T + 3 * HOUR, status: sessionStatus },
+        weekly: { used: weekly, resetAt: RESET_T, status: weeklyStatus },
+      };
+      expect(codexAccount(codexPool(options), READ).statusUntil).toBe(RESET_T);
+      expect(codexAt(options, RESET_T + 1_000)).toEqual(left("Session", "session"));
+    }
 });
 
 test("an exhausted status that names no limit says the account is used up, and no reset", () => {
   // Review repro: session 90% left, weekly 80% left, the pool reports the account exhausted.
-  const account = codex2((account) => {
-    account.status = "exhausted";
-    account.limitWindows[0]!.utilization = 0.1;
-    account.limitWindows[1]!.utilization = 0.2;
-    for (const window of account.limitWindows) (window as { status: string | null }).status = null;
-  });
-  expect(shownAt("codex", account, READ_AT)).toEqual({
-    candidate: null,
-    exhausted: true,
-    reached: "account used up",
-    resetAt: null,
-  });
-  // Before the weekly reads 0%: the review's round-1 repro, now without a guessed window.
-  expect(shown("codex", exhaustedCodex(null), RESET_T - 1_000)).toEqual([
-    null,
-    "account used up",
-    true,
-  ]);
+  const options = {
+    session: { used: 0.1, resetAt: RESET_T + 3 * HOUR, status: null },
+    weekly: { used: 0.2, resetAt: RESET_T + 6 * DAY, status: null },
+  };
+  expect(codexAt(options, RESET_T)).toEqual(usedUp("account used up"));
+  // Without a reset ahead, the status holds until the next read.
+  const account = codexAccount(codexPool(options), RESET_T + 7 * DAY);
+  expect(account.statusUntil).toBeNull();
+  expect(shownAt("codex", account, RESET_T + 8 * DAY)).toEqual(usedUp("account used up"));
 });
 
-test("the pool's restriction names the account-wide limit and its reset", () => {
-  const resetAt = Date.parse("2026-12-01T00:00:00Z");
-  const account = codex2((account) => {
-    account.status = "exhausted";
-    account.limitWindows[0]!.utilization = 0.1;
-    account.usageRestriction = { reason: "spend_control_reached", resetAt } as never;
-  });
-  expect(shownAt("codex", account, READ_AT)).toEqual({
-    candidate: null,
-    exhausted: true,
-    reached: "spend limit reached",
-    resetAt,
-  });
+test("the pool's restriction names the account-wide limit before any refused window", () => {
+  const resetAt = RESET_T + DAY;
+  const restriction = { reason: "spend_control_reached", resetAt };
+  // bb 0.50.1 sends spend control with allowed windows; bb main refuses both windows too.
+  for (const status of ["allowed", "rejected"] as const) {
+    const options = {
+      session: { used: 0.3, resetAt: RESET_T + HOUR, status },
+      weekly: { used: 0.5, resetAt: RESET_T + 6 * DAY, status },
+      restriction,
+    };
+    expect(codexAt(options, RESET_T)).toEqual(usedUp("spend limit reached", resetAt));
+    // It holds until its own reset, past the session's.
+    expect(codexAt(options, RESET_T + 2 * HOUR)).toEqual(usedUp("spend limit reached", resetAt));
+    expect(codexAt(options, resetAt + 1_000)).toEqual(left("Session", "session"));
+  }
   // A used-up window still wins, since it names a window.
-  account.windows[1]!.usedPercent = 100;
-  expect(shown("codex", account, READ_AT)).toEqual(["Weekly", "weekly limit reached", true]);
+  expect(
+    codexAt(
+      {
+        session: { used: 0.3, resetAt: RESET_T + HOUR, status: "allowed" },
+        weekly: { used: 1, resetAt: RESET_T + 6 * DAY, status: "rejected" },
+        restriction,
+      },
+      RESET_T,
+    ),
+  ).toMatchObject({ reached: "weekly limit reached", exhausted: true });
+});
+
+test("a workspace hard stop holds through window resets until the next read", () => {
+  const options = {
+    session: { used: 0.1, resetAt: RESET_T + HOUR, status: "allowed" as const },
+    weekly: { used: 0.2, resetAt: RESET_T + 6 * DAY, status: "allowed" as const },
+    restriction: { reason: "workspace_member_credits_depleted", resetAt: null },
+  };
+  expect(codexAt(options, RESET_T + HOUR + 1_000, RESET_T)).toEqual(
+    usedUp("workspace credits used up"),
+  );
+  // Every window reset passed and none is ahead: statusUntil is null and the stop still holds.
+  const account = codexAccount(codexPool(options), RESET_T + 7 * DAY);
+  expect(account.statusUntil).toBeNull();
+  expect(shownAt("codex", account, RESET_T + 8 * DAY)).toEqual(usedUp("workspace credits used up"));
 });
 
 test("a used-up smallest scope is used up too: Claude's weekly, a weekly-only Codex", () => {

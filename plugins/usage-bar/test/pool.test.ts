@@ -86,7 +86,7 @@ test("Codex windows read as Session then Weekly, skipping the empty header place
           identity: "me@example.com",
           plan: "Team",
           status: "ready",
-          statusUntil: 1000,
+          statusUntil: null,
           restriction: null,
           current: true,
           lastUsedAt: null,
@@ -268,10 +268,15 @@ test("the pool's refused windows and restriction reach the menu", () => {
       reached,
       resetAt: 300,
     });
-  expect(
-    read({ usageRestriction: { reason: "spend_control_reached", resetAt: 300 } }).statusUntil,
-  ).toBe(300);
   expect(read({}).restriction).toBeNull();
+  // Only an exhausted account reads them, so a ready one sends constants.
+  expect(
+    read({
+      status: "ready",
+      usageRestriction: { reason: "spend_control_reached", resetAt: 300 },
+      limitWindows: [{ slot: "primary", windowMinutes: 300, utilization: 0.4, resetAt: 400 }],
+    }),
+  ).toMatchObject({ statusUntil: null, restriction: null });
   // A restriction whose reset passed before the read names nothing.
   expect(
     read({ usageRestriction: { reason: "spend_control_reached", resetAt: 100 } }).restriction,
