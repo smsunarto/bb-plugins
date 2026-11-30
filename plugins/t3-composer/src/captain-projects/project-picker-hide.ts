@@ -30,6 +30,7 @@
  * If BB changes any of these, the rows show again and the composer's fallback still moves a
  * new thread off a hidden project; README.md lists the same dependency.
  */
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { hiddenProjectIds, subscribeHiddenProjectIds } from "./hidden-projects";
 
 const STYLE_MARK = "data-t3-captain-projects-style";
@@ -103,7 +104,7 @@ function unstrandHighlight(picker: Element) {
 
 /** Stops Enter from picking a hidden row that holds cmdk's highlight. */
 function stopHiddenEnter(event: Event) {
-  if (!(event instanceof KeyboardEvent) || event.key !== "Enter" || event.isComposing) return;
+  if (!(event instanceof KeyboardEvent) || !isNonImeKey(event, "Enter")) return;
   const picker = event.currentTarget;
   if (!(picker instanceof Element)) return;
   if (picker.querySelector(`${LIST} ${ROW}[aria-selected="true"][${HIDDEN}]`) === null) return;

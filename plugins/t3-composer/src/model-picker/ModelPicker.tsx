@@ -13,6 +13,7 @@ import {
 } from "react";
 import { experimental_ProviderIcon as ProviderIcon } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
+import { isImeComposing, isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-plugins/ui/icon";
 import { useCloseWhenAnchorDetaches } from "@bb-plugins/ui/overlay-anchor";
@@ -296,7 +297,7 @@ function ModelPickerContent(props: {
 
   const onSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     // Enter and arrows belong to an input method while it composes.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isImeComposing(event)) return;
     const modifier = isMacPlatform() ? event.metaKey : event.ctrlKey;
     if (modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d") {
       event.preventDefault();
@@ -534,7 +535,7 @@ function ModelRow(props: {
           }
           return;
         }
-        if (event.key !== "Enter" && event.key !== " ") return;
+        if (!isNonImeKey(event, "Enter") && event.key !== " ") return;
         event.preventDefault();
         props.onSelect();
       }}
