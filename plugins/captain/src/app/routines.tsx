@@ -32,7 +32,12 @@ import {
   type RoutineRun,
   type RoutineView,
 } from "../contract/routines.ts";
-import { captainContract, type RoutineDraft, type RoutineRow } from "../contract/rpc.ts";
+import {
+  captainContract,
+  type RoutineDraft,
+  type RoutinePreset,
+  type RoutineRow,
+} from "../contract/rpc.ts";
 import { TAP } from "./banner.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button } from "@bb-plugins/ui/button";
@@ -151,6 +156,7 @@ function subscribeForm(listener: () => void): () => void {
   return () => formListeners.delete(listener);
 }
 const NEW = "new";
+const NO_INPUT = {};
 /** Which form is open: `new`, a routine id, or null. A string, so typing changes nothing here. */
 function useFormTarget(captainId: string): string | null {
   return useSyncExternalStore(subscribeForm, () => {
@@ -227,19 +233,23 @@ function useEscapeCancels(
   }, [root]);
 }
 
-/** Open the form for a new routine, its Name field focused. */
-function startNew(captainId: string): void {
+/**
+ * Open the form for a new routine, its Name field focused: blank, or filled
+ * from a curated preset for the user to review and save.
+ */
+function startNew(captainId: string, from?: RoutinePreset): void {
   rememberOpener(captainId);
   patchUi(captainId, { confirm: null });
+  const cron = from?.cron ?? (PRESET_CRONS[0] as string);
   setForm(captainId, {
     draft: {
       key: ++draftKeys,
       routineId: null,
       updatedAt: null,
-      name: "",
-      instruction: "",
-      preset: PRESET_CRONS[0] as string,
-      cron: PRESET_CRONS[0] as string,
+      name: from?.name ?? "",
+      instruction: from?.instruction ?? "",
+      preset: PRESET_CRONS.includes(cron) ? cron : CUSTOM,
+      cron,
       timezone: browserTimezone(),
       at: "",
       atMs: null,
@@ -433,13 +443,23 @@ export function RoutinesBody({
   const creating = target === NEW;
   return (
     <div className="flex min-w-0 flex-col">
+      {creating ? (
+        <PresetPicker
+          captainId={captainId}
+          routines={listing.routines}
+          visible={visible}
+          onlyWhileBlank
+        />
+      ) : null}
       {creating ? <RoutineForm captainId={captainId} latest={null} /> : null}
       {listing.routines.length === 0 ? (
         creating ? null : (
           <div className="flex min-w-0 flex-col items-start gap-2 px-2 py-2">
             <p className="m-0 text-xs leading-4 text-muted-foreground">
-              Ask the Captain to set a routine, such as “every weekday at 9, sweep stalled crew”.
+              Ask the Captain to set a routine, such as “every weekday at 9, sweep stalled crew”, or
+              start from one of these.
             </p>
+            <PresetPicker captainId={captainId} routines={listing.routines} visible={visible} />
             <Button
               type="button"
               size="sm"
@@ -468,6 +488,78 @@ export function RoutinesBody({
         </ul>
       )}
     </div>
+  );
+}
+
+/** The open form is a new routine nothing has been typed into yet. */
+function useBlankNewDraft(captainId: string): boolean {
+  return useSyncExternalStore(subscribeForm, () => {
+    const draft = formStates.get(captainId)?.draft;
+    return (
+      draft !== undefined &&
+      draft.routineId === null &&
+      draft.name === "" &&
+      draft.instruction === ""
+    );
+  });
+}
+
+/**
+ * Curated routines to start from, as cards: one fills the New routine form
+ * for the user to review and save; nothing is created until Save. A preset
+ * whose name a routine already has is left out.
+ */
+function PresetPicker({
+  captainId,
+  routines,
+  visible,
+  onlyWhileBlank = false,
+}: {
+  captainId: string;
+  routines: readonly RoutineRow[];
+  visible: boolean;
+  /** Over the New routine form: gone once anything is typed, so a keystroke re-renders only this. */
+  onlyWhileBlank?: boolean;
+}) {
+  const blank = useBlankNewDraft(captainId);
+  const read = useRpcQuery({
+    contract: captainContract,
+    method: "routinePresets",
+    input: NO_INPUT,
+    enabled: visible,
+  });
+  const taken = new Set(routines.map((routine) => routine.name.trim().toLowerCase()));
+  const presets = (read.data?.presets ?? []).filter(
+    (preset) => !taken.has(preset.name.toLowerCase()),
+  );
+  if (presets.length === 0 || (onlyWhileBlank && !blank)) return null;
+  return (
+    <ul
+      aria-label="Start from a preset"
+      data-testid="captain-routine-presets"
+      className="m-0 grid w-full min-w-0 list-none grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-2 p-0 pb-2"
+    >
+      {presets.map((preset) => (
+        <li key={preset.key} className="flex min-w-0">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-routine-preset={preset.key}
+            className={cn(
+              TAP,
+              "h-auto min-h-11 w-full min-w-0 flex-col items-start gap-0.5 px-3 py-2 text-start whitespace-normal",
+            )}
+            onClick={() => startNew(captainId, preset)}
+          >
+            <span className="text-xs leading-4 font-medium">{preset.name}</span>
+            <span className="text-xs leading-4 font-normal text-muted-foreground">
+              {preset.description}
+            </span>
+          </Button>
+        </li>
+      ))}
+    </ul>
   );
 }
 

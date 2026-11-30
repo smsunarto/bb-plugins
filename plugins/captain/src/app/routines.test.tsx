@@ -55,6 +55,23 @@ const paused = routine({
 
 type Calls = { method: string; input: Record<string, unknown> }[];
 
+const PRESETS = [
+  {
+    key: "unreviewed-work-digest",
+    name: "Unreviewed work digest",
+    description: "Weekdays at 4 PM: finished work still waiting on review or shipping.",
+    cron: "0 16 * * 1-5",
+    instruction: "List finished work waiting on review.",
+  },
+  {
+    key: "monday-week-plan",
+    name: "Monday week plan",
+    description: "Mondays at 9 AM: last week's ships and three tasks to start next.",
+    cron: "0 9 * * 1",
+    instruction: "Write the week plan.",
+  },
+];
+
 function render(
   captainId: string,
   state: {
@@ -85,6 +102,7 @@ function render(
       }),
       drive: () => ({ total: 0, truncated: false, files: [], folder: null }),
       routines: () => ({ routines: state.routines, serverTimezone: "UTC" }),
+      routinePresets: () => ({ presets: PRESETS }),
       routineRuns: (input: unknown) => (log("routineRuns", input), { runs: state.runs ?? [] }),
       routineRun: (input: { runId: string }) => {
         log("routineRun", input);
@@ -728,4 +746,38 @@ test("Cancel on a new routine returns focus to New routine, not the page", async
       document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent,
     ).toMatch(/New routine/u),
   );
+});
+
+test("a preset fills the New routine form and saves nothing until Save", async () => {
+  const { routinesSection, calls } = render(nextCaptain(), { routines: [] });
+  const section = await routinesSection();
+  const presets = await within(section).findByTestId("captain-routine-presets");
+  fireEvent.click(within(presets).getByRole("button", { name: /Unreviewed work digest/u }));
+  const form = await within(section).findByRole("form", { name: "New routine" });
+  expect((within(form).getByLabelText("Name") as HTMLInputElement).value).toBe(
+    "Unreviewed work digest",
+  );
+  expect((within(form).getByLabelText("Instruction") as HTMLTextAreaElement).value).toBe(
+    "List finished work waiting on review.",
+  );
+  // Not one of the form's named schedules, so it opens as a custom cron to review.
+  expect((within(form).getByLabelText("Cron") as HTMLInputElement).value).toBe("0 16 * * 1-5");
+  expect(calls.filter((call) => call.method === "saveRoutine")).toEqual([]);
+  // A filled form takes the presets away.
+  expect(within(section).queryByTestId("captain-routine-presets")).toBeNull();
+});
+
+test("a blank New routine form offers the presets, less any routine already named so", async () => {
+  const { routinesSection } = render(nextCaptain(), {
+    routines: [routine({ name: "Monday week plan" })],
+  });
+  const section = await routinesSection();
+  await within(section).findByText("Monday week plan");
+  fireEvent.click(within(section).getAllByRole("button", { name: "New routine" })[0]!);
+  const presets = await within(section).findByTestId("captain-routine-presets");
+  expect(
+    within(presets)
+      .getAllByRole("button")
+      .map((button) => button.dataset["routinePreset"]),
+  ).toEqual(["unreviewed-work-digest"]);
 });

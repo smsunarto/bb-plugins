@@ -19,6 +19,7 @@ import {
   type SaveRoutineResult,
 } from "../contract/rpc.ts";
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
+import { routinePresets } from "./routine-presets.ts";
 import { resolveAsk } from "./asks.ts";
 import { createIdleLinker } from "./idle-links.ts";
 import { dismissNote, noteItems, seeNote } from "./notes.ts";
@@ -762,6 +763,7 @@ function routineHandlers(deps: CommandDeps, live: (captainId: string) => void) {
     throw error;
   };
   return {
+    routinePresets: () => ({ presets: routinePresets(deps.files) }),
     routines: ({ captainId }: { captainId: string }) => {
       live(captainId);
       const rows = deps.store.routinesOf(captainId).map(row);

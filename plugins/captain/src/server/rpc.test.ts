@@ -257,6 +257,25 @@ describe("option details and ask advice", () => {
   });
 });
 
+describe("routine presets", () => {
+  test("each preset reads its instruction from instructions/ and fits a routine", async () => {
+    const { rpc } = await bannerHost();
+    const { presets } = (await rpc("routinePresets", {})) as {
+      presets: { key: string; name: string; cron: string; instruction: string }[];
+    };
+    expect(presets.map((preset) => preset.key)).toEqual([
+      "unreviewed-work-digest",
+      "evening-wrap-up",
+      "friday-stale-task-cleanup",
+      "monday-week-plan",
+    ]);
+    for (const preset of presets) {
+      expect(preset.instruction.length).toBeGreaterThan(100);
+      expect(preset.cron.split(" ")).toHaveLength(5);
+    }
+  });
+});
+
 describe("Later and Skip", () => {
   test("Later snoozes an ask for an hour; Skip records its place at the back", async () => {
     const { host, captainId, rpc, asks } = await bannerHost();

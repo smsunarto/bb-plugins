@@ -292,6 +292,18 @@ const taskKey = z
   .trim()
   .regex(/^[A-Za-z][A-Za-z0-9]{0,9}-\d+$/u);
 
+/** A curated routine: a name, a schedule and an instruction the form fills in. */
+const routinePresetSchema = z
+  .object({
+    key: z.string(),
+    name: z.string().max(ROUTINE_NAME_MAX),
+    /** One line on what it does and when, for the preset card. */
+    description: z.string(),
+    cron: z.string(),
+    instruction: z.string().max(ROUTINE_INSTRUCTION_MAX),
+  })
+  .strict();
+
 /** What the Adopt into Captain dialog picks from, read when it opens. */
 const adoptOptionsSchema = z
   .object({
@@ -736,6 +748,11 @@ export const captainContract = defineRpcContract({
       .strict(),
     tags: ({ captainId }) => [routinesTag(captainId)],
   },
+  /** Curated routines the New routine form offers to start from; one fills the form, never saves. */
+  routinePresets: {
+    input: z.object({}).strict(),
+    output: z.object({ presets: z.array(routinePresetSchema) }).strict(),
+  },
   /** One routine's newest runs, newest first. */
   routineRuns: {
     input: z
@@ -813,6 +830,7 @@ export const captainContract = defineRpcContract({
 
 export type CaptainContract = typeof captainContract;
 export type AdoptOptions = z.infer<typeof adoptOptionsSchema>;
+export type RoutinePreset = z.infer<typeof routinePresetSchema>;
 export type AdoptInput = z.infer<typeof adoptInputSchema>;
 export type AdoptResult = z.infer<typeof adoptResultSchema>;
 export type ChangeRef = z.infer<typeof changeRef>;
