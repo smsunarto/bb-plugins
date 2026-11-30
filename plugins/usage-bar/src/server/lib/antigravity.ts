@@ -336,9 +336,10 @@ function killGroup(pid: number | undefined, sig: NodeJS.Signals): void {
  *
  * agy leads its own process group, so a stop also reaches what it started, such
  * as the real CLI behind a shell wrapper. The group is SIGKILLed when the run
- * settles, however it ended, so nothing it started outlives the read. Being its
- * own group puts agy outside the bb server's, so a server exit during a run
- * SIGKILLs the group too.
+ * settles, however it ended, so nothing it started outlives the read. If the bb
+ * server quits during a run, the process "exit" hook SIGKILLs the group too. A
+ * server killed outright (SIGKILL, out of memory) runs no hook, so an agy still
+ * running then outlives it, outside the server's group.
  */
 function run(
   binary: string,

@@ -718,6 +718,20 @@ test("a source account named like Antigravity's never lends it extras", async ()
 
 agyProbeTests();
 
+/** How long a test waits for a fake agy's pid file before it fails. */
+const PID_WAIT_MS = 3_000;
+
+/** Read the pid a fake agy wrote atomically, failing once `ms` pass without it. */
+async function waitForPid(file: string, ms = PID_WAIT_MS): Promise<number> {
+  for (let waited = 0; !existsSync(file); waited += 20) {
+    if (waited >= ms) throw new Error(`no pid file after ${ms} ms: ${file}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const pid = Number(await readFile(file, "utf8"));
+  expect(Number.isInteger(pid) && pid > 0).toBe(true);
+  return pid;
+}
+
 /** Whether `pid` still runs after a second, the time a killed orphan takes to be reaped. */
 async function alive(pid: number): Promise<boolean> {
   for (let waited = 0; waited < 1_000; waited += 50) {
@@ -815,11 +829,15 @@ sleep 4`);
   const probeUntilChild = async (pidFile: string) => {
     const controller = new AbortController();
     const result = probe(controller.signal);
-    while (!existsSync(pidFile)) await new Promise((resolve) => setTimeout(resolve, 20));
-    const pid = Number(await readFile(pidFile, "utf8"));
-    controller.abort();
+    let pid: number;
+    try {
+      pid = await waitForPid(pidFile);
+    } finally {
+      // Settle the probe even when the pid never came, so its agy is stopped.
+      controller.abort();
+      await result;
+    }
     expect(await result).toStrictEqual({ status: "failed" });
-    expect(Number.isInteger(pid) && pid > 0).toBe(true);
     return pid;
   };
 
@@ -856,14 +874,25 @@ exec sleep 30`);
       `import { existsSync } from "node:fs";
 import { probeAntigravity } from ${JSON.stringify(module)};
 void probeAntigravity(new AbortController().signal, () => ${JSON.stringify(agy)});
-while (!existsSync(${JSON.stringify(pidFile)})) await new Promise((r) => setTimeout(r, 20));
+for (let waited = 0; !existsSync(${JSON.stringify(pidFile)}); waited += 20) {
+  if (waited >= ${PID_WAIT_MS}) process.exit(1);
+  await new Promise((r) => setTimeout(r, 20));
+}
 process.exit(0);`,
     );
-    const exited = await new Promise<number | null>((resolve) =>
-      spawn(process.execPath, [server], { stdio: "ignore" }).on("close", resolve),
-    );
-    expect(exited).toBe(0);
-    expect(await alive(Number(await readFile(pidFile, "utf8")))).toBe(false);
+    const child = spawn(process.execPath, [server], { stdio: "ignore" });
+    // A server that never exits is stopped well before bun's test timeout.
+    const guard = setTimeout(() => child.kill("SIGKILL"), 2 * PID_WAIT_MS);
+    let exited: number | null;
+    try {
+      exited = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    } finally {
+      clearTimeout(guard);
+      child.kill("SIGKILL");
+    }
+    if (exited !== 0)
+      throw new Error(`server.ts exited ${exited}: 1 means no pid file after ${PID_WAIT_MS} ms`);
+    expect(await alive(await waitForPid(pidFile, 0))).toBe(false);
   });
 
   test("probe: what agy leaves running after it answers is stopped", async () => {
@@ -871,10 +900,11 @@ process.exit(0);`,
     await writeFile(join(dir, "usage.json"), JSON.stringify(recorded));
     await fakeAgy(`
 if [ "$1" = "--version" ]; then echo 1.5.17; exit 0; fi
-sh -c 'trap "" TERM; echo $$ > "${pidFile}"; exec sleep 30' &
+sh -c 'trap "" TERM; exec sleep 30' &
+echo $! > "${pidFile}.tmp" && mv "${pidFile}.tmp" "${pidFile}"
 cat "${dir}/usage.json"`);
     expect(await probe()).toStrictEqual({ status: "ok", body: recorded });
-    expect(await alive(Number(await readFile(pidFile, "utf8")))).toBe(false);
+    expect(await alive(await waitForPid(pidFile, 0))).toBe(false);
   });
 
   test("probe: an agy whose --version did not run is a failure, not absent", async () => {
