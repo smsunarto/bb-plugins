@@ -4,6 +4,7 @@ import type { AcpLaunchSpec } from "@get-bb/plugin-sdk/provider-bridge/acp";
 import {
   ANTIGRAVITY_DIALECT_ID,
   ANTIGRAVITY_PROVIDER_ID,
+  googleCloudBillingEnv,
   parseAntigravitySettings,
   type AntigravitySettings,
 } from "../../shared/antigravity.ts";
@@ -36,7 +37,7 @@ export function buildAntigravityLaunchSpec(args: {
     displayName: ANTIGRAVITY_DEFAULT_LAUNCH.displayName,
     command,
     args: launchArgs,
-    env: {},
+    env: googleCloudBillingEnv(args.settings),
   };
 }
 
@@ -44,7 +45,8 @@ function isDefaultLaunchSpec(spec: AcpLaunchSpec): boolean {
   return (
     spec.command === ANTIGRAVITY_DEFAULT_LAUNCH.command &&
     spec.args.length === ANTIGRAVITY_DEFAULT_LAUNCH.args.length &&
-    spec.args.every((arg, index) => arg === ANTIGRAVITY_DEFAULT_LAUNCH.args[index])
+    spec.args.every((arg, index) => arg === ANTIGRAVITY_DEFAULT_LAUNCH.args[index]) &&
+    Object.keys(spec.env).length === 0
   );
 }
 

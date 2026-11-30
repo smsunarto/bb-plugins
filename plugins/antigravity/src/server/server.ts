@@ -1,9 +1,10 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { billingSettingDescriptors, registerBilling } from "./lib/billing.ts";
 import { antigravityProviderDeclaration } from "./lib/declaration.ts";
 import { registerUsageSource } from "./lib/usage-source.ts";
 
 export default function plugin(bb: BbPluginApi): void {
-  bb.settings.define({
+  const settings = bb.settings.define({
     sandboxEnabled: {
       type: "boolean",
       label: "Terminal sandbox",
@@ -31,8 +32,10 @@ export default function plugin(bb: BbPluginApi): void {
         "Optional absolute path to the `agy` binary. Leave blank to resolve `agy` from PATH (or BB_ANTIGRAVITY_EXECUTABLE).",
       default: "",
     },
+    ...billingSettingDescriptors,
   });
 
   bb.providers.register(antigravityProviderDeclaration());
   registerUsageSource(bb);
+  registerBilling(bb, settings);
 }

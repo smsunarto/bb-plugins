@@ -52,6 +52,9 @@ Configure via `bb plugin config antigravity set <key> <value>` or **Settings →
 - `disableTelemetry` (`boolean`, default `false`): passes `--disable-telemetry` to `agy acp`.
 - `defaultAgent` (`string`, default `""`): passes `--agent <name>` to `agy acp`.
 - `executablePath` (`string`, default `""`): overrides the `agy` binary path (also honors host `BB_ANTIGRAVITY_EXECUTABLE`).
+- `googleCloudBilling` (`boolean`, default `false`): `agy acp` launches with `AGY_ADC_AUTH=true` and bills `googleCloudProject` through Vertex AI instead of the Antigravity plan. Ignored while `googleCloudProject` is blank. Each thread switches at its next turn, when `agy` restarts and resumes the conversation; quota keeps reading the plan. Under it, only models the project can use are offered (usually Gemini only). Usage Bar's Antigravity menu flips it through the `billing.set` RPC.
+- `googleCloudProject` (`string`, default `""`): Google Cloud project ID (`GOOGLE_CLOUD_PROJECT`). Each host that runs threads needs `gcloud auth application-default login`.
+- `googleCloudLocation` (`string`, default `"global"`): Vertex AI location (`GOOGLE_CLOUD_LOCATION`).
 
 ## Native skills & quota
 
