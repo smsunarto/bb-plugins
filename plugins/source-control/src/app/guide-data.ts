@@ -151,10 +151,11 @@ export function useOpenGuide(key: ChangeKey, head: string | null): void {
   useLayoutEffect(() => {
     mutate.current = mutation.mutate;
   });
-  const asked = useRef<string | null>(null);
+  // Every head asked about on this mount: a head that flips back on a slow read is not asked again.
+  const asked = useRef(new Set<string>());
   useEffect(() => {
-    if (head === null || asked.current === head) return;
-    asked.current = head;
+    if (head === null || asked.current.has(head)) return;
+    asked.current.add(head);
     // The server answers with the run's state and marks the guide's tag stale; reads refresh from that.
     void mutate.current({ key }).catch(() => undefined);
   }, [key, head]);

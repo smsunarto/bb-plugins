@@ -2681,6 +2681,30 @@ describe("review page", () => {
   });
 });
 
+describe("guide runs on a host that misses range deadlines", () => {
+  test("a head that flips between the checkout and the pull request on slow reads runs no endless retries", async () => {
+    const world = twoHosts();
+    world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+      target: { ref: "origin/main", head: "aaa1111", behind: 0, base: null, lastFetched: null },
+    });
+    // Unpushed local commits: the checkout's head is c0ffee, the pull request's f0f0f0.
+    world.pullRequests["scott/route-gh"] = [{ ...PR, headRefOid: "f0f0f0" }];
+    const { harness, hostCalls } = await start(world, { hostDeadlineMs: 50 });
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const key = "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh";
+    world.hosts["host-a"]!.rangeHung = true;
+    await harness.behavior.callRpc("openGuide", { key });
+    const guide = async () =>
+      ((await harness.behavior.callRpc("guideForChange", { keys: [key] })) as Record<string, any>)[
+        key
+      ];
+    await vi.waitFor(async () => expect((await guide()).state).toBe("failed"), { timeout: 3000 });
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect((await guide()).state).toBe("failed");
+    expect(hostCalls("range").length).toBeLessThanOrEqual(2);
+  });
+});
+
 describe("review items and drafts", () => {
   const KEY = "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh";
 

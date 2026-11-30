@@ -295,8 +295,12 @@ const headIn = (detail: ChangeDetail): string | null =>
   detail.state === "change" ? (detail.revision?.head ?? null) : null;
 
 /** A stopped thread's last message; null when it has none or bb cannot say. */
-const lastMessage = (bb: BbPluginApi, threadId: string): Promise<string | null> =>
-  bb.sdk.threads.output({ threadId, signal: AbortSignal.timeout(OUTPUT_DEADLINE_MS) }).then(
+const lastMessage = (
+  bb: BbPluginApi,
+  threadId: string,
+  signal: AbortSignal,
+): Promise<string | null> =>
+  bb.sdk.threads.output({ threadId, signal }).then(
     (answer) => answer.output,
     () => null,
   );
@@ -324,18 +328,28 @@ export function createGuides(deps: {
   /** Threads this server saw running since it started; any other is asked about once. */
   const alive = new Set<string>();
   const asking = new Set<string>();
+  /**
+   * A head a page asked for while the Change's run held the claim: the one
+   * head that run's failure starts another run for. Kept in memory; a
+   * restart forgets it, and the page asks again on its next head.
+   */
+  const heldFor = new Map<ChangeKey, string>();
 
   const changed = (key: ChangeKey) => deps.invalidate([guideTag(key)]);
 
   /**
    * The run cannot start or ended without writing: failed, keeping any
-   * earlier guide on show. A head that landed while it ran gets its own run
-   * now, as an open page asked for it while this one held the claim.
+   * earlier guide on show. A head a page asked for while this run held the
+   * claim gets its run now, once, if bb still reads that head. A head that
+   * only flips on a slow read was asked for by no one, so it starts nothing.
    */
   const fail = (key: ChangeKey, row: GuideRow, problem: Problem) => {
     store.putGuide(key, { ...row, state: "failed", problem });
     changed(key);
-    if (row.revision !== null && headIn(deps.detail(key)) !== row.revision) claim(key, false);
+    const wanted = heldFor.get(key);
+    heldFor.delete(key);
+    if (wanted !== undefined && wanted !== row.revision && headIn(deps.detail(key)) === wanted)
+      claim(key, false);
   };
 
   /** The spawn: the thread's id, or why no run can start here. */
@@ -486,7 +500,8 @@ export function createGuides(deps: {
     }
     deps.fork(
       // A hung read must not leave the row running, where Try again does nothing.
-      Effect.promise(() => lastMessage(bb, threadId)).pipe(
+      // One deadline: the timeout interrupts the read, which aborts its call.
+      Effect.promise((signal) => lastMessage(bb, threadId, signal)).pipe(
         Effect.timeoutOption(OUTPUT_DEADLINE_MS),
         Effect.map(Option.getOrNull),
         Effect.flatMap((said) =>
@@ -580,20 +595,27 @@ export function createGuides(deps: {
     return { ...EMPTY_GUIDE_VIEW, viewed, problem: { kind: "unavailable", detail: why } };
   };
 
-  /** Claims a run and starts the pump; returns the view after the claim. */
-  const claim = (key: ChangeKey, again: boolean): GuideView => {
-    if (store.claimGuide(key, deps.now(), again, headIn(deps.detail(key)))) {
+  /**
+   * Claims a run and starts the pump; returns the view after the claim. A
+   * page's ask for a head the running run is not on is kept for its failure.
+   */
+  const claim = (key: ChangeKey, again: boolean, asked = false): GuideView => {
+    const head = headIn(deps.detail(key));
+    if (store.claimGuide(key, deps.now(), again, head)) {
       changed(key);
       startPump();
+    } else if (asked && head !== null) {
+      const row = store.guide(key);
+      if (row?.state === "running" && row.revision !== head) heldFor.set(key, head);
     }
     return view(key);
   };
 
-  /** A run for where the Change's runs start; the view of the Change asked about. */
+  /** A page's ask: a run for where the Change's runs start; the view of the Change asked about. */
   const claimFor = (key: ChangeKey, again: boolean): GuideView => {
     const runs = deps.runsAt(key);
-    if (runs.kind === "here") return claim(key, again);
-    if (runs.kind === "listed") claim(runs.key, again);
+    if (runs.kind === "here") return claim(key, again, true);
+    if (runs.kind === "listed") claim(runs.key, again, true);
     return shown(key, runs);
   };
 
@@ -657,6 +679,8 @@ export function createGuides(deps: {
         ),
       };
       store.putGuide(key, { ...row, state: "done", guide, problem: null });
+      // A written guide carries forward to later heads.
+      heldFor.delete(key);
       changed(key);
       startPump();
       const count = guide.groups.reduce((sum, group) => sum + group.files.length, 0);

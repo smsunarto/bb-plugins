@@ -181,6 +181,8 @@ type Status = {
   title?: string;
   /** A callout whose run is under way: its button stays, disabled, with this label. */
   busy?: string;
+  /** The text is the settled callout's, kept for its height: drawn dimmed and hidden from readers. */
+  dim?: boolean;
 };
 
 const UNTIL = " Files are in path order until then.";
@@ -251,22 +253,17 @@ function statusOf(
 }
 
 /**
- * A run started from a callout keeps the callout, and the text it had, while
- * it waits and writes, so the page below does not jump.
+ * A run that starts while a callout is on show, from Try again, Regenerate
+ * guide or a new head, keeps that callout's frame and text, dimmed under a
+ * neutral title, so the page below does not jump while it waits and writes.
  */
-function framedRun(
-  status: Status,
-  phase: GuideView["phase"],
-  rewriting: boolean,
-  text: string,
-): Status {
+function framedRun(found: Status, phase: GuideView["phase"], rewriting: boolean, text: string) {
   return {
-    ...status,
+    ...found,
     title: rewriting ? "Rewriting the guide" : "Writing the guide",
     text,
-    label: "",
     busy: phase === "waiting" ? "Starting…" : "Writing…",
-    warning: false,
+    dim: true,
   };
 }
 
@@ -280,14 +277,15 @@ function GuideStatus({
   rewrite: Rewrite;
 }) {
   const phase = read.view?.phase;
-  // Set by a callout's action; a written or settled guide ends it (adjusted while rendering).
-  const [framed, setFramed] = useState<string | null>(null);
-  if (framed !== null && (phase === "done" || phase === "none")) setFramed(null);
-  const found = statusOf(read.view, read.error, resolved);
-  if (!found) return null;
   const running = phase === "waiting" || phase === "writing";
+  const found = statusOf(read.view, read.error, resolved);
+  // The text of the callout a settled guide shows now; a run keeps the last one (adjusted while rendering).
+  const [held, setHeld] = useState<string | null>(null);
+  const settled = found?.title ? found.text : null;
+  if (!running && held !== settled) setHeld(settled);
+  if (!found) return null;
   const status =
-    framed !== null && running ? framedRun(found, phase, Boolean(read.view?.guide), framed) : found;
+    running && held !== null ? framedRun(found, phase, Boolean(read.view?.guide), held) : found;
   const run = status.action === "refetch" ? read.refetch : rewrite.rewrite;
   return status.title ? (
     <GuideCallout
@@ -295,10 +293,7 @@ function GuideStatus({
       title={status.title}
       phase={phase ?? "unread"}
       rewrite={rewrite}
-      onAct={() => {
-        setFramed(status.text);
-        run();
-      }}
+      onAct={run}
     />
   ) : (
     <GuideNote status={status} phase={phase ?? "unread"} rewrite={rewrite} onAct={run} />
@@ -313,7 +308,7 @@ function GuideCallout({ status, title, phase, rewrite, onAct }: StatusProps & { 
   return (
     <section
       aria-label={title}
-      // Polite: a page opened on a failed guide reads it once, without interrupting.
+      // Polite: a run failing or starting again is announced without interrupting.
       aria-live="polite"
       className={cx(
         surface.edge,
@@ -335,7 +330,13 @@ function GuideCallout({ status, title, phase, rewrite, onAct }: StatusProps & { 
       <div className="flex min-w-0 grow flex-wrap items-start gap-x-3 gap-y-2">
         <div className="flex min-w-0 grow basis-80 flex-col gap-1">
           <h2 className="m-0 text-[13px] leading-5 font-medium text-foreground">{title}</h2>
-          <p className="m-0 text-[12px] leading-4 [overflow-wrap:anywhere] text-muted-foreground">
+          <p
+            aria-hidden={status.dim}
+            className={cx(
+              "m-0 text-[12px] leading-4 [overflow-wrap:anywhere] text-muted-foreground",
+              status.dim && "opacity-50",
+            )}
+          >
             {status.text}
           </p>
         </div>

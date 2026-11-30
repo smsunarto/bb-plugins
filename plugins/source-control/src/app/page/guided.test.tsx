@@ -463,6 +463,8 @@ test("a change with no files shows only its empty state, whatever the guide's st
   await page.findByText("This change has no file changes.");
   await act(async () => {});
   expect(page.queryByTestId("sc-guide-status")).toBeNull();
+  // The server settles an empty Change; the page still asks.
+  expect(page.inspection.rpcCalls.some((call) => call.method === "openGuide")).toBe(true);
 });
 
 function phone() {
@@ -677,4 +679,71 @@ test("pressing an outline section lists its files under it, and a file there ope
   // Pressing the open section folds its files away.
   fireEvent.click(await row("rest"));
   expect(listed()).toEqual([]);
+});
+
+const heading = (slot: ReturnType<typeof render>) =>
+  within(slot.getByTestId("sc-guide-status")).getByRole("heading").textContent;
+const reason = (slot: ReturnType<typeof render>) =>
+  slot.getByTestId("sc-guide-status").querySelector("p")!;
+
+test("a run that starts on its own keeps the callout with the latest failure, dimmed, never an older one", async () => {
+  const failed = (detail: string): GuideView => ({
+    ...EMPTY_GUIDE_VIEW,
+    state: "failed",
+    phase: "failed",
+    revision: HEAD,
+    problem: { kind: "failed", site: "bb", detail },
+  });
+  const state = server({ guide: failed("First failure, a long quota message.") });
+  const slot = render(state);
+  await waitFor(() => expect(heading(slot)).toBe("bb couldn't write the guide"));
+  // Try again; that run fails with another reason.
+  fireEvent.click(within(slot.getByTestId("sc-guide-status")).getByTestId("sc-guide-action"));
+  await waitFor(() =>
+    expect(slot.inspection.rpcCalls.some((call) => call.method === "rewriteGuide")).toBe(true),
+  );
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await waitFor(() => expect(heading(slot)).toBe("Writing the guide"));
+  state.guide = failed("Second failure.");
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await waitFor(() => expect(reason(slot).textContent).toBe("Second failure."));
+  // A new head starts a run with no click: the frame holds the second reason, dimmed and hidden from readers.
+  state.guide = { ...state.guide, state: "running", phase: "waiting", problem: null };
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await waitFor(() => expect(heading(slot)).toBe("Writing the guide"));
+  expect(reason(slot).textContent).toBe("Second failure.");
+  expect(reason(slot).getAttribute("aria-hidden")).toBe("true");
+  expect(slot.getByTestId("sc-guide-action").textContent).toBe("Starting…");
+  // It writes the guide: the callout goes.
+  state.guide = {
+    ...state.guide,
+    state: "done",
+    phase: "done",
+    guide: guideFor(HEAD),
+  };
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await waitFor(() => expect(slot.queryByTestId("sc-guide-status")).toBeNull());
+});
+
+test("Regenerate guide keeps the out-of-date callout's frame while it rewrites", async () => {
+  const state = server({
+    guide: {
+      ...EMPTY_GUIDE_VIEW,
+      state: "done",
+      phase: "done",
+      revision: "0dd0dd",
+      guide: guideFor("0dd0dd"),
+    },
+  });
+  const slot = render(state);
+  await waitFor(() => expect(heading(slot)).toBe("This guide is out of date"));
+  const text = reason(slot).textContent;
+  fireEvent.click(within(slot.getByTestId("sc-guide-status")).getByTestId("sc-guide-action"));
+  await waitFor(() =>
+    expect(slot.inspection.rpcCalls.some((call) => call.method === "rewriteGuide")).toBe(true),
+  );
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await waitFor(() => expect(heading(slot)).toBe("Rewriting the guide"));
+  expect(reason(slot).textContent).toBe(text);
+  expect(slot.getByTestId("sc-guide-action").textContent).toBe("Writing…");
 });

@@ -136,6 +136,16 @@ describe("runs on their own", () => {
     });
   });
 
+  test("a file read's moved that is no move is stored as unavailable", async () => {
+    const detail = "The pull request has a newer head. Open it again to read it.";
+    const { store, guides } = setup(() =>
+      Effect.succeed({ ok: false as const, problem: { kind: "moved" as const, detail } }),
+    );
+    guides.open(KEY);
+    await vi.waitFor(() => expect(store.guide(KEY)?.state).toBe("failed"));
+    expect(store.guide(KEY)?.problem).toEqual({ kind: "unavailable", detail });
+  });
+
   test("a defect inside a start records the head it tried, so opening again at that head waits", async () => {
     const { store, guides } = setup(() => Effect.die(new Error("boom")));
     guides.open(KEY);
