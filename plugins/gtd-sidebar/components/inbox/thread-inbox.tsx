@@ -148,11 +148,16 @@ function observeThreadScrollFade(end: HTMLDivElement | null) {
       scroller.toggleAttribute("data-gtd-thread-more-below", depth > 0);
     });
   };
-  // A scroll jump or resize can leave the intersection ratio unchanged.
+  // A scroll jump, a resize or a row change can leave the intersection
+  // ratio unchanged.
   scroller.addEventListener("scroll", schedule, { passive: true });
   const resize = new ResizeObserver(schedule);
   resize.observe(scroller);
   resize.observe(end);
+  // The rows and the clearance: it changes height when a row is added,
+  // removed or resized, which moves the strip at an unchanged scrollTop.
+  const content = end.closest("[data-gtd-pull-content]");
+  if (content) resize.observe(content);
   const intersection = new IntersectionObserver(schedule, {
     root: scroller,
     threshold: threadFadeThresholds,

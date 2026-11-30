@@ -42,16 +42,18 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
       writable: true,
     });
   }
-  const { act, cleanup, configure, fireEvent, screen } = await import("@testing-library/react");
+  const { act, cleanup, configure, fireEvent, screen, within } =
+    await import("@testing-library/react");
   const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
   installTestPluginRuntime();
   const { createElement, Fragment } = await import("react");
   const { Toaster } = await import("sonner");
   const { useLifecycle } = await import("../hooks/use-lifecycle.ts");
+  const { SNOOZE_TOAST_MS, UNDO_WINDOW_MS } = await import("../lib/snooze-undos.ts");
   const { useHiddenWorkerActivity } = await import("../hooks/use-hidden-worker-activity.ts");
   const { buildInboxTree } = await import("../lib/inbox-tree.ts");
   const { makeThreadResponse } = await import("@get-bb/plugin-sdk/testing");
-  const { snoozeUntilTomorrow } = await import("../lib/lifecycle.ts");
+  const { formatWakeTime, snoozeUntilTomorrow } = await import("../lib/lifecycle.ts");
 
   function thread(id: string): PluginSidebarThread {
     return {
@@ -465,6 +467,195 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
         jest.advanceTimersByTime(60_000);
       });
       assert.equal(calls, before);
+    });
+  });
+
+  type Answer = "ok" | "refused" | "throws";
+
+  /**
+   * Snoozes "child", then "parent" (the child's family) or "other", answering
+   * each later snooze in turn from `answers`, with the child's Undo clicked
+   * before or after them. The child's own snooze is held until every click
+   * is in, so the Undo waits in the queue.
+   */
+  async function undoAgainstLaterSnoozes({
+    next,
+    answers,
+    undoFirst,
+  }: {
+    next: "parent" | "other";
+    answers: Answer[];
+    undoFirst: boolean;
+  }) {
+    // Distinct wake times keep each toast's title, and its Undo, apart.
+    const childUntil = snoozeUntilTomorrow(new Date());
+    const nextUntil = childUntil + 86_400_000;
+    const child = { ...thread("child"), parentThreadId: "parent" };
+    const threads = [thread("parent"), child, thread("other")];
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const queued = [...answers];
+    let rows: ThreadLifecycleRow[] = [];
+    function FamilyProbe() {
+      const lifecycle = useLifecycle(threads);
+      return createElement(
+        Fragment,
+        null,
+        createElement("span", { role: "status" }, lifecycle.shelfFor(child)),
+        createElement(
+          "button",
+          { type: "button", onClick: () => lifecycle.snooze("child", childUntil) },
+          "Snooze child",
+        ),
+        createElement(
+          "button",
+          { type: "button", onClick: () => lifecycle.snooze(next, nextUntil) },
+          "Snooze next",
+        ),
+        createElement(Toaster),
+      );
+    }
+
+    const slot = renderSlot(
+      { component: FamilyProbe },
+      {},
+      {
+        rpc: {
+          listLifecycle: () => ({ rows }),
+          snooze: async ({
+            threadId,
+            snoozedUntil,
+          }: {
+            threadId: string;
+            snoozedUntil: number;
+          }) => {
+            if (threadId === "child") await pending;
+            else {
+              const answer = queued.shift();
+              if (answer === "throws") throw new Error("Network down");
+              if (answer === "refused") return { ok: false, reason: "Refused", rows };
+            }
+            const family = threadId === "parent" ? ["parent", "child"] : [threadId];
+            rows = [
+              ...rows.filter((row) => !family.includes(row.threadId)),
+              ...family.map((id) => ({ threadId: id, snoozedUntil, snoozedAt: Date.now() })),
+            ];
+            return { ok: true, rows };
+          },
+          unsnooze: ({ threadId }: { threadId: string }) => {
+            rows = rows.filter((row) => row.threadId !== threadId);
+            return { ok: true, rows };
+          },
+        } as never,
+      },
+    );
+    const childToastTitle = `Snoozed until ${formatWakeTime(childUntil, new Date())}`;
+    const clickChildUndo = () => {
+      const toast = Array.from(document.querySelectorAll("[data-sonner-toast]")).find(
+        (element) =>
+          element.querySelector("[data-title]")?.textContent?.replace(/\s/gu, " ") ===
+          childToastTitle,
+      );
+      assert.ok(toast, "the child's toast is open");
+      fireEvent.click(within(toast as HTMLElement).getByRole("button", { name: "Undo" }));
+    };
+    await flush();
+    fireEvent.click(slot.getByRole("button", { name: "Snooze child" }));
+    await settle();
+    if (undoFirst) clickChildUndo();
+    for (const _ of answers) {
+      fireEvent.click(slot.getByRole("button", { name: "Snooze next" }));
+      await settle();
+    }
+    if (!undoFirst) clickChildUndo();
+    finish();
+    for (let round = 0; round < answers.length + 2; round++) await settle();
+    await slot.behavior.experimental_invalidateRpc(["lifecycle"]);
+    await flush();
+    return {
+      calls: slot.inspection.rpcCalls
+        .filter(({ method }) => method !== "listLifecycle")
+        .map(({ method, input }) => [method, (input as { threadId: string }).threadId]),
+      child: slot.getByRole("status").textContent,
+    };
+  }
+
+  describe("useLifecycle snooze toast", () => {
+    const toastUndo = () => screen.queryByRole("button", { name: "Undo" });
+
+    // Sonner holds a hovered toast open; its Undo goes once the window ends.
+    it("closes a hovered toast when its Undo window ends", async () => {
+      const until = snoozeUntilTomorrow(new Date());
+      const slot = mountSnooze(until);
+      await flush();
+      fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
+      await settle();
+      const toaster = document.querySelector("[data-sonner-toaster]");
+      assert.ok(toaster);
+      fireEvent.mouseEnter(toaster);
+      await act(async () => {
+        jest.advanceTimersByTime(SNOOZE_TOAST_MS + 1_000);
+      });
+      assert.ok(toastUndo(), "a hovered toast stays past its duration");
+      await act(async () => {
+        jest.advanceTimersByTime(UNDO_WINDOW_MS - SNOOZE_TOAST_MS);
+      });
+      await settle();
+      await act(async () => {
+        jest.advanceTimersByTime(1_000);
+      });
+      assert.equal(toastUndo(), null);
+      assert.deepEqual(toastTitles(), []);
+    });
+
+    it("keeps a re-snooze's toast and Undo when the earlier snooze then fails", async () => {
+      const until = snoozeUntilTomorrow(new Date());
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      let calls = 0;
+      const slot = renderSlot(
+        { component: SnoozeProbe },
+        { until },
+        {
+          rpc: {
+            listLifecycle: () => ({ rows: [] }),
+            snooze: async () => {
+              if (++calls > 1) {
+                return {
+                  ok: true,
+                  rows: [{ threadId: "t", snoozedUntil: until, snoozedAt: Date.now() }],
+                };
+              }
+              await pending;
+              return { ok: false, reason: "Refused", rows: [] };
+            },
+            unsnooze: () => ({ ok: true, rows: [] }),
+          } as never,
+        },
+      );
+      await flush();
+      fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
+      await settle();
+      fireEvent.click(slot.getByRole("button", { name: "Snooze" }));
+      await settle();
+      finish();
+      await settle();
+      await settle();
+      assert.deepEqual(toastTitles(), ["Snoozed until tomorrow, 9:00 AM"]);
+      const undo = toastUndo();
+      assert.ok(undo, "the newer toast keeps its Undo");
+      fireEvent.click(undo);
+      await settle();
+      assert.deepEqual(
+        slot.inspection.rpcCalls
+          .filter(({ method }) => method !== "listLifecycle")
+          .map(({ method }) => method),
+        ["snooze", "snooze", "unsnooze"],
+      );
     });
   });
 
@@ -921,80 +1112,49 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
       }
     });
 
-    it.each(["parent", "other"])("keeps Undo in click order before snoozing %s", async (next) => {
-      const until = snoozeUntilTomorrow(new Date());
-      const child = { ...thread("child"), parentThreadId: "parent" };
-      const threads = [thread("parent"), child, thread("other")];
-      let finish!: () => void;
-      const pending = new Promise<void>((resolve) => {
-        finish = resolve;
-      });
-      let rows: ThreadLifecycleRow[] = [];
-      function FamilyProbe() {
-        const lifecycle = useLifecycle(threads);
-        return createElement(
-          Fragment,
-          null,
-          createElement("span", { role: "status" }, lifecycle.shelfFor(child)),
-          ...["child", next].map((id) =>
-            createElement(
-              "button",
-              { key: id, type: "button", onClick: () => lifecycle.snooze(id, until) },
-              "Snooze " + id,
-            ),
-          ),
-          createElement(Toaster),
-        );
-      }
+    // Writes go out in click order, so an Undo clicked first wakes the child
+    // before the later snooze, which then decides where the child ends up.
+    it.each([
+      ["parent", "ok", "snoozed"],
+      ["parent", "refused", "active"],
+      ["parent", "throws", "active"],
+      ["other", "ok", "active"],
+    ] as const)(
+      "sends an Undo clicked before snoozing %s (%s) ahead of it",
+      async (next, answer, child) => {
+        const result = await undoAgainstLaterSnoozes({ next, answers: [answer], undoFirst: true });
+        assert.deepEqual(result.calls, [
+          ["snooze", "child"],
+          ["unsnooze", "child"],
+          ["snooze", next],
+        ]);
+        assert.equal(result.child, child);
+      },
+    );
 
-      const slot = renderSlot(
-        { component: FamilyProbe },
-        {},
-        {
-          rpc: {
-            listLifecycle: () => ({ rows }),
-            snooze: async ({ threadId }: { threadId: string }) => {
-              if (threadId === "child") await pending;
-              const family = threadId === "parent" ? ["parent", "child"] : [threadId];
-              rows = [
-                ...rows.filter((row) => !family.includes(row.threadId)),
-                ...family.map((threadId) => ({
-                  threadId,
-                  snoozedUntil: until,
-                  snoozedAt: Date.now(),
-                })),
-              ];
-              return { ok: true, rows };
-            },
-            unsnooze: () => {
-              rows = rows.filter((row) => row.threadId !== "child");
-              return { ok: true, rows };
-            },
-          } as never,
-        },
-      );
-      await flush();
-      fireEvent.click(slot.getByRole("button", { name: "Snooze child" }));
-      await settle();
-      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-      fireEvent.click(slot.getByRole("button", { name: "Snooze " + next }));
-      finish();
-      await settle();
-      await slot.behavior.experimental_invalidateRpc(["lifecycle"]);
-      await flush();
-
-      assert.deepEqual(
-        slot.inspection.rpcCalls
-          .filter(({ method }) => method !== "listLifecycle")
-          .map(({ method, input }) => [method, input]),
-        [
-          ["snooze", { threadId: "child", snoozedUntil: until }],
-          ...(next === "parent" ? [] : [["unsnooze", { threadId: "child" }]]),
-          ["snooze", { threadId: next, snoozedUntil: until }],
-        ],
-      );
-      assert.equal(slot.getByRole("status").textContent, next === "parent" ? "snoozed" : "active");
-    });
+    // An Undo clicked after a later snooze of the family yields to it only
+    // when that snooze wrote.
+    it.each([
+      ["ok", ["ok"], false],
+      ["refused", ["refused"], true],
+      ["throws", ["throws"], true],
+      ["refused, then ok", ["refused", "ok"], false],
+    ] as const)(
+      "weighs an Undo clicked after a parent snooze that answers %s",
+      async (_label, answers, wakes) => {
+        const result = await undoAgainstLaterSnoozes({
+          next: "parent",
+          answers: [...answers],
+          undoFirst: false,
+        });
+        assert.deepEqual(result.calls, [
+          ["snooze", "child"],
+          ...answers.map(() => ["snooze", "parent"]),
+          ...(wakes ? [["unsnooze", "child"]] : []),
+        ]);
+        assert.equal(result.child, wakes ? "active" : "snoozed");
+      },
+    );
 
     // A refused snooze (a Captain stays open) writes nothing: the toast says
     // why, with no Undo, and the thread stays on the active shelf.
