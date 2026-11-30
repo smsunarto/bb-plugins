@@ -15,6 +15,7 @@ import {
   type PluginThreadAction,
   type PluginThreadActionDataInput,
   type PluginThreadActionItemInput,
+  useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
 import {
   ADOPT_TITLE_MAX,
@@ -34,6 +35,7 @@ import {
   DialogTitle,
 } from "@bb-plugins/ui/dialog";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { taskUrl } from "./task-status.tsx";
 import { FieldDescription, FieldLabel, Field as KitField } from "@bb-plugins/ui/field";
 import { Input } from "@bb-plugins/ui/input";
 import {
@@ -134,8 +136,24 @@ function setRequest(threadId: string | null): void {
   request = threadId === null ? null : { threadId, opened: ++opens };
   for (const listener of listeners) listener();
 }
-export const openAdopt = (threadId: string) => setRequest(threadId);
-const closeAdopt = () => setRequest(null);
+/**
+ * Where focus goes when the dialog closes. The menu item that opened it is
+ * gone by then, so its menu's trigger, when one is still open; a context menu
+ * has none and leaves focus to the dialog.
+ */
+let returnFocus: HTMLElement | null = null;
+export const openAdopt = (threadId: string) => {
+  const trigger = document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]');
+  returnFocus = trigger instanceof HTMLElement ? trigger : null;
+  setRequest(threadId);
+};
+const closeAdopt = () => {
+  const target = returnFocus;
+  returnFocus = null;
+  setRequest(null);
+  // After the dialog's own focus scope lets go on unmount.
+  if (target !== null) requestAnimationFrame(() => target.isConnected && target.focus());
+};
 
 /** Renders nothing and reads nothing until an Adopt action names a thread. */
 export function AdoptOverlay() {
@@ -152,14 +170,16 @@ function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
     input: { threadId, open },
   });
   const data = options.data;
+  // With one Captain there is no picker, so the description names it.
+  const only = data?.captains.length === 1 ? data.captains[0]?.name : undefined;
   return (
     <Dialog open onOpenChange={(open) => !open && closeAdopt()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Adopt into Captain</DialogTitle>
           <DialogDescription>
-            The thread joins the Captain's crew on a task, as{" "}
-            <code>bb captain dispatch --thread</code> does.
+            The thread moves under {only ?? "a Captain"} as crew on a task. Adopting starts no new
+            turn.
           </DialogDescription>
         </DialogHeader>
         {data !== undefined ? (
@@ -227,7 +247,7 @@ function defaultRepo(captain: CaptainOption | undefined, projectId: string): str
 const roleLabel = (options: AdoptOptions, role: Role) =>
   options.roles.find((each) => each.value === role)?.label ?? role;
 
-type Submitted = { captain: string; role: string; result: AdoptResult };
+type Submitted = { captainId: string; captain: string; role: string; result: AdoptResult };
 
 type Fields = {
   captain: CaptainOption;
@@ -296,7 +316,7 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
   const submit = async () => {
     setSubmitted(null);
     // The names shown on success are the ones sent, not whatever the fields hold by then.
-    const sent = { captain: captain.name, role: roleLabel(options, role) };
+    const sent = { captainId: captain.id, captain: captain.name, role: roleLabel(options, role) };
     try {
       setSubmitted({ ...sent, result: await adopt.mutate(input) });
     } catch {
@@ -355,7 +375,25 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
   );
 }
 
+/**
+ * The server's detail is the CLI's line, such as "contract on first tell; contract
+ * not sent: …". Said here as what happens next, in the dialog's words.
+ */
+export function adoptedDetail(detail: string): string[] {
+  return detail
+    .split("; ")
+    .filter((part) => part !== "")
+    .map((part) => {
+      if (part === "contract sent") return "The thread has its brief.";
+      if (part === "contract on first tell")
+        return "It gets its brief with the Captain's next message.";
+      const notSent = /^contract not sent: (.+)$/u.exec(part);
+      return notSent ? `Its brief was not sent: ${notSent[1]}` : part;
+    });
+}
+
 function Adopted({ submitted }: { submitted: Submitted }) {
+  const navigate = useBbNavigate();
   const done = useRef<HTMLButtonElement>(null);
   useEffect(() => done.current?.focus(), []);
   const { result } = submitted;
@@ -364,14 +402,29 @@ function Adopted({ submitted }: { submitted: Submitted }) {
     <>
       <output className="block text-sm">
         Adopted into {submitted.captain} as {submitted.role} on {result.task}
-        {result.created ? " (new task)" : ""}. {result.detail}
+        {result.created ? " (new task)" : ""}.
       </output>
-      {result.warnings.map((warning) => (
-        <p key={warning} className="text-xs text-muted-foreground">
-          {warning}
+      {[...adoptedDetail(result.detail), ...result.warnings].map((line) => (
+        <p key={line} className="text-xs text-muted-foreground">
+          {line}
         </p>
       ))}
       <DialogFooter>
+        <Button variant="outline" className={TOUCH} asChild>
+          <a href={taskUrl(result.task)} onClick={closeAdopt}>
+            Open {result.task}
+          </a>
+        </Button>
+        <Button
+          variant="outline"
+          className={TOUCH}
+          onClick={() => {
+            closeAdopt();
+            navigate.toThread(submitted.captainId);
+          }}
+        >
+          Open Captain
+        </Button>
         <Button ref={done} className={TOUCH} onClick={closeAdopt}>
           Done
         </Button>
