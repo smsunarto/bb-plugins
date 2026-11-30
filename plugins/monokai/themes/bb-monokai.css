@@ -1825,7 +1825,11 @@
  * buttons keep bb's press, and desktop keeps none. */
 @media (pointer: coarse) {
   .dark button[data-bb-control="outline"][data-state="open"]:active:not(:disabled),
-  .dark button[data-bb-control="outline"][data-state="on"]:active:not(:disabled) {
+  .dark button[data-bb-control="outline"][data-state="on"]:active:not(:disabled),
+  /* A caller's border-input matches bb's border-input press above, which
+   * outranks the plain role selector; these tie it and come later. */
+  .dark button[data-bb-control="outline"].border-input[data-state="open"]:active:not(:disabled),
+  .dark button[data-bb-control="outline"].border-input[data-state="on"]:active:not(:disabled) {
     background-color: var(--control-pressed);
   }
 

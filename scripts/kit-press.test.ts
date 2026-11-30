@@ -118,6 +118,21 @@ const cases: Case[] = [
     ),
     wrap: inPopover,
   },
+  // scott-tasks' New task Due date chip: border-input, open, in a popover dialog.
+  {
+    id: "outline-chip-open-in-popover",
+    node: createElement(
+      Button,
+      {
+        variant: "outline",
+        className: "border-input",
+        "aria-expanded": true,
+        ...dataState("open"),
+      },
+      "Due date",
+    ),
+    wrap: inPopover,
+  },
   {
     id: "outline-on-in-popover",
     node: createElement(Button, { variant: "outline", ...dataState("on") }, "Bold"),
@@ -185,6 +200,7 @@ function fixture(theme: Theme) {
       .bg-popover { background-color: var(--popover); }
       .text-muted-foreground { color: var(--muted-foreground); }
       .text-destructive { color: var(--destructive); }
+      .border-input { border-color: var(--input); }
     }
   </style>
   <style>${themes[theme].css}</style>
