@@ -46,7 +46,7 @@ export interface IconButtonProps extends Omit<
   children: ReactNode;
 }
 
-/** An icon-only control: BB's ghost icon Button at the catalog's 24px, its label as tooltip and accessible name. */
+/** An icon-only control: BB's ghost icon Button at the catalog's 24px (the kit gives it a 44px touch area on phones), its label as tooltip and accessible name. */
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
   { label, tooltip, tooltipLayer, className, type = "button", ...props },
   ref,

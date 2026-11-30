@@ -116,7 +116,11 @@ function AppShareButtonInner({
   if (payload === null) return null;
   return (
     <span className="inline-flex" title={full ? "Share app" : undefined}>
-      <ShareActionButton label="Share app" payload={payload} />
+      <ShareActionButton
+        label="Share app"
+        payload={payload}
+        className={full ? "pointer-coarse:size-11" : undefined}
+      />
     </span>
   );
 }

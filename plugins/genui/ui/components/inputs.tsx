@@ -31,6 +31,13 @@ import { reducedMotion, useEntrance, type Entrance } from "./motion";
 import { keepTyping } from "../keepTyping";
 import { linkUrls, useReviewLinks } from "../reviewLinks";
 
+/**
+ * On a control's label inside a `relative` row: on touch, its overlay makes
+ * the whole row (switch, box or radio included) one target, so a row sized
+ * to 44px is tapped as one. Clicking a label clicks its control.
+ */
+export const ROW_TARGET = "pointer-coarse:after:absolute pointer-coarse:after:inset-0 pointer-coarse:after:content-['']";
+
 export const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
@@ -75,7 +82,7 @@ export function Slider({ props }: { props: PropsOf<"Slider"> }) {
           validation.touch();
           if (next !== undefined) setValue(binding.name, next);
         }}
-        className="my-1"
+        className="my-1 pointer-coarse:my-0 pointer-coarse:min-h-11"
       />
       <FieldValidationMessage id={validation.errorId} message={validation.showError ? validation.firstError : null} />
     </div>
@@ -90,7 +97,8 @@ export function Toggle({ props }: { props: PropsOf<"Toggle"> }) {
   const validation = useFieldValidation(binding.value, props.checks, "Toggle");
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <div className="flex w-fit max-w-full items-center gap-2 self-start">
+      {/* On touch the whole 44px row toggles: the label's overlay covers the switch and its text. */}
+      <div className="relative flex w-fit max-w-full items-center gap-2 self-start pointer-coarse:min-h-11">
         <Switch
           id={id}
           checked={on}
@@ -103,7 +111,7 @@ export function Toggle({ props }: { props: PropsOf<"Toggle"> }) {
           }}
           {...keepTyping}
         />
-        <Label htmlFor={id} {...keepTyping} className="min-w-0 cursor-pointer truncate text-sm font-normal leading-5 text-foreground">
+        <Label htmlFor={id} {...keepTyping} className={cn("min-w-0 cursor-pointer truncate text-sm font-normal leading-5 text-foreground", ROW_TARGET)}>
           {props.label}
         </Label>
       </div>
@@ -304,10 +312,10 @@ export function Checklist({ props }: { props: PropsOf<"Checklist"> }) {
             <div
               // Options are positional; the same value may repeat.
               key={index}
-              className="flex w-fit max-w-full items-start gap-2 rounded-md px-1 py-1 transition-colors duration-150 hover:bg-surface-recessed"
+              className="relative flex w-fit max-w-full items-start gap-2 rounded-md px-1 py-1 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
             >
               <Checkbox id={id} checked={checked} onCheckedChange={() => toggle(option)} {...keepTyping} className="mt-0.5" />
-              <Label htmlFor={id} {...keepTyping} className="min-w-0 cursor-pointer text-sm font-normal leading-5 text-foreground [overflow-wrap:anywhere]">
+              <Label htmlFor={id} {...keepTyping} className={cn("min-w-0 cursor-pointer text-sm font-normal leading-5 text-foreground [overflow-wrap:anywhere]", ROW_TARGET)}>
                 {option === null ? "None" : String(option)}
               </Label>
             </div>
