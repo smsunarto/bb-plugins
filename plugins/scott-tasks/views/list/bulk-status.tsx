@@ -1,7 +1,12 @@
-import { replaceEqualDeep } from "@tanstack/react-query";
 import { TASK_STATUSES, type Task, type TaskStatus } from "../../shared/contract.js";
 import { errorMessage } from "../../shared/errors.js";
-import { editTask, tasksCollection } from "../../shell/collections.js";
+import {
+  changedSinceIntent,
+  editTask,
+  taskIntent,
+  tasksCollection,
+  type TaskIntent,
+} from "../../shell/collections.js";
 import { useTasksUi } from "../../shell/ui-store.js";
 import { Button } from "@bb-plugins/ui/button";
 import {
@@ -15,19 +20,18 @@ import { STATUS_LABELS } from "./lib.js";
 
 const BULK_STATUS_CONCURRENCY = 4;
 
-/** A row with an optimistic edit the server has not confirmed yet. */
-export function hasPendingWrites(task: Task): boolean {
-  return (task as { $hasPendingWrites?: boolean }).$hasPendingWrites === true;
-}
+export { hasPendingWrites } from "../../shell/collections.js";
 
 async function applyBulkTaskStatus(
-  task: Task,
+  intent: TaskIntent,
   status: TaskStatus,
   onError: (message: string) => void,
 ): Promise<void> {
+  const task = intent.shown;
   try {
     const latest = tasksCollection.get(task.id);
-    if (latest && (hasPendingWrites(latest) || replaceEqualDeep(task, latest) !== task)) {
+    // Only an edit after the selection, here or remote, outranks the bulk intent.
+    if (latest && changedSinceIntent(intent, latest)) {
       onError(`${task.key}: Skipped because the task changed`);
       return;
     }
@@ -44,17 +48,18 @@ export async function runBulkStatusUpdate(
   onError: (message: string) => void,
 ): Promise<void> {
   if (useTasksUi.getState().bulkStatusPending) return;
+  // What the user saw when choosing the status, earlier pending edits included.
   const queue = selectedTasks
-    .map((task) => tasksCollection.get(task.id) ?? task)
-    .filter((task) => task.status !== status)
+    .map(taskIntent)
+    .filter((intent) => intent.shown.status !== status)
     .values();
   useTasksUi.setState({ bulkStatusPending: true });
   onClearSelection();
   try {
     await Promise.all(
       Array.from({ length: Math.min(BULK_STATUS_CONCURRENCY, selectedTasks.length) }, async () => {
-        for (const task of queue) {
-          await applyBulkTaskStatus(task, status, onError);
+        for (const intent of queue) {
+          await applyBulkTaskStatus(intent, status, onError);
         }
       }),
     );
