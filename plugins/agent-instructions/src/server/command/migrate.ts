@@ -1,5 +1,5 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { formatMigrationReport, runMigration, thinExportReason } from "../../source/migrate.ts";
+import { formatMigrationReport, runMigration } from "../../source/migrate.ts";
 import type { AgentInstructionsContext } from "../lib/context.ts";
 
 export function migrateCommand(ctx: AgentInstructionsContext) {
@@ -12,7 +12,8 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
       },
       force: {
         type: "boolean",
-        description: "Overwrite an existing non-empty source folder",
+        description:
+          "Overwrite an existing non-empty source folder. While source/ is missing and only data.db can restore it, also export a data.db that holds no docs or skills, and skip legacy rules that cannot be read",
       },
       json: { type: "boolean", description: "Print the migration report as JSON" },
     },
@@ -21,16 +22,26 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
         // Checked inside the lock so a call queued behind boot's load() sees its result.
         const refusal = ctx.store.migrateRefusal();
         if (options.apply === true && refusal !== null) return { refused: refusal };
-        // Explicit CLI migration fails loudly on unreadable legacy KV state rather than dropping rules silently.
-        const data = await ctx.store.readLegacyData({ lenient: false });
+        const force = options.force === true;
         // While legacy-blocked source/ is missing, so a thin export would replace the published catalog.
+        const legacy = ctx.store.legacyBlocked();
+        // Explicit CLI migration fails loudly on unreadable legacy KV state rather than dropping
+        // rules silently; only inside the legacy block, as its advice says, may --force skip them,
+        // in a dry run as in `--apply`.
+        const skipRules = legacy && !(await ctx.store.legacyRulesReadable());
+        const data = await ctx.store.readLegacyData({ lenient: skipRules });
+        // A thin export is refused first: skipping the rules cannot make it a catalog.
         const thin =
-          options.apply === true && options.force !== true && ctx.store.legacyBlocked()
-            ? thinExportReason(data, ctx.store.legacyDbPath)
-            : null;
+          options.apply === true && legacy && !force ? await ctx.store.thinExport(data) : null;
         if (thin !== null) {
           return {
-            refused: `${thin}. To start empty, move it away and reload the plugin, or pass --force.`,
+            refused: `${thin.reason}. To start empty, ${ctx.store.startEmptyStep()}, or pass --force.`,
+          };
+        }
+        if (skipRules && !force) {
+          return {
+            refused:
+              "the legacy rules saved before the migration cannot be read. To export data.db without them, pass --force.",
           };
         }
         let result;
@@ -41,7 +52,7 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
             tmpDir: ctx.store.tmpDir,
             markerPath: ctx.store.markerPath,
             apply: options.apply === true,
-            force: options.force === true,
+            force,
           });
         } catch (error) {
           // Still inside the lock, so the watcher cannot reload a source/ the swap left missing.
@@ -54,13 +65,13 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
           ctx.store.restartWatch();
           await ctx.store.reloadUnlocked("disk");
         }
-        return { report: result };
+        return { report: result, skippedRules: skipRules };
       });
       if ("refused" in outcome) {
         // A new source/ would replace the backup's catalog; restore the backup first.
         return { exitCode: 1, stderr: `Refusing to migrate: ${outcome.refused}\n` };
       }
-      const { report } = outcome;
+      const { report, skippedRules } = outcome;
 
       if (report.applied) {
         // Boot skipped mirror sync and watch setup while migration was blocked, and the reload
@@ -76,6 +87,9 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
       // While a block holds, its text is the advice for the kept folders.
       const blocked = ctx.store.migrationBlocked();
       const notes = [
+        ...(skippedRules
+          ? ["Skipped the legacy rules saved before the migration: they cannot be read."]
+          : []),
         ...(blocked === null ? [] : [`Blocked: ${blocked}`]),
         ...[ctx.store.leftoversNote(await ctx.store.leftovers())].filter((n) => n !== null),
       ];

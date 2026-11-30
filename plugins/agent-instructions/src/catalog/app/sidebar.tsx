@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { memo, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
@@ -11,7 +11,13 @@ import { Item, ItemActions, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { BlockReasonText, BLOCK_SUMMARY_CLASS } from "../../app/blocked-alert.tsx";
-import { blockTitle, failureText } from "../../shared/block.ts";
+import { useClearedRefusal, useRefusalFocus } from "../../app/refusal-notice.ts";
+import {
+  blockTitle,
+  failureText,
+  isReadOnlyRefusal,
+  NOT_SAVED_READ_ONLY,
+} from "../../shared/block.ts";
 import { Hint, UnsavedDot } from "../../app/hint.tsx";
 import { claimEscape } from "../../app/keys.ts";
 import { queryClient } from "../../app/query.ts";
@@ -246,7 +252,8 @@ function InlineForm(props: {
   onSubmit: (values: Record<string, string>) => Promise<string[] | null>;
 }) {
   const [open, setOpen] = useState(false);
-  if (!open || props.disabled === true) {
+  // An open form stays open when the store turns read-only, so a refusal stays readable.
+  if (!open) {
     return (
       <Item asChild size="row">
         <button type="button" disabled={props.disabled} onClick={() => setOpen(true)}>
@@ -262,13 +269,25 @@ function InlineFormFields(props: {
   label: string;
   fields: FormField[];
   submit: string;
+  disabled?: boolean;
   onSubmit: (values: Record<string, string>) => Promise<string[] | null>;
   onClose: () => void;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const disabled = props.disabled === true;
   const first = useFocusOnMount<HTMLInputElement>();
+  // A read-only refusal shows until the block that caused it clears. It arrives before the
+  // listing turns read-only, so only that read-only listing turning back clears it.
+  const [refused, setRefused] = useState(false);
+  const [wasDisabled, setWasDisabled] = useState(disabled);
+  if (wasDisabled !== disabled) {
+    setWasDisabled(disabled);
+    if (!disabled) setRefused(false);
+  }
+  const returnTo = useCallback(() => first.current, [first]);
+  const refusal = useRefusalFocus<HTMLDivElement>(refused, { scroll: "nearest", returnTo });
   return (
     <Card size="xs" className="my-1">
       <CardContent>
@@ -278,12 +297,15 @@ function InlineFormFields(props: {
           onSubmit={async (event) => {
             event.preventDefault();
             setBusy(true);
+            setRefused(false);
+            setErrors([]);
             try {
               const failed = await props.onSubmit(values);
               if (failed === null) props.onClose();
               else setErrors(failed);
             } catch (error) {
-              setErrors([failureText(error)]);
+              if (isReadOnlyRefusal(error)) setRefused(true);
+              else setErrors([failureText(error)]);
             } finally {
               setBusy(false);
             }
@@ -294,6 +316,7 @@ function InlineFormFields(props: {
               key={field.name}
               ref={index === 0 ? first : undefined}
               className="h-8"
+              disabled={disabled}
               aria-label={field.label}
               placeholder={field.placeholder}
               maxLength={field.maxLength}
@@ -302,6 +325,11 @@ function InlineFormFields(props: {
               onKeyDown={(event) => claimEscape(event, props.onClose)}
             />
           ))}
+          {refused && (
+            <Alert variant="destructive" role="alert" {...refusal}>
+              <AlertDescription>{NOT_SAVED_READ_ONLY}</AlertDescription>
+            </Alert>
+          )}
           {errors.map((error) => (
             <FieldError key={error} className="break-words">
               {error}
@@ -311,7 +339,7 @@ function InlineFormFields(props: {
             <Button type="button" variant="ghost" size="sm" onClick={props.onClose}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={busy}>
+            <Button type="submit" size="sm" disabled={busy || disabled}>
               {busy ? "Creating…" : props.submit}
             </Button>
           </div>
@@ -321,10 +349,29 @@ function InlineFormFields(props: {
   );
 }
 
-function DeletedRow({ entry, readOnly }: { entry: Deleted; readOnly: boolean }) {
+function DeletedRow({
+  entry,
+  readOnly,
+  receivedAt,
+}: {
+  entry: Deleted;
+  readOnly: boolean;
+  /** When the listing `readOnly` came from arrived. */
+  receivedAt: () => number;
+}) {
   const change = useCatalogChange();
   const [confirm, setConfirm] = useState(false);
   const failed = change.data && change.data.outcome !== "saved" ? errorsOf(change.data) : [];
+  const refused = useClearedRefusal(change, { readOnly, receivedAt });
+  // Focus goes back to the refused action, whichever of the row's buttons is shown.
+  const restore = useRef<HTMLButtonElement>(null);
+  const forget = useRef<HTMLButtonElement>(null);
+  const returnTo = useCallback(() => restore.current ?? forget.current, []);
+  const refusal = useRefusalFocus<HTMLDivElement>(refused, { scroll: "nearest", returnTo });
+  const errors = [
+    ...failed,
+    ...(change.error && !isReadOnlyRefusal(change.error) ? [failureText(change.error)] : []),
+  ];
   const ref = { kind: entry.kind, key: entry.key };
   return (
     <div>
@@ -339,6 +386,7 @@ function DeletedRow({ entry, readOnly }: { entry: Deleted; readOnly: boolean }) 
           {confirm ? (
             <>
               <Button
+                ref={forget}
                 type="button"
                 variant="link"
                 size="sm"
@@ -361,6 +409,7 @@ function DeletedRow({ entry, readOnly }: { entry: Deleted; readOnly: boolean }) 
           ) : (
             <>
               <Button
+                ref={restore}
                 type="button"
                 variant="link"
                 size="sm"
@@ -387,17 +436,36 @@ function DeletedRow({ entry, readOnly }: { entry: Deleted; readOnly: boolean }) 
       {confirm && (
         <p className="pe-meta pe-wrap px-2 pb-1">This removes the saved copy permanently.</p>
       )}
-      {[...failed, ...(change.error ? [failureText(change.error)] : [])].map((error) => (
-        <div key={error} className="px-2 pb-1">
-          <FieldError className="break-words">{error}</FieldError>
+      {refused && (
+        <div className="px-2 pb-1">
+          <Alert variant="destructive" role="alert" {...refusal}>
+            <AlertDescription>{NOT_SAVED_READ_ONLY}</AlertDescription>
+          </Alert>
         </div>
-      ))}
+      )}
+      {errors.length > 0 && (
+        <div className="px-2 pb-1">
+          <Alert variant="destructive" role="alert">
+            <AlertDescription className="min-w-0 break-words">
+              {errors.map((error) => (
+                <p key={error}>{error}</p>
+              ))}
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
     </div>
   );
 }
 
-function CatalogNav(props: { listing: CatalogListing; subPath: string; filterText: string }) {
-  const { listing, subPath, filterText } = props;
+function CatalogNav(props: {
+  listing: CatalogListing;
+  /** When `listing` arrived. */
+  receivedAt: () => number;
+  subPath: string;
+  filterText: string;
+}) {
+  const { listing, receivedAt, subPath, filterText } = props;
   const dirty = useDraftKeys();
   const existingDirty = useExistingDraftKeys();
   const go = useGo();
@@ -529,6 +597,7 @@ function CatalogNav(props: { listing: CatalogListing; subPath: string; filterTex
               key={`${entry.kind}:${entry.key}`}
               entry={entry}
               readOnly={listing.readOnly === true}
+              receivedAt={receivedAt}
             />
           ))}
         </section>
@@ -583,7 +652,12 @@ function CatalogTabBody({ subPath, compactHome }: { subPath: string; compactHome
           />
         </div>
       </div>
-      <CatalogNav listing={listing.data} subPath={subPath} filterText={filterText} />
+      <CatalogNav
+        listing={listing.data}
+        receivedAt={() => listing.dataUpdatedAt}
+        subPath={subPath}
+        filterText={filterText}
+      />
     </div>
   );
 }

@@ -15,15 +15,31 @@ export function blockOf(state: Block): Block {
 export const sameBlock = (a: Block, b: Block) =>
   a.blocked === b.blocked && (a.readOnly === true) === (b.readOnly === true);
 
-/** The RPC refusal code the store throws while edits are refused. */
-export const READ_ONLY_REFUSAL_CODE = "forbidden";
+/**
+ * The code that marks the store's read-only refusal. bb accepts only four refusal codes, so the
+ * refusal is `forbidden` and carries this as its one issue; the app keys on the issue, so another
+ * `forbidden` refusal is not mistaken for read-only.
+ */
+export const READ_ONLY_REFUSAL_CODE = "read_only";
+
+/** The `experimental_PluginRpcRefusal` arguments for refusing an edit as read-only. */
+export function readOnlyRefusal(message: string) {
+  return { code: "forbidden" as const, message, issues: [{ message: READ_ONLY_REFUSAL_CODE }] };
+}
 
 /** True for an edit the store refused because it is read-only. */
 export function isReadOnlyRefusal(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  if (Reflect.get(error, "code") !== "forbidden") return false;
+  const issues: unknown = Reflect.get(error, "issues");
   return (
-    typeof error === "object" &&
-    error !== null &&
-    Reflect.get(error, "code") === READ_ONLY_REFUSAL_CODE
+    Array.isArray(issues) &&
+    issues.some(
+      (issue: unknown) =>
+        typeof issue === "object" &&
+        issue !== null &&
+        Reflect.get(issue, "message") === READ_ONLY_REFUSAL_CODE,
+    )
   );
 }
 

@@ -1,9 +1,9 @@
 import { installDom } from "@bb-plugins/testing";
 import { beforeEach, expect, test } from "bun:test";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
-import type { ComponentType } from "react";
+import { Profiler, type ComponentType } from "react";
 import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
-import { READ_ONLY_REFUSAL_CODE } from "../../shared/block.ts";
+import { readOnlyRefusal } from "../../shared/block.ts";
 import type { CatalogListing, PublishOutcome } from "../contract.ts";
 
 installDom();
@@ -511,14 +511,46 @@ test("a read-only catalog disables a skill file's edits, and Ctrl+S saves nothin
 });
 
 const refuseEdits = () => {
-  throw new experimental_PluginRpcRefusal({
-    code: READ_ONLY_REFUSAL_CODE,
-    message: "source/ awaits restore from /data/plugins/agent-instructions/.source-backup-aaaaaa.",
-  });
+  throw new experimental_PluginRpcRefusal(
+    readOnlyRefusal(
+      "source/ awaits restore from /data/plugins/agent-instructions/.source-backup-aaaaaa.",
+    ),
+  );
 };
 
+/**
+ * A server whose store turns read-only when an edit is refused, as the plugin's does, and whose
+ * block `clear()` lifts; the listing reports the block only once refetched.
+ */
+function refusingServer(overrides: Record<string, (input: never) => unknown> = {}) {
+  const reason = "source/ awaits restore from a backup. Reload to retry.";
+  let block: { blocked?: string; readOnly?: boolean } = {};
+  const fake = server({
+    catalog: () => listing(block),
+    changeCatalog: () => {
+      block = { blocked: reason, readOnly: true };
+      return refuseEdits();
+    },
+    ...overrides,
+  });
+  return {
+    fake,
+    /** Lifts the block, later than the refusal, and refetches the listing. */
+    clear: async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      block = {};
+      await queryClient.invalidateQueries({ queryKey: ["catalog"] });
+    },
+    /** Raises the block again, with no edit refused, and refetches the listing. */
+    raise: async () => {
+      block = { blocked: reason, readOnly: true };
+      await queryClient.invalidateQueries({ queryKey: ["catalog"] });
+    },
+  };
+}
+
 test("a doc save refused as read-only drops the edit and says so briefly", async () => {
-  const fake = server({ changeCatalog: refuseEdits });
+  const { fake } = refusingServer();
   const slot = await page("global/docs/doc_shared", fake);
   const tab = await sidebar("global/docs/doc_shared", fake);
   await slot.findByText("instructions/doc_shared.md");
@@ -530,8 +562,9 @@ test("a doc save refused as read-only drops the edit and says so briefly", async
   const fetchedBefore = rulesFetches();
   fireEvent.click(slot.getByRole("button", { name: "Save" }));
 
-  await slot.findByText("Not saved: read-only.");
-  expect(slot.queryByText(/awaits restore/)).toBeNull();
+  const notice = (await slot.findByText("Not saved: read-only.")).closest('[role="alert"]');
+  // The reason is the banner's to give; the notice stays short.
+  expect(notice?.textContent).toBe("Not saved: read-only.");
   await waitFor(() => expect(tab.container.querySelector('[data-slot="status-dot"]')).toBeNull());
   expect(sourceTextbox(slot.getByRole("textbox", { name: "Shared" }))).toHaveProperty(
     "value",
@@ -545,11 +578,241 @@ test("a doc save refused as read-only drops the edit and says so briefly", async
 });
 
 test("a restore refused as read-only says so briefly beside the row", async () => {
-  const tab = await sidebar("global", server({ changeCatalog: refuseEdits }));
+  const tab = await sidebar("global", refusingServer().fake);
   const deleted = await tab.findByRole("region", { name: "Recently deleted" });
   fireEvent.click(within(deleted).getByRole("button", { name: "Restore" }));
   await within(deleted).findByText("Not saved: read-only.");
   expect(within(deleted).queryByText(/awaits restore/)).toBeNull();
+  tab.unmount();
+});
+
+test("a doc save refusal keeps focus on its notice until the block clears, then goes", async () => {
+  const { fake, clear } = refusingServer();
+  const slot = await page("global/docs/doc_shared", fake);
+  await slot.findByText("instructions/doc_shared.md");
+  const source = sourceTextbox(slot.getByRole("textbox", { name: "Shared" }));
+  fireEvent.change(source, { target: { value: "Edited while blocked.\n" } });
+  fireEvent.click(slot.getByRole("button", { name: "Save" }));
+
+  const notice = (await slot.findByText("Not saved: read-only.")).closest('[role="alert"]');
+  expect(document.activeElement).toBe(notice);
+  // The listing refetched after the refusal carries the block; the notice stays.
+  await slot.findByText("Read-only: edits, publishing, and mirror sync are blocked");
+  expect(slot.getByText("Not saved: read-only.")).toBeTruthy();
+  expect(document.activeElement).toBe(notice);
+
+  await clear();
+  await waitFor(() => expect(slot.queryByText("Not saved: read-only.")).toBeNull());
+  const text = slot.getByRole("textbox", { name: "Shared" });
+  expect(text).toHaveProperty("readOnly", false);
+  // Focus goes back to the text, not to <body>.
+  expect(document.activeElement).toBe(text);
+  slot.unmount();
+});
+
+test("a forbidden refusal that is not read-only keeps the doc edit and shows its message", async () => {
+  const fake = server({
+    changeCatalog: () => {
+      throw new experimental_PluginRpcRefusal({ code: "forbidden", message: "Not allowed here." });
+    },
+  });
+  const slot = await page("global/docs/doc_shared", fake);
+  await slot.findByText("instructions/doc_shared.md");
+  const source = sourceTextbox(slot.getByRole("textbox", { name: "Shared" }));
+  fireEvent.change(source, { target: { value: "Kept.\n" } });
+  fireEvent.click(slot.getByRole("button", { name: "Save" }));
+  await slot.findByText("Not allowed here.");
+  expect(slot.queryByText("Not saved: read-only.")).toBeNull();
+  expect(sourceTextbox(slot.getByRole("textbox", { name: "Shared" }))).toHaveProperty(
+    "value",
+    "Kept.\n",
+  );
+  slot.unmount();
+});
+
+test("a restore refusal is framed, takes focus, and clears with the block", async () => {
+  const { fake, clear, raise } = refusingServer();
+  const tab = await sidebar("global", fake);
+  const deleted = await tab.findByRole("region", { name: "Recently deleted" });
+  fireEvent.click(within(deleted).getByRole("button", { name: "Restore" }));
+
+  const notice = (await within(deleted).findByText("Not saved: read-only.")).closest(
+    '[role="alert"]',
+  );
+  expect(notice?.getAttribute("data-slot")).toBe("alert");
+  expect(document.activeElement).toBe(notice);
+  await waitFor(() =>
+    expect(within(deleted).getByRole("button", { name: "Restore" })).toHaveProperty(
+      "disabled",
+      true,
+    ),
+  );
+  expect(within(deleted).getByText("Not saved: read-only.")).toBeTruthy();
+
+  await clear();
+  await waitFor(() => expect(within(deleted).queryByText("Not saved: read-only.")).toBeNull());
+  const restore = within(deleted).getByRole("button", { name: "Restore" });
+  expect(restore).toHaveProperty("disabled", false);
+  expect(document.activeElement).toBe(restore);
+  // A later block refuses nothing new, so the cleared notice stays gone.
+  await raise();
+  await waitFor(() =>
+    expect(within(deleted).getByRole("button", { name: "Restore" })).toHaveProperty(
+      "disabled",
+      true,
+    ),
+  );
+  expect(within(deleted).queryByText("Not saved: read-only.")).toBeNull();
+  tab.unmount();
+});
+
+test("a refused Remove for good gives focus back to it once the block clears", async () => {
+  const { fake, clear } = refusingServer();
+  const tab = await sidebar("global", fake);
+  const deleted = await tab.findByRole("region", { name: "Recently deleted" });
+  fireEvent.click(within(deleted).getByRole("button", { name: "Remove" }));
+  fireEvent.click(within(deleted).getByRole("button", { name: "Remove for good" }));
+  const notice = (await within(deleted).findByText("Not saved: read-only.")).closest(
+    '[role="alert"]',
+  );
+  expect(document.activeElement).toBe(notice);
+  await clear();
+  await waitFor(() => expect(within(deleted).queryByText("Not saved: read-only.")).toBeNull());
+  const forget = within(deleted).getByRole("button", { name: "Remove for good" });
+  expect(forget).toHaveProperty("disabled", false);
+  expect(document.activeElement).toBe(forget);
+  tab.unmount();
+});
+
+test("a refused new doc keeps its form and notice, and focus, until the block clears", async () => {
+  const { fake, clear } = refusingServer();
+  const tab = await sidebar("global", fake);
+  fireEvent.click(await tab.findByRole("button", { name: "+ New doc" }));
+  fireEvent.change(tab.getByRole("textbox", { name: "Doc name" }), { target: { value: "Mine" } });
+  fireEvent.click(tab.getByRole("button", { name: "Create" }));
+  const notice = (await tab.findByText("Not saved: read-only.")).closest('[role="alert"]');
+  expect(document.activeElement).toBe(notice);
+  // The listing refetched after the refusal is read-only; the form and its notice stay.
+  await waitFor(() =>
+    expect(tab.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true),
+  );
+  expect(tab.getByText("Not saved: read-only.")).toBeTruthy();
+  expect(document.activeElement).toBe(notice);
+
+  await clear();
+  await waitFor(() => expect(tab.queryByText("Not saved: read-only.")).toBeNull());
+  const name = tab.getByRole("textbox", { name: "Doc name" });
+  expect(name).toHaveProperty("value", "Mine");
+  expect(document.activeElement).toBe(name);
+  tab.unmount();
+});
+
+test("a refused SKILL.md save gives focus back to its body, not its frontmatter", async () => {
+  const { fake, clear } = refusingServer();
+  const slot = await page("global/skills/dev/SKILL.md", fake);
+  const body = await slot.findByRole("textbox", { name: "SKILL.md" });
+  fireEvent.change(sourceTextbox(body), { target: { value: "---\nname: dev\n---\nEdited\n" } });
+  fireEvent.click(slot.getByRole("button", { name: "Save" }));
+  const notice = (await slot.findByText("Not saved: read-only.")).closest('[role="alert"]');
+  expect(document.activeElement).toBe(notice);
+  await clear();
+  await waitFor(() => expect(slot.queryByText("Not saved: read-only.")).toBeNull());
+  const focused = document.activeElement as HTMLElement | null;
+  expect(focused?.getAttribute("aria-label")).not.toBe("Frontmatter");
+  expect(focused?.closest(".bb-markdown-editor")).toBeTruthy();
+  slot.unmount();
+});
+
+test("a refused change to a binary file gives focus back to its On switch", async () => {
+  const { fake, clear } = refusingServer();
+  const slot = await page("global/skills/dev/logo.png", fake);
+  fireEvent.click(await slot.findByRole("switch", { name: "dev on" }));
+  const notice = (await slot.findByText("Not saved: read-only.")).closest('[role="alert"]');
+  expect(document.activeElement).toBe(notice);
+  await clear();
+  await waitFor(() => expect(slot.queryByText("Not saved: read-only.")).toBeNull());
+  expect(document.activeElement).toBe(slot.getByRole("switch", { name: "dev on" }));
+  slot.unmount();
+});
+
+test("a refetch with unchanged data re-renders nothing in the sidebar or editor", async () => {
+  const commits: string[] = [];
+  const Sidebar = (await panel()).experimental_sidebar as ComponentType<PluginNavPanelProps>;
+  const Page = (await panel()).component as ComponentType<PluginNavPanelProps>;
+  const profiled =
+    (id: string, Inner: ComponentType<PluginNavPanelProps>) => (props: PluginNavPanelProps) => (
+      <Profiler id={id} onRender={() => commits.push(id)}>
+        <Inner {...props} />
+      </Profiler>
+    );
+  const fake = server();
+  const tab = renderSlot(
+    { component: profiled("sidebar", Sidebar) },
+    { subPath: "global/docs/doc_shared" },
+    { rpc: fake.rpc as never },
+  );
+  const slot = renderSlot(
+    { component: profiled("page", Page) },
+    { subPath: "global/docs/doc_shared" },
+    { rpc: fake.rpc as never },
+  );
+  await tab.findByRole("button", { name: "+ New rule" });
+  await slot.findByText("instructions/doc_shared.md");
+  await new Promise((r) => setTimeout(r, 50));
+  const fetched = () => fake.calls.filter((c) => c.method === "catalog" || c.method === "rules");
+  const before = fetched().length;
+  commits.length = 0;
+
+  await queryClient.invalidateQueries({ queryKey: ["catalog"] });
+  await queryClient.invalidateQueries({ queryKey: ["rules"] });
+  await new Promise((r) => setTimeout(r, 50));
+  expect(fetched().length).toBeGreaterThan(before);
+  expect(commits).toEqual([]);
+  tab.unmount();
+  slot.unmount();
+});
+
+// With only the sidebar open nothing remounts, so the sidebar's own fetch must lift a rules
+// refusal: after the refetch that follows it fails, an unchanged state keeps its identity.
+test("a rules refusal in the sidebar lifts on a later unchanged fetch after a failed one", async () => {
+  const reason = "source/ awaits restore from a backup. Reload to retry.";
+  const state: {
+    revision: number;
+    rules: typeof storedRules;
+    blocked?: string;
+    readOnly?: boolean;
+  } = { revision: 3_000_000, rules: storedRules };
+  let failing = false;
+  let failed = 0;
+  const fake = server({
+    rules: () => {
+      if (!failing) return { ...state };
+      failed += 1;
+      throw new Error("offline");
+    },
+    saveRules: () => {
+      Object.assign(state, { blocked: reason, readOnly: true });
+      throw new experimental_PluginRpcRefusal(readOnlyRefusal(reason));
+    },
+  });
+  const tab = await sidebar("global", fake);
+  const addRule = () => tab.getByRole("button", { name: "+ New rule" });
+  await tab.findByRole("button", { name: "+ New rule" });
+  failing = true;
+  fireEvent.click(addRule());
+  await waitFor(() => expect(addRule()).toHaveProperty("disabled", true), { timeout: 3000 });
+  // The refetch after the refusal fails, retry included, leaving the state from before it.
+  await waitFor(() => expect(queryClient.getQueryState(["rules"])?.status).toBe("error"), {
+    timeout: 5000,
+  });
+  expect(failed).toBeGreaterThan(0);
+  expect(addRule()).toHaveProperty("disabled", true);
+
+  failing = false;
+  delete state.blocked;
+  delete state.readOnly;
+  await queryClient.invalidateQueries({ queryKey: ["rules"] });
+  await waitFor(() => expect(addRule()).toHaveProperty("disabled", false));
   tab.unmount();
 });
 

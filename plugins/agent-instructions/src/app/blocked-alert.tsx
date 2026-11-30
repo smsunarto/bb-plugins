@@ -6,11 +6,11 @@ import { blockTitle } from "../shared/block.ts";
 const PATH = /(\/[\w.@~+-]+(?:\/[\w.@~+-]+)+\/?)/g;
 
 /**
- * A "How to fix it" toggle: 44px tall on a phone, its extra height taken from the notice's
- * bottom padding so the notice stays evenly padded.
+ * A disclosure toggle that is 44px tall on a phone, its text centred. It keeps the list-item
+ * display, which draws the ▶/▼ marker.
  */
 export const BLOCK_SUMMARY_CLASS =
-  "cursor-pointer max-md:-mb-3 max-md:flex max-md:min-h-11 max-md:items-center";
+  "cursor-pointer max-md:min-h-11 max-md:py-[calc((2.75rem_-_1lh)/2)]";
 
 /** A block reason with its absolute paths set as code. */
 export function BlockReasonText({ text }: { text: string }) {
@@ -81,9 +81,11 @@ export function BlockedAlert({ reason, readOnly }: { reason: string; readOnly: b
       <AlertDescription className="min-w-0 break-words">
         <p>{withCode(what)}</p>
         {rest !== "" && (
-          <details className="min-w-0">
+          // On a phone the toggle's extra height comes out of the notice's bottom padding, open
+          // or closed, so the notice stays evenly padded and nothing covers the toggle.
+          <details className="min-w-0 max-md:-mb-3">
             <summary className={BLOCK_SUMMARY_CLASS}>How to fix it</summary>
-            <p className="mt-1">{withCode(rest)}</p>
+            <p className="mt-1 max-md:pb-3">{withCode(rest)}</p>
           </details>
         )}
       </AlertDescription>

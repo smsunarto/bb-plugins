@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
-import { READ_ONLY_REFUSAL_CODE } from "../shared/block.ts";
+import { readOnlyRefusal } from "../shared/block.ts";
 import type { Rule } from "../shared/rules.ts";
 import type { Targets } from "../shared/targets.ts";
 
@@ -85,10 +85,7 @@ async function page(
         server.blocked = refuseSaves;
         server.readOnly = true;
         // What the store throws while edits are refused.
-        throw new experimental_PluginRpcRefusal({
-          code: READ_ONLY_REFUSAL_CODE,
-          message: refuseSaves,
-        });
+        throw new experimental_PluginRpcRefusal(readOnlyRefusal(refuseSaves));
       }
       if (conflictAt !== undefined && saves.length === conflictAt) {
         server.revision += 1;
@@ -199,6 +196,72 @@ test("a save refused because the store turned read-only reverts the edit and say
   const shown = await again.findByText("Not saved: read-only. Showing the stored rules.");
   expect(document.activeElement).not.toBe(shown.closest("[role=alert]"));
   again.unmount();
+});
+
+test("a rules refusal gives focus to Add rule once the block clears", async () => {
+  const { slot, saves, server } = await page([browser], {
+    refuseSaves: "source/ awaits restore. Reload to retry.",
+  });
+  fireEvent.click(slot.getByRole("switch", { name: "Browser review enabled" }));
+  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
+  const notice = (await slot.findByText("Not saved: read-only. Showing the stored rules.")).closest(
+    "[role=alert]",
+  );
+  expect(document.activeElement).toBe(notice);
+  await waitFor(() =>
+    expect(slot.getByRole("button", { name: "Add rule" })).toHaveProperty("disabled", true),
+  );
+
+  await act(() => new Promise((r) => setTimeout(r, 5)));
+  delete server.blocked;
+  delete server.readOnly;
+  await act(() => queryCache!.invalidateQueries());
+  await waitFor(() =>
+    expect(slot.queryByText("Not saved: read-only. Showing the stored rules.")).toBeNull(),
+  );
+  expect(document.activeElement).toBe(slot.getByRole("button", { name: "Add rule" }));
+  slot.unmount();
+});
+
+test("a refetch that fails after a refusal keeps the rules read-only until one succeeds", async () => {
+  let failing = false;
+  let failed = 0;
+  const { slot, saves, server } = await page([browser], {
+    refuseSaves: "source/ awaits restore. Reload to retry.",
+    fetched: async () => {
+      if (!failing) return;
+      failed += 1;
+      throw new Error("offline");
+    },
+  });
+  failing = true;
+  fireEvent.click(slot.getByRole("switch", { name: "Browser review enabled" }));
+  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
+  // The refetch after the refusal fails, retry included, leaving only the cached state from
+  // before the block; the draft takes that in and stays read-only.
+  const { queryClient } = await import("./query.ts");
+  await waitFor(() => expect(queryClient.getQueryState(["rules"])?.status).toBe("error"), {
+    timeout: 5000,
+  });
+  expect(failed).toBeGreaterThan(0);
+  await act(() => new Promise((r) => setTimeout(r, 20)));
+  // The page shows the fetch error in place of the editor, so read the draft it will show.
+  const { rulesDraftSnapshotForTest } = await import("./rules.tsx");
+  expect(rulesDraftSnapshotForTest()).toMatchObject({ refused: true, block: { readOnly: true } });
+
+  // The block lifts with the rules unchanged; the next fetch that succeeds re-enables editing.
+  failing = false;
+  delete server.blocked;
+  delete server.readOnly;
+  await act(() => queryCache!.invalidateQueries());
+  await waitFor(() =>
+    expect(slot.getByRole("switch", { name: "Browser review enabled" })).toHaveProperty(
+      "disabled",
+      false,
+    ),
+  );
+  expect(slot.queryByText("Not saved: read-only. Showing the stored rules.")).toBeNull();
+  slot.unmount();
 });
 
 test("the block notice stays after an autosave", async () => {

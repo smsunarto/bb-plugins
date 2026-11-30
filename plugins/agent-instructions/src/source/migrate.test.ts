@@ -15,6 +15,8 @@ import {
   readLegacySqlite,
   runMigration,
   type LegacyData,
+  exportedCatalogSize,
+  thinExport,
 } from "./migrate.ts";
 
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -322,4 +324,32 @@ test("#22 & #34: colliding 80-char doc ids stay <= 80 chars, NUL bytes fail clea
   });
   expect(nulDry.verification.ok).toBe(false);
   expect(nulDry.plan.errors.some((e) => e.includes("binary/NUL"))).toBe(true);
+});
+
+test("thinExport: names published docs and skills only when the first export had some", () => {
+  const rule = { id: "rule_a", name: "A", enabled: true, instructions: "A.", when: ANYWHERE };
+  const data = { docs: [], skills: [], rules: [rule], deleted: [] };
+  const said = (exported: number | null) => thinExport(data, "/p/data.db", exported)?.reason;
+  const base =
+    "/p/data.db holds no docs or skills, so an export would bring back only 1 legacy rule and ";
+  expect(said(3)).toBe(`${base}remove the published docs and skills`);
+  expect(said(0)).toBe(`${base}remove any docs and skills added since the migration`);
+  expect(said(null)).toBe(`${base}remove any published docs and skills`);
+  expect(thinExport(data, "/p/data.db", 3)?.rules).toBe(1);
+  expect(thinExport({ ...data, rules: [] }, "/p/data.db", 3)).toEqual({
+    reason: "/p/data.db holds no docs, skills, or rules, so an export would be empty",
+    rules: 0,
+  });
+});
+
+test("exportedCatalogSize: docs plus skills from migration.json, or null when unknown", async () => {
+  const dir = await makeTemp("exported-size-");
+  const marker = join(dir, "migration.json");
+  expect(await exportedCatalogSize(marker)).toBeNull();
+  await writeFile(marker, "{not json");
+  expect(await exportedCatalogSize(marker)).toBeNull();
+  await writeFile(marker, JSON.stringify({ docs: 2 }));
+  expect(await exportedCatalogSize(marker)).toBeNull();
+  await writeFile(marker, JSON.stringify({ docs: 2, skills: 3, rules: 4 }));
+  expect(await exportedCatalogSize(marker)).toBe(5);
 });
