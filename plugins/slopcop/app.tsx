@@ -8,6 +8,16 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract } from "./server";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@bb-plugins/ui/alert-dialog";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -243,7 +253,7 @@ function RulesList({
       {rules.map((rule) => (
         <div
           key={rule.id}
-          className={`rounded-lg border border-border bg-card p-3 text-left shadow-xs ${
+          className={`relative rounded-lg border border-border bg-card p-3 text-left shadow-xs transition-colors hover:bg-state-hover ${
             rule.enabled ? "" : "opacity-60"
           }`}
         >
@@ -255,7 +265,7 @@ function RulesList({
                 variant="link"
                 size="sm"
                 onClick={() => onEdit(rule)}
-                className="h-auto min-h-6 max-w-full min-w-0 justify-start p-0 text-sm font-semibold text-foreground"
+                className="static h-auto min-h-6 max-w-full min-w-0 justify-start p-0 text-sm font-semibold text-foreground after:absolute after:inset-0 after:content-['']"
               >
                 <span className="truncate" title={rule.name}>
                   {rule.name}
@@ -275,7 +285,7 @@ function RulesList({
               )}
             </div>
             {/* As tall as the title line, so the toggle centers on it. */}
-            <div className="flex h-6 shrink-0 items-center">
+            <div className="relative z-10 flex h-6 shrink-0 items-center">
               <Switch
                 aria-label={`Enable ${rule.name}`}
                 checked={rule.enabled}
@@ -683,6 +693,7 @@ function RuleEditorFooter({
   onDelete: () => void;
   onCancel: () => void;
 }) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   return (
     // The scroller leaves its bottom edge unpadded so this bar sits flush with it; the bar pads
     // itself past bb Monokai's phone home indicator instead.
@@ -702,16 +713,42 @@ function RuleEditorFooter({
         <span className="text-xs text-warning-text">Live reviews from any author</span>
       ) : null}
       {rule ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={saving}
-          className="text-destructive-text"
-          onClick={onDelete}
-        >
-          Delete rule
-        </Button>
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={saving}
+            className="text-destructive-text"
+            onClick={() => setConfirmDelete(true)}
+          >
+            Delete rule
+          </Button>
+          <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Delete rule?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Permanently delete "{rule.name}"? This stops future reviews for this rule.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction asChild>
+                  <Button
+                    variant="destructive"
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      onDelete();
+                    }}
+                  >
+                    Delete rule
+                  </Button>
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </>
       ) : null}
       <span className="flex-1" />
       <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={saving}>
@@ -761,6 +798,9 @@ function RuleCoreFields({
           <Input
             id={fieldElementId(fieldId, "repo")}
             aria-required
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             {...fieldAria(fieldId, "repo", errors)}
             value={draft.repo}
             onChange={(event) => onUpdate("repo", event.target.value)}
@@ -1019,9 +1059,22 @@ function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => voi
         onSubmit={(event) => void onFormSubmit(event)}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id={`${fieldId}-heading`} className="text-base font-semibold">
-            {rule ? "Edit rule" : "New rule"}
-          </h2>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="-ml-2 md:hidden"
+              onClick={onDone}
+              disabled={saving}
+            >
+              <Icon name="ChevronLeft" />
+              Rules
+            </Button>
+            <h2 id={`${fieldId}-heading`} className="text-base font-semibold">
+              {rule ? "Edit rule" : "New rule"}
+            </h2>
+          </div>
           <span className="text-xs text-muted-foreground">
             {rule?.enabled === false ? "Disabled" : "Enabled"}
           </span>

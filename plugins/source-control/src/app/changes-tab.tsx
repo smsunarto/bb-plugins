@@ -238,7 +238,7 @@ function ReadyBody({
   );
   return (
     <>
-      <div className="flex min-w-0 flex-col gap-4 p-3 max-md:p-4 @md:p-4">
+      <div className="flex min-w-0 flex-col gap-4 p-3 pb-[max(1rem,var(--bb-panel-bottom-inset,env(safe-area-inset-bottom,0px)))] max-md:p-4 max-md:pb-[max(1rem,var(--bb-panel-bottom-inset,env(safe-area-inset-bottom,0px)))] @md:p-4">
         <ThisThread
           threadId={threadId}
           row={row}

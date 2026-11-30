@@ -110,6 +110,7 @@ function PluginList(props: {
   selection: Selection | null;
   dirty: ReadonlySet<string>;
   onSelect: (selection: Selection) => void;
+  compactHome?: boolean;
 }) {
   return (
     <nav className="pe-list" aria-label="Plugins">
@@ -181,13 +182,15 @@ function PluginGroup(props: {
   selection: Selection | null;
   dirty: ReadonlySet<string>;
   onSelect: (selection: Selection) => void;
+  compactHome?: boolean;
 }) {
-  const { plugin, selection, dirty, onSelect } = props;
+  const { plugin, selection, dirty, onSelect, compactHome } = props;
   const selected = selection?.pluginId === plugin.id;
   // The header collapses the selected plugin's files; the next selection opens them again.
   const selectionKey = selection === null ? "" : selectionSubPath(selection);
   const [collapsedAt, setCollapsedAt] = useState<string | null>(null);
-  const open = selected && collapsedAt !== selectionKey;
+  const [compactExpanded, setCompactExpanded] = useState(false);
+  const open = compactHome ? compactExpanded : selected && collapsedAt !== selectionKey;
   const { snippets, prompts, skillGroups, references } = groupFiles(plugin);
   const isSelected = (entry: Selection) =>
     selection !== null &&
@@ -231,7 +234,8 @@ function PluginGroup(props: {
           type="button"
           aria-expanded={open}
           onClick={() => {
-            if (open) setCollapsedAt(selectionKey);
+            if (compactHome) setCompactExpanded((current) => !current);
+            else if (open) setCollapsedAt(selectionKey);
             else if (selected) setCollapsedAt(null);
             else if (first) onSelect(first);
           }}
@@ -597,7 +601,7 @@ function FileEditor(props: {
 }
 
 /** The Plugins list in the page's left sidebar: every plugin's tools, prompts, and skills. */
-function PluginsTabBody({ subPath }: { subPath: string }) {
+function PluginsTabBody({ subPath, compactHome }: { subPath: string; compactHome?: boolean }) {
   const plugins = useRpcQuery("plugins", null);
   const dirty = useDrafts();
   const select = useSelect();
@@ -626,6 +630,7 @@ function PluginsTabBody({ subPath }: { subPath: string }) {
         selection={parsePromptSelection(subPath)}
         dirty={new Set(dirty.keys())}
         onSelect={select}
+        compactHome={compactHome}
       />
     </div>
   );
@@ -691,11 +696,14 @@ export function PromptEditorPage({ subPath }: PluginNavPanelProps) {
   );
 }
 
-export function PluginsTab({ subPath }: PluginNavPanelProps) {
+export function PluginsTab({
+  subPath,
+  compactHome,
+}: PluginNavPanelProps & { compactHome?: boolean }) {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <PluginsTabBody subPath={subPath} />
+        <PluginsTabBody subPath={subPath} compactHome={compactHome} />
       </TooltipProvider>
     </QueryClientProvider>
   );

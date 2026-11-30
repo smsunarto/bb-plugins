@@ -25,6 +25,7 @@ export interface WorkingFileEditorProps {
   readonly value: string;
   readonly onChange: (next: string) => void;
   readonly onSave: () => void;
+  readonly lineWrap?: boolean;
 }
 
 const externalChange = Annotation.define<boolean>();
@@ -45,6 +46,9 @@ const editingSetup = [
 const editorTheme = EditorView.theme({
   "&": { height: "100%", backgroundColor: "var(--background)", color: "var(--foreground)" },
   ".cm-scroller": { overflow: "auto", fontFamily: "var(--font-mono, monospace)", fontSize: "12px" },
+  ".cm-content": {
+    paddingBottom: "max(1rem, var(--plugin-page-bottom-inset, env(safe-area-inset-bottom, 0px)))",
+  },
   // iOS zooms the page into a focused field under 16px and stays zoomed.
   "@media (max-width: 767px) and (pointer: coarse)": { ".cm-scroller": { fontSize: "16px" } },
   ".cm-gutters": {
@@ -69,6 +73,7 @@ export function WorkingFileEditor({
   value,
   onChange,
   onSave,
+  lineWrap = false,
 }: WorkingFileEditorProps): ReactElement {
   const container = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -85,6 +90,7 @@ export function WorkingFileEditor({
         doc: callbacks.current.value,
         extensions: [
           editingSetup,
+          ...(lineWrap ? [EditorView.lineWrapping] : []),
           EditorState.lineSeparator.of(callbacks.current.value.includes("\r\n") ? "\r\n" : "\n"),
           editorTheme,
           syntaxHighlighting(
@@ -137,7 +143,7 @@ export function WorkingFileEditor({
       view.current = null;
       editor.destroy();
     };
-  }, [path]);
+  }, [path, lineWrap]);
 
   useEffect(() => {
     const editor = view.current;

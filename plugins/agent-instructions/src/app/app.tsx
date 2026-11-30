@@ -200,7 +200,8 @@ function PhoneHome({ subPath, section }: { subPath: string; section: Section }) 
 function SectionList(props: { subPath: string; section: Section; home?: boolean }) {
   const { subPath, section, home } = props;
   if (section === "global") return <CatalogTab subPath={subPath} compactHome={home} />;
-  if (section === "prompts") return <PluginsTab subPath={promptSubPath(subPath) ?? ""} />;
+  if (section === "prompts")
+    return <PluginsTab subPath={promptSubPath(subPath) ?? ""} compactHome={home} />;
   // The page's project pickers sit in the page, so a phone home keeps them above the list.
   return home ? <DocumentsPage subPath={subPath} home /> : <DocumentsTab subPath={subPath} />;
 }
@@ -244,12 +245,15 @@ function EditorSwitcher({ section, className }: { section: Section; className: s
         activationMode="manual"
         onValueChange={(value) => openSection(value as Section)}
       >
-        <TabsList aria-label="Instruction editors" className="h-auto max-w-full flex-wrap">
+        <TabsList
+          aria-label="Instruction editors"
+          className="h-auto max-w-full flex-wrap max-md:grid max-md:w-full max-md:grid-cols-3"
+        >
           {SECTIONS.map((entry) => (
             <TabsTrigger
               key={entry.section}
               value={entry.section}
-              className="flex-none px-2 py-1 text-xs max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-3"
+              className="min-w-0 flex-none truncate px-2 py-1 text-xs max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-1.5"
               onMouseDown={(event) => {
                 if (entry.section === section && event.button === 0 && !event.ctrlKey) {
                   openSection(entry.section);

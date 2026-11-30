@@ -265,7 +265,7 @@ describe("bb Monokai contract audit", () => {
     expect(hovered).toBeCloseTo(alpha(roleValues["layer.active"]), 2);
   });
 
-  test("shares toast surfaces across widths while keeping placement desktop-only", () => {
+  test("shares toast surfaces across widths and places toasts at top on desktop and phone", () => {
     const toastRules = styleRules(theme).filter((rule) => rule.selector.includes("[data-sonner-"));
     const surfaces = toastRules.filter((rule) => rule.selector.includes(".bb-app-toast"));
     expect(surfaces.length).toBeGreaterThan(0);
@@ -279,9 +279,13 @@ describe("bb Monokai contract audit", () => {
         rule.selector === '.dark [data-sonner-toast][data-mounted="false"]',
     );
     expect(placement.length).toBeGreaterThan(0);
-    expect(placement.every((rule) => rule.atRules.includes("@media (min-width: 768px)"))).toBe(
-      true,
-    );
+    expect(
+      placement.every(
+        (rule) =>
+          rule.atRules.includes("@media (min-width: 768px)") ||
+          rule.atRules.includes("@media (max-width: 767px)"),
+      ),
+    ).toBe(true);
   });
 
   test("leaves bb's scroll floor container unpadded", () => {

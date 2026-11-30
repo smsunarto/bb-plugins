@@ -100,9 +100,12 @@ function StatusLine({
         </details>
       )}
       {compactHome && (
-        <p className="pe-meta pe-wrap min-w-0">
-          Folder: <code className="pe-mono">{listing.sourcePath}</code>
-        </p>
+        <details className="min-w-0">
+          <summary className="pe-meta cursor-pointer">Source folder</summary>
+          <p className="pe-meta pe-wrap mt-1 min-w-0">
+            <code className="pe-mono">{listing.sourcePath}</code>
+          </p>
+        </details>
       )}
       {listing.conflicts.length > 0 && (
         <details className="min-w-0">

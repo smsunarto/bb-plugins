@@ -53,7 +53,10 @@ export function DotfilesSidebar(props: PluginNavPanelProps): ReactElement {
           className="flex h-full min-h-0 flex-col"
         >
           <div className="sticky top-0 z-10 shrink-0 border-b border-border bg-sidebar p-2">
-            <TabsList aria-label="Dotfiles sections" className="h-auto max-w-full flex-wrap">
+            <TabsList
+              aria-label="Dotfiles sections"
+              className="h-auto max-w-full flex-wrap max-md:grid max-md:w-full max-md:grid-cols-3"
+            >
               {SECTIONS.map(({ id, label }) => (
                 <TabsTrigger
                   key={id}
