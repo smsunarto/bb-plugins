@@ -27,13 +27,18 @@ function fallbackTarget(pluginId: string): string {
 
 function missingInstalledError(target: string): Error {
   return new Error(
-    `${target} is no longer installed. Reinstall it in Plugins settings or remove #${target}, then retry.`,
+    `${target} is no longer installed. Reinstall it in Plugins settings, or remove #${target} and send again.`,
   );
 }
 
-function unusableInstalledError(target: string): Error {
+function unusableInstalledError(plugin: InstalledPluginRecord, target: string): Error {
+  if (!plugin.enabled) {
+    return new Error(
+      `${target} is turned off. Turn it on in Plugins settings, or remove #${target} and send again.`,
+    );
+  }
   return new Error(
-    `${target} is not currently usable. Restore it in Plugins settings or remove #${target}, then retry.`,
+    `${target} is not running right now. Check it in Plugins settings, or remove #${target} and send again.`,
   );
 }
 
@@ -58,7 +63,7 @@ function findInstalledPlugin(
 
 function resolveInstalledRecord(plugin: InstalledPluginRecord): { context: string } {
   const target = targetName(plugin);
-  if (!isUsableInstalledTarget(plugin)) throw unusableInstalledError(target);
+  if (!isUsableInstalledTarget(plugin)) throw unusableInstalledError(plugin, target);
 
   return {
     context: buildInstalledPluginContext({ name: target, pluginId: plugin.id }),

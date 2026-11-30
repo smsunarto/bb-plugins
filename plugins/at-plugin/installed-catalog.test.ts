@@ -129,6 +129,24 @@ describe("Installed discovery", () => {
     ]);
   });
 
+  it("ranks a visible name match above a hidden id prefix or a description", () => {
+    const plugins = [
+      installed({ id: "environment-git-worktree", name: "Personal workspace" }),
+      installed({ id: "notes", name: "Notes", description: "Edit markdown" }),
+      installed({ id: "zz-editor", name: "Editor" }),
+      installed({ id: "sidebar", name: "Easy Sidebar" }),
+      installed({ id: "tools", name: "Dev Extras" }),
+    ];
+
+    expect(searchInstalledPlugins(plugins, "e").map((item) => item.title)).toEqual([
+      "Easy Sidebar",
+      "Editor",
+      "Dev Extras",
+      "Personal workspace",
+      "Notes",
+    ]);
+  });
+
   it("disambiguates duplicate normalized names with stable ids", () => {
     const plugins = [
       installed({

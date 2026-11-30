@@ -8,12 +8,12 @@
   align-items: center;
 }
 
-/* Quieter than the model name. */
+/* Quieter than the model name, at the muted text tone so it still reads at 4.5:1. */
 [data-t3-composer][data-promptbox]
   [data-t3-composer-controls]
   [data-t3-model-controls]
   [data-t3-traits-word] {
-  color: color-mix(in srgb, var(--foreground) 48%, transparent);
+  color: var(--muted-foreground);
 }
 
 [data-t3-composer][data-promptbox]

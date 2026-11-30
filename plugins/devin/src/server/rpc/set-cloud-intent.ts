@@ -1,11 +1,10 @@
 import { z } from "zod";
 import type { TargetsContext } from "../lib/targets.ts";
-
-const armedSchema = z.object({ armed: z.boolean() }).strict();
+import { cloudIntentSchema, readCloudIntent } from "./cloud-intent.ts";
 
 export const setCloudIntentContract = {
-  input: armedSchema,
-  output: armedSchema,
+  input: z.object({ armed: z.boolean() }).strict(),
+  output: cloudIntentSchema,
 };
 
 export async function setCloudIntent(
@@ -13,5 +12,5 @@ export async function setCloudIntent(
   { armed }: z.output<typeof setCloudIntentContract.input>,
 ): Promise<z.input<typeof setCloudIntentContract.output>> {
   ctx.targets.setCloudArmed(armed);
-  return { armed };
+  return readCloudIntent(ctx);
 }

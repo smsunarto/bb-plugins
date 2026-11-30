@@ -195,6 +195,35 @@ describe("@ mention menu", () => {
       slot.lifecycle.unmount();
     }
   });
+  it("points the editor at the highlighted row while results show", async () => {
+    search.mention = searchState([
+      {
+        key: "workspace",
+        label: "Workspace",
+        suggestions: [pathMention("a.ts"), pathMention("b.ts")],
+      },
+    ]);
+    search.command = searchState([]);
+    const { slot, type, element } = await mountComposer();
+    try {
+      type("@a");
+      const listbox = await waitFor(() => slot.getByRole("listbox", { name: "Mentions" }));
+      expect(element.getAttribute("aria-autocomplete")).toBe("list");
+      expect(element.getAttribute("aria-controls")).toBe(listbox.id);
+      const options = slot.getAllByRole("option");
+      expect(element.getAttribute("aria-activedescendant")).toBe(options[0]!.id);
+      expect(slot.getByText("2 mentions").getAttribute("aria-live")).toBe("polite");
+      fireEvent.keyDown(element, { key: "ArrowDown" });
+      await waitFor(() =>
+        expect(element.getAttribute("aria-activedescendant")).toBe(options[1]!.id),
+      );
+      fireEvent.keyDown(element, { key: "Escape" });
+      await waitFor(() => expect(element.hasAttribute("aria-activedescendant")).toBe(false));
+      expect(element.hasAttribute("aria-controls")).toBe(false);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
 });
 
 describe("/ command menu", () => {

@@ -581,8 +581,8 @@
   [data-app-composer][data-t3-composer-host][data-t3-composer-host]
     > [data-new-thread-footer]
     button[data-state] {
-    height: 40px;
-    min-height: 40px;
+    height: 44px;
+    min-height: 44px;
     max-width: 100%;
     gap: 12px;
     padding: 0 16px;
@@ -1226,7 +1226,7 @@
 
 @media (pointer: coarse) {
   :is([aria-label="Project"], [aria-label="Environment"])[data-bb-portaled-overlay] [cmdk-item] {
-    min-height: 40px;
+    min-height: 44px;
   }
 
   :is([aria-label="Project"], [aria-label="Environment"])[data-bb-portaled-overlay]
@@ -1314,12 +1314,18 @@
   color: var(--foreground);
 }
 
-/* Shortcut hints read as quiet text rather than keycaps. */
+/* Shortcut hints read as quiet text rather than keycaps, at the muted tone so they still
+   read at 4.5:1 on a highlighted row. */
 [data-t3-model-picker-popover] [role="option"] kbd {
   background: transparent;
-  color: color-mix(in srgb, var(--foreground) 40%, transparent);
+  color: var(--muted-foreground);
   font-size: 12px;
   font-weight: 400;
+}
+
+/* The highlighted row's tint lowers muted text below 4.5:1, so its hint takes the row's colour. */
+[data-t3-model-picker-popover] [role="option"][data-highlighted] kbd {
+  color: var(--foreground);
 }
 
 /* BB's model picker, mounted out of sight while the effort panel reaches Daybreak through

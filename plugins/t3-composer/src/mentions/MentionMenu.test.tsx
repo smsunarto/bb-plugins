@@ -3,7 +3,8 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExperimentalComposerMentionSuggestion } from "@get-bb/plugin-sdk/app";
-import { MentionMenu } from "./MentionMenu";
+import { MentionMenu, typeaheadAnnouncement, typeaheadOptionId } from "./MentionMenu";
+import type { TypeaheadMenuState } from "./typeahead-suggestions";
 
 afterEach(cleanup);
 
@@ -39,6 +40,7 @@ describe("MentionMenu", () => {
             },
           }}
           selectedIndex={0}
+          listboxId="menu"
           onApply={vi.fn()}
         />,
       );
@@ -83,6 +85,7 @@ describe("MentionMenu", () => {
           },
         }}
         selectedIndex={2}
+        listboxId="menu"
         onApply={vi.fn()}
       />,
     );
@@ -112,6 +115,7 @@ describe("MentionMenu", () => {
           },
         }}
         selectedIndex={selectedIndex}
+        listboxId="menu"
         onApply={vi.fn()}
       />
     );
@@ -122,5 +126,38 @@ describe("MentionMenu", () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     expect(scrollIntoView.mock.contexts[0]).toBe(screen.getByText("c.ts").closest("button"));
     scrollIntoView.mockRestore();
+  });
+
+  it("exposes rows as listbox options the editor can point at", () => {
+    const path = (name: string): ExperimentalComposerMentionSuggestion => ({
+      kind: "path",
+      key: name,
+      text: name,
+      mention: { kind: "path", source: "workspace", entryKind: "file", path: name, label: name },
+    });
+    const state: TypeaheadMenuState = {
+      trigger: "mention",
+      state: {
+        kind: "results",
+        refreshing: false,
+        groups: [{ key: "workspace", label: "Workspace", suggestions: [path("a"), path("b")] }],
+      },
+    };
+    render(<MentionMenu state={state} selectedIndex={1} listboxId="menu" onApply={vi.fn()} />);
+
+    const listbox = screen.getByRole("listbox", { name: "Mentions" });
+    expect(listbox.id).toBe("menu");
+    expect(screen.getByRole("group", { name: "Workspace" })).not.toBeNull();
+    const options = screen.getAllByRole("option");
+    expect(options.map((option) => option.id)).toEqual([
+      typeaheadOptionId("menu", 0),
+      typeaheadOptionId("menu", 1),
+    ]);
+    expect(options.map((option) => option.getAttribute("aria-selected"))).toEqual([
+      "false",
+      "true",
+    ]);
+    expect(options[0]!.className).toContain("pointer-coarse:min-h-11");
+    expect(typeaheadAnnouncement(state)).toBe("2 mentions");
   });
 });

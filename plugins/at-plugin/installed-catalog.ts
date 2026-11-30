@@ -34,6 +34,15 @@ function compareText(left: string, right: string): number {
   return folded(left).localeCompare(folded(right), "en");
 }
 
+/** Words of a display name, so "#git" finds "The Git Helper" ahead of an id or description hit. */
+function nameWords(name: string): string[] {
+  return name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+/**
+ * Lower is better. A visible name outranks the hidden id, and both outrank the
+ * description, so a row the user cannot see a reason for never takes a name match's slot.
+ */
 function matchTier(
   query: string,
   displayName: string,
@@ -41,14 +50,18 @@ function matchTier(
   description: string,
 ): number | null {
   const foldedQuery = folded(normalizeUntrustedText(query));
-  if (foldedQuery.length === 0) return 2;
+  if (foldedQuery.length === 0) return 0;
 
   const name = folded(displayName);
   const id = folded(pluginId);
-  const detail = folded(description);
-  if (name === foldedQuery || id === foldedQuery) return 0;
-  if ([name, id, detail].some((field) => field.startsWith(foldedQuery))) return 1;
-  if ([name, id, detail].some((field) => field.includes(foldedQuery))) return 2;
+  if (name === foldedQuery) return 0;
+  if (id === foldedQuery) return 1;
+  if (name.startsWith(foldedQuery)) return 2;
+  if (nameWords(name).some((word) => word.startsWith(foldedQuery))) return 3;
+  if (id.startsWith(foldedQuery)) return 4;
+  if (name.includes(foldedQuery)) return 5;
+  if (id.includes(foldedQuery)) return 6;
+  if (folded(description).includes(foldedQuery)) return 7;
   return null;
 }
 

@@ -535,7 +535,7 @@ function topLevelFact(element: HTMLElement): TopLevelFact {
 }
 
 function dropdownScopeKind(trigger: HTMLElement): ScopedKind {
-  if (trigger.matches('[data-app-composer] button[aria-label="Permission mode"]')) {
+  if (trigger.matches('[data-app-composer] button[aria-label^="Permission mode"]')) {
     return "permission";
   }
   return "generic";

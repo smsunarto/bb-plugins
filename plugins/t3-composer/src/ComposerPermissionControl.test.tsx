@@ -28,7 +28,7 @@ describe("PermissionPicker on a phone", () => {
 
   it("asks how the provider's actions are approved and marks the current mode", async () => {
     renderSheet();
-    fireEvent.click(screen.getByRole("button", { name: "Permission mode" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Permission mode: / }));
     const rows = await screen.findAllByRole("menuitemradio");
     expect(
       screen.getByRole("dialog", { name: "How should Claude Code actions be approved?" }),
@@ -38,14 +38,14 @@ describe("PermissionPicker on a phone", () => {
 
   it("applies the picked mode", async () => {
     const onChange = renderSheet();
-    fireEvent.click(screen.getByRole("button", { name: "Permission mode" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Permission mode: / }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /Approve for me/ }));
     expect(onChange).toHaveBeenCalledWith("auto");
   });
 
   it("shows each mode by name alone, and why a mode above the machine's limit is off", async () => {
     renderSheet({ value: "auto", options: permissionModeOptions(ALL, "auto") });
-    fireEvent.click(screen.getByRole("button", { name: "Permission mode" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Permission mode: / }));
     const rows = await screen.findAllByRole("menuitemradio");
     expect(rows.map((row) => row.textContent)).toEqual([
       "Accept Edits",
@@ -55,9 +55,9 @@ describe("PermissionPicker on a phone", () => {
     expect(rows[2]!.hasAttribute("disabled")).toBe(true);
   });
 
-  it("names only the mode in the trigger's tooltip", () => {
+  it("names the whole mode in the trigger's name and tooltip", () => {
     renderSheet({ value: "auto" });
-    const trigger = screen.getByRole("button", { name: "Permission mode" });
+    const trigger = screen.getByRole("button", { name: "Permission mode: Approve for me" });
     expect(trigger.querySelector("[title]")?.getAttribute("title")).toBe(
       "Permission mode: Approve for me",
     );
@@ -65,7 +65,7 @@ describe("PermissionPicker on a phone", () => {
 
   it("stays read-only until the machine's modes are known", () => {
     renderSheet({ options: null });
-    const trigger = screen.getByRole("button", { name: "Permission mode" });
+    const trigger = screen.getByRole("button", { name: /^Permission mode: / });
     expect(trigger.hasAttribute("disabled")).toBe(true);
     expect(trigger.textContent).toContain("Full Access");
   });

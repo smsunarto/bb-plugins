@@ -43,12 +43,18 @@ export function createTargetStore(db: Database, now: () => number = Date.now) {
     return row?.target ?? null;
   }
 
-  function cloudArmed(): boolean {
+  /** How long the armed intent has left, or null when it is not armed. */
+  function cloudIntentRemainingMs(): number | null {
     const row = selectIntent.get() as { armed_at: number } | undefined;
-    if (row === undefined) return false;
-    if (now() - row.armed_at < CLOUD_INTENT_TTL_MS) return true;
+    if (row === undefined) return null;
+    const remaining = row.armed_at + CLOUD_INTENT_TTL_MS - now();
+    if (remaining > 0) return remaining;
     deleteIntent.run();
-    return false;
+    return null;
+  }
+
+  function cloudArmed(): boolean {
+    return cloudIntentRemainingMs() !== null;
   }
 
   const claim = db.transaction((threadId: string): DevinTarget => {
@@ -63,6 +69,7 @@ export function createTargetStore(db: Database, now: () => number = Date.now) {
   return {
     target,
     cloudArmed,
+    cloudIntentRemainingMs,
     /** The thread's target, pinning it on first sight. */
     claim: (threadId: string): DevinTarget => claim(threadId),
     setCloudArmed(armed: boolean): void {

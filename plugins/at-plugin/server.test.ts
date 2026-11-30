@@ -82,8 +82,14 @@ describe("installed mentions", () => {
     if (!item) throw new Error("Missing item");
     plugins[0]!.name = "Renamed GitHub";
     expect((await provider.resolve(item.id)).context).toContain('Name: "Renamed GitHub"');
+    plugins[0]!.status = "error";
+    await expect(provider.resolve(item.id)).rejects.toThrow(
+      "Renamed GitHub is not running right now. Check it in Plugins settings, or remove #Renamed GitHub and send again.",
+    );
     plugins[0]!.enabled = false;
-    await expect(provider.resolve(item.id)).rejects.toThrow("not currently usable");
+    await expect(provider.resolve(item.id)).rejects.toThrow(
+      "Renamed GitHub is turned off. Turn it on in Plugins settings, or remove #Renamed GitHub and send again.",
+    );
     plugins.pop();
     await expect(provider.resolve(item.id)).rejects.toThrow("no longer installed");
   });

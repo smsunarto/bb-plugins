@@ -173,7 +173,7 @@ export function renderControl() {
 }
 
 export function trigger() {
-  return screen.getByRole("button", { name: "Permission mode" });
+  return screen.getByRole("button", { name: /^Permission mode: / });
 }
 
 export async function pick(name: RegExp) {
