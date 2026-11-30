@@ -1,11 +1,9 @@
-// Tests the @bb-plugins share-button kit file through kitchen-sink's synced copy;
-// the registry source imports by plugin-relative paths.
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
 const { act, cleanup, fireEvent, render, screen } = await import("@testing-library/react");
-const { ShareButton } = await import("../src/app/components/ui/share-button.tsx");
+const { ShareButton } = await import("../src/share-button.tsx");
 
 /** How long a share may stay pending before the button takes a tap again. */
 const PENDING_TIMEOUT_MS = 10_000;
