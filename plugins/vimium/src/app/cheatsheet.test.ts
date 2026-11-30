@@ -72,6 +72,9 @@ describe("shortcutLabel", () => {
     expect(shortcutLabel({ key: "k", mod: true }, false)).toBe("Ctrl+K");
     expect(shortcutLabel({ key: "e", alt: true, shift: true }, true)).toBe("Option+Shift+E");
     expect(shortcutLabel({ key: "F2" }, false)).toBe("F2");
+    // The force chord reads metaKey: Cmd on a Mac, Meta elsewhere.
+    expect(shortcutLabel({ key: "f", meta: true, shift: true }, true)).toBe("Cmd+Shift+F");
+    expect(shortcutLabel({ key: "f", meta: true, shift: true }, false)).toBe("Meta+Shift+F");
   });
 });
 

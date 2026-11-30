@@ -28,6 +28,31 @@ import {
 
 const CHEATSHEET_PATH = "cheatsheet";
 
+type ComposerSelection = NonNullable<ReturnType<typeof useComposer>["selection"]>;
+
+/** Where a new-thread composer's model catalog lives: its reused environment, host, or project. */
+function newThreadRouting(selection: ComposerSelection) {
+  const environment = selection.environment;
+  if (environment?.type === "reuse") return { environmentId: environment.environmentId };
+  if (environment?.type === "host" && environment.hostId)
+    return { hostId: environment.hostId, projectId: selection.projectId };
+  if (environment?.type === "provider" && environment.machine?.type === "existing")
+    return { hostId: environment.machine.hostId, projectId: selection.projectId };
+  return { projectId: selection.projectId };
+}
+
+/** True once the composer's selection moved on from the snapshot a shortcut started from. */
+function selectionChanged(current: ComposerSelection | null | undefined, from: ComposerSelection) {
+  return (
+    current?.providerId !== from.providerId ||
+    current?.model !== from.model ||
+    current?.reasoningLevel !== from.reasoningLevel ||
+    current?.serviceTier !== from.serviceTier ||
+    current?.projectId !== from.projectId ||
+    JSON.stringify(current?.environment) !== JSON.stringify(from.environment)
+  );
+}
+
 /** Opens destinations that have no link on screen, through bb's own navigation. */
 function NavigationBridge() {
   const navigate = useBbNavigate();
@@ -77,20 +102,13 @@ function NavigationBridge() {
         }, 15_000);
       });
       const apply = async () => {
-        const environment = selection.environment;
         const routing =
           scope.kind === "thread"
             ? {
                 environmentId:
                   (await sdk.threads.get({ threadId: scope.threadId })).environmentId ?? undefined,
               }
-            : environment?.type === "reuse"
-              ? { environmentId: environment.environmentId }
-              : environment?.type === "host" && environment.hostId
-                ? { hostId: environment.hostId, projectId: selection.projectId }
-                : environment?.type === "provider" && environment.machine?.type === "existing"
-                  ? { hostId: environment.machine.hostId, projectId: selection.projectId }
-                  : { projectId: selection.projectId };
+            : newThreadRouting(selection);
         if (controller.signal.aborted) return;
         const catalog = await sdk.providers.models({
           ...routing,
@@ -100,16 +118,7 @@ function NavigationBridge() {
         if (catalog.modelLoadError)
           throw new Error(catalog.modelLoadError.detail ?? "Could not load provider models");
         // Selection writes belong to the original visible composer and snapshot.
-        if (
-          controller.signal.aborted ||
-          composer.selection?.providerId !== selection.providerId ||
-          composer.selection?.model !== selection.model ||
-          composer.selection?.reasoningLevel !== selection.reasoningLevel ||
-          composer.selection?.serviceTier !== selection.serviceTier ||
-          composer.selection?.projectId !== selection.projectId ||
-          JSON.stringify(composer.selection?.environment) !== JSON.stringify(selection.environment)
-        )
-          return;
+        if (controller.signal.aborted || selectionChanged(composer.selection, selection)) return;
         const models =
           action === "provider"
             ? catalog.models

@@ -17,6 +17,11 @@ export type CheatsheetEntry =
       readonly action: string;
     }
   | {
+      /** A fixed chord, labelled for the platform: Cmd on a Mac, Meta elsewhere. */
+      readonly shortcut: PluginCommandShortcut;
+      readonly action: string;
+    }
+  | {
       /** A vimium bb command, whose keys come from Settings → Keyboard. */
       readonly command: VimiumCommand;
       readonly action: string;
@@ -63,7 +68,11 @@ export const CHEATSHEET: readonly CheatsheetSection[] = [
     note: "Every clickable element on screen gets a yellow label. Type it to click.",
     entries: [
       ...commandEntries("Link hints"),
-      { keys: ["Cmd+Shift+F"], action: "Show hints from anywhere, even the composer" },
+      // isForceChord in link-hints.ts reads metaKey, which is Cmd on a Mac.
+      {
+        shortcut: { key: "f", meta: true, shift: true },
+        action: "Show hints from anywhere, even the composer",
+      },
       { keys: ["Backspace"], action: "Drop the last typed letter" },
       { keys: ["Escape"], action: "Leave hint mode" },
     ],
@@ -109,7 +118,7 @@ export const CHEATSHEET: readonly CheatsheetSection[] = [
       ...(Object.entries(HINT_LABEL_ACTIONS) as [ReservedControlId, string][]).map(
         ([id, action]) => ({ keys: [reservedControl(id).char], action }),
       ),
-      { keys: ["1–0"], action: "Sidebar threads, top to bottom" },
+      { keys: ["1–0"], action: "Sidebar threads and subthreads, top to bottom" },
     ],
   },
   {

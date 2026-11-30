@@ -5,6 +5,9 @@
   pointer-events: none;
   position: fixed;
   z-index: 2147483647;
+  /* Read once per prompt to keep markers clear of the notch and home indicator. */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
 }
 
 /* Brand-Vimium badge, hence literal colors rather than theme tokens. */
@@ -27,6 +30,8 @@
   text-transform: uppercase;
 }
 
+/* The typed prefix drops out, so each marker shows only the keys still to press.
+   Dimming it on the yellow badge fell to ~2:1 and read as untyped. */
 .vimium-hint-typed {
-  color: #b8a25a;
+  display: none;
 }

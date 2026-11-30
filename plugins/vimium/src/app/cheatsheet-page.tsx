@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ReactElement } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactElement } from "react";
 import { experimental_usePluginId, useSdk } from "@get-bb/plugin-sdk/app";
 import {
   CHEATSHEET,
@@ -95,7 +95,13 @@ function Section({
 export function CheatsheetPage(): ReactElement {
   const pluginId = experimental_usePluginId();
   const overrides = useKeybindingOverrides();
+  // The page is opened from the keyboard, so it takes focus: Space, Page Down and the
+  // arrows then scroll it, as `j` and `k` do through Vimium's own scroll keys.
+  const scrollerRef = useRef<HTMLElement>(null);
+  useEffect(() => scrollerRef.current?.focus({ preventScroll: true }), []);
   const resolve = (entry: CheatsheetEntry): ResolvedEntry => {
+    if ("shortcut" in entry)
+      return { action: entry.action, keys: [shortcutLabel(entry.shortcut, PLATFORM === "mac")] };
     if (!("command" in entry)) return entry;
     if (overrides === null) return { action: entry.action, keys: null };
     const shortcut = boundShortcut(`plugin:${pluginId}/${entry.command.id}`, overrides, PLATFORM);
@@ -106,7 +112,14 @@ export function CheatsheetPage(): ReactElement {
   };
   return (
     // Under bb Monokai on a phone the page runs under the home indicator and pads its end by it.
-    <div className="@container h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] overflow-y-auto p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))] md:p-5 md:pb-[calc(1.25rem+var(--plugin-page-bottom-inset,0px))]">
+    <section
+      ref={scrollerRef}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scroll region must be focusable to scroll by keyboard
+      tabIndex={0}
+      aria-label="Vimium cheatsheet"
+      data-vimium-cheatsheet=""
+      className="@container outline-none h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] overflow-y-auto p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))] md:p-5 md:pb-[calc(1.25rem+var(--plugin-page-bottom-inset,0px))]"
+    >
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
         <p className="text-sm text-muted-foreground">
           Single keys work anywhere outside a text field. Inside one, every key is typing; press
@@ -118,6 +131,6 @@ export function CheatsheetPage(): ReactElement {
           ))}
         </div>
       </div>
-    </div>
+    </section>
   );
 }
