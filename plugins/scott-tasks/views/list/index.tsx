@@ -10,7 +10,7 @@ import {
 } from "react";
 import type { Label, Project, Task, TaskStatus, TaskThread } from "../../shared/contract.js";
 import { errorMessage } from "../../shared/errors.js";
-import { editTask, type TaskEdit } from "../../shell/collections.js";
+import { editTask, hasPendingWrites, type TaskEdit } from "../../shell/collections.js";
 import { useActiveThreads, useLabels, useProjects, useTasksRpc } from "../../shell/data.js";
 import type { TaskScope } from "../../shell/routes.js";
 import { useTasksUi } from "../../shell/ui-store.js";
@@ -61,7 +61,7 @@ import {
 } from "./lib.js";
 import { KeyColumnScope, TaskRow } from "./row.js";
 import { rowWindows, useRowWindowViewport } from "./row-window.js";
-import { BulkSelectionBar, hasPendingWrites, runBulkStatusUpdate } from "./bulk-status.js";
+import { BulkSelectionBar, runBulkStatusUpdate } from "./bulk-status.js";
 import { readRow, useListKeyboardNavigation, type PendingFocus } from "./keyboard.js";
 
 const NO_LABELS: readonly Label[] = [];

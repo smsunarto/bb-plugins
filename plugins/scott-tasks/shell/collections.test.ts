@@ -13,6 +13,7 @@ import { makeTask } from "../test-fixtures.js";
 import {
   ACTIVE_THREAD_STATUSES,
   attachmentCountsCollection,
+  changedSinceIntent,
   editTask,
   reconcileRememberedTaskRecords,
   rememberTaskRecords,
@@ -21,6 +22,7 @@ import {
   TaskGoneError,
   taskThreadsCollection,
   tasksCollection,
+  type TaskIntent,
   writeServerTask,
 } from "./collections.js";
 import { setTasksRpc, tasksQueryClient, type TasksRpc } from "./query.js";
@@ -310,5 +312,35 @@ describe("remembered task records", () => {
       [moved.id, "OTH-1"],
       [TASK.id, null],
     ]);
+  });
+});
+
+describe("a queued bulk intent", () => {
+  // A task this window never edited, so only its fields decide.
+  const base = makeTask({ id: "01HZZZZZZZZZZZZZZZZZZZZZT9", labelIds: ["L2"] });
+  const shown = { ...base, priority: "urgent" as const, labelIds: ["L2", "L1"] };
+  const intent: TaskIntent = {
+    shown,
+    base,
+    pending: [
+      { fields: { priority: "high" }, settled: Promise.resolve() },
+      { fields: { priority: "urgent", labelIds: ["L2", "L1"] }, settled: Promise.resolve() },
+    ],
+    edits: 0,
+  };
+
+  it("counts a remote change to a field that matches neither the shown row nor its base", () => {
+    expect(changedSinceIntent(intent, { ...shown, title: "Renamed elsewhere" })).toBe(true);
+    expect(changedSinceIntent(intent, { ...base, status: "in_progress" })).toBe(true);
+  });
+
+  it("accepts any outcome of the edits pending at the time", () => {
+    expect(changedSinceIntent(intent, shown)).toBe(false);
+    expect(changedSinceIntent(intent, base)).toBe(false);
+    // The first edit confirmed and the later one was refused.
+    expect(changedSinceIntent(intent, { ...base, priority: "high" })).toBe(false);
+    // The server sorts labels, and stamps a new version and position.
+    const confirmed = { ...shown, labelIds: ["L1", "L2"], position: 9, updatedAt: "2026-08-01" };
+    expect(changedSinceIntent(intent, confirmed)).toBe(false);
   });
 });

@@ -3,6 +3,7 @@ import { errorMessage } from "../../shared/errors.js";
 import {
   changedSinceIntent,
   editTask,
+  settlePendingEdits,
   taskIntent,
   tasksCollection,
   type TaskIntent,
@@ -20,8 +21,6 @@ import { STATUS_LABELS } from "./lib.js";
 
 const BULK_STATUS_CONCURRENCY = 4;
 
-export { hasPendingWrites } from "../../shell/collections.js";
-
 async function applyBulkTaskStatus(
   intent: TaskIntent,
   status: TaskStatus,
@@ -29,8 +28,15 @@ async function applyBulkTaskStatus(
 ): Promise<void> {
   const task = intent.shown;
   try {
+    // A pending edit already shows the target; write again only if the server refuses it.
+    if (task.status === status) {
+      await settlePendingEdits(intent);
+      if (tasksCollection.get(task.id)?.status === status) return;
+    }
     const latest = tasksCollection.get(task.id);
-    // Only an edit after the selection, here or remote, outranks the bulk intent.
+    // A change after the selection outranks the bulk intent: a later local edit, or a remote
+    // write the collection applied before this row's turn. Remote writes wait while any edit
+    // persists, so during a running bulk few arrive in time.
     if (latest && changedSinceIntent(intent, latest)) {
       onError(`${task.key}: Skipped because the task changed`);
       return;
@@ -48,10 +54,11 @@ export async function runBulkStatusUpdate(
   onError: (message: string) => void,
 ): Promise<void> {
   if (useTasksUi.getState().bulkStatusPending) return;
-  // What the user saw when choosing the status, earlier pending edits included.
+  // What the user saw when choosing the status, earlier pending edits included. A row whose
+  // pending edit shows the target stays queued in case the server refuses that edit.
   const queue = selectedTasks
     .map(taskIntent)
-    .filter((intent) => intent.shown.status !== status)
+    .filter((intent) => intent.shown.status !== status || intent.base.status !== status)
     .values();
   useTasksUi.setState({ bulkStatusPending: true });
   onClearSelection();

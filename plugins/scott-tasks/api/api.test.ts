@@ -1964,6 +1964,45 @@ describe("Tasks RPC domain API", () => {
     expect(store.tasks.getTaskByKey("OPS-2")?.id).toBe(fresh.id);
     await harness.dispose();
   });
+
+  it("flags project changes that delete or re-key tasks, and only those", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
+    const store = createStore(bb);
+    registerTasksApi(bb, store);
+    const project = store.tasks.createProject({ name: "Review", prefix: "REV", color: "blue" });
+    const other = store.tasks.createProject({ name: "Other", prefix: "OTH", color: "green" });
+    const task = store.tasks.createTask({ projectId: project.id, title: "Moved" });
+    const label = store.tasks.createLabel({ projectId: project.id, name: "L1", color: "#ef4444" });
+    const projectSignals = async (method: string, input: unknown) => {
+      const before = harness.realtimeSignals.length;
+      await harness.callRpc(method, input);
+      return harness.realtimeSignals
+        .slice(before)
+        .filter((signal) => signal.channel === "projects:changed")
+        .map((signal) => signal.payload);
+    };
+
+    // Label, colour, and folder edits rewrite no task's key.
+    await expect(
+      projectSignals("updateLabel", { labelId: label.id, color: "#3b82f6" }),
+    ).resolves.toEqual([{ projectId: project.id }]);
+    await expect(
+      projectSignals("updateProject", { projectId: project.id, color: "red" }),
+    ).resolves.toEqual([{ projectId: project.id }]);
+    await expect(projectSignals("createFolder", { name: "Folder" })).resolves.toEqual([
+      { projectId: null },
+    ]);
+
+    await expect(
+      projectSignals("moveTaskToProject", { taskId: task.id, projectId: other.id }),
+    ).resolves.toEqual([{ projectId: other.id, taskKeysChanged: true }]);
+    await expect(
+      projectSignals("renameProjectPrefix", { projectId: other.id, prefix: "NEW" }),
+    ).resolves.toEqual([{ projectId: other.id, taskKeysChanged: true }]);
+    await expect(
+      projectSignals("deleteProject", { projectId: other.id, force: true }),
+    ).resolves.toEqual([{ projectId: other.id, taskKeysChanged: true }]);
+  });
 });
 
 function taskWithThreads(store: ReturnType<typeof createStore>, threadIds: readonly string[]) {

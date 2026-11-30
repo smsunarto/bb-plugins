@@ -210,11 +210,6 @@ function versionOf(task: Pick<Task, "updatedAt"> | undefined): number {
   return Number.isNaN(version) ? Number.NEGATIVE_INFINITY : version;
 }
 
-/**
- * Write a task the server returned, unless the collection already holds a
- * newer version: a late realtime read or an out-of-order write response
- * never replaces what a later write or refresh delivered.
- */
 /** The newest version of a task the collection holds or has been written. */
 function knownVersion(taskId: string): number {
   return Math.max(
@@ -223,6 +218,11 @@ function knownVersion(taskId: string): number {
   );
 }
 
+/**
+ * Write a task the server returned, unless the collection already holds a
+ * newer version: a late realtime read or an out-of-order write response
+ * never replaces what a later write or refresh delivered.
+ */
 export async function writeServerTask(task: Task): Promise<void> {
   const known = knownVersion(task.id);
   const version = versionOf(task);
@@ -339,12 +339,31 @@ export function hasPendingWrites(task: Task): boolean {
 /** Per task, how many local edits this window started; a queued intent compares against it. */
 const localEdits = new Map<string, number>();
 
-export function localEditCount(taskId: string): number {
+function localEditCount(taskId: string): number {
   return localEdits.get(taskId) ?? 0;
 }
 
-function countLocalEdit(taskId: string): void {
+/** A local edit the server has not answered yet: the fields it set and its outcome. */
+interface PendingEdit {
+  fields: Partial<Task>;
+  settled: Promise<unknown>;
+}
+
+const pendingEdits = new Map<string, Set<PendingEdit>>();
+
+/** Count a local edit and keep its fields until the server confirms or refuses it. */
+function trackLocalEdit(taskId: string, fields: Partial<Task>, settled: Promise<unknown>): void {
   localEdits.set(taskId, localEditCount(taskId) + 1);
+  const edit: PendingEdit = { fields, settled };
+  const edits = pendingEdits.get(taskId) ?? new Set();
+  edits.add(edit);
+  pendingEdits.set(taskId, edits);
+  void settled
+    .catch(() => {})
+    .finally(() => {
+      edits.delete(edit);
+      if (edits.size === 0 && pendingEdits.get(taskId) === edits) pendingEdits.delete(taskId);
+    });
 }
 
 /** A queued bulk intent's view of one task when the user chose it. */
@@ -353,6 +372,8 @@ export interface TaskIntent {
   shown: Task;
   /** The server-confirmed row underneath those pending edits. */
   base: Task;
+  /** The edits pending at the time; any of them may confirm while a later one is refused. */
+  pending: readonly PendingEdit[];
   edits: number;
 }
 
@@ -361,27 +382,37 @@ export function taskIntent(task: Task): TaskIntent {
   return {
     shown,
     base: tasksCollection.base.get(task.id) ?? shown,
+    pending: [...(pendingEdits.get(task.id) ?? [])],
     edits: localEditCount(task.id),
   };
 }
 
+/** Wait until the edits pending at the intent have each confirmed or been refused. */
+export async function settlePendingEdits(intent: TaskIntent): Promise<void> {
+  await Promise.allSettled(intent.pending.map((edit) => edit.settled));
+}
+
 /**
  * Whether a task changed after the intent was taken: a later local edit, or
- * a field that matches neither the shown row nor its confirmed base. An edit
- * pending at the time may confirm or roll back without counting. The server
- * stamps `updatedAt`, re-derives `position`, and sorts `labelIds`, so those
- * do not count either.
+ * a field that matches none of the shown row, its confirmed base, and the
+ * edits pending at the time. Those pending edits may confirm or roll back in
+ * any combination without counting. The server stamps `updatedAt`,
+ * re-derives `position`, and sorts `labelIds`, so those do not count either.
  */
 export function changedSinceIntent(intent: TaskIntent, latest: Task): boolean {
   if (localEditCount(latest.id) !== intent.edits) return true;
-  return TASK_FIELDS.some(
-    (field) =>
-      !sameField(field, latest[field], intent.shown[field]) &&
-      !sameField(field, latest[field], intent.base[field]),
-  );
+  return TASK_FIELDS.some((field) => {
+    const value = latest[field];
+    if (sameField(field, value, intent.shown[field])) return false;
+    if (sameField(field, value, intent.base[field])) return false;
+    return !intent.pending.some(
+      ({ fields }) =>
+        field in fields && sameField(field, value, fields[field] as Task[typeof field]),
+    );
+  });
 }
 
-function sameField<Field extends (typeof TASK_FIELDS)[number]>(
+function sameField<Field extends TaskField>(
   field: Field,
   left: Task[Field],
   right: Task[Field],
@@ -394,28 +425,34 @@ function sameField<Field extends (typeof TASK_FIELDS)[number]>(
   return left === right;
 }
 
-const TASK_FIELDS = [
-  "id",
-  "projectId",
-  "number",
-  "key",
-  "title",
-  "description",
-  "status",
-  "priority",
-  "dueDate",
-  "parentTaskId",
-  "createdAt",
-  "labelIds",
-] as const satisfies readonly Exclude<keyof Task, "position" | "updatedAt">[];
+/** Every field a user or agent edits; a new Task field fails to compile until it is listed. */
+const COMPARED_TASK_FIELDS = {
+  id: true,
+  projectId: true,
+  number: true,
+  key: true,
+  title: true,
+  description: true,
+  status: true,
+  priority: true,
+  dueDate: true,
+  parentTaskId: true,
+  createdAt: true,
+  labelIds: true,
+} as const satisfies Record<Exclude<keyof Task, "position" | "updatedAt">, true>;
+
+type TaskField = keyof typeof COMPARED_TASK_FIELDS;
+
+const TASK_FIELDS = Object.keys(COMPARED_TASK_FIELDS) as TaskField[];
 
 export function editTask(taskId: string, edit: TaskEdit): Promise<unknown> {
   if (!tasksCollection.has(taskId)) return Promise.reject(new TaskGoneError());
-  countLocalEdit(taskId);
   const transaction = tasksCollection.update(taskId, (draft) => {
     Object.assign(draft, edit);
   });
-  return transaction.when("settled");
+  const settled = transaction.when("settled");
+  trackLocalEdit(taskId, edit, settled);
+  return settled;
 }
 
 export interface BoardMove {
@@ -433,9 +470,8 @@ function positionBetween(before: Task | undefined, after: Task | undefined, curr
 }
 
 /** A dropped card lands in its new column at once; the server's position replaces the estimate. */
-export const moveBoardTask = createOptimisticAction<BoardMove>({
+const boardMove = createOptimisticAction<BoardMove>({
   onMutate: (move) => {
-    countLocalEdit(move.taskId);
     const before = move.beforeTaskId ? tasksCollection.get(move.beforeTaskId) : undefined;
     const after = move.afterTaskId ? tasksCollection.get(move.afterTaskId) : undefined;
     tasksCollection.update(move.taskId, (draft) => {
@@ -449,6 +485,12 @@ export const moveBoardTask = createOptimisticAction<BoardMove>({
     await writeServerTask(result.task);
   },
 });
+
+export function moveBoardTask(move: BoardMove): ReturnType<typeof boardMove> {
+  const transaction = boardMove(move);
+  trackLocalEdit(move.taskId, { status: move.status }, transaction.when("settled"));
+  return transaction;
+}
 
 /** One row per requested task; the board joins these onto its cards. */
 export interface AttachmentCount {
