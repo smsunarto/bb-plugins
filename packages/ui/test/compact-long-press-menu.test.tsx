@@ -7,6 +7,7 @@ const { CompactLongPressMenu } = await import("../src/compact-long-press-menu");
 const { DropdownMenuItem } = await import("../src/dropdown-menu");
 const { CompactViewportOverrideProvider } = await import("../src/hooks/use-compact-viewport");
 const { Popover, PopoverContent, PopoverTrigger } = await import("../src/popover");
+const { Dialog, DialogContent, DialogTitle } = await import("../src/dialog");
 
 afterEach(() => {
   cleanup();
@@ -57,6 +58,57 @@ describe("CompactLongPressMenu", () => {
     );
     const drawer = openWithRightClick(screen.getByRole("button", { name: "star" }));
     expect(screen.getByRole("dialog", { name: "Sonnet 5.5" })).toBe(drawer);
+  });
+
+  test("opens a drawer the held finger cannot select, over a target that opts out too", () => {
+    // A hold opens the drawer under a finger still down; iOS's selection hold
+    // then lands on whatever is under it, and a selectable surface selects the
+    // whole page (BBP-226). bb's host CSS keeps inputs inside selectable.
+    jest.useFakeTimers();
+    renderInRow(
+      () => {},
+      () => {},
+    );
+    const target = screen.getByRole("button", { name: "star" });
+    expect(target.style.userSelect).toBe("none");
+    openWithRightClick(target);
+    for (const selector of [
+      "[data-persistent-drawer-backdrop]",
+      "[data-persistent-drawer-content]",
+    ]) {
+      const surface = document.querySelector<HTMLElement>(`${selector}[data-state="open"]`);
+      expect(surface?.classList.contains("select-none")).toBe(true);
+    }
+  });
+
+  test("leaves a compact dialog's panel selectable", () => {
+    jest.useFakeTimers();
+    render(
+      <CompactViewportOverrideProvider isCompactViewport>
+        <Dialog open>
+          <DialogContent>
+            <DialogTitle>Ship it?</DialogTitle>
+            <p>Text a reader may want to copy.</p>
+          </DialogContent>
+        </Dialog>
+      </CompactViewportOverrideProvider>,
+    );
+    settle();
+    const panel = document.querySelector<HTMLElement>(
+      '[data-persistent-drawer-content][data-state="open"]',
+    );
+    expect(panel).not.toBeNull();
+    expect(panel!.classList.contains("select-none")).toBe(false);
+    expect(panel!.querySelector(".select-none")).toBeNull();
+  });
+
+  test("leaves a disabled target's text selectable", () => {
+    render(
+      <CompactLongPressMenu label="Sonnet 5.5" disabled items={null}>
+        <button type="button">star</button>
+      </CompactLongPressMenu>,
+    );
+    expect(screen.getByRole("button", { name: "star" }).style.userSelect).toBe("");
   });
 
   test("stops only the keys a row acts on, so the rest reach the app's shortcuts", () => {

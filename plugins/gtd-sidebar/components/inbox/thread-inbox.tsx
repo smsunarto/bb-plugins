@@ -28,7 +28,6 @@ import { SlimRow } from "./slim-row";
 import { rowActionPlan, type ActiveThreadShelf, type RowCommand } from "./thread-actions";
 import { RowMenuArea, type RowMenuTarget } from "./row-menu";
 import { SwipeRowArea, useCloseOpenSwipeRow } from "./swipe-row";
-import { PullToRefreshSurface } from "./pull-to-refresh";
 import { useCollapsedThreads } from "../../hooks/use-collapsed-threads";
 import {
   useSidebarDrag,
@@ -164,7 +163,7 @@ function observeThreadScrollFade(end: HTMLDivElement | null) {
   resize.observe(end);
   // The rows and the clearance: it changes height when a row is added,
   // removed or resized, which moves the strip at an unchanged scrollTop.
-  const content = end.closest("[data-gtd-pull-content]");
+  const content = end.closest("[data-gtd-thread-content]");
   if (content) resize.observe(content);
   const intersection = new IntersectionObserver(schedule, {
     root: scroller,
@@ -249,7 +248,7 @@ function InboxList({
     searchQuery,
     captainIds,
   );
-  const refreshSidebarData = useSidebarRefresh(refetchCaptain, workerActivity.refresh);
+  useSidebarRefresh(refetchCaptain, workerActivity.refresh);
   const captainsAttention = useMemo(
     () => shelves.captains.reduce((sum, row) => sum + (needsYou[row.node.thread.id] ?? 0), 0),
     [shelves.captains, needsYou],
@@ -550,12 +549,7 @@ function InboxList({
             onBlur={focusedRow.onBlur}
             onScroll={isCompactViewport ? closeOpenSwipeRow : undefined}
           >
-            <PullToRefreshSurface
-              scrollRef={scrollRef}
-              enabled={isCompactViewport}
-              onRefresh={refreshSidebarData}
-              onPullStart={closeOpenSwipeRow}
-            >
+            <div data-gtd-thread-content="">
               <InboxContent
                 status={status}
                 ready={
@@ -588,7 +582,7 @@ function InboxList({
                   <div ref={observeThreadScrollFade} data-gtd-thread-scroll-end="" />
                 </div>
               ) : null}
-            </PullToRefreshSurface>
+            </div>
           </RowMenuArea>
           {isCompactViewport ? <NewThreadFab onPress={onNewThreadFab} /> : null}
         </div>

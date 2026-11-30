@@ -161,7 +161,7 @@ class SwipeRowController {
     };
   }
 
-  /** Settles every open or active row to closed (used by scroll, pull, cancel, disable). */
+  /** Settles every open or active row to closed (used by scroll, cancel, disable). */
   closeAll = (): void => {
     const activeId = this.active?.rowId ?? null;
     this.active = null;

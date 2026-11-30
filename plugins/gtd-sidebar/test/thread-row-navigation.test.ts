@@ -690,7 +690,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         if (target.matches('[data-gtd-thread-scroll="compact"]')) {
           refreshSize = () => this.notify([], this);
         }
-        if (target.matches("[data-gtd-pull-content]")) {
+        if (target.matches("[data-gtd-thread-content]")) {
           refreshContent = () => this.notify([], this);
         }
       }

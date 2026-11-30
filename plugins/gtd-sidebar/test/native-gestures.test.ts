@@ -121,8 +121,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     await import("@testing-library/react");
   const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
   installTestPluginRuntime();
-  const { createContext, createElement, useCallback, useContext, useMemo, useSyncExternalStore } =
-    await import("react");
+  const { createContext, createElement, useCallback, useContext, useMemo } = await import("react");
   const sdk = { ...(await import("@get-bb/plugin-sdk/app")) };
 
   interface HostCalls {
@@ -141,13 +140,6 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     calls: HostCalls;
     lifecycle: LifecycleApi;
     plugins?: readonly { id: string; enabled: boolean; status: string }[];
-    /** Captain's refetch never settles, as a TanStack refetch paused offline. */
-    captainRefetchHangs?: boolean;
-    rpcRefreshing?: {
-      current: boolean;
-      listeners: Set<() => void>;
-      set: (value: boolean) => void;
-    };
   }
 
   const HostContext = createContext<HostState | null>(null);
@@ -163,21 +155,10 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     experimental_useSidebarThreads: () => useHost().sidebar,
     experimental_useRpcRefresh: () => {
       const host = useHost();
-      const ctrl = host.rpcRefreshing;
-      const isRefreshing = useSyncExternalStore(
-        (listener) => {
-          if (ctrl === undefined) return () => {};
-          ctrl.listeners.add(listener);
-          return () => ctrl.listeners.delete(listener);
-        },
-        () => ctrl?.current ?? false,
-        () => false,
-      );
       return {
-        isRefreshing,
+        isRefreshing: false,
         refresh: () => {
           host.calls.rpcRefresh += 1;
-          if (ctrl !== undefined) ctrl.set(true);
         },
       };
     },
@@ -244,7 +225,6 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       );
       const refetch = useCallback(async () => {
         host.calls.captainRefetch += 1;
-        if (host.captainRefetchHangs) await new Promise<never>(() => {});
       }, [host]);
       return useMemo(
         () => ({ available, captainIds, needsYou: EMPTY_NEEDS_YOU, refetch }),
@@ -258,7 +238,6 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   const { IOS_LONG_PRESS_MS } = await import("../hooks/use-ios-long-press.ts");
   const { labelRevealDelayMs, SWIPE_LABEL_FADE_MS, SWIPE_SETTLE_MS } =
     await import("../lib/swipe-settle.ts");
-  const { SIDEBAR_REFRESH_MAX_WAIT_MS } = await import("../hooks/use-sidebar-refresh.ts");
 
   function makeThread(
     id: string,
@@ -758,8 +737,8 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     });
   });
 
-  describe("ThreadInbox pull-to-refresh and onResume (deduplicated)", () => {
-    it("refreshes gtd-sidebar RPCs, Captain, and hidden workers once on pull-to-refresh", async () => {
+  describe("ThreadInbox refresh: native shell resume only, no pull-to-refresh", () => {
+    it("leaves a downward drag at the top of the compact list to the platform", async () => {
       const bridge = installFakeBridge();
       const host = makeHost(
         [makeThread("t1")],
@@ -771,28 +750,28 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       ) as HTMLElement;
       assert.ok(scroller);
       scroller.scrollTop = 0;
-
-      // Wait for initial mount worker lookup to settle so we count only the refresh delta
       await waitFor(() => assert.ok(host.calls.workerListCalls > 0));
       const workersBefore = host.calls.workerListCalls;
 
+      let moveEvent!: Event;
       act(() => {
         dispatchTouch(scroller, "touchstart", 120, 40);
-        dispatchTouch(scroller, "touchmove", 120, 220);
+        moveEvent = dispatchTouch(scroller, "touchmove", 120, 220);
       });
-      assert.equal(scroller.getAttribute("data-gtd-pull-state"), "pulling");
-      assert.equal(scroller.getAttribute("data-gtd-pull-armed"), "true");
-      assert.ok(view.container.querySelector("[data-gtd-pull-indicator]"));
-      assert.deepEqual(bridge.posted, [{ type: "haptic", kind: "selection" }]);
-
+      // Nothing claims the drag: the platform's own overscroll runs.
+      assert.equal(moveEvent.defaultPrevented, false);
+      assert.equal(view.container.querySelector("[data-gtd-pull-indicator]"), null);
+      assert.equal(scroller.hasAttribute("data-gtd-pull-state"), false);
       act(() => {
         dispatchTouch(scroller, "touchend", 120, 220);
       });
-      await waitFor(() => {
-        assert.equal(host.calls.rpcRefresh, 1);
-        assert.equal(host.calls.captainRefetch, 1);
-        assert.ok(host.calls.workerListCalls > workersBefore);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 400));
       });
+      assert.equal(host.calls.rpcRefresh, 0);
+      assert.equal(host.calls.captainRefetch, 0);
+      assert.equal(host.calls.workerListCalls, workersBefore);
+      assert.deepEqual(bridge.posted, []);
     });
 
     it("refreshes once on native shell resume and cleans up on unmount", async () => {
@@ -824,124 +803,6 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       view.unmount();
       assert.equal(bridge.listenerCount(), 0);
     });
-
-    it("closes the pull spinner after 10s when Captain's refetch never settles (offline)", async () => {
-      const host = makeHost(
-        [makeThread("t1")],
-        [{ id: "captain", enabled: true, status: "running" }],
-      );
-      host.captainRefetchHangs = true;
-      const view = mountInbox(host, true);
-      const scroller = view.container.querySelector(
-        "[data-gtd-thread-scroll='compact']",
-      ) as HTMLElement;
-      scroller.scrollTop = 0;
-      await waitFor(() => assert.ok(host.calls.workerListCalls > 0));
-
-      jest.useFakeTimers();
-      try {
-        act(() => {
-          dispatchTouch(scroller, "touchstart", 120, 40);
-          dispatchTouch(scroller, "touchmove", 120, 220);
-          dispatchTouch(scroller, "touchend", 120, 220);
-        });
-        assert.equal(host.calls.captainRefetch, 1);
-        await act(async () => {
-          jest.advanceTimersByTime(SIDEBAR_REFRESH_MAX_WAIT_MS - 1);
-        });
-        assert.equal(scroller.getAttribute("data-gtd-pull-state"), "refreshing");
-        await act(async () => {
-          jest.advanceTimersByTime(1);
-        });
-        // The indicator's settle transition, then idle.
-        await act(async () => {
-          jest.runOnlyPendingTimers();
-        });
-        assert.equal(scroller.getAttribute("data-gtd-pull-state"), "idle");
-      } finally {
-        jest.useRealTimers();
-      }
-    });
-
-    it("closes the pull spinner after 10s when gtd-sidebar's own reads never land", async () => {
-      const listeners = new Set<() => void>();
-      const host = makeHost([makeThread("t1")]);
-      host.rpcRefreshing = {
-        current: false,
-        listeners,
-        set(value: boolean) {
-          this.current = value;
-          for (const listener of listeners) listener();
-        },
-      };
-      const view = mountInbox(host, true);
-      const scroller = view.container.querySelector(
-        "[data-gtd-thread-scroll='compact']",
-      ) as HTMLElement;
-      scroller.scrollTop = 0;
-
-      jest.useFakeTimers();
-      try {
-        act(() => {
-          dispatchTouch(scroller, "touchstart", 120, 40);
-          dispatchTouch(scroller, "touchmove", 120, 220);
-          dispatchTouch(scroller, "touchend", 120, 220);
-        });
-        assert.equal(host.rpcRefreshing.current, true);
-        await act(async () => {
-          jest.advanceTimersByTime(SIDEBAR_REFRESH_MAX_WAIT_MS - 1);
-        });
-        assert.equal(scroller.getAttribute("data-gtd-pull-state"), "refreshing");
-        await act(async () => {
-          jest.advanceTimersByTime(1);
-        });
-        await act(async () => {
-          jest.runOnlyPendingTimers();
-        });
-        assert.equal(scroller.getAttribute("data-gtd-pull-state"), "idle");
-        assert.equal(host.rpcRefreshing.current, true, "the read is still pending");
-      } finally {
-        jest.useRealTimers();
-      }
-    });
-
-    it("keeps the pull spinner open until rpcRefresh.isRefreshing settles past the 280ms dwell (L3)", async () => {
-      const listeners = new Set<() => void>();
-      const rpcRefreshing = {
-        current: false,
-        listeners,
-        set(value: boolean) {
-          this.current = value;
-          for (const listener of listeners) listener();
-        },
-      };
-      const host = makeHost([makeThread("t1")]);
-      host.rpcRefreshing = rpcRefreshing;
-      const view = mountInbox(host, true);
-      const scroller = view.container.querySelector(
-        "[data-gtd-thread-scroll='compact']",
-      ) as HTMLElement;
-      scroller.scrollTop = 0;
-
-      act(() => {
-        dispatchTouch(scroller, "touchstart", 120, 40);
-        dispatchTouch(scroller, "touchmove", 120, 220);
-        dispatchTouch(scroller, "touchend", 120, 220);
-      });
-      assert.equal(scroller.getAttribute("data-gtd-pull-state"), "refreshing");
-
-      // Past the 280ms minimum dwell, spinner MUST still be refreshing while isRefreshing is true
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 360));
-      });
-      assert.equal(scroller.getAttribute("data-gtd-pull-state"), "refreshing");
-
-      // Once gtd-sidebar's own RPC reads land (isRefreshing -> false), spinner settles to idle
-      act(() => {
-        rpcRefreshing.set(false);
-      });
-      await waitFor(() => assert.equal(scroller.getAttribute("data-gtd-pull-state"), "idle"));
-    });
   });
 
   describe("Project group actions on coarse touch vs narrow fine pointer", () => {
@@ -971,6 +832,9 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       const sheet = await screen.findByRole("dialog", { name: "Alpha project actions" });
       assert.equal(sheet.hasAttribute("data-persistent-drawer-content"), true);
       assert.ok(sheet.querySelector("[data-persistent-drawer-handle]"));
+      // The drawer opens under the finger still held on the header, where iOS's
+      // selection hold lands next, so the whole panel opts out of selection.
+      assert.ok(sheet.classList.contains("select-none"));
 
       // Kit DropdownMenu renders menuitem controls inside the drawer
       const moveDownItem = await within(sheet).findByRole("menuitem", { name: "Move down" });
