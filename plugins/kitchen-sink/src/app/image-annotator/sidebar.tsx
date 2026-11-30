@@ -3,7 +3,6 @@ import {
   useEffect,
   useId,
   useRef,
-  useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -32,6 +31,9 @@ import { fieldRequest, type EditInTextBox, type Editor } from "./use-editor.ts";
 const MAX_PROMPT_LENGTH = 4000;
 const PROMPT_CLASS =
   "max-h-40 min-h-16 resize-none [field-sizing:content] pointer-coarse:text-base";
+/** One line at rest, up to three as it fills, beside the bar's buttons. */
+const BARE_PROMPT_CLASS =
+  "max-h-24 min-h-11 resize-none py-2.5 [field-sizing:content] pointer-coarse:text-base";
 const PROMPT_PLACEHOLDER = "What should the agent do?";
 
 export function AnnotatorSidebar({
@@ -39,14 +41,11 @@ export function AnnotatorSidebar({
   prompt,
   onPromptChange,
   edit,
-  collapsible,
 }: {
   editor: Editor;
   prompt: string;
   onPromptChange: (value: string) => void;
   edit: EditInTextBox | null;
-  /** On a phone's sheet, the marks fold away under one row so the image keeps the screen. */
-  collapsible: boolean;
 }) {
   return (
     <aside
@@ -56,24 +55,31 @@ export function AnnotatorSidebar({
       <PromptField
         value={prompt}
         onChange={onPromptChange}
-        edit={
-          edit &&
-          ((opener) =>
-            edit(
-              {
-                label: "Prompt",
-                value: prompt,
-                maxLength: MAX_PROMPT_LENGTH,
-                placeholder: PROMPT_PLACEHOLDER,
-                save: onPromptChange,
-              },
-              opener,
-            ))
-        }
+        edit={promptEdit(edit, prompt, onPromptChange)}
       />
-      <Marks editor={editor} edit={edit} collapsible={collapsible} />
+      <Marks editor={editor} edit={edit} />
     </aside>
   );
+}
+
+/** On a phone, opens the text box for the prompt; null elsewhere. */
+export function promptEdit(
+  edit: EditInTextBox | null,
+  prompt: string,
+  onChange: (value: string) => void,
+): ((opener: HTMLElement) => void) | null {
+  if (!edit) return null;
+  return (opener) =>
+    edit(
+      {
+        label: "Prompt",
+        value: prompt,
+        maxLength: MAX_PROMPT_LENGTH,
+        placeholder: PROMPT_PLACEHOLDER,
+        save: onChange,
+      },
+      opener,
+    );
 }
 
 /** Rows for a field that grows with its text, for browsers without `field-sizing`. */
@@ -173,44 +179,50 @@ function ShapeField({
   );
 }
 
-function PromptField({
+/** The prompt's field; `bare` drops its visible label, for the phone's one-row bar. */
+export function PromptField({
   value,
   onChange,
   edit,
+  bare = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   /** On a phone, opens the text box for the prompt. */
   edit: ((opener: HTMLElement) => void) | null;
+  bare?: boolean;
 }) {
   const id = useId();
+  const label = bare ? { "aria-label": "Prompt" } : { id };
+  const field = edit ? (
+    <TapToEdit>
+      <Textarea
+        {...label}
+        value={value}
+        rows={bare ? 1 : rowsFor(value)}
+        placeholder={PROMPT_PLACEHOLDER}
+        className={cn(bare ? BARE_PROMPT_CLASS : PROMPT_CLASS, TAP_TO_EDIT)}
+        {...textBoxProps(edit)}
+      />
+    </TapToEdit>
+  ) : (
+    <Textarea
+      {...label}
+      value={value}
+      rows={bare ? 1 : rowsFor(value)}
+      maxLength={MAX_PROMPT_LENGTH}
+      placeholder={PROMPT_PLACEHOLDER}
+      className={bare ? BARE_PROMPT_CLASS : PROMPT_CLASS}
+      onChange={(event) => onChange(event.currentTarget.value)}
+    />
+  );
+  if (bare) return field;
   return (
     <Field className="gap-1.5">
       <FieldLabel htmlFor={id} className="text-xs text-muted-foreground">
         Prompt
       </FieldLabel>
-      {edit ? (
-        <TapToEdit>
-          <Textarea
-            id={id}
-            value={value}
-            rows={rowsFor(value)}
-            placeholder={PROMPT_PLACEHOLDER}
-            className={cn(PROMPT_CLASS, TAP_TO_EDIT)}
-            {...textBoxProps(edit)}
-          />
-        </TapToEdit>
-      ) : (
-        <Textarea
-          id={id}
-          value={value}
-          rows={rowsFor(value)}
-          maxLength={MAX_PROMPT_LENGTH}
-          placeholder={PROMPT_PLACEHOLDER}
-          className={PROMPT_CLASS}
-          onChange={(event) => onChange(event.currentTarget.value)}
-        />
-      )}
+      {field}
     </Field>
   );
 }
@@ -220,67 +232,39 @@ function PromptField({
  * name to select it by. So each mark can be found, selected, edited and deleted without the image;
  * the canvas keys then move and resize the one selected.
  */
-function Marks({
-  editor,
-  edit,
-  collapsible,
-}: {
-  editor: Editor;
-  edit: EditInTextBox | null;
-  collapsible: boolean;
-}) {
+function Marks({ editor, edit }: { editor: Editor; edit: EditInTextBox | null }) {
   const coarse = usePointerCoarse();
-  const [open, setOpen] = useState(false);
-  const listId = useId();
   const { shapes } = editor;
   const labels = markLabels(shapes);
   const numbers = pinNumbers(shapes);
-  const shown = !collapsible || open;
   return (
     <section aria-label="Marks" className="flex flex-col gap-1.5">
-      {collapsible ? (
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={listId}
-          onClick={() => setOpen((value) => !value)}
-          className="-mx-3 flex min-h-11 items-center gap-2 px-3 text-left text-xs font-medium text-muted-foreground"
-        >
-          <Icon name={open ? "ChevronDown" : "ChevronRight"} className="size-4" aria-hidden />
-          Marks{shapes.length ? ` (${shapes.length})` : ""}
-        </button>
+      <h3 className="m-0 text-xs font-medium text-muted-foreground">Marks</h3>
+      {shapes.length === 0 ? (
+        <p className="m-0 text-sm text-muted-foreground">
+          {coarse
+            ? "Choose a tool, then tap the image. Pinch to zoom in."
+            : "Choose a tool, then click the image, or focus the image and press Enter."}
+        </p>
       ) : (
-        <h3 className="m-0 text-xs font-medium text-muted-foreground">Marks</h3>
+        <ol className="m-0 flex list-none flex-col gap-2 p-0">
+          {shapes.map((shape) => (
+            <MarkRow
+              key={shape.id}
+              editor={editor}
+              shape={shape}
+              label={labels.get(shape.id) ?? ""}
+              number={numbers.get(shape.id) ?? 0}
+              selected={shape.id === editor.selected?.id}
+              edit={edit}
+            />
+          ))}
+        </ol>
       )}
-      {shown ? (
-        <div id={listId} className="flex flex-col gap-1.5">
-          {shapes.length === 0 ? (
-            <p className="m-0 text-sm text-muted-foreground">
-              {coarse
-                ? "Choose a tool, then tap the image. Pinch to zoom in."
-                : "Choose a tool, then click the image, or focus the image and press Enter."}
-            </p>
-          ) : (
-            <ol className="m-0 flex list-none flex-col gap-2 p-0">
-              {shapes.map((shape) => (
-                <MarkRow
-                  key={shape.id}
-                  editor={editor}
-                  shape={shape}
-                  label={labels.get(shape.id) ?? ""}
-                  number={numbers.get(shape.id) ?? 0}
-                  selected={shape.id === editor.selected?.id}
-                  edit={edit}
-                />
-              ))}
-            </ol>
-          )}
-          {editor.pinCount >= MAX_PINS ? (
-            <p className="m-0 text-xs text-muted-foreground">
-              That's the most comments one image can carry ({MAX_PINS}).
-            </p>
-          ) : null}
-        </div>
+      {editor.pinCount >= MAX_PINS ? (
+        <p className="m-0 text-xs text-muted-foreground">
+          That's the most comments one image can carry ({MAX_PINS}).
+        </p>
       ) : null}
     </section>
   );

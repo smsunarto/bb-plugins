@@ -546,7 +546,7 @@ export default memo(function Stage({
       next = {
         kind: "gesture",
         pointerId: event.pointerId,
-        value: { kind: "move", id: hit, start, by: { x: 0, y: 0 } },
+        value: { kind: "move", id: hit, start, by: { x: 0, y: 0 }, reopen: hit === selectedId },
       };
     } else if (tool === "select") {
       onIntent({ type: "select", id: null });

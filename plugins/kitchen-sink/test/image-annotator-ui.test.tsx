@@ -233,11 +233,6 @@ function seedThreadPage() {
   window.history.pushState({ key: "thread", idx: 1 }, "", "/thread");
 }
 const tool = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-/** On a phone, opens the marks list the sheet folds away. */
-function showMarks() {
-  const toggle = screen.queryByRole("button", { name: /^Marks/, expanded: false });
-  if (toggle) fireEvent.click(toggle);
-}
 /**
  * Checks focus is on `element`. A failed `expect` prints the elements it compares, and from them
  * the editor's whole canvas scene, which takes seconds per failed poll; this prints a name instead.
@@ -466,20 +461,32 @@ test("on a phone the text box shows the image around its mark, with Done by the 
   expect(textBox()!.querySelector("canvas")).toBeNull();
 });
 
-test("on a phone the sheet folds the marks away under one row", async () => {
+test("on a phone the editor is one-row bars around the image, with no labels", async () => {
   coarse = true;
   render();
   const stage = await openImage();
+  // The colours fold into one button, so the toolbar keeps to one row.
+  expect(screen.queryByRole("radio", { name: "Red" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Colour: Red" }));
+  fireEvent.click(await screen.findByRole("radio", { name: "Yellow" }));
+  expect(await screen.findByRole("button", { name: "Colour: Yellow" })).toBeTruthy();
   tool("Numbered comment");
   await press(stage, { x: 20, y: 20 });
   done();
-  const toggle = screen.getByRole("button", { name: "Marks (1)" });
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.queryByRole("textbox", { name: "Comment 1" })).toBeNull();
-  // The prompt stays in view however many marks there are.
+  // The prompt is named but shows no label; no mark list or target line takes the screen.
   expect(screen.getByRole("textbox", { name: "Prompt" })).toBeTruthy();
-  fireEvent.click(toggle);
-  expect(screen.getByRole("textbox", { name: "Comment 1" })).toBeTruthy();
+  expect(screen.queryByText("Prompt")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Marks" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Comment 1" })).toBeNull();
+  expect(screen.queryByText("To")).toBeNull();
+  // With no list, a tap on the selected pin opens its comment.
+  tool("Select and move");
+  await press(stage, { x: 20, y: 20 });
+  expect(await screen.findByRole("dialog", { name: "Edit Comment 1" })).toBeTruthy();
+  done();
+  // Cancel is one icon until it would discard; then it names itself.
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
 });
 
 test("Cancel discards without writing anything", async () => {
@@ -808,8 +815,10 @@ test("marks draw rectangles, then text, then pins, over every grab area", async 
   expect(kinds).toEqual(["rect", "text", "pin"]);
 });
 
-test("on a phone, a new pin opens the text box; Done saves the comment as one step", async () => {
+test("on a touch tablet, a new pin opens the text box; Done saves the comment as one step", async () => {
   coarse = true;
+  // A tablet's panel lists the marks; a phone has only the prompt bar.
+  wide = true;
   render();
   const stage = await openImage();
   tool("Numbered comment");
@@ -836,7 +845,6 @@ test("on a phone, a new pin opens the text box; Done saves the comment as one st
     focus.restore();
   }
   expect(textBox()).toBeNull();
-  showMarks();
   const comment = screen.getByRole("textbox", { name: "Comment 1" });
   expect(comment).toHaveProperty("value", "Button is cut off");
   // The sheet's field only shows the text, so no keyboard rises over the image.
@@ -857,8 +865,10 @@ test("on a phone, a new pin opens the text box; Done saves the comment as one st
   expect(marks()).toHaveLength(1);
 });
 
-test("on a phone, tapping a field opens it; Cancel, Escape and back discard only that edit", async () => {
+test("on a touch tablet, tapping a field opens it; Cancel, Escape and back discard only that edit", async () => {
   coarse = true;
+  // A tablet's panel lists the marks; a phone has only the prompt bar.
+  wide = true;
   render();
   const stage = await openImage();
   tool("Numbered comment");
@@ -866,7 +876,6 @@ test("on a phone, tapping a field opens it; Cancel, Escape and back discard only
   const first = await screen.findByRole("dialog", { name: "Edit Comment 1" });
   fireEvent.change(first.querySelector("textarea")!, { target: { value: "Kept" } });
   fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
-  showMarks();
   const comment = screen.getByRole("textbox", { name: "Comment 1" });
 
   const discardWith = async (discard: () => void) => {
@@ -944,7 +953,6 @@ test("with a mouse, fields stay editable in place and no text box opens", async 
   const stage = await openImage();
   tool("Numbered comment");
   await press(stage, { x: 20, y: 20 });
-  showMarks();
   const comment = screen.getByRole("textbox", { name: "Comment 1" });
   expect(comment).toHaveProperty("readOnly", false);
   fireEvent.click(comment);
@@ -1028,15 +1036,16 @@ test("the back an editor gives as it closes can't close the next one", async () 
   expect(annotateRequest()).toBe(next);
 });
 
-test("on a phone, fields say they open the editor, and open from the keyboard too", async () => {
+test("on a touch tablet, fields say they open the editor, and open from the keyboard too", async () => {
   coarse = true;
+  // A tablet's panel lists the marks; a phone has only the prompt bar.
+  wide = true;
   render();
   const stage = await openImage();
   tool("Numbered comment");
   await press(stage, { x: 20, y: 20 });
   expect(within(textBox()!).getByRole("textbox")).toHaveProperty("maxLength", 500);
   done();
-  showMarks();
   const comment = screen.getByRole("textbox", { name: "Comment 1" });
   const prompt = screen.getByRole("textbox", { name: "Prompt" });
   for (const field of [comment, prompt]) {

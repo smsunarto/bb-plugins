@@ -1,5 +1,5 @@
 import { experimental_ShortcutHint as ShortcutHint } from "@get-bb/plugin-sdk/app";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Separator } from "@bb-plugins/ui/separator";
@@ -67,14 +67,35 @@ const UNDO = shortcut("Z", { mod: true });
 const REDO = shortcut("Z", { mod: true, shift: true });
 const DELETE = { ariaKeyshortcuts: "Delete", label: APPLE ? "⌫" : "Del" };
 
-export function Toolbar({ editor }: { editor: Editor }) {
+export function Toolbar({
+  editor,
+  compact = false,
+}: {
+  editor: Editor;
+  /** One row on a phone: the colours fold into one button. */
+  compact?: boolean;
+}) {
   const { tool, setTool, history, edit, selected, remove, color, recolor } = editor;
+  const shown = selected?.color ?? color;
+  const [picking, setPicking] = useState(false);
+  const colourButton = useRef<HTMLButtonElement>(null);
+  if (compact && picking)
+    return (
+      <ColourRow
+        color={shown}
+        onDone={(next) => {
+          if (next) recolor(next);
+          setPicking(false);
+          requestAnimationFrame(() => colourButton.current?.focus());
+        }}
+      />
+    );
   return (
     <TooltipProvider delayDuration={400}>
       <div
         role="toolbar"
         aria-label="Annotation tools"
-        className="flex min-w-0 flex-wrap items-center justify-center gap-1"
+        className="flex min-w-0 flex-wrap items-center justify-center gap-1 pointer-coarse:gap-0"
       >
         {TOOLS.map((entry) => (
           <ToolButton
@@ -87,6 +108,19 @@ export function Toolbar({ editor }: { editor: Editor }) {
             {entry.glyph}
           </ToolButton>
         ))}
+        {compact ? (
+          <ToolButton
+            ref={colourButton}
+            label={`Colour: ${COLOR_LABEL[shown]}`}
+            onClick={() => setPicking(true)}
+          >
+            <span
+              aria-hidden
+              className="size-5 rounded-full border border-border"
+              style={{ background: COLOR_HEX[shown] }}
+            />
+          </ToolButton>
+        ) : null}
         <Separator orientation="vertical" className="mx-1 h-6" />
         <ToolButton
           label="Undo"
@@ -112,7 +146,7 @@ export function Toolbar({ editor }: { editor: Editor }) {
         >
           <Icon name="Trash2" aria-hidden />
         </ToolButton>
-        <Swatches color={selected?.color ?? color} onColor={recolor} />
+        {compact ? null : <Swatches color={shown} onColor={recolor} />}
       </div>
     </TooltipProvider>
   );
@@ -120,6 +154,7 @@ export function Toolbar({ editor }: { editor: Editor }) {
 
 /** An icon button with its name and shortcut in a tooltip; 36px with a mouse, 44px on touch. */
 function ToolButton({
+  ref,
   label,
   hint,
   pressed,
@@ -127,8 +162,9 @@ function ToolButton({
   onClick,
   children,
 }: {
+  ref?: Ref<HTMLButtonElement>;
   label: string;
-  hint: { ariaKeyshortcuts: string; label: string };
+  hint?: { ariaKeyshortcuts: string; label: string };
   pressed?: boolean;
   disabled?: boolean;
   onClick: () => void;
@@ -145,7 +181,8 @@ function ToolButton({
           className="pointer-coarse:size-11"
           aria-label={label}
           aria-pressed={pressed}
-          aria-keyshortcuts={hint.ariaKeyshortcuts}
+          ref={ref}
+          aria-keyshortcuts={hint?.ariaKeyshortcuts}
           disabled={disabled}
           onClick={onClick}
         >
@@ -153,14 +190,57 @@ function ToolButton({
         </Button>
       </TooltipTrigger>
       <TooltipContent>
-        {label} <ShortcutHint shortcut={hint} />
+        {label} {hint ? <ShortcutHint shortcut={hint} /> : null}
       </TooltipContent>
     </Tooltip>
   );
 }
 
+/**
+ * A phone's colour picker: the toolbar's row turns into the colours, so it stays one row and no
+ * sheet covers the image. A pick, Back or Escape turns it back.
+ */
+function ColourRow({ color, onDone }: { color: ColorId; onDone: (color: ColorId | null) => void }) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => row.current?.querySelector<HTMLInputElement>("input:checked")?.focus(), []);
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    event.preventDefault();
+    onDone(null);
+  };
+  return (
+    <div ref={row} className="flex min-w-0 items-center justify-center gap-1 pointer-coarse:gap-0">
+      <Button
+        variant="ghost"
+        tone="muted"
+        size="icon"
+        className="pointer-coarse:size-11"
+        aria-label="Back to tools"
+        onClick={() => onDone(null)}
+        onKeyDown={onKeyDown}
+      >
+        <Icon name="ArrowLeft" aria-hidden />
+      </Button>
+      <Separator orientation="vertical" className="mx-1 h-6" />
+      <Swatches color={color} onColor={onDone} onTap={onDone} onKeyDown={onKeyDown} />
+    </div>
+  );
+}
+
 /** The colour of the selected mark, or of new marks when nothing is selected. */
-function Swatches({ color, onColor }: { color: ColorId; onColor: (color: ColorId) => void }) {
+function Swatches({
+  color,
+  onColor,
+  onTap,
+  onKeyDown,
+}: {
+  color: ColorId;
+  onColor: (color: ColorId) => void;
+  /** Every tap, on the colour already chosen too, which changes nothing and fires no change. */
+  onTap?: (color: ColorId) => void;
+  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
+}) {
   return (
     <fieldset className="m-0 flex min-w-0 items-center gap-1 border-0 p-0">
       <legend className="sr-only">Colour</legend>
@@ -174,7 +254,9 @@ function Swatches({ color, onColor }: { color: ColorId; onColor: (color: ColorId
             name="annotation-colour"
             value={id}
             checked={color === id}
-            onChange={() => onColor(id)}
+            onChange={() => (onTap ? undefined : onColor(id))}
+            onClick={onTap && (() => onTap(id))}
+            onKeyDown={onKeyDown}
             aria-label={COLOR_LABEL[id]}
             className="peer sr-only"
           />

@@ -40,7 +40,7 @@ import {
 } from "./request.ts";
 import { canvasMeasure } from "./raster.ts";
 import { sendAnnotation } from "./send.ts";
-import { AnnotatorSidebar } from "./sidebar.tsx";
+import { AnnotatorSidebar, PromptField, promptEdit } from "./sidebar.tsx";
 import { MarkPreview } from "./MarkPreview.tsx";
 import { handleEditorBack, TextBox, type TextBoxRequest } from "./TextBox.tsx";
 import { Toolbar } from "./toolbar.tsx";
@@ -220,32 +220,40 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
   };
 
   const ready = loaded.state === "ready";
-  const footer = (
-    <PanelFooter
-      warnedBy={keys.warnedBy}
-      target={target}
-      sending={sending !== null}
-      canSend={ready && target !== null && sending === null}
-      // Like Escape and back, Cancel asks once before it throws work away.
-      onCancel={() => keys.onCancel() || closeAnnotator(request.id)}
-      onSend={() => void send()}
-    />
-  );
+  /** A phone's stacked editor: one-row toolbar and prompt bar, and no panel labels or mark list. */
+  const compact = phone && !floating;
+  const actions: Actions = {
+    warnedBy: keys.warnedBy,
+    target,
+    sending: sending !== null,
+    canSend: ready && target !== null && sending === null,
+    // Like Escape and back, Cancel asks once before it throws work away.
+    onCancel: () => keys.onCancel() || closeAnnotator(request.id),
+    onSend: () => void send(),
+  };
   const layout: LayoutProps = {
     setFrame,
     fit,
     stage: <StageArea loaded={loaded} alt={request.alt} editor={editor} fit={fit} />,
-    toolbar: <Toolbar editor={editor} />,
-    panel: (
+    toolbar: <Toolbar editor={editor} compact={compact} />,
+    panel: compact ? (
+      <PromptBar actions={actions}>
+        <PromptField
+          bare
+          value={prompt}
+          onChange={setPrompt}
+          edit={promptEdit(textBox.edit, prompt, setPrompt)}
+        />
+      </PromptBar>
+    ) : (
       <>
         <AnnotatorSidebar
           editor={editor}
           prompt={prompt}
           onPromptChange={setPrompt}
           edit={textBox.edit}
-          collapsible={phone && !floating}
         />
-        {footer}
+        <PanelFooter actions={actions} />
       </>
     ),
   };
@@ -295,7 +303,11 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
             inert={textBox.open || undefined}
             className={cn("size-full", textBox.shielded && "pointer-events-none")}
           >
-            {floating ? <FloatingLayout {...layout} area={area} /> : <StackedLayout {...layout} />}
+            {floating ? (
+              <FloatingLayout {...layout} area={area} />
+            ) : (
+              <StackedLayout {...layout} area={area} />
+            )}
           </div>
           {textBox.request ? (
             <MarkTextBox
@@ -386,38 +398,60 @@ function FloatingLayout({
   );
 }
 
-/** A phone's or narrow window's layout: toolbar on top, the image, then the panel as a sheet. */
-function StackedLayout({ setFrame, fit, stage, toolbar, panel }: LayoutProps) {
+/**
+ * A phone's or narrow window's layout: toolbar, image, then the panel. The toolbar and panel sit in
+ * flow, so a wrapped toolbar still leaves the image its room, and are drawn moved in to hug the
+ * image card: the dimmed app shows around the group, not between its parts.
+ */
+function StackedLayout({
+  setFrame,
+  area,
+  fit,
+  stage,
+  toolbar,
+  panel,
+}: LayoutProps & { area: Size | null }) {
+  const slack = area && fit ? Math.max(0, (area.height - fit.height) / 2) : 0;
   return (
     <div className="flex size-full flex-col gap-2 pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.5rem,env(safe-area-inset-left))]">
-      <div className={cn(CARD, "max-w-full shrink-0 self-center p-1")}>{toolbar}</div>
+      <div
+        className={cn(CARD, "max-w-full shrink-0 self-center p-1 pointer-coarse:p-0.5")}
+        style={{ transform: `translateY(${slack}px)` }}
+      >
+        {toolbar}
+      </div>
       <div
         ref={setFrame}
         className="flex min-h-16 min-w-0 flex-1 items-center justify-center p-[7px]"
       >
         <ImageBox fit={fit} stage={stage} />
       </div>
-      <div className={cn(CARD, "flex max-h-[45%] shrink-0 flex-col overflow-hidden")}>{panel}</div>
+      <div
+        className={cn(
+          CARD,
+          "flex max-h-[45%] w-full max-w-md shrink-0 flex-col self-center overflow-hidden",
+        )}
+        style={{ transform: `translateY(${-slack}px)` }}
+      >
+        {panel}
+      </div>
     </div>
   );
 }
 
-/** Where the image goes, and the buttons that send or discard it. */
-function PanelFooter({
-  warnedBy,
-  target,
-  sending,
-  canSend,
-  onCancel,
-  onSend,
-}: {
+/** What the panel's buttons show and do. */
+interface Actions {
   warnedBy: DiscardBy | null;
   target: ThreadComposer | null;
   sending: boolean;
   canSend: boolean;
   onCancel: () => void;
   onSend: () => void;
-}) {
+}
+
+/** Where the image goes, and the buttons that send or discard it. */
+function PanelFooter({ actions }: { actions: Actions }) {
+  const { warnedBy, target, sending, canSend, onCancel, onSend } = actions;
   return (
     <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
       {warnedBy ? <DiscardWarning by={warnedBy} /> : null}
@@ -434,6 +468,50 @@ function PanelFooter({
         <Button className="flex-1 pointer-coarse:h-11" disabled={!canSend} onClick={onSend}>
           {sending ? <Spinner /> : null}
           {sending ? "Adding…" : "Add to composer"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A phone's panel: Cancel, the prompt and Add in one row, as bb's own composer, so the image keeps
+ * the screen. Only a discard warning or a missing thread adds a line.
+ */
+function PromptBar({ actions, children }: { actions: Actions; children: ReactNode }) {
+  const { warnedBy, target, sending, canSend, onCancel, onSend } = actions;
+  return (
+    <div className="flex flex-col gap-2 p-1.5">
+      {warnedBy ? (
+        <div className="px-1.5 pt-1">
+          <DiscardWarning by={warnedBy} />
+        </div>
+      ) : null}
+      {target ? null : (
+        <div className="px-1.5 pt-1">
+          <TargetLine target={null} />
+        </div>
+      )}
+      <div className="flex items-end gap-1.5">
+        <Button
+          // Quiet beside Add, the one filled action; red, and named, once it would discard.
+          variant={warnedBy ? "destructive" : "ghost"}
+          size={warnedBy ? "default" : "icon"}
+          className={cn("h-11 shrink-0", warnedBy ? "px-4" : "w-11")}
+          aria-label={warnedBy ? undefined : "Cancel"}
+          onClick={onCancel}
+        >
+          {warnedBy ? "Discard" : <Icon name="X" aria-hidden />}
+        </Button>
+        <div className="min-w-0 flex-1">{children}</div>
+        <Button
+          size="icon"
+          className="size-11 shrink-0"
+          aria-label={sending ? "Adding to composer" : "Add to composer"}
+          disabled={!canSend}
+          onClick={onSend}
+        >
+          {sending ? <Spinner /> : <Icon name="ArrowUp" aria-hidden />}
         </Button>
       </div>
     </div>

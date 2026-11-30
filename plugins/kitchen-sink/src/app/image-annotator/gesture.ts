@@ -11,6 +11,8 @@ export type Tool = "select" | "rect" | "text" | "pin";
 /** What a finished gesture asks the editor to do; the stage keeps no document state. */
 export type StageIntent =
   | { readonly type: "select"; readonly id: string | null }
+  /** A tap on a mark already selected: edit its text or comment. */
+  | { readonly type: "open"; readonly id: string }
   | {
       readonly type: "move";
       readonly id: string;
@@ -45,7 +47,14 @@ export function shapeFor(
 
 export type Gesture =
   | { readonly kind: "draw"; readonly start: Point; readonly current: Point }
-  | { readonly kind: "move"; readonly id: string; readonly start: Point; readonly by: Point }
+  | {
+      readonly kind: "move";
+      readonly id: string;
+      readonly start: Point;
+      readonly by: Point;
+      /** The mark was selected before this press, so a tap opens it. */
+      readonly reopen?: boolean;
+    }
   | { readonly kind: "tap"; readonly start: Point; readonly current: Point };
 
 /** The user's gesture as the editor applies it: drag past the threshold to draw or move. */
@@ -55,7 +64,8 @@ export function finishGesture(gesture: Gesture, tool: Tool, minDrag: number): St
   const dragged = Math.hypot(dx, dy) >= minDrag;
   switch (gesture.kind) {
     case "move":
-      return dragged ? { type: "move", id: gesture.id, by: gesture.by } : null;
+      if (dragged) return { type: "move", id: gesture.id, by: gesture.by };
+      return gesture.reopen ? { type: "open", id: gesture.id } : null;
     case "draw":
       return dragged ? { type: "rect", from: gesture.start, to: gesture.current } : null;
     case "tap":

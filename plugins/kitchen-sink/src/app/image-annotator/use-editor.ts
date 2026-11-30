@@ -167,6 +167,8 @@ export function useEditor(image: Size | null) {
       flush();
       const { image: size, color: ink, pinCount: pins } = latest.current;
       if (intent.type === "select") return select(intent.id);
+      // The mark's field takes focus, as for a mark just placed; on a phone, its text box opens.
+      if (intent.type === "open") return setFresh(intent.id);
       if (!size) return;
       if (intent.type === "place" && intent.kind === "pin" && pins >= MAX_PINS) return;
       if (intent.type === "move" || intent.type === "resize") {
