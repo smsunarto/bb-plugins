@@ -62,6 +62,33 @@ function isAbort(error: unknown) {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
+/** The pill's glyphs and word. app.css truncates the word once the model name is at its floor. */
+function TraitsPillContent(props: {
+  speed: { ultra: boolean } | null;
+  daybreakOn: boolean;
+  word: string | null | undefined;
+}) {
+  return (
+    <>
+      {props.speed ? (
+        <span data-t3-traits-speed="" className="flex shrink-0">
+          <FastBolt ultra={props.speed.ultra} />
+        </span>
+      ) : null}
+      {props.daybreakOn ? (
+        <span data-t3-traits-agent-switch="" className="flex shrink-0">
+          <DaybreakGlyph className="size-3" />
+        </span>
+      ) : null}
+      {props.word ? (
+        <span data-t3-traits-label="" className="min-w-0 truncate">
+          {props.word}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 export function TraitsPicker(props: {
   effort: Traits["effort"];
   speed: Traits["speed"];
@@ -142,17 +169,11 @@ export function TraitsPicker(props: {
               data-t3-traits-word={effortWord ? "" : undefined}
               className="shrink-0 gap-1 whitespace-nowrap"
             >
-              {activeSpeed ? (
-                <span data-t3-traits-speed="" className="flex shrink-0">
-                  <FastBolt ultra={activeSpeed.ultra} />
-                </span>
-              ) : null}
-              {daybreakOn ? (
-                <span data-t3-traits-agent-switch="" className="flex shrink-0">
-                  <DaybreakGlyph className="size-3" />
-                </span>
-              ) : null}
-              {effortWord ?? (activeSpeed || daybreakOn ? null : fallbackWord)}
+              <TraitsPillContent
+                speed={activeSpeed}
+                daybreakOn={daybreakOn}
+                word={effortWord ?? (activeSpeed || daybreakOn ? null : fallbackWord)}
+              />
             </Button>
           </TooltipTrigger>
         </DropdownMenuTrigger>
