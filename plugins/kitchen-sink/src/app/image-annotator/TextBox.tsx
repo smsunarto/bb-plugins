@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Button } from "../components/ui/button.tsx";
 import { Textarea } from "../components/ui/textarea.tsx";
 
@@ -14,44 +14,51 @@ export interface TextBoxRequest {
   readonly save: (value: string) => void;
 }
 
-/** Marks the history entry the text box pushes, so back closes the box, not the page. */
+/** Marks the history entry a phone's editor takes, so back acts in the editor, not the page. */
 const HISTORY_MARK = "ksAnnotatorTextBox";
 
 /**
- * Back closes the open box. The box adds one history entry for the same URL, and back leaves it.
- * Done and Cancel keep the entry for the next box rather than pop it, as a pop lands a moment
- * later and could close a box opened in between; the editor gives it back as it closes.
+ * Back on a phone. The first text box takes one history entry for the same URL, and the editor
+ * keeps it until it closes. Back then closes the open box, else goes to the editor, and the entry
+ * is taken again unless the editor closed. Done and Cancel keep the entry rather than pop it, as a
+ * pop lands a moment later and could close a box opened in between.
  */
 const back = {
-  /** Closes the open box, if any; set while one is open. */
-  close: null as (() => void) | null,
-  /** Which box the current entry belongs to; a popstate to any other entry is back. */
-  box: 0,
+  /** Closes the open box, if any. */
+  box: null as (() => void) | null,
+  /** The editor's own back, while no box is open: returns whether the editor stays open. */
+  editor: null as (() => boolean) | null,
   onPopState() {
-    if (window.history.state?.[HISTORY_MARK] === back.box) return;
-    const close = back.close;
-    back.close = null;
-    window.removeEventListener("popstate", back.onPopState);
-    close?.();
-  },
-  /** Gives the box its history entry, so back calls `close`. Returns the box's cleanup. */
-  open(close: () => void): () => void {
-    back.box += 1;
-    const state = { ...window.history.state, [HISTORY_MARK]: back.box };
-    if (window.history.state?.[HISTORY_MARK]) window.history.replaceState(state, "");
-    else window.history.pushState(state, "");
-    back.close = close;
-    window.addEventListener("popstate", back.onPopState);
-    return () => {
-      if (back.close !== close) return;
-      back.close = null;
-      window.removeEventListener("popstate", back.onPopState);
-    };
+    // Forward onto the entry, or a move between two of them, is not back.
+    if (window.history.state?.[HISTORY_MARK]) return;
+    const { box, editor } = back;
+    if (box) box();
+    if (box || editor?.()) takeEntry();
+    else window.removeEventListener("popstate", back.onPopState);
   },
 };
 
-/** Gives back the entry a closed text box kept, when the editor closes. */
+/** Takes the editor's history entry, unless it holds one already, and listens for back. */
+function takeEntry(): void {
+  if (!window.history.state?.[HISTORY_MARK])
+    window.history.pushState({ ...window.history.state, [HISTORY_MARK]: true }, "");
+  window.addEventListener("popstate", back.onPopState);
+}
+
+/**
+ * Routes back, once the editor holds an entry, to `onBack` while no box is open. `onBack`
+ * returns whether the editor stays open. Returns the cleanup.
+ */
+export function handleEditorBack(onBack: () => boolean): () => void {
+  back.editor = onBack;
+  return () => {
+    if (back.editor === onBack) back.editor = null;
+  };
+}
+
+/** Gives back the entry the editor kept, when it closes. */
 export function releaseTextBoxHistory(): void {
+  window.removeEventListener("popstate", back.onPopState);
   if (window.history.state?.[HISTORY_MARK]) window.history.back();
 }
 
@@ -71,14 +78,15 @@ export function TextBox({
 }) {
   const [value, setValue] = useState(request.value);
   const id = useId();
-  const latestClose = useRef(onClose);
-  useEffect(() => {
-    latestClose.current = onClose;
-  });
 
-  // Back discards the edit: the box takes a history entry for the same URL, and gives it back
-  // when it closes any other way.
-  useEffect(() => back.open(() => latestClose.current()), []);
+  // Back discards the edit: the box takes the editor's history entry.
+  useEffect(() => {
+    takeEntry();
+    back.box = onClose;
+    return () => {
+      if (back.box === onClose) back.box = null;
+    };
+  }, [onClose]);
 
   const done = () => {
     request.save(value);

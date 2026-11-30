@@ -87,6 +87,8 @@ afterEach(async () => {
   act(() => closeAnnotator());
   // The closed editor gives back its text box's history entry a moment later.
   await waitFor(() => expect(window.history.state?.ksAnnotatorTextBox).toBeUndefined());
+  // Tests that seed history leave on their own entry; the next test starts on a fresh one.
+  window.history.pushState(null, "", "/");
   frameSize = { ...IMAGE };
   svgBox = { left: 0, top: 0, ...IMAGE };
   coarse = false;
@@ -170,6 +172,24 @@ async function press(target: Element, from: { x: number; y: number }, to = from)
 }
 
 const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+/** On a phone: the text box over the editor, if open. */
+const textBox = () => screen.queryByRole("region", { name: /^Edit / });
+/** On a phone: Done in the open text box. */
+const done = () => fireEvent.click(within(textBox()!).getByRole("button", { name: "Done" }));
+/** The page's back button: one real history step, and the page's handling of it. */
+const goBack = () =>
+  act(
+    () =>
+      new Promise<void>((resolve) => {
+        window.addEventListener("popstate", () => resolve(), { once: true });
+        window.history.back();
+      }),
+  );
+/** A thread page reached from another page, with router-style state on its entry. */
+function seedThreadPage() {
+  window.history.pushState({ key: "prev", idx: 0 }, "", "/prev");
+  window.history.pushState({ key: "thread", idx: 1 }, "", "/thread");
+}
 const tool = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 /** The visible marks; each also has an invisible grab area drawn beneath all of them. */
 const shapes = (svg: Element) => svg.querySelectorAll("g[data-shape-id]");
@@ -444,9 +464,11 @@ test("on a touch screen, Select makes marks finger-sized; drawing tools still pl
   render();
   const svg = await openImage();
   // Image pixels are twice the client pixels here. Pin 1 at (30,26), then a rectangle around it,
-  // (4,4)–(96,48), drawn after it.
+  // (4,4)–(96,48), drawn after it. Each new pin opens the text box; Done closes it.
   tool("Numbered comment");
   await press(svg, { x: 15, y: 13 });
+  done();
+  expect(textBox()).toBeNull();
   tool("Rectangle");
   await press(svg, { x: 2, y: 2 }, { x: 48, y: 24 });
   expect(shapes(svg)).toHaveLength(2);
@@ -455,6 +477,8 @@ test("on a touch screen, Select makes marks finger-sized; drawing tools still pl
   tool("Numbered comment");
   await press(grabAt(svg, { x: 66, y: 26 }), { x: 33, y: 13 });
   expect(shapes(svg)).toHaveLength(3);
+  done();
+  expect(textBox()).toBeNull();
   expect(outline(svg).getAttribute("x")).toBe("4");
   expect(Number(edgeBand(svg).getAttribute("stroke-width"))).toBeLessThan(44);
 
@@ -530,9 +554,6 @@ test("marks draw rectangles, then text, then pins, over every grab area", async 
   );
   expect(kinds).toEqual(["rect", "text", "pin"]);
 });
-
-/** On a phone: the text box over the editor, if open. */
-const textBox = () => screen.queryByRole("region", { name: /^Edit / });
 
 test("on a phone, a new pin opens the text box; Done saves the comment as one step", async () => {
   coarse = true;
@@ -649,4 +670,135 @@ test("with a mouse, fields stay editable in place and no text box opens", async 
   expect(comment).toHaveProperty("readOnly", false);
   fireEvent.click(comment);
   expect(textBox()).toBeNull();
+});
+
+test("on a phone, back after Done asks once, then closes the editor and stays on the thread", async () => {
+  coarse = true;
+  seedThreadPage();
+  render();
+  const svg = await openImage();
+  tool("Numbered comment");
+  await press(svg, { x: 20, y: 20 });
+  done();
+  // The editor keeps the box's entry, a copy of the router's state with its mark.
+  expect(window.history.state).toEqual({ key: "thread", idx: 1, ksAnnotatorTextBox: true });
+
+  await goBack();
+  expect(annotateRequest()).not.toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("Go back again");
+  expect(window.history.state).toEqual({ key: "thread", idx: 1, ksAnnotatorTextBox: true });
+
+  await goBack();
+  expect(annotateRequest()).toBeNull();
+  expect(window.location.pathname).toBe("/thread");
+  expect(window.history.state).toEqual({ key: "thread", idx: 1 });
+});
+
+test("on a phone, back after Cancel closes an editor with nothing to lose", async () => {
+  coarse = true;
+  seedThreadPage();
+  render();
+  await openImage();
+  fireEvent.click(screen.getByRole("textbox", { name: "Prompt" }));
+  fireEvent.click(within(textBox()!).getByRole("button", { name: "Cancel" }));
+  await goBack();
+  expect(annotateRequest()).toBeNull();
+  expect(window.location.pathname).toBe("/thread");
+});
+
+test("on a phone, back in the box closes only the box; the next back reaches the editor", async () => {
+  coarse = true;
+  seedThreadPage();
+  render();
+  const svg = await openImage();
+  tool("Numbered comment");
+  await press(svg, { x: 20, y: 20 });
+  await goBack();
+  expect(textBox()).toBeNull();
+  expect(window.history.state?.ksAnnotatorTextBox).toBe(true);
+  await goBack();
+  expect(screen.getByRole("alert").textContent).toContain("Go back again");
+});
+
+test("closing the editor gives back only an entry it took", async () => {
+  coarse = true;
+  seedThreadPage();
+  render();
+  await openImage();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(window.location.pathname).toBe("/thread");
+  expect(window.history.state).toEqual({ key: "thread", idx: 1 });
+});
+
+test("the back an editor gives as it closes can't close the next one", async () => {
+  coarse = true;
+  seedThreadPage();
+  render();
+  await openImage();
+  fireEvent.click(screen.getByRole("textbox", { name: "Prompt" }));
+  done();
+  // Closing gives the entry back; the next image opens before that step lands.
+  act(() => {
+    closeAnnotator();
+    openAnnotator({ src: SRC, alt: "next.png" });
+  });
+  const next = annotateRequest();
+  await waitFor(() => expect(window.history.state?.ksAnnotatorTextBox).toBeUndefined());
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(annotateRequest()).toBe(next);
+});
+
+test("on a phone, fields say they open the editor, and open from the keyboard too", async () => {
+  coarse = true;
+  render();
+  const svg = await openImage();
+  tool("Numbered comment");
+  await press(svg, { x: 20, y: 20 });
+  expect(within(textBox()!).getByRole("textbox")).toHaveProperty("maxLength", 500);
+  done();
+  const comment = screen.getByRole("textbox", { name: "Comment 1" });
+  const prompt = screen.getByRole("textbox", { name: "Prompt" });
+  for (const field of [comment, prompt]) {
+    expect(field.getAttribute("aria-haspopup")).toBe("dialog");
+    // No keyboard rises for a field that only opens the editor.
+    expect(field.getAttribute("inputmode")).toBe("none");
+    // The edit glyph sits in the field's corner.
+    expect(field.parentElement!.querySelector("[aria-hidden]")).not.toBeNull();
+  }
+
+  // Focusing a comment selects its pin, so Delete removes it.
+  tool("Select and move");
+  await press(svg, { x: 90, y: 45 }); // empty: deselects
+  expect(screen.getByRole("button", { name: "Delete selected" })).toHaveProperty("disabled", true);
+  act(() => comment.focus());
+  expect(screen.getByRole("button", { name: "Delete selected" })).toHaveProperty("disabled", false);
+
+  fireEvent.keyDown(comment, { key: "Enter" });
+  expect(textBox()?.getAttribute("aria-label")).toBe("Edit Comment 1");
+  fireEvent.click(within(textBox()!).getByRole("button", { name: "Cancel" }));
+  fireEvent.keyDown(prompt, { key: " " });
+  expect(textBox()?.getAttribute("aria-label")).toBe("Edit Prompt");
+  expect(within(textBox()!).getByRole("textbox")).toHaveProperty("maxLength", 4000);
+});
+
+test("on a phone, Done on emptied text removes the mark; Done keeps text inside the image", async () => {
+  coarse = true;
+  render();
+  const svg = await openImage();
+  tool("Text");
+  await press(svg, { x: 5, y: 30 });
+  const field = within(textBox()!).getByRole("textbox");
+  expect(field).toHaveProperty("maxLength", 200);
+  fireEvent.change(field, { target: { value: "" } });
+  done();
+  expect(shapes(svg)).toHaveLength(0);
+
+  await press(svg, { x: 5, y: 30 });
+  fireEvent.change(within(textBox()!).getByRole("textbox"), { target: { value: "one\ntwo" } });
+  done();
+  // Two 25px lines fill the 50px image only from its top; left at y 30, the second falls off it.
+  const baselines = [...svg.querySelectorAll("text")].map((line) => Number(line.getAttribute("y")));
+  expect(baselines).toHaveLength(2);
+  for (const y of baselines) expect(y).toBeLessThanOrEqual(IMAGE.height);
 });
