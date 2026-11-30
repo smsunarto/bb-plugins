@@ -298,7 +298,7 @@ test("a slow checkout never read yet is still reading, not an error; a failure b
   });
   // The failure shows without hovering, and no age covers the checkout never read.
   const both = await mixed.findByTestId("sc-source-problem");
-  expect(both.textContent).toMatch(/^studio-mac · 1 slow, 1 couldn't read · 2 checkouts/);
+  expect(both.textContent).toMatch(/^studio-mac · 1 slow, 1 couldn't read\./);
   expect(both.textContent).not.toContain("min ago");
   expect(both.textContent).toContain("broken: Reading from studio-mac failed.");
   expect(both.querySelector(".bg-destructive")).not.toBeNull();

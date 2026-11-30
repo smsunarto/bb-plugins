@@ -457,8 +457,9 @@ function checkoutState(checkout: CheckoutProblem): CheckoutState {
 /**
  * A connected host whose problems are some checkouts' own, worded like the
  * host's own line: `Dev PC slow · read 3 min ago · rampage-client`. Checkouts
- * in different states are counted, `Dev PC · 1 slow, 1 couldn't read · 2
- * checkouts`, so a failure shows without hovering, in the failure's tone. The
+ * in different states are counted, `Dev PC · 1 slow, 1 couldn't read`, so a
+ * failure shows without hovering, in the failure's tone; the counts already
+ * say how many checkouts, and the line must fit the nav's width. The
  * age shows only when every checkout named has a read; the full problems,
  * each with its checkout, wait in the tooltip.
  */
@@ -485,7 +486,7 @@ function checkoutsProblemLine(
     const counts = kinds.map(
       (kind) => `${states.filter((state) => state === kind).length} ${kind}`,
     );
-    return { problem, label: line(where, counts.join(", "), which), failed };
+    return { problem, label: line(where, counts.join(", ")), failed };
   }
   const only = kinds[0]!;
   if (only === "couldn't read")
