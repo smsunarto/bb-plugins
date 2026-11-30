@@ -79,8 +79,8 @@ const layers = {
   control: withAlpha(palette.shell.ink, 0x0f), // 6%: user surface / secondary
   hover: withAlpha(palette.shell.ink, 0x14), // 8%: hover / inline code / seam
   selected: withAlpha(palette.shell.ink, 0x24), // 14%: action / selection
-  active: withAlpha(palette.shell.ink, 0x33), // 20%: pressed / strong edge
-  pressed: withAlpha(palette.shell.ink, 0x47), // 28%: a press past a 20% hover or open state
+  active: withAlpha(palette.shell.ink, 0x33), // 20%: active / open ghost / strong edge
+  pressed: withAlpha(palette.shell.ink, 0x47), // 28%: pressed, one step past a 20% hover or open state
   edge: withAlpha(palette.shell.ink, 0x1f), // 12%: control / pane edge
 } as const;
 
@@ -519,9 +519,15 @@ const darkTokenEntries: Record<string, string> = {
   "--control-background": roleValues["layer.subtle"],
   "--control-primary": roleValues["layer.selected"],
   "--control-primary-hover": roleValues["layer.active"],
+  // A touch press steps one layer past its control's hover or open state.
   "--control-primary-active": roleValues["layer.pressed"],
-  // Popovers and menus remap --state-active to the hover layer; a press keeps 20%.
-  "--control-pressed": roleValues["layer.active"],
+  // Open or toggled-on outlines rest at 14%. Popovers and menus remap
+  // --state-active to the hover layer; this press keeps 20% inside them.
+  "--control-outline-active": roleValues["layer.active"],
+  // Closed ghosts and role-less outlines hover at 8%.
+  "--control-quiet-active": roleValues["layer.selected"],
+  // Open ghosts rest at --state-active: 20% here, 8% in popovers and menus.
+  "--control-ghost-open-active": roleValues["layer.pressed"],
   "--control-primary-foreground": "var(--foreground)",
   "--surface-recessed": roleValues["layer.subtle"],
   "--surface-recessed-solid": roleValues["solid.recessed"],
@@ -637,11 +643,17 @@ const requiredRules: Array<{
 }> = [
   {
     selector: ".dark .bg-popover",
-    declarations: { "--state-active": "var(--state-hover)" },
+    declarations: {
+      "--state-active": "var(--state-hover)",
+      "--control-ghost-open-active": "var(--surface-selected)",
+    },
   },
   {
     selector: '.dark [role="menu"]',
-    declarations: { "--state-active": "var(--state-hover)" },
+    declarations: {
+      "--state-active": "var(--state-hover)",
+      "--control-ghost-open-active": "var(--surface-selected)",
+    },
   },
   {
     selector: ".dark .smart-embed",
