@@ -37,6 +37,8 @@ const SIGNAL_BATCH_MS = 50;
 interface Signal {
   channel: Channel;
   subject: string | null;
+  /** The change deleted or re-keyed tasks it does not name. */
+  taskKeysChanged: boolean;
 }
 
 let pendingSignals = new Map<string, Signal>();
@@ -52,9 +54,20 @@ function subjectOf(channel: Channel, payload: unknown): string | null {
   return typeof subject === "string" ? subject : null;
 }
 
+function changesTaskKeys(payload: unknown): boolean {
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    Reflect.get(payload, "taskKeysChanged") === true
+  );
+}
+
 function enqueue(channel: Channel, payload: unknown): void {
   const subject = subjectOf(channel, payload);
-  pendingSignals.set(`${channel}:${subject ?? "*"}`, { channel, subject });
+  const id = `${channel}:${subject ?? "*"}`;
+  // Coalesced signals keep the flag if any of them carried it.
+  const taskKeysChanged = changesTaskKeys(payload) || pendingSignals.get(id)?.taskKeysChanged;
+  pendingSignals.set(id, { channel, subject, taskKeysChanged: taskKeysChanged === true });
   batchTimer ??= setTimeout(() => {
     batchTimer = null;
     const batch = [...pendingSignals.values()];
@@ -199,6 +212,10 @@ class SignalBatch {
     return this.signals.some((signal) => signal.channel === channel);
   }
 
+  changesTaskKeys(): boolean {
+    return this.signals.some((signal) => signal.taskKeysChanged);
+  }
+
   everything(channel: Channel): boolean {
     return this.signals.some((signal) => signal.channel === channel && signal.subject === null);
   }
@@ -257,8 +274,8 @@ async function applySignals(signals: readonly Signal[]): Promise<void> {
   if (batch.any("projects:changed")) applyProjectSignals(batch);
   if (batch.any("comments:changed")) applyCommentSignals(batch);
   if (batch.any("threads:changed")) applyThreadSignals(batch);
-  // A change that names no tasks may delete or re-key rows no mounted query holds.
-  if (batch.everything("tasks:changed") || batch.any("projects:changed")) {
+  // A change that does not name its tasks may delete or re-key rows no mounted query holds.
+  if (batch.everything("tasks:changed") || batch.changesTaskKeys()) {
     batch.patches.push(reconcileRememberedTaskRecords());
   }
   await Promise.allSettled([...batch.patches, ...[...batch.stale.values()].map(refresh)]);

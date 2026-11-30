@@ -80,8 +80,14 @@ export function publishTasksChanged(bb: BbPluginApi, taskId: string, projectId: 
   bb.realtime.publish("tasks:changed", payload);
 }
 
-export function publishProjectsChanged(bb: BbPluginApi, projectId: string | null): void {
-  const payload: ProjectsChangedEvent = { projectId };
+export function publishProjectsChanged(
+  bb: BbPluginApi,
+  projectId: string | null,
+  options: { taskKeysChanged?: boolean } = {},
+): void {
+  const payload: ProjectsChangedEvent = options.taskKeysChanged
+    ? { projectId, taskKeysChanged: true }
+    : { projectId };
   bb.realtime.publish("projects:changed", payload);
 }
 
@@ -119,7 +125,8 @@ export function updateProject(
     }
     return store.tasks.updateProject(projectId, changes);
   });
-  publishProjectsChanged(bb, project.id);
+  // A new prefix re-keys every task in the project.
+  publishProjectsChanged(bb, project.id, { taskKeysChanged: changes.prefix !== undefined });
   return project;
 }
 
@@ -592,7 +599,7 @@ function folderAndProjectHandlers(
       const deleted = store.tasks.deleteProject(input.projectId);
       if (deleted) {
         await removeAttachmentBlobs(bb, store.tasks, attachments);
-        publishProjectsChanged(bb, input.projectId);
+        publishProjectsChanged(bb, input.projectId, { taskKeysChanged: true });
       }
       return { ok: true, deleted };
     },
@@ -727,7 +734,9 @@ function taskHandlers(
         publishTasksChanged(bb, task.id, task.projectId);
         publishCommentsChanged(bb, task.id);
       }
-      if (result.moved.length > 0) publishProjectsChanged(bb, result.task.projectId);
+      if (result.moved.length > 0) {
+        publishProjectsChanged(bb, result.task.projectId, { taskKeysChanged: true });
+      }
       return { ok: true, task: result.task };
     },
     async deleteTask(input) {

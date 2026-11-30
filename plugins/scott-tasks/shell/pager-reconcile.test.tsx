@@ -107,35 +107,95 @@ it("follows a sibling's new key after a project-wide change", async () => {
   const { harness, rpc, other, second } = setup();
   const slot = await openFirst(rpc);
   await harness.callRpc("moveTaskToProject", { taskId: second.id, projectId: other.id });
-  await slot.emitRealtime("projects:changed", { projectId: null });
+  // Only the project-wide signal, so the new key can come from the reconcile alone.
+  await slot.emitRealtime("projects:changed", { projectId: other.id, taskKeysChanged: true });
   await waitFor(() => {
     fireEvent.click(nextButton(slot));
     expect(slot.navigateCalls.at(-1)).toMatchObject({ options: { subPath: "task/OTH-2" } });
   });
 });
 
-it("reads remembered rows only for changes that do not name their tasks", async () => {
-  const setupResult = setup();
-  const counted = countIdReads(setupResult.rpc);
+it("reads remembered rows only for changes that may delete or re-key tasks", async () => {
+  const { harness, store, project, other, second, rpc: base } = setup();
+  const counted = countIdReads(base);
   const { reads } = counted;
   let patched = 0;
+  let projectReads = 0;
   const rpc: Rpc = {
     ...counted.rpc,
     getTask: async (input) => {
       patched += 1;
       return counted.rpc.getTask(input);
     },
+    listProjects: async (input) => {
+      projectReads += 1;
+      return counted.rpc.listProjects(input);
+    },
   };
+  const label = store.tasks.createLabel({ projectId: project.id, name: "L1", color: "#ef4444" });
   const slot = await openFirst(rpc);
-  await slot.emitRealtime("tasks:changed", {
-    taskId: setupResult.second.id,
-    projectId: setupResult.project.id,
-  });
+  let replayed = harness.realtimeSignals.length;
+  const replay = async () => {
+    for (const signal of harness.realtimeSignals.slice(replayed)) {
+      await slot.emitRealtime(signal.channel, signal.payload);
+    }
+    replayed = harness.realtimeSignals.length;
+  };
+  await slot.emitRealtime("tasks:changed", { taskId: second.id, projectId: project.id });
   await waitFor(() => expect(patched).toBe(1));
+  // Label and colour edits rename nothing, so the project re-read is the only read.
+  const before = projectReads;
+  await harness.callRpc("updateLabel", { labelId: label.id, color: "#3b82f6" });
+  await harness.callRpc("updateProject", { projectId: project.id, color: "red" });
+  await replay();
+  await waitFor(() => expect(projectReads).toBeGreaterThan(before));
   expect(reads).toEqual([]);
-  await slot.emitRealtime("projects:changed", { projectId: setupResult.other.id });
-  await waitFor(() => expect(reads).toHaveLength(1));
+  await harness.callRpc("deleteProject", { projectId: other.id, force: true });
+  await replay();
+  await slot.findByText("1 / 2");
+  expect(reads).toHaveLength(1);
   expect(reads[0]).toHaveLength(3);
+});
+
+it("keeps a newer key written while the reconcile read was in flight", async () => {
+  const { harness, rpc, project, other, second } = setup();
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let idReads = 0;
+  const holding: Rpc = {
+    ...rpc,
+    listTasks: async (input) => {
+      if (input.taskIds === undefined) return rpc.listTasks(input);
+      idReads += 1;
+      // Answer as of the call, then hold the answer.
+      const page = await rpc.listTasks(input);
+      await held;
+      return page;
+    },
+  };
+  const slot = await openFirst(holding);
+  const refresh = () => slot.getByRole("button", { name: "Refresh tasks" });
+  try {
+    await harness.callRpc("moveTaskToProject", { taskId: second.id, projectId: other.id });
+    fireEvent.click(refresh());
+    await waitFor(() => expect(idReads).toBe(1));
+    // The read now holds OTH-2; a later move back lands first, as a named signal.
+    const movedAt = Date.parse((await rpc.getTask({ taskId: second.id })).task!.updatedAt);
+    await waitFor(() => expect(Date.now()).toBeGreaterThan(movedAt));
+    await harness.callRpc("moveTaskToProject", { taskId: second.id, projectId: project.id });
+    await slot.emitRealtime("tasks:changed", { taskId: second.id, projectId: project.id });
+    await waitFor(() => {
+      fireEvent.click(nextButton(slot));
+      expect(slot.navigateCalls.at(-1)).toMatchObject({ options: { subPath: "task/REV-3" } });
+    });
+  } finally {
+    release();
+  }
+  // Refresh stays busy until the reconcile has applied its read.
+  await waitFor(() => expect(refresh().getAttribute("aria-busy")).toBe("false"));
+  expect(idReads).toBe(1);
+  fireEvent.click(nextButton(slot));
+  expect(slot.navigateCalls.at(-1)).toMatchObject({ options: { subPath: "task/REV-3" } });
 });
 
 it("keeps the pager when the reconcile read fails and reconciles on the next refresh", async () => {
@@ -184,7 +244,7 @@ it("keeps Refresh busy until a reconcile queued behind another read finishes", a
   const slot = await openFirst(holding);
   const refresh = () => slot.getByRole("button", { name: "Refresh tasks" });
   try {
-    await slot.emitRealtime("projects:changed", { projectId: other.id });
+    await slot.emitRealtime("projects:changed", { projectId: other.id, taskKeysChanged: true });
     await waitFor(() => expect(idReads).toBe(1));
     // Deleted after the first read began, with no signal: only a second read sees it.
     await harness.callRpc("deleteTask", { taskId: second.id });

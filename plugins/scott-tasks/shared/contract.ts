@@ -775,6 +775,8 @@ export interface TasksChangedEvent {
 
 export interface ProjectsChangedEvent {
   projectId: string | null;
+  /** Set when the change deleted or re-keyed tasks it does not name, such as a project delete. */
+  taskKeysChanged?: true;
 }
 
 export interface CommentsChangedEvent {
