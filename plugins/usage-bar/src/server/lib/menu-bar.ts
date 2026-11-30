@@ -9,6 +9,7 @@ import {
   type BillingClient,
   createBillingClient,
 } from "./antigravity-billing.ts";
+import { type CloudSpend, type CloudSpendReader, createCloudSpendReader } from "./cloud-spend.ts";
 import { createMenuState } from "./menu-state.ts";
 import type { MenuProvider } from "./pool.ts";
 import { POOL_PLUGIN_ID, createSourceReader } from "./sources.ts";
@@ -17,6 +18,12 @@ import { POOL_PLUGIN_ID, createSourceReader } from "./sources.ts";
 const POLL_MS = 15_000;
 /** The first render on a Mac compiles the helper, which can take a minute. */
 const RENDER_TIMEOUT_MS = 5 * 60_000;
+/** Billing exports update a few times a day, so spend is read at most every 30 minutes. */
+const SPEND_MS = 30 * 60_000;
+/** Refresh reads spend again at most once a minute. */
+const SPEND_REFRESH_MS = 60_000;
+/** One spend read, token and query together. */
+const SPEND_TIMEOUT_MS = 30_000;
 /** Refresh asks Account Pooler about a few accounts at a time. */
 const REFRESH_CONCURRENCY = 4;
 
@@ -109,6 +116,79 @@ function billingPublisher(
   return { publish, toggle };
 }
 
+/** Where spend comes from: the export table setting, and the reader that queries it. */
+export type CloudSpendSource = { read: CloudSpendReader; table: () => Promise<string> };
+
+/**
+ * Google Cloud spend for the project Antigravity bills into the menu state. It never
+ * blocks a poll or Refresh: callers fork it, and it reads at most every 30 minutes
+ * (a minute on Refresh) while a Mac can draw the menu. A failed read keeps the last
+ * reading, marked stale; with none, the section stays hidden.
+ */
+export function cloudSpendPublisher(
+  source: CloudSpendSource,
+  signal: AbortSignal,
+  menu: {
+    readonly billing: { project: string } | null;
+    setCloudSpend(next: (CloudSpend & { error: string | null }) | null): void;
+  },
+  hosts: { drawable: boolean },
+  log: BbPluginApi["log"],
+  now = Date.now,
+) {
+  let key = "";
+  let last: CloudSpend | null = null;
+  let at = Number.NEGATIVE_INFINITY;
+  let reading = false;
+  let reported = "";
+  const read = async (refresh: boolean) => {
+    if (reading || (!refresh && !hosts.drawable)) return;
+    const table = (await source.table()).trim();
+    const billed = menu.billing?.project || null;
+    if (!table || !billed) {
+      key = "";
+      last = null;
+      menu.setCloudSpend(null);
+      return;
+    }
+    const next = `${table}\n${billed}`;
+    if (next !== key) {
+      key = next;
+      last = null;
+      at = Number.NEGATIVE_INFINITY;
+    }
+    if (now() - at < (refresh ? SPEND_REFRESH_MS : SPEND_MS)) return;
+    reading = true;
+    try {
+      const spend = await source.read({
+        table,
+        project: billed,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(SPEND_TIMEOUT_MS)]),
+      });
+      if (signal.aborted || key !== next) return;
+      last = spend;
+      reported = "";
+      menu.setCloudSpend({ ...spend, error: null });
+    } catch (error) {
+      if (signal.aborted || key !== next) return;
+      const message = error instanceof Error ? error.message : String(error);
+      if (message !== reported) {
+        reported = message;
+        log.warn(`usage-bar: reading Google Cloud spend failed: ${message}`);
+      }
+      menu.setCloudSpend(
+        last
+          ? { ...last, error: "Couldn't refresh Google Cloud spend. Showing the last reading." }
+          : null,
+      );
+    } finally {
+      at = now();
+      reading = false;
+    }
+  };
+  return (refresh: boolean) => Effect.promise(() => read(refresh).catch(() => {}));
+}
+
 /**
  * Read quota for the lifetime of the background service and push the menu to
  * every connected host. Each Mac's host entry draws it in that Mac's menu bar,
@@ -118,6 +198,7 @@ export const menuBar = Effect.fn("menuBar")(function* (
   bb: BbPluginApi,
   readAntigravity: AntigravityReader = createAntigravityReader(undefined, undefined, bb.log),
   billing: BillingClient = createBillingClient(bb),
+  spend: CloudSpendSource = { read: createCloudSpendReader(), table: async () => "" },
 ) {
   // Dev bb instances auto-install workspace plugins and would each draw duplicate items.
   if (
@@ -235,6 +316,7 @@ export const menuBar = Effect.fn("menuBar")(function* (
     hosts,
     bb.log,
   );
+  const publishSpend = cloudSpendPublisher(spend, signal, state, hosts, bb.log);
   const publish = (refresh: boolean) =>
     Effect.all([publishSource(refresh), publishAntigravity(refresh), publishBilling(refresh)], {
       concurrency: "unbounded",
@@ -268,7 +350,7 @@ export const menuBar = Effect.fn("menuBar")(function* (
     refreshing = true;
     render();
     // The setting is local and changes only by a write, so Refresh re-reads it without waiting.
-    run(publishBilling(true));
+    run(publishBilling(true).pipe(Effect.andThen(publishSpend(true))));
     // Antigravity does not go through Account Pooler, so it refreshes alongside it.
     return Effect.all(
       [refreshPool.pipe(Effect.andThen(publishSource(true))), publishAntigravity(true)],
@@ -311,6 +393,8 @@ export const menuBar = Effect.fn("menuBar")(function* (
       // redrawing what it already shows.
       render();
       yield* publish(false);
+      // Throttled inside, and forked so a slow query never delays the poll.
+      run(publishSpend(false));
     }),
     Schedule.spaced(POLL_MS),
   );

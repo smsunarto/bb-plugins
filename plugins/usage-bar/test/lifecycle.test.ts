@@ -931,3 +931,70 @@ test("the Antigravity menu's billing item flips the Antigravity plugin's setting
     await stop();
   }
 });
+
+test("the Antigravity card gets its project's Google Cloud spend, and a failed read keeps it stale", async () => {
+  const table =
+    "example-billing.billing_export.gcp_billing_export_resource_v1_000000_000000_000000";
+  const reads: { table: string; project: string }[] = [];
+  let fail = false;
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "usage-bar",
+    dataDir: "/srv/bb",
+    settings: { cloudBillingExportTable: table },
+    sdk: {
+      hosts: { list: async () => [makeHostResponse({ id: "mac", status: "connected" })] },
+      plugins: { experimental_discoverRpc: async () => [] },
+    },
+    experimental_callHostRpc: () => ({ status: "ok" }),
+  });
+  await usageBarPlugin({
+    readAntigravity: async () => ({ id: "antigravity", name: "Antigravity", accounts: [] }),
+    billing: {
+      get: async () => ({ enabled: true, project: "example-ai" }),
+      set: async () => ({ enabled: true, project: "example-ai" }),
+    },
+    readCloudSpend: async ({ table, project }) => {
+      reads.push({ table, project });
+      if (fail) throw new Error("Access Denied");
+      return {
+        project,
+        currency: "USD",
+        today: { cost: 1.5, credits: 0 },
+        week: { cost: 12.25, credits: 2 },
+        billedThrough: 1000,
+        observedAt: 2000,
+      };
+    },
+  })(bb);
+  const service = harness.behavior.runService("menu-bar");
+  const shown = () => {
+    const input = harness.inspection.experimental_hostRpcCalls.at(-1)?.input as
+      | {
+          snapshot: {
+            providers: {
+              id: string;
+              cloudSpend?: { error: string | null; week: { cost: number } } | null;
+            }[];
+          };
+        }
+      | undefined;
+    return input?.snapshot.providers.find(({ id }) => id === "antigravity")?.cloudSpend;
+  };
+  try {
+    // The first poll learns the project; the next one reads spend.
+    await harness.behavior.experimental_emitHostSignal("mac", "menu", { type: "refresh" });
+    await waitFor(() => shown()?.week.cost === 12.25);
+    expect(shown()?.error).toBeNull();
+    expect(reads.at(-1)).toEqual({ table, project: "example-ai" });
+    // Refresh reads again at most once a minute, so a second Refresh right away does not.
+    const before = reads.length;
+    fail = true;
+    await harness.behavior.experimental_emitHostSignal("mac", "menu", { type: "refresh" });
+    await sleep(50);
+    expect(reads.length).toBe(before);
+  } finally {
+    service.controller.abort();
+    await service.done;
+    await harness.lifecycle.dispose();
+  }
+});

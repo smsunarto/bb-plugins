@@ -27,6 +27,26 @@ struct Provider: Decodable {
     let error: String?
     /// Antigravity only: whether its turns bill a Google Cloud project instead of the plan.
     let billing: Billing?
+    /// Antigravity only: what its Google Cloud project spent, from the billing export.
+    let cloudSpend: CloudSpend?
+}
+
+/// plugins/usage-bar/src/server/lib/cloud-spend.ts: `CloudSpendView`.
+struct CloudSpend: Decodable {
+    struct Amount: Decodable {
+        let cost: Double
+        /// What credits covered, as a positive amount.
+        let credits: Double
+    }
+
+    let project: String
+    /// Nil when nothing was billed in the last 7 days.
+    let currency: String?
+    let today: Amount
+    let week: Amount
+    let billedThrough: Double?
+    let observedAt: Double
+    let error: String?
 }
 
 /// plugins/usage-bar/src/server/lib/antigravity-billing.ts: `AntigravityBilling`.
@@ -477,6 +497,57 @@ struct ExtraUsageRow: View {
     }
 }
 
+/// Gross Google Cloud spend for the project Antigravity bills. The billing export lags
+/// hours to a day behind usage, so the footnote says how far it reaches.
+struct CloudSpendSection: View {
+    let spend: CloudSpend
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Google Cloud · \(spend.project)")
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .accessibilityAddTraits(.isHeader)
+            if let currency = spend.currency {
+                ExtraRow(
+                    label: "Today",
+                    detail: Format.money(spend.today.cost, currency: currency),
+                    help: covered(spend.today, currency: currency))
+                ExtraRow(
+                    label: "Last 7 days",
+                    detail: Format.money(spend.week.cost, currency: currency),
+                    help: covered(spend.week, currency: currency))
+            } else {
+                ExtraRow(label: "No charges in the last 7 days", detail: nil)
+            }
+            Text(footnote)
+                .font(.footnote)
+                .foregroundStyle(spend.error == nil ? Color.secondary : Color(nsColor: .systemOrange))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func covered(_ amount: CloudSpend.Amount, currency: String) -> String? {
+        amount.credits > 0 ? "Credits covered \(Format.money(amount.credits, currency: currency))" : nil
+    }
+
+    private var footnote: String {
+        if let error = spend.error { return error }
+        var parts: [String] = []
+        if let through = date(spend.billedThrough) {
+            parts.append("Billed through \(through.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+        }
+        if let currency = spend.currency, spend.week.credits > 0 {
+            parts.append("credits covered \(Format.money(spend.week.credits, currency: currency))")
+        }
+        return parts.isEmpty ? "From the Cloud Billing export" : parts.joined(separator: " · ")
+    }
+}
+
 struct AccountCard: View {
     @ObservedObject var store: Store
     let providerId: String
@@ -607,6 +678,10 @@ struct AccountCard: View {
                     if let webResets { WebResetCreditsRow(credits: webResets) }
                     if let extra = account.extraUsage { ExtraUsageRow(usage: extra, tint: tint) }
                 }
+            }
+            if let spend = provider.cloudSpend {
+                Divider().padding(.vertical, 12)
+                CloudSpendSection(spend: spend)
             }
         }
         .padding(.horizontal, cardInset)

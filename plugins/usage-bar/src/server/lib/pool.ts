@@ -1,4 +1,5 @@
 import type { AntigravityBilling } from "./antigravity-billing.ts";
+import type { CloudSpendView } from "./cloud-spend.ts";
 import { z } from "zod";
 import type { AccountExtras } from "./extras.ts";
 import type { MenuBarPick } from "./smallest-scope.ts";
@@ -92,6 +93,8 @@ export interface MenuProvider<
   error?: string | null;
   /** Antigravity only: its Google Cloud billing toggle, or null without the Antigravity plugin. */
   billing?: AntigravityBilling | null;
+  /** Antigravity only: what its Google Cloud project spent, or null when not configured. */
+  cloudSpend?: CloudSpendView | null;
 }
 
 /** A menu account joined with its observed extras and menu bar pick: what the helper decodes. */
