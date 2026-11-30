@@ -10,7 +10,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
@@ -33,6 +32,8 @@ import { canvasMeasure } from "./raster.ts";
 interface StageProps {
   readonly url: string;
   readonly image: Size;
+  /** The image's size on screen, in CSS pixels; keep it stable while it is unchanged. */
+  readonly fit: Size;
   readonly alt: string;
   readonly shapes: readonly Shape[];
   readonly selectedId: string | null;
@@ -111,7 +112,7 @@ function createScene(
   const preview = new Rect({ visible: false, listening: false });
   layer.add(grabs, drawn, handles, preview);
   stage.add(layer);
-  // A mark under a mouse shows it can be moved; the frame's class sets every other cursor.
+  // A mark under a mouse shows it can be moved; the surface's class sets every other cursor.
   layer.on("mouseover", () => (container.style.cursor = "move"));
   layer.on("mouseout", () => (container.style.cursor = ""));
   const marks = new Map<string, Mark>();
@@ -136,7 +137,7 @@ function createScene(
 
 /**
  * The image with its annotations: an `<img>` under a Konva canvas whose layer
- * is scaled from the image's natural size to the space available. Mouse, pen
+ * is scaled from the image's natural size to `fit`. Mouse, pen
  * and touch share the Pointer Events path; the surface sets
  * `touch-action: none` so a finger draws instead of scrolling. One pointer at
  * a time: a second finger or a resting palm is ignored until the first lifts.
@@ -146,6 +147,7 @@ function createScene(
 export default memo(function Stage({
   url,
   image,
+  fit,
   alt,
   shapes,
   selectedId,
@@ -153,37 +155,18 @@ export default memo(function Stage({
   color,
   onIntent,
 }: StageProps) {
-  const frame = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const scene = useRef<Scene | null>(null);
-  const [fit, setFit] = useState<Size | null>(null);
   const active = useRef<{ readonly pointerId: number; value: Gesture } | null>(null);
   const m = metrics(image);
-
-  useEffect(() => {
-    const element = frame.current;
-    if (!element) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      const { width, height } = entry.contentRect;
-      const scale = Math.min(width / image.width, height / image.height, 4);
-      const next = scale > 0 ? { width: image.width * scale, height: image.height * scale } : null;
-      setFit((current) =>
-        current?.width === next?.width && current?.height === next?.height ? current : next,
-      );
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [image.width, image.height]);
 
   // The latest `onIntent`, for the resize handler the scene registers once.
   const intent = useRef(onIntent);
   useLayoutEffect(() => {
     intent.current = onIntent;
   });
-  const shown = fit !== null;
   useEffect(() => {
-    if (!shown || !host.current) return;
+    if (!host.current) return;
     const created = createScene(host.current, (id, box) =>
       intent.current({ type: "resize", id, box }),
     );
@@ -192,15 +175,14 @@ export default memo(function Stage({
       scene.current = null;
       created.stage.destroy();
     };
-  }, [shown]);
+  }, []);
 
   const coarse = usePointerCoarse();
   /**
    * A finger's target in image pixels, so a scaled-down image's marks stay grabbable on a touch
    * screen. Only under Select: with a drawing tool a press places a mark, however close to another.
    */
-  const touchTarget =
-    coarse && fit && tool === "select" ? (TOUCH_TARGET * image.width) / fit.width : 0;
+  const touchTarget = coarse && tool === "select" ? (TOUCH_TARGET * image.width) / fit.width : 0;
   const numbers = useMemo(() => pinNumbers(shapes), [shapes]);
   // Pins above text above rectangles, so a press on a pin's badge never lands on an edge band.
   const ordered = useMemo(() => layered(shapes), [shapes]);
@@ -209,7 +191,7 @@ export default memo(function Stage({
   // selection changed, keep their order, and drop deleted ones.
   useEffect(() => {
     const current = scene.current;
-    if (!current || !fit) return;
+    if (!current) return;
     const { stage, layer, grabs, drawn, handles, marks } = current;
     stage.size(fit);
     layer.scale({ x: fit.width / image.width, y: fit.height / image.height });
@@ -359,28 +341,18 @@ export default memo(function Stage({
   };
 
   return (
-    <div ref={frame} className="flex size-full min-h-0 min-w-0 items-center justify-center">
-      {fit === null ? null : (
-        <div
-          // The image's alt text names it; the canvas over it is drawn, not read.
-          data-annotation-surface
-          data-tool={tool}
-          className="relative shrink-0 touch-none select-none data-[tool=pin]:cursor-cell data-[tool=rect]:cursor-crosshair data-[tool=text]:cursor-text"
-          style={{ width: fit.width, height: fit.height }}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={(event) => end(event, false)}
-          onPointerCancel={(event) => end(event, true)}
-        >
-          <img
-            src={url}
-            alt={alt}
-            draggable={false}
-            className="block size-full select-none rounded-sm"
-          />
-          <div ref={host} aria-hidden className="absolute inset-0" />
-        </div>
-      )}
+    <div
+      // The image's alt text names it; the canvas over it is drawn, not read.
+      data-annotation-surface
+      data-tool={tool}
+      className="relative size-full touch-none select-none data-[tool=pin]:cursor-cell data-[tool=rect]:cursor-crosshair data-[tool=text]:cursor-text"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={(event) => end(event, false)}
+      onPointerCancel={(event) => end(event, true)}
+    >
+      <img src={url} alt={alt} draggable={false} className="block size-full select-none" />
+      <div ref={host} aria-hidden className="absolute inset-0" />
     </div>
   );
 });

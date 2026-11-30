@@ -37,7 +37,7 @@ export function AnnotatorSidebar({
   return (
     <aside
       aria-label="Comments and prompt"
-      className="flex shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-t border-border pt-3 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.75rem,env(safe-area-inset-left))] max-[899px]:max-h-[45%] min-[900px]:w-80 min-[900px]:border-t-0 min-[900px]:border-l min-[900px]:p-4"
+      className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-3"
     >
       {editor.selected?.kind === "text" ? (
         <TextField editor={editor} shape={editor.selected} edit={edit} />

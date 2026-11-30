@@ -12,17 +12,23 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
 } from "react";
 import { toast } from "sonner";
 import { Button } from "@bb-plugins/ui/button";
+import { DialogOverlay } from "@bb-plugins/ui/dialog";
+import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
-import { clampShape } from "./model.ts";
+import { cn } from "@bb-plugins/ui/utils";
+import { clampShape, type Size } from "./model.ts";
 import { imageName } from "./prompt.ts";
 import {
   annotateRequest,
@@ -52,6 +58,49 @@ import {
  */
 const loadStage = () => import("./Stage.tsx");
 const Stage = lazy(loadStage);
+
+/**
+ * Room to float the toolbar above the image and the panel beside it. A phone held sideways is
+ * wide enough but too short, so it keeps the stacked layout.
+ */
+const FLOATING_QUERY = "(min-width: 900px) and (min-height: 560px)";
+/** A card floating over bb: the surface bb's menus and popovers use. */
+const CARD = "rounded-xl border border-border bg-popover text-popover-foreground shadow-lg";
+/** The space held for an image still loading, or one that failed. */
+const PLACEHOLDER: Size = { width: 480, height: 300 };
+/** A small image grows until its long side reaches this, so its marks stay workable. */
+const SMALL_IMAGE_SIDE = 360;
+
+/** `size` scaled to fit `area`: never past its own pixels, except a small image grows to `SMALL_IMAGE_SIDE`. */
+function fitInto(area: Size, size: Size): Size | null {
+  const grow = Math.max(1, SMALL_IMAGE_SIDE / Math.max(size.width, size.height));
+  const scale = Math.min(area.width / size.width, area.height / size.height, grow);
+  return scale > 0 ? { width: size.width * scale, height: size.height * scale } : null;
+}
+
+/**
+ * The space the image may take, from the frame's content box, and the size it takes there. The
+ * frame changes when the layout does, so it is observed through a callback ref.
+ */
+function useFit(image: Size | null) {
+  const [frame, setFrame] = useState<HTMLDivElement | null>(null);
+  const [area, setArea] = useState<Size | null>(null);
+  useEffect(() => {
+    if (!frame) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      setArea((current) =>
+        current?.width === width && current?.height === height ? current : { width, height },
+      );
+    });
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [frame]);
+  // Stable while nothing changed: the stage is memoised, and the prompt re-renders on every key.
+  const fit = useMemo(() => (area ? fitInto(area, image ?? PLACEHOLDER) : null), [area, image]);
+  return { setFrame, area, fit };
+}
 
 type ThreadComposer = PluginComposerApi & { scope: { kind: "thread"; threadId: string } };
 
@@ -108,6 +157,8 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
   // The editor's canvas loads alongside the image, so it is ready when the image is.
   useEffect(() => void loadStage(), []);
   const editor = useEditor(loaded.state === "ready" ? loaded.image : null);
+  const floating = useMediaQuery(FLOATING_QUERY);
+  const { setFrame, area, fit } = useFit(loaded.state === "ready" ? loaded.image : null);
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState<AbortController | null>(null);
   const keys = useEditorKeys(editor, prompt);
@@ -161,12 +212,42 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
   };
 
   const ready = loaded.state === "ready";
+  const footer = (
+    <PanelFooter
+      warnedBy={keys.warnedBy}
+      target={target}
+      sending={sending !== null}
+      canSend={ready && target !== null && sending === null}
+      onCancel={() => closeAnnotator(request.id)}
+      onSend={() => void send()}
+    />
+  );
+  const layout: LayoutProps = {
+    setFrame,
+    fit,
+    ready,
+    stage: <StageArea loaded={loaded} alt={request.alt} editor={editor} fit={fit} />,
+    toolbar: <Toolbar editor={editor} />,
+    panel: (
+      <>
+        <AnnotatorSidebar
+          editor={editor}
+          prompt={prompt}
+          onPromptChange={setPrompt}
+          edit={textBox.edit}
+        />
+        {footer}
+      </>
+    ),
+  };
   return (
     <DialogPrimitive.Root
       open
       onOpenChange={(open) => (open ? undefined : closeAnnotator(request.id))}
     >
       <DialogPrimitive.Portal>
+        {/* bb stays in view behind the editor, dimmed. */}
+        <DialogOverlay className="bg-black/60 backdrop-blur-sm" />
         <DialogPrimitive.Content
           {...scope}
           // Radix leaves this off; other plugins' key handlers (vimium) read it to stand aside.
@@ -193,53 +274,126 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
           }}
           ref={root}
           // bb sets --bb-shell-height to the space above a phone keyboard, which the text box fills.
-          className="fixed inset-x-0 top-0 z-50 flex h-[var(--bb-shell-height,100dvh)] flex-col bg-background text-foreground outline-none"
+          className="fixed inset-x-0 top-0 z-50 h-[var(--bb-shell-height,100dvh)] text-foreground outline-none"
         >
           <DialogPrimitive.Title className="sr-only">Annotate {name}</DialogPrimitive.Title>
           {/* The text box covers the editor; nothing behind it takes focus or clicks. */}
-          <header
-            inert={textBox.open || undefined}
-            className="flex shrink-0 flex-col gap-2 border-b border-border pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] min-[900px]:flex-row min-[900px]:items-center min-[900px]:gap-4"
-          >
-            <div className="flex min-w-0 items-center gap-2 min-[900px]:order-last min-[900px]:ml-auto">
-              <Button
-                variant="outline"
-                className="shrink-0 pointer-coarse:h-11"
-                onClick={() => closeAnnotator(request.id)}
-              >
-                Cancel
-              </Button>
-              <TargetLine target={target} />
-              <Button
-                className="shrink-0 pointer-coarse:h-11"
-                disabled={!ready || !target || sending !== null}
-                onClick={() => void send()}
-              >
-                {sending ? <Spinner /> : null}
-                {sending ? "Adding…" : "Add to composer"}
-              </Button>
-            </div>
-            <Toolbar editor={editor} />
-          </header>
-          {keys.warnedBy ? <DiscardWarning by={keys.warnedBy} /> : null}
-          <div
-            inert={textBox.open || undefined}
-            className="flex min-h-0 flex-1 flex-col min-[900px]:flex-row"
-          >
-            <div className="flex min-h-16 min-w-0 flex-1 bg-surface-recessed p-3 min-[900px]:p-6">
-              <StageArea loaded={loaded} alt={request.alt} editor={editor} />
-            </div>
-            <AnnotatorSidebar
-              editor={editor}
-              prompt={prompt}
-              onPromptChange={setPrompt}
-              edit={textBox.edit}
-            />
+          <div inert={textBox.open || undefined} className="size-full">
+            {floating ? <FloatingLayout {...layout} area={area} /> : <StackedLayout {...layout} />}
           </div>
           {textBox.request ? <TextBox request={textBox.request} onClose={textBox.close} /> : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
+  );
+}
+
+interface LayoutProps {
+  setFrame: (frame: HTMLDivElement | null) => void;
+  fit: Size | null;
+  ready: boolean;
+  stage: ReactNode;
+  toolbar: ReactNode;
+  panel: ReactNode;
+}
+
+/** The image, framed: a shadow once it shows, a card while it loads or failed. */
+function ImageBox({
+  fit,
+  ready,
+  stage,
+  children,
+}: Omit<LayoutProps, "setFrame" | "toolbar" | "panel"> & { children?: ReactNode }) {
+  if (!fit) return null;
+  return (
+    <div className="relative shrink-0" style={fit}>
+      <div className={cn("size-full", ready ? "shadow-2xl outline outline-border" : CARD)}>
+        {stage}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * The toolbar floats above the image and the panel beside it. The frame's padding holds their
+ * room, so centring the image in its content box centres the whole group on the screen.
+ */
+function FloatingLayout({
+  setFrame,
+  area,
+  fit,
+  ready,
+  stage,
+  toolbar,
+  panel,
+}: LayoutProps & { area: Size | null }) {
+  // The panel starts at the image's top and may reach the bottom of the frame's content box.
+  const panelHeight: CSSProperties | undefined =
+    area && fit ? { maxHeight: (area.height + fit.height) / 2 } : undefined;
+  return (
+    <div
+      ref={setFrame}
+      className="flex size-full items-center justify-center pt-[calc(max(2rem,6vh)+3.75rem)] pr-[calc(max(2rem,5vw)+21rem)] pb-[max(2rem,6vh)] pl-[max(2rem,5vw)]"
+    >
+      <ImageBox fit={fit} ready={ready} stage={stage}>
+        <div className={cn(CARD, "absolute bottom-full left-1/2 mb-3 w-max -translate-x-1/2 p-1")}>
+          {toolbar}
+        </div>
+        <div
+          className={cn(CARD, "absolute top-0 left-full ml-4 flex w-80 flex-col overflow-hidden")}
+          style={panelHeight}
+        >
+          {panel}
+        </div>
+      </ImageBox>
+    </div>
+  );
+}
+
+/** A phone's or narrow window's layout: toolbar on top, the image, then the panel as a sheet. */
+function StackedLayout({ setFrame, fit, ready, stage, toolbar, panel }: LayoutProps) {
+  return (
+    <div className="flex size-full flex-col gap-2 pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.5rem,env(safe-area-inset-left))]">
+      <div className={cn(CARD, "max-w-full shrink-0 self-center p-1")}>{toolbar}</div>
+      <div ref={setFrame} className="flex min-h-16 min-w-0 flex-1 items-center justify-center">
+        <ImageBox fit={fit} ready={ready} stage={stage} />
+      </div>
+      <div className={cn(CARD, "flex max-h-[45%] shrink-0 flex-col overflow-hidden")}>{panel}</div>
+    </div>
+  );
+}
+
+/** Where the image goes, and the buttons that send or discard it. */
+function PanelFooter({
+  warnedBy,
+  target,
+  sending,
+  canSend,
+  onCancel,
+  onSend,
+}: {
+  warnedBy: DiscardBy | null;
+  target: ThreadComposer | null;
+  sending: boolean;
+  canSend: boolean;
+  onCancel: () => void;
+  onSend: () => void;
+}) {
+  return (
+    <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
+      {warnedBy ? <DiscardWarning by={warnedBy} /> : null}
+      <TargetLine target={target} />
+      <div className="flex gap-2">
+        <Button variant="outline" className="flex-1 pointer-coarse:h-11" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button className="flex-1 pointer-coarse:h-11" disabled={!canSend} onClick={onSend}>
+          {sending ? <Spinner /> : null}
+          {sending ? "Adding…" : "Add to composer"}
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -261,10 +415,7 @@ function useEditorBack(onBack: () => boolean, requestId: number) {
  */
 function DiscardWarning({ by }: { by: DiscardBy }) {
   return (
-    <p
-      role="alert"
-      className="m-0 shrink-0 border-b border-border bg-muted px-3 py-2 text-sm text-foreground"
-    >
+    <p role="alert" className="m-0 rounded-md bg-muted px-3 py-2 text-sm text-foreground">
       {by === "back"
         ? "Go back again or tap Cancel to discard your annotations."
         : "Press Esc again or Cancel to discard your annotations."}
@@ -272,30 +423,41 @@ function DiscardWarning({ by }: { by: DiscardBy }) {
   );
 }
 
-function StageArea({ loaded, alt, editor }: { loaded: Loaded; alt: string; editor: Editor }) {
+function StageArea({
+  loaded,
+  alt,
+  editor,
+  fit,
+}: {
+  loaded: Loaded;
+  alt: string;
+  editor: Editor;
+  fit: Size | null;
+}) {
   if (loaded.state === "failed") {
     return (
       <div
         role="alert"
-        className="m-auto flex max-w-sm flex-col items-center gap-3 rounded-lg border border-border bg-card p-6 text-center text-sm text-card-foreground"
+        className="flex size-full flex-col items-center justify-center gap-3 p-6 text-center text-sm"
       >
         <Icon name="AlertCircle" className="size-6 text-muted-foreground" aria-hidden />
-        <p className="m-0">{loaded.message}</p>
+        <p className="m-0 max-w-sm">{loaded.message}</p>
       </div>
     );
   }
   const loading = (
-    <output className="m-auto flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+    <output className="flex size-full items-center justify-center gap-2 text-sm text-muted-foreground">
       <Spinner />
       Loading image…
     </output>
   );
-  if (loaded.state === "loading") return loading;
+  if (loaded.state === "loading" || !fit) return loading;
   return (
     <Suspense fallback={loading}>
       <Stage
         url={loaded.url}
         image={loaded.image}
+        fit={fit}
         alt={alt}
         shapes={editor.shapes}
         selectedId={editor.selected?.id ?? null}
@@ -309,7 +471,7 @@ function StageArea({ loaded, alt, editor }: { loaded: Loaded; alt: string; edito
 
 function TargetLine({ target }: { target: ThreadComposer | null }) {
   return (
-    <p className="m-0 flex min-w-0 flex-1 items-center gap-1 text-sm text-muted-foreground min-[900px]:max-w-72 min-[900px]:flex-initial">
+    <p className="m-0 flex min-w-0 items-center gap-1 text-sm text-muted-foreground">
       {target ? (
         <>
           <span className="shrink-0">To</span>

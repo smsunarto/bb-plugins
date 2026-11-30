@@ -71,7 +71,7 @@ export function Toolbar({ editor }: { editor: Editor }) {
       <div
         role="toolbar"
         aria-label="Annotation tools"
-        className="flex min-w-0 flex-wrap items-center gap-1"
+        className="flex min-w-0 flex-wrap items-center justify-center gap-1"
       >
         {TOOLS.map((entry) => (
           <ToolButton

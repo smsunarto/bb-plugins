@@ -28,6 +28,8 @@ const IMAGE = { width: 100, height: 50 };
 let frameSize = { ...IMAGE };
 let stageBox = { left: 0, top: 0, ...IMAGE };
 let coarse = false;
+/** Whether the screen has room for the floating layout. */
+let wide = false;
 /** Text the PNG burn drew, with its baseline. */
 let burned: { text: string; y: number }[] = [];
 
@@ -65,7 +67,8 @@ beforeAll(() => {
   // Read live: the kit's media-query hook keeps one list per query.
   const matchMedia = (query: string) => ({
     get matches() {
-      return query === "(pointer: coarse)" && coarse;
+      if (query === "(pointer: coarse)") return coarse;
+      return query.startsWith("(min-width: 900px)") && wide;
     },
     addEventListener() {},
     removeEventListener() {},
@@ -101,6 +104,7 @@ afterEach(async () => {
   frameSize = { ...IMAGE };
   stageBox = { left: 0, top: 0, ...IMAGE };
   coarse = false;
+  wide = false;
   burned = [];
 });
 
@@ -316,6 +320,46 @@ test("Escape steps back, asks once, then discards every annotation", async () =>
 
   await openImage();
   expect(screen.queryByRole("textbox", { name: "Comment 1" })).toBeNull();
+});
+
+test("on a wide screen the toolbar and panel float with the image, and work the same", async () => {
+  wide = true;
+  render();
+  const stage = await openImage();
+  // The image keeps its own size, and the toolbar and panel are placed with it, not the screen.
+  const box = stage.parentElement?.parentElement as HTMLElement;
+  expect(box.style.width).toBe(`${IMAGE.width}px`);
+  expect(box.contains(screen.getByRole("toolbar"))).toBe(true);
+  expect(box.contains(screen.getByRole("button", { name: "Cancel" }))).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Rectangle" }));
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
+  expect(marks()).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(marks()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(annotateRequest()).toBeNull());
+});
+
+test("Cancel works while the image is still loading", async () => {
+  const target = globalThis as Record<string, unknown>;
+  const decode = target["createImageBitmap"];
+  target["createImageBitmap"] = () => new Promise(() => {});
+  try {
+    render();
+    for (const layout of [false, true]) {
+      wide = layout;
+      act(() => openAnnotator({ src: SRC, alt: "shot.png" }));
+      await screen.findByText("Loading image…");
+      expect(screen.getByRole("button", { name: "Add to composer" })).toHaveProperty(
+        "disabled",
+        true,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(annotateRequest()).toBeNull());
+    }
+  } finally {
+    target["createImageBitmap"] = decode;
+  }
 });
 
 test("Cancel discards without writing anything", async () => {
