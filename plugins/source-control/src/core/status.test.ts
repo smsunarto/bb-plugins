@@ -125,14 +125,25 @@ describe("ship path", () => {
         branch: branch({ status: "pushed", remote: { ref: "origin/x", name: "x" } }),
         onGitHub: false,
         pullRequest: null,
+        uncommitted: 0,
       }),
       ["Committed:done", "Pushed:done"],
     ],
     [
-      "board B: a draft whose checks run",
+      "no GitHub remote, never pushed but a push remote waits: it goes on to Pushed",
+      summary({
+        branch: branch({ status: "unpushed", remote: null, push: "push" }),
+        onGitHub: false,
+        pullRequest: null,
+        uncommitted: 0,
+      }),
+      ["Committed:done", "Pushed:current"],
+    ],
+    [
+      "board B: a draft whose checks run, with 3 files still uncommitted",
       BOARD_B,
       [
-        "Committed:done",
+        "Committed:current",
         "Pushed:done",
         "Draft, waiting on you:current",
         "Checks:running",
@@ -182,7 +193,7 @@ describe("ship path", () => {
     ],
     [
       "failing checks",
-      FAILING,
+      summary({ ...FAILING, uncommitted: 0 }),
       [
         "Committed:done",
         "Pushed:done",
@@ -206,7 +217,7 @@ describe("ship path", () => {
     ],
     [
       "changes requested",
-      CHANGES,
+      summary({ ...CHANGES, uncommitted: 0 }),
       [
         "Committed:done",
         "Pushed:done",
@@ -230,6 +241,14 @@ describe("ship path", () => {
     ],
   ])("%s", (_name, input, expected) => {
     expect(states(input)).toEqual(expected);
+  });
+
+  test("uncommitted files keep Committed current, counted, until the pull request is over", () => {
+    expect(shipPath(BOARD_B)[0]).toMatchObject({
+      state: "current",
+      detail: [{ text: "3 uncommitted", tone: "warning" }],
+    });
+    expect(shipPath(MERGED)[0]).toMatchObject({ state: "done", detail: [] });
   });
 
   test("the checks step counts running then passed, as board A draws it", () => {
@@ -260,16 +279,24 @@ describe("ship path", () => {
 
 describe("attention chips", () => {
   test.each([
-    ["board B", BOARD_B, ["2 Running"]],
-    ["findings come first, count first", FINDINGS, ["4 Findings", "2 Running"]],
-    ["failing checks", FAILING, ["2 Failed"]],
+    ["board B", BOARD_B, ["2 checks running"]],
+    ["findings come first, count first", FINDINGS, ["4 findings", "2 checks running"]],
+    ["failing checks", FAILING, ["2 checks failed"]],
     ["approved and green", READY, ["Ready to merge", "Passed"]],
     ["changes requested", CHANGES, ["Changes requested", "Passed"]],
-    ["conflicted", CONFLICTED, ["Conflicted", "2 Running"]],
-    ["conflicts with the base rank above failed checks", CONFLICTS, ["Conflicts", "4 Failed"]],
-    ["conflicts keep an approved PR from ready", CONFLICTS_APPROVED, ["Conflicts", "Passed"]],
+    ["conflicted", CONFLICTED, ["Conflicted", "2 checks running"]],
+    [
+      "conflicts with the base rank above failed checks",
+      CONFLICTS,
+      ["Conflicts with main", "4 checks failed"],
+    ],
+    [
+      "conflicts keep an approved PR from ready",
+      CONFLICTS_APPROVED,
+      ["Conflicts with main", "Passed"],
+    ],
     ["mergeable not computed yet is not ready", MERGEABLE_UNKNOWN, ["Passed"]],
-    ["local", LOCAL, ["Local"]],
+    ["local", LOCAL, ["Unpushed"]],
     ["merged", MERGED, ["Merged"]],
     ["pushed, no pull request", PUSHED_NO_PR, []],
   ])("%s", (_name, input, expected) => {
@@ -287,7 +314,7 @@ describe("phone status line", () => {
   test.each([
     ["board D: a draft with findings", FINDINGS, "Draft · 4 findings to settle"],
     ["a draft whose checks run", BOARD_B, "Draft · 2 checks running"],
-    ["local", LOCAL, "Local, not pushed"],
+    ["local", LOCAL, "Unpushed"],
     ["only uncommitted work", NOT_COMMITTED, "3 uncommitted"],
     ["failing checks", FAILING, "2 checks failed"],
     [
@@ -321,7 +348,7 @@ describe("thread header label", () => {
     ["approved and green", READY, "#482 · Ready to merge"],
     ["merged", MERGED, "#482 · Merged"],
     ["conflicts with the base", CONFLICTS, "#482 · Conflicts with main"],
-    ["local: no pull request to number", LOCAL, "Local, not pushed"],
+    ["local: no pull request to number", LOCAL, "Unpushed"],
     ["only uncommitted work", NOT_COMMITTED, "3 uncommitted"],
     ["pushed, no pull request", PUSHED_NO_PR, "Pushed, no pull request"],
     ["pushed, GitHub not read yet", summary({ pullRequest: undefined, uncommitted: 0 }), "Pushed"],

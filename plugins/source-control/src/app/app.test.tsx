@@ -493,7 +493,7 @@ test("the repository's default branch reads as local, never Unknown or still rea
   });
   const { slot } = renderRow(row);
   await slot.findByTestId("sc-ready");
-  expect(slot.getByTestId("sc-pr-chip").textContent).toBe("Local");
+  expect(slot.getByTestId("sc-pr-chip").textContent).toBe("No GitHub");
   expect(slot.queryByText("Reading the pull request…")).toBeNull();
 });
 
@@ -523,7 +523,7 @@ test("the tab omits the Workspace header and This thread heading, moves Pull bes
   expect(ready.querySelector(":scope > h2")).toBeNull();
   expect(slot.queryByText("Workspace")).toBeNull();
   expect(slot.queryByText("This thread")).toBeNull();
-  // Redundant forge line and "Local" chip (and its empty sc-chips row) are absent.
+  // Redundant forge line and PR chip (and its empty sc-chips row) are absent.
   expect(slot.queryByTestId("sc-forge-line")).toBeNull();
   expect(slot.queryByTestId("sc-chips")).toBeNull();
   // Unpushed badge uses the kit Badge classes verbatim without cramped padding overrides.
@@ -1483,7 +1483,7 @@ test("strip, tab header and the sidebar's row say the same for one Change", asyn
   expect(slot.queryByTestId("sc-ship-path")).toBeNull();
   expect(slot.queryByTestId("sc-forge-line")?.textContent ?? "").not.toMatch(/#482|checks/);
   expect(slot.getByRole("link", { name: "Open #482 on GitHub" })).toBeTruthy();
-  expect(slot.getByTestId("sc-chips").textContent).toBe("2 Running");
+  expect(slot.getByTestId("sc-chips").textContent).toBe("2 checks running");
 
   // The strip: board B's words.
   expect((await strip.summary.findByTestId("sc-strip")).textContent).toBe(
@@ -1497,7 +1497,7 @@ test("strip, tab header and the sidebar's row say the same for one Change", asyn
     state: "change",
     pullRequest: { number: 482, state: "draft" },
     line: "Draft · 2 checks running",
-    chips: [{ label: "2 Running", tone: "warning" }],
+    chips: [{ label: "2 checks running", tone: "warning" }],
   });
   expect(slot.getByTestId("sc-pr-chip").textContent).toBe("Draft");
 });
@@ -1571,7 +1571,9 @@ test("a pull request that conflicts with its base says so before its failed chec
   expect((await strip.summary.findByTestId("sc-strip")).textContent).toBe(
     "Open #156Conflicts with main4 checks failed",
   );
-  expect((await slot.findByTestId("sc-chips")).textContent).toBe("Conflicts4 Failed");
+  expect((await slot.findByTestId("sc-chips")).textContent).toBe(
+    "Conflicts with main4 checks failed",
+  );
   expect(threadStatus(row)).toMatchObject({ line: "Conflicts with main", sort: 0 });
 });
 
@@ -1875,7 +1877,7 @@ test("the header button shows only for a thread with a checkout, says where its 
     label: "#482 · Draft",
     detail: "View in Source Control",
   });
-  expect(item("thread-local")?.label).toBe("Local, not pushed");
+  expect(item("thread-local")?.label).toBe("Unpushed");
   // Nothing read to describe: the button says only what it does.
   expect(item("thread-unread")).toMatchObject({ label: "View in Source Control" });
   expect(item("thread-unread")?.detail).toBeUndefined();

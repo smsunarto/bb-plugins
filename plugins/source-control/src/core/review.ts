@@ -247,7 +247,8 @@ export function workspaceRows(input: {
       return {
         key,
         repo,
-        title: (pr?.title ?? branch.commits[0]?.subject ?? branch.name).slice(0, ROW_TITLE_MAX),
+        // The branch, not a commit subject: local rows must tell apart, and "init" or "wip" do not.
+        title: (pr?.title ?? branch.name).slice(0, ROW_TITLE_MAX),
         branch: branch.name,
         baseRef: pr?.baseRef ?? workspace.target?.ref ?? null,
         number: pr?.number ?? null,

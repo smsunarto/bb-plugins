@@ -100,8 +100,8 @@ test("folded, it reads nothing; opened, it lists this repository's branches on e
   await waitFor(() => expect(hosts[0]!.textContent).toContain("This change"));
   // This thread's Change first; another repository's branch not at all.
   expect([...hosts[0]!.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
-    "Unpushedscott/routeThis change",
-    "Unpushedother",
+    "No PRscott/routeThis change",
+    "No PRother",
     "apiOpen checkoutNew chat",
   ]);
   expect(hosts[1]!.textContent).toContain("No checkout of acme/api here.");

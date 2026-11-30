@@ -245,7 +245,7 @@ test("a hostChanges call that never answers blocks neither the inbox rows nor th
 test("a Change that conflicts with its base says so in the header and on the ship path", async () => {
   const conflicting = row("scott/forge-host", {
     number: 482,
-    chips: [{ id: "conflicts", label: "Conflicts", tone: "error", icon: "cross" }],
+    chips: [{ id: "conflicts", label: "Conflicts with main", tone: "error", icon: "cross" }],
   });
   const ship = shipPath({
     key: conflicting.key,
