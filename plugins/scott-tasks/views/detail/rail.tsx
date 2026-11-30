@@ -15,7 +15,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTasksRpc } from "../../shell/data.js";
 import { bbProjectsQuery } from "../../shell/query.js";
 import { PriorityIcon, StatusIcon, formatDueDate, isActiveThread } from "./meta.js";
-import { PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
+import { activeWorkLabel, isTaskOverdue, PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
 import {
   DueDatePicker,
   isBareKey,
@@ -26,6 +26,7 @@ import {
 import { hasOpenOverlay } from "../../shell/keyboard.js";
 import { useTasksUi } from "../../shell/ui-store.js";
 import { DispatchControl } from "./threads.js";
+import { Hint } from "../../components/hint.js";
 import { BbProjectLinkPicker } from "../manage/bb-project-link.js";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton, type ButtonProps } from "@bb-plugins/ui/button";
@@ -67,7 +68,7 @@ type PropertyTrigger = Pick<ButtonProps, "variant" | "className">;
 const RAIL_TRIGGER: PropertyTrigger = {
   variant: "ghost",
   className:
-    "h-8 shrink-0 justify-start gap-2 rounded-full bg-surface-recessed-solid px-3 text-xs font-normal @[45rem]:w-full @[45rem]:rounded-md @[45rem]:bg-transparent @[45rem]:px-2 @[45rem]:text-sm max-md:pointer-coarse:h-11",
+    "h-8 min-w-0 max-w-full justify-start gap-2 rounded-full bg-surface-recessed-solid px-3 text-xs font-normal @[45rem]:w-full @[45rem]:rounded-md @[45rem]:bg-transparent @[45rem]:px-2 @[45rem]:text-sm max-md:pointer-coarse:h-11",
 };
 
 type PropertyMenuState = {
@@ -116,12 +117,9 @@ function ProjectMenu({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
-          variant={trigger.variant}
-          aria-label="Move to project"
-          className={cn("gap-2", trigger.className)}
-        >
+        <Button variant={trigger.variant} className={cn("gap-2", trigger.className)}>
           <ProjectSwatch project={project} />
+          <span className="sr-only">Project: </span>
           <span className="truncate">{project?.name ?? "…"}</span>
         </Button>
       </PopoverTrigger>
@@ -199,18 +197,19 @@ function DispatchTargetMenu({
         setOpen(next);
       }}
     >
-      <PopoverTrigger asChild>
-        <Button size="sm" aria-label="Edit dispatch target" {...trigger}>
-          <Icon name="ArrowUpRight" className="size-3.5 shrink-0" />
-          {linkedBbProjectId !== null ? (
-            <span className="truncate" title={linkedBbProjectId}>
-              {linkedName ?? linkedBbProjectId}
-            </span>
-          ) : (
-            <span className="truncate text-muted-foreground">Link a bb project…</span>
-          )}
-        </Button>
-      </PopoverTrigger>
+      <Hint label="Dispatch target: the bb project dispatched agents run in">
+        <PopoverTrigger asChild>
+          <Button size="sm" {...trigger}>
+            <Icon name="ArrowUpRight" className="size-3.5 shrink-0" />
+            <span className="sr-only">Dispatch target: </span>
+            {linkedBbProjectId !== null ? (
+              <span className="truncate">{linkedName ?? linkedBbProjectId}</span>
+            ) : (
+              <span className="truncate text-muted-foreground">Link a bb project…</span>
+            )}
+          </Button>
+        </PopoverTrigger>
+      </Hint>
       <PopoverContent align="start" className="w-64 p-3">
         <BbProjectLinkPicker
           value={selection}
@@ -269,6 +268,7 @@ export function PropertiesRail({
 }) {
   const taskLabels = (labels ?? []).filter((label) => task.labelIds.includes(label.id));
   const active = threads.filter(isActiveThread);
+  const overdue = isTaskOverdue(task);
   const bbProjects = useQuery(bbProjectsQuery);
   const rail = useRef<HTMLElement>(null);
   const [openMenu, setOpenMenu] = useState<PropertyMenu | null>(null);
@@ -315,7 +315,7 @@ export function PropertiesRail({
         <h2 className="sr-only @[45rem]:not-sr-only @[45rem]:mb-3 @[45rem]:px-2 @[45rem]:text-xs @[45rem]:font-semibold @[45rem]:text-muted-foreground">
           Properties
         </h2>
-        <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto pb-1 @[45rem]:block @[45rem]:overflow-visible @[45rem]:pb-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 @[45rem]:block">
           <StatusPicker
             value={task.status}
             onChange={(status) => onUpdate({ status })}
@@ -324,6 +324,7 @@ export function PropertiesRail({
             trigger={
               <Button size="sm" {...RAIL_TRIGGER} aria-keyshortcuts="S">
                 <StatusIcon status={task.status} />
+                <span className="sr-only">Status: </span>
                 {STATUS_LABELS[task.status]}
               </Button>
             }
@@ -337,6 +338,7 @@ export function PropertiesRail({
             trigger={
               <Button size="sm" {...RAIL_TRIGGER} aria-keyshortcuts="P">
                 <PriorityIcon priority={task.priority} />
+                <span className="sr-only">Priority: </span>
                 {PRIORITY_LABELS[task.priority]}
               </Button>
             }
@@ -345,9 +347,16 @@ export function PropertiesRail({
             value={task.dueDate}
             onChange={(dueDate) => onUpdate({ dueDate })}
             trigger={
-              <Button size="sm" {...RAIL_TRIGGER}>
-                <Icon name="Clock" className="size-3.5 shrink-0" />
-                {task.dueDate ? formatDueDate(task.dueDate) : "Set due date"}
+              <Button
+                size="sm"
+                {...RAIL_TRIGGER}
+                className={cn(RAIL_TRIGGER.className, overdue && "font-medium text-warning-text")}
+              >
+                <Icon name={overdue ? "AlertCircle" : "Clock"} className="size-3.5 shrink-0" />
+                <span className="sr-only">Due date: </span>
+                {task.dueDate
+                  ? `${overdue ? "Overdue · " : ""}${formatDueDate(task.dueDate)}`
+                  : "Set due date"}
               </Button>
             }
           />
@@ -360,7 +369,7 @@ export function PropertiesRail({
             trigger={RAIL_TRIGGER}
           />
 
-          <div className="flex shrink-0 items-center gap-1 @[45rem]:flex-wrap @[45rem]:px-2 @[45rem]:py-1">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 @[45rem]:px-2 @[45rem]:py-1">
             {taskLabels.map((label) => (
               <LabelChip key={label.id} label={label} />
             ))}
@@ -380,7 +389,7 @@ export function PropertiesRail({
                   aria-keyshortcuts="L"
                   className="size-7 text-muted-foreground max-md:pointer-coarse:size-11"
                 >
-                  <Icon name="Tag" className="size-3.5" />
+                  <Icon name="scott-tasks/tag" className="size-3.5" />
                 </Button>
               }
             />
@@ -397,13 +406,13 @@ export function PropertiesRail({
             <div className="hidden text-sm text-muted-foreground @[45rem]:block">…</div>
           )}
 
-          <div className="shrink-0 @[45rem]:mt-3">
+          <div className="mt-1.5 basis-full @[45rem]:mt-3">
             <DispatchControl
               taskId={task.id}
               presets={presets}
               onError={onError}
               align="start"
-              className="max-w-56 @[45rem]:w-full"
+              className="w-full"
               menu={menu("agent")}
             />
           </div>
@@ -412,10 +421,8 @@ export function PropertiesRail({
           <div className="mt-3 flex flex-col gap-1 text-xs">
             {active.map((thread) => (
               <span key={thread.id} className="flex items-center gap-1 font-medium text-success">
-                <StatusDot tone="success" size="sm" className="animate-pulse" />
-                <span className="truncate">
-                  {thread.presetName} {thread.liveStatus === "starting" ? "starting" : "working"}
-                </span>
+                <StatusDot tone="success" size="sm" pulse />
+                <span className="truncate">{activeWorkLabel([thread])}</span>
               </span>
             ))}
           </div>

@@ -114,7 +114,7 @@ describe("dispatch target rail control", () => {
         },
       },
     });
-    fireEvent.click(slot.getByRole("button", { name: "Edit dispatch target" }));
+    fireEvent.click(slot.getByRole("button", { name: /^Dispatch target: / }));
     fireEvent.click(await slot.findByLabelText("Linked bb project"));
     fireEvent.click(await slot.findByRole("option", { name: "bb monorepo" }));
     fireEvent.click(slot.getByRole("button", { name: "Save" }));
@@ -144,7 +144,7 @@ describe("dispatch target rail control", () => {
       },
     });
     const trigger = slot.getByRole("button", {
-      name: "Edit dispatch target",
+      name: /^Dispatch target: /,
     });
     await slot.findByText("bb monorepo");
 
@@ -166,11 +166,11 @@ describe("project rail control", () => {
       railProps(null, (projectId) => moves.push(projectId)),
       { rpc: { listBbProjects: () => ({ bbProjects: [] }) } },
     );
-    fireEvent.click(slot.getByRole("button", { name: "Move to project" }));
+    fireEvent.click(slot.getByRole("button", { name: /^Project: / }));
     fireEvent.click(await slot.findByRole("option", { name: /Tasks Plugin/ }));
     expect(moves).toEqual([]);
 
-    fireEvent.click(slot.getByRole("button", { name: "Move to project" }));
+    fireEvent.click(slot.getByRole("button", { name: /^Project: / }));
     fireEvent.click(await slot.findByRole("option", { name: /Home/ }));
     expect(moves).toEqual([HOME_PROJECT.id]);
   });

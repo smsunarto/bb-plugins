@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Label, Task } from "../../shared/contract.js";
 import {
   activeWorkLabel,
+  isTaskOverdue,
   childrenByParent,
   childrenForList,
   displayRows,
@@ -16,6 +17,7 @@ import {
   type TaskMatchCriteria,
 } from "./lib.js";
 import { makeTask } from "../../test-fixtures.js";
+import { MANUAL_PRESET_NAME } from "../../shared/task-thread.js";
 
 const ULID_A = "01ARZ3NDEKTSV4RRFFQ69G5FAA";
 const ULID_B = "01ARZ3NDEKTSV4RRFFQ69G5FAB";
@@ -88,15 +90,41 @@ describe("formatDueDate", () => {
 });
 
 describe("activeWorkLabel", () => {
-  it("distinguishes starting from working for a single agent", () => {
-    expect(activeWorkLabel([{ liveStatus: "starting" }])).toBe("Agent starting");
-    expect(activeWorkLabel([{ liveStatus: "working" }])).toBe("Agent working");
+  it("names the agent and distinguishes starting from working", () => {
+    expect(activeWorkLabel([{ liveStatus: "starting", presetName: "Reviewer" }])).toBe(
+      "Reviewer · Starting",
+    );
+    expect(activeWorkLabel([{ liveStatus: "working", presetName: "Reviewer" }])).toBe(
+      "Reviewer · Working",
+    );
+  });
+
+  it("shows a hand-attached thread as Manual, not the stored sentinel", () => {
+    expect(activeWorkLabel([{ liveStatus: "working", presetName: MANUAL_PRESET_NAME }])).toBe(
+      "Manual · Working",
+    );
   });
 
   it("counts multiple live agents", () => {
-    expect(activeWorkLabel([{ liveStatus: "working" }, { liveStatus: "starting" }])).toBe(
-      "2 agents working",
-    );
+    expect(
+      activeWorkLabel([
+        { liveStatus: "working", presetName: "A" },
+        { liveStatus: "starting", presetName: "B" },
+      ]),
+    ).toBe("2 agents working");
+  });
+});
+
+describe("isTaskOverdue", () => {
+  const today = "2026-11-30";
+  it("flags an open task whose due date has passed", () => {
+    expect(isTaskOverdue({ dueDate: "2026-11-28", status: "in_progress" }, today)).toBe(true);
+  });
+  it("does not flag a task due today, an undated task, or a closed task", () => {
+    expect(isTaskOverdue({ dueDate: today, status: "todo" }, today)).toBe(false);
+    expect(isTaskOverdue({ dueDate: null, status: "todo" }, today)).toBe(false);
+    expect(isTaskOverdue({ dueDate: "2026-11-28", status: "done" }, today)).toBe(false);
+    expect(isTaskOverdue({ dueDate: "2026-11-28", status: "canceled" }, today)).toBe(false);
   });
 });
 

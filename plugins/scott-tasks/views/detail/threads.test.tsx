@@ -143,7 +143,7 @@ it("blocks the dispatch shortcut until the current request completes", async () 
       { rpc: detailRpc({ listPresets: () => ({ presets: [preset] }), delegate }) },
     );
   const slot = renderDetail();
-  const trigger = await slot.findByRole("button", { name: preset.name });
+  const trigger = await slot.findByRole("button", { name: `Dispatch to ${preset.name}` });
   fireEvent.click(trigger);
   try {
     await slot.findByText("Dispatching…");
@@ -158,7 +158,7 @@ it("blocks the dispatch shortcut until the current request completes", async () 
     expect(delegate).toHaveBeenCalledTimes(1);
 
     finishDispatch({ threadId: "thr_test" });
-    await reopened.findByRole("button", { name: preset.name });
+    await reopened.findByRole("button", { name: `Dispatch to ${preset.name}` });
     fireEvent.keyDown(document.body, { key: "a" });
     await reopened.findByText("Dispatch with preset (A)");
     expect(delegate).toHaveBeenCalledTimes(1);

@@ -236,13 +236,13 @@ describe("BoardView", () => {
     expect(overflow.getAttribute("title")).toBe("label-4, label-5, label-6");
     expect(within(card).getByText("1/2")).toBeDefined();
     expect(within(card).getByText("1")).toBeDefined();
-    expect(within(card).getByText("Implementer")).toBeDefined();
+    expect(within(card).getByText("Implementer · Working")).toBeDefined();
 
     const describedBy = card.getAttribute("aria-describedby");
     expect(describedBy).toBeTruthy();
     const descEl = document.getElementById(describedBy!);
     expect(descEl?.textContent).toContain("High priority");
-    expect(descEl?.textContent).toContain("Implementer: Agent working");
+    expect(descEl?.textContent).toContain("Implementer · Working");
     expect(descEl?.textContent).toContain("1 of 2 sub-tasks done");
     expect(descEl?.textContent).toContain("1 attachment");
     expect(descEl?.textContent).not.toContain("1 attachments");

@@ -24,6 +24,7 @@ import {
   type ThreadPullRequestInfo,
 } from "../../shared/source-control.js";
 import { errorMessage } from "../../shared/errors.js";
+import { threadAgentName } from "../../shared/task-thread.js";
 import { PR_STATE_META, THREAD_STATUS_META, formatRelativeTime, isActiveThread } from "./meta.js";
 import { PresetDialog, savePresetDraft } from "../manage/preset-dialog.js";
 import { ConfirmDialog } from "../../components/confirm-dialog.js";
@@ -219,7 +220,7 @@ function ThreadCard({
           {meta.label}
         </span>
         <span>
-          {thread.presetName} · {formatRelativeTime(thread.attachedAt)}
+          {threadAgentName(thread)} · {formatRelativeTime(thread.attachedAt)}
         </span>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-2">
@@ -349,21 +350,30 @@ export function DispatchControl({
   return (
     <>
       <div className={cn("flex min-w-0", className)}>
-        <Button
-          size="sm"
-          disabled={dispatching || !current}
-          className={cn(
-            "h-8 min-w-0 flex-1 gap-1 rounded-r-none max-md:pointer-coarse:h-11",
-            primarySegment,
-          )}
-          onClick={() => {
-            if (current) void pickPreset(current);
-          }}
+        <Hint
+          label={
+            current
+              ? `Start an agent on this task with ${current.name} (${current.modelId}). Press A to choose another preset.`
+              : "Press A to choose a preset."
+          }
         >
-          <span className="truncate">
-            {dispatching ? "Dispatching…" : (current?.name ?? "Dispatch")}
-          </span>
-        </Button>
+          <Button
+            size="sm"
+            disabled={dispatching || !current}
+            className={cn(
+              "h-8 min-w-0 flex-1 gap-1.5 rounded-r-none max-md:pointer-coarse:h-11",
+              primarySegment,
+            )}
+            onClick={() => {
+              if (current) void pickPreset(current);
+            }}
+          >
+            <Icon name="Bot" className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">
+              {dispatching ? "Dispatching…" : current ? `Dispatch to ${current.name}` : "Dispatch"}
+            </span>
+          </Button>
+        </Hint>
         <DropdownMenu {...menu} open={menu ? menu.open && !dispatching : undefined}>
           <DropdownMenuTrigger asChild disabled={dispatching || !current}>
             <Button

@@ -138,11 +138,11 @@ describe("list-row Active chip", () => {
     });
     await slot.findByText("TSK-1");
     await waitFor(() => {
-      expect(slot.getByTitle("Agent working")).toBeTruthy();
+      expect(slot.getByTitle("Sonnet · high · Working")).toBeTruthy();
     });
-    expect(slot.getByTitle("Agent working").textContent).toBe("Active");
-    expect(slot.getByTitle("Agent starting").textContent).toBe("Active");
-    expect(slot.getAllByTitle(/^Agent (working|starting)$/)).toHaveLength(2);
+    expect(slot.getByTitle("Sonnet · high · Working").textContent).toBe("Active");
+    expect(slot.getByTitle("Sonnet · high · Starting").textContent).toBe("Active");
+    expect(slot.getAllByTitle(/ · (Working|Starting)$/)).toHaveLength(2);
     expect(slot.queryByText(/Attached/)).toBeNull();
   });
 

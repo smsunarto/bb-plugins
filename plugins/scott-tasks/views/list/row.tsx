@@ -12,6 +12,7 @@ import {
   activeWorkLabel,
   formatDueDate,
   formatUpdatedAt,
+  isTaskOverdue,
   partitionLabels,
   type SubTaskProgress,
 } from "./lib.js";
@@ -23,6 +24,13 @@ import {
   StatusEditor,
   TaskContextMenu,
 } from "./property-menus.js";
+
+/** The row's date column shows the due date, or the last update when there is none; the icon says which. */
+const DATE_KIND_META = {
+  due: { icon: "Clock", prefix: "Due" },
+  overdue: { icon: "AlertCircle", prefix: "Overdue, due" },
+  updated: { icon: "Edit", prefix: "Updated" },
+} as const;
 
 function ActiveChip({ threads }: { threads: readonly TaskThread[] }) {
   if (threads.length === 0) return null;
@@ -179,6 +187,8 @@ export const TaskRow = memo(function TaskRow({
   const selectionId = useId();
   const date = task.dueDate ?? task.updatedAt;
   const dateLabel = task.dueDate === null ? formatUpdatedAt(date) : formatDueDate(date);
+  const dateKind = task.dueDate === null ? "updated" : isTaskOverdue(task) ? "overdue" : "due";
+  const dateMeta = DATE_KIND_META[dateKind];
 
   return (
     <TaskContextMenu
@@ -324,10 +334,14 @@ export const TaskRow = memo(function TaskRow({
           </span>
           <time
             dateTime={date}
-            title={`${task.dueDate === null ? "Updated" : "Due"} ${dateLabel}`}
-            className="flex min-h-5 shrink-0 items-center justify-end gap-1 whitespace-nowrap tabular-nums pointer-coarse:-translate-y-2"
+            title={`${dateMeta.prefix} ${dateLabel}`}
+            className={cn(
+              "flex min-h-5 shrink-0 items-center justify-end gap-1 whitespace-nowrap tabular-nums pointer-coarse:-translate-y-2",
+              dateKind === "overdue" && "font-medium text-warning-text",
+            )}
           >
-            {task.dueDate !== null ? <Icon name="Clock" className="size-3 shrink-0" /> : null}
+            <Icon name={dateMeta.icon} className="size-3 shrink-0" aria-hidden />
+            <span className="sr-only">{dateMeta.prefix} </span>
             {dateLabel}
           </time>
         </span>

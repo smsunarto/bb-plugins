@@ -11,11 +11,11 @@ import {
 import { errorMessage } from "../shared/errors";
 import { liveStatusFromThread } from "../lifecycle/live-status";
 import { truncateToWidth } from "../shared/text-measure";
+import { MANUAL_PRESET_NAME } from "../shared/task-thread";
 import { delegationRpcContract, type PARENT_NOTIFICATIONS } from "./contract";
 
 const MAX_DELEGATED_THREAD_TITLE_WIDTH = 120;
 const SYSTEM_AUTHOR_NAME = "Tasks";
-const MANUAL_PRESET_NAME = "Attached";
 
 const presetExecutionSchema = z
   .object({

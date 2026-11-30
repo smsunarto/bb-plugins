@@ -7,6 +7,7 @@ import {
 } from "../../shared/contract.js";
 import type { TaskSort } from "../../shared/pagination.js";
 import { sortTasks } from "../../shared/sort.js";
+import { threadAgentName } from "../../shared/task-thread.js";
 
 export interface SubTaskProgress {
   done: number;
@@ -103,9 +104,13 @@ export function formatUpdatedAt(updatedAt: string, today = new Date()): string {
   return formatRowDate(new Date(updatedAt), today);
 }
 
-export function activeWorkLabel(threads: readonly { liveStatus: string }[]): string {
-  if (threads.length === 1) {
-    return threads[0]?.liveStatus === "starting" ? "Agent starting" : "Agent working";
+/** One wording for working agents, shared by list rows, board cards and the detail rail. */
+export function activeWorkLabel(
+  threads: readonly { liveStatus: string; presetName: string }[],
+): string {
+  const [only] = threads;
+  if (threads.length === 1 && only) {
+    return `${threadAgentName(only)} · ${only.liveStatus === "starting" ? "Starting" : "Working"}`;
   }
   return `${threads.length} agents working`;
 }
@@ -131,6 +136,19 @@ export function localIsoDate(daysFromNow: number): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/** Past its due date and still open. Compares local calendar days, so a task due today is not overdue. */
+export function isTaskOverdue(
+  task: { dueDate: string | null; status: string },
+  today: string = localIsoDate(0),
+): boolean {
+  return (
+    task.dueDate !== null &&
+    task.status !== "done" &&
+    task.status !== "canceled" &&
+    task.dueDate < today
+  );
 }
 
 export const DUE_DATE_PRESETS: readonly [label: string, days: number][] = [
