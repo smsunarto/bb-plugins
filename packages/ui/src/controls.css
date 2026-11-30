@@ -594,10 +594,16 @@
    * out: inline in text, the area would cover the lines around them. A
    * caller's position or after: utilities outrank this layer. */
   @media (width < 48rem) and (pointer: coarse) {
-    :where(.bbui-4ca754781302-button:not(.bbui-4ca754781302-link), .bbui-4ca754781302-hit) {
+    /* Each branch ends in a class, so Blink keys the rule by class instead
+     * of testing it against every element (a rule ending in :where() lands
+     * in the universal bucket). The :where() keeps the link exclusion at
+     * zero specificity. */
+    .bbui-4ca754781302-button:where(:not(.bbui-4ca754781302-link)),
+    .bbui-4ca754781302-hit {
       position: relative;
     }
-    :where(.bbui-4ca754781302-button:not(.bbui-4ca754781302-link), .bbui-4ca754781302-hit)::after {
+    .bbui-4ca754781302-button:where(:not(.bbui-4ca754781302-link))::after,
+    .bbui-4ca754781302-hit::after {
       content: "";
       position: absolute;
       inset: min(0px, calc((100% - 2.75rem) / 2));

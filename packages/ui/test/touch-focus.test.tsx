@@ -11,8 +11,17 @@ const css = readFileSync(new URL("../src/controls.css", import.meta.url), "utf8"
 
 describe("touch targets and focus", () => {
   test("phones give buttons and compact controls a 44px hit area", () => {
-    const coarse = css.slice(css.indexOf("@media (width < 48rem) and (pointer: coarse) {\n    :where("));
-    expect(coarse).toContain(`${styles["hit"]})::after`);
+    const start = css.indexOf("@media (width < 48rem) and (pointer: coarse) {");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const coarse = css.slice(start, css.indexOf("\n  }\n", start));
+    // Every branch ends in a class, so no rule lands in Blink's universal bucket.
+    expect(coarse).toContain(
+      `.${styles["button"]}:where(:not(.${styles["link"]})),\n    .${styles["hit"]} {\n      position: relative;`,
+    );
+    expect(coarse).toContain(
+      `.${styles["button"]}:where(:not(.${styles["link"]}))::after,\n    .${styles["hit"]}::after {`,
+    );
+    expect(coarse).not.toMatch(/^\s*:where\(/m);
     expect(coarse).toContain("inset: min(0px, calc((100% - 2.75rem) / 2));");
     for (const html of [
       renderToStaticMarkup(<Switch checked={false} aria-label="On" />),
