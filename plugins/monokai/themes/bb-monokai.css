@@ -205,6 +205,7 @@
   --control-primary: #ebebec24;
   --control-primary-hover: #ebebec33;
   --control-primary-active: #ebebec47;
+  --control-pressed: #ebebec33;
   --control-primary-foreground: var(--foreground);
   --surface-recessed: #ebebec0a;
   --surface-recessed-solid: #1b1b1c;
@@ -1819,12 +1820,13 @@
  * unlayered, so the kit's own coarse-pointer press cannot show through. Each
  * press lightens one step past the fill's hover or open state: primary 20% to
  * 28%, secondary 8% to the 14% selected layer, and an open or toggled-on
- * outline 14% to the 20% active layer. bb's own buttons keep bb's press, and
- * desktop keeps none. */
+ * outline 14% to the 20% active layer through --control-pressed, which
+ * popovers and menus do not remap the way they remap --state-active. bb's own
+ * buttons keep bb's press, and desktop keeps none. */
 @media (pointer: coarse) {
   .dark button[data-bb-control="outline"][data-state="open"]:active:not(:disabled),
   .dark button[data-bb-control="outline"][data-state="on"]:active:not(:disabled) {
-    background-color: var(--state-active);
+    background-color: var(--control-pressed);
   }
 
   .dark button[data-bb-control="primary"]:active:not(:disabled) {

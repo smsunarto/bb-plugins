@@ -443,9 +443,12 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   composited over the actual parent, never flattened to a fixed control color.
   Cards and editable fields use 4%, user surfaces and secondary buttons use 6%,
   inline-code emphasis and hover use 8%,
-  filled actions and selected rows use 14%, and strong hover and open or
-  pressed controls use 20%. A touch press on a shared filled action whose hover
-  is already 20% uses the 28% pressed layer (`--control-primary-active`).
+  filled actions, selected rows, and open, toggled-on, or pressed outline
+  controls use 14%, and primary hover and open ghost buttons use 20%. On touch,
+  a press steps one layer past its control's hover or open state: an open or
+  toggled-on outline presses to 20% (`--control-pressed`, which popovers and
+  menus do not remap), and a shared filled action, whose hover is already 20%,
+  presses to the 28% pressed layer (`--control-primary-active`).
   Dropdown triggers use the field layer and share its border and hover rules
   across every parent. Ghost buttons stay transparent at rest.
 - `--input`, `--border`, `--sidebar-border`, and `--border-hairline` are the

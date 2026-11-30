@@ -520,6 +520,8 @@ const darkTokenEntries: Record<string, string> = {
   "--control-primary": roleValues["layer.selected"],
   "--control-primary-hover": roleValues["layer.active"],
   "--control-primary-active": roleValues["layer.pressed"],
+  // Popovers and menus remap --state-active to the hover layer; a press keeps 20%.
+  "--control-pressed": roleValues["layer.active"],
   "--control-primary-foreground": "var(--foreground)",
   "--surface-recessed": roleValues["layer.subtle"],
   "--surface-recessed-solid": roleValues["solid.recessed"],
