@@ -111,8 +111,8 @@ test("an initially active toolbar focuses its controls after mounting", async ()
 });
 
 test("the footer launcher's tooltip shows the toolbar's shortcut and still finds the launcher", () => {
-  expect(feedbackModeLauncherLabel("MacIntel")).toBe("Toggle Agentation (⇧ ⌘ F)");
-  expect(feedbackModeLauncherLabel("Linux x86_64")).toBe("Toggle Agentation (⌃ ⇧ F)");
+  expect(feedbackModeLauncherLabel("MacIntel")).toBe("Annotate bb UI (⇧ ⌘ F)");
+  expect(feedbackModeLauncherLabel("Linux x86_64")).toBe("Annotate bb UI (⌃ ⇧ F)");
   const view = render(
     createElement("button", { "aria-label": feedbackModeLauncherLabel("Linux x86_64") }, "Footer"),
   );

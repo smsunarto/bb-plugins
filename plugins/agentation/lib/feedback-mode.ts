@@ -2,7 +2,10 @@
 // persisted separately on the server.
 let active = false;
 const listeners = new Set<() => void>();
-export const FEEDBACK_MODE_LABEL = "Toggle Agentation";
+/** The footer button's name: what it does, since its only face is a glyph. */
+export const FEEDBACK_MODE_LABEL = "Annotate bb UI";
+/** The command palette entry, which also answers a search for the plugin's name. */
+export const FEEDBACK_MODE_COMMAND_TITLE = `${FEEDBACK_MODE_LABEL} (Agentation)`;
 
 /**
  * The vendored toolbar's own toggle, Mod+Shift+F (it accepts Meta or Control
