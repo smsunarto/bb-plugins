@@ -28,7 +28,7 @@ import { parseChangeKey, type ChangeDetail, type ReviewRevision } from "../core/
 import { FORGE_BACKOFF_MS } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import { boundedCache } from "./bounded-cache.ts";
-import { createSettleGates } from "./settle-gates.ts";
+import { createSettleGates, type SettleOutcome } from "./settle-gates.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
@@ -222,7 +222,7 @@ export function createReviewItems(deps: ReviewItemsDeps) {
         if (!revision) return "moved" as const;
         const { findings, drafts } = behind(store, key, revision.head);
         const olds = new Set([...findings, ...drafts].map((each) => each.anchor.head));
-        let outcome: "away" | "read" | "moved" = "moved";
+        let outcome: SettleOutcome = "moved";
         let changed = false;
         for (const old of olds) {
           const items = findings.filter((item) => item.anchor.head === old);
@@ -333,7 +333,6 @@ export function createReviewItems(deps: ReviewItemsDeps) {
       );
     },
     settleIfBehind,
-    resetBackoff,
     /** Try again: the Change settles now, whatever its checkout's back-off, which starts over. */
     settleAgain(key: ChangeKey): void {
       resetBackoff(key);

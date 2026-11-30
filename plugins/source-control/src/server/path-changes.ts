@@ -70,6 +70,9 @@ export function createPathChanges(deps: {
    */
   const shown = boundedCache<ChangeKey, true>(SHOWN_MAX);
 
+  /** Every path Change shown this lifetime or open now. */
+  const known = () => [...new Set([...shown.keys(), ...watched.keys()])];
+
   const at = (key: ChangeKey, hostId: string, path: string) => {
     const target = parsePathChangeKey(key);
     return target?.hostId === hostId && target.path === path;
@@ -199,7 +202,10 @@ export function createPathChanges(deps: {
      * branch shows now: every one shown this lifetime, open or not.
      */
     keysAt: (hostId: string, path: string): ChangeKey[] =>
-      [...new Set([...shown.keys(), ...watched.keys()])].filter((key) => at(key, hostId, path)),
+      known().filter((key) => at(key, hostId, path)),
+    /** The path Changes on the host, shown this lifetime or open now. */
+    keysOn: (hostId: string): ChangeKey[] =>
+      known().filter((key) => parsePathChangeKey(key)?.hostId === hostId),
     /** The path reviews open now naming the checkout. */
     openAt: (hostId: string, path: string): ChangeKey[] =>
       [...watched.keys()].filter((key) => at(key, hostId, path)),

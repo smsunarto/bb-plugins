@@ -134,6 +134,7 @@ export function createReview(deps: {
   });
   const tell = (lists: readonly string[], listed: ChangeKey[], named: ChangeKey[]) => {
     const tags = [
+      // The page's and the host's lists.
       ...lists,
       ...listed.map(changeTag),
       // A path Change's guide says whether a thread works there to write it.
@@ -175,8 +176,6 @@ export function createReview(deps: {
         for (const [each, at] of retried) if (now - at >= RETRY_MS) retried.delete(each);
         if (retried.has(key)) return Effect.void;
         retried.set(key, now);
-        // The back-off starts over first, so the read's own settle is not held back by it.
-        items.resetBackoff(key);
         return refresh(key).pipe(Effect.andThen(Effect.sync(() => items.settleAgain(key))));
       }),
     /**
@@ -196,23 +195,23 @@ export function createReview(deps: {
      * and the path Changes naming it read again, and their drafts and
      * findings move to a new head, which tells their reviews if anything moved.
      *
-     * Or, as `threads`, bb started or stopped listing it, as its first
-     * thread arrived or its last left, with nothing read: the page's hosts,
+     * Or, as `arrived` or `threads`, bb started or stopped listing it, as
+     * its first thread arrived or its last left, with nothing read: the page's hosts,
      * the host's list and the checkout's Changes say again whether bb lists
      * it, and a path review whether it links to the listed Change.
      */
     checkoutRead(hostId: string, path: string, why: CheckoutNews = "read") {
       const { placed, listed, named } = readersOf(hostId, path);
-      if (why === "threads") return tell([PAGE_SOURCES_TAG, hostTag(hostId)], listed, named);
+      if (why !== "read") return tell([PAGE_SOURCES_TAG, hostTag(hostId)], listed, named);
       // A checkout no thread works in joins no list: its branches are only its path Changes.
-      const lists = placed ? listed : [];
-      tell(placed ? [hostTag(hostId)] : [], lists, named);
-      for (const key of [...lists, ...named]) items.settleIfBehind(key);
+      const onList = placed ? listed : [];
+      tell(placed ? [hostTag(hostId)] : [], onList, named);
+      for (const key of [...onList, ...named]) items.settleIfBehind(key);
     },
   };
 }
 
 export type Review = ReturnType<typeof createReview>;
 
-/** What moved at a checkout: its read, or which threads work there (`threads`). */
-export type CheckoutNews = "read" | "threads";
+/** What moved at a checkout: its read, or a thread arrived there or the last one left. */
+export type CheckoutNews = "read" | "arrived" | "threads";

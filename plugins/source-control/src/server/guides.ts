@@ -315,6 +315,13 @@ export function createGuides(deps: {
   /** Starts one waiting run: resolves the revision, lists its files, spawns the hidden thread. */
   const start = (key: ChangeKey, row: GuideRow) =>
     Effect.gen(function* () {
+      // A run an earlier version left waiting on a path Change: the listed Change's starts instead.
+      const runs = deps.runsAt(key);
+      const why = whyNone(runs);
+      if (why) {
+        if (runs.kind === "listed") claim(runs.key, false);
+        return fail(key, row, { kind: "unavailable", detail: why });
+      }
       yield* deps.refresh(key);
       const detail = deps.detail(key);
       if (detail.state !== "change" || !detail.revision)
@@ -450,11 +457,16 @@ export function createGuides(deps: {
     }
   };
 
-  /** The view, saying why a path Change has no guide; where runs start is asked only then. */
-  const shown = (key: ChangeKey, runs?: RunsAt): GuideView => {
-    const current = view(key);
-    const why = current.state === "none" ? whyNone(runs ?? deps.runsAt(key)) : null;
-    return why ? { ...current, problem: { kind: "unavailable", detail: why } } : current;
+  /**
+   * The view, or for a path Change why it has no guide of its own. A guide
+   * an earlier version stored on a path Change stays hidden: the branch's
+   * one guide is the listed Change's.
+   */
+  const shown = (key: ChangeKey, runs = deps.runsAt(key)): GuideView => {
+    const why = whyNone(runs);
+    if (!why) return view(key);
+    const viewed = store.viewed(key);
+    return { ...EMPTY_GUIDE_VIEW, viewed, problem: { kind: "unavailable", detail: why } };
   };
 
   /** Claims a run and starts the pump; returns the view after the claim. */

@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
   checkoutWorkKeySchema,
   checkoutWorkSchema,
+  changeThreadsTag,
   checkoutThreadsTag,
   checkoutWorkTag,
   parsePathChangeKey,
@@ -368,11 +369,15 @@ export const sourceControlContract = defineRpcContract({
       })
       .strict(),
     output: z.object({ targets: z.array(agentTargetSchema).max(50) }).strict(),
-    // A path Change's targets move as threads arrive at its checkout or leave it.
+    // Targets move as threads arrive at the branch's checkout, or a path Change's, or leave it.
     tags: (input: { key: string }) => {
       const key = input.key as ChangeKey;
       const path = parsePathChangeKey(key);
-      return [changeTag(key), ...(path ? [checkoutThreadsTag(path.hostId, path.path)] : [])];
+      return [
+        changeTag(key),
+        changeThreadsTag(key),
+        ...(path ? [checkoutThreadsTag(path.hostId, path.path)] : []),
+      ];
     },
   },
   /**

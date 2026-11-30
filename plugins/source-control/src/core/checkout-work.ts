@@ -30,6 +30,9 @@ export const checkoutWorkTag = (key: string) => `checkout-work:${key}`;
 export const checkoutThreadsTag = (hostId: string, path: string) =>
   `checkout-threads:${JSON.stringify([hostId, path])}`;
 
+/** Which threads work on the Change's branch: told whenever one arrives at its checkout or leaves. */
+export const changeThreadsTag = (key: string) => `change-threads:${key}`;
+
 export const checkoutWorkKey = ({ threadId, path, branch }: CheckoutTarget): string =>
   JSON.stringify([threadId, path, branch]);
 

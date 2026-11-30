@@ -36,20 +36,35 @@ export function createSettleGates(deps: {
   settle: (key: ChangeKey) => Effect.Effect<SettleOutcome, unknown>;
 }) {
   type Gate = {
+    scope: string;
     waiting: Set<ChangeKey>;
     busy: boolean;
-    retrying: boolean;
+    /** Asked for now while a settle ran: one more turn right after it. */
+    again: boolean;
+    /** When the pending background try wakes, and which try is current. */
+    retryAt: number | null;
+    retryTurn: number;
     until: number;
     delayMs: number;
   };
   const gates = boundedCache<string, Gate>(BACKOFF_MAX);
+  /** The scope's gate, made the newest so the one in use is not the one forgotten. */
   const gateOf = (scope: string): Gate => {
-    const found = gates.get(scope);
-    if (found) return found;
-    const gate: Gate = { waiting: new Set(), busy: false, retrying: false, until: 0, delayMs: 0 };
+    const gate: Gate = gates.get(scope) ?? {
+      scope,
+      waiting: new Set(),
+      busy: false,
+      again: false,
+      retryAt: null,
+      retryTurn: 0,
+      until: 0,
+      delayMs: 0,
+    };
     gates.set(scope, gate);
     return gate;
   };
+  /** A gate forgotten past BACKOFF_MAX stops: the next ask for its scope makes a new one. */
+  const live = (gate: Gate) => gates.get(gate.scope) === gate;
 
   /** One wave that finds the host away doubles the wait once, however many keys wait. */
   const backOff = (gate: Gate) => {
@@ -75,11 +90,28 @@ export function createSettleGates(deps: {
           gate.until = 0;
         }
       }
-    }).pipe(Effect.ensuring(Effect.sync(() => (gate.busy = false))));
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          gate.busy = false;
+          if (!gate.again) return;
+          gate.again = false;
+          run(gate, true);
+        }),
+      ),
+    );
 
-  /** Run the gate's waiting keys, unless one runs already; unless `now`, not before its back-off ends. */
+  /**
+   * Run the gate's waiting keys, unless one runs already; unless `now`, not
+   * before its back-off ends. Asked for now while one runs, the next turn
+   * follows it at once, whatever it found.
+   */
   function run(gate: Gate, now: boolean): void {
-    if (gate.busy || gate.waiting.size === 0) return;
+    if (gate.waiting.size === 0) return;
+    if (gate.busy) {
+      gate.again ||= now;
+      return;
+    }
     if (!now && deps.now() < gate.until) return retryLater(gate);
     gate.busy = true;
     deps.fork(drain(gate));
@@ -87,12 +119,19 @@ export function createSettleGates(deps: {
 
   /** Once the back-off ends, the waiting keys try again, with no reader asking. */
   function retryLater(gate: Gate): void {
-    if (gate.retrying) return;
-    gate.retrying = true;
+    // One pending try at a time; a reset cancels it, so the next back-off schedules its own.
+    if (gate.retryAt !== null) return;
+    gate.retryAt = gate.until;
+    const turn = ++gate.retryTurn;
     deps.fork(
       Effect.sleep(Math.max(0, gate.until - deps.now())).pipe(
-        Effect.ensuring(Effect.sync(() => (gate.retrying = false))),
-        Effect.andThen(Effect.sync(() => run(gate, false))),
+        Effect.andThen(
+          Effect.sync(() => {
+            if (turn !== gate.retryTurn) return;
+            gate.retryAt = null;
+            if (live(gate)) run(gate, false);
+          }),
+        ),
       ),
     );
   }
@@ -104,12 +143,16 @@ export function createSettleGates(deps: {
       gate.waiting.add(key);
       run(gate, now);
     },
-    /** The checkout's back-off starts over. */
+    /** The checkout's back-off starts over, and its pending background try with it. */
     reset(scope: string): void {
       const gate = gates.get(scope);
       if (!gate) return;
       gate.delayMs = 0;
       gate.until = 0;
+      gate.retryAt = null;
+      gate.retryTurn += 1;
+      // Keys still waiting try at once, rather than when the cancelled try would have woken.
+      if (gate.waiting.size > 0) retryLater(gate);
     },
   };
 }

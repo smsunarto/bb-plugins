@@ -129,3 +129,62 @@ test("asked now during a back-off settles at once; reset starts the back-off ove
   expect(gate.calls).toHaveLength(3);
   await gate.stop();
 });
+
+test("Try again cuts a pending back-off short: the next try is a minute after it, not after the old wait", async () => {
+  const gate = gates(() => "away", 0);
+  gate.ask(SCOPE, key("a"), false);
+  // Calls at minutes 0, 1, 3, 7, 15, 31: the next would be at 63.
+  await vi.advanceTimersByTimeAsync(32 * 60_000);
+  expect(gate.calls).toHaveLength(6);
+  gate.reset(SCOPE);
+  gate.ask(SCOPE, key("a"), true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(gate.calls).toHaveLength(7);
+  await vi.advanceTimersByTimeAsync(SETTLE_BACKOFF_MS + 1_000);
+  expect(gate.calls).toHaveLength(8);
+  await gate.stop();
+});
+
+test("asked for now while a settle runs, a key goes right after it, even when that one finds the host away", async () => {
+  const gate = gates(() => "away");
+  gate.ask(SCOPE, key("a"), false);
+  await vi.advanceTimersByTimeAsync(5_000);
+  gate.ask(SCOPE, key("b"), true);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(gate.calls.map((call) => [call.key, call.at])).toEqual([
+    [key("a"), 0],
+    [key("b"), 10_000],
+  ]);
+  await gate.stop();
+});
+
+test("a gate forgotten past the cap stops trying, and its scope gets one gate again when asked", async () => {
+  const gate = gates((each) => (each === key("old") ? "away" : "moved"), 0);
+  gate.ask("old", key("old"), false);
+  await vi.advanceTimersByTimeAsync(0);
+  // Asking keeps a gate: 255 others, then "old" again, then one more, and it is still kept.
+  for (let index = 0; index < 255; index += 1) gate.ask(`s${index}`, key(`k${index}`), false);
+  gate.ask("old", key("old"), false);
+  gate.ask("one-more", key("one-more"), false);
+  await vi.advanceTimersByTimeAsync(SETTLE_BACKOFF_MS + 1);
+  const old = () => gate.calls.filter((call) => call.key === key("old")).length;
+  expect(old()).toBe(2);
+  // 256 newer scopes: "old" is forgotten, and its pending try finds it gone.
+  for (let index = 0; index < 256; index += 1) gate.ask(`t${index}`, key(`m${index}`), false);
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  expect(old()).toBe(2);
+  // Asked again: one gate, retrying 1, 2, 4… minutes apart, not two at once.
+  gate.ask("old", key("old"), false);
+  await vi.advanceTimersByTimeAsync(7 * 60_000 + 1_000);
+  expect(old()).toBe(6);
+  await gate.stop();
+});
+
+test("background tries run on the fibers the gate is given, so stopping them stops the tries", async () => {
+  const gate = gates(() => "away", 0);
+  gate.ask(SCOPE, key("a"), false);
+  await vi.advanceTimersByTimeAsync(0);
+  await gate.stop();
+  await vi.advanceTimersByTimeAsync(SETTLE_BACKOFF_MAX_MS * 2);
+  expect(gate.calls).toHaveLength(1);
+});

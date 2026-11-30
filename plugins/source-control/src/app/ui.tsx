@@ -115,8 +115,10 @@ export function ReasonHint({
   className?: string;
   children: ReactNode;
 }) {
+  // A reason can hold a checkout's path, one long word: it wraps inside the tooltip's width.
+  const label = reason ? <span className="min-w-0 [overflow-wrap:anywhere]">{reason}</span> : null;
   return (
-    <Hint label={reason}>
+    <Hint label={label}>
       <span
         className={cn("inline-flex min-w-0", className)}
         // Keyboard readers reach the reason here: the disabled control itself takes no focus.

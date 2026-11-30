@@ -26,6 +26,11 @@ export type ThreadMove = {
    * none: only then does bb start or stop listing the checkout.
    */
   listing: boolean;
+  /**
+   * Whether the host's threads went from none to one or from one to none:
+   * a path Change on the host is reachable only while a thread works there.
+   */
+  hostListing: boolean;
 };
 
 const GONE = Symbol("host gone");
@@ -55,8 +60,16 @@ export function createPlacements(deps: {
     const after = checkoutOf(where);
     if (before?.hostId === after?.hostId && before?.path === after?.path) return changed;
     const move = (placement: Placement, arrived: boolean) => {
-      const left = store.threadsAt(placement.hostId, placement.path).length;
-      moves.push({ threadId, placement, arrived, listing: left === (arrived ? 1 : 0) });
+      const here = store.threadsAt(placement.hostId, placement.path).length;
+      const onHost = store.checkouts().filter((each) => each.hostId === placement.hostId).length;
+      const first = arrived ? 1 : 0;
+      moves.push({
+        threadId,
+        placement,
+        arrived,
+        listing: here === first,
+        hostListing: onHost === first,
+      });
     };
     if (before) move(before, false);
     if (after) move(after, true);
