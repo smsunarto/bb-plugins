@@ -76,7 +76,7 @@ export function PanelIconButton(props: {
         event.preventDefault();
         props.onPress();
       }}
-      className="flex size-8 shrink-0 items-center justify-center rounded-md p-0 text-muted-foreground outline-none data-[highlighted]:text-foreground data-[active]:text-foreground data-[disabled]:opacity-50"
+      className="flex size-8 shrink-0 items-center justify-center rounded-md p-0 text-muted-foreground pointer-coarse:size-11 outline-none data-[highlighted]:text-foreground data-[active]:text-foreground data-[disabled]:opacity-50"
     >
       {props.children}
     </DropdownMenuItem>

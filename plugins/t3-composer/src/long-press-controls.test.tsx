@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The composer's touch controls whose tooltip never shows on a phone open bb's long-press
 // drawer: the context chip and the file tile, mounted in the real composer.
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
@@ -202,6 +202,8 @@ describe("long-press on composer controls", () => {
       "Daybreak",
       "Plans before it edits.",
     ]);
+    // Its name is the title its header shows.
+    expect(screen.getByRole("dialog", { name: "Daybreak" })).toBe(drawer);
     expect(drawerRows(drawer).map((item) => item.textContent)).toEqual(["Turn on Daybreak"]);
     expect(onToggle).not.toHaveBeenCalled();
 

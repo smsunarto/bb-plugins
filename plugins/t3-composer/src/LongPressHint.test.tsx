@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DESKTOP_MEDIA, PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../test-setup";
 import { LongPressHint, TooltipHint } from "./LongPressHint";
@@ -74,6 +74,33 @@ function renderInsideRow() {
   );
   const star = document.querySelector<HTMLButtonElement>("[data-star]")!;
   return { star, onRowSelect, onFavorite };
+}
+
+/** `stubMatchMedia` whose answers `set` changes, telling each listener, as a pointer change does. */
+function stubChangingMatchMedia(initial: (query: string) => boolean) {
+  let matches = initial;
+  const lists = new Map<string, { listeners: Set<() => void> }>();
+  vi.stubGlobal("matchMedia", (query: string) => {
+    const entry = lists.get(query) ?? { listeners: new Set<() => void>() };
+    lists.set(query, entry);
+    return {
+      get matches() {
+        return matches(query);
+      },
+      media: query,
+      addEventListener: (_type: string, listener: () => void) => entry.listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) =>
+        entry.listeners.delete(listener),
+    } as unknown as MediaQueryList;
+  });
+  return {
+    set(next: (query: string) => boolean) {
+      matches = next;
+      act(() => {
+        for (const { listeners } of lists.values()) for (const listener of listeners) listener();
+      });
+    },
+  };
 }
 
 afterEach(() => {
@@ -221,8 +248,72 @@ describe("LongPressHint", () => {
     expect(header.children[1]!.className).toContain("font-normal");
     const [row] = drawerRows(drawer);
     expect(row?.textContent).toBe("Turn on DaybreakSet by this model");
+    // bb fades a disabled row whole; here only its label does, so the reason stays readable.
+    expect(row!.className).toContain("data-[disabled]:opacity-100");
+    expect(row!.className).not.toContain("data-[disabled]:opacity-50");
+    const [label, reason] = [...row!.children];
+    expect(label?.className).toContain("opacity-50");
+    expect(reason?.className).not.toContain("opacity");
+    expect(reason?.className).toContain("text-muted-foreground");
     touchTap(row!);
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("fades an enabled row's parts no more than bb does", () => {
+    vi.useFakeTimers();
+    stubMatchMedia(PHONE_MEDIA);
+    render(
+      <LongPressHint
+        label="Save draft"
+        actions={[{ key: "save", label: "Save it", disabled: true, onSelect: () => {} }]}
+      >
+        <button type="button">icon</button>
+      </LongPressHint>,
+    );
+    touchHold(screen.getByRole("button"));
+
+    const [row] = drawerRows(openDrawer()!);
+    expect(row!.className).toContain("data-[disabled]:opacity-50");
+    expect(row!.firstElementChild?.className).not.toContain("opacity");
+  });
+
+  it("keeps the control mounted when the pointer turns coarse or fine", () => {
+    vi.useFakeTimers();
+    const pointer = stubChangingMatchMedia(DESKTOP_MEDIA);
+    let mounts = 0;
+    // Takes the handlers and class the hint puts on it, as a Radix `asChild` trigger does.
+    function Control(props: ComponentProps<"button">) {
+      const [count, setCount] = useState(0);
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      return (
+        <button {...props} type="button" onClick={() => setCount((n) => n + 1)}>
+          {`pressed ${count}`}
+        </button>
+      );
+    }
+    render(
+      <LongPressHint label="Save draft">
+        <Control />
+      </LongPressHint>,
+    );
+    const button = screen.getByRole("button");
+    fireEvent.click(button);
+    expect(button.classList.contains("select-none")).toBe(false);
+
+    pointer.set(TABLET_MEDIA);
+    expect(screen.getByRole("button")).toBe(button);
+    expect(button.classList.contains("select-none")).toBe(true);
+    touchHold(button);
+    expect(openDrawer()).not.toBeNull();
+    touchTap(drawerBackdrop()!);
+    expect(openDrawer()).toBeNull();
+
+    pointer.set(DESKTOP_MEDIA);
+    expect(screen.getByRole("button")).toBe(button);
+    expect(button.textContent).toBe("pressed 1");
+    expect(mounts).toBe(1);
   });
 
   it("does nothing while disabled", () => {
@@ -300,7 +391,7 @@ describe("LongPressHint inside a control that acts on click", () => {
   it("keeps Enter on the drawer's action from reaching the row", () => {
     vi.useFakeTimers();
     stubMatchMedia(PHONE_MEDIA);
-    const { star, onRowSelect, onFavorite } = renderInsideRow();
+    const { star, onRowSelect } = renderInsideRow();
 
     touchHold(star);
     const [row] = drawerRows(openDrawer()!);
@@ -309,8 +400,8 @@ describe("LongPressHint inside a control that acts on click", () => {
       fireEvent.keyUp(row!, { key: "Enter" });
     });
 
+    // A browser also runs the drawer row's own action on Enter; jsdom does not.
     expect(onRowSelect).not.toHaveBeenCalled();
-    expect(onFavorite).not.toHaveBeenCalled();
   });
 
   it("still lets Escape reach the document to close the drawer", () => {
