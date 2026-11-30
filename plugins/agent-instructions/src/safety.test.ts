@@ -1835,21 +1835,28 @@ const emptySchemaDb = (dbPath: string) =>
 
 // R6 #1: data.db that holds no catalog is no copy to restore from: the block says so and offers
 // only the start-empty step, and `migrate --apply` refuses the empty export unless --force.
-const noExportable =
-  /(holds no docs, skills, or rules|cannot be read \(.+\)), so there is no catalog to export from it\./;
-const catalogFreeDbs: Record<string, [RegExp, (dbPath: string) => Promise<void> | void]> = {
-  "an empty schema": [
-    /holds no docs, skills, or rules, so there is no catalog to export from it\./,
-    emptySchemaDb,
-  ],
-  "a zero-byte file": [noExportable, (dbPath) => writeFile(dbPath, "")],
+// A zero-byte file and one with no tables open as empty SQLite databases; a garbage file
+// cannot be read at all.
+const emptyExport = (dbPath: string) =>
+  `${dbPath} holds no docs, skills, or rules, so an export would be empty.`;
+const catalogFreeDbs: Record<
+  string,
+  [(dbPath: string) => string, (dbPath: string) => Promise<void> | void]
+> = {
+  "an empty schema": [emptyExport, emptySchemaDb],
+  "a zero-byte file": [emptyExport, (dbPath) => writeFile(dbPath, "")],
   "a database with no tables": [
-    noExportable,
+    emptyExport,
     (dbPath) => {
       const db = new Database(dbPath);
       db.exec("CREATE TABLE unrelated (x INTEGER)");
       db.close();
     },
+  ],
+  "garbage bytes": [
+    (dbPath) =>
+      `${dbPath} cannot be read (file is not a database), so there is no catalog to export from it.`,
+    (dbPath) => writeFile(dbPath, "this is not a sqlite database, just text padding ".repeat(20)),
   ],
 };
 for (const [shape, [said, write]] of Object.entries(catalogFreeDbs)) {
@@ -1864,10 +1871,9 @@ for (const [shape, [said, write]] of Object.entries(catalogFreeDbs)) {
     const current = await reboot(dataDir, instance);
     const { blocked, readOnly } = await blockOfInstance(current);
     expect(readOnly).toBe(true);
-    expect(blocked).toStartWith(`source/ is missing, and ${dbPath} `);
-    expect(blocked).toMatch(said);
-    expect(blocked).toEndWith(
-      "Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. " +
+    expect(blocked).toBe(
+      `source/ is missing, and ${said(dbPath)} ` +
+        "Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. " +
         `To start empty, move ${dbPath} out of ${pluginDir} and reload the plugin.`,
     );
     expect(blocked).not.toContain("migrate --apply");
@@ -1890,7 +1896,7 @@ test("R6 #2: --force exports an empty data.db on purpose and lifts the block", a
   const current = await reboot(dataDir, instance);
   const refused = await current.harness.behavior.runCli(["migrate", "--apply"]);
   expect(refused.stderr).toBe(
-    `Refusing to migrate: ${dbPath} holds no docs, skills, or rules, so exporting it would publish an empty catalog. To start empty, move it away and reload the plugin, or pass --force.\n`,
+    `Refusing to migrate: ${emptyExport(dbPath)} To start empty, move it away and reload the plugin, or pass --force.\n`,
   );
   await expectCatalogPublished(dataDir);
   const forced = await current.harness.behavior.runCli(["migrate", "--apply", "--force"]);
@@ -1908,4 +1914,74 @@ test("R6 #3: migrate --apply that lifts the legacy block starts the source/ watc
   expect((await current.harness.behavior.runCli(["migrate", "--apply"])).exitCode).toBe(0);
   await publishesSettled(dataDir, "agent-instructions");
   await expectWatcherPublishes(dataDir, sourceDir);
+});
+
+/** Boots with the legacy KV rules a pre-migration bb kept, which the plugin never deletes. */
+async function bootWithKvRules(dataDir: string) {
+  const next = createFakePluginHost({ pluginId: "agent-instructions", dataDir, sdk: noHostsSdk });
+  cleanup.push(() => next.harness.lifecycle.dispose());
+  await next.bb.storage.kv.set("state", {
+    revision: 1,
+    rules: [{ id: "rule_kv", name: "KV", enabled: true, instructions: "KV rule.", when: ANYWHERE }],
+  });
+  await plugin(next.bb);
+  await publishesSettled(dataDir, "agent-instructions");
+  return next;
+}
+
+// R6 #4: The reviewer's KV repro. Legacy KV rules survive migration, so an emptied data.db
+// plus those rules must not count as a catalog to restore: re-exporting would bring back only
+// the rules and remove the published docs and skills, so it takes --force.
+test("R6 #4: legacy KV rules alone never make an empty data.db a restore source", async () => {
+  const dataDir = await makeTemp("r6-4-");
+  const pluginDir = join(dataDir, "plugins/agent-instructions");
+  const sourceDir = join(pluginDir, "source");
+  const dbPath = join(pluginDir, "data.db");
+  await mkdir(pluginDir, { recursive: true });
+  createLegacyDb(dbPath);
+  const first = await bootWithKvRules(dataDir);
+  await expectCatalogPublished(dataDir);
+  await first.harness.lifecycle.dispose();
+  await fsPromises.rm(dbPath);
+  emptySchemaDb(dbPath);
+  await fsPromises.rm(sourceDir, { recursive: true });
+
+  const current = await bootWithKvRules(dataDir);
+  const onlyRules = `${dbPath} holds no docs or skills, so an export would bring back only 1 legacy rule and remove the published docs and skills.`;
+  expect(await blockOfInstance(current)).toEqual({
+    blocked:
+      `source/ is missing, and ${onlyRules} ` +
+      "Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. " +
+      `To start empty, move ${dbPath} out of ${pluginDir} and reload the plugin. ` +
+      "To restore only those rules anyway, run `bb agent-instructions migrate --apply --force`.",
+    readOnly: true,
+  });
+  const refused = await current.harness.behavior.runCli(["migrate", "--apply"]);
+  expect(refused.exitCode).toBe(1);
+  expect(refused.stderr).toBe(
+    `Refusing to migrate: ${onlyRules} To start empty, move it away and reload the plugin, or pass --force.\n`,
+  );
+  expect(existsSync(sourceDir)).toBe(false);
+  await publishesSettled(dataDir, "agent-instructions");
+  await expectCatalogPublished(dataDir);
+
+  // --force is the explicit choice to keep only the rules.
+  expect((await current.harness.behavior.runCli(["migrate", "--apply", "--force"])).exitCode).toBe(
+    0,
+  );
+  expect(resolveFor(current)).toContain("KV rule.");
+});
+
+// R6 #5: The thin-export refusal applies only while legacy-blocked. A first install whose
+// data.db is empty is not blocked, and `migrate --apply` there exports normally.
+test("R6 #5: an empty data.db outside a legacy block is not refused as a thin export", async () => {
+  const dataDir = await makeTemp("r6-5-");
+  const pluginDir = join(dataDir, "plugins/agent-instructions");
+  await mkdir(pluginDir, { recursive: true });
+  emptySchemaDb(join(pluginDir, "data.db"));
+  const instance = await bootAgain(dataDir);
+  expect(await blockOfInstance(instance)).toEqual({ blocked: undefined, readOnly: undefined });
+  const mig = await instance.harness.behavior.runCli(["migrate", "--apply"]);
+  expect(mig.stderr).not.toContain("Refusing to migrate");
+  expect(mig.exitCode).toBe(0);
 });

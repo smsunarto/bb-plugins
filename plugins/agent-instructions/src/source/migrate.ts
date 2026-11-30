@@ -81,6 +81,19 @@ export function hasLegacyCatalog(data: LegacyData): boolean {
   return data.docs.length > 0 || data.skills.length > 0 || data.rules.length > 0;
 }
 
+/**
+ * Why re-exporting `data` from `dbPath` over a published catalog would empty it, or null when
+ * data.db holds docs or skills. Legacy KV rules alone don't count: they would come back while
+ * the published docs and skills are removed.
+ */
+export function thinExportReason(data: LegacyData, dbPath: string): string | null {
+  if (data.docs.length > 0 || data.skills.length > 0) return null;
+  const rules = data.rules.length;
+  return rules === 0
+    ? `${dbPath} holds no docs, skills, or rules, so an export would be empty`
+    : `${dbPath} holds no docs or skills, so an export would bring back only ${rules} legacy ${rules === 1 ? "rule" : "rules"} and remove the published docs and skills`;
+}
+
 export type PlannedFile = {
   relPath: string;
   executable: boolean;

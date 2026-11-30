@@ -1,5 +1,5 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { formatMigrationReport, hasLegacyCatalog, runMigration } from "../../source/migrate.ts";
+import { formatMigrationReport, runMigration, thinExportReason } from "../../source/migrate.ts";
 import type { AgentInstructionsContext } from "../lib/context.ts";
 
 export function migrateCommand(ctx: AgentInstructionsContext) {
@@ -23,15 +23,14 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
         if (options.apply === true && refusal !== null) return { refused: refusal };
         // Explicit CLI migration fails loudly on unreadable legacy KV state rather than dropping rules silently.
         const data = await ctx.store.readLegacyData({ lenient: false });
-        if (
-          options.apply === true &&
-          options.force !== true &&
-          ctx.store.legacyBlocked() &&
-          !hasLegacyCatalog(data)
-        ) {
-          // source/ is missing, so this export would publish an empty catalog over the published one.
+        // While legacy-blocked source/ is missing, so a thin export would replace the published catalog.
+        const thin =
+          options.apply === true && options.force !== true && ctx.store.legacyBlocked()
+            ? thinExportReason(data, ctx.store.legacyDbPath)
+            : null;
+        if (thin !== null) {
           return {
-            refused: `${ctx.store.legacyDbPath} holds no docs, skills, or rules, so exporting it would publish an empty catalog. To start empty, move it away and reload the plugin, or pass --force.`,
+            refused: `${thin}. To start empty, move it away and reload the plugin, or pass --force.`,
           };
         }
         let result;

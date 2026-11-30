@@ -42,6 +42,7 @@ import {
   hasExistingSourceFiles,
   hasLegacyCatalog,
   hasMigrationMarker,
+  thinExportReason,
   openReadOnlySqlite,
   parseLegacyRules,
   readLegacySqlite,
@@ -303,7 +304,6 @@ class FileSourceStore {
 
   private watcher: FSWatcher | null = null;
   private watchTimer: ReturnType<typeof setTimeout> | null = null;
-  private watching = false;
   private diskDirty = true;
   private disposed = false;
 
@@ -564,23 +564,25 @@ class FileSourceStore {
     if (!(await hasMigrationMarker(this.markerPath))) return;
     if (!(await pathExists(this.legacyDbPath))) return;
     const db = this.legacyDbPath;
-    const startEmpty = `To start empty, move ${db} out of ${this.pluginDir} and reload the plugin.`;
     const held =
       "Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one.";
-    let exportable: boolean;
-    let unreadable = "";
+    const startEmpty = `To start empty, move ${db} out of ${this.pluginDir} and reload the plugin.`;
+    let thin: string | null;
     try {
-      exportable = hasLegacyCatalog(await this.readLegacyData({ lenient: true }));
+      thin = thinExportReason(await this.readLegacyData({ lenient: true }), db);
     } catch (error) {
-      exportable = false;
-      unreadable = error instanceof Error ? error.message : String(error);
+      const msg = error instanceof Error ? error.message : String(error);
+      thin = `${db} cannot be read (${msg}), so there is no catalog to export from it`;
     }
     this.blockRecovery(
-      exportable
+      thin === null
         ? `source/ is missing, and ${db} still holds the catalog it was exported from. ${held} ` +
             `Run \`bb agent-instructions migrate --apply\` to export it again; changes made after that export are not in data.db. ` +
             `To start empty instead, move ${db} out of ${this.pluginDir} and reload the plugin.`
-        : `source/ is missing, and ${db} ${unreadable === "" ? "holds no docs, skills, or rules" : `cannot be read (${unreadable})`}, so there is no catalog to export from it. ${held} ${startEmpty}`,
+        : `source/ is missing, and ${thin}. ${held} ${startEmpty}` +
+            (thin.includes("legacy rule")
+              ? " To restore only those rules anyway, run `bb agent-instructions migrate --apply --force`."
+              : ""),
       "legacy",
     );
   }
@@ -705,7 +707,6 @@ class FileSourceStore {
   /** Starts watching `sourceDir` for external edits made by agents or users. */
   startWatch(): void {
     if (this.disposed) return;
-    this.watching = true;
     if (this.watcher) return;
     try {
       this.watcher = watch(this.sourceDir, { recursive: true }, (_eventType, filename) => {
@@ -729,8 +730,10 @@ class FileSourceStore {
     }
   }
 
-  /** Re-attaches `fs.watch` to `sourceDir`'s new inode after an atomic directory swap. */
-  /** Restarts the source/ watcher, or starts it when a block kept boot from starting it. */
+  /**
+   * Re-attaches `fs.watch` to `sourceDir`'s new inode after an atomic directory swap, or starts
+   * it when a block kept boot from starting it.
+   */
   restartWatch(): void {
     if (this.disposed) return;
     if (this.watchTimer) {
@@ -750,7 +753,6 @@ class FileSourceStore {
 
   dispose(): void {
     this.disposed = true;
-    this.watching = false;
     this.diskDirty = true;
     if (this.watchTimer) {
       clearTimeout(this.watchTimer);
