@@ -204,6 +204,7 @@
   --control-background: #ebebec0a;
   --control-primary: #ebebec24;
   --control-primary-hover: #ebebec33;
+  --control-primary-active: #ebebec47;
   --control-primary-foreground: var(--foreground);
   --surface-recessed: #ebebec0a;
   --surface-recessed-solid: #1b1b1c;
@@ -1811,6 +1812,21 @@
   .dark button.bg-secondary:hover,
   .dark button[data-bb-control="secondary"]:hover {
     background-color: var(--state-hover);
+  }
+}
+
+/* Shared @bb-plugins/ui filled actions press on touch. Their fills above are
+ * unlayered, so the kit's own coarse-pointer press cannot show through. Each
+ * press lightens one step past the fill's hover: primary 20% to 28%,
+ * secondary 8% to the 14% selected layer. bb's own filled buttons keep bb's
+ * press, and desktop keeps none. */
+@media (pointer: coarse) {
+  .dark button[data-bb-control="primary"]:active:not(:disabled) {
+    background-color: var(--control-primary-active);
+  }
+
+  .dark button[data-bb-control="secondary"]:active:not(:disabled) {
+    background-color: var(--surface-selected);
   }
 }
 

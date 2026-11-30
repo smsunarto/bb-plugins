@@ -80,6 +80,7 @@ const layers = {
   hover: withAlpha(palette.shell.ink, 0x14), // 8%: hover / inline code / seam
   selected: withAlpha(palette.shell.ink, 0x24), // 14%: action / selection
   active: withAlpha(palette.shell.ink, 0x33), // 20%: pressed / strong edge
+  pressed: withAlpha(palette.shell.ink, 0x47), // 28%: a press past a 20% hover or open state
   edge: withAlpha(palette.shell.ink, 0x1f), // 12%: control / pane edge
 } as const;
 
@@ -121,6 +122,7 @@ export const roleValues = {
   "layer.hover": layers.hover,
   "layer.selected": layers.selected,
   "layer.active": layers.active,
+  "layer.pressed": layers.pressed,
   "layer.edge": layers.edge,
   // bb lifts a hovered or open desktop Send segment with 15% of --background.
   // At this alpha that 15% lands the segment on the 20% active layer over the
@@ -209,6 +211,7 @@ export function renderPalettePreview(): string {
         ["Hover / code 8%", "layer.hover"],
         ["Selected 14%", "layer.selected"],
         ["Active 20%", "layer.active"],
+        ["Pressed 28%", "layer.pressed"],
       ],
     ],
     [
@@ -514,6 +517,7 @@ const darkTokenEntries: Record<string, string> = {
   "--control-background": roleValues["layer.subtle"],
   "--control-primary": roleValues["layer.selected"],
   "--control-primary-hover": roleValues["layer.active"],
+  "--control-primary-active": roleValues["layer.pressed"],
   "--control-primary-foreground": "var(--foreground)",
   "--surface-recessed": roleValues["layer.subtle"],
   "--surface-recessed-solid": roleValues["solid.recessed"],
