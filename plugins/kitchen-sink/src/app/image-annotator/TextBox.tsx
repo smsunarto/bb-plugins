@@ -94,9 +94,12 @@ export function TextBox({
   };
 
   return (
-    <section
+    // A dialog inside the annotator's own; the editor behind it is inert while it is open, so it
+    // needs no modal. The classes undo the user agent's dialog box: centred, bordered, padded.
+    <dialog
+      open
       aria-label={`Edit ${request.label}`}
-      className="absolute inset-0 z-10 flex flex-col bg-background"
+      className="absolute inset-0 z-10 m-0 flex size-full max-h-none max-w-none flex-col border-0 bg-background p-0 text-foreground"
     >
       <header className="flex shrink-0 items-center gap-2 border-b border-border pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))]">
         <Button variant="outline" className="shrink-0 pointer-coarse:h-11" onClick={onClose}>
@@ -125,6 +128,6 @@ export function TextBox({
           className="size-full min-h-0 resize-none text-base"
         />
       </div>
-    </section>
+    </dialog>
   );
 }

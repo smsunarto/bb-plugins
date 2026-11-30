@@ -326,8 +326,12 @@ const TOOL_KEYS: Readonly<Record<string, Tool>> = { v: "select", r: "rect", t: "
 /** Shortcuts outside text fields, and Escape's steps back before it discards. */
 function useEditorKeys(editor: Editor, prompt: string) {
   const { history, edit, selected, select, remove, setTool } = editor;
-  /** The work Escape last warned about; editing again makes it a new warning. */
-  const [warned, setWarned] = useState<{ history: unknown; prompt: string } | null>(null);
+  /** The work Escape or back last warned about; editing again makes it a new warning. */
+  const [warned, setWarned] = useState<{
+    history: unknown;
+    prompt: string;
+    by: DiscardBy;
+  } | null>(null);
   const dirty = history.present.length > 0 || prompt.trim().length > 0;
   const confirming = warned?.history === history && warned.prompt === prompt;
   const onKeyDown = (event: ReactKeyboardEvent) => {
@@ -350,17 +354,17 @@ function useEditorKeys(editor: Editor, prompt: string) {
     // Back to the editor, not <body>, so its shortcuts and undo keep working.
     if (isTyping(active)) (active as HTMLElement).closest<HTMLElement>('[role="dialog"]')?.focus();
     else if (selected) select(null);
-    else if (dirty && !confirming) setWarned({ history, prompt });
+    else if (dirty && !confirming) setWarned({ history, prompt, by: "escape" });
     else return;
     event.preventDefault();
   };
   /** Back, on a phone with no text box open: asks once, as Escape does. Returns whether to stay open. */
   const onBack = () => {
     if (!dirty || confirming) return false;
-    setWarned({ history, prompt });
+    setWarned({ history, prompt, by: "back" });
     return true;
   };
-  return { onKeyDown, onEscape, onBack, confirming };
+  return { onKeyDown, onEscape, onBack, warnedBy: confirming ? warned.by : null };
 }
 
 /** Where to upload: the route's project for the route's thread, else the thread's own. */
@@ -496,7 +500,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
             </div>
             <Toolbar editor={editor} />
           </header>
-          {keys.confirming ? <DiscardWarning phone={phone} /> : null}
+          {keys.warnedBy ? <DiscardWarning by={keys.warnedBy} /> : null}
           <div
             inert={textBox.open || undefined}
             className="flex min-h-0 flex-1 flex-col min-[900px]:flex-row"
@@ -551,13 +555,20 @@ function useEditorBack(onBack: () => boolean, requestId: number) {
   );
 }
 
-function DiscardWarning({ phone }: { phone: boolean }) {
+/** What asked to discard the work, which the warning tells the user to repeat. */
+type DiscardBy = "escape" | "back";
+
+/**
+ * Names the key that raised it: Escape never leaves the page, but back does once the editor
+ * holds no history entry, so a warning Escape raised must not send the user to back.
+ */
+function DiscardWarning({ by }: { by: DiscardBy }) {
   return (
     <p
       role="alert"
       className="m-0 shrink-0 border-b border-border bg-muted px-3 py-2 text-sm text-foreground"
     >
-      {phone
+      {by === "back"
         ? "Go back again or tap Cancel to discard your annotations."
         : "Press Esc again or Cancel to discard your annotations."}
     </p>
