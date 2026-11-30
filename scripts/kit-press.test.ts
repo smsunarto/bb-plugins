@@ -235,7 +235,9 @@ const cases: Case[] = [
       {
         variant: "link",
         size: "sm",
-        className: "h-auto truncate p-0 text-inherit-size font-normal text-muted-foreground",
+        // BreadcrumbLink adds transition-colors, which outranks the kit's layer.
+        className:
+          "transition-colors h-auto truncate p-0 text-inherit-size font-normal text-muted-foreground",
       },
       "src",
     ),
@@ -277,6 +279,11 @@ function fixture(theme: Theme) {
       .text-muted-foreground { color: var(--muted-foreground); }
       .text-destructive { color: var(--destructive); }
       .border-input { border-color: var(--input); }
+      .transition-colors {
+        transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke;
+        transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+        transition-duration: 150ms;
+      }
       .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .font-normal { font-weight: 400; }
       /* Treemap's text-[length:inherit]. */
@@ -518,9 +525,14 @@ for (const theme of Object.keys(themes) as Theme[]) {
             { timeout: 2_000 },
           );
           const press = await shoot(page, id);
-          const pressFill = await page.evaluate(
-            (target) => getComputedStyle(document.getElementById(target)!).backgroundColor,
-            id,
+          const { pressFill, pressFade } = await page.evaluate((target) => {
+            const style = getComputedStyle(document.getElementById(target)!);
+            return { pressFill: style.backgroundColor, pressFade: style.transitionDuration };
+          }, id);
+          // The press shows at once, even under a caller's transition utility.
+          // Shots skip transitions, so this reads the duration itself.
+          expect(pressFade.split(", "), `${id} press fades in`).toEqual(
+            pressFade.split(", ").map(() => "0s"),
           );
           await touch(cdp, page, id, "up");
           await cdp.send("CSS.forcePseudoState", { nodeId: node, forcedPseudoClasses: [] });

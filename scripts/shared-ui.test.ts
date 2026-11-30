@@ -140,7 +140,10 @@ test("each button variant has a coarse-pointer press that outranks its hover", (
   }
   // .ghost.danger:hover has three classes; the press needs as many to win.
   expect(block).toContain(`.${styles.ghost}.${styles.danger}:active`);
-  expect(block).toMatch(new RegExp(`\\.${styles.motion}:active \\{\\s*transition-duration: 0ms;`));
+  // !important: a caller's transition-* utility outranks the components layer.
+  expect(block).toMatch(
+    new RegExp(`\\.${styles.motion}:active \\{\\s*transition-duration: 0ms !important;`),
+  );
   // Colour only: BBP-166 found that clip-path and pseudo-elements move the hit area,
   // and 9ce143f78 dropped the press shift as a shake.
   expect(block).not.toMatch(/clip-path|::?after|::?before|translate|scale|transform/);
