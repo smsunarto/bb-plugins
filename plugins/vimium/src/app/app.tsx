@@ -102,13 +102,16 @@ function NavigationBridge() {
         }, 15_000);
       });
       const apply = async () => {
-        const routing =
+        const threadEnvironment =
           scope.kind === "thread"
-            ? {
-                environmentId:
-                  (await sdk.threads.get({ threadId: scope.threadId })).environmentId ?? undefined,
-              }
-            : newThreadRouting(selection);
+            ? (await sdk.threads.get({ threadId: scope.threadId })).environmentId
+            : undefined;
+        const routing =
+          scope.kind !== "thread"
+            ? newThreadRouting(selection)
+            : threadEnvironment
+              ? { environmentId: threadEnvironment }
+              : {};
         if (controller.signal.aborted) return;
         const catalog = await sdk.providers.models({
           ...routing,

@@ -505,7 +505,10 @@ function findControl(selector: string): HTMLElement | null {
     control && "fallback" in control ? `${selector}, ${control.fallback.selector}` : selector;
   for (const element of document.querySelectorAll<HTMLElement>(candidates)) {
     if (control && !matchesReservedControl(element, control)) continue;
-    if (isViableCandidate(candidateView(element, activeComposer))) return element;
+    // A direct key names its control, so one in the closed compact drawer still runs;
+    // only hint markers, which point at what is on screen, skip inert subtrees.
+    const view = { ...candidateView(element, activeComposer), insideInert: false };
+    if (isViableCandidate(view)) return element;
   }
   return null;
 }
@@ -1123,12 +1126,17 @@ function applyTyped(state: LinkHintsState, typed: string): void {
   }
 }
 
+// Agentation's sidebar footer action. bb keys the footer item by plugin and action id,
+// which survive a relabel; the button's name has changed more than once.
+const AGENTATION_LAUNCHER_SELECTOR =
+  '[data-footer-item="plugin:agentation/toggle-toolbar"] [data-sidebar="menu-button"]';
+
 function openAgentation(state: LinkHintsState): boolean {
   const toolbar = document
     .querySelector("agentation-toolbar")
     ?.shadowRoot?.querySelector<HTMLElement>("[data-agentation-toolbar]");
   if (toolbar && toolbar.style.display !== "none") return true;
-  return pressControl(state, 'button[aria-label="Toggle Agentation feedback mode"]');
+  return pressControl(state, AGENTATION_LAUNCHER_SELECTOR);
 }
 
 /** True when the key may start or finish an Escape sequence: not in a terminal or a non-composer field. */

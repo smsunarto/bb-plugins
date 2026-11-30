@@ -44,7 +44,7 @@ function pressKey(
 test("Escape then A activates Agentation from the composer without consuming normal typing", () => {
   document.body.innerHTML =
     "<div data-app-composer><textarea></textarea></div>" +
-    '<button aria-label="Toggle Agentation feedback mode">Feedback</button>';
+    '<div data-footer-item="plugin:agentation/toggle-toolbar"><button data-sidebar="menu-button" aria-label="Annotate bb UI">Annotate bb UI</button></div>';
   const button = document.querySelector("button")!;
   const editor = document.querySelector("textarea")!;
   giveRect(button, 100, 100);
@@ -87,12 +87,14 @@ test("Escape then A activates Agentation from the composer without consuming nor
 test("an open modal dialog keeps Escape and the next letter: no sequence fires behind it", () => {
   document.body.innerHTML =
     "<div data-app-composer><textarea></textarea></div>" +
-    '<button aria-label="Toggle Agentation feedback mode">Feedback</button>' +
+    '<div data-footer-item="plugin:agentation/toggle-toolbar"><button data-sidebar="menu-button" aria-label="Annotate bb UI">Annotate bb UI</button></div>' +
     // bb keeps closed panels mounted as inert modals below 768px; they must not count.
     '<div role="dialog" aria-modal="true" inert data-state="closed"><button>Sidebar</button></div>' +
     '<div id="editor" role="dialog" aria-modal="true" tabindex="-1"><button id="inside">Tool</button>' +
     '<div data-app-composer><textarea id="modal-composer"></textarea></div></div>';
-  const button = document.querySelector<HTMLButtonElement>('[aria-label^="Toggle Agentation"]')!;
+  const button = document.querySelector<HTMLButtonElement>(
+    '[data-footer-item="plugin:agentation/toggle-toolbar"] button',
+  )!;
   const dialog = document.getElementById("editor")!;
   const editor = document.querySelector("textarea")!;
   giveRect(button, 100, 100);
@@ -148,8 +150,10 @@ test("closed panels bb keeps mounted as inert modals don't hold back Escape sequ
     '<div role="dialog" aria-modal="true" inert><button>Inert</button></div>' +
     '<div inert><div role="dialog" aria-modal="true"><button>Behind</button></div></div>' +
     '<button id="page">Page</button>' +
-    '<button aria-label="Toggle Agentation feedback mode">Feedback</button>';
-  const button = document.querySelector<HTMLButtonElement>('[aria-label^="Toggle Agentation"]')!;
+    '<div data-footer-item="plugin:agentation/toggle-toolbar"><button data-sidebar="menu-button" aria-label="Annotate bb UI">Annotate bb UI</button></div>';
+  const button = document.querySelector<HTMLButtonElement>(
+    '[data-footer-item="plugin:agentation/toggle-toolbar"] button',
+  )!;
   const page = document.getElementById("page")!;
   giveRect(button, 100, 100);
   let activations = 0;
