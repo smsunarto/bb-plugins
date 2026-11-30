@@ -18,6 +18,7 @@ import {
   useSyncExternalStore,
   type FocusEvent,
   type ReactNode,
+  type RefObject,
   type SyntheticEvent,
 } from "react";
 import {
@@ -163,8 +164,72 @@ function useForm(captainId: string): FormState | null {
 
 const browserTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
+/**
+ * The control that opened each Captain's form, focused again when the form
+ * closes with focus inside it; else the section's own New routine button.
+ */
+const formOpeners = new Map<string, HTMLElement>();
+function rememberOpener(captainId: string): void {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active !== document.body) formOpeners.set(captainId, active);
+  else formOpeners.delete(captainId);
+}
+/**
+ * Called as the form closes, while it is still in the document. Only a
+ * deliberate close: bb remounting the tab keeps the form and its focus.
+ */
+function returnFormFocus(captainId: string, form: HTMLElement | null): void {
+  const active = document.activeElement;
+  if (form === null || (active !== document.body && !form.contains(active))) return;
+  const opener = formOpeners.get(captainId);
+  formOpeners.delete(captainId);
+  const section = form.closest("section");
+  requestAnimationFrame(() => {
+    // An Edit is redrawn when its row comes back, so find it again by its routine id (r<digits>).
+    const edit = opener?.dataset.routineEdit;
+    const target =
+      opener?.isConnected === true
+        ? opener
+        : ((edit === undefined
+            ? null
+            : section?.querySelector<HTMLElement>(`[data-routine-edit="${edit}"]`)) ??
+          section?.querySelector<HTMLElement>('[aria-label="New routine"]') ??
+          section?.querySelector<HTMLElement>("[data-overview-toggle]"));
+    target?.focus();
+  });
+}
+
+/**
+ * Escape in the form cancels it, as Cancel does. A native listener on the form
+ * itself: a Select's list is portalled out of the form's DOM, so its own
+ * Escape closes the list and never reaches here.
+ */
+function useEscapeCancels(
+  root: RefObject<HTMLFormElement | null>,
+  saving: boolean,
+  close: () => void,
+): void {
+  const latest = useRef({ saving, close });
+  useLayoutEffect(() => {
+    latest.current = { saving, close };
+  });
+  useEffect(() => {
+    const form = root.current;
+    if (form === null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || latest.current.saving) return;
+      event.preventDefault();
+      event.stopPropagation();
+      latest.current.close();
+    };
+    form.addEventListener("keydown", onKeyDown);
+    return () => form.removeEventListener("keydown", onKeyDown);
+  }, [root]);
+}
+
 /** Open the form for a new routine, its Name field focused. */
 function startNew(captainId: string): void {
+  rememberOpener(captainId);
   patchUi(captainId, { confirm: null });
   setForm(captainId, {
     draft: {
@@ -187,6 +252,7 @@ function startNew(captainId: string): void {
 
 /** Open the form on a routine as it is now, its Name field focused. */
 function startEdit(captainId: string, routine: RoutineView): void {
+  rememberOpener(captainId);
   patchUi(captainId, { confirm: null });
   setForm(captainId, {
     draft: editDraft(routine),
@@ -305,7 +371,8 @@ function rowState(routine: RoutineRow): {
     return { line: "Missed its one run · give it a new time", problem: true, enabled: null };
   const automation = routine.automation;
   if (automation === null) return { line: "Schedule unavailable", problem: true, enabled: null };
-  if (!automation.enabled) return { line: "Paused", problem: false, enabled: false };
+  if (!automation.enabled)
+    return { line: `Paused · ${whenOf(routine)}`, problem: false, enabled: false };
   const next = automation.nextRunAt === null ? "" : ` · next ${formatWhen(automation.nextRunAt)}`;
   return { line: `${whenOf(routine)}${next}`, problem: false, enabled: true };
 }
@@ -531,7 +598,7 @@ function RoutineRow({
             checked={state.enabled === true}
             disabled={state.enabled === null || pendingAction !== undefined}
             aria-label={`${routine.name}: ${state.enabled === true ? "active" : "paused"}`}
-            className="relative after:absolute after:-inset-x-0.5 after:-inset-y-2 pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3.5"
+            className="relative after:absolute after:-inset-x-0.5 after:-inset-y-2 pointer-coarse:after:-inset-x-2.5 pointer-coarse:after:-inset-y-4"
             onCheckedChange={(checked) => run(checked ? "resume" : "pause")}
           />
         </span>
@@ -700,6 +767,7 @@ function RoutineDetails({
             size="sm"
             variant="outline"
             className={cn(CONTROL, "gap-1 px-3")}
+            data-routine-edit={routine.id}
             onClick={() => startEdit(captainId, routine)}
           >
             <Icon name="Edit" aria-hidden className="size-4" />
@@ -921,8 +989,11 @@ function DraftForm({
     keepFocus({ field, start, end });
   };
   const close = () => {
-    if (formStates.get(captainId)?.draft.key === draft.key) setForm(captainId, null);
+    if (formStates.get(captainId)?.draft.key !== draft.key) return;
+    returnFormFocus(captainId, root.current);
+    setForm(captainId, null);
   };
+  useEscapeCancels(root, draft.saving === true, close);
   // When the form opened is near enough for "that time has passed".
   const [now] = useState(Date.now);
   const words = draftWords(draft, now);
@@ -956,6 +1027,7 @@ function DraftForm({
               refusal: result.blockers.map((blocker) => blocker.reason),
               stale: result.stale,
             });
+          returnFormFocus(captainId, root.current);
           setForm(captainId, null);
           return patchUi(captainId, { open: result.routine.id });
         },

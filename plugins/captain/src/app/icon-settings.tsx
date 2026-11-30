@@ -63,9 +63,9 @@ export function CaptainIconSettings() {
   }
   return (
     <div className="flex flex-col gap-3" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
-      <p className="text-sm text-muted-foreground">
+      <p className="max-w-prose text-sm text-muted-foreground">
         Type a name from bb's icon set, such as Star, Target or Brain; a question mark means bb has
-        no icon by that name. Or upload a picture; <code>bb captain icon</code> sets names only.
+        no icon by that name. Or upload a picture.
       </p>
       {list.data.captains.length === 0 ? (
         <EmptyState message="No live Captains yet." />

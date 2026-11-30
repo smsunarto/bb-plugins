@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { captainContract, type AdoptOptions, type AdoptResult } from "../contract/rpc.ts";
-import { openAdopt, type AdoptData } from "./adopt.tsx";
+import { adoptedDetail, openAdopt, type AdoptData } from "./adopt.tsx";
 
 Element.prototype.scrollIntoView ??= () => {};
 Element.prototype.hasPointerCapture ??= () => false;
@@ -291,4 +291,31 @@ test("a picked Captain archived while open falls back to a live one", async () =
   expect(slot.queryByText(/No live Captain/u)).toBeNull();
   expect(slot.getByRole("button", { name: "Adopt" })).toBeTruthy();
   close(slot);
+});
+
+test("the dialog names its one Captain without CLI words; success says what's next and links on", async () => {
+  const { slot } = render();
+  await open(slot);
+  const dialog = slot.getByRole("dialog");
+  expect(dialog.textContent).toContain("The thread moves under Plugins as crew on a task.");
+  expect(dialog.textContent).not.toContain("bb captain");
+  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
+  await slot.findByText("It gets its brief with the Captain's next message.");
+  expect(dialog.textContent).not.toContain("contract");
+  expect(slot.getByRole("link", { name: "Open BBP-2" }).getAttribute("href")).toBe(
+    "/plugins/scott-tasks/tasks/task/BBP-2",
+  );
+  expect(slot.getByRole("button", { name: "Open Captain" })).not.toBeNull();
+  close(slot);
+});
+
+test("the CLI's adopt detail reads as what happens next", () => {
+  expect(adoptedDetail("contract sent")).toEqual(["The thread has its brief."]);
+  expect(
+    adoptedDetail("contract on first tell; contract not sent: offline; permission is auto"),
+  ).toEqual([
+    "It gets its brief with the Captain's next message.",
+    "Its brief was not sent: offline",
+    "permission is auto",
+  ]);
 });

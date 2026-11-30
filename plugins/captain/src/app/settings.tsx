@@ -71,7 +71,7 @@ export function CrewModelsSettings() {
   }
   return (
     <div className="flex flex-col gap-5" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
-      <p className="text-sm text-muted-foreground">
+      <p className="max-w-prose text-sm text-muted-foreground">
         Crew start on the first rung that can start now: Claude Code and Codex rungs need a ready
         Account Pooler account, and every rung's provider must be available and take the role
         preset's permission mode. A crew thread that hits a rate limit or quota before it reports

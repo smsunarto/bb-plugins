@@ -126,7 +126,7 @@ test("a row shows its schedule in words and next run, or Paused, with a switch",
   expect(active.getAttribute("aria-checked")).toBe("true");
   const off = within(section).getByRole("switch", { name: "Friday digest: paused" });
   expect(off.getAttribute("aria-checked")).toBe("false");
-  expect(within(section).getByText("Paused")).toBeTruthy();
+  expect(within(section).getByText(/^Paused · /u)).toBeTruthy();
 });
 
 test("the switch pauses at once, before the server answers", async () => {
@@ -692,4 +692,40 @@ test("the form's fields lock while its save is on its way", async () => {
     blockers: [{ reason: "refused", fix: "x" }],
   });
   await waitFor(() => expect(instruction.closest("fieldset")?.disabled).toBe(false));
+});
+
+test("Escape cancels the form, and focus goes back to the Edit that opened it", async () => {
+  const captainId = nextCaptain();
+  const { routinesSection } = render(captainId, { routines: [routine()] });
+  const section = await routinesSection();
+  fireEvent.click(await within(section).findByRole("button", { name: /Stalled crew sweep/u }));
+  const edit = await within(section).findByRole("button", { name: "Edit" });
+  edit.focus();
+  fireEvent.click(edit);
+  const form = await within(section).findByRole("form", { name: "Edit Stalled crew sweep" });
+  const name = within(form).getByLabelText("Name");
+  expect(document.activeElement).toBe(name);
+  fireEvent.keyDown(name, { key: "Escape" });
+  await waitFor(() => expect(within(section).queryByRole("form")).toBeNull());
+  await waitFor(() =>
+    expect(document.activeElement).toBe(within(section).getByRole("button", { name: "Edit" })),
+  );
+});
+
+test("Cancel on a new routine returns focus to New routine, not the page", async () => {
+  const captainId = nextCaptain();
+  const { routinesSection } = render(captainId, { routines: [] });
+  const section = await routinesSection();
+  const open = await within(section).findByRole("button", { name: "New routine" });
+  open.focus();
+  fireEvent.click(open);
+  const form = await within(section).findByRole("form", { name: "New routine" });
+  within(form).getByRole("button", { name: "Cancel" }).focus();
+  fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(within(section).queryByRole("form")).toBeNull());
+  await waitFor(() =>
+    expect(
+      document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent,
+    ).toMatch(/New routine/u),
+  );
 });

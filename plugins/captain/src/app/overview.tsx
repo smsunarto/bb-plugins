@@ -30,7 +30,18 @@ import {
 import { age, isSending, needsUser, orderQueue, type QueueItem } from "../contract/queue.ts";
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { NoteFooter, useDismissNote } from "./banner-notes.tsx";
-import { ActionButton, OtherAnswer, TAP, itemActions, useItemCommands, useNow } from "./banner.tsx";
+import {
+  ActionButton,
+  BANNER_KIND_LABEL,
+  OtherAnswer,
+  TAP,
+  bannerIcon,
+  bannerKind,
+  itemActions,
+  useItemCommands,
+  useNow,
+} from "./banner.tsx";
+import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import { useStoredThreadState } from "./collapsed-storage.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button } from "@bb-plugins/ui/button";
@@ -104,7 +115,8 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
       data-testid="captain-overview"
       className="h-full min-h-0 overflow-y-auto overscroll-contain"
     >
-      <div className="flex min-w-0 flex-col gap-3 p-2 text-sm leading-5">
+      {/* On a phone the tab runs to the screen's bottom edge: the last row clears the home indicator. */}
+      <div className="flex min-w-0 flex-col gap-3 p-2 pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] text-sm leading-5">
         <Section
           id="needs"
           title="Needs you"
@@ -431,9 +443,8 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
   const panel = useId();
   const sending = isSending(item);
   const title = item.kind === "ask" || item.kind === "note" ? item.text : item.title;
-  const kind =
-    item.kind === "ask" ? item.askKind : item.kind === "note" ? item.noteKind : item.kind;
-  const sub = [item.task, sending ? "sending" : kind].filter(Boolean).join(" · ");
+  const kind = BANNER_KIND_LABEL[bannerKind(item)];
+  const sub = [item.task, sending ? "Sending…" : kind].filter(Boolean).join(" · ");
   const row = useRef<HTMLLIElement>(null);
   // An answered ask leaves the list: focus inside it moves to the section's
   // own toggle, not the page. Runs before React removes the row.
@@ -491,7 +502,7 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
     setOtherState(value);
   };
   const [error, setError] = useState<string | null>(null);
-  const { answer, fail, pending } = useItemCommands(captainId, item.key, root, setError);
+  const { answer, later, fail, pending } = useItemCommands(captainId, item.key, root, setError);
   const dismiss = useDismissNote(captainId, root, setError);
   const sending = isSending(item);
   const actions = sending ? [] : itemActions(item, { answer, navigate, sdk, fail });
@@ -558,6 +569,22 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
             Other…
           </Button>
         ) : null}
+        {item.kind !== "note" && !sending ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={cn(TAP, "gap-1.5 text-muted-foreground")}
+            onClick={() => {
+              // The ask leaves the list; it comes back closed.
+              setOpenAsk(captainId, null);
+              later();
+            }}
+          >
+            <Icon name="Clock" aria-hidden className="size-3.5" />
+            Remind me later
+          </Button>
+        ) : null}
       </div>
       {error ? (
         <Alert variant="destructive" role="none">
@@ -568,44 +595,12 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
   );
 }
 
+/** The banner's glyph and tone for the item, so one ask reads the same in both places. */
 function AskIcon({ item }: { item: QueueItem }) {
-  const box = "mt-0.5 flex size-4 shrink-0 items-center justify-center";
-  if (item.kind === "health") {
-    return (
-      <span className={box}>
-        <Icon name="AlertTriangle" aria-hidden className="size-4 text-destructive" />
-      </span>
-    );
-  }
-  if (item.kind === "note") {
-    return (
-      <span className={box}>
-        <Icon name="AlertCircle" aria-hidden className="size-4 text-warning-text" />
-      </span>
-    );
-  }
-  if (item.kind === "ask" && item.askKind === "access") {
-    return (
-      <span className={box}>
-        <Icon name="Lock" aria-hidden className="size-4 text-warning-text" />
-      </span>
-    );
-  }
-  if (item.kind === "ask" && item.askKind === "ship") {
-    return (
-      <span className={box}>
-        <Icon name="GitMerge" aria-hidden className="size-4 text-success-text" />
-      </span>
-    );
-  }
-  // A decision: a circled exclamation, drawn here so it never falls back to another glyph.
+  const { name, tone } = bannerIcon(item);
   return (
-    <span className={box}>
-      <svg viewBox="0 0 16 16" aria-hidden className="size-4 text-destructive">
-        <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
-        <path d="M8 4.75v3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        <circle cx="8" cy="11" r="0.9" fill="currentColor" />
-      </svg>
+    <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+      <Icon name={name} aria-hidden className={cn("size-4", tone)} />
     </span>
   );
 }
@@ -641,8 +636,8 @@ function TasksBody({ listing }: { listing: TaskListing }) {
       {listing.tasks.length === 0 ? (
         listing.unavailable.length === 0 ? (
           <Empty>
-            No open tasks for this Captain. Tasks it creates or dispatches show here; take one over
-            with bb captain claim.
+            No open tasks for this Captain. Tasks it creates or hands to crew show here; ask it to
+            take over one made elsewhere.
           </Empty>
         ) : null
       ) : (
@@ -687,7 +682,12 @@ function DriveCard({ threadId, file }: { threadId: string; file: DriveFileItem }
         type="button"
         onClick={open}
         aria-label={`Open ${file.path}`}
-        className="flex w-full min-w-0 flex-col gap-1 rounded-lg text-start outline-none hover:bg-muted/40 focus-visible:outline-1"
+        className={cn(
+          "flex w-full min-w-0 flex-col gap-1 rounded-lg text-start hover:bg-muted/40",
+          FOCUS_OUTLINE,
+          // Outside the tile's own border; the theme would otherwise inset it.
+          "focus-visible:outline-offset-2!",
+        )}
       >
         <span
           aria-hidden
