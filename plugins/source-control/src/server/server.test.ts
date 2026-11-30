@@ -5921,9 +5921,10 @@ function tracked(calls: readonly { input: unknown }[]): { path: string; branch: 
       action: { kind: string; branch: string };
       expected: { head: string | null };
     };
-    // Config only: no head is ever pinned.
+    if (action.kind !== "track") return [];
+    // Config only: no head is pinned.
     expect(expected.head).toBeNull();
-    return action.kind === "track" ? [{ path, branch: action.branch }] : [];
+    return [{ path, branch: action.branch }];
   });
 }
 
@@ -6001,8 +6002,7 @@ describe("create PR", () => {
     const { harness, hostCalls } = await start(world);
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
     const input = { threadId: "thread-a", branch: "scott/route-gh", head: branch().head! };
-    const refusal =
-      "main is origin's default branch, and Source Control publishes work only on a branch of its own.";
+    const refusal = "scott/route-gh is no longer in this checkout.";
     world.hosts["host-a"]!.action = { status: "conflict", detail: refusal };
     expect(await harness.behavior.callRpc("createPullRequest", input)).toEqual({
       ok: false,
@@ -6569,7 +6569,11 @@ test("Ship it first has the host point the branch at its own name, and a refusal
   await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
   world.hosts["host-a"]!.action = {
     status: "failed",
-    problem: { kind: "failed", site: "studio-mac", detail: "main is origin's default branch." },
+    problem: {
+      kind: "failed",
+      site: "studio-mac",
+      detail: "This branch has no configured push remote.",
+    },
   };
   const refused = await harness.behavior.callRpc("shipThread", { threadId: "thread-a" });
   expect(refused).toMatchObject({ ok: false });
@@ -6705,6 +6709,58 @@ test("Ship all refuses a branch no listed checkout has, and ships a pull request
     }),
   ).toEqual({ ok: true });
   expect(world.messages!["thread-a"]![0]).toContain("only to the remote branch of its own name");
+});
+
+test("Ship all tracks a pull request's branch in a listed checkout of its repository, even keyed under another owner (BBP-215)", async () => {
+  const world = twoHosts();
+  delete world.threads["thread-b"];
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  // The checkout keys scott/route-gh under smsunarto; the card names its pull request under a fork's owner.
+  const forked = "gh:smsunarto/bb-plugins:someone-else:scott/route-gh";
+  const elsewhere = "gh:smsunarto/bb-plugins:smsunarto:scott/elsewhere";
+  world.pullRequests["scott/elsewhere"] = [
+    {
+      ...PR,
+      number: 501,
+      headRefName: "scott/elsewhere",
+      url: "https://github.com/smsunarto/bb-plugins/pull/501",
+    },
+  ];
+  await harness.behavior.callRpc("changeDetail", { keys: [elsewhere], prNumber: 501 });
+  world.hosts["host-a"]!.action = { status: "done" };
+  expect(
+    await harness.behavior.callRpc("shipGroup", {
+      threadId: "thread-a",
+      changes: [
+        { key: forked, revision: null },
+        { key: elsewhere, revision: null },
+      ],
+    }),
+  ).toEqual({ ok: true });
+  // No listed checkout has scott/elsewhere: nothing there can follow a wrong upstream.
+  expect(tracked(hostCalls("vcsAction"))).toEqual([
+    { path: "/Users/scott/bb-plugins", branch: "scott/route-gh" },
+  ]);
+});
+
+test("Ship all tracks the branch only on the receiving thread's host: another host's checkout is never waited on (BBP-215)", async () => {
+  const world = twoHosts();
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+  world.hosts["host-a"]!.action = { status: "done" };
+  world.hosts["host-b"]!.action = {
+    status: "failed",
+    problem: { kind: "failed", site: "build-linux", detail: "Asleep." },
+  };
+  const changes = [{ key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: null }];
+  expect(await harness.behavior.callRpc("shipGroup", { threadId: "thread-a", changes })).toEqual({
+    ok: true,
+  });
+  expect(tracked(hostCalls("vcsAction"))).toEqual([
+    { path: "/Users/scott/bb-plugins", branch: "scott/route-gh" },
+  ]);
 });
 
 test("Ship it on the repository's default branch is sent: main publishes as main (BBP-198)", async () => {

@@ -22,6 +22,19 @@ export async function setOwnUpstream(
 }
 
 /**
+ * Sends git's own push of `branch` to `remote`, leaving its upstream to pull
+ * from: a fork's default branch keeps tracking the upstream project's.
+ */
+export async function setPushRemote(
+  cwd: string,
+  branch: string,
+  remote: string,
+  signal: AbortSignal,
+): Promise<void> {
+  await runGit(cwd, ["config", `branch.${branch}.pushRemote`, remote], signal);
+}
+
+/**
  * Points each branch's upstream at the branch of its own name on `remote`
  * when it names another branch, so any push that follows the upstream
  * publishes it under its own name. A branch with no upstream is left: its

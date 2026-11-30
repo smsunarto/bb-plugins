@@ -263,6 +263,52 @@ test("the default branch pushes under its own name, a first push to an empty rem
   expect(upstreamOf(main)).toBe("origin/main");
 });
 
+/** `main` here as a fork's: it tracks upstream/main, and origin is the fork. Returns the upstream repository. */
+function forkMain(): string {
+  const upstream = join(scratch, "upstream.git");
+  git(main, "init", "--bare", "--quiet", "--initial-branch=main", upstream);
+  git(main, "remote", "add", "upstream", upstream);
+  git(main, "push", "--quiet", "upstream", "main");
+  git(main, "fetch", "--quiet", "upstream");
+  git(main, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
+  return upstream;
+}
+const pushMain: VcsAction = { kind: "push", branch: "main", force: false, acceptedLoss: [] };
+const trackMain: VcsAction = { kind: "track", branch: "main" };
+
+test("a fork's main pushes to origin, the fork, and keeps pulling from upstream/main (BBP-215)", async () => {
+  const upstream = forkMain();
+  const one = await commit(main, "one.txt", "one\n", "feat: one");
+  expect(await runGitWrite(main, pushMain, signal)).toEqual({ status: "done" });
+  expect(ref(remote, "main")).toBe(one);
+  expect(ref(upstream, "main")).toBe(base);
+  expect(upstreamOf(main)).toBe("upstream/main");
+  expect(git(main, "config", "--get", "branch.main.pushRemote").trim()).toBe("origin");
+  // The card reads origin/main as its remote, and a second Push goes there too.
+  expect((await workspace(main)).stacks[0]!.branches[0]).toMatchObject({
+    name: "main",
+    remote: { ref: "origin/main", name: "main" },
+    status: "pushed",
+  });
+  const two = await commit(main, "two.txt", "two\n", "feat: two");
+  expect(await runGitWrite(main, pushMain, signal)).toEqual({ status: "done" });
+  expect(ref(remote, "main")).toBe(two);
+  expect(await runGitWrite(main, trackMain, signal)).toEqual({ status: "upToDate" });
+  expect(ref(upstream, "main")).toBe(base);
+});
+
+test("Ship it on a fork's main: the agent's own `git push` publishes to origin, never upstream (BBP-215)", async () => {
+  const upstream = forkMain();
+  const one = await commit(main, "one.txt", "one\n", "feat: one");
+  expect(await runGitWrite(main, trackMain, signal)).toEqual({ status: "done" });
+  expect(await runGitWrite(main, trackMain, signal)).toEqual({ status: "upToDate" });
+  git(main, "push", "--quiet");
+  expect(ref(remote, "main")).toBe(one);
+  expect(ref(upstream, "main")).toBe(base);
+  expect(upstreamOf(main)).toBe("upstream/main");
+  expect(await runGitWrite(main, pushMain, signal)).toEqual({ status: "upToDate" });
+});
+
 test("a fork branch cut from upstream/main is tracked onto origin under its own name (BBP-198)", async () => {
   git(main, "remote", "add", "upstream", join(scratch, "missing.git"));
   git(main, "config", `branch.${name}.remote`, "upstream");
@@ -274,6 +320,14 @@ test("a fork branch cut from upstream/main is tracked onto origin under its own 
     `refs/heads/${name}`,
   );
   expect(await act({ kind: "track", branch: name })).toEqual({ status: "upToDate" });
+});
+
+test("tracking a branch this checkout no longer has refuses and writes nothing (BBP-215)", async () => {
+  git(main, "config", "branch.gone.merge", "refs/heads/main");
+  await expect(act({ kind: "track", branch: "gone" })).rejects.toThrow(
+    "gone is no longer in this checkout.",
+  );
+  expect(git(main, "config", "--get", "branch.gone.merge").trim()).toBe("refs/heads/main");
 });
 
 test("a branch with no upstream is left untracked until its first push", async () => {

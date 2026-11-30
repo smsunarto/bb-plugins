@@ -117,8 +117,11 @@ export function splitRemoteRef(
 
 /**
  * The remote GitButler pushes to: its own setting, else the target branch's
- * remote, else `origin`. `but` 0.23 records its target as `refs/heads/<name>`,
- * which names no remote, so `origin` stands in for it there.
+ * remote, else `origin`, else the only remote, else the remote the local
+ * target branch tracks. `but` 0.23 records its target as `refs/heads/<name>`,
+ * which names no remote, so `origin` stands in for it there. `but` itself
+ * would take the local target's remote first, which in a fork is the
+ * upstream project; `origin`, the fork, comes before it here.
  */
 export async function projectPushRemote(
   cwd: string,
@@ -128,22 +131,32 @@ export async function projectPushRemote(
     cwd,
     [
       "config",
+      "-z",
       "--get-regexp",
-      "^(gitbutler\\.project\\.(pushremote|targetref)|remote\\.origin\\.url)$",
+      "^(gitbutler\\.project\\.(pushremote|targetref)|remote\\..+\\.url)$",
     ],
     signal,
   ).catch(() => "");
-  const setting = (key: string) =>
-    settings
-      .split("\n")
-      .find((line) => line.startsWith(`${key} `))
-      ?.slice(key.length + 1)
-      .trim();
-  return (
-    setting("gitbutler.project.pushremote") ||
-    /^refs\/remotes\/([^/]+)\//.exec(setting("gitbutler.project.targetref") ?? "")?.[1] ||
-    (setting("remote.origin.url") ? "origin" : undefined)
+  const values = new Map<string, string>();
+  for (const entry of settings.split("\0")) {
+    const newline = entry.indexOf("\n");
+    if (newline !== -1) values.set(entry.slice(0, newline), entry.slice(newline + 1));
+  }
+  const remotes = [...values.keys()]
+    .filter((key) => key.startsWith("remote.") && key.endsWith(".url"))
+    .map((key) => key.slice("remote.".length, -".url".length));
+  const targetRef = values.get("gitbutler.project.targetref") ?? "";
+  const chosen =
+    values.get("gitbutler.project.pushremote") ||
+    /^refs\/remotes\/([^/]+)\//.exec(targetRef)?.[1] ||
+    (remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : undefined);
+  if (chosen) return chosen;
+  const target = /^refs\/heads\/(.+)$/.exec(targetRef)?.[1];
+  if (!target) return undefined;
+  const tracked = await runGit(cwd, ["config", "--get", `branch.${target}.remote`], signal).catch(
+    () => "",
   );
+  return tracked.trim() || undefined;
 }
 
 /** Commits only the local branch has, and only the remote has, equivalents aside. */

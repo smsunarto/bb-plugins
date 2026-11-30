@@ -5,7 +5,13 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import { isolate } from "../../test/isolate.ts";
 import { git } from "../../test/repos.ts";
 import type { ButBoard, ButBranch } from "./parse.ts";
-import { compareWithRemotes, countSides, trackingRefs, upstreamLoss } from "./upstream.ts";
+import {
+  compareWithRemotes,
+  countSides,
+  projectPushRemote,
+  trackingRefs,
+  upstreamLoss,
+} from "./upstream.ts";
 
 const env = await isolate("source-control-upstream");
 const signal = new AbortController().signal;
@@ -181,4 +187,24 @@ test("an upstream naming another branch is never the branch's remote (BBP-198)",
   expect((await trackingRefs(repository, ["scott/cut"], signal)).get("scott/cut")).toBe(
     "refs/remotes/origin/scott/cut",
   );
+});
+
+test("GitButler's push remote with no origin: the only remote, else the remote the target branch tracks (BBP-215)", async () => {
+  const project = join(env.root, "push-remote");
+  git(env.root, "init", "--quiet", "--initial-branch=main", project);
+  const remote = () => projectPushRemote(project, signal);
+  git(project, "config", "gitbutler.project.targetref", "refs/heads/main");
+  expect(await remote()).toBeUndefined();
+  git(project, "remote", "add", "gh", join(env.root, "gh.git"));
+  expect(await remote()).toBe("gh");
+  // Two remotes and neither is origin: the one main tracks.
+  git(project, "remote", "add", "mirror", join(env.root, "mirror.git"));
+  expect(await remote()).toBeUndefined();
+  git(project, "config", "branch.main.remote", "mirror");
+  expect(await remote()).toBe("mirror");
+  // origin, when there is one, comes first: in a fork it is the fork.
+  git(project, "remote", "add", "origin", join(env.root, "origin.git"));
+  expect(await remote()).toBe("origin");
+  git(project, "config", "gitbutler.project.pushremote", "gh");
+  expect(await remote()).toBe("gh");
 });

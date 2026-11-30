@@ -7,7 +7,7 @@
  * accept returns `confirm` and changes nothing; a refusal throws.
  */
 import type { ActionRisk, VcsAction, VcsResult } from "../core/change.ts";
-import { CommandFailedError, runBut, runButAction, runGit } from "./cli.ts";
+import { CommandFailedError, runBut, runButAction, runGit, runGitCommand } from "./cli.ts";
 import {
   checkedTarget,
   namedBranch,
@@ -46,9 +46,18 @@ export async function runButWrite(
     return DONE;
   }
   if (action.kind === "track") {
+    // Config only, so no `but` id is named: a branch the workspace does not
+    // apply, such as its target `main`, is tracked like a plain git branch.
     const status = await runBut(cwd, ["status"], signal);
-    namedBranch(status, action.branch);
-    const changed = await publishUnderOwnNames(cwd, status, action.branch, signal);
+    const exists = await runGitCommand(
+      cwd,
+      ["rev-parse", "--verify", "--quiet", `refs/heads/${action.branch}`],
+      signal,
+    );
+    if (exists.code !== 0)
+      throw new CommandFailedError(`${action.branch} is no longer in this checkout.`);
+    // The whole stack: a later `but push` of a branch above takes this one along.
+    const changed = await publishUnderOwnNames(cwd, status, action.branch, "stack", signal);
     return changed.length > 0 ? DONE : UP_TO_DATE;
   }
   // Fetched first, so the status read next knows the remote's latest commits.
@@ -58,7 +67,7 @@ export async function runButWrite(
   if (action.kind === "land") return land(cwd, fetched, status, branch, action, signal);
   const loss = await unacceptedLoss(cwd, status, branch, action.acceptedLoss, signal);
   if (loss !== null) return { status: "confirm", risk: null, loss };
-  await publishUnderOwnNames(cwd, status, action.branch, signal);
+  await publishUnderOwnNames(cwd, status, action.branch, "pushed", signal);
   await runButAction(
     cwd,
     ["push", action.branch, ...(action.force ? ["--with-force"] : [])],
@@ -71,19 +80,24 @@ export async function runButWrite(
  * `but push` publishes the branch and every branch below it in its stack,
  * each to its configured upstream. Each is first made to track the branch
  * of its own name on the push remote, so the push never publishes a branch
- * onto another branch's name. Returns the branches it changed.
+ * onto another branch's name: the branches `but push <name>` takes
+ * (`pushed`), or the whole stack, for an agent that may push any of them.
+ * Returns the branches it changed.
  */
-export async function publishUnderOwnNames(
+async function publishUnderOwnNames(
   cwd: string,
   status: unknown,
   name: string,
+  scope: "pushed" | "stack",
   signal: AbortSignal,
 ): Promise<string[]> {
   const stack = parseWorkspace(status)
     .stacks.map((entry) => entry.branches.map((branch) => branch.name))
     .find((names) => names.includes(name));
-  const pushed = stack ? stack.slice(stack.indexOf(name)) : [name];
-  const remote = (await projectPushRemote(cwd, signal)) ?? "origin";
+  const pushed = !stack ? [name] : scope === "stack" ? stack : stack.slice(stack.indexOf(name));
+  const remote = await projectPushRemote(cwd, signal);
+  // No remote at all: nothing can publish, and `but push` says so itself.
+  if (!remote) return [];
   return trackOwnName(cwd, pushed, remote, signal);
 }
 

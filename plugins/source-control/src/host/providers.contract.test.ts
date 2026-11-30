@@ -275,13 +275,10 @@ describe.each(cases)(
       expect(ref(own.origin, `refs/heads/${BRANCH}`)).toBe(own.unpushed);
     });
 
-    test.skipIf(provider !== "git")(
-      "Ship it on the default branch is let through: main tracks main",
-      async () => {
-        expect(await track("main")).toEqual({ status: "upToDate" });
-        expect(git(path(), "config", "--get", "branch.main.merge").trim()).toBe("refs/heads/main");
-      },
-    );
+    test("Ship it on the default branch is let through: main tracks main", async () => {
+      expect(await track("main")).toEqual({ status: "upToDate" });
+      expect(git(path(), "config", "--get", "branch.main.merge").trim()).toBe("refs/heads/main");
+    });
   },
 );
 
@@ -468,5 +465,74 @@ describe.skipIf(env.but === null)("a GitButler workspace", () => {
     } finally {
       process.env["PATH"] = path;
     }
+  });
+});
+
+/** GitButler projects whose remotes are not one `origin` (BBP-215). */
+describe.skipIf(env.but === null)("a GitButler project's remotes", () => {
+  const push = (path: string, branch: string, head: string, target: string) =>
+    host.experimental_call("vcsAction", {
+      path,
+      readAs: "auto",
+      action: { kind: "push", branch, force: false, acceptedLoss: [] },
+      expected: { head, target },
+    });
+
+  test("a fork's main, checked out in its GitButler project, pushes to origin and keeps GitButler's target", async () => {
+    const own = await buildRepos(env.root, true, join(env.root, "fork-gitbutler"));
+    const path = own.gitbutler!;
+    const upstream = join(env.root, "fork-gitbutler", "upstream.git");
+    git(path, "init", "--bare", "--quiet", "--initial-branch=main", upstream);
+    git(path, "remote", "add", "upstream", upstream);
+    git(path, "push", "--quiet", "upstream", "main");
+    git(path, "fetch", "--quiet", "upstream");
+    // GitButler takes its target, and the remote it pushes to, from main's upstream.
+    git(path, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
+    const targetRef = git(path, "config", "--get", "gitbutler.project.targetref");
+    git(path, "switch", "--quiet", "main");
+    const commit = async (file: string) => {
+      await writeFile(join(path, file), `${file}\n`);
+      git(path, "add", file);
+      git(path, "commit", "--quiet", "-m", `feat: ${file} on the fork's main`);
+      return git(path, "rev-parse", "HEAD").trim();
+    };
+    // Ship it: track, then the agent's own `git push`.
+    const shipped = await commit("ship.txt");
+    const track = await host.experimental_call("vcsAction", {
+      path,
+      readAs: "auto",
+      action: { kind: "track", branch: "main" },
+      expected: { head: null, target: null },
+    });
+    expect(track).toEqual({ status: "done" });
+    git(path, "push", "--quiet");
+    expect(ref(own.origin, "refs/heads/main")).toBe(shipped);
+    expect(ref(upstream, "refs/heads/main")).toBe(own.base);
+    // Push.
+    const head = await commit("fork.txt");
+    expect(await push(path, "main", head, own.base)).toEqual({ status: "done" });
+    expect(ref(own.origin, "refs/heads/main")).toBe(head);
+    expect(ref(upstream, "refs/heads/main")).toBe(own.base);
+    expect(git(path, "config", "--get", "branch.main.remote").trim()).toBe("upstream");
+    expect(git(path, "config", "--get", "gitbutler.project.targetref")).toBe(targetRef);
+  });
+
+  test("a project whose only remote is not origin pushes there and records it as the branch's remote", async () => {
+    const own = await buildRepos(env.root, false, join(env.root, "gh-remote"));
+    const path = join(env.root, "gh-remote", "clone");
+    git(env.root, "clone", "--quiet", "-o", "gh", own.origin, path);
+    git(path, "branch", "--quiet", "--track", "a", "gh/main");
+    but(path, env.root, "apply", "a");
+    // Read and pushed as a GitButler workspace, not as plain git.
+    expect(git(path, "symbolic-ref", "HEAD").trim()).toBe("refs/heads/gitbutler/workspace");
+    await writeFile(join(path, "a.txt"), "a\n");
+    but(path, env.root, "commit", "--message", "feat: a", "--branch", "a");
+    const head = ref(path, "refs/heads/a")!;
+    expect(await push(path, "a", head, own.base)).toEqual({ status: "done" });
+    expect(ref(own.origin, "refs/heads/a")).toBe(head);
+    expect(ref(own.origin, "refs/heads/main")).toBe(own.base);
+    expect(git(path, "config", "--get", "branch.a.remote").trim()).toBe("gh");
+    // So git's own push and pull of a find their remote.
+    expect(git(path, "rev-parse", "--abbrev-ref", "a@{upstream}").trim()).toBe("gh/a");
   });
 });

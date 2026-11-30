@@ -14,12 +14,13 @@ import { readCheckout, unchanged, type Checkout } from "./checkout.ts";
 import { CommandFailedError, optionalGit, runBut, runGit, runGitCommand } from "./cli.ts";
 import {
   countCommits,
-  pushRemoteOf,
+  publicationOf,
   readGitDetails,
   readGitStatus,
   type GitDetails,
+  type Upstream,
 } from "./git-workspace.ts";
-import { setOwnUpstream, trackOwnName } from "./own-name.ts";
+import { setOwnUpstream, setPushRemote } from "./own-name.ts";
 import { parseWorkspace } from "./parse.ts";
 
 const DONE: VcsResult = { status: "done" };
@@ -251,10 +252,10 @@ async function publish(
 }
 
 /**
- * Before an agent publishes `branch`: an upstream naming another branch is
- * pointed at its own name on its push remote. It writes only config, so it
- * reads only config, and needs neither the branch checked out nor its head
- * unchanged.
+ * Before an agent publishes `branch`: its upstream is pointed so that git's
+ * own push publishes it under its own name on its push remote. It writes
+ * only config, so it reads only config, and needs neither the branch
+ * checked out nor its head unchanged.
  */
 async function track(cwd: string, branch: string, signal: AbortSignal): Promise<VcsResult> {
   if (
@@ -265,10 +266,25 @@ async function track(cwd: string, branch: string, signal: AbortSignal): Promise<
     )) === null
   )
     throw new CommandFailedError(`${branch} is no longer in this checkout.`);
-  const remote = await pushRemoteOf(cwd, branch, signal);
-  if (!remote) throw new CommandFailedError("This branch has no configured push remote.");
-  const changed = await trackOwnName(cwd, [branch], remote, signal);
-  return changed.length > 0 ? DONE : UP_TO_DATE;
+  const { pushRemote, upstream } = await publicationOf(cwd, branch, signal);
+  if (!pushRemote) throw new CommandFailedError("This branch has no configured push remote.");
+  // A branch with no upstream is left: its first push sets one.
+  if (upstream === "own" || upstream === "none") return UP_TO_DATE;
+  await pointUpstream(cwd, branch, pushRemote, upstream, signal);
+  return DONE;
+}
+
+/** Writes what `upstream` lacks for git's own push to publish `branch` as `remote`'s branch of its name. */
+function pointUpstream(
+  cwd: string,
+  branch: string,
+  remote: string,
+  upstream: Exclude<Upstream, "own">,
+  signal: AbortSignal,
+): Promise<void> {
+  return upstream === "fork"
+    ? setPushRemote(cwd, branch, remote, signal)
+    : setOwnUpstream(cwd, branch, remote, signal);
 }
 
 async function push(
@@ -325,18 +341,9 @@ async function push(
   // another branch, which is where this branch was cut from and would send
   // the next push there. Written as config, so it holds without a fetch
   // refspec that covers the branch, as a single-branch clone has.
-  const merge = await optionalGit(
-    cwd,
-    ["config", "--get", `branch.${before.branch}.merge`],
-    signal,
-  );
-  const tracked = await optionalGit(
-    cwd,
-    ["config", "--get", `branch.${before.branch}.remote`],
-    signal,
-  );
-  if (merge !== ref || tracked !== remote)
-    await setOwnUpstream(cwd, before.branch, remote, signal).catch((error: unknown) => {
+  const { upstream } = details;
+  if (upstream !== "own")
+    await pointUpstream(cwd, before.branch, remote, upstream, signal).catch((error: unknown) => {
       throw new CommandFailedError(
         `Published ${before.branch}, but its upstream could not be configured. ${error instanceof Error ? error.message : String(error)}`,
       );

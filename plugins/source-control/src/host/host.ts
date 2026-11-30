@@ -259,7 +259,9 @@ export default experimental_defineHostEntry({
         // Nothing read before the write is handed out after it; `track` forgets only once it wrote.
         if (action.kind !== "track") forget();
         // Read again inside the queue: a write queued before this one may have moved it.
-        const current = await resolveCheckout(path, readAs, signal);
+        // `track` writes only config, so the checkout as first read serves.
+        const current =
+          action.kind === "track" ? resolved : await resolveCheckout(path, readAs, signal);
         if (current.state !== "checkout" || current.provider !== resolved.provider)
           return { status: "conflict" as const, detail: "The checkout changed while waiting." };
         const result = await act(current.checkout, current.provider, action, expected, signal);

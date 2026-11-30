@@ -20,7 +20,7 @@ import { summarize } from "../core/status.ts";
 import { instructionFiles } from "@bb-plugins/instructions";
 import type { GroupEntry } from "../core/directive.ts";
 import type { TrackOwnName } from "./publish.ts";
-import { localMatch } from "./review-change.ts";
+import { rowsOf } from "./review-sources.ts";
 import type { Store } from "./store.ts";
 import { parseChangeKey, type ChangeDetail } from "../core/review.ts";
 import type { ChangeKey } from "../core/ids.ts";
@@ -59,29 +59,65 @@ export function shipGroupPrompt(
   return files.read("ship-group", { changes: JSON.stringify({ changes }, null, 2) });
 }
 
-/** Where a Change's branch is checked out: the checkout bb lists with it, and its local name. */
-export type ShipMatch = { placement: Placement; branch: string };
+/** Where a Change's branch is checked out: a checkout bb lists, and the branch's local name there. */
+type ShipMatch = { placement: Placement; branch: string };
 
-export function shipMatch(store: Store, key: ChangeKey): ShipMatch | null {
-  const found = localMatch(store, key);
-  const branch = found ? findBranch(found.workspace, found.row.branch) : null;
-  return found && branch ? { placement: found.placement, branch: branch.name } : null;
+/**
+ * The listed checkouts the receiving thread's agent could push the Change's
+ * branch from, on its host (`hostId`, null when the thread has no checkout):
+ * those whose read holds the Change, else, for a GitHub Change, those of its
+ * repository with a branch of its name, which a pull request's key misses
+ * when the checkout keys the branch under another owner. With none on that
+ * host, the first checkout anywhere whose read holds it, as before.
+ * Checkouts on other hosts are not waited on: a sleeping one would hold
+ * Ship all to the action deadline.
+ */
+function shipMatches(store: Store, key: ChangeKey, hostId: string | null): ShipMatch[] {
+  const keyed: ShipMatch[] = [];
+  for (const placement of store.checkoutsWith(key)) {
+    const workspace = store.local(placement.hostId, placement.path).read?.value;
+    if (!workspace) continue;
+    const row = rowsOf(store, placement, { workspace }).find((each) => each.key === key);
+    const branch = row ? findBranch(workspace, row.branch) : null;
+    if (branch) keyed.push({ placement, branch: branch.name });
+  }
+  const here = keyed.filter((match) => match.placement.hostId === hostId);
+  if (here.length > 0) return here;
+  if (keyed.length > 0) return keyed.slice(0, 1);
+  const parsed = parseChangeKey(key);
+  if (parsed?.kind !== "gh" || hostId === null) return [];
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  return store.checkouts().flatMap((placement): ShipMatch[] => {
+    if (placement.hostId !== hostId) return [];
+    const workspace = store.local(placement.hostId, placement.path).read?.value;
+    const home = workspace?.github?.repo;
+    if (!workspace || !home || !same(home.owner, parsed.repo.owner)) return [];
+    const branch = same(home.name, parsed.repo.name) ? findBranch(workspace, parsed.branch) : null;
+    return branch ? [{ placement, branch: branch.name }] : [];
+  });
 }
 
 /**
- * Why a Change cannot be shipped safely, or null: each branch a checkout
- * has is first pointed at its own name, and a branch no listed checkout has
- * cannot be, so it is refused. A pull request with no checkout ships as is.
+ * Why a Change cannot be shipped safely, or null: the branch is first
+ * pointed at its own name in each checkout the agent could push it from.
+ * A branch no listed checkout has is refused; a pull request with none
+ * ships as is, since a branch checked out for it later tracks its own name.
  */
 async function prepare(
   entry: GroupEntry,
   detail: ChangeDetail | undefined,
-  deps: { match: (key: ChangeKey) => ShipMatch | null; track: TrackOwnName },
+  hostId: string | null,
+  deps: { store: Store; track: TrackOwnName },
 ): Promise<string | null> {
-  const found = deps.match(entry.key);
-  if (found) {
-    const refused = await deps.track(found.placement, found.branch);
-    return refused === null ? null : `${found.branch}: ${refused}`;
+  const found = shipMatches(deps.store, entry.key, hostId);
+  if (found.length > 0) {
+    const refusals = await Promise.all(
+      found.map(async ({ placement, branch }) => {
+        const refused = await deps.track(placement, branch);
+        return refused === null ? null : `${branch}: ${refused}`;
+      }),
+    );
+    return refusals.find((each) => each !== null) ?? null;
   }
   if (detail?.state === "change" && detail.row.number !== null) return null;
   const name = detail?.state === "change" ? detail.row.branch : entry.key;
@@ -91,8 +127,7 @@ async function prepare(
 export function createShipGroup(deps: {
   bb: BbPluginApi;
   detail: (keys: readonly ChangeKey[]) => Readonly<Record<string, ChangeDetail>>;
-  /** The checkout bb lists with the Change's branch; null when none has it. */
-  match: (key: ChangeKey) => ShipMatch | null;
+  store: Store;
   track: TrackOwnName;
 }) {
   return async function shipGroup(
@@ -101,8 +136,10 @@ export function createShipGroup(deps: {
   ): Promise<{ ok: true } | { ok: false; message: string }> {
     const details = deps.detail(entries.map((entry) => entry.key));
     // Every branch is prepared at once; one refusal sends nothing.
+    const at = deps.store.placement(threadId);
+    const hostId = at?.state === "checkout" ? at.placement.hostId : null;
     const refusals = await Promise.all(
-      entries.map((entry) => prepare(entry, details[entry.key], deps)),
+      entries.map((entry) => prepare(entry, details[entry.key], hostId, deps)),
     );
     const refused = refusals.find((each) => each !== null);
     if (refused) return { ok: false, message: refused };
@@ -161,7 +198,7 @@ export function createShipThread(deps: {
         ok: false,
         message: row?.state === "none" ? row.reason : "This thread has no checkout to ship from.",
       };
-    // The agent may push: the branch publishes under its own name, never as the default branch.
+    // The agent may push: first make sure the branch publishes under its own name.
     const branch = summarize(row)?.branch;
     if (branch) {
       const refused = await deps.track(row.placement, branch.name);
