@@ -146,8 +146,14 @@
   animation: gtd-sheet-out 150ms ease-in both;
 }
 /* A held row shows no link callout or text selection. A row being renamed
-   drops the class, or the editor's input would inherit it. */
-.gtd-touch-row {
+   drops the class, or the editor's input would inherit it.
+   The hold opens the sheet, or a project header's drawer, at 200 ms under a
+   finger that is still down. iOS's own selection hold lands about 300 ms
+   later on whatever is under the finger then, and on a selectable scrim it
+   selects the whole page. Neither holds text to select. */
+.gtd-touch-row,
+.gtd-project-group-header-touch,
+.gtd-sheet-layer {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;

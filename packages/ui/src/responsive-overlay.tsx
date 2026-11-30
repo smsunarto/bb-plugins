@@ -783,7 +783,9 @@ export function PersistentResponsiveDrawerShell({
         aria-hidden="true"
         data-persistent-drawer-backdrop=""
         data-state={open ? "open" : "closed"}
-        className="fixed inset-0 z-50 bg-black/40"
+        // A long press can open the drawer under a finger still down; iOS's
+        // selection hold would then land here and select the whole page.
+        className="fixed inset-0 z-50 bg-black/40 select-none"
         style={{
           opacity: open ? 1 : 0,
           pointerEvents: open ? "auto" : "none",

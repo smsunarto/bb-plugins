@@ -59,6 +59,21 @@ describe("CompactLongPressMenu", () => {
     expect(screen.getByRole("dialog", { name: "Sonnet 5.5" })).toBe(drawer);
   });
 
+  test("opens over a backdrop that the held finger cannot select", () => {
+    // A hold can open the drawer under a finger still down; iOS's selection
+    // hold then lands on the backdrop, and a selectable one selects the page.
+    jest.useFakeTimers();
+    renderInRow(
+      () => {},
+      () => {},
+    );
+    openWithRightClick(screen.getByRole("button", { name: "star" }));
+    const backdrop = document.querySelector<HTMLElement>(
+      '[data-persistent-drawer-backdrop][data-state="open"]',
+    );
+    expect(backdrop?.classList.contains("select-none")).toBe(true);
+  });
+
   test("stops only the keys a row acts on, so the rest reach the app's shortcuts", () => {
     jest.useFakeTimers();
     const rowKeys: string[] = [];

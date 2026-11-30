@@ -971,10 +971,17 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       const sheet = await screen.findByRole("dialog", { name: "Alpha project actions" });
       assert.equal(sheet.hasAttribute("data-persistent-drawer-content"), true);
       assert.ok(sheet.querySelector("[data-persistent-drawer-handle]"));
+      // The drawer opens under the finger still held on the header, where iOS's
+      // selection hold lands next: neither the backdrop nor the menu is selectable.
+      const backdrop = document.querySelector<HTMLElement>(
+        '[data-persistent-drawer-backdrop][data-state="open"]',
+      );
+      assert.ok(backdrop?.classList.contains("select-none"));
 
       // Kit DropdownMenu renders menuitem controls inside the drawer
       const moveDownItem = await within(sheet).findByRole("menuitem", { name: "Move down" });
       assert.ok(within(sheet).getByRole("menuitem", { name: "New thread in Alpha" }));
+      assert.ok(moveDownItem.closest("div.select-none.overflow-y-auto"));
 
       bridge.posted.length = 0;
       fireEvent.click(moveDownItem);
