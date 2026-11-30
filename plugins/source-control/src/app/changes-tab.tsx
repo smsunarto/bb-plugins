@@ -56,7 +56,7 @@ import {
   DropdownMenuTrigger,
 } from "@bb-plugins/ui/dropdown-menu";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { HEADER_ACTION_CLASS, OpenOnGitHub, Pending } from "./ui.tsx";
+import { COARSE_ICON_TARGET_CLASS, HEADER_ACTION_CLASS, OpenOnGitHub, Pending } from "./ui.tsx";
 import { CommitControl } from "./commit.tsx";
 import { BaseCard } from "./base-card.tsx";
 import { HistoryCard } from "./history.tsx";
@@ -681,7 +681,7 @@ function HeaderActions({
         <OpenOnGitHub
           href={pr.url}
           label={`Open #${pr.number} on GitHub`}
-          className="max-md:pointer-coarse:size-11"
+          className={COARSE_ICON_TARGET_CLASS}
         />
       ) : null}
       <TargetPull target={target} readOnly={row.readAsGit} vcs={vcs} />

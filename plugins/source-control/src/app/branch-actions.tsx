@@ -26,7 +26,7 @@ import { useHostGate } from "./host-gate.ts";
 import { cx, plural, squashMessage } from "./format.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { CompactButton } from "@bb-plugins/ui/button";
-import { Pending, ReasonHint } from "./ui.tsx";
+import { COARSE_ICON_TARGET_CLASS, Pending, ReasonHint } from "./ui.tsx";
 import { Input } from "@bb-plugins/ui/input";
 import { Textarea } from "@bb-plugins/ui/textarea";
 
@@ -883,7 +883,7 @@ export function PullButton({
         variant="outline"
         aria-label={behind > 0 ? `Pull ${plural(behind, "new commit")}` : "Pull"}
         data-host-bound="pull"
-        className="max-md:pointer-coarse:size-11"
+        className={COARSE_ICON_TARGET_CLASS}
         disabled={busy || gate !== null}
         onClick={() =>
           dispatch.send({ kind: "pull", accepted: null }, { head: null, target: targetHead })

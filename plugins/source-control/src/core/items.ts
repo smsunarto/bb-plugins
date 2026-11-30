@@ -296,8 +296,12 @@ export const agentTargetSchema = z
     threadId: z.string(),
     title: z.string().nullable(),
     status: agentStatusSchema,
-    /** One of the threads working on this Change's branch. */
-    onChange: z.boolean(),
+    /**
+     * Why it is offered first: it works on this Change's branch, or in the
+     * checkout of a branch named by its path; or, with none there, it is the
+     * thread the review was opened beside. Null for a thread batches went to before.
+     */
+    relation: z.enum(["branch", "checkout", "opener"]).nullable(),
   })
   .strict();
 export type AgentTarget = z.infer<typeof agentTargetSchema>;

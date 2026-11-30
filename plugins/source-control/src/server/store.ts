@@ -43,6 +43,7 @@ import {
 import { parseChangeKey, sourceRowsSchema, type SourceRows } from "../core/review.ts";
 import type { ReadAs } from "../contract/host.ts";
 import type { ForgeHost } from "./forge-sites.ts";
+import { boundedCache } from "./bounded-cache.ts";
 
 /** Where a thread's Change comes from, or why it has none. */
 export type ThreadPlacement =
@@ -157,21 +158,6 @@ function parsed<T>(schema: z.ZodType<T>, json: string): T | null {
 export const LOCAL_CACHE_MAX = 500;
 /** Pull request, checks and placement rows kept parsed in memory. */
 export const FACET_CACHE_MAX = 4_000;
-
-/** A map that forgets its oldest entry past `max`, so a long-lived server stays bounded. */
-function boundedCache<K, V>(max: number) {
-  const entries = new Map<K, V>();
-  return {
-    get: (key: K): V | undefined => entries.get(key),
-    set(key: K, value: V): void {
-      entries.delete(key);
-      entries.set(key, value);
-      if (entries.size > max) entries.delete(entries.keys().next().value as K);
-    },
-    delete: (key: K): void => void entries.delete(key),
-    keys: () => entries.keys(),
-  };
-}
 
 /** Dismissed findings, batches with what they carry, and the send tray. */
 function sendingTables(

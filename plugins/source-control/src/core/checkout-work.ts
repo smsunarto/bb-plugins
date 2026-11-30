@@ -26,6 +26,13 @@ export const checkoutWorkKeySchema = z.string().min(1).max(1600);
 
 export const checkoutWorkTag = (key: string) => `checkout-work:${key}`;
 
+/** Which threads work in the checkout: told whenever one arrives there or leaves. */
+export const checkoutThreadsTag = (hostId: string, path: string) =>
+  `checkout-threads:${JSON.stringify([hostId, path])}`;
+
+/** Which threads work on the Change's branch: told whenever one arrives at its checkout or leaves. */
+export const changeThreadsTag = (key: string) => `change-threads:${key}`;
+
 export const checkoutWorkKey = ({ threadId, path, branch }: CheckoutTarget): string =>
   JSON.stringify([threadId, path, branch]);
 
@@ -97,6 +104,10 @@ export function pathChangeKey(target: { hostId: string; path: string; branch: st
 /** Why a branch named by its checkout's path cannot start an agent: no thread works there. */
 export const noThreadIn = (path: string) =>
   `No thread works in ${path}, so bb can't start an agent there. Open a thread in that checkout.`;
+
+/** Why a branch named by its checkout's path starts nothing of its own once a thread works there. */
+export const reviewedByThreadIn = (path: string) =>
+  `A thread works in ${path} now, so this branch has one review, the thread's. Its guide and Review with bb run there.`;
 
 /** A listed checkout's key names its git directory, which no card names as a checkout. */
 const GIT_DIR = /\/\.git(?:\/|$)/;

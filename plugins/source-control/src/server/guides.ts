@@ -27,7 +27,8 @@ import {
   type FilesResult,
   type ReviewRevision,
 } from "../core/review.ts";
-import { noThreadIn } from "../core/checkout-work.ts";
+import { noThreadIn, reviewedByThreadIn } from "../core/checkout-work.ts";
+import type { RunsAt } from "./path-changes.ts";
 import { changeHome, fenced, inlineCode, quote } from "./review-start.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { GuideRow, Store } from "./store.ts";
@@ -254,11 +255,11 @@ export function createGuides(deps: {
   model: () => Promise<GuideModel>;
   worktreeHost: WorktreeHost;
   /**
-   * The path of a branch named by its checkout's path that no thread works
-   * in, so no run can start (see `changeHome`): its review claims no guide
-   * and says why.
+   * Where the Change's guide runs. A branch named by its checkout's path
+   * that no thread works in claims none and says why (see `changeHome`); one
+   * a thread works in claims the listed Change's, the branch's one review.
    */
-  withoutThread: (key: ChangeKey) => string | null;
+  runsAt: (key: ChangeKey) => RunsAt;
 }) {
   const { bb, store } = deps;
   /** Threads this server saw running since it started; any other is asked about once. */
@@ -314,6 +315,18 @@ export function createGuides(deps: {
   /** Starts one waiting run: resolves the revision, lists its files, spawns the hidden thread. */
   const start = (key: ChangeKey, row: GuideRow) =>
     Effect.gen(function* () {
+      let runs = deps.runsAt(key);
+      // Its checkout unread, as just after a restart: read it, to know whose Change this is.
+      if (runs.kind === "unread") {
+        yield* deps.refresh(key);
+        runs = deps.runsAt(key);
+      }
+      // A run an earlier version left waiting on a path Change: the listed Change's starts instead.
+      const why = whyNone(runs);
+      if (why) {
+        if (runs.kind === "listed") claim(runs.key, false);
+        return fail(key, row, { kind: "unavailable", detail: why });
+      }
       yield* deps.refresh(key);
       const detail = deps.detail(key);
       if (detail.state !== "change" || !detail.revision)
@@ -432,13 +445,33 @@ export function createGuides(deps: {
     };
   };
 
-  /** The view, saying why a path Change has no guide. */
-  const shown = (key: ChangeKey): GuideView => {
-    const current = view(key);
-    const path = current.state === "none" ? deps.withoutThread(key) : null;
-    return path
-      ? { ...current, problem: { kind: "unavailable", detail: noThreadIn(path) } }
-      : current;
+  /**
+   * Why a path Change has no guide of its own: its checkout is not read yet,
+   * no thread works there, or the listed Change has it.
+   */
+  const whyNone = (runs: RunsAt): string | null => {
+    switch (runs.kind) {
+      case "here":
+        return null;
+      case "unread":
+        return runs.detail;
+      case "no-thread":
+        return noThreadIn(runs.placement.path);
+      case "listed":
+        return reviewedByThreadIn(runs.placement.path);
+    }
+  };
+
+  /**
+   * The view, or for a path Change why it has no guide of its own. A guide
+   * an earlier version stored on a path Change stays hidden: the branch's
+   * one guide is the listed Change's.
+   */
+  const shown = (key: ChangeKey, runs = deps.runsAt(key)): GuideView => {
+    const why = whyNone(runs);
+    if (!why) return view(key);
+    const viewed = store.viewed(key);
+    return { ...EMPTY_GUIDE_VIEW, viewed, problem: { kind: "unavailable", detail: why } };
   };
 
   /** Claims a run and starts the pump; returns the view after the claim. */
@@ -450,15 +483,26 @@ export function createGuides(deps: {
     return view(key);
   };
 
+  /** A run for where the Change's runs start; the view of the Change asked about. */
+  const claimFor = (key: ChangeKey, again: boolean): GuideView => {
+    const runs = deps.runsAt(key);
+    if (runs.kind === "here") return claim(key, again);
+    if (runs.kind === "listed") claim(runs.key, again);
+    return shown(key, runs);
+  };
+
   return {
     /** Stored state only; a run that stopped after a restart fails on this read. */
     read(keys: readonly ChangeKey[]): Record<string, GuideView> {
       return Object.fromEntries(keys.map((key) => [key, shown(key)]));
     },
-    /** The review page opened: the Change's one run, if it has none yet. */
-    open: (key: ChangeKey) => (deps.withoutThread(key) ? shown(key) : claim(key, false)),
+    /**
+     * The review page opened, or a thread arrived at an open path review's
+     * checkout: the Change's one run, if it has none yet.
+     */
+    open: (key: ChangeKey) => claimFor(key, false),
     /** "Regenerate guide" and "Try again": a new run for the current head, unless one is running. */
-    rewrite: (key: ChangeKey) => (deps.withoutThread(key) ? shown(key) : claim(key, true)),
+    rewrite: (key: ChangeKey) => claimFor(key, true),
     setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): void {
       if (store.setViewed(key, path, blob, viewed)) changed(key);
     },

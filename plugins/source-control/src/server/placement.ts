@@ -16,6 +16,23 @@ export type RecordedEnvironment = { branchName: string; hostId: string; projectI
 export const checkoutId = (placement: { hostId: string; path: string }) =>
   `${placement.hostId}\0${placement.path}`;
 
+/** A thread arrived at a checkout or left it. */
+export type ThreadMove = {
+  threadId: string;
+  placement: Placement;
+  arrived: boolean;
+  /**
+   * Whether the checkout's threads went from none to one or from one to
+   * none: only then does bb start or stop listing the checkout.
+   */
+  listing: boolean;
+  /**
+   * Whether the host's threads went from none to one or from one to none:
+   * a path Change on the host is reachable only while a thread works there.
+   */
+  hostListing: boolean;
+};
+
 const GONE = Symbol("host gone");
 
 /** The SDK's `BbHttpError` carries the HTTP status: 404 is bb's not-found error. */
@@ -23,8 +40,46 @@ export function isNotFound(error: unknown): boolean {
   return typeof error === "object" && error !== null && "status" in error && error.status === 404;
 }
 
-export function createPlacements(deps: { bb: BbPluginApi; store: Store; now: () => number }) {
+export function createPlacements(deps: {
+  bb: BbPluginApi;
+  store: Store;
+  now: () => number;
+  /**
+   * A thread arrived at a checkout or left it, as `settle` or `clear` stored
+   * it. Called synchronously once the store holds every move of the call.
+   */
+  threadsMoved?: (move: ThreadMove) => void;
+}) {
   const { bb, store } = deps;
+  const checkoutOf = (where: ThreadPlacement | null) =>
+    where?.state === "checkout" ? where.placement : null;
+  /** Store the thread's placement; collects the moves `tellMoved` reports. */
+  const place = (threadId: string, where: ThreadPlacement, moves: ThreadMove[]) => {
+    const before = checkoutOf(store.placement(threadId));
+    const changed = store.setPlacement(threadId, where, deps.now());
+    const after = checkoutOf(where);
+    if (before?.hostId === after?.hostId && before?.path === after?.path) return changed;
+    const move = (placement: Placement, arrived: boolean, other: Placement | null) => {
+      const here = store.threadsAt(placement.hostId, placement.path).length;
+      const onHost = store.checkouts().filter((each) => each.hostId === placement.hostId).length;
+      const first = arrived ? 1 : 0;
+      const listing = here === first;
+      moves.push({
+        threadId,
+        placement,
+        arrived,
+        listing,
+        // The host's only thread, at its only checkout, and not a move within the host.
+        hostListing: listing && onHost === first && other?.hostId !== placement.hostId,
+      });
+    };
+    if (before) move(before, false, after);
+    if (after) move(after, true, before);
+    return changed;
+  };
+  const tellMoved = (moves: readonly ThreadMove[]) => {
+    for (const move of moves) deps.threadsMoved?.(move);
+  };
   const names = new Map<string, string>();
 
   /** The host's record; `GONE` when bb answers that it has no such machine; null when bb did not answer. */
@@ -159,17 +214,19 @@ export function createPlacements(deps: { bb: BbPluginApi; store: Store; now: () 
     settle: Effect.fnUntraced(function* (threadId: string) {
       const resolved = yield* resolveThread(threadId);
       const where: ThreadPlacement = resolved.where;
-      return {
-        where,
-        environment: resolved.environment,
-        changed: store.setPlacement(threadId, where, deps.now()),
-      };
+      const moves: ThreadMove[] = [];
+      const changed = place(threadId, where, moves);
+      tellMoved(moves);
+      return { where, environment: resolved.environment, changed };
     }),
     /** Mark every thread on a checkout as having no Change, for `reason`; returns those that moved. */
     clear(threadIds: readonly string[], reason: string): string[] {
-      return threadIds.filter((threadId) =>
-        store.setPlacement(threadId, { state: "none", reason }, deps.now()),
+      const moves: ThreadMove[] = [];
+      const cleared = threadIds.filter((threadId) =>
+        place(threadId, { state: "none", reason }, moves),
       );
+      tellMoved(moves);
+      return cleared;
     },
   };
 }

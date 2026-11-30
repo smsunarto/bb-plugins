@@ -221,7 +221,11 @@ function statusOf(
     case "none":
       return view.problem
         ? {
-            text: `bb can't write a guide for this change.${why} Files stay in path order.`,
+            // An unavailable guide's reason says itself why no agent writes one here.
+            text:
+              view.problem.kind === "unavailable"
+                ? `${problemText(view.problem)} Files stay in path order.`
+                : `bb can't write a guide for this change.${why} Files stay in path order.`,
             action: null,
             label: "",
             warning: false,
@@ -268,7 +272,9 @@ function GuideStatus({
         <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
         <div className="flex min-w-0 grow basis-48 flex-col gap-1">
           <h2 className="m-0 text-[13px] leading-5 font-medium text-foreground">{status.title}</h2>
-          <p className="m-0 text-[12px] leading-4 text-muted-foreground">{status.text}</p>
+          <p className="m-0 text-[12px] leading-4 [overflow-wrap:anywhere] text-muted-foreground">
+            {status.text}
+          </p>
         </div>
         <Button
           variant="outline"
@@ -294,7 +300,8 @@ function GuideStatus({
     >
       <p
         className={cx(
-          "m-0 min-w-0 text-[12px] leading-4",
+          // A reason can carry a long checkout path with no break opportunity.
+          "m-0 min-w-0 text-[12px] leading-4 [overflow-wrap:anywhere]",
           status.warning ? "text-warning" : "text-muted-foreground",
         )}
       >

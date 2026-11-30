@@ -36,7 +36,7 @@ export const HOST_CONCURRENCY = 3;
  */
 export function rowsOf(
   store: Store,
-  placement: Placement,
+  placement: Pick<Placement, "hostId" | "path">,
   options: { listed?: boolean; workspace?: WorkspaceValue } = {},
 ): ChangeRow[] {
   const workspace = options.workspace ?? store.local(placement.hostId, placement.path).read?.value;

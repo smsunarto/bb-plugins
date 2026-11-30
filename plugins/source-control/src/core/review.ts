@@ -528,6 +528,11 @@ export const changeDetailSchema = z.discriminatedUnion("state", [
       status: changeStateSchema,
       problem: problemSchema.nullable(),
       at: z.number().int().nonnegative(),
+      /**
+       * A branch named by its checkout's path, once a thread works there:
+       * the listed Change that is the branch's one review, which this one links to.
+       */
+      listed: changeKeySchema.optional(),
     })
     .strict(),
 ]);

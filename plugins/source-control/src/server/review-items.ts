@@ -27,6 +27,8 @@ import {
 import { parseChangeKey, type ChangeDetail, type ReviewRevision } from "../core/review.ts";
 import { FORGE_BACKOFF_MS } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
+import { boundedCache } from "./bounded-cache.ts";
+import { createSettleGates, type SettleOutcome } from "./settle-gates.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
@@ -71,6 +73,13 @@ const TRANSIENT = new Set<Problem["kind"]>([
   "no-site",
 ]);
 
+/** Every Change a checkout has reads its edits from the same host: one settle back-off for them all. */
+function backoffScope(key: ChangeKey, revision: ReviewRevision): string {
+  return revision.source.kind === "host"
+    ? JSON.stringify(["host", revision.source.hostId, revision.source.path])
+    : JSON.stringify(["forge", key]);
+}
+
 /** A file's edits keyed by its path at the old head, and its path at the new one. */
 type FileEdits = Map<string, { edits: LineEdits; path: string }>;
 
@@ -95,10 +104,24 @@ function moved(anchor: Anchor, edits: FileEdits | null, head: string): Anchor | 
   return next && file ? { ...next, path: file.path } : next;
 }
 
+/** Findings and drafts still anchored at an older head than the Change's. */
+function behind(store: Store, key: ChangeKey, head: string) {
+  return {
+    findings: store
+      .findings(key)
+      .filter((item) => item.state === "open" && item.anchor.head !== head),
+    drafts: store
+      .drafts(key)
+      .filter((draft) => draft.state === "pending" && draft.anchor.head !== head),
+  };
+}
+
 export function createReviewItems(deps: ReviewItemsDeps) {
   const { store } = deps;
   /** Each Change's last conversation GitHub gave, for the pull request at `pr` ("number:head"). */
-  const conversations = new Map<ChangeKey, { pr: string; at: number; value: Conversation }>();
+  const conversations = boundedCache<ChangeKey, { pr: string; at: number; value: Conversation }>(
+    CONVERSATIONS_KEPT,
+  );
   /** Each Change's last refused conversation read. */
   const refusals = new Map<ChangeKey, { at: number; problem: Problem }>();
 
@@ -106,16 +129,6 @@ export function createReviewItems(deps: ReviewItemsDeps) {
     const detail = deps.detail(key);
     return detail.state === "change" ? detail.revision : null;
   };
-
-  /** Findings and drafts still anchored at an older head than the Change's. */
-  const behind = (key: ChangeKey, head: string) => ({
-    findings: store
-      .findings(key)
-      .filter((item) => item.state === "open" && item.anchor.head !== head),
-    drafts: store
-      .drafts(key)
-      .filter((draft) => draft.state === "pending" && draft.anchor.head !== head),
-  });
 
   /** What changed between `from` and the revision's head, for these paths; null when it cannot be read. */
   const editsSince = (key: ChangeKey, revision: ReviewRevision, from: string, paths: string[]) =>
@@ -162,7 +175,11 @@ export function createReviewItems(deps: ReviewItemsDeps) {
       );
     });
 
-  /** Move what was anchored at `old` to the revision's head; false when that change cannot be read yet. */
+  /**
+   * Move what was anchored at `old` to the revision's head: "read" when the
+   * change between was read, "moved" when nothing needed it, "away" when it
+   * cannot be read yet.
+   */
   const settleFrom = (
     key: ChangeKey,
     revision: ReviewRevision,
@@ -176,7 +193,8 @@ export function createReviewItems(deps: ReviewItemsDeps) {
         if (each.anchor.side === "RIGHT") paths.add(each.anchor.path);
       const read = yield* editsSince(key, revision, old, [...paths]);
       // Away or refused for now: the next read tries again. Only a change that cannot be read at all outdates.
-      if (read !== null && !(read instanceof Map) && TRANSIENT.has(read.kind)) return false;
+      if (read !== null && !(read instanceof Map) && TRANSIENT.has(read.kind))
+        return "away" as const;
       const edits = read instanceof Map ? read : null;
       // The rows are this pass's own copies from the store: changed in place, then written back.
       for (const each of [...items, ...drafts]) {
@@ -186,38 +204,58 @@ export function createReviewItems(deps: ReviewItemsDeps) {
       }
       store.putFindings(key, items);
       for (const draft of drafts) store.putDraft(key, draft);
-      return true;
+      // With no line to move, nothing was asked of the host.
+      return paths.size > 0 ? ("read" as const) : ("moved" as const);
     });
 
   /**
    * Bring every finding and draft to the Change's head. A host that is away
-   * leaves them for the next read; any other failure to read the change
-   * between marks the touched ones outdated rather than guess.
+   * leaves them for the next try, from the first head it could not read;
+   * any other failure to read the change between marks the touched ones
+   * outdated rather than guess.
    */
   const settle = (key: ChangeKey) =>
     deps.share(
       `anchors:${key}`,
       Effect.gen(function* () {
         const revision = headOf(key);
-        if (!revision) return;
-        const { findings, drafts } = behind(key, revision.head);
+        if (!revision) return "moved" as const;
+        const { findings, drafts } = behind(store, key, revision.head);
         const olds = new Set([...findings, ...drafts].map((each) => each.anchor.head));
+        let outcome: SettleOutcome = "moved";
         let changed = false;
         for (const old of olds) {
           const items = findings.filter((item) => item.anchor.head === old);
           const mine = drafts.filter((draft) => draft.anchor.head === old);
-          if (yield* settleFrom(key, revision, old, items, mine)) changed = true;
+          const step = yield* settleFrom(key, revision, old, items, mine);
+          if (step === "away") {
+            outcome = "away";
+            break;
+          }
+          changed = true;
+          if (step === "read") outcome = "read";
         }
         if (changed) deps.invalidate([reviewTag(key)]);
+        return outcome;
       }),
     );
 
-  /** Settle the Change in the background when anything is behind its head. */
-  const settleIfBehind = (key: ChangeKey) => {
+  const gates = createSettleGates({ now: deps.now, fork: deps.fork, settle });
+
+  /** Settle in the background when anything is behind its head; unless `now`, not while its checkout backs off. */
+  const settleBehind = (key: ChangeKey, now: boolean) => {
     const revision = headOf(key);
     if (!revision) return;
-    const { findings, drafts } = behind(key, revision.head);
-    if (findings.length > 0 || drafts.length > 0) deps.fork(Effect.ignore(settle(key)));
+    const { findings, drafts } = behind(store, key, revision.head);
+    if (findings.length === 0 && drafts.length === 0) return;
+    gates.ask(backoffScope(key, revision), key, now);
+  };
+  /** Settle the Change in the background when anything is behind its head, unless its checkout backs off. */
+  const settleIfBehind = (key: ChangeKey) => settleBehind(key, false);
+  /** Try again: the Change's checkout's back-off starts over. */
+  const resetBackoff = (key: ChangeKey) => {
+    const revision = headOf(key);
+    if (revision) gates.reset(backoffScope(key, revision));
   };
 
   /**
@@ -294,8 +332,12 @@ export function createReviewItems(deps: ReviewItemsDeps) {
         }),
       );
     },
-    settle,
     settleIfBehind,
+    /** Try again: the Change settles now, whatever its checkout's back-off, which starts over. */
+    settleAgain(key: ChangeKey): void {
+      resetBackoff(key);
+      settleBehind(key, true);
+    },
     /** The Change's items as the reader sees them now, dismissed ones left out. */
     items: (key: ChangeKey): ReviewItem[] => review(key).items,
     /** Dismisses a finding for good: it leaves the list, the count and the selection. Twice is once. */
@@ -321,7 +363,8 @@ export function createReviewItems(deps: ReviewItemsDeps) {
             : now,
       };
       if (store.putDraft(key, draft)) deps.invalidate([reviewTag(key)]);
-      settleIfBehind(key);
+      // The reader is writing on this head now: their draft moves whatever the back-off.
+      settleBehind(key, true);
       return draft;
     },
     deleteDraft(key: ChangeKey, id: string): void {
@@ -438,10 +481,7 @@ export function createReviewItems(deps: ReviewItemsDeps) {
             : { description: null, items: [] };
         const at = deps.now();
         refusals.delete(key);
-        conversations.delete(key);
         conversations.set(key, { pr: id, at, value });
-        if (conversations.size > CONVERSATIONS_KEPT)
-          conversations.delete(conversations.keys().next().value!);
         return { ok: true, readAt: at, stale: null, ...value } satisfies ConversationResult;
       }),
   };

@@ -15,6 +15,7 @@ import {
   type Problem,
   type WorkspaceValue,
 } from "../core/change.ts";
+import { boundedCache } from "./bounded-cache.ts";
 import { callProblem, failureProblem, hostCall, offline, type HostCalls } from "./host-calls.ts";
 import { checkoutId, type Placements } from "./placement.ts";
 import type { Share } from "./shared.ts";
@@ -43,6 +44,14 @@ export type ThreadBranchLookup = {
  */
 export type CheckoutSeen = "read" | "not-git" | "detached";
 
+/** Why a checkout whose last read found no repository, or no branch checked out, shows nothing; null otherwise. */
+export function goneReason(found: CheckoutSeen | null, placement: Placement): string | null {
+  const where = `${placement.path} on ${placement.hostName}`;
+  if (found === "not-git") return `No git repository bb can read at ${where}.`;
+  if (found === "detached") return `${where} has no branch checked out.`;
+  return null;
+}
+
 /** Checkouts whose last finding is kept; the oldest is read again past it. */
 const SEEN_MAX = 1024;
 
@@ -63,17 +72,18 @@ export function createLocalReads(deps: {
 }) {
   const { store, placements, announce } = deps;
   /** What the last read of each checkout found this lifetime, by `checkoutId`, oldest first. */
-  const seen = new Map<string, CheckoutSeen>();
+  const seen = boundedCache<string, CheckoutSeen>(SEEN_MAX);
   /** Records what a read found; whether that differs from the last read's finding. */
   const see = (id: string, found: CheckoutSeen): boolean => {
     const was = seen.get(id);
-    seen.delete(id);
     seen.set(id, found);
-    if (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value!);
     return was !== found;
   };
 
-  /** Read one checkout for every thread on it, unless its host is known to be away. */
+  /**
+   * Read one checkout for every thread on it, unless its host is known to be
+   * away; whether the read moved anything, and so told the checkout's readers.
+   */
   const readCheckout = (placement: Placement) =>
     deps.share(
       `checkout:${checkoutId(placement)}`,
@@ -105,14 +115,16 @@ export function createLocalReads(deps: {
               ? "This thread's checkout is not a git repository."
               : "This thread's checkout has no branch checked out.";
             announce(placements.clear(threads, reason));
-            if (see(id, notGit ? "not-git" : "detached")) deps.checkoutRead?.(hostId, path);
-            return;
+            const moved = see(id, notGit ? "not-git" : "detached");
+            if (moved) deps.checkoutRead?.(hostId, path);
+            return moved;
           }
         }
         const foundMoved = see(id, found);
         const changed = store.setLocal(hostId, path, next);
         if (changed) announce(threads);
         if (changed || foundMoved) deps.checkoutRead?.(hostId, path);
+        return changed || foundMoved;
       }),
     );
 

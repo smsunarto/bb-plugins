@@ -8,7 +8,10 @@ import { z } from "zod";
 import {
   checkoutWorkKeySchema,
   checkoutWorkSchema,
+  changeThreadsTag,
+  checkoutThreadsTag,
   checkoutWorkTag,
+  parsePathChangeKey,
 } from "../core/checkout-work.ts";
 import { MAX_FIX_CHECKS, newThreadRequestSchema } from "../core/fix-checks.ts";
 import { mergePolicySchema } from "../core/merge.ts";
@@ -366,6 +369,16 @@ export const sourceControlContract = defineRpcContract({
       })
       .strict(),
     output: z.object({ targets: z.array(agentTargetSchema).max(50) }).strict(),
+    // Targets move as threads arrive at the branch's checkout, or a path Change's, or leave it.
+    tags: (input: { key: string }) => {
+      const key = input.key as ChangeKey;
+      const path = parsePathChangeKey(key);
+      return [
+        changeTag(key),
+        changeThreadsTag(key),
+        ...(path ? [checkoutThreadsTag(path.hostId, path.path)] : []),
+      ];
+    },
   },
   /**
    * Sends checked items and drafts to an agent thread or as one GitHub

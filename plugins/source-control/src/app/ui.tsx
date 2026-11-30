@@ -28,6 +28,8 @@ export function Pending({ pending, icon }: { pending: boolean; icon?: string }) 
 
 /** A control's 44px touch target under a finger on a phone, Apple's minimum. */
 export const COARSE_TARGET_CLASS = "max-md:pointer-coarse:h-11 max-md:pointer-coarse:text-[14px]";
+/** An icon button's 44px square touch target under a finger on a phone. */
+export const COARSE_ICON_TARGET_CLASS = "max-md:pointer-coarse:size-11";
 
 /** A card's wrapping action, at the panel's 28px control height. */
 export const CARD_ACTION_CLASS = `min-w-0 flex-[1_1_8rem] ${COARSE_TARGET_CLASS}`;
@@ -113,8 +115,10 @@ export function ReasonHint({
   className?: string;
   children: ReactNode;
 }) {
+  // A reason can hold a checkout's path, one long word: it wraps inside the tooltip's width.
+  const label = reason ? <span className="min-w-0 [overflow-wrap:anywhere]">{reason}</span> : null;
   return (
-    <Hint label={reason}>
+    <Hint label={label}>
       <span
         className={cn("inline-flex min-w-0", className)}
         // Keyboard readers reach the reason here: the disabled control itself takes no focus.

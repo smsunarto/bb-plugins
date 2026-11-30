@@ -6,7 +6,7 @@
  * with no checkout anywhere opens the same way as one with three; nothing is
  * read once the page is hidden.
  */
-import { changeTag, guideTag, hostTag, reviewTag, type ChangeKey } from "../core/ids.ts";
+import { changeTag, guideTag, hostTag, type ChangeKey } from "../core/ids.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import type { Viewer } from "../core/items.ts";
@@ -97,8 +97,7 @@ export function createReview(deps: {
     items: items.items,
     placementsFor: revision.placementsFor,
     threadsOnChange: deps.threadsOnChange,
-    pathPlacement: deps.paths.placementOf,
-    withoutThread: deps.paths.withoutThread,
+    runsAt: deps.paths.runsAt,
     worktreeHost: deps.worktreeHost,
     viewer: (key) => viewer(key)?.login ?? null,
     invalidate: deps.invalidate,
@@ -123,6 +122,26 @@ export function createReview(deps: {
       ],
       { concurrency: "unbounded", discard: true },
     ).pipe(Effect.ignore);
+  /**
+   * The listed and path Changes a checkout's read or its threads may have
+   * moved. Its branches come from its last read, so the Changes a thread
+   * leaving it unlists are told too.
+   */
+  const readersOf = (hostId: string, path: string) => ({
+    placed: checkoutsOn(deps.store, hostId).some((each) => each.path === path),
+    listed: rowsOf(deps.store, { hostId, path }).map((row) => row.key),
+    named: deps.paths.keysAt(hostId, path),
+  });
+  const tell = (lists: readonly string[], listed: ChangeKey[], named: ChangeKey[]) => {
+    const tags = [
+      // The page's and the host's lists.
+      ...lists,
+      ...listed.map(changeTag),
+      // A path Change's guide says whether a thread works there to write it.
+      ...named.flatMap((key) => [changeTag(key), guideTag(key)]),
+    ];
+    if (tags.length > 0) deps.invalidate(tags);
+  };
   /** When each Change was last tried again from the page. */
   const retried = new Map<ChangeKey, number>();
   return {
@@ -157,11 +176,15 @@ export function createReview(deps: {
         for (const [each, at] of retried) if (now - at >= RETRY_MS) retried.delete(each);
         if (retried.has(key)) return Effect.void;
         retried.set(key, now);
-        return refresh(key);
+        return refresh(key).pipe(Effect.andThen(Effect.sync(() => items.settleAgain(key))));
       }),
-    /** While the Change is open. A path Change reads its checkout, as no listed checkout's watch covers it. */
+    /**
+     * While the Change is open. A path Change reads its checkout, as no
+     * listed checkout's watch covers it, and is told when another reader
+     * first reads it.
+     */
     watchChange: (key: ChangeKey) =>
-      deps.paths.isPath(key) ? deps.paths.watch(key) : change.watchChange(key),
+      deps.paths.names(key) ? deps.paths.watch(key) : change.watchChange(key),
     forgeAction: change.forgeAction,
     mergePolicy: change.mergePolicy,
     files: revision.files,
@@ -170,20 +193,24 @@ export function createReview(deps: {
     /**
      * A checkout was read and changed: its host's list, its listed Changes
      * and the path Changes naming it read again, and their drafts and
-     * findings move to a new head.
+     * findings move to a new head, which tells their reviews if anything moved.
      */
     checkoutRead(hostId: string, path: string) {
-      const placement = checkoutsOn(deps.store, hostId).find((each) => each.path === path);
-      const listed = placement ? rowsOf(deps.store, placement).map((row) => row.key) : [];
-      const named = deps.paths.keysAt(hostId, path);
-      const tags = [
-        ...(placement ? [hostTag(hostId)] : []),
-        ...listed.map(changeTag),
-        // A path Change's guide says whether a thread works there to write it.
-        ...named.flatMap((key) => [changeTag(key), reviewTag(key), guideTag(key)]),
-      ];
-      if (tags.length > 0) deps.invalidate(tags);
-      for (const key of [...listed, ...named]) items.settleIfBehind(key);
+      const { placed, listed, named } = readersOf(hostId, path);
+      // A checkout no thread works in joins no list: its branches are only its path Changes.
+      const onList = placed ? listed : [];
+      tell(placed ? [hostTag(hostId)] : [], onList, named);
+      for (const key of [...onList, ...named]) items.settleIfBehind(key);
+    },
+    /**
+     * bb started or stopped listing the checkout, as its first thread arrived
+     * or its last left, with nothing read: its Changes say again whether bb
+     * lists them, and a path review whether it links to the listed Change.
+     * The page's and the host's lists hear at the move itself.
+     */
+    listingMoved(hostId: string, path: string) {
+      const { listed, named } = readersOf(hostId, path);
+      tell([], listed, named);
     },
   };
 }

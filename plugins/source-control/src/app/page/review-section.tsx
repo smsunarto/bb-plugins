@@ -10,7 +10,8 @@ import {
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
 import { memo, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
-import { describeProblem } from "../../core/change.ts";
+import { describeProblem, type Problem } from "../../core/change.ts";
+import { parsePathChangeKey, reviewedByThreadIn } from "../../core/checkout-work.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   groupItems,
@@ -61,13 +62,44 @@ const NOTE = "m-0 px-2 text-[12px] leading-4 text-muted-foreground";
 
 type Started = { text: string; tone: "quiet" | "warning" } | null;
 
-function RunStatus({ changeKey, run }: { changeKey: ChangeKey; run: ReviewRun | null }) {
+/**
+ * Why no review can start here, if none can, and what the run's line says
+ * before one has. A branch named by its checkout's path that no thread works
+ * in has its guide say why; once a thread works there (`handedOver`), its
+ * runs are on the thread's review, whatever the guide's read says yet.
+ */
+function runBlock(
+  changeKey: ChangeKey,
+  handedOver: boolean,
+  problem: Problem | null | undefined,
+): { unavailable: string | null; idle: string } {
+  const guideSays = problem?.kind === "unavailable" ? problem.detail : null;
+  if (handedOver) {
+    const path = parsePathChangeKey(changeKey)?.path;
+    return {
+      unavailable: guideSays ?? (path ? reviewedByThreadIn(path) : null),
+      idle: "Runs on the thread's review",
+    };
+  }
+  return {
+    unavailable: guideSays,
+    idle: guideSays ? "Needs a thread in this checkout" : "No review yet",
+  };
+}
+
+function RunStatus({
+  changeKey,
+  run,
+  handedOver,
+}: {
+  changeKey: ChangeKey;
+  run: ReviewRun | null;
+  handedOver: boolean;
+}) {
   const start = useRpcMutation({ contract: sourceControlContract, method: "startReview" });
   const navigate = useBbNavigate();
   const [started, setStarted] = useState<Started>(null);
-  // A branch named by its checkout's path that no thread works in: the guide says why no agent can start.
-  const problem = useGuide(changeKey).view?.problem;
-  const unavailable = problem?.kind === "unavailable" ? problem.detail : null;
+  const { unavailable, idle } = runBlock(changeKey, handedOver, useGuide(changeKey).view?.problem);
   const onStart = () => {
     setStarted(null);
     start.mutate({ key: changeKey }).then(
@@ -118,7 +150,7 @@ function RunStatus({ changeKey, run }: { changeKey: ChangeKey; run: ReviewRun | 
             started?.tone === "warning" ? "text-warning" : "text-(--tertiary-foreground)",
           )}
         >
-          {started?.text ?? (unavailable ? "Needs a thread in this checkout" : "No review yet")}
+          {started?.text ?? idle}
         </span>
         {action(run ? "Run again" : "Review with bb")}
         {unavailable ? <span className="sr-only">{unavailable}</span> : null}
@@ -575,8 +607,11 @@ export const ReviewSection = memo(function ReviewSection({
   changeKey,
   repo,
   number,
+  handedOver,
 }: {
   changeKey: ChangeKey;
+  /** A path review whose checkout a thread works in now: its runs are the listed Change's. */
+  handedOver: boolean;
   /** "owner/name" and the pull request's number, for SlopCop's run; number null without one. */
   repo: string;
   number: number | null;
@@ -604,7 +639,7 @@ export const ReviewSection = memo(function ReviewSection({
     slopCopIn && slopCop ? <SlopCopStatus input={slopCopIn} state={slopCop} /> : null;
   // Each run's state beside its group's header.
   const runState: Record<string, ReactNode> = {
-    bb: <RunStatus changeKey={changeKey} run={run} />,
+    bb: <RunStatus changeKey={changeKey} run={run} handedOver={handedOver} />,
     slopcop: slopCopStatus,
   };
   const hasGroup = (id: string) => groups.some((entry) => entry.group.id === id);
