@@ -44,7 +44,8 @@ function JsonNode({ value, depth, name }: { value: unknown; depth: number; name?
           {name !== undefined && <span className="tr-json-key">{JSON.stringify(name)}: </span>}
           <span>{array ? "[" : "{"}</span>
           <span className="tr-muted">
-            {keys.length} {array ? "items" : "keys"}
+            {keys.length}{" "}
+            {array ? (keys.length === 1 ? "item" : "items") : keys.length === 1 ? "key" : "keys"}
           </span>
           {!open && <span>{array ? "]" : "}"}</span>}
         </button>

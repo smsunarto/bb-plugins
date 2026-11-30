@@ -7,6 +7,7 @@ import {
   evidenceLabel,
   evidenceTag,
   groupEvidence,
+  knownProvider,
   mcpEntry,
   mcpServer,
   parseStoredSize,
@@ -143,4 +144,11 @@ test("an MCP chip drops the server prefix it is already grouped under", () => {
   assert.equal(mcpServer("cubic (failed)"), "cubic");
   assert.equal(mcpEntry("cubic (failed)"), "failed");
   assert.equal(mcpEntry("cubic"), "Server");
+});
+
+test("a thread's provider seeds the filter only when Traces reads that provider", () => {
+  const providers = [{ id: "claude-code" }, { id: "codex" }];
+  assert.equal(knownProvider("codex", providers), "codex");
+  assert.equal(knownProvider("acp-crit-traces", providers), "");
+  assert.equal(knownProvider("", providers), "");
 });

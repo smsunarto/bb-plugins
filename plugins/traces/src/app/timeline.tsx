@@ -139,7 +139,12 @@ export function Timeline({
       <div className="tr-column-heading tr-timeline-heading">
         {onBack && <BackButton label="Back to sessions" onBack={onBack} />}
         {onShowSessions && (
-          <Button variant="ghost" size="sm" className="shrink-0" onClick={onShowSessions}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="shrink-0 pointer-coarse:h-11"
+            onClick={onShowSessions}
+          >
             Sessions
           </Button>
         )}
@@ -204,7 +209,9 @@ export function Timeline({
                   <ItemMedia aria-hidden="true">
                     <span
                       className={`tr-event-symbol${
-                        event.tool?.status === "error" || status === "error"
+                        event.tool?.status === "error" ||
+                        status === "error" ||
+                        event.kind === "diagnostic"
                           ? " tr-error-symbol"
                           : ""
                       }`}
@@ -217,7 +224,7 @@ export function Timeline({
                       <ItemTitle className="min-w-0">{event.title}</ItemTitle>
                       {status && (
                         <Badge
-                          variant={status === "error" ? "warning" : "outline"}
+                          variant={status === "error" ? "danger" : "outline"}
                           className="tr-event-status"
                         >
                           {status}
@@ -255,6 +262,7 @@ export function Timeline({
         </section>
       )}
       <Pages
+        hideSinglePage
         page={page}
         hasNext={Boolean(result.data?.nextCursor)}
         loading={result.isFetching}

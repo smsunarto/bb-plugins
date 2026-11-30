@@ -305,7 +305,7 @@ enum Format {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = fractionDigits
-        formatter.locale = Locale(identifier: "en_US")
+        formatter.locale = .current
         return formatter
     }
 
@@ -320,7 +320,7 @@ enum Format {
     static func money(_ value: Double, currency: String, cents: Bool = true) -> String {
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency
-        formatter.locale = Locale(identifier: "en_US")
+        formatter.locale = .current
         formatter.currencyCode = currency
         if !cents { formatter.maximumFractionDigits = 0 }
         return formatter.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
@@ -451,7 +451,7 @@ struct UsageRow: View {
                 .lineLimit(1)
             let reset = started ? window.resetDate.map { reset in
                 Text(Format.resets(reset, now: now))
-                    .font(.footnote)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .fixedSize()
@@ -473,7 +473,7 @@ struct UsageRow: View {
             UsageBar(remaining: remaining, tint: tint, pace: pace)
             if let pace {
                 Text(pace.text)
-                    .font(.footnote)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
@@ -857,7 +857,9 @@ struct MenuBarText {
         self.title = title
         self.stale = stale
         exhausted = shown?.exhausted == true
-        tooltip = ([account.map { "\(name) · \($0.identity)" } ?? name, detail] + fallback).joined(separator: "\n")
+        // A dimmed title says why in its tooltip too, not only to VoiceOver.
+        let staleNote = stale ? ["Not up to date: the last refresh failed. Showing the last reading."] : []
+        tooltip = ([account.map { "\(name) · \($0.identity)" } ?? name, detail] + fallback + staleNote).joined(separator: "\n")
         accessibilityLabel = ([name, detail] + fallback + (stale ? ["not up to date"] : [])).joined(separator: ", ")
     }
 }
@@ -867,6 +869,7 @@ final class ProviderItem: NSObject, NSMenuDelegate {
     let statusItem: NSStatusItem
     let store: Store
     private let logo: NSImage?
+    private let refreshGlyph = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
     private var open = false
     /// What the open menu was built from. A change in shape rebuilds it; otherwise rows refit.
     private var shape: [String] = []
@@ -904,8 +907,10 @@ final class ProviderItem: NSObject, NSMenuDelegate {
         if text.exhausted { attributes[.foregroundColor] = NSColor.systemOrange.withAlphaComponent(text.stale ? 0.25 : 1) }
         button.attributedTitle = NSAttributedString(string: text.title, attributes: attributes)
         button.appearsDisabled = text.stale
-        button.toolTip = text.tooltip
-        button.setAccessibilityLabel(text.accessibilityLabel)
+        // Refresh closes the menu, so the status item itself shows the refresh in flight.
+        button.image = store.refreshing ? refreshGlyph : logo
+        button.toolTip = store.refreshing ? "Refreshing…\n\(text.tooltip)" : text.tooltip
+        button.setAccessibilityLabel(store.refreshing ? "\(text.accessibilityLabel), refreshing" : text.accessibilityLabel)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -1015,6 +1020,7 @@ final class ProviderItem: NSObject, NSMenuDelegate {
 
     @objc private func refresh() {
         store.refreshing = true
+        render()
         Wire.send("refresh")
     }
 
@@ -1077,6 +1083,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sync(snapshot)
         case "refreshing":
             store.refreshing = envelope.value ?? false
+            for item in items.values { item.render() }
         default:
             break
         }

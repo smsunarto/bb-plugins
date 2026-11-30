@@ -41,7 +41,17 @@
 .tr-toolbar {
   display: grid;
   grid-template-columns: calc(var(--tr-sessions) + 8px) minmax(0, 1fr) auto;
+  grid-template-areas: "sessions events actions";
   border-bottom: 1px solid var(--tr-line);
+}
+.tr-session-search {
+  grid-area: sessions;
+}
+.tr-event-search {
+  grid-area: events;
+}
+.tr-toolbar-actions {
+  grid-area: actions;
 }
 .tr-toolbar-actions {
   display: flex;
@@ -88,19 +98,21 @@
   max-width: 160px;
   flex: 0 0 auto;
 }
+/* The kit group is w-fit, which let the row run under the toolbar actions. Filling the
+   column makes it wrap here; the stacked layout scrolls it instead. */
 .tr-topic-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
+  width: 100%;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 .tr-topic-buttons::-webkit-scrollbar {
   display: none;
 }
 .tr-index-count {
   margin-right: auto;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--tr-muted);
   white-space: nowrap;
 }
@@ -164,12 +176,12 @@ body.tr-resizing {
   color: var(--tr-muted);
   text-transform: uppercase;
   letter-spacing: 1px;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
 }
 .tr-column-heading small {
   color: var(--tr-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .tr-session-list,
 .tr-timeline {
@@ -182,7 +194,7 @@ body.tr-resizing {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--tr-muted);
 }
 .tr-row-meta > span {
@@ -227,7 +239,7 @@ body.tr-resizing {
 .tr-event-heading time {
   color: var(--tr-muted);
   font:
-    9px ui-monospace,
+    11px ui-monospace,
     monospace;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -243,7 +255,7 @@ body.tr-resizing {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 400;
   padding: 0 4px;
   line-height: 18px;
@@ -253,9 +265,8 @@ body.tr-resizing {
   right: 8px;
   bottom: 4px;
   color: var(--tr-muted);
-  opacity: 0.55;
   font:
-    8px ui-monospace,
+    10px ui-monospace,
     monospace;
 }
 .tr-pages {
@@ -265,7 +276,7 @@ body.tr-resizing {
   gap: 4px;
   padding: 8px;
   border-top: 1px solid var(--tr-line);
-  font-size: 10px;
+  font-size: 11px;
   margin-top: auto;
 }
 .tr-pages span {
@@ -288,7 +299,7 @@ body.tr-resizing {
 }
 .tr-eyebrow {
   display: block;
-  font-size: 9px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 1.2px;
   color: var(--tr-accent);
@@ -299,9 +310,13 @@ body.tr-resizing {
   letter-spacing: -0.3px;
   overflow-wrap: anywhere;
 }
+.tr-eyebrow[data-tone="danger"],
+.tr-inspector-meta[data-tone="danger"] {
+  color: var(--tr-danger);
+}
 .tr-inspector-meta {
   color: var(--tr-muted);
-  font-size: 10px;
+  font-size: 11px;
   margin-top: 4px;
   overflow-wrap: anywhere;
 }
@@ -333,12 +348,12 @@ body.tr-resizing {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  font-size: 10px;
+  font-size: 11px;
   margin-bottom: 8px;
   overflow-wrap: anywhere;
 }
 .tr-evidence-scope {
-  font-size: 9px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 1.1px;
   color: var(--tr-muted);
@@ -348,19 +363,22 @@ body.tr-resizing {
   flex-wrap: wrap;
   gap: 8px;
 }
+/* Two lines in a Badge: drop its single-line height so neither line is clipped. */
 .tr-evidence-chip {
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
+  height: auto;
+  line-height: 1.3;
   padding: 4px 8px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .tr-evidence-chip small {
-  font-size: 9px;
+  font-size: 11px;
   color: var(--tr-muted);
 }
 .tr-detail-section {
@@ -370,7 +388,7 @@ body.tr-resizing {
   color: var(--tr-muted);
   text-transform: uppercase;
   letter-spacing: 0.7px;
-  font-size: 9px;
+  font-size: 11px;
   margin-bottom: 8px;
 }
 .tr-code {
@@ -419,7 +437,7 @@ body.tr-resizing {
 .tr-context-origin,
 .tr-raw-range {
   color: var(--tr-muted);
-  font-size: 10px;
+  font-size: 11px;
   margin: 0 0 12px;
 }
 .tr-context-title {
@@ -439,15 +457,16 @@ body.tr-resizing {
   border-left: 1px solid var(--tr-line);
   margin-left: 4px;
 }
+/* Theme tokens, so the tree follows the active theme rather than fixed hex. */
 .tr-json-key {
-  color: #b1b6c9;
+  color: var(--tr-accent);
 }
 .tr-json-string {
-  color: #9dbea9;
+  color: var(--tr-added);
 }
 .tr-json-number,
 .tr-json-boolean {
-  color: #d1b894;
+  color: var(--tr-warning);
 }
 .tr-json-null,
 .tr-muted {
@@ -462,7 +481,7 @@ body.tr-resizing {
   border-top: 1px solid var(--tr-line);
   padding-top: 12px;
   color: var(--tr-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .tr-provenance dl {
   overflow-wrap: anywhere;
@@ -481,7 +500,7 @@ body.tr-resizing {
 }
 .tr-usage dt {
   color: var(--tr-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .tr-usage dd {
   margin: 4px 0 0;
@@ -528,10 +547,27 @@ body.tr-resizing {
 }
 .tr-help dt {
   min-width: 120px;
+  flex: none;
 }
 .tr-help dd {
   margin: 0;
   color: var(--tr-muted);
+}
+/* Below this the actions crowd the event search to a sliver, so they take their own row
+   above it and the session search spans both rows. */
+@container traces (min-width: 700px) and (max-width: 1100px) {
+  .tr-toolbar {
+    grid-template-columns: calc(var(--tr-sessions) + 8px) minmax(0, 1fr);
+    grid-template-areas:
+      "sessions actions"
+      "sessions events";
+  }
+  /* The session search's border already divides the columns. */
+  .tr-toolbar-actions {
+    justify-content: flex-end;
+    padding-bottom: 0;
+    border-left: 0;
+  }
 }
 @container traces (max-width: 1000px) {
   .tr-index-count {
@@ -586,11 +622,17 @@ body.tr-resizing {
   width: auto;
   flex: none;
 }
+/* One scrolling row of filters on a phone. The fade at the trailing edge says the row
+   continues; the last chip's margin lets it scroll fully clear of the fade. */
 .tr-app[data-layout="stack"] .tr-topic-buttons {
   flex-wrap: nowrap;
-  min-width: 0;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
+  mask-image: linear-gradient(to right, black calc(100% - 32px), transparent);
+}
+.tr-app[data-layout="stack"] .tr-topic-buttons > :last-child {
+  margin-right: 32px;
 }
 .tr-app[data-layout="stack"] .tr-topic-buttons::-webkit-scrollbar {
   display: none;
@@ -615,12 +657,10 @@ body.tr-resizing {
   font-size: 14px;
 }
 .tr-app[data-layout="stack"] .tr-row-meta,
-.tr-app[data-layout="stack"] .tr-json {
-  font-size: 11px;
-}
+.tr-app[data-layout="stack"] .tr-json,
 .tr-app[data-layout="stack"] .tr-tag,
 .tr-app[data-layout="stack"] .tr-event-heading time {
-  font-size: 10px;
+  font-size: 12px;
 }
 .tr-app[data-layout="stack"] .tr-code {
   font-size: 12px;
@@ -639,7 +679,7 @@ body.tr-resizing {
   /* The heading is space-between, so this keeps the badge beside the title
      rather than centred between the title and the elapsed time. */
   margin-right: auto;
-  font-size: 9px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.7px;
   border-radius: 999px;

@@ -2,7 +2,7 @@ import { useId } from "react";
 import type { RefObject } from "react";
 import { experimental_ShortcutHint as ShortcutHint } from "@get-bb/plugin-sdk/app";
 import { eventKindSchema, topicSchema } from "../shared/model.ts";
-import type { EventQuery, TraceStatus } from "../shared/schema.ts";
+import type { EventQuery } from "../shared/schema.ts";
 import { Alert, AlertAction, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button } from "@bb-plugins/ui/button";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
@@ -42,6 +42,12 @@ const topicLabels: Record<string, string> = {
   mcp: "MCP",
   search: "Search",
 };
+export const DEFAULT_PROVIDERS: readonly { id: string; label: string }[] = [
+  { id: "claude-code", label: "Claude Code" },
+  { id: "codex", label: "Codex" },
+];
+// Phones get 44px targets; the desktop keeps the dense toolbar.
+const TOUCH = "pointer-coarse:h-11";
 // Radix Select and ToggleGroup reserve "" for "nothing chosen", so "All" needs its own value.
 const ALL = "all";
 const EVERYTHING = "everything";
@@ -80,7 +86,7 @@ export function TraceToolbar({
   setKind: (value: EventQuery["kind"]) => void;
   includeUsage: boolean;
   setIncludeUsage: (value: boolean) => void;
-  providers?: TraceStatus["providers"];
+  providers?: readonly { id: string; label: string }[];
   searchRef: RefObject<HTMLInputElement | null>;
   sessionSearchRef: RefObject<HTMLInputElement | null>;
   clearSession: () => void;
@@ -103,10 +109,8 @@ export function TraceToolbar({
           aria-label="Search sessions"
           placeholder="Search sessions…"
           value={sessionSearch}
-          onChange={(event) => {
-            setSessionSearch(event.target.value);
-            clearSession();
-          }}
+          // The session list keeps the selection while it is still in the settled results.
+          onChange={(event) => setSessionSearch(event.target.value)}
         />
         <Select
           value={provider || ALL}
@@ -115,18 +119,16 @@ export function TraceToolbar({
             clearSession();
           }}
         >
-          <SelectTrigger aria-label="Filter provider" className="tr-provider-select h-8 text-xs">
+          <SelectTrigger
+            aria-label="Filter provider"
+            className={`tr-provider-select h-8 text-xs ${TOUCH}`}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
               <SelectItem value={ALL}>All providers</SelectItem>
-              {(
-                providers ?? [
-                  { id: "claude-code", label: "Claude Code" },
-                  { id: "codex", label: "Codex" },
-                ]
-              ).map((item) => (
+              {(providers ?? DEFAULT_PROVIDERS).map((item) => (
                 <SelectItem key={item.id} value={item.id}>
                   {item.label}
                 </SelectItem>
@@ -153,7 +155,10 @@ export function TraceToolbar({
               setKind(value === ALL ? undefined : eventKindSchema.parse(value))
             }
           >
-            <SelectTrigger aria-label="Filter event kind" className="tr-kind-select h-8 text-xs">
+            <SelectTrigger
+              aria-label="Filter event kind"
+              className={`tr-kind-select h-8 text-xs ${TOUCH}`}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -172,7 +177,7 @@ export function TraceToolbar({
             <Toggle
               asChild
               size="sm"
-              className="shrink-0 text-xs"
+              className={`shrink-0 text-xs ${TOUCH}`}
               pressed={includeUsage}
               onPressedChange={setIncludeUsage}
             >
@@ -191,11 +196,11 @@ export function TraceToolbar({
             setTopic(value && value !== EVERYTHING ? topicSchema.parse(value) : undefined)
           }
         >
-          <ToggleGroupItem value={EVERYTHING} className="h-7 shrink-0 text-xs">
+          <ToggleGroupItem value={EVERYTHING} className={`h-7 shrink-0 text-xs ${TOUCH}`}>
             Everything
           </ToggleGroupItem>
           {topicSchema.options.map((item) => (
-            <ToggleGroupItem key={item} value={item} className="h-7 shrink-0 text-xs">
+            <ToggleGroupItem key={item} value={item} className={`h-7 shrink-0 text-xs ${TOUCH}`}>
               {topicLabels[item]}
             </ToggleGroupItem>
           ))}
@@ -203,10 +208,16 @@ export function TraceToolbar({
       </div>
       <div className="tr-toolbar-actions">
         {hostPicker}
-        <Button variant="outline" size="sm" onClick={onSources} disabled={!ready}>
+        <Button variant="outline" size="sm" className={TOUCH} onClick={onSources} disabled={!ready}>
           Sources
         </Button>
-        <Button variant="outline" size="sm" onClick={onRefresh} disabled={scanning}>
+        <Button
+          variant="outline"
+          size="sm"
+          className={TOUCH}
+          onClick={onRefresh}
+          disabled={scanning}
+        >
           {scanning ? "Indexing…" : "Refresh"}
         </Button>
         <Tooltip>

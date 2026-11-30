@@ -41,6 +41,7 @@ import {
 import { runProviderShortcut, type ProviderShortcut } from "./provider-shortcuts.ts";
 import { createScroller, type Scroller } from "./scroller.ts";
 import { mountArchiveUndo } from "./archive-undo.ts";
+import { placeMarkers } from "./marker-placement.ts";
 import {
   RESERVED_CONTROLS,
   reservedControl,
@@ -176,6 +177,8 @@ export interface CandidateView {
   readonly tabindex: string | null;
   readonly disabled: boolean;
   readonly insideAriaHidden: boolean;
+  /** Inside an inert subtree, such as the closed compact sidebar drawer bb keeps mounted. */
+  readonly insideInert: boolean;
   readonly insideQuietZone: boolean;
   readonly blockedByActiveAgent: boolean;
   readonly rect: { top: number; left: number; width: number; height: number };
@@ -193,7 +196,13 @@ export interface CandidateView {
 /** True when the element deserves a hint marker. */
 export function isViableCandidate(view: CandidateView): boolean {
   if (view.tabindex === "-1" && !view.clickableBeyondTabindex) return false;
-  if (view.disabled || view.insideAriaHidden || view.insideQuietZone || view.blockedByActiveAgent) {
+  if (
+    view.disabled ||
+    view.insideAriaHidden ||
+    view.insideInert ||
+    view.insideQuietZone ||
+    view.blockedByActiveAgent
+  ) {
     return false;
   }
   if (view.rect.width <= 0 || view.rect.height <= 0) return false;
@@ -390,6 +399,7 @@ function candidateView(element: Element, activeComposer: HTMLElement | null): Ca
       element.hasAttribute("disabled") ||
       element.getAttribute("aria-disabled") === "true",
     insideAriaHidden: element.closest('[aria-hidden="true"]') !== null,
+    insideInert: element.closest("[inert]") !== null,
     insideQuietZone: element.closest(QUIET_ZONE_SELECTOR) !== null,
     blockedByActiveAgent: isBlockedByActiveAgent(element, activeComposer),
     rect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
@@ -495,7 +505,10 @@ function findControl(selector: string): HTMLElement | null {
     control && "fallback" in control ? `${selector}, ${control.fallback.selector}` : selector;
   for (const element of document.querySelectorAll<HTMLElement>(candidates)) {
     if (control && !matchesReservedControl(element, control)) continue;
-    if (isViableCandidate(candidateView(element, activeComposer))) return element;
+    // A direct key names its control, so one in the closed compact drawer still runs;
+    // only hint markers, which point at what is on screen, skip inert subtrees.
+    const view = { ...candidateView(element, activeComposer), insideInert: false };
+    if (isViableCandidate(view)) return element;
   }
   return null;
 }
@@ -591,15 +604,42 @@ function findPopupRoot(trigger: HTMLElement): HTMLElement | null {
   return popups.item(popups.length - 1);
 }
 
-function createMarker(target: HTMLElement): HTMLElement {
+function createMarker(): HTMLElement {
   const marker = document.createElement("div");
   marker.className = "vimium-hint-marker";
-  const rect = target.getBoundingClientRect();
-  const left = Math.min(Math.max(rect.left, 0), Math.max(window.innerWidth - 24, 0));
-  const top = Math.min(Math.max(rect.top, 0), Math.max(window.innerHeight - 16, 0));
-  marker.style.left = `${left}px`;
-  marker.style.top = `${top}px`;
   return marker;
+}
+
+/**
+ * Positions every marker in one pass: read the target rects, the safe-area insets
+ * (the layer pads itself by them), and the marker sizes together, then write. A
+ * marker never sits under the notch or home indicator or on top of another.
+ */
+function positionMarkers(layer: HTMLElement, hints: readonly Hint[]): void {
+  const style = window.getComputedStyle(layer);
+  const bounds = {
+    left: Number.parseFloat(style.paddingLeft) || 0,
+    top: Number.parseFloat(style.paddingTop) || 0,
+    right: window.innerWidth - (Number.parseFloat(style.paddingRight) || 0),
+    bottom: window.innerHeight - (Number.parseFloat(style.paddingBottom) || 0),
+  };
+  const boxes = hints.map((hint) => {
+    const rect = hint.target.getBoundingClientRect();
+    return {
+      left: rect.left,
+      top: rect.top,
+      width: hint.marker.offsetWidth,
+      height: hint.marker.offsetHeight,
+      pinned: hint.label.length === 1,
+    };
+  });
+  const placements = placeMarkers(boxes, bounds);
+  for (const [index, hint] of hints.entries()) {
+    const placement = placements[index];
+    if (!placement) continue;
+    hint.marker.style.left = `${placement.left}px`;
+    hint.marker.style.top = `${placement.top}px`;
+  }
 }
 
 function renderMarker(hint: Hint, typedCount: number): void {
@@ -721,6 +761,8 @@ interface LinkHintsState {
   escapePrefixUntil: number;
   /** The held key of the last Escape sequence, so its repeats are swallowed. */
   sequenceKey: string | null;
+  /** Disarms the guard that keeps a newly opened thread's composer from taking focus. */
+  cancelComposerGuard: (() => void) | null;
 }
 
 // The keys that may sit between Escape and a sequence key without breaking it.
@@ -767,13 +809,17 @@ function show(
   state.escapePrefixUntil = 0;
   const layer = document.createElement("div");
   layer.className = "vimium-hint-layer";
+  layer.setAttribute("data-vimium-hints", "");
+  // The labels are keyboard targets drawn over the page, not page content.
+  layer.setAttribute("aria-hidden", "true");
   const hints = targets.map((target, index): Hint => {
-    const hint: Hint = { label: labels[index] ?? "", target, marker: createMarker(target) };
+    const hint: Hint = { label: labels[index] ?? "", target, marker: createMarker() };
     renderMarker(hint, 0);
     layer.appendChild(hint.marker);
     return hint;
   });
   document.body.appendChild(layer);
+  positionMarkers(layer, hints);
   state.container = layer;
   state.mode = { kind: "active", hints, typed: "", scopeRoot, refocusComposer, scopeKind };
   if (scopeRoot !== null) watchPopup(state, scopeRoot);
@@ -942,6 +988,44 @@ function pressControl(state: LinkHintsState, selector: string): boolean {
   return true;
 }
 
+/** How long after opening a thread its composer's autofocus is undone. */
+const COMPOSER_GUARD_MS = 1000;
+
+/**
+ * Opens a thread without handing the keyboard to its composer. bb focuses a newly
+ * opened thread's composer, so a second `]` would type into that thread's draft.
+ * When the user started outside a text field, the first composer focus within a
+ * second is undone. The next key or pointer press disarms the guard, so `]` then
+ * `i` still focuses the composer.
+ */
+function withComposerGuard(state: LinkHintsState, open: () => boolean): boolean {
+  state.cancelComposerGuard?.();
+  const active = document.activeElement;
+  const startedInField = active instanceof HTMLElement && isTextEntry(active);
+  const opened = open();
+  if (!opened || startedInField) return opened;
+  const onFocusIn = (event: FocusEvent): void => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target.closest(COMPOSER_SELECTOR) === null) return;
+    if (!isTextEntry(target)) return;
+    target.blur();
+    cancel();
+  };
+  const timer = window.setTimeout(() => cancel(), COMPOSER_GUARD_MS);
+  const cancel = (): void => {
+    window.clearTimeout(timer);
+    window.removeEventListener("focusin", onFocusIn, true);
+    window.removeEventListener("pointerdown", cancel, true);
+    state.signal.removeEventListener("abort", cancel);
+    if (state.cancelComposerGuard === cancel) state.cancelComposerGuard = null;
+  };
+  window.addEventListener("focusin", onFocusIn, true);
+  window.addEventListener("pointerdown", cancel, true);
+  state.signal.addEventListener("abort", cancel, { once: true });
+  state.cancelComposerGuard = cancel;
+  return true;
+}
+
 function stepThread(step: -1 | 1): boolean {
   const rows = collectThreadRows();
   const index = adjacentThreadIndex(
@@ -970,8 +1054,13 @@ function settleActiveThread(): boolean {
   return true;
 }
 
+/** Vimium's own cheatsheet page, which `j`/`k` scroll when no conversation is open. */
+const CHEATSHEET_SCROLLER_SELECTOR = "[data-vimium-cheatsheet]";
+
 function scrollConversation(scroller: Scroller, motion: ScrollMotion): boolean {
-  const area = findConversationScrollArea();
+  const area =
+    findConversationScrollArea() ??
+    document.querySelector<HTMLElement>(CHEATSHEET_SCROLLER_SELECTOR);
   if (area === null) return false;
   if (motion !== "bottom") {
     // bb's bottom-anchored scroll body only treats a scroll as the user
@@ -1019,7 +1108,7 @@ function runDirectShortcut(state: LinkHintsState, shortcut: DirectShortcut): boo
     case "control":
       return pressControl(state, shortcut.selector);
     case "thread-step":
-      return stepThread(shortcut.step);
+      return withComposerGuard(state, () => stepThread(shortcut.step));
     case "settle-thread":
       return settleActiveThread();
     case "scroll":
@@ -1037,12 +1126,17 @@ function applyTyped(state: LinkHintsState, typed: string): void {
   }
 }
 
+// Agentation's sidebar footer action. bb keys the footer item by plugin and action id,
+// which survive a relabel; the button's name has changed more than once.
+const AGENTATION_LAUNCHER_SELECTOR =
+  '[data-footer-item="plugin:agentation/toggle-toolbar"] [data-sidebar="menu-button"]';
+
 function openAgentation(state: LinkHintsState): boolean {
   const toolbar = document
     .querySelector("agentation-toolbar")
     ?.shadowRoot?.querySelector<HTMLElement>("[data-agentation-toolbar]");
   if (toolbar && toolbar.style.display !== "none") return true;
-  return pressControl(state, 'button[aria-label="Toggle Agentation feedback mode"]');
+  return pressControl(state, AGENTATION_LAUNCHER_SELECTOR);
 }
 
 /** True when the key may start or finish an Escape sequence: not in a terminal or a non-composer field. */
@@ -1157,6 +1251,13 @@ function pickHint(state: LinkHintsState, mode: ActiveMode, label: string): void 
   const { scopeRoot, refocusComposer, scopeKind } = mode;
   exit(state);
   if (!chosen) return;
+  if (chosen.target.matches(THREAD_ROW_SELECTOR)) {
+    withComposerGuard(state, () => {
+      activate(chosen.target);
+      return true;
+    });
+    return;
+  }
   activate(chosen.target);
   if (isTextEntry(chosen.target)) return;
   if (opensDropdown(chosen.target)) {
@@ -1175,6 +1276,9 @@ function onKeydown(state: LinkHintsState, event: KeyboardEvent): void {
     return;
   }
   // workaround:vimium/palette-search-shortcuts end
+  // A key after a thread step is the user's own next move; their composer focus stands.
+  // A lone modifier is not a move yet.
+  if (!SEQUENCE_MODIFIER_KEYS.has(event.key)) state.cancelComposerGuard?.();
   if (consumeEscapeSequence(state, event, target)) return;
   state.scroller.noteKeydown({ code: event.code, repeat: event.repeat });
   if (isForceChord(event)) {
@@ -1193,14 +1297,25 @@ function scheduleReprompt(state: LinkHintsState, trigger: HTMLElement): void {
   if (NATIVE_PICKER_CONTROLS.some((control) => trigger.matches(control.selector))) return;
   const refocusComposer = trigger.closest(COMPOSER_SELECTOR) !== null;
   const scopeKind = dropdownScopeKind(trigger);
+  // The popup scales and slides in after it mounts. Markers measured mid-animation
+  // land between items, so wait until two polls agree on its box, up to ~250ms.
+  let lastBox: string | null = null;
+  let settlingPolls = 0;
   pollUntil({
     signal: state.signal,
     intervalMs: 60,
-    maxAttempts: 10,
+    maxAttempts: 14,
     step: () => {
       if (state.mode.kind !== "idle") return true;
       const root = findPopupRoot(trigger);
-      return Boolean(root && enterScoped(state, root, refocusComposer, scopeKind));
+      if (!root) return false;
+      const rect = root.getBoundingClientRect();
+      const box = `${rect.left},${rect.top},${rect.width},${rect.height}`;
+      const moving = box !== lastBox && settlingPolls < 4;
+      lastBox = box;
+      settlingPolls += 1;
+      if (moving) return false;
+      return enterScoped(state, root, refocusComposer, scopeKind);
     },
   });
 }
@@ -1287,6 +1402,7 @@ export function mountLinkHints(context: PluginContentScriptContext): PluginConte
     dismissingLayer: false,
     escapePrefixUntil: 0,
     sequenceKey: null,
+    cancelComposerGuard: null,
   };
   const runner = (shortcut: DirectShortcut): boolean => runDirectShortcut(state, shortcut);
   const { signal } = context;

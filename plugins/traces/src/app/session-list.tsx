@@ -5,6 +5,7 @@ import { useRpcQuery } from "./rpc.ts";
 import { Empty, Pages, QueryError, moveSelection, providerLabel, shortDate } from "./controls.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
 import { Item, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
 const EMPTY_SESSIONS: TraceSession[] = [];
 
@@ -13,8 +14,11 @@ export function SessionList({
   provider,
   query,
   nativeId,
+  settled,
   selected,
   onSelect,
+  onClear,
+  onShowAll,
   listRef,
   onOpen,
   stacked,
@@ -24,8 +28,13 @@ export function SessionList({
   provider?: string;
   query: string;
   nativeId?: string;
+  /** False while the search box holds text the list has not queried yet. */
+  settled: boolean;
   selected: TraceSession | null;
   onSelect: (session: TraceSession) => void;
+  onClear: () => void;
+  /** Widens a thread-scoped list to every session; absent when the list is not scoped. */
+  onShowAll?: () => void;
   listRef: RefObject<HTMLElement | null>;
   onOpen: () => void;
   stacked: boolean;
@@ -47,9 +56,14 @@ export function SessionList({
     }
   }, [revision, refetch]);
   const items = result.data?.items ?? EMPTY_SESSIONS;
+  const complete = page === 0 && result.data !== undefined && !result.data.nextCursor;
+  // The list re-keys on the settled query, so during the debounce it still shows the
+  // previous results. Selecting from those would leave a session the new list lacks.
   useEffect(() => {
-    if (!stacked && !selected && items[0]) onSelect(items[0]);
-  }, [stacked, items, selected, onSelect]);
+    if (!settled || result.data === undefined) return;
+    if (selected && complete && !items.some((session) => session.id === selected.id)) onClear();
+    else if (!stacked && !selected && items[0]) onSelect(items[0]);
+  }, [settled, result.data, complete, stacked, items, selected, onSelect, onClear]);
   const selectedIndex = items.findIndex((session) => session.id === selected?.id);
   const selectIndex = (index: number) => {
     const session = items[index];
@@ -64,10 +78,12 @@ export function SessionList({
     <div className="tr-list-column">
       <div className="tr-column-heading">
         <span className="tr-column-label">Sessions</span>
-        <Badge variant="count">
-          {items.length}
-          {result.data?.nextCursor ? "+" : ""}
-        </Badge>
+        {result.data && (
+          <Badge variant="count">
+            {items.length}
+            {result.data.nextCursor ? "+" : ""}
+          </Badge>
+        )}
       </div>
       {selected && selectedIndex < 0 && items.length > 0 && (
         <Alert role="none" className="mx-2 mt-2 w-auto">
@@ -79,7 +95,7 @@ export function SessionList({
       ) : result.error ? (
         <QueryError error={result.error} retry={() => void result.refetch()} />
       ) : items.length === 0 ? (
-        <Empty heading="No matching sessions">Try a different filter or check Sources.</Empty>
+        <EmptySessions query={query} provider={provider} onShowAll={onShowAll} />
       ) : (
         <section
           ref={listRef}
@@ -134,6 +150,7 @@ export function SessionList({
         </section>
       )}
       <Pages
+        hideSinglePage
         page={page}
         hasNext={Boolean(result.data?.nextCursor)}
         loading={result.isFetching}
@@ -144,4 +161,37 @@ export function SessionList({
       />
     </div>
   );
+}
+
+function EmptySessions({
+  query,
+  provider,
+  onShowAll,
+}: {
+  query: string;
+  provider?: string;
+  onShowAll?: () => void;
+}) {
+  if (onShowAll)
+    return (
+      <Empty heading="No session recorded for this thread">
+        <p>Traces reads Claude Code and Codex sessions. This thread has none on this host.</p>
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-3 pointer-coarse:h-11"
+          onClick={onShowAll}
+        >
+          Show all sessions
+        </Button>
+      </Empty>
+    );
+  if (query) return <Empty heading="No matching sessions">No session mentions “{query}”.</Empty>;
+  if (provider)
+    return (
+      <Empty heading={`No ${providerLabel(provider)} sessions`}>
+        Choose All providers, or add a {providerLabel(provider)} folder in Sources.
+      </Empty>
+    );
+  return <Empty heading="No sessions yet">Add a session folder in Sources, then refresh.</Empty>;
 }

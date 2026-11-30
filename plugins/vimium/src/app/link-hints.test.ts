@@ -151,6 +151,7 @@ describe("isViableCandidate", () => {
       tabindex: null,
       disabled: false,
       insideAriaHidden: false,
+      insideInert: false,
       insideQuietZone: false,
       blockedByActiveAgent: false,
       rect: { top: 10, left: 10, width: 40, height: 20 },
@@ -176,6 +177,8 @@ describe("isViableCandidate", () => {
   test("disabled, hidden, quiet-zone, and active-agent-locked elements are not viable", () => {
     expect(isViableCandidate(view({ disabled: true }))).toBe(false);
     expect(isViableCandidate(view({ insideAriaHidden: true }))).toBe(false);
+    // The closed compact sidebar drawer stays mounted but inert; its rows have no hint.
+    expect(isViableCandidate(view({ insideInert: true }))).toBe(false);
     expect(isViableCandidate(view({ insideQuietZone: true }))).toBe(false);
     expect(isViableCandidate(view({ blockedByActiveAgent: true }))).toBe(false);
   });
