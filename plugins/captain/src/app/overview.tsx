@@ -419,8 +419,9 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
   const setOpen = (next: boolean) => setOpenAsk(captainId, next ? item.key : null);
   const panel = useId();
   const sending = isSending(item);
-  const title = item.kind === "ask" ? item.text : item.title;
-  const kind = item.kind === "ask" ? item.askKind : item.kind;
+  const title = item.kind === "ask" || item.kind === "note" ? item.text : item.title;
+  const kind =
+    item.kind === "ask" ? item.askKind : item.kind === "note" ? item.noteKind : item.kind;
   const sub = [item.task, sending ? "sending" : kind].filter(Boolean).join(" · ");
   const row = useRef<HTMLLIElement>(null);
   // An answered ask leaves the list: focus inside it moves to the section's

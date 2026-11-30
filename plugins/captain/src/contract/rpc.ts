@@ -10,7 +10,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
-import { ASK_KINDS } from "./queue.ts";
+import { ASK_KINDS, NOTE_KINDS } from "./queue.ts";
 import {
   shipDiffResultSchema,
   shipPathSchema,
@@ -72,6 +72,26 @@ const healthItem = z
   })
   .strict();
 
+const noteId = z.string().regex(/^n\d+$/u);
+
+const noteItem = z
+  .object({
+    kind: z.literal("note"),
+    key: z.string(),
+    id: noteId,
+    noteKind: z.enum(NOTE_KINDS),
+    text: z.string(),
+    detail: z.string(),
+    task: z.string().nullable(),
+    since: z.number(),
+    messageSeq: z.number().int().nonnegative().nullable(),
+    captainProjectId: z.string().min(1).nullable(),
+    seenAt: z.number().nullable(),
+    expiresAt: z.number().nullable(),
+    ...defer,
+  })
+  .strict();
+
 const blockedItem = z
   .object({
     kind: z.literal("blocked"),
@@ -97,6 +117,7 @@ const changeRef = z
 
 export const asksTag = (captainId: string) => `asks:${captainId}`;
 export const crewTag = (captainId: string) => `crew:${captainId}`;
+export const notesTag = (captainId: string) => `notes:${captainId}`;
 export const activeTasksTag = (captainId: string) => `active-tasks:${captainId}`;
 export const sinceTag = (captainId: string) => `since:${captainId}`;
 export const driveTag = (captainId: string) => `drive:${captainId}`;
@@ -382,6 +403,12 @@ export const captainContract = defineRpcContract({
     output: z.object({ items: z.array(z.union([askItem, healthItem])) }).strict(),
     tags: ({ captainId }) => [asksTag(captainId)],
   },
+  /** The Captain's notes still on the banner: answers, results and blockers, from `data.db`. */
+  notes: {
+    input: z.object({ captainId: threadId }).strict(),
+    output: z.object({ items: z.array(noteItem) }).strict(),
+    tags: ({ captainId }) => [notesTag(captainId)],
+  },
   /** Crew paused on an interaction, and health rows: read live from bb and Tasks. */
   crew: {
     input: z.object({ captainId: threadId }).strict(),
@@ -478,6 +505,17 @@ export const captainContract = defineRpcContract({
       })
       .strict(),
     output: z.object(defer).strict(),
+  },
+  /** Take a note off the banner for good: Dismiss. */
+  dismissNote: {
+    experimental_description: "Dismiss a Captain banner note, as its Dismiss button does.",
+    input: z.object({ captainId: threadId, noteId }).strict(),
+    output: z.object({ dismissedAt: z.number() }).strict(),
+  },
+  /** Record once that the user had a note open on a visible banner; starts its seen expiry. */
+  seeNote: {
+    input: z.object({ captainId: threadId, noteId }).strict(),
+    output: z.object({ seenAt: z.number().nullable() }).strict(),
   },
   /** Advance the Since you left cutoff: on Mark seen, or when the pane is hidden. */
   markSeen: {

@@ -6,6 +6,7 @@ import type { CommandDeps } from "./commands/deps.ts";
 import { driveReadCommand, driveWriteCommand } from "./commands/drive.ts";
 import { iconCommand } from "./commands/icon.ts";
 import { newCommand } from "./commands/new.ts";
+import { postClearCommand, postCommand } from "./commands/post.ts";
 import { dispatchCommand } from "./commands/dispatch.ts";
 import { milestoneCommand, reportCommand } from "./commands/report.ts";
 import { repoAddCommand, repoRemoveCommand } from "./commands/repo.ts";
@@ -50,6 +51,8 @@ export function captainCli(deps: CommandDeps) {
       ask: askCommand(deps),
       "ask resolve": askResolveCommand(deps),
       "ask show": askShowCommand(deps),
+      post: postCommand(deps),
+      "post clear": postClearCommand(deps),
       status: statusCommand(deps),
       "routine add": routineAddCommand(deps),
       "routine list": routineListCommand(deps),

@@ -20,6 +20,7 @@ import {
 } from "../contract/rpc.ts";
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
 import { resolveAsk } from "./asks.ts";
+import { createNoteLinker, dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { listChildren } from "./crew.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
@@ -64,6 +65,24 @@ const ROUTINE_RUNS_SHOWN = 5;
  * The banner's RPCs. Logic lives in `queue.ts` and `asks.ts`, shared with the
  * CLI; this file maps it onto the contract and keeps the reads fresh.
  */
+/**
+ * A banner write only the user makes, from a bb client; another plugin never
+ * acts for them. A refusal reaches the app as its message.
+ */
+function asUserOnly<T>(caller: { kind: string }, verb: string, run: () => T): T {
+  try {
+    if (caller.kind !== "client") {
+      throw new Refusal([
+        { reason: `only the user can ${verb} a note`, fix: "use the Captain's banner" },
+      ]);
+    }
+    return run();
+  } catch (error) {
+    if (error instanceof Refusal) throw new Error(error.message, { cause: error });
+    throw error;
+  }
+}
+
 export function registerRpc(
   deps: CommandDeps,
   crewPollMs: number = CREW_POLL_MS,
@@ -107,6 +126,15 @@ export function registerRpc(
       projectIds: [...new Set(deps.store.liveCaptains().map((captain) => captain.homeProjectId))],
     }),
     asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
+    notes: ({ captainId }) => ({
+      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null),
+    }),
+    dismissNote: ({ captainId, noteId }, { experimental_caller: caller }) =>
+      asUserOnly(caller, "dismiss", () => ({
+        dismissedAt: dismissNote(deps, captainId, noteId, "user").dismissedAt ?? deps.now(),
+      })),
+    seeNote: ({ captainId, noteId }, { experimental_caller: caller }) =>
+      asUserOnly(caller, "see", () => ({ seenAt: seeNote(deps, captainId, noteId).seenAt })),
     crew: async ({ captainId }) => {
       live(captainId);
       return { items: await crewItems(deps, captainId, readCrew) };
@@ -518,6 +546,7 @@ function registerEvents(
       captain === null ? [crewOfTag(thread.id)] : [crewTag(captain.threadId), crewOfTag(thread.id)],
     );
   };
+  const linkNotesOnIdle = createNoteLinker(deps);
   /** Coalesces concurrent `thread.idle` timeline scans per Captain; `again` runs one more pass. */
   const shipLinkPasses = new Map<string, { again: boolean; promise: Promise<void> }>();
   const resolveShipLinksOnIdle = (captainId: string): Promise<void> => {
@@ -579,7 +608,10 @@ function registerEvents(
       if (event !== "thread.idle") return;
       const ownCaptain = deps.registry.get(payload.thread.id);
       if (ownCaptain === null) return;
-      return resolveShipLinksOnIdle(ownCaptain.threadId);
+      return Promise.all([
+        resolveShipLinksOnIdle(ownCaptain.threadId),
+        linkNotesOnIdle(ownCaptain.threadId, signal),
+      ]).then(() => undefined);
     });
   }
 }
