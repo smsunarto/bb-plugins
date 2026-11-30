@@ -286,7 +286,7 @@ export function parseAntigravityUsage(body: unknown): ParsedUsage {
           usedPercent: percent(1 - (bucket.remaining_fraction ?? 0)),
           resetAt: resetAt(bucket.reset_time),
           windowMinutes: known?.minutes ?? null,
-          // Every group's limits stop that group's models, so all count toward the menu bar.
+          // Every group's limits stop that group's models, so each group's session is a menu bar candidate.
           model: null,
           group: heading,
         };

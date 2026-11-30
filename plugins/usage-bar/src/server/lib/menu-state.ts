@@ -1,5 +1,6 @@
 import { type AccountExtras, type ExtrasUpdate, NO_EXTRAS } from "./extras.ts";
 import type { MenuProvider, MenuSnapshot } from "./pool.ts";
+import { menuBarPick } from "./smallest-scope.ts";
 import type { Source } from "./sources.ts";
 
 /** Kept extras expire after six 5-minute passes in a row that learned nothing. */
@@ -68,6 +69,7 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
                 {},
                 account,
                 (own ? undefined : extras.get(account.id)?.value) ?? NO_EXTRAS,
+                { menuBar: menuBarPick(provider.id, account.windows) },
               ),
             ),
           });

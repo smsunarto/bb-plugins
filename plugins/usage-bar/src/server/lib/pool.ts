@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AccountExtras } from "./extras.ts";
+import type { MenuBarPick } from "./smallest-scope.ts";
 
 /** JavaScript Date's supported epoch range also keeps native countdowns representable. */
 export const timestampSchema = z.number().min(-8.64e15).max(8.64e15).nullable().catch(null);
@@ -90,8 +91,8 @@ export interface MenuProvider<
   error?: string | null;
 }
 
-/** A menu account joined with its observed extras: what the helper decodes. */
-export type SnapshotAccount = MenuAccount & AccountExtras;
+/** A menu account joined with its observed extras and menu bar pick: what the helper decodes. */
+export type SnapshotAccount = MenuAccount & AccountExtras & { menuBar: MenuBarPick };
 
 /**
  * Everything the native helper renders. Mirrored by `struct Snapshot` in
