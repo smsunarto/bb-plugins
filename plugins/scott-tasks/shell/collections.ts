@@ -398,9 +398,37 @@ export function taskIntent(task: Task): TaskIntent {
   };
 }
 
-/** Wait until the edits pending at the intent have each confirmed or been refused. */
-export async function settlePendingEdits(intent: TaskIntent): Promise<void> {
-  await Promise.allSettled(intent.pending.map((edit) => edit.settled));
+/** Whether an edit pending at the intent sets `field`. */
+export function hasPendingEdit(intent: TaskIntent, field: keyof Task): boolean {
+  return intent.pending.some(({ fields }) => Object.hasOwn(fields, field));
+}
+
+/**
+ * Wait for the status edits pending at the intent; other pending edits are not
+ * awaited. Returns the status the server confirmed when every one of them was
+ * confirmed, `null` when one was refused, and `undefined` when one is still
+ * pending after `timeoutMs`, so a stuck edit cannot hold the caller.
+ *
+ * A refusal leaves the server's status unknown: the refused edit also rolls
+ * back earlier ones still in flight, whether or not the server applies them.
+ */
+export async function settlePendingStatus(
+  intent: TaskIntent,
+  timeoutMs: number,
+): Promise<TaskStatus | null | undefined> {
+  const edits = intent.pending.filter(({ fields }) => Object.hasOwn(fields, "status"));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs, undefined);
+  });
+  const outcomes = await Promise.race([
+    Promise.allSettled(edits.map(({ settled }) => settled)),
+    bound,
+  ]).finally(() => clearTimeout(timer));
+  if (outcomes === undefined) return undefined;
+  if (outcomes.some(({ status }) => status === "rejected")) return null;
+  // With no status edit pending, the row shows what the server confirmed.
+  return edits.at(-1)?.fields.status ?? intent.shown.status;
 }
 
 /**
@@ -464,6 +492,21 @@ export function editTask(taskId: string, edit: TaskEdit): Promise<unknown> {
   const settled = transaction.when("settled");
   trackLocalEdit(taskId, edit, settled);
   return settled;
+}
+
+/**
+ * Set a task's status. A row that already shows it, because the collection
+ * holds a confirmed write back while another edit persists, would make an
+ * empty edit, so the write goes to the server directly.
+ */
+export async function writeTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
+  if (tasksCollection.get(taskId)?.status !== status) {
+    await editTask(taskId, { status });
+    return;
+  }
+  const result = await tasksRpc().call("updateTask", { taskId, status });
+  if (!result.ok) throw new TaskWriteRefusedError(result.error.message);
+  await writeServerTask(result.task);
 }
 
 export interface BoardMove {

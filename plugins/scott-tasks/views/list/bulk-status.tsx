@@ -2,11 +2,12 @@ import { TASK_STATUSES, type Task, type TaskStatus } from "../../shared/contract
 import { errorMessage } from "../../shared/errors.js";
 import {
   changedSinceIntent,
-  editTask,
-  settlePendingEdits,
+  hasPendingEdit,
+  settlePendingStatus,
   taskIntent,
   tasksCollection,
   type TaskIntent,
+  writeTaskStatus,
 } from "../../shell/collections.js";
 import { useTasksUi } from "../../shell/ui-store.js";
 import { Button } from "@bb-plugins/ui/button";
@@ -20,6 +21,8 @@ import { StatusIcon } from "./icons.js";
 import { STATUS_LABELS } from "./lib.js";
 
 const BULK_STATUS_CONCURRENCY = 4;
+/** How long a row's turn waits on its own pending status edits; an RPC answers well inside it. */
+export const PENDING_STATUS_WAIT_MS = 10_000;
 
 async function applyBulkTaskStatus(
   intent: TaskIntent,
@@ -28,10 +31,12 @@ async function applyBulkTaskStatus(
 ): Promise<void> {
   const task = intent.shown;
   try {
-    // A pending edit already shows the target; write again only if the server refuses it.
+    // A pending edit shows the target. Skip the row only once the server confirmed it, or
+    // while it is still pending at the bound: then its refusal raises its own error. After
+    // a refusal the server's status is unknown, so the write below sets it.
     if (task.status === status) {
-      await settlePendingEdits(intent);
-      if (tasksCollection.get(task.id)?.status === status) return;
+      const confirmed = await settlePendingStatus(intent, PENDING_STATUS_WAIT_MS);
+      if (confirmed === undefined || confirmed === status) return;
     }
     const latest = tasksCollection.get(task.id);
     // A change after the selection outranks the bulk intent: a later local edit, or a remote
@@ -41,7 +46,7 @@ async function applyBulkTaskStatus(
       onError(`${task.key}: Skipped because the task changed`);
       return;
     }
-    await editTask(task.id, { status });
+    await writeTaskStatus(task.id, status);
   } catch (error) {
     onError(`${task.key}: ${errorMessage(error)}`);
   }
@@ -54,11 +59,17 @@ export async function runBulkStatusUpdate(
   onError: (message: string) => void,
 ): Promise<void> {
   if (useTasksUi.getState().bulkStatusPending) return;
-  // What the user saw when choosing the status, earlier pending edits included. A row whose
-  // pending edit shows the target stays queued in case the server refuses that edit.
+  // What the user saw when choosing the status, earlier pending edits included. A row with a
+  // pending status edit stays queued even when it shows the target, in case the server refuses
+  // that edit or confirms an earlier one away from the target.
   const queue = selectedTasks
     .map(taskIntent)
-    .filter((intent) => intent.shown.status !== status || intent.base.status !== status)
+    .filter(
+      (intent) =>
+        intent.shown.status !== status ||
+        intent.base.status !== status ||
+        hasPendingEdit(intent, "status"),
+    )
     .values();
   useTasksUi.setState({ bulkStatusPending: true });
   onClearSelection();

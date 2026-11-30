@@ -286,3 +286,16 @@ it("pages at once while the reconcile read is in flight", async () => {
     release();
   }
 });
+
+it("keeps a re-keying flag when a plain signal for the same project lands in its batch", async () => {
+  const { rpc: base, other } = setup();
+  const { reads, rpc } = countIdReads(base);
+  const slot = await openFirst(rpc);
+  expect(reads).toEqual([]);
+  // Fired together, so both coalesce into one batch; the later, unflagged one must not clear it.
+  await Promise.all([
+    slot.emitRealtime("projects:changed", { projectId: other.id, taskKeysChanged: true }),
+    slot.emitRealtime("projects:changed", { projectId: other.id }),
+  ]);
+  await waitFor(() => expect(reads).toHaveLength(1));
+});
