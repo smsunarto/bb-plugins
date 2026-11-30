@@ -98,7 +98,9 @@ function buildCrewMenuItems(
 ): readonly HeaderBarMenuItem[] {
   return members.map((member) => {
     const active = member.threadId === currentThreadId;
-    const detail = active ? "Current" : (member.role ?? STATE_LABEL[member.state]);
+    // The state in words beside its dot, so it never rests on colour alone.
+    const state = STATE_LABEL[member.state];
+    const detail = active ? "Current" : member.role === null ? state : `${member.role} · ${state}`;
     return {
       id: member.threadId,
       keyText: member.task ?? undefined,
@@ -257,7 +259,7 @@ function buildCaptainThreadSegments(args: {
     segments.push(
       buildCrewThreadsSegment({
         title: `Crew (${members.length})`,
-        ariaLabel: `${members.length} crew threads — jump to thread`,
+        ariaLabel: `${members.length} crew ${members.length === 1 ? "thread" : "threads"} — jump to thread`,
         members,
         currentThreadId: threadId,
         onNavigate,

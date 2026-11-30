@@ -174,6 +174,8 @@ test("crew thread publishes lineage + crew menu at priority 10 and navigates cle
   });
 
   const siblingItem = resolved.slots.threads?.menu?.items.find((item) => item.id === CREW_2);
+  // The state in words beside its dot, not colour alone.
+  expect(siblingItem?.detail).toBe("Review · Working");
   act(() => {
     siblingItem?.onSelect();
   });
@@ -205,6 +207,7 @@ test("captain thread publishes crew dropdown and conditional Overview action", a
   const resolved = getResolvedHeaderBar(CAPTAIN_A);
   expect(resolved.slots.lineage?.label).toBe("Captain");
   expect(resolved.slots.threads?.menu?.triggerLabel).toBe("1 crew");
+  expect(resolved.slots.threads?.menu?.ariaLabel).toBe("1 crew thread — jump to thread");
   expect(resolved.slots.action?.label).toBe("Overview");
 
   act(() => {
