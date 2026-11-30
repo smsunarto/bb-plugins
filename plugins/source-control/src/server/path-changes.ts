@@ -58,7 +58,7 @@ const unavailable = (detail: string): Problem => ({ kind: "unavailable", detail 
 
 export function createPathChanges(deps: {
   store: Store;
-  local: Pick<LocalReads, "readCheckout" | "seen">;
+  local: Pick<LocalReads, "readCheckout" | "readWhenDue" | "seen">;
 }) {
   const { store } = deps;
   /** Open path reviews, by key: read while open. */
@@ -161,11 +161,17 @@ export function createPathChanges(deps: {
     return stateOf(resolved);
   };
 
-  /** Read the key's checkout now; nothing for a key that names no path Change. */
-  const refresh = (key: ChangeKey) =>
+  /**
+   * Read the key's checkout; nothing for a key that names no path Change.
+   * `whenDue` reads it only if it is not slow and backing off.
+   */
+  const refresh = (key: ChangeKey, options: { whenDue?: boolean } = {}) =>
     Effect.suspend(() => {
       const placement = resolve(key)?.placement;
-      return placement ? deps.local.readCheckout(placement) : Effect.void;
+      if (!placement) return Effect.void;
+      return options.whenDue
+        ? deps.local.readWhenDue(placement)
+        : deps.local.readCheckout(placement);
     });
 
   return {
@@ -210,7 +216,8 @@ export function createPathChanges(deps: {
     openAt: (hostId: string, path: string): ChangeKey[] =>
       [...watched.keys()].filter((key) => at(key, hostId, path)),
     /**
-     * While the review is open: read the checkout now and once a minute. A
+     * While the review is open: read the checkout now and once a minute,
+     * each read waiting out the back-off of a checkout that stays slow. A
      * Change that is not there (no repository, or no such branch) is not
      * read again until Try again, or until another reader of the checkout
      * finds it back; a host that is away is.
@@ -220,7 +227,8 @@ export function createPathChanges(deps: {
         watched.set(key, (watched.get(key) ?? 0) + 1);
         while (true) {
           const now = state(key);
-          if (now?.kind !== "missing" || now.problem.kind !== "unavailable") yield* refresh(key);
+          if (now?.kind !== "missing" || now.problem.kind !== "unavailable")
+            yield* refresh(key, { whenDue: true });
           yield* Effect.sleep(PATH_READ_MS);
         }
       }).pipe(

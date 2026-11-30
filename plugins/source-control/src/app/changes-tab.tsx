@@ -33,7 +33,7 @@ import { PullButton, PullStatus, WORKSPACE, useVcsActions } from "./branch-actio
 import { FindingsCard } from "./findings-card.tsx";
 import { OpenReviewButton } from "./open-review-button.tsx";
 import { HostGate, NO_CHECKOUT, offlineReason } from "./host-gate.ts";
-import { plural, shortRef } from "./format.ts";
+import { cx, plural, shortRef } from "./format.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
 import { BotIcon } from "./page/ask-panel.tsx";
 import { useNow } from "./page/hooks.ts";
@@ -475,14 +475,27 @@ function FailedBody({
 }) {
   const detail = "detail" in problem ? problem.detail : null;
   const noBut = problem.kind === "tool-missing" && problem.tool === "but";
+  // A first read that ran long is not an error: the host is connected and bb reads again.
+  const slow = problem.kind === "host-slow";
   return (
-    <Empty size="sm" data-testid="sc-failed" role="alert">
+    <Empty
+      size="sm"
+      data-testid="sc-failed"
+      data-slow={slow || undefined}
+      role={slow ? "status" : "alert"}
+    >
       <EmptyHeader>
         <EmptyTitle className="flex items-center gap-2">
-          <span className="size-2 shrink-0 rounded-full bg-destructive" aria-hidden />
-          Couldn't read this checkout
+          <span
+            className={cx("size-2 shrink-0 rounded-full", slow ? "bg-warning" : "bg-destructive")}
+            aria-hidden
+          />
+          {slow ? "Still reading this checkout" : "Couldn't read this checkout"}
         </EmptyTitle>
-        <EmptyDescription>{describeProblem(problem)}</EmptyDescription>
+        <EmptyDescription>
+          {describeProblem(problem)}
+          {slow ? " bb will read it again." : null}
+        </EmptyDescription>
         {detail ? (
           <EmptyDescription className="font-mono break-words">{detail}</EmptyDescription>
         ) : null}

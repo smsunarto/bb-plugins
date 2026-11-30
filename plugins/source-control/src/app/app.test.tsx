@@ -332,6 +332,43 @@ test("a first read that finds the host asleep does not claim a last read", async
   expect(failed.textContent).not.toContain("last read");
 });
 
+test("a first read that runs past its deadline is still reading, not an error", async () => {
+  const row: ThreadChange = {
+    state: "checkout",
+    placement: {
+      hostId: "host-a",
+      hostName: "dev-pc",
+      path: "/w/rampage-client",
+      environmentId: "env",
+    },
+    readAsGit: false,
+    branch: null,
+    key: null,
+    local: {
+      read: null,
+      problem: { kind: "host-slow", host: "dev-pc", path: "/w/rampage-client", seconds: 30 },
+    },
+    forge: { read: null, problem: null },
+  };
+  const slot = renderSlot(
+    tab,
+    { threadId: "thread-a", environment: { id: "env" } },
+    {
+      experimental_rpcContract: sourceControlContract,
+      rpc: {
+        changeForThread: () => ({ "thread-a": row }),
+        refreshThread: () => ({ ok: true as const }),
+      },
+    },
+  );
+  const failed = await slot.findByTestId("sc-failed");
+  expect(failed.textContent).toContain("Still reading this checkout");
+  expect(failed.textContent).toContain("dev-pc took longer than 30 s to read rampage-client.");
+  expect(failed.getAttribute("role")).toBe("status");
+  expect(failed.querySelector(".bg-warning")).not.toBeNull();
+  expect(failed.querySelector(".bg-destructive")).toBeNull();
+});
+
 type Rpc = Parameters<typeof renderSlot<typeof sourceControlContract>>[2] extends infer O
   ? O extends { rpc?: infer R }
     ? NonNullable<R>

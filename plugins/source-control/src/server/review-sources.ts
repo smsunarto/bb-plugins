@@ -1,15 +1,16 @@
 /**
  * The Changes nav's sources, each read on its own while watched: one inbox
  * per forge account, and one list per host from the placement table, never
- * a host listing. Hosts are read three at a time.
+ * a host listing. Checkouts are read three at a time across every host.
  */
 import { Effect, Semaphore } from "effect";
-import type { Placement, WorkspaceValue } from "../core/change.ts";
+import type { Placement, Problem, WorkspaceValue } from "../core/change.ts";
 import { accountTag, hostTag, PAGE_SOURCES_TAG, threadTag } from "../core/ids.ts";
 import {
   inboxRow,
   workspaceRows,
   type ChangeRow,
+  type HostRows,
   type PageSources,
   type SourceRows,
 } from "../core/review.ts";
@@ -26,8 +27,8 @@ export const INBOX_BACKOFF_MS = 5 * 60_000;
 export const HOST_LIST_MS = 60_000;
 /** How often the hosts with stored checkouts are checked against bb's machines. */
 export const HOST_PRUNE_MS = 5 * 60_000;
-/** Hosts read at once while the page is open. */
-export const HOST_CONCURRENCY = 3;
+/** Checkouts read at once, across every host, while the page is open. */
+export const CHECKOUT_CONCURRENCY = 3;
 
 /**
  * Every branch of a checkout as rows, from its last read and the stored pull
@@ -52,24 +53,46 @@ export function rowsOf(
 export const checkoutsOn = (store: Store, hostId: string) =>
   store.checkouts().filter((placement) => placement.hostId === hostId);
 
-/** A host's list from its checkouts' last reads: no read yet is pending; a failed read keeps its rows. */
-function hostRows(store: Store, hostId: string): SourceRows {
+/**
+ * A host's list from its checkouts' last reads: no read yet is pending; a
+ * failed read keeps its rows. The host is offline only while bb reports it
+ * disconnected, whatever a stored read last found; any other problem is its
+ * checkout's alone.
+ */
+function hostRows(store: Store, hostId: string, connected: boolean): HostRows {
   const checkouts = checkoutsOn(store, hostId);
   const facets = checkouts.map((placement) => store.local(placement.hostId, placement.path));
   const read = facets.flatMap((facet) => (facet.read ? [facet.read.at] : []));
-  const problem = facets.find((facet) => facet.problem !== null)?.problem ?? null;
-  if (read.length === 0) return { read: null, problem };
+  const host = checkouts[0]?.hostName ?? hostId;
+  const problem: Problem | null =
+    connected || checkouts.length === 0 ? null : { kind: "host-offline", host };
+  // A stored offline is from before bb reconnected the host: its next read replaces it.
+  const problems = problem
+    ? []
+    : checkouts.flatMap((placement, index) => {
+        const facet = facets[index]!;
+        return facet.problem && facet.problem.kind !== "host-offline"
+          ? [{ path: placement.path, problem: facet.problem, at: facet.read?.at ?? null }]
+          : [];
+      });
   return {
-    read: {
-      rows: checkouts.flatMap((placement, index) => {
-        const workspace = facets[index]?.read?.value;
-        return workspace ? rowsOf(store, placement, { listed: true, workspace }) : [];
-      }),
-      at: Math.min(...read),
-    },
+    read:
+      read.length === 0
+        ? null
+        : {
+            rows: checkouts.flatMap((placement, index) => {
+              const workspace = facets[index]?.read?.value;
+              return workspace ? rowsOf(store, placement, { listed: true, workspace }) : [];
+            }),
+            at: Math.min(...read),
+          },
     problem,
+    checkouts: problems,
   };
 }
+
+/** How long the list waits for bb to say whether a host is connected; past it, or on a failed answer, it counts as connected. */
+const CONNECTED_LOOKUP_MS = 2_000;
 
 /** How long to wait before an inbox is due again. */
 function inboxWait(rows: SourceRows, now: number): number {
@@ -88,7 +111,7 @@ export function createReviewSources(deps: {
   knownHosts: Effect.Effect<readonly string[], unknown>;
 }) {
   const { store } = deps;
-  const hosts = Semaphore.makeUnsafe(HOST_CONCURRENCY);
+  const checkoutPermits = Semaphore.makeUnsafe(CHECKOUT_CONCURRENCY);
   /** Accounts whose inbox was asked for, so a header can find a pull request in one. */
   const logins = new Set<string>();
 
@@ -151,14 +174,17 @@ export function createReviewSources(deps: {
     }),
   );
 
-  /** While someone watches a host's list: read its checkouts now, then once a minute, holding one of three permits. */
+  /** While someone watches a host's list: read its checkouts now, then once a minute, each holding one of the shared permits. */
   const watchHost = (hostId: string) =>
     Effect.gen(function* () {
       while (true) {
-        yield* hosts.withPermit(
-          Effect.forEach(checkoutsOn(store, hostId), (each) => deps.local.readCheckout(each), {
-            discard: true,
-          }),
+        // A permit per checkout, not per host: a slow checkout holds one for at most its
+        // deadline, and the other hosts' reads go between this host's. A checkout that
+        // stays slow is read on its back-off; the list's Retry reads it at once.
+        yield* Effect.forEach(
+          checkoutsOn(store, hostId),
+          (each) => checkoutPermits.withPermit(deps.local.readWhenDue(each)),
+          { discard: true },
         );
         yield* Effect.sleep(HOST_LIST_MS);
       }
@@ -223,10 +249,27 @@ export function createReviewSources(deps: {
       }
       return { hosts: [...hosts.values()] };
     },
-    hostChanges(keys: readonly string[]): Record<string, SourceRows> {
-      return Object.fromEntries(keys.map((hostId) => [hostId, hostRows(store, hostId)]));
-    },
+    hostChanges: (keys: readonly string[]) =>
+      Effect.forEach(
+        keys,
+        (hostId) =>
+          deps.local.connected(hostId).pipe(
+            Effect.timeout(CONNECTED_LOOKUP_MS),
+            Effect.orElseSucceed(() => true),
+            Effect.map((connected) => [hostId, hostRows(store, hostId, connected)] as const),
+          ),
+        { concurrency: "unbounded" },
+      ).pipe(Effect.map((entries): Record<string, HostRows> => Object.fromEntries(entries))),
     watchHost,
+    /** The list's Retry: read the host's checkouts that have a problem now, back-off or not. */
+    retryHost: (hostId: string) =>
+      Effect.forEach(
+        checkoutsOn(store, hostId).filter(
+          (each) => store.local(each.hostId, each.path).problem !== null,
+        ),
+        (each) => checkoutPermits.withPermit(deps.local.readCheckout(each, { retry: true })),
+        { discard: true },
+      ),
     forgetHost,
     pruneRemovedHosts,
     /** The pull request row any asked-for inbox holds for the Change. */

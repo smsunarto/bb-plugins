@@ -34,7 +34,7 @@ import { createPathChanges, type PathChanges } from "./path-changes.ts";
 import { createCheckoutWork } from "./checkout-work.ts";
 import { createForgePublisher, createForgeReads } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
-import { HOST_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
+import { HOST_DEADLINE_MS, WORKSPACE_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
 import { createLocalReads, type LocalReads, type ThreadBranchLookup } from "./local-read.ts";
 import { createPlacements, type ThreadMove } from "./placement.ts";
 import { createRemembered } from "./remembered.ts";
@@ -60,8 +60,10 @@ export type ThreadChangesDeps = {
   /** True once the plugin instance is going away: nothing is announced after. */
   disposed: () => boolean;
   actionDeadlineMs: number;
-  /** How long a host read may take before the host counts as offline. */
+  /** How long a host read may take before it counts as slow. */
   hostDeadlineMs?: number;
+  /** How long a checkout's workspace read may take before it counts as slow. */
+  workspaceDeadlineMs?: number;
   /** Runs work no caller waits for. */
   fork: (work: Effect.Effect<void>) => void;
   /** Where a new worktree goes when no checkout has the Change. */
@@ -232,7 +234,14 @@ function bindCheckoutNews(deps: {
 }
 
 export function createThreadChanges(deps: ThreadChangesDeps) {
-  const { bb, store, now, share, hostDeadlineMs = HOST_DEADLINE_MS } = deps;
+  const {
+    bb,
+    store,
+    now,
+    share,
+    hostDeadlineMs = HOST_DEADLINE_MS,
+    workspaceDeadlineMs = WORKSPACE_DEADLINE_MS,
+  } = deps;
   /** The threads each ChangeKey was last shown for, so a pull request read reaches all of them. */
   const keyThreads = new Map<ChangeKey, Set<string>>();
   /** Every thread showing the Change: on its checkout, or from memory with none. */
@@ -299,7 +308,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     announce,
     checkoutRead: checkoutRead.call,
     now,
-    deadlineMs: hostDeadlineMs,
+    deadlineMs: workspaceDeadlineMs,
   });
   const paths = createPathChanges({ store, local });
   const beginForgeRead = createForgePublisher({
@@ -453,6 +462,12 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
         const where = store.placement(threadId);
         if (where?.state === "none")
           return remembered.due(threadId) ? refresh(threadId) : Effect.void;
+        // A checkout that stays slow waits out its back-off, however old its last read;
+        // its pull request does not, as on a watched tick.
+        if (where?.state === "checkout" && !local.due(where.placement))
+          return forge.due(threadId, where.placement)
+            ? Effect.asVoid(forge.readForge(threadId, where.placement))
+            : Effect.void;
         const readAt =
           where?.state === "checkout"
             ? store.local(where.placement.hostId, where.placement.path).read?.at

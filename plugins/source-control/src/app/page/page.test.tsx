@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
@@ -16,6 +16,8 @@ import {
   type ChangeRow,
   type PageSources,
   type ReviewRevision,
+  type CheckoutProblem,
+  type HostRows,
   type SourceRows,
 } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
@@ -53,6 +55,9 @@ function row(branch: string, overrides: Partial<ChangeRow> = {}): ChangeRow {
 
 const read = (rows: ChangeRow[]): SourceRows => ({ read: { rows, at: Date.now() }, problem: null });
 const PENDING: SourceRows = { read: null, problem: null };
+/** A host's rows: no checkout of it in trouble. */
+const hostRead = (rows: ChangeRow[]): HostRows => ({ ...read(rows), checkouts: [] });
+const HOST_PENDING: HostRows = { ...PENDING, checkouts: [] };
 
 const SOURCES: PageSources = {
   hosts: [
@@ -154,7 +159,7 @@ function render(rpc: Partial<Handlers>, start = "") {
       rpc: {
         pageSources: () => SOURCES,
         inbox: ({ keys }) => Object.fromEntries(keys.map((login) => [login, read([])])),
-        hostChanges: ({ keys }) => Object.fromEntries(keys.map((id) => [id, read([])])),
+        hostChanges: ({ keys }) => Object.fromEntries(keys.map((id) => [id, hostRead([])])),
         changeDetail: ({ keys }) =>
           Object.fromEntries(keys.map((k) => [k, { state: "missing", problem: null }])),
         checksForChange: ({ keys }) =>
@@ -200,7 +205,9 @@ test("with one host's read hung, the selected change is usable and that host sta
       inbox: () => ({ smsunarto: read([selected]) }),
       // studio-mac answers from its last read; build-linux has never been read.
       hostChanges: ({ keys }) =>
-        Object.fromEntries(keys.map((id) => [id, id === "host-a" ? read([local]) : PENDING])),
+        Object.fromEntries(
+          keys.map((id) => [id, id === "host-a" ? hostRead([local]) : HOST_PENDING]),
+        ),
       changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail(selected)])),
       changeFiles: () => ({ ok: true as const, files: [file("src/a.ts")], more: false }),
     },
@@ -222,6 +229,159 @@ test("with one host's read hung, the selected change is usable and that host sta
   fireEvent.click(slot.getByRole("button", { name: "Stop" }));
   await waitFor(() => expect(slot.queryAllByTestId("sc-source-pending")).toHaveLength(0));
   expect(slot.getByText("Not reading build-linux")).toBeTruthy();
+});
+
+test("a slow checkout's footer line puts the state and age before a long folder name", async () => {
+  const local = row("scott/change-view", { hostId: "host-a", state: "local" });
+  const at = Date.now() - 180_000;
+  const path = "/Users/scott/git/verify-reports-pipeline-with-a-very-long-folder-name";
+  const slot = render({
+    hostChanges: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((id) => [
+          id,
+          id === "host-a"
+            ? {
+                ...hostRead([local]),
+                checkouts: [
+                  {
+                    path,
+                    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
+                    at,
+                  },
+                ],
+              }
+            : hostRead([]),
+        ]),
+      ),
+  });
+  await waitFor(() => expect(navRows(slot)).toEqual([local.key]));
+  const line = await slot.findByTestId("sc-source-problem");
+  expect(line.getAttribute("data-source")).toBe("host-a");
+  expect(line.textContent).toMatch(
+    /^studio-mac slow · read 3 min ago · verify-reports-pipeline-with-a-very-long-folder-name/,
+  );
+  expect(line.textContent).toContain("studio-mac took longer than 30 s to read verify-reports");
+  expect(line.textContent).not.toContain("offline");
+  expect(line.querySelector(".bg-warning")).not.toBeNull();
+});
+
+test("a slow checkout never read yet is still reading, not an error; a failure beside it is counted in its tone", async () => {
+  const slow = (path: string, at: number | null) => ({
+    path,
+    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
+    at,
+  });
+  const failed = {
+    path: "/w/broken",
+    problem: { kind: "failed" as const, site: "studio-mac", detail: "boom" },
+    at: null,
+  };
+  let checkouts: CheckoutProblem[] = [slow("/w/verify-cold", null)];
+  const slot = render({
+    hostChanges: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
+      ),
+  });
+  const line = await slot.findByTestId("sc-source-problem");
+  expect(line.textContent).toMatch(/^studio-mac slow · not read yet · verify-cold/);
+  expect(line.querySelector(".bg-destructive")).toBeNull();
+  checkouts = [slow("/w/verify-cold", Date.now() - 20_000), failed];
+  cleanup();
+  resetNavStores();
+  const mixed = render({
+    hostChanges: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
+      ),
+  });
+  // The failure shows without hovering, first, so a narrow nav cuts off the rest instead.
+  const both = await mixed.findByTestId("sc-source-problem");
+  expect(both.textContent).toMatch(/^studio-mac · 1 couldn't read, 1 slow\./);
+  expect(both.textContent).toContain("broken: Reading from studio-mac failed.");
+  expect(both.querySelector(".bg-destructive")).not.toBeNull();
+  // Under a minute old, slow shows no age rather than one that sounds fresh.
+  checkouts = [slow("/w/verify-cold", Date.now() - 20_000)];
+  cleanup();
+  resetNavStores();
+  const fresh = render({
+    hostChanges: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
+      ),
+  });
+  expect((await fresh.findByTestId("sc-source-problem")).textContent).toMatch(
+    /^studio-mac slow · verify-cold/,
+  );
+});
+
+test("a host's checkout line shows an age only when every checkout it counts has a read", async () => {
+  const slow = (path: string, at: number | null) => ({
+    path,
+    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
+    at,
+  });
+  const lineFor = async (checkouts: CheckoutProblem[]) => {
+    cleanup();
+    resetNavStores();
+    const slot = render({
+      hostChanges: ({ keys }) =>
+        Object.fromEntries(
+          keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
+        ),
+    });
+    return (await slot.findByTestId("sc-source-problem")).textContent ?? "";
+  };
+  const minutes = (count: number) => Date.now() - count * 60_000;
+  // Both read: the oldest read is the age.
+  expect(await lineFor([slow("/w/a", minutes(3)), slow("/w/b", minutes(5))])).toMatch(
+    /^studio-mac slow · read 5 min ago · 2 checkouts\./,
+  );
+  // One never read: no age would be true of it.
+  expect(await lineFor([slow("/w/a", minutes(3)), slow("/w/b", null)])).toMatch(
+    /^studio-mac slow · 2 checkouts\./,
+  );
+  // Every kind at once: the failure leads.
+  const failed = (path: string, at: number | null) => ({
+    path,
+    problem: { kind: "failed" as const, site: "studio-mac", detail: "boom" },
+    at,
+  });
+  const all = [slow("/w/a", minutes(3)), failed("/w/b", minutes(4)), failed("/w/c", null)];
+  expect(await lineFor(all)).toMatch(/^studio-mac · 1 couldn't read, 1 slow, 1 not refreshed\./);
+});
+
+test("Retry on a host's line reads that host again, and says so until the read ends", async () => {
+  const checkouts: CheckoutProblem[] = [
+    {
+      path: "/w/slow",
+      problem: { kind: "host-slow", host: "studio-mac", path: "/w/slow", seconds: 30 },
+      at: Date.now() - 60_000,
+    },
+  ];
+  const asked: unknown[] = [];
+  let finish = () => {};
+  const slot = render({
+    hostChanges: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
+      ),
+    retryHost: (input) => {
+      asked.push(input);
+      return new Promise((resolve) => {
+        finish = () => resolve({ ok: true as const });
+      });
+    },
+  });
+  const line = await slot.findByTestId("sc-source-problem");
+  fireEvent.click(within(line).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(asked).toEqual([{ hostId: "host-a" }]));
+  const busy = await within(line).findByRole("button", { name: "Retrying…" });
+  expect(busy.hasAttribute("disabled")).toBe(true);
+  expect(busy.getAttribute("aria-busy")).toBe("true");
+  finish();
+  await within(line).findByRole("button", { name: "Retry" });
 });
 
 test("a hostChanges call that never answers blocks neither the inbox rows nor the page", async () => {
@@ -433,7 +593,7 @@ test("filters count every source's rows once and show only their own", async () 
     // The same Change from a checkout counts once.
     hostChanges: ({ keys }) =>
       Object.fromEntries(
-        keys.map((id) => [id, read(id === "host-a" ? [{ ...both, hostId: "host-a" }] : [])]),
+        keys.map((id) => [id, hostRead(id === "host-a" ? [{ ...both, hostId: "host-a" }] : [])]),
       ),
   });
   await waitFor(() => expect(navRows(slot)).toHaveLength(3));
@@ -461,7 +621,9 @@ test("a stack groups its branches top first under one header", async () => {
       Object.fromEntries(
         keys.map((id) => [
           id,
-          read(id === "host-a" ? [stack("bottom", 1), stack("top", 3), stack("middle", 2)] : []),
+          hostRead(
+            id === "host-a" ? [stack("bottom", 1), stack("top", 3), stack("middle", 2)] : [],
+          ),
         ]),
       ),
   });

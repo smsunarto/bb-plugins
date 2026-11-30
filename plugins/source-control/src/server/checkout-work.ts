@@ -45,7 +45,7 @@ export function createCheckoutWork(deps: {
   store: Store;
   placements: Pick<Placements, "settle">;
   /** Reads the named checkout; every other reader of it is told through `checkoutRead`. */
-  local: Pick<LocalReads, "readCheckout" | "seen">;
+  local: Pick<LocalReads, "readWhenDue" | "seen">;
   /** Read the Change's pull request now. */
   readForge: (key: ChangeKey) => Effect.Effect<void>;
   invalidate: (tags: readonly string[]) => void;
@@ -135,7 +135,8 @@ export function createCheckoutWork(deps: {
       yield* Effect.ignore(deps.placements.settle(target.threadId));
     const placement = placementOf(target);
     if (placement) {
-      yield* deps.local.readCheckout(placement);
+      // Once a minute while the card shows; a checkout that stays slow waits out its back-off.
+      yield* deps.local.readWhenDue(placement);
       const { row } = work(target);
       if (row.state === "checkout" && row.key) yield* Effect.ignore(deps.readForge(row.key));
     }

@@ -5,11 +5,12 @@
  * without measuring anything.
  */
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
-import { describeProblem, readAgo } from "../../core/change.ts";
+import { describeProblem, folderName, readAgo, type Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   lineTone,
   parseReviewPath,
+  type CheckoutProblem,
   type Filter,
   type NavRow,
   type RepoShelf,
@@ -418,6 +419,84 @@ function Filters({ counts, variant }: { counts: Record<Filter, number>; variant:
 
 // ── Footer: sources still reading or in trouble ────────────────────────
 
+type ProblemLine = { problem: string; label: string; failed: boolean };
+
+/** "read 3 min ago" for the line's age, or nothing when it is under a minute and `quiet`. */
+function ageOf(at: number | null, now: number, quiet: boolean): string | null {
+  if (at === null || (quiet && now - at < 60_000)) return null;
+  return readAgo(at, now).toLowerCase();
+}
+
+/** One footer line: what is wrong first, then its age, then which checkout, so truncation drops the name last. */
+const line = (...parts: (string | null)[]) => parts.filter(Boolean).join(" · ");
+
+/** A source whose own read is in trouble: offline, or not refreshed since `at`. */
+function sourceProblemLine(
+  where: string,
+  problem: Problem,
+  at: number | null,
+  now: number,
+): ProblemLine {
+  const offline = problem.kind === "host-offline";
+  const label =
+    at === null && !offline
+      ? `Couldn't read ${where}`
+      : line(`${where} ${offline ? "offline" : "not refreshed"}`, ageOf(at, now, false));
+  return { problem: describeProblem(problem), label, failed: at === null };
+}
+
+/** How a checkout's problem reads in the footer. */
+type CheckoutState = "slow" | "not refreshed" | "couldn't read";
+/** Failures first: what a narrow nav cuts off is the end of the line. */
+const STATE_ORDER: readonly CheckoutState[] = ["couldn't read", "slow", "not refreshed"];
+
+function checkoutState(checkout: CheckoutProblem): CheckoutState {
+  if (checkout.problem.kind === "host-slow") return "slow";
+  return checkout.at === null ? "couldn't read" : "not refreshed";
+}
+
+/**
+ * A connected host whose problems are some checkouts' own, worded like the
+ * host's own line: `Dev PC slow · read 3 min ago · rampage-client`. Checkouts
+ * in different states are counted, `Dev PC · 1 slow, 1 couldn't read`, so a
+ * failure shows without hovering, in the failure's tone; the counts already
+ * say how many checkouts, and the line must fit the nav's width. The
+ * age shows only when every checkout named has a read; the full problems,
+ * each with its checkout, wait in the tooltip.
+ */
+function checkoutsProblemLine(
+  where: string,
+  checkouts: readonly CheckoutProblem[],
+  now: number,
+): ProblemLine {
+  const which =
+    checkouts.length === 1 ? folderName(checkouts[0]!.path) : `${checkouts.length} checkouts`;
+  const states = checkouts.map(checkoutState);
+  const kinds = STATE_ORDER.filter((state) => states.includes(state));
+  const failed = kinds.includes("couldn't read");
+  const read = checkouts.flatMap((each) => (each.at === null ? [] : [each.at]));
+  const at = read.length === checkouts.length ? Math.min(...read) : null;
+  const problem = checkouts
+    .map((each) =>
+      checkouts.length === 1
+        ? describeProblem(each.problem)
+        : `${folderName(each.path)}: ${describeProblem(each.problem)}`,
+    )
+    .join(" ");
+  if (kinds.length > 1) {
+    const counts = kinds.map(
+      (kind) => `${states.filter((state) => state === kind).length} ${kind}`,
+    );
+    return { problem, label: line(where, counts.join(", ")), failed };
+  }
+  const only = kinds[0]!;
+  if (only === "couldn't read")
+    return { problem, label: line(`Couldn't read ${where}`, which), failed };
+  const age =
+    at !== null ? ageOf(at, now, only === "slow") : read.length === 0 ? "not read yet" : null;
+  return { problem, label: line(`${where} ${only}`, age, which), failed };
+}
+
 function SourceLine({
   state,
   now,
@@ -455,18 +534,14 @@ function SourceLine({
         </li>
       </Item>
     );
-  const problem = state.problem ? describeProblem(state.problem) : "";
   // One line per source: the full problem waits in the tooltip, so two
   // sleeping hosts don't push three-line paragraphs over the list.
-  const offline = state.problem?.kind === "host-offline";
-  const stale = state.status === "stale" && state.at !== null;
-  const label = stale
-    ? `${where} ${offline ? "offline" : "not refreshed"} · ${readAgo(state.at!, now).toLowerCase()}`
-    : offline
-      ? `${where} offline`
-      : `Couldn't read ${where}`;
+  const { problem, label, failed } = state.problem
+    ? sourceProblemLine(where, state.problem, state.status === "stale" ? state.at : null, now)
+    : checkoutsProblemLine(where, state.checkouts, now);
   const retry = () =>
     state.kind === "host" ? sources.refetchHost(state.id) : sources.refetchAccount(state.id);
+  const retrying = state.kind === "host" && sources.retrying.has(state.id);
   return (
     <Item
       asChild
@@ -478,10 +553,7 @@ function SourceLine({
       <li>
         <span
           aria-hidden
-          className={cx(
-            "size-1.5 shrink-0 rounded-full",
-            state.status === "failed" ? "bg-destructive" : "bg-warning",
-          )}
+          className={cx("size-1.5 shrink-0 rounded-full", failed ? "bg-destructive" : "bg-warning")}
         />
         <span
           title={problem || undefined}
@@ -490,8 +562,15 @@ function SourceLine({
           {label}
           {problem ? <span className="sr-only">. {problem}</span> : null}
         </span>
-        <Button variant="link" size="sm" onClick={retry} className={TEXT_LINK}>
-          Retry
+        <Button
+          variant="link"
+          size="sm"
+          onClick={retry}
+          disabled={retrying}
+          aria-busy={retrying || undefined}
+          className={TEXT_LINK}
+        >
+          {retrying ? "Retrying…" : "Retry"}
         </Button>
       </li>
     </Item>

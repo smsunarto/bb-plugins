@@ -18,9 +18,8 @@ import type { HostFailure, ReadAs } from "../contract/host.ts";
 import type { Oplog } from "../core/oplog.ts";
 import type { BaseHistory } from "../core/history.ts";
 import {
-  callProblem,
+  callOnHost,
   failureProblem,
-  hostCall,
   message,
   named,
   offline,
@@ -144,16 +143,14 @@ export function createActions(deps: {
       const { placement } = where;
       if (!(yield* placements.connected(placement.hostId)))
         return { ok: false, problem: offline(placement) } as Read<T>;
-      const answer = yield* hostCall(deps.hostDeadlineMs, (options) =>
-        call(placement, options),
+      const answer = yield* callOnHost(
+        placement,
+        deps.hostDeadlineMs,
+        placements.connected,
+        (options) => call(placement, options),
       ).pipe(Effect.result);
-      if (answer._tag === "Failure") {
-        const stillConnected = yield* placements.connected(placement.hostId);
-        return {
-          ok: false,
-          problem: callProblem(placement, answer.failure, stillConnected),
-        } as Read<T>;
-      }
+      if (answer._tag === "Failure")
+        return { ok: false, problem: answer.failure.problem } as Read<T>;
       return (
         answer.success.ok
           ? { ok: true, value: answer.success.value }

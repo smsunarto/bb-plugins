@@ -47,6 +47,7 @@ import {
   filesResultSchema,
   pageSourcesSchema,
   reviewRevisionSchema,
+  hostRowsSchema,
   sourceRowsSchema,
 } from "../core/review.ts";
 import {
@@ -242,11 +243,17 @@ export const sourceControlContract = defineRpcContract({
       .strict(),
     tags: () => [PAGE_SOURCES_TAG],
   },
+  retryHost: {
+    experimental_description:
+      "Read every checkout on the host whose last read hit a problem again now, slow ones included, and resolve once the reads end. The list's Retry.",
+    input: z.object({ hostId: z.string().min(1).max(128) }).strict(),
+    output: z.object({ ok: z.literal(true) }).strict(),
+  },
   hostChanges: {
     experimental_description:
       "Each host's Changes, keyed by host id: the branches of every checkout the placement table has on it, as list rows from their last read. Read again while watched.",
     input: z.object({ keys: z.array(z.string().min(1).max(128)).min(1).max(50) }).strict(),
-    output: z.record(z.string(), sourceRowsSchema),
+    output: z.record(z.string(), hostRowsSchema),
     keyTags: (key: string) => [hostTag(key)],
   },
   changeDetail: {

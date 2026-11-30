@@ -7,6 +7,7 @@
  */
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
+  experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -16,7 +17,9 @@ import {
   filterOf,
   mergeChanges,
   type ChangeRow,
+  type CheckoutProblem,
   type Filter,
+  type HostRows,
   type NavRow,
   type PageSources,
   type SourceRows,
@@ -117,18 +120,25 @@ export type SourceState = {
   kind: "host" | "account";
   name: string;
   status: SourceStatus;
+  /** The source's own problem: an account's read, or a host bb reports disconnected. */
   problem: Problem | null;
+  /** A host's checkouts whose last read hit a problem; the rest of the host is current. */
+  checkouts: readonly CheckoutProblem[];
   at: number | null;
 };
 
 const NO_ROWS: readonly ChangeRow[] = Object.freeze([]);
+const NO_CHECKOUTS: readonly CheckoutProblem[] = Object.freeze([]);
 
-function statusOf(source: SourceRows | undefined): SourceStatus {
-  if (!source || (!source.read && !source.problem)) return "pending";
-  if (!source.read) return "failed";
-  return source.problem ? "stale" : "ready";
+/** Whether a source has rows, and whether its last read hit a problem. */
+function statusOf(read: { at: number } | null | undefined, troubled: boolean): SourceStatus {
+  if (!read && !troubled) return "pending";
+  if (!read) return "failed";
+  return troubled ? "stale" : "ready";
 }
-
+const accountStatus = (source: SourceRows | undefined) => statusOf(source?.read, !!source?.problem);
+const hostStatus = (source: HostRows | undefined) =>
+  statusOf(source?.read, !!source?.problem || (source?.checkouts.length ?? 0) > 0);
 /** The same array as last time when every element is the same: rows keep their identity. */
 function useSameArray<T>(next: readonly T[]): readonly T[] {
   const [kept, setKept] = useState(next);
@@ -146,6 +156,8 @@ export type ChangeSources = {
   /** Hosts the reader stopped, still known to the placement table. */
   stopped: readonly { hostId: string; name: string }[];
   rowSets: readonly (readonly ChangeRow[])[];
+  /** Hosts whose Retry is still reading. */
+  retrying: ReadonlySet<string>;
   refetchHost(hostId: string): void;
   refetchAccount(login: string): void;
 };
@@ -190,8 +202,9 @@ export function useChangeSources(): ChangeSources {
           id: login,
           kind: "account" as const,
           name: login,
-          status: statusOf(source),
+          status: accountStatus(source),
           problem: source?.problem ?? null,
+          checkouts: NO_CHECKOUTS,
           at: source?.read?.at ?? null,
         };
       }),
@@ -201,8 +214,9 @@ export function useChangeSources(): ChangeSources {
           id,
           kind: "host" as const,
           name: name.get(id) ?? id,
-          status: statusOf(source),
+          status: hostStatus(source),
           problem: source?.problem ?? null,
+          checkouts: source?.checkouts ?? NO_CHECKOUTS,
           at: source?.read?.at ?? null,
         };
       }),
@@ -212,15 +226,33 @@ export function useChangeSources(): ChangeSources {
     () => (hosts ?? []).filter((host) => stopped.has(host.hostId)),
     [hosts, stopped],
   );
+  const retryHost = useRpcMutation({ contract: sourceControlContract, method: "retryHost" });
   const refetchHosts = useRef(local.refetchKeys);
   const refetchInbox = useRef(inbox.refetchKeys);
+  const retryHostNow = useRef(retryHost.mutate);
+  const [retrying, setRetrying] = useState<ReadonlySet<string>>(NO_HOSTS);
   useLayoutEffect(() => {
     refetchHosts.current = local.refetchKeys;
     refetchInbox.current = inbox.refetchKeys;
+    retryHostNow.current = retryHost.mutate;
   });
   const refetch = useMemo(
     () => ({
-      refetchHost: (id: string) => void refetchHosts.current([id]),
+      // Retry reads the host's troubled checkouts on the host, then the rows again.
+      refetchHost: (id: string) => {
+        setRetrying((now) => new Set(now).add(id));
+        void retryHostNow
+          .current({ hostId: id })
+          .catch(() => undefined)
+          .finally(() => {
+            setRetrying((now) => {
+              const next = new Set(now);
+              next.delete(id);
+              return next;
+            });
+            void refetchHosts.current([id]);
+          });
+      },
       refetchAccount: (login: string) => void refetchInbox.current([login]),
     }),
     [],
@@ -231,6 +263,7 @@ export function useChangeSources(): ChangeSources {
     states,
     stopped: stoppedList,
     rowSets,
+    retrying,
     ...refetch,
   };
 }

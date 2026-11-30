@@ -18,7 +18,7 @@ import {
 import type { RangeAnswer, RangeRead } from "../contract/host.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import type { LocalReads } from "./local-read.ts";
-import { callProblem, failureProblem, hostCall, type HostCalls } from "./host-calls.ts";
+import { failureProblem, type HostCalls } from "./host-calls.ts";
 import { localMatch, moved } from "./review-change.ts";
 import type { PathChanges } from "./path-changes.ts";
 import type { Share } from "./shared.ts";
@@ -96,17 +96,24 @@ export function createRevisionReads(deps: {
         store.checkouts().find((each) => each.hostId === hostId && each.path === path) ??
         deps.paths.placementFor(key, revision.source);
       if (!placement) return yield* Effect.fail(moved("No thread has this checkout any more."));
-      const answer = yield* hostCall(deps.deadlineMs, (options) =>
-        deps.host.range(hostId, { path, base: revision.base, head: revision.head, read }, options),
-      ).pipe(
-        Effect.mapError((error) => callProblem(placement, error, true)),
-        // A host that missed its deadline is unreachable for the checkout's header too.
-        Effect.tapError((problem) =>
-          problem.kind === "host-offline"
-            ? deps.local.unreachable(placement, problem)
-            : Effect.void,
-        ),
-      );
+      const answer = yield* deps.local
+        .callHost(placement, deps.deadlineMs, (options) =>
+          deps.host.range(
+            hostId,
+            { path, base: revision.base, head: revision.head, read },
+            options,
+          ),
+        )
+        .pipe(
+          // A host that is gone, or too slow to answer, is so for the checkout's header
+          // too: the review moves to the forge's copy until the checkout reads again.
+          Effect.tapError((failure) =>
+            failure.problem.kind === "host-offline" || failure.problem.kind === "host-slow"
+              ? deps.local.unreachable(placement, failure)
+              : Effect.void,
+          ),
+          Effect.mapError((failure) => failure.problem),
+        );
       if (!answer.ok) return yield* Effect.fail(failureProblem(placement, answer.error));
       return answer.value as RangeAnswer;
     });

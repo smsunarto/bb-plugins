@@ -42,6 +42,7 @@ const files = instructionFiles(import.meta.url);
 /** Problems a later Retry can get past: the batch waits queued. Anything else failed it. */
 const TRANSIENT = new Set<Problem["kind"]>([
   "host-offline",
+  "host-slow",
   "auth",
   "rate-limited",
   "tool-missing",
