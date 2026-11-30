@@ -99,8 +99,9 @@ export function useRowDescribedBy(
 
 /**
  * Reads the minute clock itself, so a tick re-renders the ages, not the rows.
- * A phone lifts the age to the readback tier: on a settled row it is the only
- * signal left, and the desktop's ghost tint is too faint to read there.
+ * On a read row the age is the only signal left, so it reads at full muted
+ * tone on desktop (WCAG AA on the sidebar ground); a phone lifts it further,
+ * to the readback tier, for arm's length.
  */
 function AgeLabel({ at, isCompactViewport }: { at: number; isCompactViewport: boolean }) {
   const now = useMinuteClock();
@@ -108,7 +109,7 @@ function AgeLabel({ at, isCompactViewport }: { at: number; isCompactViewport: bo
     <span
       className={cn(
         "tabular-nums text-2xs",
-        isCompactViewport ? "text-readback-foreground" : "text-muted-foreground/40",
+        isCompactViewport ? "text-readback-foreground" : "text-muted-foreground",
       )}
     >
       {relativeTimeLabel(at, now)}

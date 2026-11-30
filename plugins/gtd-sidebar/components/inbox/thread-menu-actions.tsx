@@ -233,22 +233,29 @@ const SHEET_ICON_CLASS = "flex size-[20px] shrink-0 items-center justify-center"
  * The sheet's menu: one undivided list, without the actions in
  * `SHEET_HIDDEN_ACTION_KEYS`. It shows one choice list at a time in place of
  * the actions, with Back, as bb's own drawer does.
+ *
+ * `nearestLast` is for a sheet hung above its row: the list reads from the
+ * bottom, so the GTD moves sit next to the lifted row and a destructive
+ * Delete lands farthest from the thumb, as in a sheet below the row.
  */
 export function ThreadSheetMenu({
   thread,
   plan,
   requestRename,
   onClose,
+  nearestLast = false,
 }: {
   thread: PluginSidebarThread;
   plan: ThreadActionPlan;
   requestRename: () => void;
+  nearestLast?: boolean;
   /** Closes the sheet once an action or a choice has run. */
   onClose: () => void;
 }) {
   const rows = useThreadMenuGroups(thread, plan, requestRename)
     .flat()
     .filter((row) => !SHEET_HIDDEN_ACTION_KEYS.has(row.key));
+  const ordered = nearestLast ? [...rows].reverse() : rows;
   const { values } = useSettings();
   const haptics = values?.mobileHaptics === true;
   const [step, setStep] = useState<string | null>(null);
@@ -293,7 +300,7 @@ export function ThreadSheetMenu({
           )}
         </>
       ) : (
-        rows.map((row) => (
+        ordered.map((row) => (
           <SheetItem
             key={row.key}
             haptics={haptics}

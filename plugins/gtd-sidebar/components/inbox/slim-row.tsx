@@ -66,8 +66,15 @@ const SlimRowBody = memo(function SlimRowBody({
 }: SlimRowProps & {
   onSplitPointerDown?: (event: PointerEvent<HTMLElement>) => void;
 }) {
-  const rowState = useThreadRowState(thread, thread, isUnread);
-  const { title, rename, menuState, shortcut, statusId } = rowState;
+  const baseRowState = useThreadRowState(thread, thread, isUnread);
+  const { title, rename, menuState, shortcut, statusId, unreadId } = baseRowState;
+  // A snoozed row keeps its wake time in the slot even while unread, so the
+  // title carries the unread signal and the link names both.
+  const showsWake = shelf === "snoozed" && wakeAt !== null && shortcut === null;
+  const rowState =
+    showsWake && isUnread
+      ? { ...baseRowState, describedBy: `${statusId} ${unreadId}` }
+      : baseRowState;
   const restoreAction = findThreadAction(
     rowActionPlan(shelf, thread.id, false, command),
     shelf === "snoozed" ? "wake-now" : "unsettle",
@@ -84,7 +91,8 @@ const SlimRowBody = memo(function SlimRowBody({
     isCompactViewport ? "h-11" : "h-8 rounded-md",
   );
   const titleClassName = cn(
-    isCompactViewport ? "text-muted-foreground" : "text-muted-foreground/70",
+    "text-muted-foreground",
+    isUnread && "font-medium text-sidebar-foreground",
     isActive && "text-foreground",
   );
   const status = shortcut ? (
@@ -165,13 +173,10 @@ function SlimRowStatusLabel({
   isCompactViewport: boolean;
 }) {
   const now = useMinuteClock();
-  if (isUnread)
-    return <StatusOrTime thread={thread} isUnread isCompactViewport={isCompactViewport} />;
-  return shelf === "snoozed" && wakeAt !== null ? (
-    snoozeWakeLabel(wakeAt, now)
-  ) : (
-    <StatusOrTime thread={thread} isCompactViewport={isCompactViewport} />
-  );
+  // When the thread comes back outranks the unread dot: the bolder title
+  // already says it is unread.
+  if (shelf === "snoozed" && wakeAt !== null) return snoozeWakeLabel(wakeAt, now);
+  return <StatusOrTime thread={thread} isUnread={isUnread} isCompactViewport={isCompactViewport} />;
 }
 
 function SlimRowStatus({
@@ -192,8 +197,7 @@ function SlimRowStatus({
         className={cn(
           "gtd-slim-status-slot",
           STATUS_SLOT_CLASS,
-          "pointer-events-none relative tabular-nums text-2xs",
-          isCompactViewport ? "text-muted-foreground" : "text-muted-foreground/60",
+          "pointer-events-none relative tabular-nums text-2xs text-muted-foreground",
         )}
       >
         <span
@@ -235,9 +239,9 @@ function RestoreButton({
         action.execute();
       }}
       className={cn(
-        "pointer-events-auto rounded text-muted-foreground hover:text-foreground",
+        "pointer-events-auto rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         isCompactViewport
-          ? "relative z-[1] flex size-11 shrink-0 items-center justify-center hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          ? "relative z-[1] flex size-11 shrink-0 items-center justify-center hover:bg-sidebar-accent"
           : "gtd-restore-button absolute -right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center opacity-0 focus-visible:opacity-100 group-hover/slim:opacity-100",
       )}
     >

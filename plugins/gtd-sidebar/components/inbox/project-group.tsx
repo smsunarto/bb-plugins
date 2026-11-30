@@ -83,6 +83,9 @@ export function ProjectGroup({
     onPressChange: (target) => setTouchPressed(target !== null),
   });
   const hasReorderMenu = onMoveUp !== undefined || onMoveDown !== undefined;
+  // Snoozed and Settled hold threads the user put away: their headers carry
+  // no attention color and no quick New thread, which belongs on live work.
+  const parked = shelf === "snoozed" || shelf === "settled";
 
   const header = (
     <ProjectGroupHeader
@@ -90,7 +93,7 @@ export function ProjectGroup({
       measureIndex={measureIndex}
       name={name}
       families={families}
-      attention={attention}
+      attention={parked ? 0 : attention}
       expanded={expanded}
       isCompactViewport={isCompactViewport}
       useTouchSheet={useTouchSheet}
@@ -98,7 +101,7 @@ export function ProjectGroup({
       isDropOver={drop.isOver}
       hasReorderMenu={hasReorderMenu}
       onToggle={onToggle}
-      onNewThread={() => onNewThread(projectId)}
+      onNewThread={parked ? undefined : () => onNewThread(projectId)}
       onSortablePointerDown={(event) => sortable?.listeners?.onPointerDown?.(event)}
       longPressProps={longPress}
     />
@@ -149,7 +152,8 @@ interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   isDropOver: boolean;
   hasReorderMenu: boolean;
   onToggle: () => void;
-  onNewThread: () => void;
+  /** Absent on parked shelves, which draw no New thread button. */
+  onNewThread?: () => void;
   onSortablePointerDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
   longPressProps: ReturnType<typeof useIosLongPress<HTMLElement>>;
 }
@@ -367,7 +371,8 @@ function spokenCount(families: number, attention: number) {
 /**
  * The header's start button (New thread), reporting keyboard focus so the
  * header can hide its count. Omits the hover-only tooltip on coarse touch
- * pointers; fine pointers (wide or narrow) keep the tooltip.
+ * pointers; fine pointers (wide or narrow) keep the tooltip. Draws nothing
+ * without `onClick`, as on a parked shelf's header.
  */
 function HeaderButton({
   label,
@@ -381,9 +386,10 @@ function HeaderButton({
   icon: IconName;
   className: string;
   omitTooltip: boolean;
-  onClick: () => void;
+  onClick: (() => void) | undefined;
   onFocusVisibleChange: (focusVisible: boolean) => void;
 }) {
+  if (onClick === undefined) return null;
   const button = (
     <button
       type="button"

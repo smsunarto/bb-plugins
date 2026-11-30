@@ -20,6 +20,7 @@ import {
 } from "../lib/lifecycle";
 import { gtdSidebarRpcContract } from "../lib/rpc-contract";
 import { SNOOZE_TOAST_MS, SnoozeUndos } from "../lib/snooze-undos";
+import { focusRowWhenBack } from "../lib/row-focus";
 import { rosterFamilyIds } from "../lib/thread-family";
 import { useCommittedEvent } from "./use-committed-event";
 import { useOrderedWrites } from "./use-ordered-writes";
@@ -233,7 +234,10 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
         label: "Undo",
         onClick: () => {
           const canWake = undo.undo();
-          if (canWake) wake(threadId, { kind: "undo", canWake });
+          if (canWake === null) return;
+          wake(threadId, { kind: "undo", canWake });
+          // Sonner drops the toast that held focus; land on the row instead.
+          focusRowWhenBack(document, threadId);
         },
       },
     });

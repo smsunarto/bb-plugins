@@ -755,7 +755,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
   describe("unread activity in the status slot", () => {
     it.each([false, true])(
-      "shows unread dots on every shelf with mobile=%s and clears on read",
+      "shows unread dots with mobile=%s, keeps a snoozed row's wake time, and clears on read",
       (mobile) => {
         const unread = { isUnread: true, indicator: "unread-success" as const };
         const threads = [
@@ -767,13 +767,18 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         const host = { ...hostState(threads), lifecycle: lifecycle(["snoozed"]) };
         const view = mount(host, { isCompactViewport: mobile });
         expandParked(view.slot);
-        for (const id of ["finished", "snoozed", "settled"]) {
+        for (const id of ["finished", "settled"]) {
           const container = row(view.slot, id).parentElement!;
           const dot = statusGlyph(container, "unread-success");
           assert.ok(dot?.closest(".w-7"));
           // Said once: the slot's dot is the whole description.
           assert.equal(description(view.slot, id), "Unread response");
         }
+        // A snoozed row keeps saying when it wakes; the title and the note
+        // carry the unread state.
+        const snoozed = row(view.slot, "snoozed").parentElement!;
+        assert.equal(statusGlyph(snoozed, "unread-success"), null);
+        assert.match(description(view.slot, "snoozed"), /^\d+[mh] Unread response$/);
         assert.ok(statusGlyph(row(view.slot, "working").parentElement!, "runtime"));
         // The glyph takes the slot, so the note follows it.
         assert.equal(description(view.slot, "working"), "runtime Unread response");
@@ -792,7 +797,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it("lifts age labels to the readback tint on a phone, keeping desktop's ghost tint", () => {
+    it("lifts age labels to the readback tint on a phone and full muted on desktop", () => {
       // An hour clear of the bucket edge: the age reads a minute-quantized clock.
       const threeDaysAgo = Date.now() - 3 * 86_400_000 - 3_600_000;
       const threads = [
@@ -804,7 +809,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         fireEvent.click(view.slot.getByRole("button", { name: "Settled (1)" }));
         const result = ["card", "parked"].map((id) => {
           const age = within(row(view.slot, id).parentElement!).getByText("3d");
-          return ["text-readback-foreground", "text-muted-foreground/40"].filter((name) =>
+          return ["text-readback-foreground", "text-muted-foreground"].filter((name) =>
             age.classList.contains(name),
           );
         });
@@ -815,7 +820,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         [tints(true), tints(false)],
         [
           [["text-readback-foreground"], ["text-readback-foreground"]],
-          [["text-muted-foreground/40"], ["text-muted-foreground/40"]],
+          [["text-muted-foreground"], ["text-muted-foreground"]],
         ],
       );
     });
@@ -906,6 +911,29 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
   });
 
+  describe("load states", () => {
+    it("holds the list's shape with placeholder rows until the reads land", () => {
+      const host = hostState([thread("a")]);
+      const view = mount({ ...host, sidebar: { ...host.sidebar, status: "loading" } });
+      assert.ok(view.slot.getByRole("status", { name: "Loading threads" }));
+      assert.equal(view.slot.queryByRole("link", { name: "a" }), null);
+      view.update({ host });
+      assert.equal(view.slot.queryByRole("status", { name: "Loading threads" }), null);
+      assert.ok(view.slot.getByRole("link", { name: "a" }));
+    });
+
+    it("offers Retry on a failed roster read, and shows the rows once it loads", () => {
+      const host = hostState([thread("a")]);
+      const view = mount({ ...host, sidebar: { ...host.sidebar, status: "error" } });
+      assert.ok(view.slot.getByText("Couldn’t load threads."));
+      fireEvent.click(view.slot.getByRole("button", { name: "Retry" }));
+      // The list remounts and reads again; this host still fails.
+      assert.ok(view.slot.getByRole("button", { name: "Retry" }));
+      view.update({ host });
+      assert.ok(view.slot.getByRole("link", { name: "a" }));
+    });
+  });
+
   describe("row descriptions", () => {
     it.each([false, true])(
       "describe each row by its status, age or wake time, mobile=%s",
@@ -931,7 +959,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         // The snoozed row says its wake time, not the "Wake now" button beside it.
         assert.deepEqual(
           ["asks", "quiet", "snoozed", "settled"].map((id) => description(view.slot, id)),
-          ["waiting-for-input", "3d", "4d", "3d"],
+          ["waiting-for-input", "3d", "3d", "3d"],
         );
         assert.deepEqual(
           ["snoozed", "settled", "asks"].map((id) =>
@@ -3003,7 +3031,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
             "text-sidebar-accent-foreground",
           ],
         ],
-        ["child", ["flex-1", "gtd-thread-title", "min-w-0", "text-muted-foreground/70"]],
+        ["child", ["flex-1", "gtd-thread-title", "min-w-0", "text-muted-foreground"]],
       ] as const) {
         const title = typography(titleOf(id));
         assert.deepEqual(title, [...expected].sort());

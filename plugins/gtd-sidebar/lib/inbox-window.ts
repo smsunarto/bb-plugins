@@ -208,7 +208,7 @@ export function estimateInboxItemSize(
   const compactTarget = isCoarsePointer ? 44 : 40;
   switch (item.kind) {
     case "shelf":
-      return isCompactViewport ? 40 : 24;
+      return isCompactViewport ? 44 : 24;
     case "group":
       return (isCompactViewport ? compactTarget : 32) + gap;
     case "row": {

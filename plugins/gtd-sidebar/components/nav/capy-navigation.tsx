@@ -36,7 +36,7 @@ const ROW_CLASS = cn(
   "text-left text-[13px] leading-none font-medium tracking-[-0.01em] text-sidebar-foreground",
   "outline-none select-none transition-colors duration-100",
   "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-  "focus-visible:ring-1 focus-visible:ring-sidebar-ring focus-visible:ring-inset",
+  "focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset",
   "disabled:cursor-default disabled:opacity-50",
   "aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-accent-foreground",
 );

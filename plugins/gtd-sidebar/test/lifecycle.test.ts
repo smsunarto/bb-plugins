@@ -131,7 +131,17 @@ describe("snoozeWakeLabel", () => {
 
   it("switches to hours and days", () => {
     assert.equal(snoozeWakeLabel(1_000 + 2 * 3_600_000, 1_000), "2h");
-    assert.equal(snoozeWakeLabel(1_000 + 50 * 3_600_000, 1_000), "3d");
+    assert.equal(snoozeWakeLabel(1_000 + 50 * 3_600_000, 1_000), "2d");
+    assert.equal(snoozeWakeLabel(1_000 + 60 * 3_600_000, 1_000), "2d");
+    assert.equal(snoozeWakeLabel(1_000 + 73 * 3_600_000, 1_000), "3d");
+  });
+
+  it("keeps hours under two days, so a tomorrow-morning snooze never reads 2d", () => {
+    // Snoozed at 01:00 for tomorrow 09:00: 32 hours out.
+    const now = new Date(2026, 10, 30, 1, 0).getTime();
+    const wake = snoozeUntilTomorrow(new Date(now));
+    assert.equal(snoozeWakeLabel(wake, now), "32h");
+    assert.equal(snoozeWakeLabel(1_000 + 47.5 * 3_600_000, 1_000), "48h");
   });
 
   it("reads 'now' once the wake time has passed", () => {

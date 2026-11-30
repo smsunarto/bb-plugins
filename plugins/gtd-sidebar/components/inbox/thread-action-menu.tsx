@@ -168,6 +168,7 @@ export function ThreadActionSheet({
                   plan={target.plan}
                   requestRename={() => rename.startEditingFromMenu(close)}
                   onClose={close}
+                  nearestLast={side === "above"}
                 />
               </div>
             </div>

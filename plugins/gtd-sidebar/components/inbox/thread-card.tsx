@@ -329,7 +329,8 @@ function ThreadTitle({
   mobile: boolean;
 }) {
   // A read child sits at the slim-row tone so it reads as secondary to its
-  // parent; unread children keep full color and weight so attention pops.
+  // parent. An unread title is a step brighter as well as heavier, so unread
+  // and read differ by more than a weight.
   const muted = isChild && !isActive && !isUnread;
   // The editor takes the title's own classes, so a rename keeps its size,
   // weight and tone in every row state.
@@ -339,10 +340,10 @@ function ThreadTitle({
     isActive
       ? "text-sidebar-accent-foreground"
       : muted
-        ? mobile
-          ? "text-muted-foreground"
-          : "text-muted-foreground/70"
-        : "text-sidebar-foreground",
+        ? "text-muted-foreground"
+        : isUnread
+          ? "text-foreground"
+          : "text-sidebar-foreground",
     isUnread && "font-medium",
   );
   if (editor !== null) {
@@ -387,7 +388,7 @@ function MobileThreadSummary({
       {metadata}
       <span className="gtd-rest-signals flex shrink-0 items-center gap-1">
         <NeedsYouCount count={needsYou} />
-        <ActivityCounts activity={activity} isCompactViewport />
+        <ActivityCounts activity={activity} />
         <span id={statusId} className={STATUS_SLOT_CLASS}>
           <StatusOrTime thread={thread} isUnread={isUnread} shortcut={shortcut} isCompactViewport />
         </span>
@@ -431,7 +432,7 @@ function DesktopThreadSummary({
       {metadata}
       <span className="gtd-rest-signals flex shrink-0 items-center gap-1">
         <NeedsYouCount count={needsYou} />
-        <ActivityCounts activity={activity} isCompactViewport={false} />
+        <ActivityCounts activity={activity} />
         <span id={statusId} className={STATUS_SLOT_CLASS}>
           <StatusOrTime thread={thread} isUnread={isUnread} shortcut={shortcut} />
         </span>
@@ -494,7 +495,7 @@ function ParkButton({
             event.stopPropagation();
             if (!disabled && event.detail === 0) onActivate();
           }}
-          className="flex size-6 items-center justify-center rounded text-muted-foreground hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-35 aria-disabled:hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="flex size-6 items-center justify-center rounded text-muted-foreground hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-35 aria-disabled:hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Icon name={icon} className="size-3.5" />
         </button>
@@ -506,28 +507,14 @@ function ParkButton({
   );
 }
 
-function ActivityCounts({
-  activity,
-  isCompactViewport,
-}: {
-  activity: PluginSidebarThread["activity"];
-  isCompactViewport: boolean;
-}) {
+function ActivityCounts({ activity }: { activity: PluginSidebarThread["activity"] }) {
   return (
     <>
       {activity.workflows > 0 ? (
-        <ActivityCount
-          label="workflows"
-          count={activity.workflows}
-          isCompactViewport={isCompactViewport}
-        />
+        <ActivityCount label="workflows" count={activity.workflows} />
       ) : null}
       {activity.backgroundAgents > 0 ? (
-        <ActivityCount
-          label="background agents"
-          count={activity.backgroundAgents}
-          isCompactViewport={isCompactViewport}
-        />
+        <ActivityCount label="background agents" count={activity.backgroundAgents} />
       ) : null}
     </>
   );
@@ -550,22 +537,11 @@ export function NeedsYouCount({ count }: { count: number }) {
   );
 }
 
-function ActivityCount({
-  label,
-  count,
-  isCompactViewport,
-}: {
-  label: string;
-  count: number;
-  isCompactViewport: boolean;
-}) {
+function ActivityCount({ label, count }: { label: string; count: number }) {
   return (
     <span
       aria-label={`${count} ${label}`}
-      className={cn(
-        "shrink-0 rounded bg-muted px-1 font-mono text-2xs",
-        isCompactViewport ? "text-muted-foreground" : "text-muted-foreground/70",
-      )}
+      className="shrink-0 rounded bg-muted px-1 font-mono text-2xs text-muted-foreground"
     >
       {count}
     </span>
