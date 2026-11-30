@@ -453,6 +453,45 @@ export function parseStoredShipSummary(
   }
 }
 
+/** The fields of a stored snapshot that `buildSourceControlLink` reads. */
+const shipLinkSourceSchema = shipSummarySchema.pick({
+  path: true,
+  head: true,
+  targetBranch: true,
+  pr: true,
+  repo: true,
+  sourceControlKey: true,
+});
+export type ShipLinkSource = z.infer<typeof shipLinkSourceSchema>;
+
+/**
+ * Parse only the link fields of a stored `asks.ship_data` snapshot at
+ * `expectedHead` (lowercase full sha); null when absent, invalid, or for
+ * another head. Cheaper than `parseStoredShipSummary` for a read that needs
+ * only where the change is reviewed.
+ */
+export function parseStoredShipLinkSource(
+  raw: string | null,
+  expectedHead: string,
+): ShipLinkSource | null {
+  if (raw === null) return null;
+  try {
+    const stored = JSON.parse(raw) as Record<string, unknown> | null;
+    if (stored === null || typeof stored !== "object") return null;
+    const parsed = shipLinkSourceSchema.safeParse({
+      path: stored.path,
+      head: stored.head,
+      targetBranch: stored.targetBranch,
+      pr: stored.pr,
+      repo: stored.repo,
+      sourceControlKey: stored.sourceControlKey,
+    });
+    return parsed.success && parsed.data.head === expectedHead ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 // ── GitHub provider (strictly remote via `gh`, never local crew git) ───
 
 const ghRepoSchema = z.object({
@@ -1353,9 +1392,10 @@ export function createShipService(provider: ShipDataProvider) {
       diffAvailable: true,
       ...(sourceControlKey === null ? {} : { sourceControlKey }),
     };
-    deps.store.setAskShipData(ask.id, JSON.stringify(summary));
     // The banner's waiting-on-ship row reads its link from this snapshot.
-    deps.bb.rpc.experimental_invalidate([activeTasksTag(captain.threadId)]);
+    if (deps.store.setAskShipData(ask.id, JSON.stringify(summary))) {
+      deps.bb.rpc.experimental_invalidate([activeTasksTag(captain.threadId)]);
+    }
     return summary;
   }
 

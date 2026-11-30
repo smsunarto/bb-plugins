@@ -853,7 +853,7 @@ describe("activeTasks banner read", () => {
   });
 
   test("a ready task carries the link to its change from the newest ship ask at its reviewed head", async () => {
-    const { host, captainId, rpc, tasks, own } = await overviewHost();
+    const { host, captainId, as, rpc, tasks, own } = await overviewHost();
     const HEAD = "a".repeat(40);
     const OLD = "b".repeat(40);
     const reviewed = (head: string | null) => ({
@@ -936,9 +936,25 @@ describe("activeTasks banner read", () => {
     // Not ready: no link even with a ship ask on record.
     own("BBPLUGINS-6", { status: "in_progress" });
     shipAsk(captainId, "BBPLUGINS-6", HEAD, snapshot(HEAD, pr(44, "scott/six")));
-    // A review written without `--ship` may name a short head: the newest ship ask answers.
+    // A review with a short or no head names no change: no link, never an ask at another head.
     own("BBPLUGINS-7", { status: "in_review", ...reviewed("abc1234") });
     shipAsk(captainId, "BBPLUGINS-7", HEAD, snapshot(HEAD, pr(45, "scott/seven")));
+    own("BBPLUGINS-8", { status: "in_review", ...reviewed(null) });
+    shipAsk(captainId, "BBPLUGINS-8", HEAD, snapshot(HEAD, pr(46, "scott/eight")));
+    // A superseded ask is skipped for the newest one still standing at the head.
+    own("BBPLUGINS-9", { status: "in_review", ...reviewed(HEAD) });
+    shipAsk(captainId, "BBPLUGINS-9", HEAD, snapshot(HEAD, pr(47, "scott/nine-kept")));
+    const superseded = shipAsk(
+      captainId,
+      "BBPLUGINS-9",
+      HEAD,
+      snapshot(HEAD, pr(48, "scott/nine")),
+    );
+    host.server.store.answerAsk(superseded.id, "Superseded", "captain", askedAt);
+    // Ready, but its crew is still working: not waiting on ship, so no link.
+    own("BBPLUGINS-10", { status: "in_review", ...reviewed(HEAD) });
+    shipAsk(captainId, "BBPLUGINS-10", HEAD, snapshot(HEAD, pr(49, "scott/ten")));
+    host.updateThread(await dispatch(as, "BBPLUGINS-10"), { status: "active" });
 
     const listing = (await rpc("activeTasks", { captainId })) as {
       tasks: (Listing["tasks"][number] & { sourceControl?: unknown })[];
@@ -955,11 +971,12 @@ describe("activeTasks banner read", () => {
       href: `https://github.com/smsunarto/bb-plugins/compare/main...${HEAD}`,
       label: "main...aaaaaaa",
     });
-    for (const key of ["BBPLUGINS-3", "BBPLUGINS-4", "BBPLUGINS-5", "BBPLUGINS-6"]) {
+    expect(byKey.get("BBPLUGINS-9")?.sourceControl).toMatchObject({ label: "PR #47" });
+    expect(byKey.get("BBPLUGINS-10")?.crew?.state).toBe("working");
+    for (const key of [3, 4, 5, 6, 7, 8, 10].map((n) => `BBPLUGINS-${n}`)) {
       expect(byKey.get(key)).toBeDefined();
       expect(byKey.get(key)).not.toHaveProperty("sourceControl");
     }
-    expect(byKey.get("BBPLUGINS-7")?.sourceControl).toMatchObject({ label: "PR #45" });
 
     // The Overview's tasks read keeps its rows as they were.
     for (const task of (await tasks()).tasks) expect(task).not.toHaveProperty("sourceControl");

@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { activeTasksTag } from "../contract/rpc.ts";
 import { isShipCaution, type ShipChecks, type ShipPullRequest } from "../contract/ship.ts";
 import {
   briefRemoteSaysDirectShip,
@@ -895,6 +896,60 @@ describe("fail-closed verdict --ship classification", () => {
     })) as { summary: unknown; unavailableReason: string | null };
     expect(unknownRes.summary).toBeNull();
     expect(host.server.store.ask(legacyUnknownAsk.id)?.shipData).toBeNull();
+  });
+
+  test("a legacy backfill refreshes the banner's active tasks only when it stored a snapshot", async () => {
+    const head = "e".repeat(40);
+    const host = await captainHost({
+      shipData: makeProvider({
+        readPullRequest: async (_repo, num) =>
+          num === 286
+            ? {
+                number: 286,
+                title: "Legacy PR",
+                url: "https://github.com/smsunarto/bb-plugins/pull/286",
+                state: "open",
+                baseBranch: "main",
+                headSha: head,
+              }
+            : null,
+      }),
+    });
+    const captainId = await newCaptain(host);
+    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
+    host.addTask("BBPLUGINS-52", { title: "Legacy PR task" });
+    host.addTask("BBPLUGINS-53", { title: "Unreadable snapshot task" });
+    const legacy = (taskKey: string, shipData: string | null) =>
+      host.server.store.openAsk({
+        captainId,
+        kind: "ship",
+        taskKey,
+        head,
+        verdict: "passed",
+        shipPath: null,
+        shipData,
+        text: `Merge ${taskKey}: Legacy`,
+        detail: `Review passed at ${head}. Merges PR #286 into main.`,
+        options: ["Merge", "Hold"],
+        askedAt: host.now(),
+      });
+    const refreshed = () =>
+      host.harness.inspection.experimental_rpcInvalidations
+        .flat()
+        .filter((tag) => tag === activeTasksTag(captainId)).length;
+
+    const stored = legacy("BBPLUGINS-52", null);
+    const before = refreshed();
+    await host.callRpc("shipReview", { captainId, askId: stored.id });
+    expect(host.server.store.ask(stored.id)?.shipData).not.toBeNull();
+    expect(refreshed()).toBe(before + 1);
+
+    // An unreadable stored snapshot is backfilled, but the guarded write changes nothing.
+    const unreadable = legacy("BBPLUGINS-53", "{}");
+    const beforeUnreadable = refreshed();
+    await host.callRpc("shipReview", { captainId, askId: unreadable.id });
+    expect(host.server.store.ask(unreadable.id)?.shipData).toBe("{}");
+    expect(refreshed()).toBe(beforeUnreadable);
   });
 
   test("fork owned by smsunarto ships by PR to parent and refuses without an open PR", async () => {

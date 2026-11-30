@@ -1,7 +1,12 @@
 import { createHash, type Hash } from "node:crypto";
 import { type Dirent, lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { type CaptainTaskItem, DRIVE_EXCERPT_BYTES, type DriveFileItem } from "../contract/rpc.ts";
+import {
+  type CaptainTaskItem,
+  DRIVE_EXCERPT_BYTES,
+  type DriveFileItem,
+  isWaitingOnShip,
+} from "../contract/rpc.ts";
 import { buildSourceControlLink, FULL_SHA_RE } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { ensureStorageRoot } from "./commands/deps.ts";
@@ -10,7 +15,7 @@ import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { OwnerBackfill, OwnersState } from "./owners.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
-import { parseStoredShipSummary } from "./ship-data.ts";
+import { parseStoredShipLinkSource } from "./ship-data.ts";
 import { ACTIVE_STATUSES } from "./tasks-client.ts";
 import { isStaleTrackerCursor, type TrackerFieldValue, type TrackerTask } from "./tracker.ts";
 
@@ -141,10 +146,7 @@ async function readCaptainTasks(
     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
   const shown = ranked.slice(0, TASKS_SHOWN);
   return {
-    tasks:
-      scope === "active"
-        ? shown.map((task) => withSourceControl(deps, captainId, task, readyReviews))
-        : shown,
+    tasks: scope === "active" ? withSourceControl(deps, captainId, shown, readyReviews) : shown,
     total: ranked.length,
     truncated: read.truncated,
     crewError: joined.error,
@@ -154,29 +156,33 @@ async function readCaptainTasks(
 }
 
 /**
- * A ready task with the link to its change, built as the ship ask's links
- * card builds it from the newest ship ask at the passed review's head.
- * Unchanged when the task is not ready or no link resolves.
+ * The rows waiting on ship with the link to their change, built as the ship
+ * ask's links card builds it, from each task's newest ship ask at its passed
+ * review's full head; one store read for the whole list. A row without a full
+ * review head, or with no ship ask at that head, keeps opening its task.
  */
 function withSourceControl(
   deps: Pick<CommandDeps, "store">,
   captainId: string,
-  task: CaptainTaskItem,
+  tasks: CaptainTaskItem[],
   readyReviews: ReadonlyMap<string, TrackerFieldValue>,
-): CaptainTaskItem {
-  const review = readyReviews.get(task.key);
-  if (review === undefined) return task;
-  // A review recorded without `--ship` may name a short or no head: then the newest ship ask.
-  const head = review.head?.toLowerCase() ?? null;
-  const ask = deps.store.latestShipAsk(
-    captainId,
-    task.key,
-    head !== null && FULL_SHA_RE.test(head) ? head : null,
-  );
-  if (ask === null) return task;
-  const summary = parseStoredShipSummary(ask.shipData, ask.head);
-  const sourceControl = buildSourceControlLink(summary);
-  return sourceControl === null ? task : { ...task, sourceControl };
+): CaptainTaskItem[] {
+  const heads = new Map<string, string>();
+  for (const task of tasks) {
+    const head = readyReviews.get(task.key)?.head?.toLowerCase() ?? null;
+    if (isWaitingOnShip(task) && head !== null && FULL_SHA_RE.test(head)) {
+      heads.set(task.key, head);
+    }
+  }
+  const snapshots = deps.store.shipSnapshotsAt(captainId, heads);
+  if (snapshots.size === 0) return tasks;
+  return tasks.map((task) => {
+    const head = heads.get(task.key);
+    if (head === undefined || !snapshots.has(task.key)) return task;
+    const source = parseStoredShipLinkSource(snapshots.get(task.key) ?? null, head);
+    const sourceControl = buildSourceControlLink(source);
+    return sourceControl === null ? task : { ...task, sourceControl };
+  });
 }
 
 /** The tasks of a read the Captain owns, in the read's order. */

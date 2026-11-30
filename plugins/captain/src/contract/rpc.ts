@@ -710,6 +710,15 @@ export type AdoptInput = z.infer<typeof adoptInputSchema>;
 export type AdoptResult = z.infer<typeof adoptResultSchema>;
 export type ChangeRef = z.infer<typeof changeRef>;
 export type CaptainTaskItem = z.infer<typeof captainTask>;
+
+/**
+ * A ready task whose crew, if any, sits idle: only shipping is left. The
+ * banner labels it "Waiting on ship" and opens its change; the server looks
+ * up `sourceControl` only for these rows.
+ */
+export function isWaitingOnShip(task: Pick<CaptainTaskItem, "ready" | "crew">): boolean {
+  return task.ready && (task.crew === null || task.crew.state === "idle");
+}
 export type CrewRosterMember = z.infer<typeof crewRosterMemberSchema>;
 export type CrewRoster = z.infer<typeof crewRosterSchema>;
 export type DriveFileItem = z.infer<typeof driveFile>;

@@ -1,5 +1,5 @@
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
-import type { ShipPath } from "../../contract/ship.ts";
+import { SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
 import type { ShipVerdict } from "../roles.ts";
 import type { Database } from "./migrations.ts";
 
@@ -211,19 +211,33 @@ export function asksTables(db: Database) {
       return row === undefined ? null : toAsk(row);
     },
     /**
-     * This Captain's newest ship ask on a task, answered or not; with `head`
-     * (a lowercase full sha) only one covering that commit, so a ready task
-     * never points at a change an older review round pinned.
+     * For each task, the snapshot (`ship_data`, maybe null) of this Captain's
+     * newest ship ask at that task's lowercase full-sha head, answered or not
+     * but never superseded, so a ready task never points at a change an older
+     * review round pinned. One read for every task; tasks with none are absent.
      */
-    latestShipAsk(captainId: string, taskKey: string, head: string | null): Ask | null {
-      const row = db
-        .prepare<[string, string, string | null, string | null], AskRecord>(
-          `SELECT * FROM asks
-           WHERE captain_id = ? AND kind = 'ship' AND task_key = ? AND (? IS NULL OR lower(head) = ?)
-           ORDER BY asked_at DESC, rowid DESC LIMIT 1`,
+    shipSnapshotsAt(
+      captainId: string,
+      heads: ReadonlyMap<string, string>,
+    ): Map<string, string | null> {
+      const found = new Map<string, string | null>();
+      if (heads.size === 0) return found;
+      const keys = [...heads.keys()];
+      const rows = db
+        .prepare<string[], { task_key: string; head: string | null; ship_data: string | null }>(
+          `SELECT task_key, head, ship_data FROM asks
+           WHERE captain_id = ? AND kind = 'ship' AND (answer IS NULL OR answer <> ?)
+             AND task_key IN (${keys.map(() => "?").join(", ")})
+           ORDER BY asked_at DESC, rowid DESC`,
         )
-        .get(captainId, taskKey, head, head);
-      return row === undefined ? null : toAsk(row);
+        .all(captainId, SUPERSEDED_ANSWER, ...keys);
+      for (const row of rows) {
+        if (found.has(row.task_key) || row.head?.toLowerCase() !== heads.get(row.task_key)) {
+          continue;
+        }
+        found.set(row.task_key, row.ship_data);
+      }
+      return found;
     },
     /** Insert an ask under the next short id, `a1`, `a2`, …. */
     openAsk(
@@ -272,11 +286,12 @@ export function asksTables(db: Database) {
         return toAsk(selectAsk.get(id) as AskRecord);
       })();
     },
-    /** Persist a captured ship-review snapshot for a ship ask if none is stored yet. */
-    setAskShipData(id: string, shipData: string): void {
-      db.prepare("UPDATE asks SET ship_data = ? WHERE id = ? AND ship_data IS NULL").run(
-        shipData,
-        id,
+    /** Persist a captured ship-review snapshot for a ship ask if none is stored yet; true when it wrote. */
+    setAskShipData(id: string, shipData: string): boolean {
+      return (
+        db
+          .prepare("UPDATE asks SET ship_data = ? WHERE id = ? AND ship_data IS NULL")
+          .run(shipData, id).changes > 0
       );
     },
     /**

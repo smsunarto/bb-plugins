@@ -1,7 +1,8 @@
 import { surface } from "@bb-plugins/ui/surface";
 import { experimental_Icon as Icon, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { RefCallback } from "react";
-import type { CaptainTaskItem, CrewState } from "../contract/rpc.ts";
+import { type CaptainTaskItem, type CrewState, isWaitingOnShip } from "../contract/rpc.ts";
+import { isGithubCompareUrl, sourceControlLinkTitle } from "../contract/ship.ts";
 import { TAP } from "./banner-tokens.ts";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Item } from "@bb-plugins/ui/item";
@@ -79,21 +80,15 @@ export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
   return { label: "In progress", tone: "muted" };
 }
 
-/** A ready task whose crew, if any, sits idle: only shipping is left. */
-export function isWaitingOnShip(task: CaptainTaskItem): boolean {
-  return task.ready && (task.crew === null || task.crew.state === "idle");
-}
-
 /** Route to a task in the Tasks plugin. */
 export function taskUrl(key: string): string {
   return `/plugins/scott-tasks/tasks/task/${encodeURIComponent(key)}`;
 }
 
-function bannerCrewIcon(crew: NonNullable<CaptainTaskItem["crew"]>, ready: boolean) {
-  const readyIdle = crew.state === "idle" && ready;
+function bannerCrewIcon(crew: NonNullable<CaptainTaskItem["crew"]>, waitingOnShip: boolean) {
   return {
-    name: readyIdle ? "GitMerge" : CREW_GLYPH[crew.state].icon,
-    showOnMobile: crew.state === "errored" || crew.state === "needs-input" || readyIdle,
+    name: waitingOnShip ? "GitMerge" : CREW_GLYPH[crew.state].icon,
+    showOnMobile: crew.state === "errored" || crew.state === "needs-input" || waitingOnShip,
   };
 }
 
@@ -113,17 +108,16 @@ function BannerTaskRow({
   const state = formatActiveTaskState(task);
   const toneClass = ACTIVE_TONE_CLASS[state.tone];
   const tooltip = `${task.key} ${task.title}\n${state.label}`;
-  const icon = crew === null ? null : bannerCrewIcon(crew, task.ready);
+  const waitingOnShip = isWaitingOnShip(task);
+  const icon = crew === null ? null : bannerCrewIcon(crew, waitingOnShip);
   // A task waiting on ship opens its change, as the ship ask's links card does.
-  const change = isWaitingOnShip(task) ? (task.sourceControl ?? null) : null;
-  const RowLink = change === null ? "a" : UrlLink;
+  // One element either way, so a focused row keeps focus when its link arrives.
+  const change = waitingOnShip ? (task.sourceControl ?? null) : null;
   const opens =
-    change === null
-      ? ""
-      : `\nOpen ${change.label} ${change.kind === "change" ? "in Source Control" : "on GitHub"}`;
+    change === null ? "" : `\n${sourceControlLinkTitle(change, !isGithubCompareUrl(change.href))}`;
   return (
     <li ref={rowRef} className={cn("flex min-w-0 items-center", divider && surface.divider)}>
-      <RowLink
+      <UrlLink
         href={change?.href ?? taskUrl(task.key)}
         title={`${tooltip}${opens}`}
         className={cn(
@@ -147,7 +141,7 @@ function BannerTaskRow({
             {state.label}
           </span>
         ) : null}
-      </RowLink>
+      </UrlLink>
       {crew === null || icon === null ? null : (
         <CompactButton
           type="button"
