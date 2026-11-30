@@ -35,6 +35,7 @@ const BB_LIGHT = `:root {
   --destructive: oklch(0.45 0.19 25.8625);
   --destructive-text: oklch(0.45 0.19 25.8625);
   --input: color-mix(in oklch, var(--ink) 29.5%, var(--canvas));
+  --ring: var(--primary);
   --surface-destructive: color-mix(in oklab, var(--destructive) 6%, transparent);
 }`;
 const BB_DARK = `${BB_LIGHT}
@@ -224,6 +225,24 @@ const cases: Case[] = [
     node: createElement(Button, { variant: "link", className: "text-destructive" }, "Remove"),
     ink: true,
   },
+  // genui Treemap's breadcrumb: a truncating inline link 4px from its
+  // separator, in a row that clips. Its press must reach neither the
+  // separator nor past the row's edge.
+  {
+    id: "link-in-breadcrumb",
+    node: createElement(
+      Button,
+      {
+        variant: "link",
+        size: "sm",
+        className: "h-auto truncate p-0 text-inherit-size font-normal text-muted-foreground",
+      },
+      "src",
+    ),
+    wrap: (html) =>
+      `<h3 style="margin: 0; font-size: 15px; line-height: 24px; font-weight: 600"><ol style="display: flex; align-items: baseline; column-gap: 4px; margin: 0; padding: 0; list-style: none; overflow: hidden; color: var(--muted-foreground)"><li style="display: inline-flex; align-items: center; min-width: 0">${html}</li><li aria-hidden="true" style="font-weight: 400">›</li><li class="truncate" style="color: var(--foreground)">components</li></ol></h3>`,
+    ink: true,
+  },
   {
     id: "link-in-popover",
     node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "More"),
@@ -258,6 +277,10 @@ function fixture(theme: Theme) {
       .text-muted-foreground { color: var(--muted-foreground); }
       .text-destructive { color: var(--destructive); }
       .border-input { border-color: var(--input); }
+      .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .font-normal { font-weight: 400; }
+      /* Treemap's text-[length:inherit]. */
+      .text-inherit-size { font-size: inherit; }
     }
   </style>
   <style>${themes[theme].css}</style>
@@ -329,10 +352,6 @@ type Delta = { changed: number; lighter: number };
 type Measure = {
   inside: { fromRest: Delta; fromHover: Delta };
   outside: { fromRest: Delta; fromHover: Delta };
-  /** The commonest colour inside the pressed box, away from its edge and corners. */
-  pressGround: [number, number, number];
-  /** The commonest colour in the ring around the pressed box. */
-  pressRing: [number, number, number];
   /** WCAG contrast between the ground and the furthest ink inside the box,
    * away from its edge and corners, where the page and any spill can't count. */
   contrast: { rest: number; press: number };
@@ -437,8 +456,6 @@ function measure(page: Page, press: Shot, rest: Shot, hover: Shot): Promise<Meas
       return {
         inside: { fromRest: delta(pi, ri, inside), fromHover: delta(pi, hi, inside) },
         outside: { fromRest: delta(pi, ri, outside), fromHover: delta(pi, hi, outside) },
-        pressGround: mode(pi, core),
-        pressRing: mode(pi, outside),
         contrast: { rest: contrast(ri), press: contrast(pi) },
       };
     },
@@ -446,9 +463,6 @@ function measure(page: Page, press: Shot, rest: Shot, hover: Shot): Promise<Meas
   );
 }
 
-/** Largest sRGB channel step between two colours. */
-const step = (a: readonly number[], b: readonly number[]) =>
-  Math.max(...a.map((v, i) => Math.abs(v - b[i]!)));
 async function nodeId(cdp: CDPSession, id: string) {
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   return (await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: `#${id}` })).nodeId;
@@ -511,13 +525,8 @@ for (const theme of Object.keys(themes) as Theme[]) {
           await touch(cdp, page, id, "up");
           await cdp.send("CSS.forcePseudoState", { nodeId: node, forcedPseudoClasses: [] });
 
-          const { inside, outside, pressGround, pressRing, contrast } = await measure(
-            page,
-            press,
-            rest,
-            hover,
-          );
-          const seen = JSON.stringify({ inside, outside, pressGround, pressRing, contrast });
+          const { inside, outside, contrast } = await measure(page, press, rest, hover);
+          const seen = JSON.stringify({ inside, outside, contrast });
           // A press repaints a visible share of the control, not a hairline.
           expect(inside.fromRest.changed, `${id} press vs rest ${seen}`).toBeGreaterThan(
             ink ? 0.03 : 0.08,
@@ -536,32 +545,24 @@ for (const theme of Object.keys(themes) as Theme[]) {
               `${id} press lightens past hover ${seen}`,
             ).toBeGreaterThan(4);
           }
+          // A press paints nothing past its box: no neighbour within a few
+          // px changes, and no clipping parent can cut part of it away.
+          expect(outside.fromRest.changed, `${id} press paints past its box ${seen}`).toBeLessThan(
+            0.01,
+          );
           if (ink) {
             // A link's re-press, over the stuck hover that already underlines
             // it, shows on any ground and under any ink: a tap highlight fills
-            // most of its box, and the same fill spreads past the box.
+            // most of its box.
             expect(
               inside.fromHover.changed,
               `${id} re-press fills its box ${seen}`,
             ).toBeGreaterThan(0.5);
-            expect(
-              step(pressRing, pressGround),
-              `${id} tap highlight spreads its fill ${seen}`,
-            ).toBeLessThanOrEqual(8);
-            expect(outside.fromRest.changed, `${id} tap highlight spreads ${seen}`).toBeGreaterThan(
-              0.3,
-            );
             // Its ink keeps its contrast against the pressed ground: AA, or no
             // lower than at rest where the theme's own ink is below AA.
             expect(contrast.press, `${id} pressed ink contrast ${seen}`).toBeGreaterThan(
               Math.min(4.5, contrast.rest),
             );
-          } else {
-            // Every other press stays inside its box.
-            expect(
-              outside.fromRest.changed,
-              `${id} press paints past its box ${seen}`,
-            ).toBeLessThan(0.01);
           }
           if (monokai !== undefined && theme === "bb Monokai Dark") {
             expect(pressFill, `${id} press fills with Monokai ink`).toMatch(
@@ -570,6 +571,82 @@ for (const theme of Object.keys(themes) as Theme[]) {
             const alpha = Number(/([\d.]+)\)$/.exec(pressFill)![1]);
             expect(alpha, `${id} press lands on the ladder`).toBeCloseTo(monokai, 2);
           }
+        }
+      } finally {
+        await context.close();
+      }
+    }, 60_000);
+  });
+}
+
+/** Links a keyboard user can focus and hold Space on. */
+const focusCases = ["link", "link-unpadded", "link-in-breadcrumb"];
+
+for (const theme of Object.keys(themes) as Theme[]) {
+  describe(`kit link held from the keyboard on a phone, ${theme}`, () => {
+    test("a focused link keeps its focus ring while Space holds it pressed", async () => {
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        deviceScaleFactor: 3,
+        hasTouch: true,
+        isMobile: true,
+      });
+      const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+      const boxShadow = (target: string) =>
+        page.evaluate((id) => getComputedStyle(document.getElementById(id)!).boxShadow, target);
+      const until = (target: string, state: string, on: boolean) =>
+        page.waitForFunction(
+          ([id, selector, want]) => document.getElementById(id)!.matches(selector) === want,
+          [target, state, on] as const,
+          { timeout: 2_000 },
+        );
+      try {
+        await page.setContent(fixture(theme));
+        expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+        for (const id of focusCases) {
+          // Tab in from the control before it, so focus comes from the keyboard.
+          await page.evaluate((target) => {
+            const buttons = [...document.querySelectorAll("button")];
+            buttons[buttons.findIndex((button) => button.id === target) - 1]!.focus();
+          }, id);
+          await page.keyboard.press("Tab");
+          await until(id, ":focus-visible", true);
+          const ring = await boxShadow(id);
+          const focused = await shoot(page, id);
+
+          await page.keyboard.down("Space");
+          await until(id, ":active", true);
+          const held = await shoot(page, id);
+          const heldRing = await boxShadow(id);
+          await page.keyboard.up("Space");
+          await until(id, ":active", false);
+
+          // The same press from a finger, with no focus ring.
+          await page.evaluate((target) => document.getElementById(target)!.blur(), id);
+          await touch(cdp, page, id, "down");
+          await until(id, ":active", true);
+          expect(
+            await page.evaluate(
+              (target) => document.getElementById(target)!.matches(":focus-visible"),
+              id,
+            ),
+          ).toBe(false);
+          const tapped = await shoot(page, id);
+          await touch(cdp, page, id, "up");
+          await until(id, ":active", false);
+
+          const { inside, outside } = await measure(page, held, tapped, focused);
+          const seen = JSON.stringify({ ring, heldRing, inside, outside });
+          // The press leaves the focus ring as it was.
+          expect(heldRing, `${id} held ring ${seen}`).toBe(ring);
+          expect(ring, `${id} has a focus ring ${seen}`).not.toBe("none");
+          // And the ring shows over the press: past the box, or, where the
+          // theme draws focus inside its control, along the inside edge. A
+          // clipping row cuts bb's outer ring to its sides, which the press
+          // does not change.
+          const ringShows = ring.includes("inset") ? inside.fromRest : outside.fromRest;
+          expect(ringShows.changed, `${id} ring shows while held ${seen}`).toBeGreaterThan(0.05);
         }
       } finally {
         await context.close();
