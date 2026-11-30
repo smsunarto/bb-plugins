@@ -474,19 +474,37 @@ function RulesEditor({
           <Icon name="Plus" className="size-3.5" aria-hidden />
           Add rule
         </Button>
-        <output
-          className={`text-xs ${error === null && conflict === null ? "text-muted-foreground" : "text-destructive-text"}`}
-        >
-          {refused
-            ? NOT_SAVED_READ_ONLY
-            : error !== null || conflict !== null
-              ? "Not saved"
-              : readOnly
-                ? "Read-only"
-                : status}
-        </output>
+        <SaveStatus
+          refused={refused}
+          failed={error !== null || conflict !== null}
+          readOnly={readOnly}
+          status={status}
+        />
       </div>
     </div>
+  );
+}
+
+/** The rules' save state, beside Add rule. */
+function SaveStatus(props: {
+  refused: boolean;
+  failed: boolean;
+  readOnly: boolean;
+  status: string;
+}) {
+  const text = props.refused
+    ? NOT_SAVED_READ_ONLY
+    : props.failed
+      ? "Not saved"
+      : props.readOnly
+        ? "Read-only"
+        : props.status;
+  return (
+    <output
+      className={`text-xs ${props.failed ? "text-destructive-text" : "text-muted-foreground"}`}
+    >
+      {text}
+    </output>
   );
 }
 
