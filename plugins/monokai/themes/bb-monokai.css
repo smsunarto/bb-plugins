@@ -204,6 +204,8 @@
   --control-background: #ebebec0a;
   --control-primary: #ebebec24;
   --control-primary-hover: #ebebec33;
+  --control-primary-active: #ebebec47;
+  --control-pressed: #ebebec33;
   --control-primary-foreground: var(--foreground);
   --surface-recessed: #ebebec0a;
   --surface-recessed-solid: #1b1b1c;
@@ -1811,6 +1813,32 @@
   .dark button.bg-secondary:hover,
   .dark button[data-bb-control="secondary"]:hover {
     background-color: var(--state-hover);
+  }
+}
+
+/* Shared @bb-plugins/ui filled actions press on touch. Their fills above are
+ * unlayered, so the kit's own coarse-pointer press cannot show through. Each
+ * press lightens one step past the fill's hover or open state: primary 20% to
+ * 28%, secondary 8% to the 14% selected layer, and an open or toggled-on
+ * outline 14% to the 20% active layer through --control-pressed, which
+ * popovers and menus do not remap the way they remap --state-active. bb's own
+ * buttons keep bb's press, and desktop keeps none. */
+@media (pointer: coarse) {
+  .dark button[data-bb-control="outline"][data-state="open"]:active:not(:disabled),
+  .dark button[data-bb-control="outline"][data-state="on"]:active:not(:disabled),
+  /* A caller's border-input matches bb's border-input press above, which
+   * outranks the plain role selector; these tie it and come later. */
+  .dark button[data-bb-control="outline"].border-input[data-state="open"]:active:not(:disabled),
+  .dark button[data-bb-control="outline"].border-input[data-state="on"]:active:not(:disabled) {
+    background-color: var(--control-pressed);
+  }
+
+  .dark button[data-bb-control="primary"]:active:not(:disabled) {
+    background-color: var(--control-primary-active);
+  }
+
+  .dark button[data-bb-control="secondary"]:active:not(:disabled) {
+    background-color: var(--surface-selected);
   }
 }
 
