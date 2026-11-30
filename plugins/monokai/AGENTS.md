@@ -27,13 +27,6 @@
 - Bound every traversal. Skip unrecognized terminals. Use xterm's public options and the existing FitAddon to resize. Restore only owned values on theme deselection, plugin reload, and disposal.
 - The adapter tags each terminal's `.bg-sidebar.p-2` grandparent with `data-monokai-terminal-surface` for the theme's padding rule, whether or not the host owns typography. Verify it against an unmodified BB release before reloading live Monokai.
 
-## Monaco adapter
-
-- `app/monaco-syntax-tokens.ts` adds JavaScript and TypeScript semantic tokens on top of the code theme that BB's Monaco editor already applies. It acts only while `--bb-monokai-active` is `1`.
-- Private contracts: BB's monaco-editor plugin injects `<base>/editor.css` and loads `<base>/editor.js` beside it, and that module exports `monaco`. The adapter finds the stylesheet link, imports the sibling module, and calls `monaco.editor.tokenize`, `getEditors`, `onDidCreateEditor`, and `monaco.languages.registerDocumentSemanticTokensProvider`. Recheck these contracts after BB upgrades.
-- A DOM fallback colors `.monaco-editor .view-line` spans with the `!important` classes in `app/monaco-syntax-tokens.css`. It mounts whenever the theme is active. If BB renames or moves the bundle, the adapter attaches nothing, reports nothing, and only the fallback colors editors.
-- `semanticHighlighting.enabled` lives in the configuration service that every standalone editor shares. Record the first value the theme replaces. Restore it on theme deselection, plugin reload, and disposal, even after every editor has closed.
-
 ## Panel tab glide
 
 - `app/panel-tab-glide.ts` slides the right panel's active highlight after a tap, click, or swipe in bb's tab pager, under any palette. bb shows the pager instead of the toolbar whenever the window is 767px wide or narrower, mouse or touch, so do not treat it as phone-only. Keyboard switches, new tabs, closed tabs, and reduced motion stay instant.

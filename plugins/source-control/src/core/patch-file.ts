@@ -69,7 +69,11 @@ const LOG_START = /^commit ([0-9a-f]{7,64})(?: \(.+\))?$/;
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/;
 const MAIL_FIELD = /^([A-Za-z][A-Za-z0-9-]*):(.*)$/;
 /** A diff -r command line before a file's `---`/`+++` pair. */
-const DIFF_COMMAND = /^diff -(?!-git )\S+ \S/;
+const DIFF_COMMAND = /^diff -(?!-git |-cc |-combined )\S+ \S/;
+/** Combined merge diffs, which the diff view never draws. */
+const COMBINED_DIFF = /^(?:diff --cc |diff --combined |@@@)/;
+/** A git version line following a trimmed `--` mail signature. */
+const GIT_VERSION_LINE = /^\d+(?:\.\d+)+/;
 /** Lines a commit message may not hold before its `---` line: they read as part of a patch. */
 const PATCH_LIKE =
   /^(?:diff (?:--git |-\S)|@@ -\d|Only in |Binary files |Index: |GIT binary patch$|Submodule |Common subdirectories: )/;
@@ -435,6 +439,10 @@ class Parser {
         this.fail("reads as part of a patch inside the mail's message, before its --- line");
       return;
     }
+    for (let index = separator + 1; index < end; index++) {
+      if (COMBINED_DIFF.test(this.lines[index]!))
+        this.fail("is part of a combined merge diff, which the diff view doesn't draw", index);
+    }
     this.at = end;
   }
 
@@ -446,11 +454,23 @@ class Parser {
     ) {
       this.at++;
     }
-    // git's signature; an editor may have trimmed its trailing space.
+    // git's signature; an editor may have trimmed its trailing space, which counts only before git's version line.
     if (this.now() === "-- " || this.now() === "--") {
+      const sigLine = this.at;
+      const trimmed = this.now() === "--";
       this.at++;
-      if (this.now() === undefined || this.now() === "")
+      const version = this.now();
+      if (version === undefined || version === "")
         this.fail("ends git's signature without its version line");
+      if (trimmed && !GIT_VERSION_LINE.test(version))
+        this.fail("reads as a hunk line, but no file's hunk holds it", sigLine);
+      if (
+        /^[+-]/.test(version) ||
+        DIFF_LINE.test(version) ||
+        PATCH_LIKE.test(version) ||
+        COMBINED_DIFF.test(version)
+      )
+        this.fail("reads as a hunk line, but no file's hunk holds it");
       this.at++;
     }
     while (this.now() === "") this.at++;
@@ -509,6 +529,8 @@ class Parser {
     if (renaming !== null) this.fail(`has a ${renaming} from line with no to line`);
     if (draft.added && draft.deleted)
       this.fail("says its file is both new and deleted", draft.start);
+    if (draft.deleted && (draft.renameFrom !== null || draft.renameTo !== null))
+      this.fail("says its file is both deleted and renamed or copied", draft.start);
   }
 
   private stepExtendedHeader(
@@ -571,6 +593,8 @@ class Parser {
 
   private readPlainFiles(): void {
     while (!this.atEnd()) {
+      if (COMBINED_DIFF.test(this.now()!))
+        this.fail("is part of a combined merge diff, which the diff view doesn't draw");
       if (DIFF_COMMAND.test(this.now()!)) this.at++;
       if (this.now()?.startsWith("Only in "))
         this.fail("names a file only one side has (Only in), which the diff view can't show");

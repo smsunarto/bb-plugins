@@ -159,8 +159,7 @@ stays in bb's archive.
 A child sits under its parent with a disclosure chevron. Families start collapsed,
 including existing families the first time this default is applied;
 expanding or collapsing one saves that choice across reloads. The opened families
-live in this plugin's `expandedThreads` preference (`bb gtd-sidebar prefs get
-expandedThreads`), so a fold survives a reload and shows in every open window at
+live in this plugin's `expandedThreads` store, so a fold survives a reload and shows in every open window at
 once. Folds no longer follow bb's built-in Thread list. Folded project groups stay
 session state.
 
@@ -191,15 +190,6 @@ running, or a second time for one request, keeps its title: the command exits
 as Codex memory consolidation, cannot retitle it. Sessions already
 running pick up the instructions when bb next starts them. GTD makes no model
 call of its own to name a thread.
-
-`bb gtd-sidebar rename` without `--title` regenerates a title from the latest
-request through a tool-free prompt to GPT-6.1-Terra with reasoning disabled. The
-prompt lists the naming rules and your project naming rules first, then the
-thread content, each section in its own tag and marked as data to name rather
-than instructions. A timeout, rate limit, outage, or unreadable reply retries
-once with GPT-5.6-Luna, the same models and order as bb's built-in Codex AI
-service. Each attempt has a five-second deadline. Logs record timing, never the
-prompt.
 
 bb also titles a new thread through **Settings → AI services → Thread titles**,
 and that title names a new worktree's branch. The thread's agent then replaces

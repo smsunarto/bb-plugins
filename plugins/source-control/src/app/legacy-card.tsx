@@ -3,8 +3,7 @@
  * `::code-review{branch="<id>" base="…" head="…"}` and
  * `::code-review{targets="<encoded JSON list of those>"}`, drawn as Source
  * Control cards. Each target resolves to its Change on the server; one that no
- * longer resolves says why instead of guessing. Registered only from the
- * cutover on: while code-review runs it draws these itself.
+ * longer resolves says why instead of guessing.
  */
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,

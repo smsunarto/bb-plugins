@@ -64,6 +64,7 @@
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "server.ts",
+    "server/",
     "host.ts",
     "app.tsx",
     "app.css",

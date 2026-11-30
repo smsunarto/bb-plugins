@@ -60,7 +60,7 @@ const SOURCE_COMPONENTS = ((names: string[]) => `${names.slice(0, -1).join(", ")
 );
 const ACTION_LIST = [...ACTION_SPECS].map(([name, spec]) => signature(name, spec)).join(", ");
 export const ARROW_ONLY =
-  "arrow functions can only be declared as a named function (`share = p => ...`), passed to map, filter, find, some or every, or given as a value of a list or object (a Scene's `t => [...]`, a surface's `f`)";
+  "arrow functions can only be declared as a named function (`share = p => ...`), passed to map, filter, find, some or every, or given as a value of a list or object";
 
 /**
  * Named args models reach for to style a component (lowercased). None exist:

@@ -77,7 +77,6 @@ GitButler workspace (needs `but` on the checkout host):
 
 Other:
 
-- `sc-import` covers `bb source-control import [--json]`, registered instead of `bb review` while `code-review` runs.
 - `sc-host-offline` covers the offline banner and `Push, pull, and land need the host.…`. It needs a checkout host that goes offline.
 - `sc-pr-watch-wake` messages a thread that watches a pull request when checks fail or finish, comments arrive, or it merges; news that arrives while the thread works is held until it is idle. Needs a real pull request on GitHub. <!-- unverified: added from a source audit, not driven -->
 - `sc-landed-title` puts 🚀 before the thread title once all listed pull requests and commits have landed. Needs GitHub. <!-- unverified: added from a source audit, not driven -->
@@ -93,14 +92,13 @@ Other:
 - From the tab, expand a commit, open a file, and choose `Open in Review`. From a card, choose `Open review`. Either opens the **Review · <branch>** side-panel tab. The **Open new tab** picker's `Review` button opens an empty Review tab.
 - Open a `.patch` or `.diff` file in a thread to get **Diff view**.
 - Open **Settings → Plugins → Source Control** at `/settings/plugins/source-control`.
-- From a shell, run `bb review playbook`, or `bb source-control import` while code-review runs.
+- From a shell, run `bb review playbook`.
 
 ## Driving it with agent-browser
 
 Preconditions:
 
 - The doctor passes with `--plugin source-control`.
-- Confirm which CLI command is registered. The `code-review` plugin is not in this repository. If live has it, Source Control registers `bb source-control import` and stands down its watch and landed tools. `"$TB" plugin list --json | jq '.plugins[] | select(.id=="code-review") | {enabled, status}'` prints nothing when it is not installed, and then `bb review playbook` is registered.
 - **Record settings first.** `"$TB" plugin config source-control --json | jq .values > "$EV/sc-settings-before.json"` and `"$TB" plugin config provider-acp --json | jq -r .values.customAgents > "$EV/acp-before.txt"`.
 - **Free local agent.** The tab, header button, and strip render only for a thread with an environment, and a `--send-at` thread has none until its first turn (`environmentId` stays `null`, `terminal create --thread` fails `thread_environment_unavailable`). Register the fake agent as SKILL.md **Free agent turns** describes; its provider id is `acp-verify-fake`. Spawn only with `--provider acp-verify-fake`; any other provider is a paid turn.
 

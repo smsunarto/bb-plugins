@@ -829,4 +829,64 @@ describe("review round 6", () => {
     expect(commit![0]).toBe("Document installation");
     expect(commit![3]).toHaveLength(9);
   });
+
+  test("a trimmed mail signature counts only before git's version line and never drops patch lines", () => {
+    const baseMail = [
+      "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001",
+      "From: Alice <a@example.com>",
+      "Date: Thu, 19 Nov 2026 20:35:53 -0800",
+      "Subject: [PATCH] demo",
+      "",
+      "---",
+      "diff --git a/a.txt b/a.txt",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+    ];
+    expect(readPatchFile([...baseMail, "--", "2.43.0"].join("\n")).ok).toBe(true);
+    expect(readPatchFile([...baseMail, "-- ", "2.43.0"].join("\n")).ok).toBe(true);
+    expect(readPatchFile([...baseMail, "--", "+b"].join("\n")).ok).toBe(false);
+    expect(readPatchFile([...baseMail, "-- ", "+x"].join("\n")).ok).toBe(false);
+    expect(readPatchFile([...baseMail, "-- ", "diff --git a/x b/x"].join("\n")).ok).toBe(false);
+    expect(readPatchFile([...baseMail, "-- ", "Only in a: b"].join("\n")).ok).toBe(false);
+  });
+
+  test("rejects combined diffs (diff --cc, @@@ in diffstat) and deleted+rename contradictions", () => {
+    const combinedCc = [
+      "diff --cc a.txt",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    ].join("\n");
+    expect(readPatchFile(combinedCc).ok).toBe(false);
+
+    const diffstatCombined = [
+      "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001",
+      "From: Alice <a@example.com>",
+      "Date: Thu, 19 Nov 2026 20:35:53 -0800",
+      "Subject: [PATCH] demo",
+      "",
+      "---",
+      "@@@ -1,1 -1,1 +1,1 @@@",
+      "diff --git a/a.txt b/a.txt",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    ].join("\n");
+    expect(readPatchFile(diffstatCombined).ok).toBe(false);
+
+    const deletedRename = [
+      "diff --git a/a.txt b/b.txt",
+      "deleted file mode 100644",
+      "rename from a.txt",
+      "rename to b.txt",
+    ].join("\n");
+    expect(readPatchFile(deletedRename).ok).toBe(false);
+  });
 });

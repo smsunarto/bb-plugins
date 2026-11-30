@@ -5,7 +5,7 @@
 - Answers that go back: buttons, choices, forms and plan approvals put your answers in your message, beside what you type, and reach the agent when you send it.
 - Tool output as components: test reports, logs, stack traces, lint and type errors, coverage, dependency audits, CI runs and benchmarks, read from the files the agent saved instead of pasted into the reply.
 - Your project, read live from BB: the thread's changes, commits, worker threads and worktrees.
-- Evidence you can check: acceptance grids that say what was verified and by whom, image comparisons with a pixel difference, and transcripts aligned word by word.
+- Evidence you can check: acceptance grids that say what was verified and by whom, image comparisons with a pixel difference, provenance chains and plugin status checks.
 - Small sandboxed apps for what the components can't express, such as a game or a simulation, with no network access. They keep their saved state with the reply and can put an answer in your message from a click.
 
 ## How it works

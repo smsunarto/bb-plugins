@@ -82,10 +82,28 @@ export function mountDiffHeader({ signal }: PluginContentScriptContext) {
     for (const { target, overflow } of measurements)
       target.toggleAttribute("data-monokai-filename-overflow", overflow);
   });
+  const remeasureFilename = (filename: Element) => {
+    // A new path can overflow without changing the element's box size.
+    resizeObserver.unobserve(filename);
+    resizeObserver.observe(filename);
+  };
+  const filenameTextObserver = new MutationObserver((mutations) => {
+    let changed = false;
+    for (const mutation of mutations) {
+      const target =
+        mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+      const filename = target?.closest(".truncate");
+      if (!filename || !filenames.has(filename)) continue;
+      remeasureFilename(filename);
+      changed = true;
+    }
+    if (changed) schedule();
+  });
   const observeFilename = (element: Element) => {
     if (filenames.has(element)) return;
     filenames.add(element);
     resizeObserver.observe(element);
+    filenameTextObserver.observe(element, { characterData: true, subtree: true });
   };
   let frame: number | null = null;
   let disposed = false;
@@ -191,6 +209,7 @@ export function mountDiffHeader({ signal }: PluginContentScriptContext) {
   const dispose = () => {
     disposed = true;
     observer.disconnect();
+    filenameTextObserver.disconnect();
     stopThemeWatch();
     resizeObserver.disconnect();
     for (const element of filenames) element.removeAttribute("data-monokai-filename-overflow");

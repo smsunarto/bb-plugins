@@ -138,10 +138,9 @@ The internals behind [the README](../README.md): how agents learn the language, 
    streams only fades, never moves, for three times the average gap between
    appends (120–400 ms, after Zeron's `veil`); the rise and stagger are for
    blocks that open complete and for what the user's input reveals
-   (`ui/components/motion.ts`). Entrances, height glides, smooth scrolls
-   and 3D hold still when the system asks for reduced motion or the
-   `animations` setting is off (`reducedMotion()`; a Scene or Shader draws
-   one frame). With the setting off, each block, placeholder and portal also
+   (`ui/components/motion.ts`). Entrances, height glides and smooth scrolls hold
+   still when the system asks for reduced motion or the `animations` setting is
+   off (`reducedMotion()`). With the setting off, each block, placeholder and portal also
    carries `data-genui-motion="off"`, under which `app.css` stops every CSS
    transition and animation; the system setting reaches CSS only through
    `motion-reduce:` variants. The page reads the setting with `useSettings`,
@@ -277,11 +276,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    svg or avif files (5 MB cap) through the `load_image` RPC. Paths are
    workspace-relative, `$BB_THREAD_STORAGE/…`, or absolute. Components that
    show code at a location their data names (a stack frame, a finding, an
-   uncovered line) read the file through `runtime.readText`. A Scene's
-   models, environments and textures (glb, gltf, hdr, png, jpg, webp; 10 MB
-   cap) come through the `load_asset` RPC as bytes (`runtime.loadAsset`),
-   decoded in the browser without fetching (glTF buffers and images
-   included), since BB's CSP may refuse data: and blob: fetches. The backend
+   uncovered line) read the file through `runtime.readText`. The backend
    (`data-source.ts`) only reads inside the thread's workspace, its thread
    storage and `/tmp` on the environment's host, where agents and their tools
    save screenshots and reports. BB refuses a symlinked root and macOS's
@@ -429,10 +424,6 @@ the instructions list it.
   - Compare: a reference and a result image side by side, wiped, blinked
     or as a pixel difference with changed regions, zoomed together; it says
     when sizes or capture conditions differ.
-  - Transcript: a reference and transcripts (whisper, whisper.cpp,
-    Deepgram, AssemblyAI, SRT/VTT, timed words or text) aligned word by word,
-    with WER, speaker errors and the recording, which a word click seeks
-    (`load_audio`, 25 MB).
   - Provenance: the chain from source to what is installed or deployed,
     each stage with its facts and receipt; facts that differ from what was
     asked for, or between stages, are flagged, and the chain says where its
@@ -444,30 +435,6 @@ the instructions list it.
     still installed) is marked. BB reports no load time, so a matching row
     says the plugin runs, not that the reload happened. It needs no thread
     and polls only while a plugin is starting.
-- 3D, matching Zeron's `ui.scene` and `ui.shader`: Scene draws objects
-  (`{shape, ...}` records: solids with materials, surfaces, meshes, lines,
-  points, labels, glTF models, an HDR environment, sprites) and Shader runs
-  Shadertoy-style GLSL passes. A Scene's objects can be a function
-  `t => [...]`, and a surface's `f` one of `(x, z)`: the language passes an
-  arrow (or a named function by name) as a `FunctionValue` that closes over
-  the evaluation and runs with its own step budget per call, so the renderer
-  calls it every frame without re-evaluating the spec. `core/scene.ts`
-  (`readScene`) checks every object strictly (an unknown field is an error
-  naming the object) and fills Zeron's defaults, for the renderer and for
-  evaluation, which reads the scene at t = 0; check_ui reads it again at
-  t = 1.5, parses each shader pass with `core/glsl-check.ts` (errors by
-  pass and line; server only, so the GLSL parser stays out of the page) and
-  reports model, environment and texture files it can't read. The
-  instructions carry one brief line; `ui_examples` returns the full API.
-  Scene renders with three.js (`ui/components/sceneWorld.ts`): a key light
-  with soft shadows on an invisible catcher, bloom from `glow`, physical
-  glass with dispersion, PMREM environments, objects reused by index across
-  frames. Shader is raw WebGL2 (`shaderGl.ts`) with float ping-pong buffers,
-  Zeron's `light`/`alpha`/`opaque` blends, edge fade and a dither against
-  8-bit banding. Both draw on a transparent canvas in theme colours
-  (`gpu.ts` resolves tokens) and hold a WebGL context only near the screen,
-  at most six at once, the rest showing their last frame as an image at the
-  same height. On touch, vertical swipes keep scrolling the thread.
 
 Table, Chart and Metric take `source:`, a catalog param flagged `unlisted`:
 accepted, but left out of the signatures, since the reference states it once.
@@ -509,7 +476,7 @@ pointer events, so a gesture the browser starts (a scroll under two
 fingers) can't cancel it, and cancelling them is what keeps iOS from zooming
 the whole page. The zoom and pan geometry is `zoomMath.ts`, shared with
 Compare. Every surface a finger drags or pinches (the viewer, inline
-diagrams, Compare, Map, an orbiting Scene or Shader) carries BB's
+diagrams, Compare, Map) carries BB's
 `data-no-sidebar-swipe` and `data-no-secondary-panel-swipe` (`NO_BB_SWIPE`):
 BB's mobile swipes otherwise take a sideways pan, or the outer finger of a
 pinch, and slide a panel over the thread, so the next drag never reaches the
@@ -584,9 +551,6 @@ pilot stored.
 - `core/`: the spec language. It has a lexer, a parser, a validator against
   `core/catalog.ts`, a tree-walking interpreter with no `eval` (with step,
   node and list limits), and `compileStreaming`. It is pure TypeScript.
-  `scene.ts` and `shader-args.ts` read the 3D components' arguments,
-  `glsl.ts` builds shader sources and maps errors to the agent's lines, and
-  `glsl-check.ts` checks shader GLSL without a GPU (server only).
   `partialHtml.ts` reads an app's streamed markup for the preview,
   `appLint.ts` checks app pages for check_ui (server only),
   `distribution.ts` holds the histogram and box statistics, `map.ts` reads
