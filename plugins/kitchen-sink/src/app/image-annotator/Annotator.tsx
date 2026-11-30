@@ -71,7 +71,12 @@ import {
 } from "./request.ts";
 import { sendAnnotation } from "./send.ts";
 import { shapeFor, Stage, type StageIntent, type Tool } from "./Stage.tsx";
-import { releaseTextBoxHistory, TextBox, type TextBoxRequest } from "./TextBox.tsx";
+import {
+  handleEditorBack,
+  releaseTextBoxHistory,
+  TextBox,
+  type TextBoxRequest,
+} from "./TextBox.tsx";
 import { isTyping } from "./typing.ts";
 
 type ThreadComposer = PluginComposerApi & { scope: { kind: "thread"; threadId: string } };
@@ -201,11 +206,8 @@ function useEditor(image: Size | null) {
     latest.current = { pending, image, color, pinCount };
   });
 
-  const flush = useCallback(() => {
-    const field = latest.current.pending;
-    if (field === null) return;
-    latest.current = { ...latest.current, pending: null };
-    setPending(null);
+  /** A field's value as one undo step, kept inside the image; emptied text is removed. */
+  const commit = useCallback((field: Pending) => {
     const { image: size } = latest.current;
     if (field.kind === "text" && !field.value.trim()) {
       dispatch({ type: "delete", id: field.id });
@@ -220,6 +222,14 @@ function useEditor(image: Size | null) {
       },
     });
   }, []);
+
+  const flush = useCallback(() => {
+    const field = latest.current.pending;
+    if (field === null) return;
+    latest.current = { ...latest.current, pending: null };
+    setPending(null);
+    commit(field);
+  }, [commit]);
 
   const edit = useCallback(
     (action: Parameters<typeof dispatch>[0]) => {
@@ -253,26 +263,13 @@ function useEditor(image: Size | null) {
     [flush],
   );
 
-  /** A field's new value as one undo step, as a blur commits typing; emptied text is removed. */
+  /** A field's new value from the text box, committed as a blur commits typing. */
   const commitValue = useCallback(
-    (id: string, value: string) => {
+    (field: Pending) => {
       flush();
-      const { image: size } = latest.current;
-      const shape = history.present.find((candidate) => candidate.id === id);
-      if (shape?.kind === "text" && !value.trim()) {
-        dispatch({ type: "delete", id });
-        return;
-      }
-      dispatch({
-        type: "change",
-        id,
-        change: (current) => {
-          const next = withValue(current, value);
-          return size ? clampShape(next, size, canvasMeasure) : next;
-        },
-      });
+      commit(field);
     },
-    [flush, history.present],
+    [flush, commit],
   );
 
   const remove = useCallback(
@@ -329,8 +326,12 @@ const TOOL_KEYS: Readonly<Record<string, Tool>> = { v: "select", r: "rect", t: "
 /** Shortcuts outside text fields, and Escape's steps back before it discards. */
 function useEditorKeys(editor: Editor, prompt: string) {
   const { history, edit, selected, select, remove, setTool } = editor;
-  /** The work Escape last warned about; editing again makes it a new warning. */
-  const [warned, setWarned] = useState<{ history: unknown; prompt: string } | null>(null);
+  /** The work Escape or back last warned about; editing again makes it a new warning. */
+  const [warned, setWarned] = useState<{
+    history: unknown;
+    prompt: string;
+    by: DiscardBy;
+  } | null>(null);
   const dirty = history.present.length > 0 || prompt.trim().length > 0;
   const confirming = warned?.history === history && warned.prompt === prompt;
   const onKeyDown = (event: ReactKeyboardEvent) => {
@@ -353,11 +354,17 @@ function useEditorKeys(editor: Editor, prompt: string) {
     // Back to the editor, not <body>, so its shortcuts and undo keep working.
     if (isTyping(active)) (active as HTMLElement).closest<HTMLElement>('[role="dialog"]')?.focus();
     else if (selected) select(null);
-    else if (dirty && !confirming) setWarned({ history, prompt });
+    else if (dirty && !confirming) setWarned({ history, prompt, by: "escape" });
     else return;
     event.preventDefault();
   };
-  return { onKeyDown, onEscape, confirming };
+  /** Back, on a phone with no text box open: asks once, as Escape does. Returns whether to stay open. */
+  const onBack = () => {
+    if (!dirty || confirming) return false;
+    setWarned({ history, prompt, by: "back" });
+    return true;
+  };
+  return { onKeyDown, onEscape, onBack, warnedBy: confirming ? warned.by : null };
 }
 
 /** Where to upload: the route's project for the route's thread, else the thread's own. */
@@ -392,6 +399,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
 
   // Closing (Cancel, Escape, another image) stops an add still in flight.
   useEffect(() => () => sending?.abort(), [sending]);
+  useEditorBack(keys.onBack, request.id);
 
   const send = async () => {
     if (loaded.state !== "ready" || !target || sending) return;
@@ -492,14 +500,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
             </div>
             <Toolbar editor={editor} />
           </header>
-          {keys.confirming ? (
-            <p
-              role="alert"
-              className="m-0 shrink-0 border-b border-border bg-muted px-3 py-2 text-sm text-foreground"
-            >
-              Press Esc again or Cancel to discard your annotations.
-            </p>
-          ) : null}
+          {keys.warnedBy ? <DiscardWarning by={keys.warnedBy} /> : null}
           <div
             inert={textBox.open || undefined}
             className="flex min-h-0 flex-1 flex-col min-[900px]:flex-row"
@@ -539,6 +540,38 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
+  );
+}
+
+/** Once a text box took a history entry, back with no box open closes the editor, asking first. */
+function useEditorBack(onBack: () => boolean, requestId: number) {
+  // Registered after every render, so back reads this render's work.
+  useEffect(() =>
+    handleEditorBack(() => {
+      if (onBack()) return true;
+      closeAnnotator(requestId);
+      return false;
+    }),
+  );
+}
+
+/** What asked to discard the work, which the warning tells the user to repeat. */
+type DiscardBy = "escape" | "back";
+
+/**
+ * Names the key that raised it: Escape never leaves the page, but back does once the editor
+ * holds no history entry, so a warning Escape raised must not send the user to back.
+ */
+function DiscardWarning({ by }: { by: DiscardBy }) {
+  return (
+    <p
+      role="alert"
+      className="m-0 shrink-0 border-b border-border bg-muted px-3 py-2 text-sm text-foreground"
+    >
+      {by === "back"
+        ? "Go back again or tap Cancel to discard your annotations."
+        : "Press Esc again or Cancel to discard your annotations."}
+    </p>
   );
 }
 
@@ -585,10 +618,10 @@ function useTextBox(editor: Editor, phone: boolean, root: RefObject<HTMLElement 
 function fieldRequest(
   shape: TextShape | PinShape,
   number: number,
-  commit: (id: string, value: string) => void,
+  commit: (field: Pending) => void,
   placed = false,
 ): TextBoxRequest {
-  const save = (value: string) => commit(shape.id, value);
+  const save = (value: string) => commit({ id: shape.id, kind: shape.kind, value });
   return shape.kind === "text"
     ? { label: "Text", value: shape.text, maxLength: MAX_TEXT_LENGTH, selectAll: placed, save }
     : {
@@ -637,14 +670,14 @@ function StageArea({ loaded, alt, editor }: { loaded: Loaded; alt: string; edito
 /** Rows for a field that grows with its text, for browsers without `field-sizing`. */
 const rowsFor = (value: string) => Math.min(6, Math.max(2, value.split("\n").length));
 
-/** A text or comment field: shows `pending` while typing, commits on blur (and before any other edit). */
 /**
  * On a phone a field only shows its text: a tap opens the text box, so no keyboard rises over
- * the image. Read-only, it still reads and focuses as the field it is.
+ * the image. Read-only, it still reads and focuses as the field it is, and says it opens an editor.
  */
 const textBoxProps = (open: (opener: HTMLElement) => void) => ({
   readOnly: true,
   inputMode: "none" as const,
+  "aria-haspopup": "dialog" as const,
   onClick: (event: { currentTarget: HTMLElement }) => open(event.currentTarget),
   onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key !== "Enter" && event.key !== " ") return;
@@ -652,6 +685,23 @@ const textBoxProps = (open: (opener: HTMLElement) => void) => ({
     open(event.currentTarget);
   },
 });
+
+/** Room for the edit glyph, and the pointer a control shows. */
+const TAP_TO_EDIT = "cursor-pointer pr-9";
+
+/** A phone's field, with an edit glyph in its corner: a tap opens the editor, not a keyboard. */
+function TapToEdit({ children }: { children: ReactNode }) {
+  return (
+    <div className="relative">
+      {children}
+      <Icon
+        name="Edit"
+        aria-hidden
+        className="pointer-events-none absolute top-2.5 right-3 size-4 text-muted-foreground"
+      />
+    </div>
+  );
+}
 
 /** A text or comment field: shows `pending` while typing, commits on blur (and before any other edit). */
 function ShapeField({
@@ -677,15 +727,17 @@ function ShapeField({
   const className = "max-h-40 min-h-11 resize-none [field-sizing:content] pointer-coarse:text-base";
   if (edit)
     return (
-      <Textarea
-        aria-label={label}
-        value={value}
-        rows={rowsFor(value)}
-        placeholder={placeholder}
-        className={className}
-        onFocus={() => select(shape.id)}
-        {...textBoxProps((opener) => edit(fieldRequest(shape, number, commitValue), opener))}
-      />
+      <TapToEdit>
+        <Textarea
+          aria-label={label}
+          value={value}
+          rows={rowsFor(value)}
+          placeholder={placeholder}
+          className={cn(className, TAP_TO_EDIT)}
+          onFocus={() => select(shape.id)}
+          {...textBoxProps((opener) => edit(fieldRequest(shape, number, commitValue), opener))}
+        />
+      </TapToEdit>
     );
   return (
     <Textarea
@@ -737,6 +789,8 @@ function TextField({
 }
 
 const MAX_PROMPT_LENGTH = 4000;
+const PROMPT_CLASS =
+  "max-h-40 min-h-16 resize-none [field-sizing:content] pointer-coarse:text-base";
 const PROMPT_PLACEHOLDER = "What should the agent do?";
 
 function PromptField({
@@ -755,20 +809,28 @@ function PromptField({
       <FieldLabel htmlFor={id} className="text-xs text-muted-foreground">
         Prompt
       </FieldLabel>
-      <Textarea
-        id={id}
-        value={value}
-        rows={rowsFor(value)}
-        maxLength={MAX_PROMPT_LENGTH}
-        placeholder={PROMPT_PLACEHOLDER}
-        className="max-h-40 min-h-16 resize-none [field-sizing:content] pointer-coarse:text-base"
-        {...(edit
-          ? textBoxProps(edit)
-          : {
-              onChange: (event: { currentTarget: HTMLTextAreaElement }) =>
-                onChange(event.currentTarget.value),
-            })}
-      />
+      {edit ? (
+        <TapToEdit>
+          <Textarea
+            id={id}
+            value={value}
+            rows={rowsFor(value)}
+            placeholder={PROMPT_PLACEHOLDER}
+            className={cn(PROMPT_CLASS, TAP_TO_EDIT)}
+            {...textBoxProps(edit)}
+          />
+        </TapToEdit>
+      ) : (
+        <Textarea
+          id={id}
+          value={value}
+          rows={rowsFor(value)}
+          maxLength={MAX_PROMPT_LENGTH}
+          placeholder={PROMPT_PLACEHOLDER}
+          className={PROMPT_CLASS}
+          onChange={(event) => onChange(event.currentTarget.value)}
+        />
+      )}
     </Field>
   );
 }

@@ -308,6 +308,112 @@ function installMenuTrigger(
   });
 }
 
+/** The ways the model-selection matrix opens bb's model picker. */
+const MODEL_OPENINGS = [
+  "shortcut",
+  "hint",
+  "manual",
+  "native",
+  "reopen",
+  "pending-reopen",
+  "native-reopen",
+  "native-pending-reopen",
+  "dismiss-pending",
+] as const;
+type ModelOpening = (typeof MODEL_OPENINGS)[number];
+
+/** Openings that first open the picker through Vimium and close it again. */
+const REOPENINGS = new Set<ModelOpening>([
+  "reopen",
+  "pending-reopen",
+  "native-reopen",
+  "native-pending-reopen",
+  "dismiss-pending",
+]);
+
+/**
+ * bb's model picker dialog: a provider row, a model search, a model option,
+ * and a Reasoning radiogroup. Each call appends a fresh dialog, focuses its
+ * search, and reports picks through `onPick`.
+ */
+function modelPickerOpener(trigger: HTMLElement, onPick: (name: string) => void): () => void {
+  return () => {
+    const dialog = document.createElement("div");
+    dialog.id = "model-popup";
+    dialog.setAttribute("role", "dialog");
+    dialog.innerHTML =
+      "<div><button>Codex</button><button>Claude</button></div>" +
+      '<input id="model-search" aria-label="Search models" aria-activedescendant="model-option">' +
+      '<div class="overflow-y-auto" role="listbox"><button id="model-option" role="option">Sol</button></div>' +
+      '<div role="radiogroup" aria-label="Reasoning"><button role="radio">Low</button>' +
+      '<button role="radio">Medium</button><button role="radio">High</button>' +
+      '<button role="radio">Extra High</button></div>' +
+      '<div role="radiogroup" aria-label="Other"><button role="radio">Unrelated</button></div>';
+    document.body.appendChild(dialog);
+    for (const [index, element] of [...dialog.querySelectorAll("button,input")].entries()) {
+      giveRect(element, 10, 40 + index * 30);
+    }
+    trigger.setAttribute("aria-controls", dialog.id);
+    trigger.setAttribute("aria-expanded", "true");
+    const search = dialog.querySelector<HTMLInputElement>("input")!;
+    search.focus();
+    search.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") onPick("Sol");
+      if (event.key === "Escape") dialog.remove();
+    });
+    dialog.querySelector("#model-option")!.addEventListener("click", () => {
+      onPick("Sol");
+    });
+    for (const radio of dialog.querySelectorAll<HTMLElement>('[aria-label="Reasoning"] button')) {
+      radio.addEventListener("click", () => {
+        onPick(radio.textContent ?? "");
+      });
+    }
+  };
+}
+
+/**
+ * For a reopening, opens the picker with `m`, optionally picks, and removes
+ * it. True when the trigger was collapsed and refocused as a native close
+ * does, so the caller must yield a microtask before continuing. Kept
+ * synchronous so the caller's awaits stay exactly where the test needs them.
+ */
+function closeEarlierPicker(opening: ModelOpening, trigger: HTMLElement): boolean {
+  if (!REOPENINGS.has(opening)) return false;
+  pressKey("m");
+  if (opening !== "reopen" && opening !== "native-reopen")
+    document.getElementById("model-option")!.click();
+  document.getElementById("model-popup")!.remove();
+  if (!opening.startsWith("native-") && opening !== "dismiss-pending") return false;
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.focus();
+  return true;
+}
+
+/** Opens the picker the way `opening` names: natively, by click, or through Vimium. */
+function openModelPicker(
+  opening: ModelOpening,
+  trigger: HTMLElement,
+  openPicker: () => void,
+): void {
+  if (opening === "native" || opening.startsWith("native-")) openPicker();
+  else if (opening !== "shortcut" && opening !== "hint") trigger.click();
+  else {
+    if (opening === "hint") pressKey("f");
+    expect(pressKey("m")).toBe(false);
+  }
+}
+
+/** Picks the Sol model by click or Enter, optionally after removing the search. */
+function selectModel(selection: "click" | "enter" | "no-search", search: HTMLInputElement): void {
+  if (selection === "no-search") {
+    search.remove();
+    document.getElementById("model-option")!.removeAttribute("role");
+  }
+  if (selection !== "enter") document.getElementById("model-option")!.click();
+  else expect(pressKey("Enter", search)).toBe(true);
+}
+
 beforeEach(() => {
   jest.useFakeTimers();
 });
@@ -318,6 +424,8 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+// The suite is several same-titled blocks, so full test names read "mountLinkHints <test>".
+// Entry, typing, and pinned labels.
 describe("mountLinkHints", () => {
   test("f shows markers, typing a label clicks its target, and the DOM comes back clean", () => {
     const controller = newController();
@@ -655,7 +763,10 @@ describe("mountLinkHints", () => {
     void dispose();
     controller.abort();
   });
+});
 
+// Dropdown pickers, quiet zones, and scoped reprompts.
+describe("mountLinkHints", () => {
   test("the project selector gets p and picking it opens the dropdown", async () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -1096,7 +1207,10 @@ describe("mountLinkHints", () => {
     void dispose();
     controller.abort();
   });
+});
 
+// Navigation controls and model selection.
+describe("mountLinkHints", () => {
   test("s uses BB's visible search button when the sidebar provides one", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -1322,17 +1436,7 @@ describe("mountLinkHints", () => {
     controller.abort();
   });
 
-  for (const opening of [
-    "shortcut",
-    "hint",
-    "manual",
-    "native",
-    "reopen",
-    "pending-reopen",
-    "native-reopen",
-    "native-pending-reopen",
-    "dismiss-pending",
-  ] as const) {
+  for (const opening of MODEL_OPENINGS) {
     for (const selection of ["click", "enter", "no-search"] as const) {
       test(`model selection by ${selection} after ${opening} open scopes reasoning hints to Vimium`, async () => {
         const controller = newController();
@@ -1342,59 +1446,11 @@ describe("mountLinkHints", () => {
         const trigger = document.getElementById("model")!;
         giveRect(trigger, 10, 10);
         let picked = "";
-        const openPicker = () => {
-          const dialog = document.createElement("div");
-          dialog.id = "model-popup";
-          dialog.setAttribute("role", "dialog");
-          dialog.innerHTML =
-            "<div><button>Codex</button><button>Claude</button></div>" +
-            '<input id="model-search" aria-label="Search models" aria-activedescendant="model-option">' +
-            '<div class="overflow-y-auto" role="listbox"><button id="model-option" role="option">Sol</button></div>' +
-            '<div role="radiogroup" aria-label="Reasoning"><button role="radio">Low</button>' +
-            '<button role="radio">Medium</button><button role="radio">High</button>' +
-            '<button role="radio">Extra High</button></div>' +
-            '<div role="radiogroup" aria-label="Other"><button role="radio">Unrelated</button></div>';
-          document.body.appendChild(dialog);
-          for (const [index, element] of [...dialog.querySelectorAll("button,input")].entries()) {
-            giveRect(element, 10, 40 + index * 30);
-          }
-          trigger.setAttribute("aria-controls", dialog.id);
-          trigger.setAttribute("aria-expanded", "true");
-          const search = dialog.querySelector<HTMLInputElement>("input")!;
-          search.focus();
-          search.addEventListener("keydown", (event) => {
-            if (event.key === "Enter") picked = "Sol";
-            if (event.key === "Escape") dialog.remove();
-          });
-          dialog.querySelector("#model-option")!.addEventListener("click", () => {
-            picked = "Sol";
-          });
-          for (const radio of dialog.querySelectorAll<HTMLElement>(
-            '[aria-label="Reasoning"] button',
-          )) {
-            radio.addEventListener("click", () => {
-              picked = radio.textContent ?? "";
-            });
-          }
-        };
+        const openPicker = modelPickerOpener(trigger, (name) => {
+          picked = name;
+        });
         trigger.addEventListener("click", openPicker);
-        if (
-          opening === "reopen" ||
-          opening === "pending-reopen" ||
-          opening === "native-reopen" ||
-          opening === "native-pending-reopen" ||
-          opening === "dismiss-pending"
-        ) {
-          pressKey("m");
-          if (opening !== "reopen" && opening !== "native-reopen")
-            document.getElementById("model-option")!.click();
-          document.getElementById("model-popup")!.remove();
-          if (opening.startsWith("native-") || opening === "dismiss-pending") {
-            trigger.setAttribute("aria-expanded", "false");
-            trigger.focus();
-            await Promise.resolve();
-          }
-        }
+        if (closeEarlierPicker(opening, trigger)) await Promise.resolve();
         if (opening === "dismiss-pending") {
           await eventually(() =>
             expect(document.activeElement).toBe(document.getElementById("composer")),
@@ -1404,23 +1460,13 @@ describe("mountLinkHints", () => {
           controller.abort();
           return;
         }
-        if (opening === "native" || opening.startsWith("native-")) openPicker();
-        else if (opening !== "shortcut" && opening !== "hint") trigger.click();
-        else {
-          if (opening === "hint") pressKey("f");
-          expect(pressKey("m")).toBe(false);
-        }
+        openModelPicker(opening, trigger, openPicker);
         await wait(700);
         expect(markers()).toEqual([]);
         const search = document.querySelector<HTMLInputElement>("#model-search")!;
         expect(document.activeElement).toBe(search);
         expect(pressKey("f", search)).toBe(true);
-        if (selection === "no-search") {
-          search.remove();
-          document.getElementById("model-option")!.removeAttribute("role");
-        }
-        if (selection !== "enter") document.getElementById("model-option")!.click();
-        else expect(pressKey("Enter", search)).toBe(true);
+        selectModel(selection, search);
         expect(picked).toBe("Sol");
         if (opening !== "shortcut" && opening !== "hint") {
           trigger.textContent = "Sol";
@@ -1451,7 +1497,10 @@ describe("mountLinkHints", () => {
       });
     }
   }
+});
 
+// Thread stepping, settling, scrolling, and disposal.
+describe("mountLinkHints", () => {
   test("a portaled More models selection prompts reasoning and leaves navigation keys native", async () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));

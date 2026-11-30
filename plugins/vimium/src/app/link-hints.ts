@@ -39,9 +39,10 @@ import {
   scrollAmountFor,
   threadIdFromPath,
   type DirectShortcut,
+  type ScrollMotion,
 } from "./direct-shortcuts.ts";
 import { runProviderShortcut, type ProviderShortcut } from "./provider-shortcuts.ts";
-import { createScroller } from "./scroller.ts";
+import { createScroller, type Scroller } from "./scroller.ts";
 import { mountArchiveUndo } from "./archive-undo.ts";
 import {
   RESERVED_CONTROLS,
@@ -431,32 +432,46 @@ function threadRowId(element: HTMLElement): string | null {
 function collectThreadRows(): ThreadRow[] {
   const rows: ThreadRow[] = [];
   const seen = new Set<string>();
+  const add = (id: string, element: HTMLElement | null): void => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    rows.push({ id, element });
+  };
   for (const element of document.querySelectorAll<HTMLElement>(
     `${THREAD_ROW_SELECTOR}, ${WINDOWED_THREAD_SELECTOR}`,
   )) {
-    if (element.closest('[aria-hidden="true"]') !== null) continue;
-    if (element.closest(THREAD_OVERFLOW_SELECTOR) !== null) continue;
-    if (typeof element.checkVisibility === "function" && !element.checkVisibility()) continue;
+    if (isHiddenThreadRow(element)) continue;
     if (element.matches(WINDOWED_THREAD_SELECTOR)) {
-      // BB 0.43.4 keeps the list order in a placeholder while distant rows
-      // are unmounted. Each entry is a thread:project pair.
-      const encoded = element.getAttribute("data-sidebar-windowed-nav") ?? "";
-      for (const pair of encoded.split(" ")) {
-        const separator = pair.indexOf(":");
-        if (separator <= 0 || separator === pair.length - 1) continue;
-        const id = pair.slice(0, separator);
-        if (seen.has(id)) continue;
-        seen.add(id);
-        rows.push({ id, element: null });
-      }
+      for (const id of windowedThreadIds(element)) add(id, null);
       continue;
     }
     const id = threadRowId(element);
-    if (id === null || seen.has(id)) continue;
-    seen.add(id);
-    rows.push({ id, element });
+    if (id !== null) add(id, element);
   }
   return rows;
+}
+
+/** True for a rendered row in a collapsed shelf, a hidden layer, or the overflow popover. */
+function isHiddenThreadRow(element: HTMLElement): boolean {
+  if (element.closest('[aria-hidden="true"]') !== null) return true;
+  if (element.closest(THREAD_OVERFLOW_SELECTOR) !== null) return true;
+  return typeof element.checkVisibility === "function" && !element.checkVisibility();
+}
+
+/**
+ * The thread ids a windowed-nav placeholder lists. BB 0.43.4 keeps the list
+ * order in a placeholder while distant rows are unmounted. Each entry is a
+ * thread:project pair.
+ */
+function windowedThreadIds(placeholder: HTMLElement): string[] {
+  const encoded = placeholder.getAttribute("data-sidebar-windowed-nav") ?? "";
+  const ids: string[] = [];
+  for (const pair of encoded.split(" ")) {
+    const separator = pair.indexOf(":");
+    if (separator <= 0 || separator === pair.length - 1) continue;
+    ids.push(pair.slice(0, separator));
+  }
+  return ids;
 }
 
 function threadRowToSettle(activeId: string): ThreadRow | undefined {
@@ -647,629 +662,713 @@ function activate(target: HTMLElement): void {
   }
 }
 
+type ActiveMode = Extract<HintMode, { kind: "active" }>;
+
+/** The mutable state one mounted content script shares across its handlers. */
+interface LinkHintsState {
+  readonly signal: AbortSignal;
+  readonly scroller: Scroller;
+  readonly archiveUndo: ReturnType<typeof mountArchiveUndo>;
+  mode: HintMode;
+  container: HTMLElement | null;
+  popupWatch: number | null;
+  modelSelectionObserver: MutationObserver | null;
+  modelSelectionTrigger: HTMLElement | null;
+  /** True while dispatchEscape's own synthetic Escape is in flight. */
+  dismissingLayer: boolean;
+  /** Until this time, the next key may complete an Escape sequence. */
+  escapePrefixUntil: number;
+  /** The held key of the last Escape sequence, so its repeats are swallowed. */
+  sequenceKey: string | null;
+}
+
+// The keys that may sit between Escape and a sequence key without breaking it.
+const SEQUENCE_MODIFIER_KEYS = new Set(["Shift", "Control", "Meta", "Alt"]);
+
+// What the key after Escape runs.
+const SEQUENCE_ACTIONS = new Map<string, "agentation" | ProviderShortcut>([
+  ["a", "agentation"],
+  ["m", "provider"],
+  ["r", "reasoning"],
+  [";", "speed"],
+]);
+
+function hasCommandModifier(event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey">): boolean {
+  return event.ctrlKey || event.metaKey || event.altKey;
+}
+
+/** Claims a keydown from the page and from every later listener. */
+function swallow(event: KeyboardEvent): void {
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+function exit(state: LinkHintsState): void {
+  if (state.popupWatch !== null) {
+    window.clearInterval(state.popupWatch);
+    state.popupWatch = null;
+  }
+  state.mode = { kind: "idle" };
+  state.container?.remove();
+  state.container = null;
+}
+
+function exitIfActive(state: LinkHintsState): void {
+  if (state.mode.kind === "active") exit(state);
+}
+
+function show(
+  state: LinkHintsState,
+  targets: readonly HTMLElement[],
+  labels: readonly string[],
+  scopeRoot: HTMLElement | null,
+  refocusComposer: boolean,
+  scopeKind: ScopedKind,
+): void {
+  state.escapePrefixUntil = 0;
+  const layer = document.createElement("div");
+  layer.className = "vimium-hint-layer";
+  const hints = targets.map((target, index): Hint => {
+    const hint: Hint = { label: labels[index] ?? "", target, marker: createMarker(target) };
+    renderMarker(hint, 0);
+    layer.appendChild(hint.marker);
+    return hint;
+  });
+  document.body.appendChild(layer);
+  state.container = layer;
+  state.mode = { kind: "active", hints, typed: "", scopeRoot, refocusComposer, scopeKind };
+  if (scopeRoot !== null) watchPopup(state, scopeRoot);
+}
+
+function enterTopLevel(state: LinkHintsState): boolean {
+  const targets = collectTargets(document);
+  if (targets.length === 0) return false;
+  show(state, targets, assignTopLevelLabels(targets.map(topLevelFact)), null, false, "generic");
+  return true;
+}
+
+function enterScoped(
+  state: LinkHintsState,
+  root: HTMLElement,
+  refocusComposer: boolean,
+  scopeKind: ScopedKind,
+): boolean {
+  const targets = collectTargets(root).filter(
+    (target) =>
+      scopeKind !== "reasoning" ||
+      target.closest('[role="radiogroup"][aria-label="Reasoning"]') !== null,
+  );
+  if (targets.length === 0) return false;
+  const labels = assignScopedLabels(
+    scopeKind,
+    targets.map((target) => scopedFact(scopeKind, target)),
+  );
+  show(state, targets, labels, root, refocusComposer, scopeKind);
+  return true;
+}
+
+// The force chord means the whole screen, but an open popup layer aria-hides
+// everything outside itself, so a prompt over one would only find its own
+// controls. Radix layers dismiss on a document-level Escape; send one, wait
+// for the layers to unmount, then prompt. With no layer open this stays
+// synchronous. If a layer refuses to close, prompt anyway.
+function enterTopLevelDismissing(state: LinkHintsState): boolean {
+  const layers = [...document.querySelectorAll<HTMLElement>(OPEN_LAYER_SELECTOR)];
+  if (layers.length === 0) return enterTopLevel(state);
+  dispatchEscape(state);
+  let attempts = 0;
+  const poll = (): void => {
+    if (state.signal.aborted || state.mode.kind !== "idle") return;
+    attempts += 1;
+    if (layers.some((layer) => layer.isConnected) && attempts < 8) {
+      if (attempts % 3 === 0) dispatchEscape(state);
+      window.setTimeout(poll, 60);
+      return;
+    }
+    enterTopLevel(state);
+  };
+  window.setTimeout(poll, 60);
+  return true;
+}
+
+function dispatchEscape(state: LinkHintsState): void {
+  state.dismissingLayer = true;
+  document.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Escape",
+      code: "Escape",
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  state.dismissingLayer = false;
+}
+
+// A click outside or an app-level Escape unmounts the popup without any key
+// reaching the hint listener, so a scoped prompt has to see the removal
+// itself.
+function watchPopup(state: LinkHintsState, root: HTMLElement): void {
+  state.popupWatch = window.setInterval(() => {
+    if (!root.isConnected) exitIfActive(state);
+  }, 100);
+}
+
+function openThreadSearch(state: LinkHintsState): boolean {
+  const control = findControl(reservedControl("search").selector);
+  if (control) {
+    activate(control);
+    return true;
+  }
+
+  // A custom sidebar can omit BB's search button. The SDK exposes no app
+  // command dispatcher, so use the user's Quick palette shortcut and select
+  // its host-owned Search threads action once the palette mounts.
+  const mac = /Mac|iPhone|iPad/u.test(navigator.platform);
+  const target = document.activeElement ?? document.body;
+  const opened = !target.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "k",
+      code: "KeyK",
+      metaKey: mac,
+      ctrlKey: !mac,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  if (!opened) return false;
+
+  let attempts = 0;
+  const selectSearch = (): void => {
+    if (state.signal.aborted) return;
+    const input = document.querySelector<HTMLInputElement>(
+      '[role="dialog"] input[aria-label="Search commands"]',
+    );
+    if (input) {
+      if (input.value !== "") return;
+      const option = [
+        ...(input
+          .closest('[role="dialog"]')
+          ?.querySelectorAll<HTMLElement>('[role="option"][data-palette-action-kind="drill-in"]') ??
+          []),
+      ].find((candidate) => candidate.textContent?.trim().startsWith("Search threads"));
+      if (option) {
+        activate(option);
+        return;
+      }
+    }
+    attempts += 1;
+    if (attempts < 10) window.setTimeout(selectSearch, 60);
+  };
+  window.setTimeout(selectSearch, 0);
+  return true;
+}
+
+function focusComposer(): boolean {
+  const textbox = document.querySelector<HTMLElement>(COMPOSER_TEXTBOX_SELECTOR);
+  if (textbox === null) return false;
+  textbox.focus();
+  return true;
+}
+
+function openCheatsheet(): boolean {
+  if (bbNavigation === null) return false;
+  bbNavigation.openCheatsheet();
+  return true;
+}
+
+function pressControl(state: LinkHintsState, selector: string): boolean {
+  const control = findControl(selector);
+  if (control === null) return false;
+  activate(control);
+  if (!isTextEntry(control) && opensDropdown(control)) scheduleReprompt(state, control);
+  return true;
+}
+
+function stepThread(step: -1 | 1): boolean {
+  const rows = collectThreadRows();
+  const index = adjacentThreadIndex(
+    rows.map((row) => row.id),
+    threadIdFromPath(window.location.pathname),
+    step,
+  );
+  const row = index === null ? undefined : rows[index];
+  if (row === undefined) return false;
+  if (row.element) {
+    activate(row.element);
+    return true;
+  }
+  if (bbNavigation === null) return false;
+  bbNavigation.openThread(row.id);
+  return true;
+}
+
+function settleActiveThread(): boolean {
+  const activeId = threadIdFromPath(window.location.pathname);
+  if (activeId === null) return false;
+  const row = threadRowToSettle(activeId);
+  const settle = row?.element?.parentElement?.querySelector<HTMLElement>(SETTLE_BUTTON_SELECTOR);
+  if (!settle) return false;
+  activate(settle);
+  return true;
+}
+
+function scrollConversation(scroller: Scroller, motion: ScrollMotion): boolean {
+  const area = findConversationScrollArea();
+  if (area === null) return false;
+  if (motion !== "bottom") {
+    // bb's bottom-anchored scroll body only treats a scroll as the user
+    // leaving the bottom when it saw recent wheel, touch, pointer, or
+    // arrow-key intent; without one a `k` during a streaming reply snaps
+    // back to the bottom on the next chunk. A synthetic wheel is exactly
+    // how bb classifies a mouse wheel. `J` needs none: landing on the
+    // max scrollTop makes bb's own handler re-attach to the bottom.
+    area.dispatchEvent(
+      new WheelEvent("wheel", {
+        deltaY: motion === "down" ? SCROLL_STEP_PX : -SCROLL_STEP_PX,
+        bubbles: true,
+      }),
+    );
+  }
+  const amount = scrollAmountFor(motion, {
+    scrollTop: area.scrollTop,
+    scrollHeight: area.scrollHeight,
+    clientHeight: area.clientHeight,
+  });
+  if (amount !== 0) {
+    if (prefersReducedMotion()) area.scrollBy({ top: amount, behavior: "instant" });
+    else scroller.scrollBy(area, amount, motion !== "bottom");
+  }
+  return true;
+}
+
+// A direct key does what its hint would: press the control, and follow a
+// dropdown into a scoped prompt so the pick is one more key away. True when
+// the key did something, so the caller knows whether to swallow it.
+function runDirectShortcut(state: LinkHintsState, shortcut: DirectShortcut): boolean {
+  switch (shortcut.kind) {
+    case "hints":
+      return state.mode.kind === "idle" && enterTopLevel(state);
+    case "model-selection":
+      return runProviderShortcut(shortcut.action);
+    case "undo-archive":
+      return state.archiveUndo.undoLatest();
+    case "focus-composer":
+      return focusComposer();
+    case "thread-search":
+      return openThreadSearch(state);
+    case "cheatsheet":
+      return openCheatsheet();
+    case "control":
+      return pressControl(state, shortcut.selector);
+    case "thread-step":
+      return stepThread(shortcut.step);
+    case "settle-thread":
+      return settleActiveThread();
+    case "scroll":
+      return scrollConversation(state.scroller, shortcut.motion);
+  }
+}
+
+function applyTyped(state: LinkHintsState, typed: string): void {
+  if (state.mode.kind !== "active") return;
+  state.mode = { ...state.mode, typed };
+  for (const hint of state.mode.hints) {
+    const matches = hint.label.startsWith(typed);
+    hint.marker.style.display = matches ? "" : "none";
+    if (matches) renderMarker(hint, typed.length);
+  }
+}
+
+function openAgentation(state: LinkHintsState): boolean {
+  const toolbar = document
+    .querySelector("agentation-toolbar")
+    ?.shadowRoot?.querySelector<HTMLElement>("[data-agentation-toolbar]");
+  if (toolbar && toolbar.style.display !== "none") return true;
+  return pressControl(state, 'button[aria-label="Toggle Agentation feedback mode"]');
+}
+
+/** True when the key may start or finish an Escape sequence: not in a terminal or a non-composer field. */
+function acceptsEscapeSequence(event: KeyboardEvent, target: Element | null): boolean {
+  return (
+    !target?.closest(".xterm") &&
+    (!isEditableEvent(event) || target?.closest(COMPOSER_SELECTOR) !== null)
+  );
+}
+
+/** True for a bare Escape that arms the sequence prefix. */
+function startsEscapeSequence(
+  state: LinkHintsState,
+  event: KeyboardEvent,
+  acceptsSequence: boolean,
+  target: Element | null,
+): boolean {
+  return (
+    !state.dismissingLayer &&
+    acceptsSequence &&
+    state.mode.kind === "idle" &&
+    event.key === "Escape" &&
+    !hasCommandModifier(event) &&
+    !event.repeat &&
+    // Last: this scans the document, and every other key fails a test above.
+    !escapeBelongsElsewhere(target)
+  );
+}
+
+/** Runs the action of a bare sequence key; true when it did something. */
+function runSequenceAction(state: LinkHintsState, event: KeyboardEvent): boolean {
+  const action = SEQUENCE_ACTIONS.get(event.key);
+  if (action === undefined || hasCommandModifier(event) || event.repeat) return false;
+  return action === "agentation" ? openAgentation(state) : runPageShortcut(action);
+}
+
+/**
+ * Tracks Escape sequences: Escape, then a, m, r, or `;` within 1.5s. True when
+ * the keydown ran a sequence action or repeats its held key, and was swallowed.
+ */
+function consumeEscapeSequence(
+  state: LinkHintsState,
+  event: KeyboardEvent,
+  target: Element | null,
+): boolean {
+  const acceptsSequence = acceptsEscapeSequence(event, target);
+  if (!acceptsSequence) state.escapePrefixUntil = 0;
+  if (acceptsSequence && event.repeat && event.key === state.sequenceKey) {
+    swallow(event);
+    return true;
+  }
+  if (!event.repeat) state.sequenceKey = null;
+  if (startsEscapeSequence(state, event, acceptsSequence, target)) {
+    state.escapePrefixUntil = Date.now() + 1500;
+    return false;
+  }
+  if (SEQUENCE_MODIFIER_KEYS.has(event.key)) return false;
+  const prefixed = Date.now() < state.escapePrefixUntil;
+  state.escapePrefixUntil = 0;
+  if (!acceptsSequence || !prefixed || !runSequenceAction(state, event)) return false;
+  state.sequenceKey = event.key;
+  exitIfActive(state);
+  swallow(event);
+  return true;
+}
+
+function onIdleKeydown(state: LinkHintsState, event: KeyboardEvent): void {
+  // Idle, Vimium's own keys are the scroll keys; bb dispatches the rest.
+  const shortcut = directShortcutFor({
+    key: event.key,
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    altKey: event.altKey,
+    shiftKey: event.shiftKey,
+    editableTarget: isEditableEvent(event),
+  });
+  // An open native picker keeps every key. Finding one scans the document, so look only for
+  // a key Vimium would otherwise act on: typing in the composer never is one.
+  if (shortcut === null || nativePickerPopups().length > 0) {
+    // Acts only on Enter in an armed model search, which sits inside an open picker.
+    followModelEnter(state, event);
+    return;
+  }
+  // A scroll with no conversation to move leaves the key to bb.
+  if (!runDirectShortcut(state, shortcut)) return;
+  swallow(event);
+}
+
+/** True when a key leaves a reasoning scope: a non-hint key, or Backspace with nothing typed. */
+function leavesReasoningScope(mode: ActiveMode, action: ActiveTransition, key: string): boolean {
+  return (
+    mode.scopeKind === "reasoning" &&
+    (action.kind === "exit" || (key === "Backspace" && mode.typed === ""))
+  );
+}
+
+function onActiveKeydown(state: LinkHintsState, mode: ActiveMode, event: KeyboardEvent): void {
+  if (hasCommandModifier(event)) {
+    // Any other chord belongs to the browser or to bb; exit without swallowing it.
+    exit(state);
+    return;
+  }
+  const action = activeTransition(
+    mode.hints.map((hint) => hint.label),
+    mode.typed,
+    event.key,
+  );
+  if (action.kind === "ignore") return;
+  if (leavesReasoningScope(mode, action, event.key)) {
+    exit(state);
+    followModelEnter(state, event);
+    return;
+  }
+  swallow(event);
+  if (action.kind === "exit") {
+    exit(state);
+    return;
+  }
+  if (action.kind === "retype") {
+    applyTyped(state, action.typed);
+    return;
+  }
+  pickHint(state, mode, action.label);
+}
+
+/** Activates the hint the typed label names, then follows any dropdown or scope it leaves open. */
+function pickHint(state: LinkHintsState, mode: ActiveMode, label: string): void {
+  const chosen = mode.hints.find((hint) => hint.label === label);
+  const { scopeRoot, refocusComposer, scopeKind } = mode;
+  exit(state);
+  if (!chosen) return;
+  activate(chosen.target);
+  if (isTextEntry(chosen.target)) return;
+  if (opensDropdown(chosen.target)) {
+    scheduleReprompt(state, chosen.target);
+    return;
+  }
+  if (scopeRoot !== null) afterScopedPick(state, scopeRoot, refocusComposer, scopeKind);
+}
+
+function onKeydown(state: LinkHintsState, event: KeyboardEvent): void {
+  const originalTarget = event.composedPath()[0] ?? event.target;
+  const target = originalTarget instanceof Element ? originalTarget : document.activeElement;
+  // workaround:vimium/palette-search-shortcuts begin
+  if (isPaletteSearchTyping(event, target)) {
+    event.stopPropagation();
+    return;
+  }
+  // workaround:vimium/palette-search-shortcuts end
+  if (consumeEscapeSequence(state, event, target)) return;
+  state.scroller.noteKeydown({ code: event.code, repeat: event.repeat });
+  if (isForceChord(event)) {
+    exit(state);
+    if (enterTopLevelDismissing(state)) swallow(event);
+    return;
+  }
+  const mode = state.mode;
+  if (mode.kind === "idle") onIdleKeydown(state, event);
+  else onActiveKeydown(state, mode, event);
+}
+
+// The popup portals in and animates open after the click, so poll briefly
+// and reprompt with hints scoped to it once it holds viable options.
+function scheduleReprompt(state: LinkHintsState, trigger: HTMLElement): void {
+  const nativePicker = NATIVE_PICKER_CONTROLS.find((control) => trigger.matches(control.selector));
+  if (nativePicker) {
+    if (nativePicker.nativePicker === "model") watchModelSelection(state, trigger);
+    return;
+  }
+  const refocusComposer = trigger.closest(COMPOSER_SELECTOR) !== null;
+  const scopeKind = dropdownScopeKind(trigger);
+  let attempts = 0;
+  const poll = (): void => {
+    if (state.signal.aborted || state.mode.kind !== "idle") return;
+    const root = findPopupRoot(trigger);
+    if (root && enterScoped(state, root, refocusComposer, scopeKind)) return;
+    attempts += 1;
+    if (attempts < 10) window.setTimeout(poll, 60);
+  };
+  window.setTimeout(poll, 60);
+}
+
+// A pick from a popup either closes it or leaves it open: bb's model dialog
+// stays up after a pick. Follow
+// the popup — once it closes, hand focus back to the composer when the
+// trigger came from there; while it stays open, re-prompt scoped to it.
+function afterScopedPick(
+  state: LinkHintsState,
+  popup: HTMLElement,
+  refocusComposer: boolean,
+  scopeKind: ScopedKind,
+): void {
+  let ticks = 0;
+  const poll = (): void => {
+    if (state.signal.aborted || state.mode.kind !== "idle") return;
+    if (!popup.isConnected) {
+      // Restore focus on dismissal, but leave a newly opened native picker
+      // in control when this poll belongs to its previous popup.
+      if (refocusComposer && (scopeKind !== "reasoning" || nativePickerPopups().length === 0))
+        assertComposerFocus(state);
+      return;
+    }
+    if (
+      scopeKind === "reasoning" &&
+      state.modelSelectionTrigger?.getAttribute("aria-controls") !== popup.id
+    )
+      return;
+    ticks += 1;
+    if (ticks < 6) {
+      window.setTimeout(poll, 80);
+      return;
+    }
+    enterScoped(state, popup, refocusComposer, scopeKind);
+  };
+  window.setTimeout(poll, 80);
+}
+
+// Radix hands focus back to the trigger as its popup closes, so a single
+// focus() would be stolen right back; restate the composer's claim for a
+// few ticks.
+function assertComposerFocus(state: LinkHintsState): void {
+  let ticks = 0;
+  const claim = (): void => {
+    if (state.signal.aborted) return;
+    const textbox = document.querySelector<HTMLElement>(COMPOSER_TEXTBOX_SELECTOR);
+    if (!textbox) return;
+    if (document.activeElement !== textbox) {
+      textbox.focus();
+    }
+    ticks += 1;
+    if (ticks < 6) window.setTimeout(claim, 80);
+  };
+  claim();
+}
+
+// The More models submenu is portaled outside the main picker. The trigger
+// changes when its selection commits, regardless of where the model was picked.
+function watchModelSelection(state: LinkHintsState, trigger: HTMLElement): void {
+  state.modelSelectionObserver?.disconnect();
+  state.modelSelectionTrigger = trigger;
+  let previous = trigger.textContent;
+  state.modelSelectionObserver = new MutationObserver(() => {
+    const id = trigger.getAttribute("aria-controls");
+    const popup = id ? document.getElementById(id) : null;
+    if (
+      !popup ||
+      popup.getAttribute("data-state") === "closed" ||
+      trigger.getAttribute("aria-expanded") === "false"
+    ) {
+      state.modelSelectionObserver?.disconnect();
+      state.modelSelectionObserver = null;
+      state.modelSelectionTrigger = null;
+      return;
+    }
+    if (trigger.textContent === previous) return;
+    previous = trigger.textContent;
+    exit(state);
+    afterScopedPick(state, popup, trigger.closest(COMPOSER_SELECTOR) !== null, "reasoning");
+  });
+  state.modelSelectionObserver.observe(trigger, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["aria-expanded", "aria-controls", "data-state"],
+  });
+}
+
+function followModelEnter(state: LinkHintsState, event: KeyboardEvent): void {
+  if (
+    state.modelSelectionTrigger === null ||
+    event.key !== "Enter" ||
+    !(event.target instanceof HTMLInputElement) ||
+    event.target.getAttribute("aria-label") !== "Search models"
+  )
+    return;
+  const optionId = event.target.getAttribute("aria-activedescendant");
+  const option = optionId ? document.getElementById(optionId) : null;
+  if (!option?.matches('[role="option"]:not(:disabled):not([aria-disabled="true"])')) return;
+  const popup = event.target.closest<HTMLElement>('[role="dialog"]');
+  if (popup) afterScopedPick(state, popup, true, "reasoning");
+}
+
+function onClick(state: LinkHintsState, event: MouseEvent): void {
+  state.escapePrefixUntil = 0;
+  if (!(event.target instanceof Element)) return;
+  const modelTrigger = modelTriggers().find((trigger) =>
+    trigger.contains(event.target instanceof Node ? event.target : null),
+  );
+  if (modelTrigger) {
+    // Only scheduleReprompt arms a picker opened through Vimium. A later
+    // manual open must not inherit its selection observer or delayed hints.
+    state.modelSelectionObserver?.disconnect();
+    state.modelSelectionObserver = null;
+    state.modelSelectionTrigger = null;
+    if (state.mode.kind === "active" && state.mode.scopeKind === "reasoning") exit(state);
+    return;
+  }
+  if (state.modelSelectionTrigger === null) return;
+  const button = event.target.closest<HTMLElement>(
+    'button:not(:disabled):not([aria-disabled="true"])',
+  );
+  const popup = button?.closest<HTMLElement>('[role="dialog"]');
+  if (!button || !popup || !isModelPopup(popup)) return;
+  if (
+    state.mode.kind === "active" &&
+    state.mode.scopeKind === "reasoning" &&
+    !button.closest('[role="radiogroup"][aria-label="Reasoning"]')
+  )
+    exit(state);
+  if (
+    !button.matches('[role="option"]') &&
+    (!button.closest('[class~="overflow-y-auto"]') || button.hasAttribute("aria-expanded"))
+  )
+    return;
+  exit(state);
+  afterScopedPick(state, popup, true, "reasoning");
+}
+
+function onKeyup(state: LinkHintsState, event: KeyboardEvent): void {
+  if (state.sequenceKey === event.key) state.sequenceKey = null;
+  state.scroller.noteKeyup(event.code);
+}
+
+function onBlur(state: LinkHintsState): void {
+  state.escapePrefixUntil = 0;
+  state.sequenceKey = null;
+  state.scroller.cancel();
+  exitIfActive(state);
+}
+
+// Markers are pinned to rects measured at entry, so a scroll that moves a
+// hinted target makes them stale — but the timeline's streaming auto-scroll
+// moves no hint (it is a quiet zone) and must not dismiss the prompt. A
+// window scroll reaches here with the document as target and always exits.
+function onScroll(state: LinkHintsState, event: Event): void {
+  if (state.mode.kind !== "active") return;
+  const scrolled = event.target;
+  if (
+    scrolled instanceof Element &&
+    !state.mode.hints.some((hint) => scrolled.contains(hint.target))
+  ) {
+    return;
+  }
+  exit(state);
+}
+
 export function mountLinkHints(context: PluginContentScriptContext): PluginContentScriptDisposer {
-  let mode: HintMode = { kind: "idle" };
-  let container: HTMLElement | null = null;
-  let popupWatch: number | null = null;
-  let modelSelectionObserver: MutationObserver | null = null;
-  let modelSelectionTrigger: HTMLElement | null = null;
-  const scroller = createScroller();
-
-  function exit(): void {
-    if (popupWatch !== null) {
-      window.clearInterval(popupWatch);
-      popupWatch = null;
-    }
-    mode = { kind: "idle" };
-    container?.remove();
-    container = null;
-  }
-
-  function exitIfActive(): void {
-    if (mode.kind === "active") exit();
-  }
-
-  function show(
-    targets: readonly HTMLElement[],
-    labels: readonly string[],
-    scopeRoot: HTMLElement | null,
-    refocusComposer: boolean,
-    scopeKind: ScopedKind,
-  ): void {
-    escapePrefixUntil = 0;
-    const layer = document.createElement("div");
-    layer.className = "vimium-hint-layer";
-    const hints = targets.map((target, index): Hint => {
-      const hint: Hint = { label: labels[index] ?? "", target, marker: createMarker(target) };
-      renderMarker(hint, 0);
-      layer.appendChild(hint.marker);
-      return hint;
-    });
-    document.body.appendChild(layer);
-    container = layer;
-    mode = { kind: "active", hints, typed: "", scopeRoot, refocusComposer, scopeKind };
-    if (scopeRoot !== null) watchPopup(scopeRoot);
-  }
-
-  function enterTopLevel(): boolean {
-    const targets = collectTargets(document);
-    if (targets.length === 0) return false;
-    show(targets, assignTopLevelLabels(targets.map(topLevelFact)), null, false, "generic");
-    return true;
-  }
-
-  function enterScoped(
-    root: HTMLElement,
-    refocusComposer: boolean,
-    scopeKind: ScopedKind,
-  ): boolean {
-    const targets = collectTargets(root).filter(
-      (target) =>
-        scopeKind !== "reasoning" ||
-        target.closest('[role="radiogroup"][aria-label="Reasoning"]') !== null,
-    );
-    if (targets.length === 0) return false;
-    const labels = assignScopedLabels(
-      scopeKind,
-      targets.map((target) => scopedFact(scopeKind, target)),
-    );
-    show(targets, labels, root, refocusComposer, scopeKind);
-    return true;
-  }
-
-  // The force chord means the whole screen, but an open popup layer aria-hides
-  // everything outside itself, so a prompt over one would only find its own
-  // controls. Radix layers dismiss on a document-level Escape; send one, wait
-  // for the layers to unmount, then prompt. With no layer open this stays
-  // synchronous. If a layer refuses to close, prompt anyway.
-  function enterTopLevelDismissing(): boolean {
-    const layers = [...document.querySelectorAll<HTMLElement>(OPEN_LAYER_SELECTOR)];
-    if (layers.length === 0) return enterTopLevel();
-    dispatchEscape();
-    let attempts = 0;
-    const poll = (): void => {
-      if (context.signal.aborted || mode.kind !== "idle") return;
-      attempts += 1;
-      if (layers.some((layer) => layer.isConnected) && attempts < 8) {
-        if (attempts % 3 === 0) dispatchEscape();
-        window.setTimeout(poll, 60);
-        return;
-      }
-      enterTopLevel();
-    };
-    window.setTimeout(poll, 60);
-    return true;
-  }
-
-  let dismissingLayer = false;
-  function dispatchEscape(): void {
-    dismissingLayer = true;
-    document.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "Escape",
-        code: "Escape",
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    dismissingLayer = false;
-  }
-
-  // A click outside or an app-level Escape unmounts the popup without any key
-  // reaching the hint listener, so a scoped prompt has to see the removal
-  // itself.
-  function watchPopup(root: HTMLElement): void {
-    popupWatch = window.setInterval(() => {
-      if (!root.isConnected) exitIfActive();
-    }, 100);
-  }
-
-  // A direct key does what its hint would: press the control, and follow a
-  // dropdown into a scoped prompt so the pick is one more key away. True when
-  // the key did something, so the caller knows whether to swallow it.
-  function openThreadSearch(): boolean {
-    const control = findControl(reservedControl("search").selector);
-    if (control) {
-      activate(control);
-      return true;
-    }
-
-    // A custom sidebar can omit BB's search button. The SDK exposes no app
-    // command dispatcher, so use the user's Quick palette shortcut and select
-    // its host-owned Search threads action once the palette mounts.
-    const mac = /Mac|iPhone|iPad/u.test(navigator.platform);
-    const target = document.activeElement ?? document.body;
-    const opened = !target.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "k",
-        code: "KeyK",
-        metaKey: mac,
-        ctrlKey: !mac,
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    if (!opened) return false;
-
-    let attempts = 0;
-    const selectSearch = (): void => {
-      if (context.signal.aborted) return;
-      const input = document.querySelector<HTMLInputElement>(
-        '[role="dialog"] input[aria-label="Search commands"]',
-      );
-      if (input) {
-        if (input.value !== "") return;
-        const option = [
-          ...(input
-            .closest('[role="dialog"]')
-            ?.querySelectorAll<HTMLElement>(
-              '[role="option"][data-palette-action-kind="drill-in"]',
-            ) ?? []),
-        ].find((candidate) => candidate.textContent?.trim().startsWith("Search threads"));
-        if (option) {
-          activate(option);
-          return;
-        }
-      }
-      attempts += 1;
-      if (attempts < 10) window.setTimeout(selectSearch, 60);
-    };
-    window.setTimeout(selectSearch, 0);
-    return true;
-  }
-
-  function runDirectShortcut(shortcut: DirectShortcut): boolean {
-    switch (shortcut.kind) {
-      case "hints":
-        return mode.kind === "idle" && enterTopLevel();
-      case "model-selection":
-        return runProviderShortcut(shortcut.action);
-      case "undo-archive":
-        return archiveUndo.undoLatest();
-      case "focus-composer": {
-        const textbox = document.querySelector<HTMLElement>(COMPOSER_TEXTBOX_SELECTOR);
-        if (textbox === null) return false;
-        textbox.focus();
-        return true;
-      }
-      case "thread-search":
-        return openThreadSearch();
-      case "cheatsheet":
-        if (bbNavigation === null) return false;
-        bbNavigation.openCheatsheet();
-        return true;
-      case "control": {
-        const control = findControl(shortcut.selector);
-        if (control === null) return false;
-        activate(control);
-        if (!isTextEntry(control) && opensDropdown(control)) scheduleReprompt(control);
-        return true;
-      }
-      case "thread-step": {
-        const rows = collectThreadRows();
-        const index = adjacentThreadIndex(
-          rows.map((row) => row.id),
-          threadIdFromPath(window.location.pathname),
-          shortcut.step,
-        );
-        const row = index === null ? undefined : rows[index];
-        if (row === undefined) return false;
-        if (row.element) activate(row.element);
-        else {
-          if (bbNavigation === null) return false;
-          bbNavigation.openThread(row.id);
-        }
-        return true;
-      }
-      case "settle-thread": {
-        const activeId = threadIdFromPath(window.location.pathname);
-        if (activeId === null) return false;
-        const row = threadRowToSettle(activeId);
-        const settle =
-          row?.element?.parentElement?.querySelector<HTMLElement>(SETTLE_BUTTON_SELECTOR);
-        if (!settle) return false;
-        activate(settle);
-        return true;
-      }
-      case "scroll": {
-        const area = findConversationScrollArea();
-        if (area === null) return false;
-        if (shortcut.motion !== "bottom") {
-          // bb's bottom-anchored scroll body only treats a scroll as the user
-          // leaving the bottom when it saw recent wheel, touch, pointer, or
-          // arrow-key intent; without one a `k` during a streaming reply snaps
-          // back to the bottom on the next chunk. A synthetic wheel is exactly
-          // how bb classifies a mouse wheel. `J` needs none: landing on the
-          // max scrollTop makes bb's own handler re-attach to the bottom.
-          area.dispatchEvent(
-            new WheelEvent("wheel", {
-              deltaY: shortcut.motion === "down" ? SCROLL_STEP_PX : -SCROLL_STEP_PX,
-              bubbles: true,
-            }),
-          );
-        }
-        const amount = scrollAmountFor(shortcut.motion, {
-          scrollTop: area.scrollTop,
-          scrollHeight: area.scrollHeight,
-          clientHeight: area.clientHeight,
-        });
-        if (amount !== 0) {
-          if (prefersReducedMotion()) area.scrollBy({ top: amount, behavior: "instant" });
-          else scroller.scrollBy(area, amount, shortcut.motion !== "bottom");
-        }
-        return true;
-      }
-    }
-  }
-
-  function applyTyped(typed: string): void {
-    if (mode.kind !== "active") return;
-    mode = { ...mode, typed };
-    for (const hint of mode.hints) {
-      const matches = hint.label.startsWith(typed);
-      hint.marker.style.display = matches ? "" : "none";
-      if (matches) renderMarker(hint, typed.length);
-    }
-  }
-
-  let escapePrefixUntil = 0;
-  let sequenceKey: string | null = null;
-
-  function openAgentation(): boolean {
-    const toolbar = document
-      .querySelector("agentation-toolbar")
-      ?.shadowRoot?.querySelector<HTMLElement>("[data-agentation-toolbar]");
-    if (toolbar && toolbar.style.display !== "none") return true;
-    return runDirectShortcut({
-      kind: "control",
-      selector: 'button[aria-label="Toggle Agentation feedback mode"]',
-    });
-  }
-
-  function onKeydown(event: KeyboardEvent): void {
-    const originalTarget = event.composedPath()[0] ?? event.target;
-    const target = originalTarget instanceof Element ? originalTarget : document.activeElement;
-    // workaround:vimium/palette-search-shortcuts begin
-    if (isPaletteSearchTyping(event, target)) {
-      event.stopPropagation();
-      return;
-    }
-    // workaround:vimium/palette-search-shortcuts end
-    const acceptsSequence =
-      !target?.closest(".xterm") &&
-      (!isEditableEvent(event) || target?.closest(COMPOSER_SELECTOR) !== null);
-    if (!acceptsSequence) escapePrefixUntil = 0;
-    if (acceptsSequence && event.repeat && event.key === sequenceKey) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      return;
-    }
-    if (!event.repeat) sequenceKey = null;
-    if (
-      !dismissingLayer &&
-      acceptsSequence &&
-      mode.kind === "idle" &&
-      event.key === "Escape" &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !event.repeat &&
-      // Last: this scans the document, and every other key fails a test above.
-      !escapeBelongsElsewhere(target)
-    ) {
-      escapePrefixUntil = Date.now() + 1500;
-    } else if (!["Shift", "Control", "Meta", "Alt"].includes(event.key)) {
-      const prefixed = Date.now() < escapePrefixUntil;
-      escapePrefixUntil = 0;
-      const action =
-        event.key === "a"
-          ? "agentation"
-          : event.key === "m"
-            ? "provider"
-            : event.key === "r"
-              ? "reasoning"
-              : event.key === ";"
-                ? "speed"
-                : null;
-      if (
-        acceptsSequence &&
-        prefixed &&
-        action &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !event.repeat &&
-        (action === "agentation" ? openAgentation() : runPageShortcut(action))
-      ) {
-        sequenceKey = event.key;
-        exitIfActive();
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        return;
-      }
-    }
-    scroller.noteKeydown({ code: event.code, repeat: event.repeat });
-    if (isForceChord(event)) {
-      exit();
-      if (enterTopLevelDismissing()) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-      return;
-    }
-    if (mode.kind === "idle") {
-      // Idle, Vimium's own keys are the scroll keys; bb dispatches the rest.
-      const shortcut = directShortcutFor({
-        key: event.key,
-        ctrlKey: event.ctrlKey,
-        metaKey: event.metaKey,
-        altKey: event.altKey,
-        shiftKey: event.shiftKey,
-        editableTarget: isEditableEvent(event),
-      });
-      // An open native picker keeps every key. Finding one scans the document, so look only for
-      // a key Vimium would otherwise act on: typing in the composer never is one.
-      if (shortcut === null || nativePickerPopups().length > 0) {
-        // Acts only on Enter in an armed model search, which sits inside an open picker.
-        followModelEnter(event);
-        return;
-      }
-      // A scroll with no conversation to move leaves the key to bb.
-      if (!runDirectShortcut(shortcut)) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      return;
-    }
-    if (event.ctrlKey || event.metaKey || event.altKey) {
-      // Any other chord belongs to the browser or to bb; exit without swallowing it.
-      exit();
-      return;
-    }
-    const action = activeTransition(
-      mode.hints.map((hint) => hint.label),
-      mode.typed,
-      event.key,
-    );
-    if (action.kind === "ignore") return;
-    if (
-      mode.scopeKind === "reasoning" &&
-      (action.kind === "exit" || (event.key === "Backspace" && mode.typed === ""))
-    ) {
-      exit();
-      followModelEnter(event);
-      return;
-    }
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    if (action.kind === "exit") {
-      exit();
-      return;
-    }
-    if (action.kind === "retype") {
-      applyTyped(action.typed);
-      return;
-    }
-    const chosen = mode.hints.find((hint) => hint.label === action.label);
-    const scopeRoot = mode.scopeRoot;
-    const wantsComposerBack = mode.refocusComposer;
-    const scopeKind = mode.scopeKind;
-    exit();
-    if (!chosen) return;
-    activate(chosen.target);
-    if (isTextEntry(chosen.target)) return;
-    if (opensDropdown(chosen.target)) {
-      scheduleReprompt(chosen.target);
-      return;
-    }
-    if (scopeRoot !== null) afterScopedPick(scopeRoot, wantsComposerBack, scopeKind);
-  }
-
-  // The popup portals in and animates open after the click, so poll briefly
-  // and reprompt with hints scoped to it once it holds viable options.
-  function scheduleReprompt(trigger: HTMLElement): void {
-    const nativePicker = NATIVE_PICKER_CONTROLS.find((control) =>
-      trigger.matches(control.selector),
-    );
-    if (nativePicker) {
-      if (nativePicker.nativePicker === "model") watchModelSelection(trigger);
-      return;
-    }
-    const refocusComposer = trigger.closest(COMPOSER_SELECTOR) !== null;
-    const scopeKind = dropdownScopeKind(trigger);
-    let attempts = 0;
-    const poll = (): void => {
-      if (context.signal.aborted || mode.kind !== "idle") return;
-      const root = findPopupRoot(trigger);
-      if (root && enterScoped(root, refocusComposer, scopeKind)) return;
-      attempts += 1;
-      if (attempts < 10) window.setTimeout(poll, 60);
-    };
-    window.setTimeout(poll, 60);
-  }
-
-  // A pick from a popup either closes it or leaves it open: bb's model dialog
-  // stays up after a pick. Follow
-  // the popup — once it closes, hand focus back to the composer when the
-  // trigger came from there; while it stays open, re-prompt scoped to it.
-  function afterScopedPick(
-    popup: HTMLElement,
-    refocusComposer: boolean,
-    scopeKind: ScopedKind,
-  ): void {
-    let ticks = 0;
-    const poll = (): void => {
-      if (context.signal.aborted || mode.kind !== "idle") return;
-      if (!popup.isConnected) {
-        // Restore focus on dismissal, but leave a newly opened native picker
-        // in control when this poll belongs to its previous popup.
-        if (refocusComposer && (scopeKind !== "reasoning" || nativePickerPopups().length === 0))
-          assertComposerFocus();
-        return;
-      }
-      if (
-        scopeKind === "reasoning" &&
-        modelSelectionTrigger?.getAttribute("aria-controls") !== popup.id
-      )
-        return;
-      ticks += 1;
-      if (ticks < 6) {
-        window.setTimeout(poll, 80);
-        return;
-      }
-      enterScoped(popup, refocusComposer, scopeKind);
-    };
-    window.setTimeout(poll, 80);
-  }
-
-  // Radix hands focus back to the trigger as its popup closes, so a single
-  // focus() would be stolen right back; restate the composer's claim for a
-  // few ticks.
-  function assertComposerFocus(): void {
-    let ticks = 0;
-    const claim = (): void => {
-      if (context.signal.aborted) return;
-      const textbox = document.querySelector<HTMLElement>(COMPOSER_TEXTBOX_SELECTOR);
-      if (!textbox) return;
-      if (document.activeElement !== textbox) {
-        textbox.focus();
-      }
-      ticks += 1;
-      if (ticks < 6) window.setTimeout(claim, 80);
-    };
-    claim();
-  }
-
-  // The More models submenu is portaled outside the main picker. The trigger
-  // changes when its selection commits, regardless of where the model was picked.
-  function watchModelSelection(trigger: HTMLElement): void {
-    modelSelectionObserver?.disconnect();
-    modelSelectionTrigger = trigger;
-    let previous = trigger.textContent;
-    modelSelectionObserver = new MutationObserver(() => {
-      const id = trigger.getAttribute("aria-controls");
-      const popup = id ? document.getElementById(id) : null;
-      if (
-        !popup ||
-        popup.getAttribute("data-state") === "closed" ||
-        trigger.getAttribute("aria-expanded") === "false"
-      ) {
-        modelSelectionObserver?.disconnect();
-        modelSelectionObserver = null;
-        modelSelectionTrigger = null;
-        return;
-      }
-      if (trigger.textContent === previous) return;
-      previous = trigger.textContent;
-      exit();
-      afterScopedPick(popup, trigger.closest(COMPOSER_SELECTOR) !== null, "reasoning");
-    });
-    modelSelectionObserver.observe(trigger, {
-      childList: true,
-      characterData: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["aria-expanded", "aria-controls", "data-state"],
-    });
-  }
-
-  function followModelEnter(event: KeyboardEvent): void {
-    if (
-      modelSelectionTrigger === null ||
-      event.key !== "Enter" ||
-      !(event.target instanceof HTMLInputElement) ||
-      event.target.getAttribute("aria-label") !== "Search models"
-    )
-      return;
-    const optionId = event.target.getAttribute("aria-activedescendant");
-    const option = optionId ? document.getElementById(optionId) : null;
-    if (!option?.matches('[role="option"]:not(:disabled):not([aria-disabled="true"])')) return;
-    const popup = event.target.closest<HTMLElement>('[role="dialog"]');
-    if (popup) afterScopedPick(popup, true, "reasoning");
-  }
-
-  function onClick(event: MouseEvent): void {
-    escapePrefixUntil = 0;
-    if (!(event.target instanceof Element)) return;
-    const modelTrigger = modelTriggers().find((trigger) =>
-      trigger.contains(event.target instanceof Node ? event.target : null),
-    );
-    if (modelTrigger) {
-      // Only scheduleReprompt arms a picker opened through Vimium. A later
-      // manual open must not inherit its selection observer or delayed hints.
-      modelSelectionObserver?.disconnect();
-      modelSelectionObserver = null;
-      modelSelectionTrigger = null;
-      if (mode.kind === "active" && mode.scopeKind === "reasoning") exit();
-      return;
-    }
-    if (modelSelectionTrigger === null) return;
-    const button = event.target.closest<HTMLElement>(
-      'button:not(:disabled):not([aria-disabled="true"])',
-    );
-    const popup = button?.closest<HTMLElement>('[role="dialog"]');
-    if (!button || !popup || !isModelPopup(popup)) return;
-    if (
-      mode.kind === "active" &&
-      mode.scopeKind === "reasoning" &&
-      !button.closest('[role="radiogroup"][aria-label="Reasoning"]')
-    )
-      exit();
-    if (
-      !button.matches('[role="option"]') &&
-      (!button.closest('[class~="overflow-y-auto"]') || button.hasAttribute("aria-expanded"))
-    )
-      return;
-    exit();
-    afterScopedPick(popup, true, "reasoning");
-  }
-
-  function onKeyup(event: KeyboardEvent): void {
-    if (sequenceKey === event.key) sequenceKey = null;
-    scroller.noteKeyup(event.code);
-  }
-
-  function onBlur(): void {
-    escapePrefixUntil = 0;
-    sequenceKey = null;
-    scroller.cancel();
-    exitIfActive();
-  }
-
-  // Markers are pinned to rects measured at entry, so a scroll that moves a
-  // hinted target makes them stale — but the timeline's streaming auto-scroll
-  // moves no hint (it is a quiet zone) and must not dismiss the prompt. A
-  // window scroll reaches here with the document as target and always exits.
-  function onScroll(event: Event): void {
-    if (mode.kind !== "active") return;
-    const scrolled = event.target;
-    if (scrolled instanceof Element && !mode.hints.some((hint) => scrolled.contains(hint.target))) {
-      return;
-    }
-    exit();
-  }
-
-  const archiveUndo = mountArchiveUndo();
-  commandRunner = runDirectShortcut;
-  context.signal.addEventListener(
+  const state: LinkHintsState = {
+    signal: context.signal,
+    scroller: createScroller(),
+    archiveUndo: mountArchiveUndo(),
+    mode: { kind: "idle" },
+    container: null,
+    popupWatch: null,
+    modelSelectionObserver: null,
+    modelSelectionTrigger: null,
+    dismissingLayer: false,
+    escapePrefixUntil: 0,
+    sequenceKey: null,
+  };
+  const runner = (shortcut: DirectShortcut): boolean => runDirectShortcut(state, shortcut);
+  const { signal } = context;
+  commandRunner = runner;
+  signal.addEventListener(
     "abort",
     () => {
-      if (commandRunner === runDirectShortcut) commandRunner = null;
-      archiveUndo.dispose();
-      modelSelectionObserver?.disconnect();
+      if (commandRunner === runner) commandRunner = null;
+      state.archiveUndo.dispose();
+      state.modelSelectionObserver?.disconnect();
     },
     { once: true },
   );
-  window.addEventListener("keydown", onKeydown, { capture: true, signal: context.signal });
-  window.addEventListener("click", onClick, { capture: true, signal: context.signal });
-  window.addEventListener("keyup", onKeyup, { capture: true, signal: context.signal });
-  window.addEventListener("scroll", onScroll, { capture: true, signal: context.signal });
-  window.addEventListener("resize", exitIfActive, { signal: context.signal });
-  window.addEventListener("blur", onBlur, { signal: context.signal });
+  window.addEventListener("keydown", (event) => onKeydown(state, event), { capture: true, signal });
+  window.addEventListener("click", (event) => onClick(state, event), { capture: true, signal });
+  window.addEventListener("keyup", (event) => onKeyup(state, event), { capture: true, signal });
+  window.addEventListener("scroll", (event) => onScroll(state, event), { capture: true, signal });
+  window.addEventListener("resize", () => exitIfActive(state), { signal });
+  window.addEventListener("blur", () => onBlur(state), { signal });
 
   return () => {
-    if (commandRunner === runDirectShortcut) commandRunner = null;
-    archiveUndo.dispose();
-    modelSelectionObserver?.disconnect();
-    exit();
+    if (commandRunner === runner) commandRunner = null;
+    state.archiveUndo.dispose();
+    state.modelSelectionObserver?.disconnect();
+    exit(state);
   };
 }
