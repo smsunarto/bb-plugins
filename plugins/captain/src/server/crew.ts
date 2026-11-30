@@ -106,6 +106,11 @@ export type CrewThread = {
    * command allowance counts from here.
    */
   commandSeenAt: number | null;
+  /**
+   * A rate-limit fallback holds the thread: it ended idle on an agy quota turn
+   * and has not run since. It reads as failed, like an errored thread.
+   */
+  held: boolean;
 };
 
 const PAGE = 200;
@@ -198,6 +203,7 @@ export function joinCrew(
       role: crewRole?.role ?? fallbackRole,
       rows: own,
       commandSeenAt: due === null ? null : deps.store.noticeSeenAt(NOTICE.command(thread.id, due)),
+      held: (deps.store.fallback(thread.id)?.heldSeq ?? null) !== null,
     };
   });
 }
@@ -220,7 +226,11 @@ export async function readCrew(
 /** Live statuses of a thread still at work on its task, as Tasks names them. */
 export const LIVE_STATUSES: ReadonlySet<string> = new Set(["starting", "working", "idle"]);
 
-/** Live crew threads on a task, optionally with one role, latest attached first. */
+/**
+ * Live crew threads on a task, optionally with one role, latest attached
+ * first. A thread a fallback holds is not live; `includeErrored` takes it
+ * back as resumable, as it does an errored thread.
+ */
 export function crewOnTask(
   crew: readonly CrewThread[],
   taskKey: string,
@@ -232,8 +242,11 @@ export function crewOnTask(
       const row = member.rows.find((entry) => entry.task.key === taskKey);
       if (row === undefined) return [];
       const resumable =
-        includeErrored && row.liveStatus === "failed" && member.thread.status === "error";
-      return LIVE_STATUSES.has(row.liveStatus) || resumable ? [{ ...member, row }] : [];
+        includeErrored &&
+        ((row.liveStatus === "failed" && member.thread.status === "error") || member.held);
+      return (LIVE_STATUSES.has(row.liveStatus) && !member.held) || resumable
+        ? [{ ...member, row }]
+        : [];
     })
     .filter((member) => role === undefined || member.role === role)
     .sort((a, b) => b.row.attachedAt.localeCompare(a.row.attachedAt));

@@ -39,7 +39,18 @@ export type Fallback = {
   archived: boolean;
   wokeAt: number | null;
   createdAt: number;
+  /**
+   * For a fallback opened from an idle agy quota turn, that turn's
+   * `turn/completed` seq: the thread reads as failed until it runs again.
+   * Null for an errored thread, and once the hold is released.
+   */
+  heldSeq: number | null;
+  /** The thread `updatedAt` the last release check read events for. */
+  heldCheckedAt: number | null;
 };
+
+/** An idle agy crew thread judged not to be a quota turn. */
+export type AgyTurnJudged = { seenUpdatedAt: number; turnSeq: number | null };
 
 /** The fixed instructions a thread's session holds, as `configure` rendered them. */
 export type Served = {
@@ -81,6 +92,8 @@ type FallbackRecord = {
   archived: number;
   woke_at: number | null;
   created_at: number;
+  held_seq: number | null;
+  held_checked_at: number | null;
 };
 
 export function toCrewRole(row: CrewRoleRecord): CrewRole | null {
@@ -117,6 +130,8 @@ function toFallback(row: FallbackRecord): Fallback | null {
     archived: row.archived === 1,
     wokeAt: row.woke_at,
     createdAt: row.created_at,
+    heldSeq: row.held_seq,
+    heldCheckedAt: row.held_checked_at,
   };
 }
 
@@ -381,12 +396,14 @@ export function fallbacksAndServedTables(db: Database) {
     },
     fallback: getFallback,
     /** Record a fallback once; false when the failed thread already has one. */
-    openFallback(fallback: Omit<Fallback, "newThreadId" | "archived" | "wokeAt">): boolean {
+    openFallback(
+      fallback: Omit<Fallback, "newThreadId" | "archived" | "wokeAt" | "heldCheckedAt">,
+    ): boolean {
       const result = db
         .prepare(
           `INSERT INTO fallbacks (failed_thread_id, captain_id, task_id, task_key, role,
-             from_rung, from_label, to_rung, to_label, base_branch, skipped, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (failed_thread_id) DO NOTHING`,
+             from_rung, from_label, to_rung, to_label, base_branch, skipped, created_at, held_seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (failed_thread_id) DO NOTHING`,
         )
         .run(
           fallback.failedThreadId,
@@ -401,8 +418,49 @@ export function fallbacksAndServedTables(db: Database) {
           fallback.baseBranch,
           JSON.stringify(fallback.skipped),
           fallback.createdAt,
+          fallback.heldSeq,
         );
       return result.changes > 0;
+    },
+    /** Fallbacks still holding their thread as failed, among these threads. */
+    heldFallbacks(threadIds: readonly string[]): Fallback[] {
+      if (threadIds.length === 0) return [];
+      return db
+        .prepare<string[], FallbackRecord>(
+          `SELECT * FROM fallbacks WHERE held_seq IS NOT NULL
+             AND failed_thread_id IN (${threadIds.map(() => "?").join(", ")})`,
+        )
+        .all(...threadIds)
+        .flatMap((row) => toFallback(row) ?? []);
+    },
+    /** The thread ran again: it no longer reads as failed. */
+    releaseFallbackHold(threadId: string): void {
+      db.prepare(
+        "UPDATE fallbacks SET held_seq = NULL WHERE failed_thread_id = ? AND held_seq IS NOT NULL",
+      ).run(threadId);
+    },
+    setFallbackHoldChecked(threadId: string, updatedAt: number): void {
+      db.prepare("UPDATE fallbacks SET held_checked_at = ? WHERE failed_thread_id = ?").run(
+        updatedAt,
+        threadId,
+      );
+    },
+    agyTurnJudged(threadId: string): AgyTurnJudged | null {
+      const row = db
+        .prepare<[string], { seen_updated_at: number; turn_seq: number | null }>(
+          "SELECT seen_updated_at, turn_seq FROM agy_turns_judged WHERE thread_id = ?",
+        )
+        .get(threadId);
+      return row === undefined
+        ? null
+        : { seenUpdatedAt: row.seen_updated_at, turnSeq: row.turn_seq };
+    },
+    setAgyTurnJudged(threadId: string, judged: AgyTurnJudged): void {
+      db.prepare(
+        `INSERT INTO agy_turns_judged (thread_id, seen_updated_at, turn_seq) VALUES (?, ?, ?)
+         ON CONFLICT (thread_id) DO UPDATE SET
+           seen_updated_at = excluded.seen_updated_at, turn_seq = excluded.turn_seq`,
+      ).run(threadId, judged.seenUpdatedAt, judged.turnSeq);
     },
     /** A Captain's fallbacks whose wake has not been sent, oldest first. */
     openFallbacks(captainId: string): Fallback[] {

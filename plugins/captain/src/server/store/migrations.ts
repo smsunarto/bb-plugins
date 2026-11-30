@@ -366,6 +366,24 @@ export function ensureUnnumberedTables(db: Database): void {
   if (askColumns.length > 0 && !askColumns.some(({ name }) => name === "option_details")) {
     db.exec("ALTER TABLE asks ADD COLUMN option_details TEXT");
   }
+  // A fallback opened from an idle agy quota turn holds its thread as failed:
+  // `held_seq` is that turn's `turn/completed` seq, null once the thread runs
+  // again (a later `turn/started`, or `thread.active`). `held_checked_at` is the
+  // thread `updatedAt` the last release check read events for.
+  const fallbackColumns = db.prepare<[], { name: string }>("PRAGMA table_info(fallbacks)").all();
+  for (const column of ["held_seq", "held_checked_at"]) {
+    if (fallbackColumns.length > 0 && !fallbackColumns.some(({ name }) => name === column)) {
+      db.exec(`ALTER TABLE fallbacks ADD COLUMN ${column} INTEGER`);
+    }
+  }
+  // One row per idle agy crew thread judged not to be a quota turn: the
+  // `updatedAt` it was read at, so a pass reads again only after a change, and
+  // the last `turn/completed` seq judged, so a verdict belongs to a turn.
+  db.exec(`CREATE TABLE IF NOT EXISTS agy_turns_judged (
+    thread_id TEXT PRIMARY KEY CHECK (thread_id GLOB 'thr_*'),
+    seen_updated_at INTEGER NOT NULL,
+    turn_seq INTEGER
+  )`);
   const crewColumns = db.prepare<[], { name: string }>("PRAGMA table_info(crew_roles)").all();
   if (!crewColumns.some(({ name }) => name === "attached_at")) {
     db.exec("ALTER TABLE crew_roles ADD COLUMN attached_at INTEGER");

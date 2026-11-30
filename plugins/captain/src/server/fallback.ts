@@ -45,13 +45,16 @@ import type { TrackerProject, TrackerTask } from "./tracker.ts";
 
 /**
  * The rate-limit fallback, one step of the background check. A crew thread
- * that failed on a provider rate limit before it reported is restarted on the
- * next eligible rung of its role's ladder: a new thread on the same task and
- * role, so the same brief, then the failed one archived, then one wake line.
- * Each failed thread gets one `fallbacks` row, and every pass advances the
- * open rows from what they record, so a pass cut off at its deadline is
- * finished by the next. Rungs only climb, so it cannot loop: after the last
- * rung the Captain is woken as blocked and nothing restarts.
+ * that hit a provider rate limit before it reported is restarted on the next
+ * eligible rung of its role's ladder: a new thread on the same task and role,
+ * so the same brief, then the old one archived, then one wake line. A hit is
+ * either an errored thread whose `provider/error` is a rate limit, or an idle
+ * agy thread whose last turn ended on agy's quota notice, which bb records as
+ * a normal turn. Each such thread gets one `fallbacks` row, and every pass
+ * advances the open rows from what they record, so a pass cut off at its
+ * deadline is finished by the next. Rungs only climb, so it cannot loop: after
+ * the last rung the Captain is woken as blocked and nothing restarts. An idle
+ * agy thread kept that way stays held as failed until it runs again.
  */
 
 /**
@@ -115,13 +118,23 @@ export async function runFallbacks(
   for (const member of crew.filter((entry) => failed.includes(entry.thread))) {
     signal?.throwIfAborted();
     const verdict = await judge(deps, member, now, signal);
-    if (verdict === "wait") continue;
-    if (verdict === "no") {
+    if (verdict.kind === "wait") continue;
+    if (verdict.kind === "no") {
       signal?.throwIfAborted();
-      deps.store.noticeFirstSeen(NOTICE.noFallback(member.thread.id, member.thread.updatedAt), now);
+      if (member.thread.status === "error") {
+        deps.store.noticeFirstSeen(
+          NOTICE.noFallback(member.thread.id, member.thread.updatedAt),
+          now,
+        );
+      } else {
+        deps.store.setAgyTurnJudged(member.thread.id, {
+          seenUpdatedAt: member.thread.updatedAt,
+          turnSeq: verdict.turnSeq,
+        });
+      }
       continue;
     }
-    await open(deps, captain, member, reads, now, signal);
+    await open(deps, captain, member, reads, now, verdict.turnSeq, signal);
   }
 
   signal?.throwIfAborted();
@@ -235,7 +248,10 @@ function passReads(deps: CheckDeps, signal?: AbortSignal, options?: FallbackOpti
 /**
  * Providers that run the Antigravity CLI (`agy`). When its account quota is
  * spent, agy ends the turn normally with its notice as the last assistant
- * text: bb records no `provider/error` and leaves the thread idle.
+ * text: bb records no `provider/error` and leaves the thread idle. Observed on
+ * `antigravity`, the first-class provider. `acp-antigravity` is an assumption:
+ * the same agy over ACP, never seen hitting its quota, and it may report a
+ * JSON-RPC error instead, which reaches the errored-thread path.
  */
 const AGY_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "acp-antigravity"]);
 
@@ -249,7 +265,11 @@ function mayHaveHitLimit(thread: ListedThread): boolean {
   );
 }
 
-/** A failed crew thread of a laddered role that owes a report and was not judged yet. */
+/**
+ * A crew thread of a laddered role that owes a report and may have hit a
+ * rate limit, not judged yet: an errored thread once per `updatedAt`, an idle
+ * agy thread again only after its `updatedAt` moved.
+ */
 function isCandidate(
   deps: CheckDeps,
   captain: Captain,
@@ -257,6 +277,12 @@ function isCandidate(
   meta: CrewMetadata | null,
 ): boolean {
   if (!mayHaveHitLimit(thread)) return false;
+  if (
+    thread.status !== "error" &&
+    deps.store.agyTurnJudged(thread.id)?.seenUpdatedAt === thread.updatedAt
+  ) {
+    return false;
+  }
   if (
     deps.store.fallback(thread.id) !== null ||
     deps.store.noticeSeenAt(NOTICE.noFallback(thread.id, thread.updatedAt)) !== null
@@ -278,26 +304,38 @@ function isCandidate(
 }
 
 /**
- * `fallback` for a rate limit bb will not retry itself; `no` for anything
- * else, judged once per thread update; `wait` while provider-retry may still
- * decide or while an unattached legacy thread waits for its attach.
+ * `turnSeq` is the idle agy thread's last `turn/completed` seq, read for its
+ * verdict: the turn a fallback holds, or the one judged not a quota turn.
+ * Null for an errored thread or when no turn was read.
+ */
+type Verdict = { kind: "fallback" | "no" | "wait"; turnSeq: number | null };
+
+const verdict = (kind: Verdict["kind"], turnSeq: number | null = null): Verdict => ({
+  kind,
+  turnSeq,
+});
+
+/**
+ * `fallback` for a rate limit bb will not retry itself, or for an idle agy
+ * thread whose last turn ended on agy's quota notice; `no` for anything else,
+ * judged once per errored thread update or idle agy turn; `wait` while
+ * provider-retry may still decide or while an unattached legacy thread waits
+ * for its attach.
  */
 async function judge(
   deps: CheckDeps,
   member: CrewThread,
   now: number,
   signal?: AbortSignal,
-): Promise<"fallback" | "no" | "wait"> {
+): Promise<Verdict> {
   const due =
     member.crewRole?.reportDueSince ?? (member.meta === null ? null : member.thread.createdAt);
-  if (due === null) return "no";
-  if (member.rows[0] !== undefined && reportedSince(member, due)) return "no";
+  if (due === null) return verdict("no");
+  if (member.rows[0] !== undefined && reportedSince(member, due)) return verdict("no");
   // Never poison an unattached thread with `noFallback`: wait for reconcile when metadata is absent.
-  if (member.rows[0] === undefined && member.meta === null) return "wait";
+  if (member.rows[0] === undefined && member.meta === null) return verdict("wait");
   // No failed request, so nothing for provider-retry to decide: an agy quota turn falls back now.
-  if (member.thread.status !== "error") {
-    return (await endedOnAgyQuota(deps, member.thread.id, signal)) ? "fallback" : "no";
-  }
+  if (member.thread.status !== "error") return judgeAgyTurn(deps, member.thread.id, signal);
   const [event] = await withDeadline(
     (sig) =>
       deps.bb.sdk.threads.events.list({
@@ -310,7 +348,7 @@ async function judge(
     SPAWN_SDK_DEADLINE_MS,
     signal,
   );
-  if (event === undefined || !isRateLimit(event.data)) return "no";
+  if (event === undefined || !isRateLimit(event.data)) return verdict("no");
   const decision = await withDeadline(
     () => readRetryDecision(deps.bb, member.thread.id),
     SPAWN_SDK_DEADLINE_MS,
@@ -322,9 +360,9 @@ async function judge(
     decision.observedAt >= event.createdAt - DECISION_SLACK_MS
   ) {
     // A queued retry is bb's to run; if it fails again the thread updates and is judged anew.
-    return decision.decision.kind === "retry" ? "no" : "fallback";
+    return verdict(decision.decision.kind === "retry" ? "no" : "fallback");
   }
-  return now - event.createdAt >= RETRY_GRACE_MS ? "fallback" : "wait";
+  return verdict(now - event.createdAt >= RETRY_GRACE_MS ? "fallback" : "wait");
 }
 
 /**
@@ -370,12 +408,28 @@ export function endsOnAgyQuotaNotice(text: string): boolean {
   return last !== undefined && AGY_QUOTA_NOTICE.test(last.trim());
 }
 
-/** Whether the thread's last turn ended on agy's quota notice as its final item. */
-async function endedOnAgyQuota(
+/** An idle agy thread's verdict: `fallback` once for a last turn that ended on the quota notice. */
+async function judgeAgyTurn(
   deps: CheckDeps,
   threadId: string,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<Verdict> {
+  const last = await lastAgyTurn(deps, threadId, signal);
+  const judgedNo = deps.store.agyTurnJudged(threadId)?.turnSeq;
+  const quota = last.quota && last.seq !== null && last.seq !== judgedNo;
+  return verdict(quota ? "fallback" : "no", last.seq);
+}
+
+/**
+ * The thread's last `turn/completed` seq, and whether that turn ended on
+ * agy's quota notice as its final item: read newest first, the item must come
+ * right before the turn's end, with no other turn's end between them.
+ */
+async function lastAgyTurn(
+  deps: CheckDeps,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<{ seq: number | null; quota: boolean }> {
   const [turn, item] = await withDeadline(
     (sig) =>
       deps.bb.sdk.threads.events.list({
@@ -388,15 +442,16 @@ async function endedOnAgyQuota(
     SPAWN_SDK_DEADLINE_MS,
     signal,
   );
-  if (turn?.type !== "turn/completed" || item?.type !== "item/completed") return false;
-  if (turn.scope.kind !== "turn" || item.scope.kind !== "turn") return false;
-  if (turn.scope.turnId !== item.scope.turnId) return false;
+  if (turn?.type !== "turn/completed") return { seq: null, quota: false };
+  const seq = turn.seq;
+  // An interrupted or empty last turn has no item: the second event read is the turn before's end.
+  if (item?.type !== "item/completed") return { seq, quota: false };
   const completed = (item.data as { item?: { type?: unknown; text?: unknown } }).item;
-  return (
+  const quota =
     completed?.type === "agentMessage" &&
     typeof completed.text === "string" &&
-    endsOnAgyQuotaNotice(completed.text)
-  );
+    endsOnAgyQuotaNotice(completed.text);
+  return { seq, quota };
 }
 
 type OwnershipCheck = { kind: "ok"; bbProjectId: string } | { kind: "wait" } | { kind: "refused" };
@@ -491,6 +546,7 @@ async function resolveUnattachedTask(
   member: CrewThread,
   binding: CandidateBinding,
   now: number,
+  heldSeq: number | null,
   signal?: AbortSignal,
 ): Promise<{ kind: "ok"; taskKey: string; projectId: string | undefined } | { kind: "stop" }> {
   const repo = captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(binding.taskKey));
@@ -531,6 +587,7 @@ async function resolveUnattachedTask(
       baseBranch: binding.baseBranch,
       skipped: ["task not found"],
       createdAt: now,
+      heldSeq,
     });
     return { kind: "stop" };
   }
@@ -543,7 +600,8 @@ async function resolveUnattachedTask(
  * a candidate rung's check cannot be read, nothing is recorded: the thread
  * stays a candidate and the next pass picks again, so an unread check never
  * pins the fallback to a rung bb would refuse. Rungs at or before `from`, and
- * past the one picked, are never read.
+ * past the one picked, are never read. `heldSeq`, set for an idle agy quota
+ * turn, holds the thread as failed until it runs again.
  */
 async function open(
   deps: CheckDeps,
@@ -551,6 +609,7 @@ async function open(
   member: CrewThread,
   reads: Reads,
   now: number,
+  heldSeq: number | null,
   signal?: AbortSignal,
 ): Promise<void> {
   const binding = candidateBinding(member);
@@ -558,7 +617,15 @@ async function open(
   let taskKey = binding.taskKey;
   let projectId = binding.projectId;
   if (member.rows[0] === undefined) {
-    const resolved = await resolveUnattachedTask(deps, captain, member, binding, now, signal);
+    const resolved = await resolveUnattachedTask(
+      deps,
+      captain,
+      member,
+      binding,
+      now,
+      heldSeq,
+      signal,
+    );
     if (resolved.kind !== "ok") return;
     taskKey = resolved.taskKey;
     projectId = resolved.projectId;
@@ -611,6 +678,7 @@ async function open(
     baseBranch,
     skipped: choice.skipped,
     createdAt: now,
+    heldSeq,
   });
 }
 

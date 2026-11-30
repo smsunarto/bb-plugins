@@ -9,7 +9,6 @@ import {
   listCrewMetadata,
   steer,
   type CrewMetadata,
-  type CrewThread,
   type ListedThread,
 } from "./crew.ts";
 import { mapLimit, withDeadline } from "./deadline.ts";
@@ -18,7 +17,12 @@ import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, roleOfPreset } from "./roles.ts";
-import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
+import {
+  isNeverAttachedCrew,
+  RECONCILE_BUDGET_MS,
+  reconcileCrew,
+  SPAWN_SDK_DEADLINE_MS,
+} from "./spawn.ts";
 import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
@@ -193,7 +197,11 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       bb.events.on("thread.failed", nudge);
       bb.events.on("experimental_thread.parentChanged", nudge);
       // A thread that runs again can take the notice bb refused it.
-      bb.events.on("thread.active", ({ thread }) => rearm(thread.id));
+      bb.events.on("thread.active", ({ thread }) => {
+        rearm(thread.id);
+        // A thread a fallback held as failed is running again.
+        deps.store.releaseFallbackHold(thread.id);
+      });
       bb.background.service("check", {
         async start(signal) {
           while (!signal.aborted) {
@@ -268,13 +276,44 @@ async function readPassSnapshot(
 }
 
 /**
- * A thread fallback took on, such as an agy quota turn left idle, that has
- * not run since: fallback's wake speaks for it. Once it runs again, its
- * stalls count as before.
+ * Release the fallback hold of each held thread that ran again: one now
+ * running, or one with a `turn/started` after the held turn. A mark-read, pin
+ * or rename moves `updatedAt` but starts no turn, so the hold stays; events
+ * are read only after `updatedAt` moved since the last check.
  */
-function heldByFallback(deps: CheckDeps, member: CrewThread): boolean {
-  const fallback = deps.store.fallback(member.thread.id);
-  return fallback !== null && member.thread.updatedAt <= fallback.createdAt;
+async function releaseFallbackHolds(
+  deps: CheckDeps,
+  threads: readonly ListedThread[],
+  signal: AbortSignal,
+): Promise<void> {
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  for (const fallback of deps.store.heldFallbacks([...byId.keys()])) {
+    const thread = byId.get(fallback.failedThreadId);
+    if (thread === undefined || fallback.heldSeq === null) continue;
+    if (thread.status !== "idle") {
+      deps.store.releaseFallbackHold(thread.id);
+      continue;
+    }
+    if (fallback.heldCheckedAt === thread.updatedAt) continue;
+    const [started] = await withDeadline(
+      (sig) =>
+        deps.bb.sdk.threads.events.list({
+          threadId: thread.id,
+          types: ["turn/started"],
+          order: "desc",
+          limit: "1",
+          signal: sig,
+        }),
+      SPAWN_SDK_DEADLINE_MS,
+      signal,
+    );
+    signal.throwIfAborted();
+    if (started !== undefined && started.seq > fallback.heldSeq) {
+      deps.store.releaseFallbackHold(thread.id);
+    } else {
+      deps.store.setFallbackHoldChecked(thread.id, thread.updatedAt);
+    }
+  }
 }
 
 function collectStalls(
@@ -287,7 +326,7 @@ function collectStalls(
   const stalls: { key: string; line: string }[] = [];
   for (const member of joinCrew(deps, threads, rows, metaByThread)) {
     const due = member.crewRole?.reportDueSince ?? null;
-    if (due === null || heldByFallback(deps, member)) continue;
+    if (due === null) continue;
     const key = NOTICE.stall(member.thread.id, due);
     if (crewState(member, now) !== "stalled") {
       // Seen moving again before its wake: the next stall starts a fresh clock.
@@ -317,6 +356,8 @@ async function checkCaptain(
   signal.throwIfAborted();
   // Before any Tasks read, so a Tasks outage does not hold back the notice.
   await sendInstructionChanges(deps, captain, threads, now, refusals, signal);
+  signal.throwIfAborted();
+  await releaseFallbackHolds(deps, threads, signal);
   signal.throwIfAborted();
   for (const thread of threads) {
     if (thread.status !== "error") continue;

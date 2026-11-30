@@ -625,7 +625,8 @@ export function findExistingCrewForTask(
     .filter((member) => {
       if (!isNeverAttachedCrew(deps, captainId, member.thread.id, member.meta)) return false;
       if (member.meta?.taskId !== taskId || member.meta.role !== role) return false;
-      if (member.thread.status !== "error") return true;
+      // An errored or held thread is taken back only when no fallback has it.
+      if (member.thread.status !== "error" && !member.held) return true;
       return (
         deps.store.fallback(member.thread.id) === null &&
         deps.store.noticeSeenAt(NOTICE.noFallback(member.thread.id, member.thread.updatedAt)) ===
