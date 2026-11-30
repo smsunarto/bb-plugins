@@ -44,7 +44,7 @@ import {
   type PresetDraft,
 } from "./preset-dialog.js";
 import { ColorSwatchPicker, DEFAULT_COLOR } from "./shared.js";
-import { isNonImeKey } from "@/lib/ime-keyboard";
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 
 function useActionError() {
   const [error, setError] = useState<string | null>(null);

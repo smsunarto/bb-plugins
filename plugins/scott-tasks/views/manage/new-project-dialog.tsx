@@ -34,7 +34,7 @@ import {
   Field,
 } from "./shared.js";
 import { BbProjectLinkPicker } from "./bb-project-link.js";
-import { isNonImeKey } from "@/lib/ime-keyboard";
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 
 const NO_FOLDER = "__none__";
 const NEW_FOLDER = "__new__";

@@ -64,7 +64,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { PriorityIcon, StatusIcon } from "../list/icons.js";
 import { formatDueDate, PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
-import { isNonImeKey } from "@/lib/ime-keyboard";
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 
 const CHIP_TRIGGER = "h-7 w-auto gap-1 rounded-md px-2 text-xs font-normal text-muted-foreground";
 const CHIP_BUTTON = cn(CHIP_TRIGGER, "border-input");

@@ -6,7 +6,7 @@ import {
   experimental_PromptMentionIcon as PromptMentionIcon,
   experimental_useThreadTitleDisplayText as useThreadTitleDisplayText,
 } from "@get-bb/plugin-sdk/app";
-import { isNonImeKey } from "@/lib/ime-keyboard";
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { cn } from "@/lib/utils";
 import { PromptMentionLinkContext } from "./prompt-mention-link";
 import { parsePromptEditorMentionAttrs } from "./prompt-editor-serialization";

@@ -43,7 +43,7 @@ import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
 import { Icon } from "@bb-plugins/ui/icon";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
-import { isNonImeKey } from "@/lib/ime-keyboard";
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@/lib/utils";

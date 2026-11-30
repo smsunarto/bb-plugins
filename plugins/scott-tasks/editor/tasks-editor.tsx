@@ -23,7 +23,7 @@ import { Textarea } from "@bb-plugins/ui/textarea";
 import { Toggle } from "@bb-plugins/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
-import { isNonImeKey } from "@/lib/ime-keyboard";
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { cn } from "@/lib/utils";
 import {
   createEditorExtensions,

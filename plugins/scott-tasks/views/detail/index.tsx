@@ -38,7 +38,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
 import { Hint } from "../../components/hint.js";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { isNonImeKey } from "@/lib/ime-keyboard";
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 
 interface DetailViewProps {
   taskKey: string;

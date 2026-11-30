@@ -22,7 +22,7 @@ import {
   ResourceSortMenuItems,
   type ResourceOption,
 } from "@bb-plugins/ui/resource/toolbar";
-import { isNonImeKey } from "@/lib/ime-keyboard";
+import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { PriorityIcon, StatusIcon } from "./icons.js";
 import { PRIORITY_LABELS, SORT_LABELS, STATUS_LABELS, type LabelFilterOption } from "./lib.js";
 

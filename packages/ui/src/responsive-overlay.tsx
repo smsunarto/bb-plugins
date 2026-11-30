@@ -11,6 +11,7 @@ import {
 } from "./overlay-trigger";
 import { useIsCompactViewport } from "./hooks/use-compact-viewport";
 import { usePointerCoarse } from "./hooks/use-pointer-coarse";
+import { isNonImeKey } from "./lib/ime-keyboard";
 import { usePortalScopeProps } from "./lib/portal-scope";
 import { cn } from "./utils";
 
@@ -481,7 +482,7 @@ function registerOpenDrawer(
       if (topEntry === undefined || panel === null) {
         return;
       }
-      if (event.key === "Escape") {
+      if (isNonImeKey(event, "Escape")) {
         topEntry.dismissOnEscape(event);
         event.preventDefault();
       } else if (event.key === "Tab") {
