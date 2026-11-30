@@ -419,34 +419,60 @@ function Filters({ counts, variant }: { counts: Record<Filter, number>; variant:
 
 // ── Footer: sources still reading or in trouble ────────────────────────
 
+type ProblemLine = { problem: string; label: string; failed: boolean };
+
+/** "read 3 min ago" for the line's age, or nothing when it is under a minute and `quiet`. */
+function ageOf(at: number | null, now: number, quiet: boolean): string | null {
+  if (at === null || (quiet && now - at < 60_000)) return null;
+  return readAgo(at, now).toLowerCase();
+}
+
+/** One footer line: what is wrong first, then its age, then which checkout, so truncation drops the name last. */
+const line = (...parts: (string | null)[]) => parts.filter(Boolean).join(" · ");
+
 /** A source whose own read is in trouble: offline, or not refreshed since `at`. */
-function sourceProblemLine(where: string, problem: Problem, at: number | null, now: number) {
+function sourceProblemLine(
+  where: string,
+  problem: Problem,
+  at: number | null,
+  now: number,
+): ProblemLine {
   const offline = problem.kind === "host-offline";
   const label =
-    at !== null
-      ? `${where} ${offline ? "offline" : "not refreshed"} · ${readAgo(at, now).toLowerCase()}`
-      : offline
-        ? `${where} offline`
-        : `Couldn't read ${where}`;
-  return { problem: describeProblem(problem), label };
+    at === null && !offline
+      ? `Couldn't read ${where}`
+      : line(`${where} ${offline ? "offline" : "not refreshed"}`, ageOf(at, now, false));
+  return { problem: describeProblem(problem), label, failed: at === null };
 }
 
 /**
- * A connected host whose problems are some checkouts' own: the line names
- * those checkouts, short enough to fit the sidebar, as `Dev PC: rampage-client
- * slow · 3m`; the full problem waits in the tooltip.
+ * A connected host whose problems are some checkouts' own, worded like the
+ * host's own line: `Dev PC slow · read 3 min ago · rampage-client`. Slow wins
+ * the wording when any checkout is slow; the full problem waits in the tooltip.
  */
-function checkoutsProblemLine(where: string, checkouts: readonly CheckoutProblem[], now: number) {
-  const only = checkouts.length === 1 ? checkouts[0]! : null;
-  const which = only ? folderName(only.path) : `${checkouts.length} checkouts`;
-  const slow = checkouts.every((each) => each.problem.kind === "host-slow");
+function checkoutsProblemLine(
+  where: string,
+  checkouts: readonly CheckoutProblem[],
+  now: number,
+): ProblemLine {
+  const which =
+    checkouts.length === 1 ? folderName(checkouts[0]!.path) : `${checkouts.length} checkouts`;
+  const slow = checkouts.some((each) => each.problem.kind === "host-slow");
   const read = checkouts.flatMap((each) => (each.at === null ? [] : [each.at]));
-  const at = read.length === checkouts.length && read.length > 0 ? Math.min(...read) : null;
-  const label =
-    at !== null
-      ? `${where}: ${which} ${slow ? "slow" : "not refreshed"} · ${shortAge(new Date(at).toISOString(), now)}`
-      : `${where}: couldn't read ${which}`;
-  return { problem: checkouts.map((each) => describeProblem(each.problem)).join(" "), label };
+  const at = read.length > 0 ? Math.min(...read) : null;
+  const problem = checkouts.map((each) => describeProblem(each.problem)).join(" ");
+  if (slow)
+    return {
+      problem,
+      label: line(`${where} slow`, at === null ? "not read yet" : ageOf(at, now, true), which),
+      failed: false,
+    };
+  if (at === null) return { problem, label: line(`Couldn't read ${where}`, which), failed: true };
+  return {
+    problem,
+    label: line(`${where} not refreshed`, ageOf(at, now, false), which),
+    failed: false,
+  };
 }
 
 function SourceLine({
@@ -488,7 +514,7 @@ function SourceLine({
     );
   // One line per source: the full problem waits in the tooltip, so two
   // sleeping hosts don't push three-line paragraphs over the list.
-  const { problem, label } = state.problem
+  const { problem, label, failed } = state.problem
     ? sourceProblemLine(where, state.problem, state.status === "stale" ? state.at : null, now)
     : checkoutsProblemLine(where, state.checkouts, now);
   const retry = () =>
@@ -504,10 +530,7 @@ function SourceLine({
       <li>
         <span
           aria-hidden
-          className={cx(
-            "size-1.5 shrink-0 rounded-full",
-            state.status === "failed" ? "bg-destructive" : "bg-warning",
-          )}
+          className={cx("size-1.5 shrink-0 rounded-full", failed ? "bg-destructive" : "bg-warning")}
         />
         <span
           title={problem || undefined}

@@ -93,7 +93,10 @@ export function createPlacements(deps: {
   const host = (hostId: string) =>
     lookup(hostId).pipe(Effect.map((record) => (record === GONE ? null : record)));
 
-  /** Whether bb has the host connected now. Unknown counts as connected: the call's deadline decides. */
+  /**
+   * Whether bb has the host connected now. Unknown counts as connected, so a
+   * dead connection bb has not noticed yet reads as slow, not offline.
+   */
   const connected = (hostId: string) =>
     host(hostId).pipe(Effect.map((record) => record?.status !== "disconnected"));
 

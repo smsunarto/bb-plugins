@@ -123,19 +123,24 @@ export const offline = (placement: Placement): Problem => ({
 });
 
 /** A connected host that did not answer a read of the checkout within `deadlineMs`. */
-export const slow = (placement: Placement, deadlineMs: number): Problem => ({
+const slow = (placement: Placement, deadlineMs: number): Problem => ({
   kind: "host-slow",
   host: placement.hostName,
   path: placement.path,
   seconds: Math.max(1, Math.round(deadlineMs / 1000)),
 });
 
-/** Whether the call ran out of time, by the server's deadline or the SDK's own. */
-export function timedOut(error: HostDeadline | HostCallFailed): boolean {
+/**
+ * Whether the call ran out of time: the server's deadline, the SDK's own, or
+ * the host daemon's, which rejects with `host plugin call <id> exceeded its
+ * deadline` and no code.
+ */
+function timedOut(error: HostDeadline | HostCallFailed): boolean {
   if (error._tag === "HostDeadline") return true;
   const cause = error.cause;
   return (
-    cause instanceof Error && (cause.name === "TimeoutError" || /timed? ?out/i.test(cause.message))
+    cause instanceof Error &&
+    (cause.name === "TimeoutError" || /timed? ?out|exceeded its deadline/i.test(cause.message))
   );
 }
 
@@ -153,6 +158,39 @@ export function callProblem(
   if (!stillConnected) return offline(placement);
   if (timedOut(error)) return slow(placement, deadlineMs);
   return { kind: "failed", site: placement.hostName, detail: message(error.cause) };
+}
+
+/** A host call that did not answer: why, how long it ran, and the deadline it had. */
+export type CallFailure = { problem: Problem; elapsedMs: number; deadlineMs: number };
+
+/**
+ * One call to the checkout's host held to `deadlineMs`, its failure as a
+ * problem: bb is asked whether the host is still connected only once the call
+ * has failed, so a slow host is told apart from a gone one.
+ */
+export function callOnHost<T>(
+  placement: Placement,
+  deadlineMs: number,
+  connected: (hostId: string) => Effect.Effect<boolean>,
+  call: (options: CallOptions) => Promise<T>,
+  now: () => number = Date.now,
+): Effect.Effect<T, CallFailure> {
+  return Effect.suspend(() => {
+    const started = now();
+    return hostCall(deadlineMs, call).pipe(
+      Effect.catch((error) =>
+        connected(placement.hostId).pipe(
+          Effect.flatMap((still) =>
+            Effect.fail<CallFailure>({
+              problem: callProblem(placement, error, still, deadlineMs),
+              elapsedMs: now() - started,
+              deadlineMs,
+            }),
+          ),
+        ),
+      ),
+    );
+  });
 }
 
 /** A failure the host reported, as a problem naming the host. */

@@ -373,7 +373,6 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     fork: deps.fork,
     now,
     deadlineMs: hostDeadlineMs,
-    connected: placements.connected,
     threadsOnChange: owners,
     threadForgeHost: placements.threadForgeHost,
     worktreeHost: deps.worktreeHost,

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { LINGER_MS, share } from "./memo.ts";
+import { forget, LINGER_MS, share } from "./memo.ts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -47,4 +47,17 @@ test("a read nobody comes back for stops once it has lingered", async () => {
   // The next caller starts a new read.
   share("k-gone", new AbortController().signal, read.load).catch(() => undefined);
   expect(read.started).toHaveLength(2);
+});
+
+test("a write stops a lingering read at once, and leaves one still waited for running", async () => {
+  vi.useFakeTimers();
+  const lingering = slowRead();
+  const left = new AbortController();
+  share("k-linger", left.signal, lingering.load).catch(() => undefined);
+  left.abort();
+  const waited = slowRead();
+  share("k-waited", new AbortController().signal, waited.load).catch(() => undefined);
+  forget();
+  expect(lingering.started[0]!.aborted).toBe(true);
+  expect(waited.started[0]!.aborted).toBe(false);
 });

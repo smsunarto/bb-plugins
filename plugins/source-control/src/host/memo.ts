@@ -77,7 +77,17 @@ export function share<T>(
   return wait(key, entry, signal) as Promise<T>;
 }
 
-/** Something changed the repositories: no read started before now is handed out again. */
+/**
+ * Something changed the repositories: no read started before now is handed
+ * out again, and one nobody waits for any more stops now rather than running
+ * beside the write.
+ */
 export function forget(): void {
+  for (const entry of entries.values()) {
+    if (entry.waiting > 0) continue;
+    if (entry.linger) clearTimeout(entry.linger);
+    entry.linger = null;
+    entry.controller.abort(new Error("The repository changed."));
+  }
   entries.clear();
 }

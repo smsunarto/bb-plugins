@@ -168,8 +168,10 @@ function CheckoutActions({ hostId, checkout }: { hostId: string; checkout: Check
 }
 
 /**
- * The host header's note: the host's own problem, else the problem of one
- * of this repository's checkouts there, else the age of the last read.
+ * The host header's note: the host's own problem, else the problem of one of
+ * this repository's checkouts there, else the age of the last read. A host
+ * none of whose checkouts has read yet cannot say which repository each is,
+ * so its first checkout's problem shows in every section.
  */
 function hostNote(
   source: HostRows | undefined,
@@ -177,27 +179,20 @@ function hostNote(
   now: number,
 ): { note: string | null; problem: Problem | null } {
   const lastRead = source?.read?.at ?? null;
-  const own = source?.problem ?? null;
-  if (own)
-    return {
-      problem: own,
-      note:
-        lastRead === null
-          ? describeProblem(own)
-          : `${describeProblem(own)} ${readAgo(lastRead, now)}.`,
-    };
-  const mine = source?.checkouts.find((each) =>
-    checkouts.some((checkout) => checkout.path === each.path),
-  );
-  if (mine)
-    return {
-      problem: mine.problem,
-      note:
-        mine.at === null
-          ? describeProblem(mine.problem)
-          : `${describeProblem(mine.problem)} ${readAgo(mine.at, now)}.`,
-    };
-  return { problem: null, note: lastRead === null ? null : readAgo(lastRead, now) };
+  const mine =
+    source?.checkouts.find((each) => checkouts.some((checkout) => checkout.path === each.path)) ??
+    (source && !source.read ? source.checkouts[0] : undefined);
+  const shown = source?.problem
+    ? { problem: source.problem, at: lastRead }
+    : mine
+      ? { problem: mine.problem, at: mine.at }
+      : null;
+  if (!shown) return { problem: null, note: lastRead === null ? null : readAgo(lastRead, now) };
+  const text = describeProblem(shown.problem);
+  return {
+    problem: shown.problem,
+    note: shown.at === null ? text : `${text} ${readAgo(shown.at, now)}.`,
+  };
 }
 
 function HostSection({

@@ -14,9 +14,8 @@ import type {
 } from "../core/checkout-reads.ts";
 import type { HostFailure } from "../contract/host.ts";
 import {
-  callProblem,
+  callOnHost,
   failureProblem,
-  hostCall,
   message,
   offline,
   type CallOptions,
@@ -56,16 +55,14 @@ export function createCheckoutReads(deps: {
       const { placement } = where.success;
       if (!(yield* placements.connected(placement.hostId)))
         return { ok: false, problem: offline(placement) } as Read<T>;
-      const answer = yield* hostCall(deps.hostDeadlineMs, (options) =>
-        call(placement, options),
+      const answer = yield* callOnHost(
+        placement,
+        deps.hostDeadlineMs,
+        placements.connected,
+        (options) => call(placement, options),
       ).pipe(Effect.result);
-      if (answer._tag === "Failure") {
-        const stillConnected = yield* placements.connected(placement.hostId);
-        return {
-          ok: false,
-          problem: callProblem(placement, answer.failure, stillConnected, deps.hostDeadlineMs),
-        } as Read<T>;
-      }
+      if (answer._tag === "Failure")
+        return { ok: false, problem: answer.failure.problem } as Read<T>;
       return (
         answer.success.ok
           ? { ok: true, value: answer.success.value }

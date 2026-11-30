@@ -318,7 +318,8 @@ function registerRpc(
       pageSources: (_input, context) =>
         runtime.run(changes.review.pageSources(), context.experimental_signal),
       inbox: ({ keys }) => changes.review.inbox(keys),
-      hostChanges: ({ keys }) => changes.review.hostChanges(keys),
+      hostChanges: ({ keys }, context) =>
+        runtime.run(changes.review.hostChanges(keys), context.experimental_signal),
       checkoutHosts: () => changes.review.checkoutHosts(),
       ...changeReadHandlers(runtime, changes.review),
       ...changes.checkoutWork.handlers,

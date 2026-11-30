@@ -16,6 +16,7 @@ import {
   type ChangeRow,
   type PageSources,
   type ReviewRevision,
+  type CheckoutProblem,
   type HostRows,
   type SourceRows,
 } from "../../core/review.ts";
@@ -230,21 +231,26 @@ test("with one host's read hung, the selected change is usable and that host sta
   expect(slot.getByText("Not reading build-linux")).toBeTruthy();
 });
 
-test("a slow checkout names itself in the footer, keeps its rows, and the host is not offline", async () => {
+test("a slow checkout's footer line puts the state and age before a long folder name", async () => {
   const local = row("scott/change-view", { hostId: "host-a", state: "local" });
   const at = Date.now() - 180_000;
-  const slow = (path: string) => ({
-    path,
-    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
-    at,
-  });
+  const path = "/Users/scott/git/verify-reports-pipeline-with-a-very-long-folder-name";
   const slot = render({
     hostChanges: ({ keys }) =>
       Object.fromEntries(
         keys.map((id) => [
           id,
           id === "host-a"
-            ? { ...hostRead([local]), checkouts: [slow("/Users/scott/git/rampage-client")] }
+            ? {
+                ...hostRead([local]),
+                checkouts: [
+                  {
+                    path,
+                    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
+                    at,
+                  },
+                ],
+              }
             : hostRead([]),
         ]),
       ),
@@ -252,9 +258,48 @@ test("a slow checkout names itself in the footer, keeps its rows, and the host i
   await waitFor(() => expect(navRows(slot)).toEqual([local.key]));
   const line = await slot.findByTestId("sc-source-problem");
   expect(line.getAttribute("data-source")).toBe("host-a");
-  expect(line.textContent).toContain("studio-mac: rampage-client slow · 3m");
-  expect(line.textContent).toContain("studio-mac took longer than 30 s to read rampage-client.");
+  expect(line.textContent).toMatch(
+    /^studio-mac slow · read 3 min ago · verify-reports-pipeline-with-a-very-long-folder-name/,
+  );
+  expect(line.textContent).toContain("studio-mac took longer than 30 s to read verify-reports");
   expect(line.textContent).not.toContain("offline");
+  expect(line.querySelector(".bg-warning")).not.toBeNull();
+});
+
+test("a slow checkout never read yet is still reading, not an error, and slow wins a mixed group", async () => {
+  const slow = (path: string, at: number | null) => ({
+    path,
+    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
+    at,
+  });
+  const failed = {
+    path: "/w/broken",
+    problem: { kind: "failed" as const, site: "studio-mac", detail: "boom" },
+    at: null,
+  };
+  let checkouts: CheckoutProblem[] = [slow("/w/verify-cold", null)];
+  const slot = render({
+    hostChanges: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
+      ),
+  });
+  const line = await slot.findByTestId("sc-source-problem");
+  expect(line.textContent).toMatch(/^studio-mac slow · not read yet · verify-cold/);
+  expect(line.querySelector(".bg-destructive")).toBeNull();
+  checkouts = [slow("/w/verify-cold", Date.now() - 20_000), failed];
+  cleanup();
+  resetNavStores();
+  const mixed = render({
+    hostChanges: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((id) => [id, id === "host-a" ? { ...HOST_PENDING, checkouts } : hostRead([])]),
+      ),
+  });
+  // Under a minute old, slow shows no age rather than one that sounds fresh.
+  expect((await mixed.findByTestId("sc-source-problem")).textContent).toMatch(
+    /^studio-mac slow · 2 checkouts/,
+  );
 });
 
 test("a hostChanges call that never answers blocks neither the inbox rows nor the page", async () => {

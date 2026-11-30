@@ -129,14 +129,15 @@ export type SourceState = {
 const NO_ROWS: readonly ChangeRow[] = Object.freeze([]);
 const NO_CHECKOUTS: readonly CheckoutProblem[] = Object.freeze([]);
 
-function statusOf(source: SourceRows | HostRows | undefined): SourceStatus {
-  const troubled =
-    !!source?.problem || (source && "checkouts" in source && source.checkouts.length > 0);
-  if (!source || (!source.read && !troubled)) return "pending";
-  if (!source.read) return "failed";
+/** Whether a source has rows, and whether its last read hit a problem. */
+function statusOf(read: unknown, troubled: boolean): SourceStatus {
+  if (!read && !troubled) return "pending";
+  if (!read) return "failed";
   return troubled ? "stale" : "ready";
 }
-
+const accountStatus = (source: SourceRows | undefined) => statusOf(source?.read, !!source?.problem);
+const hostStatus = (source: HostRows | undefined) =>
+  statusOf(source?.read, !!source?.problem || (source?.checkouts.length ?? 0) > 0);
 /** The same array as last time when every element is the same: rows keep their identity. */
 function useSameArray<T>(next: readonly T[]): readonly T[] {
   const [kept, setKept] = useState(next);
@@ -198,7 +199,7 @@ export function useChangeSources(): ChangeSources {
           id: login,
           kind: "account" as const,
           name: login,
-          status: statusOf(source),
+          status: accountStatus(source),
           problem: source?.problem ?? null,
           checkouts: NO_CHECKOUTS,
           at: source?.read?.at ?? null,
@@ -210,7 +211,7 @@ export function useChangeSources(): ChangeSources {
           id,
           kind: "host" as const,
           name: name.get(id) ?? id,
-          status: statusOf(source),
+          status: hostStatus(source),
           problem: source?.problem ?? null,
           checkouts: source?.checkouts ?? NO_CHECKOUTS,
           at: source?.read?.at ?? null,

@@ -175,7 +175,7 @@ test("store caches placement, local, forge, checks and checkouts and invalidates
   expect(store.checkouts()).toEqual([]);
 });
 
-test("reverse ChangeKey index avoids scanning unrelated checkouts and eliminates double local() reads", () => {
+test("reverse ChangeKey index avoids scanning unrelated checkouts and eliminates double local() reads", async () => {
   const { store, counts, resetCounts } = openInstrumentedStore();
   for (let i = 0; i < 20; i += 1) {
     const path = `/repo-${i}`;
@@ -218,13 +218,13 @@ test("reverse ChangeKey index avoids scanning unrelated checkouts and eliminates
   const sources = createReviewSources({
     store,
     sites: {} as ForgeSites,
-    local: {} as LocalReads,
+    local: { connected: () => Effect.succeed(true) } as unknown as LocalReads,
     share: (_k, work) => work,
     invalidate: () => {},
     now: () => 200,
     knownHosts: Effect.succeed(["host-a"]),
   });
-  const rows = sources.hostChanges(["host-a"])["host-a"];
+  const rows = (await Effect.runPromise(sources.hostChanges(["host-a"])))["host-a"];
   expect(rows?.read?.rows).toHaveLength(20);
   expect(localSpy).toHaveBeenCalledTimes(20);
 

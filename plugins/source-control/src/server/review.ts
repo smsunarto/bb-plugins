@@ -42,8 +42,6 @@ export function createReview(deps: {
   fork: (work: Effect.Effect<void>) => void;
   now: () => number;
   deadlineMs: number;
-  /** Whether bb has the host connected now. */
-  connected: (hostId: string) => Effect.Effect<boolean>;
   /** Threads working on the Change's branch. */
   threadsOnChange: (key: ChangeKey) => string[];
   worktreeHost: WorktreeHost;

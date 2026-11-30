@@ -4,7 +4,7 @@
  * a host listing. Hosts are read three at a time.
  */
 import { Effect, Semaphore } from "effect";
-import type { Placement, WorkspaceValue } from "../core/change.ts";
+import type { Placement, Problem, WorkspaceValue } from "../core/change.ts";
 import { accountTag, hostTag, PAGE_SOURCES_TAG, threadTag } from "../core/ids.ts";
 import {
   inboxRow,
@@ -55,19 +55,23 @@ export const checkoutsOn = (store: Store, hostId: string) =>
 
 /**
  * A host's list from its checkouts' last reads: no read yet is pending; a
- * failed read keeps its rows. The host is offline when a read found bb
- * reporting it disconnected; any other problem is its checkout's alone.
+ * failed read keeps its rows. The host is offline only while bb reports it
+ * disconnected, whatever a stored read last found; any other problem is its
+ * checkout's alone.
  */
-function hostRows(store: Store, hostId: string): HostRows {
+function hostRows(store: Store, hostId: string, connected: boolean): HostRows {
   const checkouts = checkoutsOn(store, hostId);
   const facets = checkouts.map((placement) => store.local(placement.hostId, placement.path));
   const read = facets.flatMap((facet) => (facet.read ? [facet.read.at] : []));
-  const problem = facets.find((facet) => facet.problem?.kind === "host-offline")?.problem ?? null;
+  const host = checkouts[0]?.hostName ?? hostId;
+  const problem: Problem | null =
+    connected || checkouts.length === 0 ? null : { kind: "host-offline", host };
+  // A stored offline is from before bb reconnected the host: its next read replaces it.
   const problems = problem
     ? []
     : checkouts.flatMap((placement, index) => {
         const facet = facets[index]!;
-        return facet.problem
+        return facet.problem && facet.problem.kind !== "host-offline"
           ? [{ path: placement.path, problem: facet.problem, at: facet.read?.at ?? null }]
           : [];
       });
@@ -86,6 +90,9 @@ function hostRows(store: Store, hostId: string): HostRows {
     checkouts: problems,
   };
 }
+
+/** Whether bb has the host connected; a slow or failed answer counts as connected. */
+const CONNECTED_LOOKUP_MS = 2_000;
 
 /** How long to wait before an inbox is due again. */
 function inboxWait(rows: SourceRows, now: number): number {
@@ -167,14 +174,17 @@ export function createReviewSources(deps: {
     }),
   );
 
-  /** While someone watches a host's list: read its checkouts now, then once a minute, holding one of three permits. */
+  /** While someone watches a host's list: read its checkouts now, then once a minute, each holding one of three permits. */
   const watchHost = (hostId: string) =>
     Effect.gen(function* () {
       while (true) {
-        yield* hosts.withPermit(
-          Effect.forEach(checkoutsOn(store, hostId), (each) => deps.local.readCheckout(each), {
-            discard: true,
-          }),
+        // A permit per checkout, not per host: a slow checkout holds one for at most its
+        // deadline, and the other hosts' reads go between this host's.
+        // A checkout that stays slow waits out its back-off.
+        yield* Effect.forEach(
+          checkoutsOn(store, hostId).filter((each) => deps.local.due(each)),
+          (each) => hosts.withPermit(deps.local.readCheckout(each)),
+          { discard: true },
         );
         yield* Effect.sleep(HOST_LIST_MS);
       }
@@ -239,9 +249,17 @@ export function createReviewSources(deps: {
       }
       return { hosts: [...hosts.values()] };
     },
-    hostChanges(keys: readonly string[]): Record<string, HostRows> {
-      return Object.fromEntries(keys.map((hostId) => [hostId, hostRows(store, hostId)]));
-    },
+    hostChanges: (keys: readonly string[]) =>
+      Effect.forEach(
+        keys,
+        (hostId) =>
+          deps.local.connected(hostId).pipe(
+            Effect.timeout(CONNECTED_LOOKUP_MS),
+            Effect.orElseSucceed(() => true),
+            Effect.map((connected) => [hostId, hostRows(store, hostId, connected)] as const),
+          ),
+        { concurrency: "unbounded" },
+      ).pipe(Effect.map((entries): Record<string, HostRows> => Object.fromEntries(entries))),
     watchHost,
     forgetHost,
     pruneRemovedHosts,

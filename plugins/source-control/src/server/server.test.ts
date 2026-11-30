@@ -145,6 +145,8 @@ type Host = {
   rangeHung?: boolean;
   /** Never answers a workspace read of these paths, while the rest of the host answers. */
   hungPaths?: string[];
+  /** Rejects workspace reads as bb's host daemon does when a plugin call outlives its deadline. */
+  daemonDeadline?: boolean;
   /** A range read's patch text by path, between whatever two commits were asked. */
   patches?: Record<string, string>;
   /** A range read's file list, in place of one modified `src/a.ts`. */
@@ -310,6 +312,7 @@ function fakeInbox(world: World, login: string): Run {
 
 /** A host's workspace read, after its delay, counting the reads in flight. */
 async function fakeWorkspace(world: World, host: Host, path?: string) {
+  if (host.daemonDeadline) throw new Error("host plugin call call-7 exceeded its deadline");
   if (path !== undefined && host.hungPaths?.includes(path)) return new Promise(() => undefined);
   if (host.delayMs) {
     world.inFlight = (world.inFlight ?? 0) + 1;
@@ -963,6 +966,68 @@ describe("a slow host", () => {
     expect(hosts["host-a"]!.checkouts).toEqual([
       { path: HOME, problem: after.local.problem, at: before.local.read!.at },
     ]);
+  });
+
+  test("bb's host daemon running out of time is slow too, and is logged once", async () => {
+    const world = twoHosts();
+    const { harness, checkout } = await start(world);
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const before = await checkout("thread-a");
+    world.hosts["host-a"]!.daemonDeadline = true;
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const after = await checkout("thread-a");
+    expect(after.local.problem).toMatchObject({ kind: "host-slow", path: HOME });
+    expect(after.local.read).toEqual(before.local.read);
+    expect(slowWarnings(harness)).toHaveLength(1);
+  });
+
+  test("a host bb reconnected is not offline for a read stored while it was away", async () => {
+    const world = twoHosts();
+    const { harness } = await start(world);
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const hostRows = async () =>
+      (
+        (await harness.behavior.callRpc("hostChanges", { keys: ["host-a"] })) as Record<
+          string,
+          HostRows
+        >
+      )["host-a"]!;
+    world.hosts["host-a"]!.online = false;
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    expect((await hostRows()).problem).toEqual({ kind: "host-offline", host: "studio-mac" });
+    // Back before any read of the checkout: bb's word is what counts.
+    world.hosts["host-a"]!.online = true;
+    const back = await hostRows();
+    expect(back.problem).toBeNull();
+    expect(back.checkouts).toEqual([]);
+    expect(back.read?.rows.length).toBeGreaterThan(0);
+  });
+
+  test("a watched checkout that stays slow is read again on a back-off, not every tick", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const { harness, checkout, hostCalls } = await start(world, { workspaceDeadlineMs: 50 });
+    const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    world.hosts["host-a"]!.hungPaths = [HOME];
+    const signal = () =>
+      harness.behavior.experimental_emitHostSignal("host-a", "checkoutChanged", { paths: [HOME] });
+    // The signal's read waits on the fake clock for its deadline.
+    const first = signal();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await first;
+    expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "host-slow" });
+    const slowSince = hostCalls("workspace").length;
+    // Fifteen watch ticks; the back-off allows a read at 1 min and 3 min.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(hostCalls("workspace").length - slowSince).toBe(2);
+    // A change signal still reads at once.
+    const again = signal();
+    await vi.advanceTimersByTimeAsync(100);
+    await again;
+    expect(hostCalls("workspace").length - slowSince).toBe(3);
+    stop();
   });
 
   test("one checkout timing out leaves the host's other checkout current; only a disconnect is offline", async () => {

@@ -176,6 +176,37 @@ test("a slow checkout's problem stays on it: other repositories on the host read
   expect(others[0]!.textContent).not.toContain("not answering");
 });
 
+test("a host none of whose checkouts has read says why, not just its name", async () => {
+  const { slot } = render((keys) =>
+    Object.fromEntries(
+      keys.map((key) => [
+        key,
+        key === "host-b"
+          ? {
+              read: null,
+              problem: null,
+              checkouts: [
+                {
+                  path: "/x/api",
+                  problem: { kind: "tool-missing", tool: "git", host: "build-linux", detail: "" },
+                  at: null,
+                },
+              ],
+            }
+          : { read: { rows: [], at: 1_000_000 }, problem: null },
+      ]),
+    ),
+  );
+  await act(async () => slot.getByRole("button", { name: "Other machines" }).click());
+  const hosts = await slot.findAllByTestId("sc-other-host");
+  await waitFor(() =>
+    expect(hosts[0]!.textContent).toContain(
+      "build-linux has no git, so bb cannot read this checkout.",
+    ),
+  );
+  expect(hosts[0]!.querySelector('[aria-busy="true"]')).toBeNull();
+});
+
 test("a host not read yet stays pending while the others show", async () => {
   const { slot } = render((keys) =>
     Object.fromEntries(
