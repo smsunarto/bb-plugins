@@ -43,6 +43,8 @@ const TIMEOUT_MS = 30_000;
 const KILL_GRACE_MS = 1_000;
 /** How long a descendant may hold agy's pipes after agy exits before the read settles anyway. */
 const DRAIN_MS = 500;
+/** Windows has no process groups to signal; bb supports macOS and Linux servers. */
+const GROUP_KILL = process.platform !== "win32";
 /** A signed-out CLI prints this on stderr, then waits for a browser sign-in. */
 const SIGNED_OUT = "Authentication required";
 /** What a signed-out agy runs to open its sign-in page: `open` on macOS, the rest on Linux. */
@@ -78,7 +80,21 @@ const ENV_KEYS = new Set([
   "no_proxy",
   "all_proxy",
 ]);
-const ENV_PREFIXES = ["LC_", "XDG_", "AGY_", "GEMINI_", "GOOGLE_"];
+/**
+ * Locale, XDG and agy's own settings, plus the version managers that may supply
+ * `agy` (mise, asdf, Volta) so a shim finds a non-default install.
+ */
+const ENV_PREFIXES = [
+  "LC_",
+  "XDG_",
+  "AGY_",
+  "ANTIGRAVITY_",
+  "GEMINI_",
+  "GOOGLE_",
+  "MISE_",
+  "ASDF_",
+  "VOLTA_",
+];
 
 function childEnv(
   path: string | undefined,
@@ -317,7 +333,9 @@ interface Run {
 
 /**
  * One agy run, settled by `deadline` plus at most KILL_GRACE_MS + DRAIN_MS even
- * when agy ignores SIGTERM or a descendant keeps its pipes open.
+ * when agy ignores SIGTERM or a descendant keeps its pipes open. agy leads its
+ * own process group, so a stop also reaches what it started, such as the real
+ * CLI behind a shell wrapper.
  */
 function run(
   binary: string,
@@ -333,6 +351,7 @@ function run(
       env: childEnv(options.path ?? process.env.PATH),
       cwd: options.cwd,
       stdio: ["ignore", "pipe", "pipe"],
+      detached: GROUP_KILL,
     });
     let stdout = "";
     let stderr = "";
@@ -351,13 +370,21 @@ function run(
       child.stderr.destroy();
       resolve({ code, stdout, signedOut, timedOut });
     };
+    const kill = (sig: NodeJS.Signals) => {
+      try {
+        if (GROUP_KILL && child.pid !== undefined) return void process.kill(-child.pid, sig);
+      } catch {
+        // The group is gone; agy itself may still be reaped below.
+      }
+      child.kill(sig);
+    };
     let stopping = false;
     function stop() {
       if (stopping || settled) return;
       stopping = true;
-      child.kill("SIGTERM");
+      kill("SIGTERM");
       later(KILL_GRACE_MS, () => {
-        child.kill("SIGKILL");
+        kill("SIGKILL");
         later(DRAIN_MS, () => settle(exitCode));
       });
     }
@@ -415,7 +442,8 @@ async function withoutBrowser<A>(read: (dir: string, path: string) => Promise<A>
 async function supportedAgy(binary: string, signal: AbortSignal, deadline: number) {
   // `--version` signs nothing in, so it needs no browser guard.
   const version = await run(binary, ["--version"], signal, deadline, { cwd: tmpdir() });
-  if (version.timedOut || signal.aborted) return null;
+  // No exit code means agy did not start or was killed: a failure, not an old CLI.
+  if (version.timedOut || signal.aborted || version.code === null) return null;
   return version.code === 0 && supportedVersion(version.stdout);
 }
 
@@ -433,6 +461,8 @@ export async function probeAntigravity(
   if (supported === null || signal.aborted) return { status: "failed" };
   // An older CLI would send "/usage" to the model as a prompt and spend a turn.
   if (!supported) return { status: "absent" };
+  // `--version` may have used the whole deadline; then skip the temp dir and the run.
+  if (Date.now() >= deadline) return { status: "failed" };
   return withoutBrowser(async (cwd, path) => {
     const usage = await run(
       binary,
@@ -574,7 +604,7 @@ export function createAntigravityReader(
   };
   const start = (signal: AbortSignal, onUpdate?: (provider: MenuProvider | null) => void) =>
     (pending ??= settle(signal, onUpdate));
-  /** 5 minutes, then 10, 20 and 40 after definite misses, then hourly. */
+  /** 5 minutes, also after the first definite miss; each further miss in a row doubles it to 10, 20 and 40, then an hour. */
   const due = () =>
     at === null ||
     now() - at >= Math.min(FRESH_MS * 2 ** Math.max(0, Math.min(misses, 5) - 1), QUIET_MAX_MS);

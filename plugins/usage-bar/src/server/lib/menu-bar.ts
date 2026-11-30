@@ -110,8 +110,11 @@ export const menuBar = Effect.fn("menuBar")(function* (
   /** One render in flight per host; a newer menu waits for it, then goes out. */
   const inFlight = new Set<string>();
   const pending = new Set<string>();
-  /** Whether a connected Mac can draw the menu, so background agy reads have a reader. */
-  const hosts = { drawable: true };
+  /**
+   * Whether a connected Mac can draw the menu, so background agy reads have a reader.
+   * False until a host list arrives, so a failing `hosts.list` never runs agy.
+   */
+  const hosts = { drawable: false };
 
   const draw = (hostId: string) =>
     sdkCall((signal) =>
