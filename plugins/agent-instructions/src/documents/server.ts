@@ -116,14 +116,23 @@ export function documentHandlers(bb: BbPluginApi) {
               ".dotfiles/.agents/plugins",
             ]
           : [".agents/skills", ".bb/skills", ".claude/skills", ".codex/skills"];
-      const files = new Set<string>(
-        source.scope === "project" ? ["AGENTS.md", "CLAUDE.md", ".bb/AGENTS.md"] : [],
-      );
+      // A project's root instruction files are always listed, so a missing one can be created.
+      const rootFiles =
+        source.scope === "project" ? ["AGENTS.md", "CLAUDE.md", ".bb/AGENTS.md"] : [];
+      const files = new Set<string>(rootFiles);
+      const missingFiles = new Set<string>();
       const warnings: string[] = [];
       let truncated = false;
       // Each root is independent: a missing/unreadable root cannot hide the others.
-      await Promise.all(
-        roots.map(async (root) => {
+      await Promise.all([
+        ...rootFiles.map(async (path) => {
+          try {
+            if (!(await inspect(source, path)).exists) missingFiles.add(path);
+          } catch {
+            // Unknown existence: list the file as present rather than guess.
+          }
+        }),
+        ...roots.map(async (root) => {
           try {
             const inspected = await inspect(source, root);
             if (!inspected.exists) return;
@@ -147,11 +156,13 @@ export function documentHandlers(bb: BbPluginApi) {
               warnings.push(`${root}: ${error instanceof Error ? error.message : String(error)}`);
           }
         }),
-      );
+      ]);
+      const listed = [...files]
+        .filter((p) => !source.query || p.toLowerCase().includes(source.query.toLowerCase()))
+        .sort();
       return {
-        files: [...files]
-          .filter((p) => !source.query || p.toLowerCase().includes(source.query.toLowerCase()))
-          .sort(),
+        files: listed,
+        missing: listed.filter((p) => missingFiles.has(p)),
         truncated,
         warnings,
       };

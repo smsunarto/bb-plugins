@@ -87,6 +87,8 @@ export const documentContracts = {
     input: sourceSchema.extend({ query: z.string().max(200).optional() }),
     output: z.object({
       files: z.array(z.string()),
+      /** Listed root instruction files that do not exist yet. */
+      missing: z.array(z.string()).default([]),
       truncated: z.boolean(),
       warnings: z.array(z.string()),
     }),

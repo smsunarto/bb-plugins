@@ -17,6 +17,11 @@ export async function plugins({
     const description = describePlugin(plugin);
     return description ? [description] : [];
   });
+  // Two plugins can share a display name, such as bb's Secrets and a local Secrets plugin.
+  const counts = new Map<string, number>();
+  for (const { name } of described) counts.set(name, (counts.get(name) ?? 0) + 1);
+  for (const plugin of described)
+    if ((counts.get(plugin.name) ?? 0) > 1) plugin.name = `${plugin.name} (${plugin.id})`;
   described.sort(
     (a, b) =>
       Number(a.readOnly !== null) - Number(b.readOnly !== null) || a.name.localeCompare(b.name),

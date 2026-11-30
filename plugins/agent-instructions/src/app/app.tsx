@@ -33,6 +33,7 @@ import {
 import { queryClient } from "./query.ts";
 import { queryKey } from "./rpc.ts";
 import { parseRulesRoute, RulesPage } from "./rules.tsx";
+import { TOUCH_TARGET } from "./keys.ts";
 
 /**
  * The page root's height and bottom edge. Under a theme that publishes
@@ -172,7 +173,7 @@ function PhoneBar({ subPath }: { subPath: string }) {
         <Button
           variant="ghost"
           size="sm"
-          className="min-w-0"
+          className={cn("min-w-0", TOUCH_TARGET)}
           aria-label={`Back to ${parent.label}`}
           onClick={() => navigate.toPluginPanel("instructions", { subPath: parent.subPath })}
         >

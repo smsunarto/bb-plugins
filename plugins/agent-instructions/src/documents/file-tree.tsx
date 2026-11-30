@@ -102,6 +102,7 @@ const TreeRow = memo(function TreeRow({
   depth,
   open,
   selected,
+  absent,
   focusable,
   onActivate,
 }: {
@@ -109,6 +110,8 @@ const TreeRow = memo(function TreeRow({
   depth: number;
   open: boolean;
   selected: boolean;
+  /** A listed file that does not exist yet; opening it starts a new file. */
+  absent: boolean;
   focusable: boolean;
   onActivate: (node: TreeNode) => void;
 }) {
@@ -127,7 +130,7 @@ const TreeRow = memo(function TreeRow({
       onClick={() => onActivate(node)}
       className={cn(
         "flex h-7 w-full min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent pe-2 text-start text-[12px] leading-4 text-foreground outline-none [contain-intrinsic-size:auto_28px] [content-visibility:auto] hover:bg-state-hover focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset aria-selected:bg-accent aria-selected:text-accent-foreground max-md:pointer-coarse:h-11",
-        folder && "text-muted-foreground",
+        (folder || absent) && "text-muted-foreground",
       )}
     >
       {folder ? (
@@ -149,6 +152,7 @@ const TreeRow = memo(function TreeRow({
         className="size-3.5 shrink-0"
       />
       <span className="min-w-0 flex-1 truncate">{node.name}</span>
+      {absent && <span className="shrink-0 text-[11px] text-muted-foreground">Not created</span>}
     </button>
   );
 });
@@ -277,13 +281,17 @@ function useDocumentTreeState(paths: string[], selectedPath: string, filtering: 
   return { tree, closed, selection, reveal, setBrowse, toggleFolder };
 }
 
+const NONE: ReadonlySet<string> = new Set();
+
 export function DocumentTree({
   paths,
+  missing = NONE,
   selectedPath,
   filtering,
   onOpen,
 }: {
   paths: string[];
+  missing?: ReadonlySet<string>;
   selectedPath: string;
   filtering: boolean;
   onOpen: (path: string) => void;
@@ -352,6 +360,7 @@ export function DocumentTree({
           depth={depth}
           open={node.kind === "folder" && !closed.has(node.path)}
           selected={node.path === selection}
+          absent={node.kind === "file" && missing.has(node.path)}
           focusable={node.path === focusTarget}
           onActivate={activate}
         />

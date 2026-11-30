@@ -53,7 +53,7 @@ export function PublishNotices({
         </output>
       )}
       {shown.problems.map((problem) => (
-        <Alert key={problem} variant="destructive" role="none">
+        <Alert key={problem} variant="destructive" role="alert">
           <AlertDescription>{problem}</AlertDescription>
         </Alert>
       ))}

@@ -2,7 +2,7 @@ import { MarkdownEditor } from "@bb-plugins/markdown-editor";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type {
   AgentFile,
   FileContent,
@@ -16,9 +16,11 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item, ItemActions, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { Hint, UnsavedDot } from "../../app/hint.tsx";
+import { TOUCH_TARGET } from "../../app/keys.ts";
 import { queryClient } from "./query.ts";
 import { queryKey, useRpcMutation, useRpcQuery } from "./rpc.ts";
 import "./prompt-editor.css";
@@ -146,14 +148,8 @@ function SkillGroup({
   );
 }
 
-function PluginGroup(props: {
-  plugin: Plugin;
-  selection: Selection | null;
-  dirty: ReadonlySet<string>;
-  onSelect: (selection: Selection) => void;
-}) {
-  const { plugin, selection, dirty, onSelect } = props;
-  const open = selection?.pluginId === plugin.id;
+/** A plugin's files by role; each reference belongs to its nearest SKILL.md, if any. */
+function groupFiles(plugin: Plugin) {
   const snippets = new Map(
     plugin.files.filter((f) => f.kind === "tool-instructions").map((f) => [f.tool, f]),
   );
@@ -177,6 +173,22 @@ function PluginGroup(props: {
     );
     (owner?.references ?? references).push(file);
   }
+  return { snippets, prompts, skillGroups, references };
+}
+
+function PluginGroup(props: {
+  plugin: Plugin;
+  selection: Selection | null;
+  dirty: ReadonlySet<string>;
+  onSelect: (selection: Selection) => void;
+}) {
+  const { plugin, selection, dirty, onSelect } = props;
+  const selected = selection?.pluginId === plugin.id;
+  // The header collapses the selected plugin's files; the next selection opens them again.
+  const selectionKey = selection === null ? "" : selectionSubPath(selection);
+  const [collapsedAt, setCollapsedAt] = useState<string | null>(null);
+  const open = selected && collapsedAt !== selectionKey;
+  const { snippets, prompts, skillGroups, references } = groupFiles(plugin);
   const isSelected = (entry: Selection) =>
     selection !== null &&
     selection.pluginId === entry.pluginId &&
@@ -189,12 +201,13 @@ function PluginGroup(props: {
       ? { pluginId: plugin.id, path: plugin.files[0].path }
       : null;
 
-  const fileRow = (file: AgentFile, label: string) => {
+  const fileRow = (file: AgentFile, label: string, name?: string) => {
     const entry = { pluginId: plugin.id, path: file.path };
     return (
       <Item key={file.path} asChild size="row" className="relative">
         <button
           type="button"
+          aria-label={name}
           aria-current={isSelected(entry) || undefined}
           onClick={() => onSelect(entry)}
         >
@@ -214,7 +227,15 @@ function PluginGroup(props: {
   return (
     <section className="pe-group">
       <Item asChild size="row" className="relative">
-        <button type="button" aria-expanded={open} onClick={() => first && onSelect(first)}>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => {
+            if (open) setCollapsedAt(selectionKey);
+            else if (selected) setCollapsedAt(null);
+            else if (first) onSelect(first);
+          }}
+        >
           <ItemTitle className="min-w-0 flex-1">{plugin.name}</ItemTitle>
           <ItemActions>
             <span className="pe-meta">
@@ -261,13 +282,17 @@ function PluginGroup(props: {
                     )}
                   </button>
                 </Item>
-                {snippet && <div className="ps-3">{fileRow(snippet, "thread snippet")}</div>}
+                {snippet && (
+                  <div className="ps-3">
+                    {fileRow(snippet, "thread snippet", `${tool.name} thread snippet`)}
+                  </div>
+                )}
               </div>
             );
           })}
           {prompts.length > 0 && <h3 className="pe-label">Prompts</h3>}
           {prompts.map((file) => fileRow(file, file.path.replace(/^instructions\//, "")))}
-          {skills.length > 0 && <h3 className="pe-label">Skills</h3>}
+          {skillGroups.length > 0 && <h3 className="pe-label">Skills</h3>}
           {skillGroups.map(({ skill, directory, references }) => (
             <SkillGroup
               key={skill.path}
@@ -355,31 +380,47 @@ function Notices(props: {
         </Alert>
       )}
       {moved !== null && (
-        <Alert variant="warning" role="none">
-          <AlertDescription>
-            {moved} changed on disk after you started editing. Revert to load the new text, or copy
-            your edit first.
-          </AlertDescription>
-        </Alert>
+        <output>
+          <Alert variant="warning" role="none">
+            <AlertDescription>
+              {moved} changed on disk after you started editing. Revert to load the new text, or
+              copy your edit first.
+            </AlertDescription>
+          </Alert>
+        </output>
       )}
       {error !== null && (
-        <Alert variant="destructive" role="none">
+        <Alert variant="destructive" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
       {result !== null && result.reloadError !== null && (
-        <Alert variant="warning" role="none">
+        <Alert variant="warning" role="alert">
           <AlertDescription>
             Saved, but {plugin.name} did not reload: {result.reloadError}
           </AlertDescription>
         </Alert>
       )}
       {result !== null && result.reloadError === null && !changed && (
-        <Alert variant="success" role="none">
-          <AlertDescription>Saved. {plugin.name} reloaded with the new text.</AlertDescription>
-        </Alert>
+        <output>
+          <Alert variant="success" role="none">
+            <AlertDescription>Saved. {plugin.name} reloaded with the new text.</AlertDescription>
+          </Alert>
+        </output>
       )}
     </>
+  );
+}
+
+/** Reserves the editor's head and text area while its data loads. */
+function EditorSkeleton({ label }: { label: string }) {
+  return (
+    <div className="pe-editor" aria-busy="true">
+      <span className="sr-only">{label}…</span>
+      <Skeleton className="h-3 w-[30%]" />
+      <Skeleton className="h-5 w-1/2" />
+      <Skeleton className="min-h-60 flex-1" />
+    </div>
   );
 }
 
@@ -475,11 +516,11 @@ function FileEditor(props: {
   const tool = plugin.tools.find((t) => t.file === file.path);
   const readOnly = plugin.readOnly;
 
-  if (loaded.isPending) return <div className="pe-editor pe-empty">Loading {file.path}…</div>;
+  if (loaded.isPending) return <EditorSkeleton label={`Loading ${file.path}`} />;
   if (loaded.isError) {
     return (
       <div className="pe-editor">
-        <Alert variant="destructive" role="none">
+        <Alert variant="destructive" role="alert">
           <AlertDescription>{loaded.error.message}</AlertDescription>
         </Alert>
       </div>
@@ -511,25 +552,29 @@ function FileEditor(props: {
           </p>
           <h2 className="pe-mono">{file.path}</h2>
         </div>
-        <div className="pe-actions">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!changed || save.isPending}
-            onClick={() => onDraft(() => undefined)}
-          >
-            Revert
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={!changed || over || readOnly !== null || save.isPending}
-            onClick={submit}
-          >
-            {save.isPending ? "Saving…" : "Save & reload"}
-          </Button>
-        </div>
+        {readOnly === null && (
+          <div className="pe-actions">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={TOUCH_TARGET}
+              disabled={!changed || save.isPending}
+              onClick={() => onDraft(() => undefined)}
+            >
+              Revert
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className={TOUCH_TARGET}
+              disabled={!changed || over || save.isPending}
+              onClick={submit}
+            >
+              {save.isPending ? "Saving…" : "Save & reload"}
+            </Button>
+          </div>
+        )}
       </header>
       <Notices
         plugin={plugin}
@@ -557,11 +602,18 @@ function PluginsTabBody({ subPath }: { subPath: string }) {
   const dirty = useDrafts();
   const select = useSelect();
   if (plugins.isPending)
-    return <p className="pe-panel pe-sidebar pe-tab-state pe-meta">Loading plugins…</p>;
+    return (
+      <div className="pe-panel pe-sidebar pe-list" aria-busy="true">
+        <span className="sr-only">Loading plugins…</span>
+        {Array.from({ length: 8 }, (_, index) => (
+          <Skeleton key={index} className="mx-2 my-3 h-4" />
+        ))}
+      </div>
+    );
   if (plugins.isError) {
     return (
       <div className="pe-panel pe-sidebar pe-tab-state">
-        <Alert variant="destructive" role="none">
+        <Alert variant="destructive" role="alert">
           <AlertDescription>{plugins.error.message}</AlertDescription>
         </Alert>
       </div>
@@ -583,14 +635,19 @@ function PromptEditor({ subPath }: { subPath: string }) {
   const plugins = useRpcQuery("plugins", null);
   const drafts = useDrafts();
 
-  if (plugins.isPending) return <main className="pe-panel pe-empty">Loading plugins…</main>;
+  if (plugins.isPending)
+    return (
+      <div className="pe-panel">
+        <EditorSkeleton label="Loading plugins" />
+      </div>
+    );
   if (plugins.isError) {
     return (
-      <main className="pe-panel">
-        <Alert variant="destructive" role="none">
+      <div className="pe-panel">
+        <Alert variant="destructive" role="alert">
           <AlertDescription>{plugins.error.message}</AlertDescription>
         </Alert>
-      </main>
+      </div>
     );
   }
 
@@ -621,7 +678,7 @@ function PromptEditor({ subPath }: { subPath: string }) {
     }
   }
 
-  return <main className="pe-panel">{body}</main>;
+  return <div className="pe-panel">{body}</div>;
 }
 
 export function PromptEditorPage({ subPath }: PluginNavPanelProps) {
