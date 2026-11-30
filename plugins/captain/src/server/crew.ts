@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CrewState } from "../contract/rpc.ts";
 import type { SecretRequestRef, SudoRequestRef } from "../contract/queue.ts";
+import { stripUnsafeText } from "../contract/link.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker } from "./output.ts";
@@ -448,13 +449,10 @@ function secretsFormData(interaction: unknown, rendererId: string): unknown {
   return payload?.data ?? {};
 }
 
-/** A string as one trimmed line of at most `max` characters, control characters dropped; null when empty. */
+/** A string as one trimmed line of at most `max` characters, unsafe characters blanked; null when empty. */
 function oneLine(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
-  const line = value
-    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
+  const line = stripUnsafeText(value, " ").replace(/\s+/gu, " ").trim();
   return line === "" ? null : line.slice(0, max);
 }
 

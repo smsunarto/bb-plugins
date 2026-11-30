@@ -148,6 +148,7 @@ const blockedItem = z
     secret: secretRequest.nullable().optional(),
     sudo: sudoRequest.nullable().optional(),
     browser: browserSession.nullable().optional(),
+    formIndex: z.number().int().nonnegative().optional(),
     task: z.string().nullable(),
     role: z.string().nullable(),
     since: z.number(),
@@ -475,7 +476,15 @@ export const captainContract = defineRpcContract({
          * blocker note without one: the banner shows them on that item.
          */
         sessions: z
-          .array(z.object({ task: z.string(), browser: browserSession }).strict())
+          .array(
+            z
+              .object({
+                task: z.string(),
+                browser: browserSession,
+                replaces: z.array(z.string()).optional(),
+              })
+              .strict(),
+          )
           .optional(),
       })
       .strict(),

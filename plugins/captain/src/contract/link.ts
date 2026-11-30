@@ -13,6 +13,18 @@ export const LINK_URL_MAX = 2048;
 /** Input longer than this is refused before parsing; the `href` check is the real one. */
 const LINK_INPUT_MAX = LINK_URL_MAX * 4;
 
+/**
+ * Characters a one-line label must not hold: controls, formatting marks (a
+ * bidi override reverses the text after it, a zero-width one hides), line
+ * and paragraph separators, and the Hangul fillers that render blank.
+ */
+export const UNSAFE_TEXT_CHAR = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]/u;
+
+/** `text` with every `UNSAFE_TEXT_CHAR` replaced by `replacement`. */
+export function stripUnsafeText(text: string, replacement = ""): string {
+  return text.replace(new RegExp(UNSAFE_TEXT_CHAR.source, "gu"), replacement);
+}
+
 /** Hosts an `http:` link may name: this machine's own servers only. */
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1"]);
 
@@ -21,7 +33,7 @@ export type ItemLink = {
   url: string;
   /** The button label, ≤ `LINK_LABEL_COLUMNS` columns. */
   label: string;
-  /** Open it in bb's in-app Browser where this client has one; else the default browser. */
+  /** Hand it to bb, which opens it in its Browser only when the user's bb opens links there. */
   bbBrowser: boolean;
 };
 
@@ -95,6 +107,12 @@ export function checkLinkUrl(raw: string): LinkCheck {
   const ok = { ok: true, url: url.href, host: url.host, site: siteOf(url.host) } as const;
   if (url.protocol === "https:") {
     if (url.hostname === "") return { ok: false, reason: "the URL names no host" };
+    // `github.com.` loads the same site as `github.com`, but the banner shows
+    // the host's end, so it would read as the bare TLD; an empty label is never
+    // a real host.
+    if (url.hostname.split(".").includes("")) {
+      return { ok: false, reason: `the host ${url.hostname} has an empty label or a trailing dot` };
+    }
     return ok;
   }
   if (url.protocol === "http:") {
@@ -166,16 +184,15 @@ export type LabelCheck = { ok: true; label: string } | { ok: false; reason: stri
 
 /**
  * Whether `raw` may be a link's button label: one line of 1 to
- * `LINK_LABEL_COLUMNS` columns, with no control or formatting character (a
- * bidi override would reverse the text after it, a zero-width one hides).
+ * `LINK_LABEL_COLUMNS` columns, with no `UNSAFE_TEXT_CHAR`.
  */
 export function checkLinkLabel(raw: string): LabelCheck {
   const label = raw.trim();
-  if (/[\p{Cc}\p{Cf}]/u.test(label)) {
+  if (UNSAFE_TEXT_CHAR.test(label)) {
     return {
       ok: false,
       reason:
-        "--url-label holds a control or formatting character, such as a newline or a bidi mark",
+        "--url-label holds a control or formatting character, a line separator or a blank filler, such as a newline or a bidi mark",
     };
   }
   const columns = displayWidth(label);

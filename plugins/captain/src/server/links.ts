@@ -7,6 +7,7 @@ import {
   checkLinkUrl,
   LINK_LABEL_COLUMNS,
   sessionIsOpen,
+  stripUnsafeText,
   type BrowserSession,
   type BrowserSessionRef,
   type ItemLink,
@@ -99,7 +100,7 @@ export function parseLink(flags: ActionFlags): { link: ItemLink | null; blockers
     } else {
       blockers.push({
         reason: checked.reason,
-        fix: `write plain text of at most ${LINK_LABEL_COLUMNS} columns, such as "Sign in to Linear"; ${JSON.stringify(clip(flags.urlLabel.trim().replace(/[\p{Cc}\p{Cf}]/gu, ""), LINK_LABEL_COLUMNS))} fits`,
+        fix: `write plain text of at most ${LINK_LABEL_COLUMNS} columns, such as "Sign in to Linear"; ${JSON.stringify(clip(stripUnsafeText(flags.urlLabel.trim()), LINK_LABEL_COLUMNS))} fits`,
       });
     }
   }
@@ -139,8 +140,11 @@ async function sessionsOf(
 /** Bound on each thread's session read for the banner, which waits on it. */
 const BANNER_SESSION_DEADLINE_MS = 3_000;
 
+/** A thread's open sessions: the one the banner offers, and every open id. */
+export type ThreadSessions = { best: BrowserSessionRef; open: ReadonlySet<string> };
+
 /**
- * The open session each thread owns, for the banner to offer on its own: a
+ * The open sessions each thread owns, for the banner to offer on its own: a
  * desktop one first, which the user can type into. Threads are read a few at
  * a time; a thread whose read fails or holds none is left out.
  */
@@ -149,8 +153,8 @@ export async function openSessionsOf(
   threadIds: readonly string[],
   now: number,
   signal?: AbortSignal,
-): Promise<Map<string, BrowserSessionRef>> {
-  const found = new Map<string, BrowserSessionRef>();
+): Promise<Map<string, ThreadSessions>> {
+  const found = new Map<string, ThreadSessions>();
   await mapLimit(
     [...new Set(threadIds)],
     SESSION_READ_CONCURRENCY,
@@ -160,7 +164,11 @@ export async function openSessionsOf(
         (session) => session.threadId === threadId && sessionIsOpen(session, now),
       );
       const best = open.find((session) => session.backend === "desktop") ?? open[0];
-      if (best !== undefined) found.set(threadId, sessionRef(best));
+      if (best === undefined) return;
+      found.set(threadId, {
+        best: sessionRef(best),
+        open: new Set(open.map((session) => session.id)),
+      });
     },
     signal,
   );
@@ -190,7 +198,7 @@ async function findSession(
       if (threadId === undefined) return;
       const read = await sessionsOf(bb, threadId);
       failed ??= read.error ?? undefined;
-      found ??= read.sessions.find((each) => each.id === sessionId);
+      found ??= read.sessions.find((each) => each.id === sessionId && each.threadId === threadId);
     }
   };
   await Promise.all(Array.from({ length: SESSION_READ_CONCURRENCY }, worker));
@@ -264,39 +272,63 @@ export async function parseAction(
   return { link, browser };
 }
 
+/** Bound on everything `askToReopen` reads before it steers. */
+const REOPEN_READ_DEADLINE_MS = 8_000;
+
 /**
  * Ask the crew thread that owned an ended browser session to open a new one,
- * once per session: the user's banner button. Only a crew thread of this
- * Captain is told; the Captain's own sessions are its own to reopen.
+ * once per session: the user's banner button. Only a registered Captain's
+ * crew thread is told, and only about its own session once it has ended; the
+ * Captain's own sessions are its own to reopen.
  */
 export async function askToReopen(
-  deps: Pick<CommandDeps, "bb" | "store" | "now">,
+  deps: Pick<CommandDeps, "bb" | "store" | "now" | "registry" | "files">,
   captainId: string,
   threadId: string,
   sessionId: string,
 ): Promise<{ state: "sent" | "already" }> {
+  const refuse = (reason: string, fix: string) => new Refusal([{ reason, fix }]);
+  if (deps.registry.get(captainId) === null) {
+    throw refuse(`${captainId} is not a Captain`, "ask from a Captain thread's banner");
+  }
   const key = NOTICE.reopenBrowser(sessionId);
   if (deps.store.noticeSentAt(key) !== null) return { state: "already" };
-  const crew = await listChildren(deps.bb, captainId, false);
+  const signal = AbortSignal.timeout(REOPEN_READ_DEADLINE_MS);
+  const crew = await listChildren(deps.bb, captainId, false, signal);
   if (!crew.some((thread) => thread.id === threadId)) {
-    throw new Refusal([
-      {
-        reason: `${threadId} is not a crew thread of this Captain`,
-        fix: "reopen the session from the thread that opened it",
-      },
-    ]);
+    throw refuse(
+      `${threadId} is not a crew thread of this Captain`,
+      "reopen the session from the thread that opened it",
+    );
   }
-  await steer(
-    deps.bb,
-    threadId,
-    [
-      `The browser session ${sessionId} you opened for the user has ended before they used it.`,
-      "Open a new one with `bb browser-automation open --backend desktop`, go back to the page,",
-      "then report `Blocked:` again with the new session id and the steps in order.",
-    ].join(" "),
-    captainId,
-  );
-  deps.store.markNoticeSent(key, deps.now());
+  const read = await sessionsOf(deps.bb, threadId, SESSION_READ_DEADLINE_MS, signal);
+  if (read.error !== null) {
+    throw refuse(`browser sessions could not be read: ${read.error}`, "try again in a moment");
+  }
+  const session = read.sessions.find((each) => each.id === sessionId && each.threadId === threadId);
+  if (session === undefined) {
+    throw refuse(
+      `${threadId} holds no browser session ${sessionId}`,
+      "ask the thread that opened it",
+    );
+  }
+  if (sessionIsOpen(session, deps.now())) {
+    throw refuse(`browser session ${sessionId} is still open`, "open it from the banner instead");
+  }
+  // Claimed before the steer, so two clicks at once send one message.
+  const at = deps.now();
+  if (!deps.store.claimNotice(key, at)) return { state: "already" };
+  try {
+    await steer(
+      deps.bb,
+      threadId,
+      deps.files.read("reopen-browser", { session: sessionId }),
+      captainId,
+    );
+  } catch (error) {
+    deps.store.releaseNotice(key, at);
+    throw error;
+  }
   return { state: "sent" };
 }
 
@@ -316,7 +348,7 @@ export const ACTION_OPTIONS = {
   "bb-browser": {
     type: "boolean",
     description:
-      "Open --url in a bb Browser tab beside the Captain where the user's bb app has a Browser; otherwise their default browser opens it",
+      "Hand --url to bb, which opens it in bb's Browser only when the user's bb opens links there, and otherwise in their default browser. For a step that must happen in bb's Browser, pass a crew --browser-session opened with --backend desktop",
   },
   "browser-session": {
     type: "string",

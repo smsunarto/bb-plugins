@@ -10,7 +10,7 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
-import { directActions, openLink, stopFormPoll } from "./banner-actions.tsx";
+import { clearSessionNotes, directActions, openLink, stopFormPoll } from "./banner-actions.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
@@ -20,6 +20,8 @@ Element.prototype.scrollIntoView ??= () => undefined;
 afterEach(() => {
   stopFormPoll();
   cleanup();
+  window.sessionStorage.clear();
+  clearSessionNotes();
   vi.restoreAllMocks();
   window.localStorage.clear();
   document.body.querySelectorAll("[data-test-form]").forEach((node) => node.remove());
@@ -496,19 +498,24 @@ test("an ended session says so, drops Open browser, and asks its crew to reopen"
   const card = await slot.findByTestId("captain-needs-you");
   await waitFor(() => expect(card.textContent).toContain("The browser session ended"));
   expect(slot.queryByRole("button", { name: "Open browser" })).toBeNull();
-  expect(slot.getByRole("figure").textContent).toContain("Session ended");
-  expect(slot.queryByRole("status", { name: "Loading browser preview" })).toBeNull();
-  // No frame was ever read, so no empty or pulsing view box stays behind.
-  expect(card.querySelector("[data-captain-browser-preview] .aspect-video")).toBeNull();
+  // Said once, under the item: no preview, no live-view toggle, no pulsing box.
+  expect(card.textContent?.match(/session ended/gu)).toHaveLength(1);
+  expect(slot.queryByRole("figure")).toBeNull();
+  expect(slot.queryByRole("button", { name: /live view/u })).toBeNull();
   act(() => slot.getByRole("button", { name: "Ask crew to reopen" }).click());
   await waitFor(() =>
     expect(of("reopenBrowser")).toEqual([
       { captainId: CAPTAIN, threadId: "thr_crew", sessionId: SESSION },
     ]),
   );
-  // The outcome is a note, not an error.
+  // The outcome is a note, not an error, and the button says it was done.
   const sent = await slot.findByText("Asked the crew thread to open a new browser session.");
   expect(sent.closest("[data-slot=alert]")?.getAttribute("data-variant")).toBe("default");
+  const asked = slot.getByRole("button", { name: "Asked crew to reopen" }) as HTMLButtonElement;
+  expect(asked.disabled).toBe(true);
+  act(() => card.focus());
+  fireEvent.keyDown(card, { key: "o" });
+  expect(of("reopenBrowser")).toHaveLength(1);
 });
 
 const desktopTabs = (controlled: number) => ({
@@ -611,7 +618,7 @@ test("a link labelled like an answer still renders both buttons, with distinct k
   expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
 });
 
-test("a long look-alike host keeps its registrable domain whole, clipping the rest from the left", async () => {
+test("a long look-alike host clips from the left, its subdomains first, so its end always shows", async () => {
   const ask = {
     ...signIn,
     link: {
@@ -624,8 +631,331 @@ test("a long look-alike host keeps its registrable domain whole, clipping the re
   const chip = document.querySelector("[data-captain-link-host]")!;
   const [prefix, domain] = [...chip.children] as HTMLElement[];
   expect(domain?.textContent).toBe("example-evil.com");
-  expect(domain?.className).toContain("shrink-0");
   expect(prefix?.textContent).toBe("linear.app.accounts-signin.verify.");
-  expect(prefix?.className).toContain("[direction:rtl]");
+  // Both clip at their start; the prefix gives way first, the domain only then.
+  for (const part of [prefix, domain]) {
+    expect(part?.className).toContain("[direction:rtl]");
+    expect(part?.className).toContain("truncate");
+    expect(part?.className).not.toContain("shrink-0");
+  }
+  expect(prefix?.className).toContain("shrink-[1000]");
   expect(chip.className).toContain("max-w-[60%]");
+  expect(chip.getAttribute("title")).toBe("linear.app.accounts-signin.verify.example-evil.com");
+});
+
+const localAsk = (backend: "desktop" | "local" = "local") =>
+  ({
+    ...plainAccess,
+    browser: { sessionId: SESSION, threadId: "thr_crew", hostId: "host_dev", backend },
+  }) as QueueItem;
+
+const frameReply = (sequence: number, expiresAt = Date.now() + 60_000) => ({
+  session: { state: "ready", backend: "local", expiresAt },
+  frame: {
+    sequence,
+    mimeType: "image/jpeg",
+    data: "AAAA",
+    width: 640,
+    height: 360,
+    url: "https://expo.dev/login",
+    title: "Log in — Expo",
+  },
+});
+
+/** An SDK whose `list` and `preview` answer at once, counting the preview reads. */
+function countingSdk(preview: () => unknown, sessions: () => unknown[] = () => [listed("local")]) {
+  const reads: AbortSignal[] = [];
+  const sdk = {
+    plugins: {
+      callRpc: async (args: {
+        method: string;
+        signal: AbortSignal;
+        outputSchema: { parse: (v: unknown) => unknown };
+      }) => {
+        if (args.method === "list") return args.outputSchema.parse(sessions());
+        reads.push(args.signal);
+        return args.outputSchema.parse(preview());
+      },
+    },
+  };
+  return { sdk, reads };
+}
+
+test("a blocked crew row offers its thread's browser session beside Open thread", async () => {
+  const row: BlockedItem = {
+    ...secretRow("thr_crew", "Implement"),
+    key: "blocked:pint_q",
+    title: "question: which account?",
+    interactionKind: "user_question",
+    secret: null,
+    browser: { sessionId: SESSION, threadId: "thr_crew", hostId: "host_dev", backend: "desktop" },
+  };
+  const { slot } = render({ crew: [row] }, { sdk: browserSdk(() => [listed("desktop")]) });
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(buttonNames(card).slice(0, 2)).toEqual(["Open browser", "Open thread"]);
+});
+
+test("two open desktop sessions in one thread leave the tab unguessed", async () => {
+  const revealTab = vi.fn(async () => ({ ok: true }));
+  const other = "1f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
+  const sdk = browserSdk(() => [listed("desktop"), listed("desktop", "ready", other)], {
+    experimental_desktopBrowsers: { ...desktopTabs(1), revealTab },
+  });
+  const { slot } = render({ asks: [localAsk("desktop")] }, { sdk });
+  const card = await slot.findByTestId("captain-needs-you");
+  act(() => slot.getByRole("button", { name: "Open browser" }).click());
+  await waitFor(() => expect(card.textContent).toContain("could not be tied to this session"));
+  expect(revealTab).not.toHaveBeenCalled();
+});
+
+test("Open browser opens the split at once, rechecks, and reveals nothing for a session that just ended", async () => {
+  const revealTab = vi.fn(async () => ({ ok: true }));
+  let state: "ready" | "closed" = "ready";
+  const sdk = browserSdk(() => [listed("desktop", state)], {
+    experimental_desktopBrowsers: { ...desktopTabs(1), revealTab },
+  });
+  const { slot } = render({ asks: [localAsk("desktop")] }, { sdk });
+  const card = await slot.findByTestId("captain-needs-you");
+  const open = await slot.findByRole("button", { name: "Open browser" });
+  state = "closed";
+  act(() => open.click());
+  expect(slot.inspection.navigateCalls).toEqual([
+    { method: "toThread", threadId: "thr_crew", options: { split: true } },
+  ]);
+  await waitFor(() => expect(card.textContent).toContain("its browser session has ended"));
+  expect(revealTab).not.toHaveBeenCalled();
+  expect(await slot.findByRole("button", { name: "Ask crew to reopen" })).toBeTruthy();
+});
+
+test("Open browser waits for one recheck at a time, showing it is opening", async () => {
+  let release: (value: unknown) => void = () => undefined;
+  let lists = 0;
+  const sdk = {
+    plugins: {
+      callRpc: async (args: {
+        method: string;
+        outputSchema: { parse: (v: unknown) => unknown };
+      }) => {
+        lists += 1;
+        if (lists === 1) return args.outputSchema.parse([listed("desktop")]);
+        await new Promise((resolve) => (release = resolve));
+        return args.outputSchema.parse([listed("desktop")]);
+      },
+    },
+    experimental_desktopBrowsers: { ...desktopTabs(1), revealTab: async () => ({ ok: true }) },
+  };
+  const { slot } = render({ asks: [localAsk("desktop")] }, { sdk });
+  const open = await slot.findByRole("button", { name: "Open browser" });
+  // Two clicks before the button can re-render as disabled.
+  act(() => {
+    open.click();
+    open.click();
+  });
+  const opening = (await slot.findByRole("button", {
+    name: "Opening browser…",
+  })) as HTMLButtonElement;
+  expect(opening.disabled).toBe(true);
+  expect(lists).toBe(2);
+  await act(async () => release(undefined));
+  expect(await slot.findByRole("button", { name: "Open browser" })).toBeTruthy();
+  expect(slot.inspection.navigateCalls).toHaveLength(1);
+});
+
+test("a session read that fails is not taken for an ended session", async () => {
+  const sdk = {
+    plugins: {
+      callRpc: async () => {
+        throw new Error("browser-automation is reloading");
+      },
+    },
+  };
+  const { slot } = render({ asks: [localAsk("desktop")] }, { sdk });
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(await slot.findByRole("button", { name: "Open browser" })).toBeTruthy();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(card.textContent).not.toContain("session ended");
+  expect(slot.queryByRole("button", { name: "Ask crew to reopen" })).toBeNull();
+});
+
+test("a session still ready but past its lease counts as ended on the client", async () => {
+  const sdk = browserSdk(() => [{ ...listed("desktop"), expiresAt: Date.now() - 1 }]);
+  const { slot } = render({ asks: [localAsk("desktop")] }, { sdk });
+  const card = await slot.findByTestId("captain-needs-you");
+  await waitFor(() => expect(card.textContent).toContain("The browser session ended"));
+  expect(slot.queryByRole("button", { name: "Open browser" })).toBeNull();
+});
+
+test("the preview reads at most every 400 ms while frames arrive at once", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  try {
+    let sequence = 0;
+    const { sdk, reads } = countingSdk(() => frameReply((sequence += 1)));
+    const { slot } = render({ asks: [localAsk()] }, { sdk });
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(slot.getByRole("figure").textContent).toContain("Live");
+    const before = reads.length;
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(reads.length - before).toBeGreaterThanOrEqual(4);
+    expect(reads.length - before).toBeLessThanOrEqual(5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a failing preview backs off 2 s, then 4 s, and says it is no longer live", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  try {
+    const { sdk, reads } = countingSdk(() => {
+      throw new Error("down");
+    });
+    const { slot } = render({ asks: [localAsk()] }, { sdk });
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(reads).toHaveLength(1);
+    expect(slot.getByRole("figure").textContent).toContain("Reconnecting…");
+    await act(() => vi.advanceTimersByTimeAsync(1_900));
+    expect(reads).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(reads).toHaveLength(2);
+    await act(() => vi.advanceTimersByTimeAsync(3_800));
+    expect(reads).toHaveLength(2);
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(reads).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a preview past its lease ends the session for the buttons too", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  try {
+    const { sdk } = countingSdk(() => frameReply(1, Date.now() - 1));
+    const { slot } = render({ asks: [localAsk()] }, { sdk });
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(slot.queryByRole("figure")).toBeNull();
+    expect(slot.queryByRole("button", { name: "Open browser" })).toBeNull();
+    expect(slot.getByRole("button", { name: "Ask crew to reopen" })).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a hidden page reads no frames, and leaving aborts the read in flight", async () => {
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  let sequence = 0;
+  const { sdk, reads } = countingSdk(() => frameReply((sequence += 1)));
+  const { slot } = render({ asks: [localAsk()] }, { sdk });
+  await slot.findByRole("figure");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(reads).toHaveLength(0);
+  visibility.mockReturnValue("visible");
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+  const last = reads.at(-1)!;
+  cleanup();
+  expect(last.aborted).toBe(true);
+});
+
+test("a collapsed preview says nothing about its connection", async () => {
+  let sequence = 0;
+  const { sdk } = countingSdk(() => frameReply((sequence += 1)));
+  const { slot } = render({ asks: [localAsk()] }, { sdk });
+  await slot.findByRole("img", { name: "Live view of Log in — Expo" });
+  act(() => slot.getByRole("button", { name: "Log in — Expo" }).click());
+  const figure = slot.getByRole("figure");
+  expect(figure.textContent).not.toMatch(/Live|Connecting|Reconnecting/u);
+  expect(slot.getByRole("button", { name: /Show live view/u })).toBeTruthy();
+});
+
+test("the preview collapses when the banner turns compact, until the user picks", async () => {
+  const listeners = new Set<() => void>();
+  let phone = false;
+  const real = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    get matches() {
+      return query.includes("639px") ? phone : false;
+    },
+    media: query,
+    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+  })) as unknown as typeof window.matchMedia;
+  try {
+    let sequence = 0;
+    const { sdk } = countingSdk(() => frameReply((sequence += 1)));
+    const { slot } = render({ asks: [localAsk()] }, { sdk });
+    await slot.findByRole("img");
+    phone = true;
+    act(() => listeners.forEach((listener) => listener()));
+    expect(slot.queryByRole("img")).toBeNull();
+    act(() => slot.getByRole("button", { name: /Show live view/u }).click());
+    expect(await slot.findByRole("img")).toBeTruthy();
+    phone = false;
+    act(() => listeners.forEach((listener) => listener()));
+    expect(slot.getByRole("img")).toBeTruthy();
+  } finally {
+    window.matchMedia = real;
+  }
+});
+
+test("the selected item survives the pane remounting when a split opens", async () => {
+  const second = { ...plainAccess, key: "ask:a8", id: "a8", text: "Second ask" } as QueueItem;
+  const first = render({ asks: [plainAccess as QueueItem, second] });
+  await first.slot.findByTestId("captain-needs-you");
+  act(() => first.slot.getByRole("tab", { name: /Second ask/u }).click());
+  expect(first.slot.getByRole("tab", { selected: true }).textContent).toContain("Second ask");
+  cleanup();
+  const again = render({ asks: [plainAccess as QueueItem, second] });
+  await again.slot.findByTestId("captain-needs-you");
+  expect(again.slot.getByRole("tab", { selected: true }).textContent).toContain("Second ask");
+});
+
+test("Open thread focuses the row's own form among several, by its place", async () => {
+  const row = (index: number): BlockedItem => ({
+    ...secretRow("thr_crew", "Implement"),
+    key: `blocked:pint_ok${index}`,
+    title: `approval: command ${index}`,
+    interactionKind: "approval",
+    secret: null,
+    formIndex: index,
+  });
+  const composer = pane("pane-2");
+  const firstForm = pendingForm(composer, "approval-banner");
+  const secondForm = pendingForm(composer, "approval-banner");
+  const { slot } = render(
+    { crew: [row(1)] },
+    { layout: { panes: [{ paneId: "pane-2", threadId: "thr_crew", isFocused: true }] } },
+  );
+  await slot.findByTestId("captain-needs-you");
+  act(() => slot.getByRole("button", { name: "Open thread" }).click());
+  await waitFor(() => expect(document.activeElement).toBe(secondForm.input));
+  expect(firstForm.toggle.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("a secret row never takes another plugin's look-alike secret form", async () => {
+  const composer = pane("pane-2");
+  const lookalike = pendingForm(composer, "plugin-request-banner", "evil-secrets/secret-request");
+  const { slot } = render(
+    { crew: [secretRow("thr_crew", "Implement")] },
+    { layout: { panes: [{ paneId: "pane-2", threadId: "thr_crew", isFocused: true }] } },
+  );
+  await slot.findByTestId("captain-needs-you");
+  act(() => slot.getByRole("button", { name: "Go to secret form" }).click());
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(document.activeElement).not.toBe(lookalike.input);
+  expect(lookalike.toggle.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("the wait for a form stops once no banner is mounted", async () => {
+  const composer = pane("pane-2");
+  const { slot } = render(
+    { crew: [secretRow("thr_crew", "Implement")] },
+    { layout: { panes: [{ paneId: "pane-2", threadId: "thr_crew", isFocused: true }] } },
+  );
+  await slot.findByTestId("captain-needs-you");
+  act(() => slot.getByRole("button", { name: "Go to secret form" }).click());
+  cleanup();
+  const late = pendingForm(composer, "plugin-request-banner", "scott-secrets/secret-request");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(document.activeElement).not.toBe(late.input);
 });

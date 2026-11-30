@@ -471,23 +471,17 @@ function captainOfRead(registry: CommandDeps["registry"], read: object): string 
   return typeof captainId === "string" && registry.get(captainId) !== null ? captainId : null;
 }
 
-/**
- * One crew poll per Captain however many of its reads are watched: the first
- * watcher starts it, the last one to leave stops it. Resolves for each
- * watcher when its own `signal` aborts. A read that finds the plugin context
- * gone (a reload or disable) ends `lifetime`, which stops every loop at once
- * instead of failing on every tick.
- */
 /** Bound on each read of the Captain's own state in the crew watch. */
 const OWN_READ_DEADLINE_MS = 8_000;
 
 /**
- * The Captain's run state and pending interaction ids, as part of the crew
- * watch's shape: an answered own form raises no event. A form waits only in a
- * running turn, so an idle Captain costs one thread read and no interaction
- * read. Null when either read fails or times out.
+ * The Captain's pending interaction ids, as part of the crew watch's shape:
+ * `""` while idle, so its turns starting and ending raise no event (the
+ * thread events do that), while a form appearing or being answered does. A
+ * form waits only in a running turn, so an idle Captain costs one thread read
+ * and no interaction read. Null when either read fails or times out.
  */
-async function ownPendingShape(
+export async function ownPendingShape(
   bb: Pick<BbPluginApi, "sdk">,
   captainId: string,
   signal: AbortSignal,
@@ -498,19 +492,26 @@ async function ownPendingShape(
       OWN_READ_DEADLINE_MS,
       signal,
     );
-    if (!isActive(thread.status)) return thread.status;
+    if (!isActive(thread.status)) return "";
     const list = await withDeadline(
       (bounded) => bb.sdk.threads.interactions.list({ threadId: captainId, signal: bounded }),
       OWN_READ_DEADLINE_MS,
       signal,
     );
     const pending = list.filter((each) => each.status === "pending").map((each) => each.id);
-    return `${thread.status}:${pending.join("+")}`;
+    return pending.join("+");
   } catch {
     return null;
   }
 }
 
+/**
+ * One crew poll per Captain however many of its reads are watched: the first
+ * watcher starts it, the last one to leave stops it. Resolves for each
+ * watcher when its own `signal` aborts. A read that finds the plugin context
+ * gone (a reload or disable) ends `lifetime`, which stops every loop at once
+ * instead of failing on every tick.
+ */
 function createCrewWatch(
   deps: CommandDeps,
   crewPollMs: number,

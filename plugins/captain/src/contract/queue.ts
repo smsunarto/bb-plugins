@@ -60,7 +60,12 @@ export type SecretRequestRef = { names: string[]; purpose: string | null };
 export type SudoRequestRef = { command: string; host: string | null; purpose: string | null };
 
 /** A browser-automation session found open in a crew thread, for the item about its task. */
-export type TaskSession = { task: string; browser: BrowserSessionRef };
+export type TaskSession = {
+  task: string;
+  browser: BrowserSessionRef;
+  /** Sessions stored on this task's items that have ended; `browser` takes their place. */
+  replaces?: string[];
+};
 
 /** A crew thread paused on a bb interaction: a form, an approval or a question. */
 export type BlockedItem = {
@@ -80,6 +85,8 @@ export type BlockedItem = {
   sudo?: SudoRequestRef | null;
   /** An open browser-automation session the thread owns, found on its own; absent when none. */
   browser?: BrowserSessionRef | null;
+  /** Its place among the thread's pending interactions, the order bb shows their forms in. */
+  formIndex?: number;
   task: string | null;
   role: string | null;
   since: number;

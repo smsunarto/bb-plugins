@@ -1,0 +1,1 @@
+[captain] The browser session {{session}} you opened for the user ended before they used it. Open a new one with `bb browser-automation open --backend desktop` on the machine the Captain's rules name, go back to the page, then report `Blocked:` again with the new session id and the steps in order.

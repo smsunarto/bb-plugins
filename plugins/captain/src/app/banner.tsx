@@ -48,12 +48,13 @@ import { surface } from "@bb-plugins/ui/surface";
 import {
   BrowserPreview,
   directActions,
-  formSelector,
+  formTarget,
   itemBrowser,
   openThreadForm,
   secretTitle,
   useReopen,
   useSessionState,
+  useFormPollOwner,
   useSplitLayoutReader,
   type DirectContext,
   type SessionState,
@@ -150,6 +151,8 @@ export type Action = {
   site?: string;
   /** A leading icon for a direct action. */
   icon?: string;
+  /** Shown but not clickable, such as a request already sent. */
+  disabled?: boolean;
 };
 
 type ActiveTasksRead = {
@@ -236,8 +239,9 @@ function Banner({ captainId }: { captainId: string }) {
 }
 
 /**
- * Give an access ask or a blocker note with no browser session the one its
- * task's crew thread holds open, as the crew read found it. Other items, and
+ * Give an access ask or a blocker note with no browser session, or one whose
+ * session has ended, the one its task's crew thread holds open, as the crew
+ * read found it. Other items, and
  * every item when nothing was found, are returned as they are.
  */
 function withTaskSessions<T extends QueueItem>(
@@ -245,14 +249,16 @@ function withTaskSessions<T extends QueueItem>(
   sessions: readonly TaskSession[] | undefined,
 ): readonly T[] {
   if (sessions === undefined || sessions.length === 0) return items;
-  const byTask = new Map(sessions.map((each) => [each.task, each.browser]));
+  const byTask = new Map(sessions.map((each) => [each.task, each]));
   return items.map((item) => {
     if (item.kind !== "ask" && item.kind !== "note") return item;
-    if (item.browser != null || item.task === null) return item;
     if (item.kind === "ask" && item.askKind !== "access") return item;
     if (item.kind === "note" && item.noteKind !== "blocker") return item;
-    const browser = byTask.get(item.task);
-    return browser === undefined ? item : { ...item, browser };
+    const held = item.task === null ? undefined : byTask.get(item.task);
+    if (held === undefined) return item;
+    // An attached session that has ended counts as none: the crew's new one shows.
+    const stale = item.browser != null && held.replaces?.includes(item.browser.sessionId) === true;
+    return item.browser == null || stale ? { ...item, browser: held.browser } : item;
   });
 }
 
@@ -695,6 +701,7 @@ function useDirectContext(
   const session = useSessionState(browser);
   const reopen = useReopen(captainId, browser, tell, fail);
   const layout = useSplitLayoutReader();
+  useFormPollOwner();
   return {
     captainId,
     root,
@@ -765,7 +772,7 @@ function Queue({
 }) {
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useSelectedKey(captainId);
   const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
   const queue = useQueueTabs(items, selected);
   const { recordAnswer, waiting, tabs, item } = queue;
@@ -872,6 +879,44 @@ function Queue({
  * The tabs the banner walks: answers still sending go behind the rest, and
  * notes past `NOTE_TAB_LIMIT` collapse into `+N more` until expanded.
  */
+const selectedStorageKey = (captainId: string) => `captain.banner.selected.${captainId}`;
+
+function readSelected(captainId: string): string | null {
+  try {
+    return window.sessionStorage.getItem(selectedStorageKey(captainId));
+  } catch {
+    return null;
+  }
+}
+
+function writeSelected(captainId: string, key: string | null): void {
+  try {
+    const storageKey = selectedStorageKey(captainId);
+    if (key === null) window.sessionStorage.removeItem(storageKey);
+    else window.sessionStorage.setItem(storageKey, key);
+  } catch {
+    // Storage off or full: the selection lasts as long as this pane.
+  }
+}
+
+/**
+ * The banner's selected item, kept per Captain in session storage: opening a
+ * split remounts the Captain's pane, and the next click must act on the item
+ * the user picked, not the queue's first.
+ */
+function useSelectedKey(captainId: string): [string | null, (key: string | null) => void] {
+  const [state, setState] = useState(() => ({ captainId, key: readSelected(captainId) }));
+  if (state.captainId !== captainId) setState({ captainId, key: readSelected(captainId) });
+  const select = useCallback(
+    (key: string | null) => {
+      setState({ captainId, key });
+      writeSelected(captainId, key);
+    },
+    [captainId],
+  );
+  return [state.captainId === captainId ? state.key : readSelected(captainId), select];
+}
+
 function useQueueTabs(items: readonly QueueItem[], selected: string | null) {
   const [notesExpanded, setNotesExpanded] = useState(false);
   const { queueItems, recordAnswer } = useRecordedAnswers(items);
@@ -1214,7 +1259,7 @@ const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
 const ANSWERS_WRAP = "min-w-0 flex-wrap";
 
 /** A direct action's own row: on a phone, and in a pane too narrow for it beside the answers. */
-const DIRECT_OWN_ROW = "max-sm:col-span-full sm:@max-3xl:basis-full sm:@max-3xl:justify-center";
+const DIRECT_OWN_ROW = "max-sm:col-span-full sm:@max-2xl:basis-full sm:@max-2xl:justify-center";
 
 /** A button's React key: a direct action's label can equal an answer's. */
 function actionKey(action: Action): string {
@@ -1252,7 +1297,7 @@ function AnswerChoices({
       className={cn(
         layoutClass,
         // In a narrow pane the direct action takes its own row, the answers wrap below.
-        directCount > 0 && "sm:@max-3xl:basis-full",
+        directCount > 0 && "sm:@max-2xl:basis-full",
       )}
     >
       {actions.map((action, index) => (
@@ -1417,7 +1462,7 @@ function AnswerRow({
         ANSWER_ROW,
         rowLayout,
         // In a narrow pane the direct action's row spans the card; Later and Other wrap below.
-        actions.some((action) => action.direct) && "sm:@max-3xl:flex-wrap",
+        actions.some((action) => action.direct) && "sm:@max-2xl:flex-wrap",
       )}
     >
       <AnswerChoices
@@ -1565,7 +1610,7 @@ function shortcut(
   const key = event.key.toLowerCase();
   // Numbers answer; a direct action (a link, a browser, a form) opens with O.
   if (/^[1-9]$/u.test(key)) return actions.filter((each) => !each.direct)[Number(key) - 1]?.run;
-  if (key === "o") return actions.find((each) => each.direct)?.run;
+  if (key === "o") return actions.find((each) => each.direct && !each.disabled)?.run;
   // Enter on a focused button is that button's own click. A held Enter repeats
   // onto the banner when the button it pressed goes away; that is no answer.
   if (key === "enter") {
@@ -1909,11 +1954,15 @@ function DirectIcon({ name }: { name: string | undefined }) {
   );
 }
 
+/** Truncates at the start, keeping a host's end in view. */
+const CLIP_FROM_LEFT = "min-w-0 truncate [direction:rtl]";
+
 /**
  * The host a link opens, on its button, so the destination is never hidden
- * behind a label. Its registrable domain (`linear.app`) never clips; any
- * subdomain in front of it clips from the left, so `linear.app.evil.com`
- * cannot pass for `linear.app`. The chip takes at most 60% of the button.
+ * behind a label. Everything clips from the left, so the end of the host, its
+ * TLD included, always shows: any subdomain in front of the registrable
+ * domain clips first (`linear.app.evil.com` cannot pass for `linear.app`),
+ * then the domain itself. The chip takes at most 60% of the button.
  */
 function LinkHost({ host, site }: { host: string | undefined; site: string | undefined }) {
   if (host === undefined) return null;
@@ -1923,23 +1972,22 @@ function LinkHost({ host, site }: { host: string | undefined; site: string | und
     <span
       data-captain-link-host=""
       dir="ltr"
+      title={host}
       className="flex max-w-[60%] min-w-0 shrink font-normal whitespace-nowrap opacity-70"
     >
       {prefix === "" ? null : (
-        <span className="min-w-0 shrink truncate [direction:rtl]">
+        <span className={cn(CLIP_FROM_LEFT, "shrink-[1000]")}>
           <bdi dir="ltr">{prefix}</bdi>
         </span>
       )}
-      <span className="shrink-0">{domain}</span>
+      <span data-captain-link-site="" className={cn(CLIP_FROM_LEFT, "shrink")}>
+        <bdi dir="ltr">{domain}</bdi>
+      </span>
     </span>
   );
 }
 
-/**
- * One answer; the recommended one says so. A long answer wraps inside the
- * phone card (a new ask's options are capped at 12 columns, but older asks
- * may be longer). The Overview keeps "Recommended" whole.
- */
+/** An answer button's classes: a banner's, or the Overview's plain ones. */
 function actionButtonClass(
   action: Action,
   bannerKind: BannerKind | undefined,
@@ -1959,11 +2007,16 @@ function actionButtonClass(
       "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
     // A link's button is capped beside the answers, so a long host never pushes
     // them out; in a narrow pane it takes its own row instead.
-    action.host !== undefined && "max-w-full min-w-0 @3xl:max-w-80 @3xl:shrink-0",
+    action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
     className,
   );
 }
 
+/**
+ * One answer; the recommended one says so. A long answer wraps inside the
+ * phone card (a new ask's options are capped at 12 columns, but older asks
+ * may be longer). The Overview keeps "Recommended" whole.
+ */
 export function ActionButton({
   action,
   index,
@@ -1989,6 +2042,7 @@ export function ActionButton({
       aria-keyshortcuts={shortcuts ? actionShortcut(action, index) : undefined}
       {...(bannerKind && action.tooltip !== undefined ? { title: action.tooltip } : {})}
       {...(action.host === undefined ? {} : { "aria-description": `Opens ${action.host}` })}
+      disabled={action.disabled}
       onClick={action.run}
     >
       <DirectIcon name={action.icon} />
@@ -2233,7 +2287,7 @@ function openThreadAction(
     primary: !leads,
     tooltip: "Open the thread beside this one, at its waiting form (1)",
     run: () =>
-      openThreadForm(item.threadId, formSelector(item), ctx.navigate, ctx.layout ?? (() => null)),
+      openThreadForm(item.threadId, formTarget(item), ctx.navigate, ctx.layout ?? (() => null)),
   };
 }
 
