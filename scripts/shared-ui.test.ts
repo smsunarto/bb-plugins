@@ -69,7 +69,8 @@ test("shared selectors match their content fingerprint", () => {
   const rules = [...source.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]+)\}/g)].map(
     ([, selector, body]) => ({
       selector: selector!.replace(/\s+/g, " ").trim(),
-      body: body!.replace(/\s+/g, " ").trim(),
+      // Formatting may wrap a long value inside its parentheses.
+      body: body!.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim(),
     }),
   );
   const lightRule = rules.find((r) => r.selector === `.${bannerHoverClass}`);

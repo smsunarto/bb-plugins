@@ -12,19 +12,20 @@ import { readFileSync } from "node:fs";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BorderedButton, Button } from "../packages/ui/src/button";
+import { BorderedButton, Button, CompactButton } from "../packages/ui/src/button";
 
 const controlsCss = readFileSync("packages/ui/src/controls.css", "utf8");
 const monokaiCss = readFileSync("plugins/monokai/themes/bb-monokai.css", "utf8");
 
-// bb's tokens the kit reads (apps/app/src/components/ui/theme.css at b0ddaad731),
-// plus Tailwind's --color-white, which bb's app stylesheet defines.
+// bb's tokens the kit reads (apps/app/src/components/ui/theme.css at b0ddaad731).
+// Tailwind's theme variables, such as --color-white, are left out: a build
+// emits only the ones it uses, so the kit must not depend on one being set.
 const BB_LIGHT = `:root {
-  --color-white: #fff;
   --canvas: oklch(1 0 0);
   --ink: oklch(0.3211 0 0);
   --background: var(--canvas);
   --foreground: var(--ink);
+  --popover: var(--canvas);
   --primary: oklch(0.27 0 0);
   --secondary: color-mix(in oklch, var(--ink) 8%, var(--canvas));
   --secondary-foreground: var(--ink);
@@ -62,6 +63,9 @@ const icon = createElement(
   { viewBox: "0 0 16 16", width: 16, height: 16 },
   createElement("circle", { cx: 8, cy: 8, r: 6, fill: "currentColor" }),
 );
+
+/** A dialog, popover, or drawer surface, which Monokai remaps --state-active under. */
+const inPopover = (html: string) => `<div class="bg-popover" style="padding: 8px">${html}</div>`;
 
 /** Radix's data-state, which ButtonProps does not name. */
 const dataState = (state: string): object => ({ "data-state": state });
@@ -106,6 +110,26 @@ const cases: Case[] = [
     node: createElement(Button, { variant: "ghost", "aria-expanded": true }, "Open"),
   },
   {
+    id: "outline-open-in-popover",
+    node: createElement(
+      Button,
+      { variant: "outline", "aria-expanded": true, ...dataState("open") },
+      "Due",
+    ),
+    wrap: inPopover,
+  },
+  {
+    id: "outline-on-in-popover",
+    node: createElement(Button, { variant: "outline", ...dataState("on") }, "Bold"),
+    wrap: inPopover,
+  },
+  // CompactButton outline carries no role, so only the kit's own press reaches it.
+  {
+    id: "compact-outline-in-popover",
+    node: createElement(CompactButton, { variant: "outline" }, "Edit"),
+    wrap: inPopover,
+  },
+  {
     id: "ghost-in-menu",
     node: createElement(Button, { variant: "ghost" }, "Item"),
     wrap: (html) => `<div role="menu" class="bg-popover">${html}</div>`,
@@ -120,6 +144,23 @@ const cases: Case[] = [
     node: createElement(Button, { variant: "plain", size: "icon", "aria-label": "Expand" }, icon),
   },
   { id: "link", node: createElement(Button, { variant: "link" }, "Link"), ink: true },
+  // A caller's text-* utility outranks the kit's components layer.
+  {
+    id: "link-muted",
+    node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "Open"),
+    ink: true,
+  },
+  {
+    id: "link-destructive",
+    node: createElement(Button, { variant: "link", className: "text-destructive" }, "Remove"),
+    ink: true,
+  },
+  {
+    id: "link-in-popover",
+    node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "More"),
+    wrap: inPopover,
+    ink: true,
+  },
 ];
 
 function fixture(theme: Theme) {
@@ -138,6 +179,12 @@ function fixture(theme: Theme) {
     /* Tailwind preflight's button reset, which bb's page carries. */
     @layer base {
       button { background-color: transparent; color: inherit; font: inherit; }
+    }
+    /* The bb utilities the cases use, in Tailwind's utilities layer. */
+    @layer utilities {
+      .bg-popover { background-color: var(--popover); }
+      .text-muted-foreground { color: var(--muted-foreground); }
+      .text-destructive { color: var(--destructive); }
     }
   </style>
   <style>${themes[theme].css}</style>
