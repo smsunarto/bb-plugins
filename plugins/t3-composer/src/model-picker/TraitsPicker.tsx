@@ -21,6 +21,7 @@ import { Button } from "@bb-plugins/ui/button";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
+import { LongPressHint } from "../LongPressHint";
 import { cn } from "@/lib/utils";
 import { AGENT_SWITCH, AgentSwitchRow } from "./AgentSwitchRow";
 import {
@@ -393,26 +394,34 @@ function panelKeyTarget(
 function ResetButton(props: { label: string; hidden: boolean; onSelect(): void }) {
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <DropdownMenuItem
-          aria-label={props.label}
-          // Typeahead matches this text; the icon gives the item none of its own.
-          textValue={props.label}
-          disabled={props.hidden}
-          aria-hidden={props.hidden || undefined}
-          // The panel stays open, as Codex's does.
-          onSelect={(event) => {
-            event.preventDefault();
-            props.onSelect();
-          }}
-          className={cn(
-            "size-8 justify-center rounded-md p-0 text-muted-foreground data-[highlighted]:text-foreground",
-            props.hidden && "invisible",
-          )}
-        >
-          <Icon name="RotateCcw" className="size-4" aria-hidden />
-        </DropdownMenuItem>
-      </TooltipTrigger>
+      <LongPressHint
+        label={props.label}
+        disabled={props.hidden}
+        actions={[
+          { key: "reset", label: props.label, icon: "RotateCcw", onSelect: props.onSelect },
+        ]}
+      >
+        <TooltipTrigger asChild>
+          <DropdownMenuItem
+            aria-label={props.label}
+            // Typeahead matches this text; the icon gives the item none of its own.
+            textValue={props.label}
+            disabled={props.hidden}
+            aria-hidden={props.hidden || undefined}
+            // The panel stays open, as Codex's does.
+            onSelect={(event) => {
+              event.preventDefault();
+              props.onSelect();
+            }}
+            className={cn(
+              "size-8 justify-center rounded-md p-0 text-muted-foreground data-[highlighted]:text-foreground",
+              props.hidden && "invisible",
+            )}
+          >
+            <Icon name="RotateCcw" className="size-4" aria-hidden />
+          </DropdownMenuItem>
+        </TooltipTrigger>
+      </LongPressHint>
       <TooltipContent side="top">{props.label}</TooltipContent>
     </Tooltip>
   );

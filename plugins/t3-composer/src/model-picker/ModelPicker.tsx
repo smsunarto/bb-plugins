@@ -26,6 +26,7 @@ import {
   type CatalogProvider,
   type ModelCatalog,
 } from "./catalog";
+import { LongPressHint } from "../LongPressHint";
 import { starKey } from "../starred-models/contract";
 import { useStarredModels } from "../starred-models/useStarredModels";
 import { rankModelSearch } from "./model-search";
@@ -575,33 +576,45 @@ function ModelRow(props: {
           </kbd>
         ) : null}
         <Tooltip>
-          <TooltipTrigger asChild>
-            {/* Pointer shortcut; keyboard users favorite the highlighted model with Mod+D. */}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              tone="muted"
-              tabIndex={-1}
-              aria-hidden
-              data-t3-favorite-toggle={item.isFavorite ? "on" : "off"}
-              onClick={(event) => {
-                event.stopPropagation();
-                props.onToggleFavorite();
-              }}
-              className="-mr-1"
-            >
-              <Icon
-                name="Star"
-                className={cn(
-                  "size-3",
-                  item.isFavorite
-                    ? "fill-current text-warning"
-                    : "opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100 [@media(pointer:coarse)]:opacity-100",
-                )}
-              />
-            </Button>
-          </TooltipTrigger>
+          <LongPressHint
+            label={favoriteLabel}
+            actions={[
+              {
+                key: "favorite",
+                label: favoriteLabel,
+                icon: "Star",
+                onSelect: props.onToggleFavorite,
+              },
+            ]}
+          >
+            <TooltipTrigger asChild>
+              {/* Pointer shortcut; keyboard users favorite the highlighted model with Mod+D. */}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                tone="muted"
+                tabIndex={-1}
+                aria-hidden
+                data-t3-favorite-toggle={item.isFavorite ? "on" : "off"}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onToggleFavorite();
+                }}
+                className="-mr-1"
+              >
+                <Icon
+                  name="Star"
+                  className={cn(
+                    "size-3",
+                    item.isFavorite
+                      ? "fill-current text-warning"
+                      : "opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100 [@media(pointer:coarse)]:opacity-100",
+                  )}
+                />
+              </Button>
+            </TooltipTrigger>
+          </LongPressHint>
           <TooltipContent side="top">{favoriteLabel}</TooltipContent>
         </Tooltip>
         {/* Last, and always reserved, so stars and the check keep fixed columns. */}
@@ -723,9 +736,11 @@ function RailButton(props: {
   return (
     <div className="relative w-full" data-t3-rail-tab={props.tab}>
       <Tooltip>
-        <TooltipTrigger asChild>
-          {props.disabled ? <span className="relative block w-full">{button}</span> : button}
-        </TooltipTrigger>
+        <LongPressHint label={props.label}>
+          <TooltipTrigger asChild>
+            {props.disabled ? <span className="relative block w-full">{button}</span> : button}
+          </TooltipTrigger>
+        </LongPressHint>
         <TooltipContent side="left" sideOffset={8}>
           {props.label}
         </TooltipContent>

@@ -5,6 +5,7 @@ import { Button } from "@bb-plugins/ui/button";
 import { DropdownMenuItem } from "@bb-plugins/ui/dropdown-menu";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
+import { LongPressHint } from "../LongPressHint";
 import { FastBolt } from "./glyphs";
 import { DEFAULT_SERVICE_TIER, type SpeedTrait } from "./traits";
 
@@ -40,6 +41,8 @@ export function PanelIconButton(props: {
   large: boolean;
   label: string;
   tooltip: string;
+  /** The long-press drawer's row for the press; defaults to `label`. */
+  actionLabel?: string;
   active: boolean;
   disabled?: boolean;
   data: Record<`data-${string}`, string>;
@@ -81,7 +84,15 @@ export function PanelIconButton(props: {
   );
   return (
     <Tooltip>
-      <TooltipTrigger asChild>{control}</TooltipTrigger>
+      <LongPressHint
+        label={props.tooltip}
+        disabled={props.disabled}
+        actions={[
+          { key: "press", label: props.actionLabel ?? props.label, onSelect: props.onPress },
+        ]}
+      >
+        <TooltipTrigger asChild>{control}</TooltipTrigger>
+      </LongPressHint>
       <TooltipContent side="top">{props.tooltip}</TooltipContent>
     </Tooltip>
   );
@@ -100,6 +111,7 @@ export function SpeedToggle(props: {
       large={props.large}
       label={label}
       tooltip={next.description ? `${label}: ${next.description}` : label}
+      actionLabel={`Switch to ${next.label}`}
       active={active !== null}
       data={{ "data-t3-speed-toggle": "" }}
       onPress={() => props.onChange(next.id)}

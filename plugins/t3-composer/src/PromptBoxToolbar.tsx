@@ -22,6 +22,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { ComposerPermissionControl } from "./ComposerPermissionControl";
+import { LongPressHint } from "./LongPressHint";
 import { NewThreadMachineSheet } from "./machine-picker/MachineSheet";
 import { ComposerModelControls } from "./model-picker/ComposerModelControls";
 import { ComposerPlusMenuSlot } from "./PromptBoxActionsMenu";
@@ -165,11 +166,13 @@ function PromptSubmitButton({
   return (
     <TooltipProvider delayDuration={300}>
       <Tooltip>
-        <TooltipTrigger asChild>
-          <span data-promptbox-submit-disabled-reason="" className="inline-flex shrink-0">
-            {button}
-          </span>
-        </TooltipTrigger>
+        <LongPressHint label={disabledReason}>
+          <TooltipTrigger asChild>
+            <span data-promptbox-submit-disabled-reason="" className="inline-flex shrink-0">
+              {button}
+            </span>
+          </TooltipTrigger>
+        </LongPressHint>
         <TooltipContent side="top">{disabledReason}</TooltipContent>
       </Tooltip>
     </TooltipProvider>
