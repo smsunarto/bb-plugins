@@ -1,3 +1,4 @@
+import { blockOf } from "../../shared/block.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import type { AgentInstructionsContext } from "../lib/context.ts";
 
@@ -9,7 +10,7 @@ export function catalogCommand(ctx: AgentInstructionsContext) {
     async run({ options }) {
       await ctx.store.reloadFromDisk("disk");
       const listing = ctx.store.listing();
-      const { revision, sourcePath, conflicts, blocked } = listing;
+      const { revision, sourcePath, conflicts, blocked, readOnly } = listing;
       const docs = listing.docs.map(({ id, name, enabled, characters }) => ({
         id,
         name,
@@ -21,7 +22,7 @@ export function catalogCommand(ctx: AgentInstructionsContext) {
       const note = blocked === undefined ? {} : { stderr: `Blocked: ${blocked}\n` };
       if (options.json) {
         const body = {
-          ...(blocked === undefined ? {} : { blocked }),
+          ...blockOf({ blocked, readOnly }),
           revision,
           sourcePath,
           docs,

@@ -10,7 +10,8 @@ import { Input } from "@bb-plugins/ui/input";
 import { Item, ItemActions, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
-import { BlockReasonText } from "../../app/blocked-alert.tsx";
+import { BlockReasonText, BLOCK_SUMMARY_CLASS } from "../../app/blocked-alert.tsx";
+import { blockTitle, failureText } from "../../shared/block.ts";
 import { Hint, UnsavedDot } from "../../app/hint.tsx";
 import { queryClient } from "../../app/query.ts";
 import { RulesSection } from "../../app/rules.tsx";
@@ -89,10 +90,8 @@ function StatusLine({
       </div>
       {listing.blocked !== undefined && (
         <details className="min-w-0">
-          <summary className="pe-meta cursor-pointer max-md:min-h-11 max-md:py-3" data-tone="bad">
-            {listing.readOnly === true
-              ? "Read-only: edits, publishing, and mirror sync are blocked"
-              : "Publishing and mirror sync are blocked"}
+          <summary className={`pe-meta ${BLOCK_SUMMARY_CLASS}`} data-tone="bad">
+            {blockTitle(listing.readOnly === true)}
           </summary>
           <p id={blockedId} className="pe-meta pe-wrap mt-1 min-w-0">
             <BlockReasonText text={listing.blocked} />
@@ -283,7 +282,7 @@ function InlineFormFields(props: {
               if (failed === null) props.onClose();
               else setErrors(failed);
             } catch (error) {
-              setErrors([(error as Error).message]);
+              setErrors([failureText(error)]);
             } finally {
               setBusy(false);
             }
@@ -389,7 +388,7 @@ function DeletedRow({ entry, readOnly }: { entry: Deleted; readOnly: boolean }) 
       {confirm && (
         <p className="pe-meta pe-wrap px-2 pb-1">This removes the saved copy permanently.</p>
       )}
-      {[...failed, ...(change.error ? [change.error.message] : [])].map((error) => (
+      {[...failed, ...(change.error ? [failureText(change.error)] : [])].map((error) => (
         <div key={error} className="px-2 pb-1">
           <FieldError className="break-words">{error}</FieldError>
         </div>

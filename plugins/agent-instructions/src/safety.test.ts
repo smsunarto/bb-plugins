@@ -23,6 +23,7 @@ import {
   readLegacySqlite,
   runMigration,
 } from "./source/migrate.ts";
+import { isReadOnlyRefusal } from "./shared/block.ts";
 import { ANYWHERE } from "./shared/rules.ts";
 import { syncHostMethods } from "./sync/host-contract.ts";
 import {
@@ -1203,7 +1204,10 @@ test("R3 #8: a backup whose removal failed is reported, never silently deleted b
   const backupDir = join(pluginDir, marker.backup);
   expect(existsSync(backupDir)).toBe(true);
   expect(mig.stdout).toContain(`could not remove the replaced folder's backup ${backupDir}`);
-  expect(mig.stderr).toContain(backupDir);
+  // Unblocked, the committed source/ holds the catalog, so the backup may go.
+  expect(keptLine(mig.stderr)).toBe(
+    `Kept beside source/: migration backups: ${backupDir}; inspect them and delete them by hand`,
+  );
   expect(await readFile(join(sourceDir, "instructions/doc_1.md"), "utf8")).toContain("Doc 1 body.");
 
   // A second migrate refuses rather than replacing the marker and orphaning the backup.
@@ -1301,9 +1305,10 @@ test("R3 #10: a blocked store with source/ present still serves its rules and re
   const text = await cli.runCli(["catalog"]);
   expect(text.stdout).toContain("doc   doc_1");
   expect(text.stderr).toContain("Blocked: Interrupted migration backups");
-  expect(JSON.parse((await cli.runCli(["list", "--json"])).stdout).blocked).toContain(
-    ".source-backup-aaaaaa",
-  );
+  const listJson = JSON.parse((await cli.runCli(["list", "--json"])).stdout);
+  expect(listJson.blocked).toContain(".source-backup-aaaaaa");
+  expect(listJson.readOnly).toBe(true);
+  expect(catalog.readOnly).toBe(true);
   // The app's RPCs carry the block and say edits are refused.
   const listing = (await next.harness.behavior.callRpc("catalog", null)) as {
     blocked?: string;
@@ -1313,8 +1318,19 @@ test("R3 #10: a blocked store with source/ present still serves its rules and re
   expect(listing.blocked).toContain(".source-backup-aaaaaa");
   expect(listing.readOnly).toBe(true);
   expect(listing.docs).toHaveLength(2);
-  const rules = (await next.harness.behavior.callRpc("rules", null)) as { readOnly?: boolean };
+  const rules = (await next.harness.behavior.callRpc("rules", null)) as {
+    revision: number;
+    readOnly?: boolean;
+  };
   expect(rules.readOnly).toBe(true);
+  // The app's edits are refused as read-only, which is how it knows to revert; even a stale
+  // revision is refused rather than offered as a conflict to overwrite.
+  for (const revision of [rules.revision, rules.revision - 1]) {
+    const save = next.harness.behavior.callRpc("saveRules", { rules: [], revision });
+    expect(isReadOnlyRefusal(await save.catch((error: unknown) => error))).toBe(true);
+  }
+  const create = next.harness.behavior.callRpc("changeCatalog", { op: "createDoc", name: "New" });
+  expect(isReadOnlyRefusal(await create.catch((error: unknown) => error))).toBe(true);
   // Read-only: writes, publishing, and migrate are refused, and nothing on disk changes.
   expect((await cli.runCli(["add", "another"])).exitCode).not.toBe(0);
   expect((await cli.runCli(["publish"])).exitCode).not.toBe(0);
@@ -1492,5 +1508,118 @@ for (const raw of ["", 0, false] as const) {
     const cliRes = await harness.behavior.runCli(["migrate"]);
     expect(cliRes.exitCode).not.toBe(0);
     expect(cliRes.stdout).not.toContain("PASS — 0 mismatches");
+  });
+}
+
+/** The `Kept beside source/` line in `stderr`, which names the backups and set-aside folders. */
+function keptLine(stderr: string): string | undefined {
+  return stderr.split("\n").find((line) => line.startsWith("Kept beside source/"));
+}
+
+// R4 #1: While a block holds, a backup can be the only copy of the catalog, so neither `path`
+// nor `migrate` advises deleting it; the block's own text says which copy to keep.
+const onlyCopyStates = {
+  "a restore marker whose restore failed": async (prefix: string) => {
+    const { dataDir, pluginDir, backupDir, blocked } = await bootWithUnrestoredBackup(prefix);
+    return { dataDir, pluginDir, backupDir, instance: blocked };
+  },
+  "a drop marker with source/ missing": async (prefix: string) => {
+    const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated(prefix);
+    await instance.harness.lifecycle.dispose();
+    const backupDir = join(pluginDir, ".source-backup-bbbbbb");
+    await fsPromises.rename(sourceDir, backupDir);
+    await writeText(
+      join(pluginDir, "restore-pending.json"),
+      JSON.stringify({ backup: ".source-backup-bbbbbb", state: "drop" }),
+    );
+    return { dataDir, pluginDir, backupDir, instance: await bootAgain(dataDir) };
+  },
+  "an unnamed backup with source/ missing": async (prefix: string) => {
+    const { dataDir, pluginDir, sourceDir, instance } = await bootMigrated(prefix);
+    await instance.harness.lifecycle.dispose();
+    const backupDir = join(pluginDir, ".source-backup-cccccc");
+    await fsPromises.rename(sourceDir, backupDir);
+    return { dataDir, pluginDir, backupDir, instance: await bootAgain(dataDir) };
+  },
+};
+for (const [state, boot] of Object.entries(onlyCopyStates)) {
+  test(`R4 #1: path and migrate never advise deleting the only copy (${state})`, async () => {
+    const { backupDir, instance } = await boot(`r4-1-${state.split(" ")[1]}-`);
+    const cli = instance.harness.behavior;
+    expect(existsSync(join(backupDir, "instructions/doc_1.md"))).toBe(true);
+    for (const args of [["path"], ["migrate"], ["path", "--json"]]) {
+      const run = await cli.runCli(args);
+      expect(keptLine(run.stderr)).toBe(`Kept beside source/: migration backups: ${backupDir}`);
+    }
+    // migrate says what blocks it, which is the advice for the backup.
+    expect((await cli.runCli(["migrate"])).stderr).toContain("Blocked: ");
+    expect(existsSync(backupDir)).toBe(true);
+  });
+}
+
+// R4 #7: Blocks that only stop publishing leave edits on: `readOnly` stays unset, and the
+// CLI, `saveRules`, and `changeCatalog` all write, each reply still naming the block.
+const publishOnlyBlocks: Record<string, [RegExp, (pluginDir: string) => Promise<void> | void]> = {
+  "a partial source/ without migration.json": [
+    /^Partial source\/ folder found/,
+    async (pluginDir) => {
+      createLegacyDb(join(pluginDir, "data.db"));
+      await writeText(join(pluginDir, "source/instructions/doc_1.md"), "Partial doc.\n");
+    },
+  ],
+  "an unreadable legacy data.db": [
+    /^Failed to read legacy catalog/,
+    async (pluginDir) => {
+      await writeFile(join(pluginDir, "data.db"), "not a valid sqlite database header", "utf8");
+    },
+  ],
+  "a failed startup migration": [
+    /^Startup migration failed/,
+    (pluginDir) => {
+      // A skill file whose bytes do not match its recorded hash fails the export's verification.
+      createLegacyDb(join(pluginDir, "data.db"), (db) => {
+        db.prepare("UPDATE skill_files SET sha256 = ? WHERE skill = 'alpha'").run("0".repeat(64));
+      });
+    },
+  ],
+};
+for (const [state, [reason, seed]] of Object.entries(publishOnlyBlocks)) {
+  test(`R4 #7: ${state} blocks publishing but leaves edits on`, async () => {
+    const dataDir = await makeTemp(`r4-7-${state.split(" ")[1]}-`);
+    const pluginDir = join(dataDir, "plugins/agent-instructions");
+    await mkdir(pluginDir, { recursive: true });
+    await seed(pluginDir);
+    const instance = await bootAgain(dataDir);
+    const rpc = instance.harness.behavior;
+    const rules = (await rpc.callRpc("rules", null)) as {
+      revision: number;
+      blocked?: string;
+      readOnly?: boolean;
+    };
+    expect(rules.blocked).toMatch(reason);
+    expect(rules.readOnly).toBeUndefined();
+    const listing = (await rpc.callRpc("catalog", null)) as {
+      blocked?: string;
+      readOnly?: boolean;
+    };
+    expect(listing.blocked).toBe(rules.blocked);
+    expect(listing.readOnly).toBeUndefined();
+
+    const saved = (await rpc.callRpc("saveRules", {
+      revision: rules.revision,
+      rules: [{ id: "rule_ok", name: "Ok", enabled: true, instructions: "Hi.", when: ANYWHERE }],
+    })) as { saved: boolean; blocked?: string; readOnly?: boolean };
+    expect(saved.saved).toBe(true);
+    // The save reply keeps the block, so the app's banner survives an autosave.
+    expect(saved.blocked).toBe(rules.blocked);
+    expect(saved.readOnly).toBeUndefined();
+    expect((await rpc.runCli(["add", "From the CLI"])).exitCode).toBe(0);
+    const created = (await rpc.callRpc("changeCatalog", { op: "createDoc", name: "New doc" })) as {
+      outcome: string;
+    };
+    expect(created.outcome).toBe("saved");
+    expect(resolveFor(instance)).toContain("From the CLI");
+    // Publishing stays blocked throughout.
+    expect((await rpc.runCli(["publish"])).exitCode).not.toBe(0);
   });
 }

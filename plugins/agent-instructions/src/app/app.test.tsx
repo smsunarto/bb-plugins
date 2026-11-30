@@ -1,5 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
+import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
+import { READ_ONLY_REFUSAL_CODE } from "../shared/block.ts";
 import type { Rule } from "../shared/rules.ts";
 import type { Targets } from "../shared/targets.ts";
 
@@ -82,7 +84,11 @@ async function page(
         saves.push(rules);
         server.blocked = refuseSaves;
         server.readOnly = true;
-        throw new Error(refuseSaves);
+        // What the store throws while edits are refused.
+        throw new experimental_PluginRpcRefusal({
+          code: READ_ONLY_REFUSAL_CODE,
+          message: refuseSaves,
+        });
       }
       if (conflictAt !== undefined && saves.length === conflictAt) {
         server.revision += 1;
@@ -151,6 +157,11 @@ test("a read-only store disables every rule control and says so", async () => {
   );
   fireEvent.click(slot.getByRole("button", { name: /^Scope:/ }));
   expect(slot.getByRole("button", { name: "Any provider" })).toHaveProperty("disabled", true);
+  expect(slot.getByRole("button", { name: "Claude Code" })).toHaveProperty("disabled", true);
+  expect(slot.getByRole("textbox", { name: "Model" })).toHaveProperty("disabled", true);
+  expect(
+    sourceTextbox(slot.getByRole("textbox", { name: "Browser review instructions" })),
+  ).toHaveProperty("readOnly", true);
   expect(slot.getByText("Read-only")).toBeTruthy();
   slot.unmount();
 });
@@ -159,11 +170,20 @@ test("a save refused because the store turned read-only reverts the edit and say
   const { slot, saves } = await page([browser], {
     refuseSaves: "source/ awaits restore from the interrupted migration backup. Reload to retry.",
   });
+  const { queryClient } = await import("./query.ts");
+  const { queryKey } = await import("./rpc.ts");
+  queryClient.setQueryData(queryKey("catalog"), { revision: 1 });
   const toggle = slot.getByRole("switch", { name: "Browser review enabled" });
   fireEvent.click(toggle);
   await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  const alert = await slot.findByText(/^Not saved; showing the stored rules\./);
-  expect(alert.closest("[role=alert]")).toBeTruthy();
+  const alert = await slot.findByText("Not saved: read-only. Showing the stored rules.");
+  // The notice takes focus, so a phone scrolled down to the rule is brought to it.
+  expect(document.activeElement).toBe(alert.closest("[role=alert]"));
+  // The catalog shares the block, so its views refetch too.
+  expect(queryClient.getQueryState(queryKey("catalog"))?.isInvalidated).toBe(true);
+  // The reason stays in the banner, and the status beside Add rule says it too.
+  expect(alert.textContent).not.toContain("awaits restore");
+  expect(slot.getByRole("status").textContent).toBe("Not saved: read-only.");
   await waitFor(() =>
     expect(slot.getByRole("switch", { name: "Browser review enabled" })).toHaveProperty(
       "disabled",

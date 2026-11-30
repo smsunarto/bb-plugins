@@ -23,6 +23,7 @@ import {
 } from "../shared/rules.ts";
 import type { Target, Targets } from "../shared/targets.ts";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { NOT_SAVED_READ_ONLY } from "../shared/block.ts";
 import { BlockedAlert } from "./blocked-alert.tsx";
 import { createRulesDraft } from "./draft.ts";
 import { queryClient } from "./query.ts";
@@ -252,7 +253,11 @@ export function RuleCard({
 
 const rulesDraft = createRulesDraft({
   delayMs: AUTOSAVE_DELAY_MS,
-  onFailed: () => void queryClient.invalidateQueries({ queryKey: queryKey("rules") }),
+  onFailed: (refused) => {
+    void queryClient.invalidateQueries({ queryKey: queryKey("rules") });
+    // The catalog shares the block, so its views catch up at once too.
+    if (refused) void queryClient.invalidateQueries({ queryKey: queryKey("catalog") });
+  },
   // A late response must not replace a newer revision another writer stored.
   onStored: (stored) =>
     queryClient.setQueryData<RulesState>(queryKey("rules"), (cached) =>
@@ -269,13 +274,16 @@ export function useRulesDraft(server: RulesState) {
   const client = useAgentInstructionsRpc();
   rulesDraft.connect((input) => client.call("saveRules", input));
   useLayoutEffect(() => rulesDraft.receive(server), [server]);
-  const { draft, conflict, error, save } = useSyncExternalStore(rulesDraft.subscribe, () =>
-    rulesDraft.snapshotFor(server),
+  const { draft, conflict, error, refused, save, block } = useSyncExternalStore(
+    rulesDraft.subscribe,
+    () => rulesDraft.snapshotFor(server),
   );
   return {
     draft,
     setDraft: rulesDraft.edit,
     error,
+    refused,
+    block,
     conflict,
     status: save === "idle" ? "Saved" : "Saving…",
     takeTheirs: rulesDraft.takeTheirs,
@@ -312,17 +320,28 @@ function RulesEditor({
   targets: Targets;
   selected: string | null;
 }) {
-  const { draft, setDraft, error, conflict, status, takeTheirs, keepMine } = useRulesDraft(server);
+  const { draft, setDraft, error, refused, block, conflict, status, takeTheirs, keepMine } =
+    useRulesDraft(server);
   const addRule = useAddRule(draft, setDraft);
-  const readOnly = server.readOnly === true;
+  const readOnly = block.readOnly === true;
+  // A refusal reverts the control the user just changed, which may sit far below the notice.
+  const notice = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!refused) return;
+    // Centred, so the sticky back bar on a phone cannot cover it and the banner shows above it.
+    notice.current?.scrollIntoView?.({ block: "center" });
+    notice.current?.focus({ preventScroll: true });
+  }, [refused]);
 
   return (
     <div className="flex flex-col gap-3">
-      {server.blocked !== undefined && <BlockedAlert reason={server.blocked} readOnly={readOnly} />}
+      {block.blocked !== undefined && <BlockedAlert reason={block.blocked} readOnly={readOnly} />}
       {error !== null && (
-        <Alert variant="destructive" role="alert">
+        <Alert variant="destructive" role="alert" ref={notice} tabIndex={-1}>
           <AlertDescription className="min-w-0 break-words">
-            {readOnly ? "Not saved; showing the stored rules." : "Not saved yet."} {error}
+            {refused
+              ? `${NOT_SAVED_READ_ONLY} Showing the stored rules.`
+              : `Not saved yet. ${error}`}
           </AlertDescription>
         </Alert>
       )}
@@ -350,7 +369,7 @@ function RulesEditor({
             <Button size="sm" variant="outline" onClick={takeTheirs}>
               Discard my edits
             </Button>
-            <Button size="sm" variant="outline" onClick={keepMine}>
+            <Button size="sm" variant="outline" disabled={readOnly} onClick={keepMine}>
               Overwrite with mine
             </Button>
           </div>
@@ -361,11 +380,17 @@ function RulesEditor({
           <Icon name="Plus" className="size-3.5" aria-hidden />
           Add rule
         </Button>
-        {error === null && conflict === null && (
-          <output className="text-xs text-muted-foreground">
-            {readOnly ? "Read-only" : status}
-          </output>
-        )}
+        <output
+          className={`text-xs ${error === null && conflict === null ? "text-muted-foreground" : "text-destructive-text"}`}
+        >
+          {refused
+            ? NOT_SAVED_READ_ONLY
+            : error !== null || conflict !== null
+              ? "Not saved"
+              : readOnly
+                ? "Read-only"
+                : status}
+        </output>
       </div>
     </div>
   );
@@ -427,7 +452,7 @@ export function RulesSection({ subPath }: { subPath: string }) {
 
 function RuleRows({ server, selected }: { server: RulesState; selected: string | null }) {
   // The shared draft, so names typed in the editor show here before they save.
-  const { draft, setDraft } = useRulesDraft(server);
+  const { draft, setDraft, block } = useRulesDraft(server);
   const addRule = useAddRule(draft, setDraft);
   const targets = useRpcQuery("targets", null).data ?? NO_TARGETS;
   const navigate = useBbNavigate();
@@ -466,7 +491,7 @@ function RuleRows({ server, selected }: { server: RulesState; selected: string |
         );
       })}
       <Item asChild size="row">
-        <button type="button" disabled={server.readOnly === true} onClick={addRule}>
+        <button type="button" disabled={block.readOnly === true} onClick={addRule}>
           <ItemTitle>+ New rule</ItemTitle>
         </button>
       </Item>

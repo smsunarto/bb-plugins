@@ -1,6 +1,5 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { formatMigrationReport, runMigration } from "../../source/migrate.ts";
-import { formatLeftovers } from "../../source/store.ts";
 import type { AgentInstructionsContext } from "../lib/context.ts";
 
 export function migrateCommand(ctx: AgentInstructionsContext) {
@@ -64,11 +63,16 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
       const stdout = options.json
         ? `${JSON.stringify(report, null, 2)}\n`
         : formatMigrationReport(report);
-      const kept = formatLeftovers(await ctx.store.leftovers());
+      // While a block holds, its text is the advice for the kept folders.
+      const blocked = ctx.store.migrationBlocked();
+      const notes = [
+        ...(blocked === null ? [] : [`Blocked: ${blocked}`]),
+        ...[ctx.store.leftoversNote(await ctx.store.leftovers())].filter((n) => n !== null),
+      ];
       return {
         exitCode,
         stdout,
-        ...(kept === null ? {} : { stderr: `${kept}\n` }),
+        ...(notes.length === 0 ? {} : { stderr: `${notes.join("\n")}\n` }),
       };
     },
   });

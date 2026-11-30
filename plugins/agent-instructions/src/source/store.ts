@@ -1,10 +1,11 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { randomBytes } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
 import { readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { CatalogChange, CatalogListing, ChangeResult } from "../catalog/contract.ts";
 import { editableText, linksInto, pathError } from "../catalog/edit-rules.ts";
+import { READ_ONLY_REFUSAL_CODE } from "../shared/block.ts";
 import { compose, rulesSchema, type Rule, type RulesState, type Session } from "../shared/rules.ts";
 import {
   deleteSyncFileAndPrune,
@@ -75,11 +76,21 @@ export type ReloadOutcome = {
 /** Backup and set-aside folders beside `source/`, as absolute paths. */
 export type Leftovers = { backups: string[]; strays: string[] };
 
+/** Advice for kept folders only while no block holds: a blocked backup can be the only catalog copy. */
+const DELETE_BY_HAND = "inspect them and delete them by hand";
+
+/** The backup and set-aside folders among `entries` of `pluginDir`, as sorted absolute paths. */
+function pickLeftovers(pluginDir: string, entries: readonly string[]): Leftovers {
+  const pick = (prefix: string) =>
+    entries
+      .filter((e) => e.startsWith(prefix))
+      .sort()
+      .map((e) => join(pluginDir, e));
+  return { backups: pick(BACKUP_PREFIX), strays: pick(STRAY_PREFIX) };
+}
+
 /** One wording for the folders kept beside `source/`, or null when there are none. */
-export function formatLeftovers(
-  { backups, strays }: Leftovers,
-  advice = "inspect them and delete them by hand",
-): string | null {
+export function formatLeftovers({ backups, strays }: Leftovers, advice: string): string | null {
   const parts = [
     ...(backups.length === 0 ? [] : [`migration backups: ${backups.join(", ")}`]),
     ...(strays.length === 0 ? [] : [`folders set aside by a restore: ${strays.join(", ")}`]),
@@ -344,10 +355,18 @@ class FileSourceStore {
 
   /** Backup and set-aside folders beside `source/`, as absolute paths. */
   async leftovers(): Promise<Leftovers> {
-    const entries = (await readdir(this.pluginDir).catch(() => [] as string[])).sort();
-    const pick = (prefix: string) =>
-      entries.filter((e) => e.startsWith(prefix)).map((e) => join(this.pluginDir, e));
-    return { backups: pick(BACKUP_PREFIX), strays: pick(STRAY_PREFIX) };
+    return pickLeftovers(this.pluginDir, await readdir(this.pluginDir).catch(() => []));
+  }
+
+  /**
+   * Names the folders kept beside `source/`, or null. Advises deleting them only while no
+   * block holds; during one, the block's own text says which copy to keep.
+   */
+  leftoversNote({ backups, strays }: Leftovers): string | null {
+    return formatLeftovers(
+      { backups, strays },
+      this.migrationBlockedReason === null ? DELETE_BY_HAND : "",
+    );
   }
 
   /**
@@ -362,9 +381,13 @@ class FileSourceStore {
     }
   }
 
-  /** Throws while an interrupted swap's backup still waits to become `source/` again. */
+  /** Refuses, as `forbidden`, while an interrupted swap's backup still waits to become `source/` again. */
   private assertSourceWritable(): void {
-    if (this.restoreBlockedReason !== null) throw new Error(this.restoreBlockedReason);
+    if (this.restoreBlockedReason === null) return;
+    throw new experimental_PluginRpcRefusal({
+      code: READ_ONLY_REFUSAL_CODE,
+      message: this.restoreBlockedReason,
+    });
   }
 
   /**
@@ -424,13 +447,9 @@ class FileSourceStore {
     if (outcome.blocked) return;
     const unnamed = backups.filter((b) => b !== outcome.settled);
     // Only a marker that acted can have set source/ aside, so only then read the folder again.
-    const strays =
-      outcome.settled === null
-        ? entries
-            .filter((e) => e.startsWith(STRAY_PREFIX))
-            .sort()
-            .map((e) => join(this.pluginDir, e))
-        : (await this.leftovers()).strays;
+    const strays = (
+      outcome.settled === null ? pickLeftovers(this.pluginDir, entries) : await this.leftovers()
+    ).strays;
     this.reportLeftovers(
       unnamed.map((b) => join(this.pluginDir, b)),
       strays,
@@ -502,9 +521,7 @@ class FileSourceStore {
     }
     const note = formatLeftovers(
       { backups: kept === null ? [] : [kept], strays },
-      kept === null
-        ? "inspect them and delete them by hand"
-        : "removing the backup failed, and the next boot retries",
+      kept === null ? DELETE_BY_HAND : "removing the backup failed, and the next boot retries",
     );
     if (note !== null) this.bb.log.warn(note);
   }
@@ -1047,6 +1064,8 @@ class FileSourceStore {
 
   saveRules(nextRules: Rule[], expectedRevision: number): Promise<RulesState & { saved: boolean }> {
     return this.withLock(async () => {
+      // Refused before the revision check, so a read-only store never offers to overwrite.
+      this.assertSourceWritable();
       await this.reloadUnlocked("disk");
       if (expectedRevision !== this.rulesRevision) return { ...this.rulesState(), saved: false };
       await this.writeRulesUnlocked(nextRules);

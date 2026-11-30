@@ -163,3 +163,85 @@ test.each(["success", "conflict", "failure"] as const)(
     expect(stored).toEqual([["fresh-edit"]]);
   },
 );
+
+/** What the store throws while edits are refused: an RPC refusal with the `forbidden` code. */
+const readOnlyRefusal = () =>
+  Object.assign(new Error("source/ awaits restore from a backup."), { code: "forbidden" });
+
+test("a block that clears without a new revision lets a failed save keep its edit", async () => {
+  const failures: boolean[] = [];
+  const draft = createRulesDraft({
+    delayMs: 0,
+    onStored: () => {},
+    onFailed: (refused) => failures.push(refused),
+  });
+  draft.connect(() => Promise.reject(new Error("network down")));
+  draft.receive({ revision: 5, rules: [rule("a")], blocked: "Backups.", readOnly: true });
+  expect(draft.snapshot().block.readOnly).toBe(true);
+  // The plugin reloads with the block resolved; the revision stays at 5.
+  draft.receive({ revision: 5, rules: [rule("a")] });
+  expect(draft.snapshot().block).toEqual({});
+  draft.edit([rule("mine")]);
+  await until(draft, () => draft.snapshot().error !== null);
+
+  expect(names(draft)).toEqual(["mine"]);
+  expect(draft.snapshot().refused).toBe(false);
+  expect(failures).toEqual([false]);
+});
+
+test("a store that turns read-only before the autosave drops the edit without sending it", async () => {
+  const sent: Rule[][] = [];
+  const draft = createRulesDraft({ delayMs: 20, onStored: () => {} });
+  draft.connect(async ({ rules }) => {
+    sent.push(rules);
+    throw readOnlyRefusal();
+  });
+  draft.receive({ revision: 5, rules: [rule("a")] });
+  draft.edit([rule("mine")]);
+  expect(draft.snapshot().save).toBe("scheduled");
+  // A refetch carries the block at the same revision before the pause ends.
+  draft.receive({ revision: 5, rules: [rule("a")], blocked: "Backups.", readOnly: true });
+  await new Promise((done) => setTimeout(done, 40));
+
+  expect(sent).toEqual([]);
+  expect(names(draft)).toEqual(["a"]);
+  expect(draft.snapshot()).toMatchObject({
+    refused: true,
+    save: "idle",
+    block: { readOnly: true },
+  });
+});
+
+test("a save refused as read-only reverts the edit before any block is known", async () => {
+  const failures: boolean[] = [];
+  const draft = createRulesDraft({
+    delayMs: 0,
+    onStored: () => {},
+    onFailed: (refused) => failures.push(refused),
+  });
+  draft.connect(() => Promise.reject(readOnlyRefusal()));
+  draft.receive({ revision: 5, rules: [rule("a")] });
+  draft.edit([rule("mine")]);
+  await until(draft, () => draft.snapshot().refused);
+
+  expect(names(draft)).toEqual(["a"]);
+  expect(draft.snapshot().block.readOnly).toBe(true);
+  expect(failures).toEqual([true]);
+});
+
+test("a save that fails after the store turned read-only reverts, whatever the failure", async () => {
+  const reply = deferred<RulesState & { saved: boolean }>();
+  const draft = createRulesDraft({ delayMs: 0, onStored: () => {} });
+  draft.connect(() => reply.promise);
+  draft.receive({ revision: 5, rules: [rule("a")] });
+  draft.edit([rule("mine")]);
+  await until(draft, () => draft.snapshot().save === "sending");
+  // The block arrives while the save is in flight; the edit waits for the save's outcome.
+  draft.receive({ revision: 5, rules: [rule("a")], blocked: "Backups.", readOnly: true });
+  expect(names(draft)).toEqual(["mine"]);
+  reply.reject(new Error("connection reset"));
+  await until(draft, () => draft.snapshot().save === "idle");
+
+  expect(names(draft)).toEqual(["a"]);
+  expect(draft.snapshot().refused).toBe(true);
+});

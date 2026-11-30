@@ -21,6 +21,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Switch } from "@bb-plugins/ui/switch";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { BlockedAlert } from "../../app/blocked-alert.tsx";
+import { blockOf, failureText, isReadOnlyRefusal, type Block } from "../../shared/block.ts";
 import { queryClient } from "../../app/query.ts";
 import { queryKey, useRpcQuery } from "../../app/rpc.ts";
 import type { CatalogChange, CatalogListing } from "../contract.ts";
@@ -175,7 +176,11 @@ function useOpenFile(selection: CatalogSelection) {
     if (updatesDocHeader) setSaving(key, "meta");
     const result = await change
       .mutateAsync(op)
-      .catch(() => null)
+      .catch((error: unknown) => {
+        // The store refuses edits: show what is stored, not an edit that never landed.
+        if (isReadOnlyRefusal(error)) updateDraft(key, () => undefined);
+        return null;
+      })
       .finally(() => {
         if (updatesDocHeader) setSaving(key, undefined);
       });
@@ -251,7 +256,7 @@ function EditorHeader(props: {
 }) {
   const { subject, facts: f, open, editable, canSave, readOnly, onSubmit } = props;
   const [renaming, setRenaming] = useState(false);
-  const busy = open.change.isPending || readOnly;
+  const { isPending } = open.change;
   return (
     <header className="pe-editor-head">
       <div className="pe-head-title">
@@ -280,7 +285,7 @@ function EditorHeader(props: {
         <Label className="inline-flex cursor-pointer items-center gap-2 font-normal">
           <Switch
             checked={f.enabled}
-            disabled={busy}
+            disabled={isPending || readOnly}
             aria-label={`${f.name} on`}
             onCheckedChange={(next) => void open.run(f.toggle(next))}
           />
@@ -292,7 +297,7 @@ function EditorHeader(props: {
               type="button"
               variant="outline"
               size="sm"
-              disabled={open.draft === undefined || busy}
+              disabled={open.draft === undefined || isPending}
               onClick={() => updateDraft(open.key, () => undefined)}
             >
               Revert
@@ -300,11 +305,11 @@ function EditorHeader(props: {
             <Button
               type="button"
               size="sm"
-              disabled={!canSave || busy}
+              disabled={!canSave || isPending || readOnly}
               aria-keyshortcuts="Control+S Meta+S"
               onClick={onSubmit}
             >
-              {busy && isSave(open.change.variables?.op) ? "Saving…" : "Save"}
+              {isPending && isSave(open.change.variables?.op) ? "Saving…" : "Save"}
             </Button>
           </>
         )}
@@ -557,7 +562,7 @@ function ResultNotices(props: {
       )}
       {change.isError && (
         <Alert variant="destructive" role="alert">
-          <AlertDescription>{change.error.message}</AlertDescription>
+          <AlertDescription>{failureText(change.error)}</AlertDescription>
         </Alert>
       )}
       {result?.outcome === "saved" && fresh && (
@@ -628,7 +633,7 @@ function LoadedEditor(props: {
   block: Block;
 }) {
   const { subject, open, file, block } = props;
-  const readOnly = block.readOnly;
+  const readOnly = block.readOnly === true;
   const f = facts(subject);
   const { draft, key } = open;
   const editable = file.content !== null;
@@ -702,7 +707,7 @@ function LoadedEditor(props: {
           readOnly={readOnly}
         />
       )}
-      {block.reason !== undefined && <BlockedAlert reason={block.reason} readOnly={readOnly} />}
+      {block.blocked !== undefined && <BlockedAlert reason={block.blocked} readOnly={readOnly} />}
       <StateNotices subject={subject} facts={f} file={file} moved={moved} />
       <ResultNotices
         open={open}
@@ -727,14 +732,6 @@ function LoadedEditor(props: {
     </div>
   );
 }
-
-/** Why the catalog is blocked, and whether edits are refused too. */
-type Block = { reason: string | undefined; readOnly: boolean };
-
-const blockOf = (listing: CatalogListing): Block => ({
-  reason: listing.blocked,
-  readOnly: listing.readOnly === true,
-});
 
 function CatalogEditor({ subject, block }: { subject: EditorSubject; block: Block }) {
   const open = useOpenFile(facts(subject).selection);

@@ -2,6 +2,8 @@ import { installDom } from "@bb-plugins/testing";
 import { beforeEach, expect, test } from "bun:test";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import type { ComponentType } from "react";
+import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
+import { READ_ONLY_REFUSAL_CODE } from "../../shared/block.ts";
 import type { CatalogListing, PublishOutcome } from "../contract.ts";
 
 installDom();
@@ -480,8 +482,75 @@ test("a read-only catalog disables the doc editor's edits", async () => {
   expect(editor.getByRole("button", { name: "Rename" })).toHaveProperty("disabled", true);
   expect(editor.getByRole("button", { name: "Delete doc" })).toHaveProperty("disabled", true);
   expect(editor.getByRole("switch", { name: "Shared on" })).toHaveProperty("disabled", true);
+  expect(editor.getByRole("textbox", { name: "Shared" }).getAttribute("contenteditable")).toBe(
+    "false",
+  );
   expect(changes(fake.calls)).toEqual([]);
   editor.unmount();
+});
+
+test("a read-only catalog disables a skill file's edits, and Ctrl+S saves nothing", async () => {
+  const fake = server({
+    catalog: () => listing({ blocked: "source/ awaits restore. Reload to retry.", readOnly: true }),
+  });
+  const editor = await page("global/skills/dev/scripts/run.sh", fake);
+  const text = await editor.findByRole("textbox", { name: "scripts/run.sh" });
+  await editor.findByText("Read-only: edits, publishing, and mirror sync are blocked");
+  expect(text).toHaveProperty("readOnly", true);
+  for (const name of ["New file", "Delete file", "Save"]) {
+    expect(editor.getByRole("button", { name })).toHaveProperty("disabled", true);
+  }
+  // Even an edit that reaches the draft is not sent.
+  fireEvent.change(text, { target: { value: "echo changed\n" } });
+  fireEvent.keyDown(text, { key: "s", ctrlKey: true });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(changes(fake.calls)).toEqual([]);
+  // Revert never reaches the server, so it stays available.
+  expect(editor.getByRole("button", { name: "Revert" })).toHaveProperty("disabled", false);
+  editor.unmount();
+});
+
+const refuseEdits = () => {
+  throw new experimental_PluginRpcRefusal({
+    code: READ_ONLY_REFUSAL_CODE,
+    message: "source/ awaits restore from /data/plugins/agent-instructions/.source-backup-aaaaaa.",
+  });
+};
+
+test("a doc save refused as read-only drops the edit and says so briefly", async () => {
+  const fake = server({ changeCatalog: refuseEdits });
+  const slot = await page("global/docs/doc_shared", fake);
+  const tab = await sidebar("global/docs/doc_shared", fake);
+  await slot.findByText("instructions/doc_shared.md");
+  const source = sourceTextbox(slot.getByRole("textbox", { name: "Shared" }));
+  fireEvent.change(source, { target: { value: "Edited while blocked.\n" } });
+  await waitFor(() => expect(tab.container.querySelector('[data-slot="status-dot"]')).toBeTruthy());
+  await tab.findByRole("button", { name: "+ New rule" });
+  const rulesFetches = () => fake.calls.filter((c) => c.method === "rules").length;
+  const fetchedBefore = rulesFetches();
+  fireEvent.click(slot.getByRole("button", { name: "Save" }));
+
+  await slot.findByText("Not saved: read-only.");
+  expect(slot.queryByText(/awaits restore/)).toBeNull();
+  await waitFor(() => expect(tab.container.querySelector('[data-slot="status-dot"]')).toBeNull());
+  expect(sourceTextbox(slot.getByRole("textbox", { name: "Shared" }))).toHaveProperty(
+    "value",
+    "Shared text.\n",
+  );
+  expect(slot.getByRole("button", { name: "Save" }).textContent).toBe("Save");
+  // Rules share the block, so their views refetch too.
+  await waitFor(() => expect(rulesFetches()).toBeGreaterThan(fetchedBefore));
+  slot.unmount();
+  tab.unmount();
+});
+
+test("a restore refused as read-only says so briefly beside the row", async () => {
+  const tab = await sidebar("global", server({ changeCatalog: refuseEdits }));
+  const deleted = await tab.findByRole("region", { name: "Recently deleted" });
+  fireEvent.click(within(deleted).getByRole("button", { name: "Restore" }));
+  await within(deleted).findByText("Not saved: read-only.");
+  expect(within(deleted).queryByText(/awaits restore/)).toBeNull();
+  tab.unmount();
 });
 
 test("live sourceChanged refreshes an unmodified open editor and flags a pre-save conflict on unsaved drafts", async () => {
@@ -605,3 +674,17 @@ test("sourceChanged is deduplicated when page and sidebar are mounted together a
   slot.unmount();
   tab.unmount();
 });
+
+/** The markdown source textarea behind a rich editor's textbox. */
+function sourceTextbox(element: HTMLElement): HTMLElement {
+  if (!element.matches(".tiptap")) return element;
+  const wrapper = element.closest(".bb-markdown-editor");
+  const button = [...(wrapper?.querySelectorAll("button") ?? [])].find(
+    (candidate) => candidate.textContent === "Markdown source",
+  );
+  if (!button) throw new Error("Markdown editor has no source control");
+  fireEvent.click(button);
+  const source = wrapper?.querySelector<HTMLElement>("textarea[data-markdown-source]");
+  if (!source) throw new Error("Source mode did not open");
+  return source;
+}

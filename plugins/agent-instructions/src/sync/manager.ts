@@ -196,6 +196,12 @@ class MirrorSyncManager {
     }
   }
 
+  /** Throws while migration is blocked: nothing mirror-syncs into or out of a blocked `source/`. */
+  private assertSyncAllowed(): void {
+    const blocked = this.store.migrationBlocked();
+    if (blocked) throw new Error(`Mirror sync blocked: ${blocked}`);
+  }
+
   private async applyPullsLocked(args: {
     hostId: string;
     hostSlug: string;
@@ -209,8 +215,7 @@ class MirrorSyncManager {
     const serverAfterPull = await this.store.withLock(async () => {
       // A block raised while this reconcile fetched (say a failed migrate swap) must stop the
       // pull before it writes into a source/ that awaits restore.
-      const blocked = this.store.migrationBlocked();
-      if (blocked) throw new Error(`Mirror sync blocked: ${blocked}`);
+      this.assertSyncAllowed();
       await this.store.reloadUnlocked("disk");
       const currentServer = this.store.manifest();
       const classified = classifyServerPulls(currentServer, serverBefore, plan, fetched);
@@ -295,8 +300,7 @@ class MirrorSyncManager {
   ): Promise<void> {
     if (this.disposed) return;
     throwIfAborted(signal);
-    const blocked = this.store.migrationBlocked();
-    if (blocked) throw new Error(`Mirror sync blocked: ${blocked}`);
+    this.assertSyncAllowed();
     if ((await this.resolvePrimaryHostId()) === hostId) return;
 
     const snapshot = await this.fetchHostSnapshot(hostId, ensureWatchFirst, signal);
@@ -492,8 +496,7 @@ class MirrorSyncManager {
 
   /** Awaits sync across connected non-primary hosts (or one specific host when `targetHostId` is set). */
   async syncNowAll(targetHostId?: string): Promise<HostSyncStatus[]> {
-    const blocked = this.store.migrationBlocked();
-    if (blocked) throw new Error(`Mirror sync blocked: ${blocked}`);
+    this.assertSyncAllowed();
     const primary = await this.resolvePrimaryHostId();
     const hosts = await this.bb.sdk.hosts.list().catch(() => []);
     const targets = hosts.filter(
