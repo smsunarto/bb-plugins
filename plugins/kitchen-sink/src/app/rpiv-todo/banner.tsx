@@ -154,7 +154,7 @@ function CoarseTodoRow({ item, onExpandChange }: { item: TodoItem; onExpandChang
           </Button>
         ) : (
           // A row that fits has nothing to reveal, so it is not a control, nor takes a control's
-          // ink or hover.
+          // ink or hover. Cancelling pointerdown keeps focus in the composer without blocking touch scroll.
           <div {...KEEP_COMPOSER_FOCUS} className={`flex select-none ${rowClass} cursor-default`}>
             {content}
           </div>
@@ -272,7 +272,7 @@ function TodoNotice({
             type="button"
             variant="link"
             size="sm"
-            className="h-auto p-0 text-xs"
+            className="h-auto p-0 text-xs max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-2"
             {...KEEP_COMPOSER_FOCUS}
             onClick={() => onRetry()}
           >

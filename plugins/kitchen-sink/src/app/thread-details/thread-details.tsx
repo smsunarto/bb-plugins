@@ -353,6 +353,122 @@ function MachineRow({
   );
 }
 
+/** Thread Info panel row (`i` tab) for running/managing project scripts on mobile & desktop. */
+export function ScriptsInfoRow(props: ExperimentalThreadInfoProps) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ScriptsInfoRowContent key={props.threadId} {...props} />
+    </QueryClientProvider>
+  );
+}
+
+function ScriptsInfoRowContent({ threadId, projectId }: ExperimentalThreadInfoProps) {
+  const { thread, projects } = useSidebarThread(threadId);
+  const checkout = thread?.environment?.id ? thread.environment : null;
+  const [lastRunId, setLastRunId] = useState(() => lastRunByThread.get(threadId) ?? null);
+  const menuRef = useRef<HTMLButtonElement>(null);
+  const scriptsState = useProjectScripts(projectId, checkout !== null);
+  const terminal = useThreadTerminal(threadId);
+  if (!thread || !checkout) return null;
+  const projectName = projects.find((candidate) => candidate.id === projectId)?.name ?? null;
+  const openEditor = (script: ProjectScript | null) =>
+    setEditorRequest({
+      threadId,
+      projectId,
+      projectName,
+      script,
+      returnFocus:
+        menuRef.current ??
+        (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+    });
+
+  if (scriptsState.state === "loading") {
+    return (
+      <DetailRow icon="Play" label="Scripts">
+        <Muted>Loading scripts…</Muted>
+      </DetailRow>
+    );
+  }
+  if (scriptsState.state === "failed") {
+    return (
+      <DetailRow icon="Play" label="Scripts">
+        <Button
+          type="button"
+          variant="plain"
+          size="sm"
+          className="h-auto px-0 py-0 text-left text-[length:inherit] font-normal text-muted-foreground max-md:pointer-coarse:min-h-11"
+          onClick={scriptsState.retry}
+        >
+          Scripts unavailable · Retry
+        </Button>
+      </DetailRow>
+    );
+  }
+  const { scripts } = scriptsState;
+  const run = (script: ProjectScript) => {
+    lastRunByThread.set(threadId, script.id);
+    setLastRunId(script.id);
+    void terminal.open(
+      { title: script.name, command: script.command },
+      `Could not run ${script.name}`,
+    );
+  };
+  const preferred = scripts.find((script) => script.id === lastRunId) ?? scripts[0];
+  return (
+    <DetailRow icon="Play" label="Scripts">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        {preferred ? (
+          <Button
+            type="button"
+            variant="plain"
+            size="sm"
+            disabled={terminal.pending}
+            className="h-auto min-w-0 flex-1 justify-start truncate px-0 py-0 text-left text-[length:inherit] font-normal text-foreground max-md:pointer-coarse:min-h-11"
+            onClick={() => run(preferred)}
+          >
+            Run {preferred.name}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="plain"
+            size="sm"
+            className="h-auto min-w-0 flex-1 justify-start truncate px-0 py-0 text-left text-[length:inherit] font-normal text-foreground max-md:pointer-coarse:min-h-11"
+            onClick={() => openEditor(null)}
+          >
+            Add project script
+          </Button>
+        )}
+        {preferred ? (
+          <RowMenu label="Project scripts" triggerRef={menuRef}>
+            <MenuLabel>Run</MenuLabel>
+            {scripts.map((script) => (
+              <MenuItem
+                key={script.id}
+                icon="Play"
+                detail={script.command}
+                disabled={terminal.pending}
+                onSelect={() => run(script)}
+              >
+                {script.name}
+              </MenuItem>
+            ))}
+            <MenuSeparator />
+            {scripts.map((script) => (
+              <MenuItem key={`edit-${script.id}`} icon="Edit" onSelect={() => openEditor(script)}>
+                Edit {script.name}
+              </MenuItem>
+            ))}
+            <MenuItem icon="Plus" onSelect={() => openEditor(null)}>
+              Add project script
+            </MenuItem>
+          </RowMenu>
+        ) : null}
+      </div>
+    </DetailRow>
+  );
+}
+
 /** Thread Info panel row (`i` tab, visible on phone and desktop) for sharing the thread's URL. */
 export function ShareThreadInfoRow(props: ExperimentalThreadInfoProps) {
   const available = useMemo(() => canShare(), []);

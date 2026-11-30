@@ -4,6 +4,7 @@ import { SendHaptic } from "./send-haptic.tsx";
 import { TodoBanner } from "./rpiv-todo/banner.tsx";
 import {
   ScriptEditorOverlay,
+  ScriptsInfoRow,
   ShareThreadInfoRow,
   WorkspaceRows,
 } from "./thread-details/thread-details.tsx";
@@ -34,6 +35,12 @@ export default definePluginApp((app) => {
     component: WorkspaceRows,
   });
   // Thread Info panel (`i` tab) is the mobile thread-details surface.
+  app.slots.experimental_threadInfoRow({
+    id: "project-scripts",
+    group: experimental_THREAD_INFO_ROW_GROUPS.environment,
+    order: 30,
+    component: ScriptsInfoRow,
+  });
   app.slots.experimental_threadInfoRow({
     id: "share-thread",
     group: experimental_THREAD_INFO_ROW_GROUPS.thread,
