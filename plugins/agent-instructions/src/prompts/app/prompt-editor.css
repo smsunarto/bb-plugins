@@ -167,6 +167,14 @@
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
+@media (max-width: 767px) and (pointer: coarse) {
+  .pe-skill-summary {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 8px 10px;
+  }
+}
 
 /* Catalog editor (Global tab). */
 .pe-summary-line {

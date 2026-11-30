@@ -2,10 +2,21 @@ import { MarkdownEditor } from "@bb-plugins/markdown-editor";
 import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@bb-plugins/ui/alert-dialog";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Input } from "@bb-plugins/ui/input";
 import { Item, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
 import { Label } from "@bb-plugins/ui/label";
@@ -179,6 +190,7 @@ export function RuleCard({
   useEffect(() => {
     if (selected) card.current?.scrollIntoView?.({ block: "nearest" });
   }, [selected]);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   return (
     <Collapsible
       ref={card}
@@ -188,49 +200,77 @@ export function RuleCard({
       aria-current={selected || undefined}
       className={`flex flex-col gap-3 rounded-lg border p-3 ${selected ? "border-primary" : "border-border"} ${rule.enabled ? "" : "opacity-60"}`}
     >
-      <div className="flex items-center gap-2">
-        <Switch
-          checked={rule.enabled}
-          disabled={readOnly}
-          aria-label={`${label} enabled`}
-          onCheckedChange={(enabled) => onChange({ ...rule, enabled })}
-        />
-        <Input
-          value={rule.name}
-          maxLength={80}
-          aria-label="Rule name"
-          placeholder="Untitled rule"
-          disabled={readOnly}
-          className="h-7 min-w-0 flex-1 border-transparent bg-transparent px-1 text-sm font-medium shadow-none hover:border-input"
-          onChange={(event) => onChange({ ...rule, name: event.target.value })}
-        />
-        <CollapsibleTrigger asChild>
-          <Button
-            size="sm"
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-1 basis-48 items-center gap-2">
+          <Switch
+            checked={rule.enabled}
+            disabled={readOnly}
+            aria-label={`${label} enabled`}
+            onCheckedChange={(enabled) => onChange({ ...rule, enabled })}
+          />
+          <Input
+            value={rule.name}
+            maxLength={80}
+            aria-label="Rule name"
+            placeholder="Untitled rule"
+            disabled={readOnly}
+            className="h-7 min-w-0 flex-1 border-transparent bg-transparent px-1 text-sm font-medium shadow-none hover:border-input"
+            onChange={(event) => onChange({ ...rule, name: event.target.value })}
+          />
+        </div>
+        <div className="ml-auto flex max-w-full items-center gap-1">
+          <CollapsibleTrigger asChild>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 max-w-[14rem] gap-1 px-2 text-xs text-muted-foreground sm:max-w-[50%]"
+              aria-label={`Scope: ${scopeSummary(rule.when, targets)}`}
+            >
+              <Icon name="Filter" className="size-3.5 shrink-0" aria-hidden />
+              <span className="truncate">{scopeSummary(rule.when, targets)}</span>
+              <Icon
+                name="ChevronDown"
+                className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+                aria-hidden
+              />
+            </Button>
+          </CollapsibleTrigger>
+          <CompactButton
+            size="icon-sm"
             variant="ghost"
-            className="h-7 max-w-[50%] gap-1 px-2 text-xs text-muted-foreground"
-            aria-label={`Scope: ${scopeSummary(rule.when, targets)}`}
+            tone="danger"
+            aria-label={`Delete ${label}`}
+            disabled={readOnly}
+            onClick={() => setConfirmDelete(true)}
           >
-            <Icon name="Filter" className="size-3.5 shrink-0" aria-hidden />
-            <span className="truncate">{scopeSummary(rule.when, targets)}</span>
-            <Icon
-              name="ChevronDown"
-              className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
-              aria-hidden
-            />
-          </Button>
-        </CollapsibleTrigger>
-        <CompactButton
-          size="icon-sm"
-          variant="ghost"
-          tone="danger"
-          aria-label={`Delete ${label}`}
-          disabled={readOnly}
-          onClick={onDelete}
-        >
-          <Icon name="Trash2" className="size-3.5" aria-hidden />
-        </CompactButton>
+            <Icon name="Trash2" className="size-3.5" aria-hidden />
+          </CompactButton>
+        </div>
       </div>
+      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete rule?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Remove "{label}" from agent instructions? This saves automatically.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction asChild>
+              <Button
+                variant="destructive"
+                onClick={() => {
+                  setConfirmDelete(false);
+                  onDelete();
+                }}
+              >
+                Delete
+              </Button>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <CollapsibleContent>
         <ScopeEditor
           when={rule.when}
@@ -331,6 +371,16 @@ function RulesEditor({
     useRulesDraft(server);
   const addRule = useAddRule(draft, setDraft);
   const readOnly = block.readOnly === true;
+  const compact = useIsCompactViewport();
+  const [showAllOnCompact, setShowAllOnCompact] = useState(false);
+  const [prevSelected, setPrevSelected] = useState(selected);
+  if (selected !== prevSelected) {
+    setPrevSelected(selected);
+    setShowAllOnCompact(false);
+  }
+  const selectedRule = selected ? draft.find((candidate) => candidate.id === selected) : undefined;
+  const visibleRules =
+    compact && selectedRule !== undefined && !showAllOnCompact ? [selectedRule] : draft;
   // A refusal reverts the control the user just changed, which may sit far below the notice.
   const notice = useRef<HTMLDivElement>(null);
   // Only a new refusal moves the page; returning to a page that shows one keeps its scroll.
@@ -359,7 +409,7 @@ function RulesEditor({
       {draft.length === 0 && (
         <EmptyState message="No rules yet. A rule with no scope applies to every agent." />
       )}
-      {draft.map((rule) => (
+      {visibleRules.map((rule) => (
         <RuleCard
           key={rule.id}
           rule={rule}
@@ -373,6 +423,16 @@ function RulesEditor({
           onDelete={() => setDraft(draft.filter((candidate) => candidate.id !== rule.id))}
         />
       ))}
+      {compact && selectedRule !== undefined && draft.length > 1 && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="self-start text-xs text-muted-foreground"
+          onClick={() => setShowAllOnCompact((current) => !current)}
+        >
+          {showAllOnCompact ? "Focus selected rule" : `Show all ${draft.length} rules`}
+        </Button>
+      )}
       {conflict !== null && (
         <Alert variant="destructive" role="alert">
           <AlertDescription>Rules changed elsewhere since this page loaded.</AlertDescription>
