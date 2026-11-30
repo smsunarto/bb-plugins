@@ -27,8 +27,9 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { age, isSending, orderQueue, type QueueItem } from "../contract/queue.ts";
+import { age, isSending, needsUser, orderQueue, type QueueItem } from "../contract/queue.ts";
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
+import { NoteFooter, useDismissNote } from "./banner-notes.tsx";
 import { ActionButton, OtherAnswer, TAP, itemActions, useItemCommands, useNow } from "./banner.tsx";
 import { useStoredThreadState } from "./collapsed-storage.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
@@ -56,6 +57,12 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   const visible = useTabVisible();
   const input = useMemo(() => ({ captainId: threadId }), [threadId]);
   const asks = useRpcQuery({ contract: captainContract, method: "asks", input, enabled: visible });
+  const notes = useRpcQuery({
+    contract: captainContract,
+    method: "notes",
+    input,
+    enabled: visible,
+  });
   const tasks = useRpcQuery({
     contract: captainContract,
     method: "tasks",
@@ -76,11 +83,15 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   });
   const [collapsed, toggle] = useCollapsed(threadId);
   const scheduled = routines.data;
-  const now = useNow([asks.data?.items], visible);
-  // The banner's queue: its order, Later's hidden items left out, so both count alike.
+  const now = useNow([asks.data?.items, notes.data?.items], visible);
+  // The banner's queue: its order, Later's hidden items left out, and of the
+  // notes only blockers, which need the user, so both count alike.
   const asked = useMemo(
-    () => (asks.data === undefined ? undefined : orderQueue(asks.data.items, now)),
-    [asks.data, now],
+    () =>
+      asks.data === undefined
+        ? undefined
+        : orderQueue([...asks.data.items, ...(notes.data?.items ?? [])], now).filter(needsUser),
+    [asks.data, notes.data, now],
   );
   const listed = tasks.data;
   const drived = drive.data;
@@ -419,8 +430,9 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
   const setOpen = (next: boolean) => setOpenAsk(captainId, next ? item.key : null);
   const panel = useId();
   const sending = isSending(item);
-  const title = item.kind === "ask" ? item.text : item.title;
-  const kind = item.kind === "ask" ? item.askKind : item.kind;
+  const title = item.kind === "ask" || item.kind === "note" ? item.text : item.title;
+  const kind =
+    item.kind === "ask" ? item.askKind : item.kind === "note" ? item.noteKind : item.kind;
   const sub = [item.task, sending ? "sending" : kind].filter(Boolean).join(" · ");
   const row = useRef<HTMLLIElement>(null);
   // An answered ask leaves the list: focus inside it moves to the section's
@@ -480,6 +492,7 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
   };
   const [error, setError] = useState<string | null>(null);
   const { answer, fail, pending } = useItemCommands(captainId, item.key, root, setError);
+  const dismiss = useDismissNote(captainId, root, setError);
   const sending = isSending(item);
   const actions = sending ? [] : itemActions(item, { answer, navigate, sdk, fail });
   const detail = item.kind === "blocked" ? null : item.detail;
@@ -516,7 +529,10 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
           }}
         />
       ) : null}
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {item.kind === "note" ? (
+        <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
+      ) : null}
+      <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
         {sending && item.kind === "ask" ? (
           <output className="max-w-full min-w-0 wrap-anywhere text-muted-foreground">
             Answered {JSON.stringify(item.answer)} · Sending…
@@ -558,6 +574,13 @@ function AskIcon({ item }: { item: QueueItem }) {
     return (
       <span className={box}>
         <Icon name="AlertTriangle" aria-hidden className="size-4 text-destructive" />
+      </span>
+    );
+  }
+  if (item.kind === "note") {
+    return (
+      <span className={box}>
+        <Icon name="AlertCircle" aria-hidden className="size-4 text-warning-text" />
       </span>
     );
   }

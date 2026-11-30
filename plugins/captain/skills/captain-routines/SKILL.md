@@ -47,6 +47,6 @@ Mondays at 10:00, `--cron "0 10 * * 1"`, named **Stale PR check**:
 
 Fridays at 16:00, `--cron "0 16 * * 5"`, named **Friday cleanup and digest**:
 
-> Archive crew threads whose task is done or canceled and whose final report you have read. Update `NOTES.md` with the plan as it stands. Reply with five lines at most: shipped, in review, blocked, waiting on the user.
+> Archive crew threads whose task is done or canceled and whose final report you have read. Update `NOTES.md` with the plan as it stands. Post the digest as a result note: `bb captain post "Friday digest" --kind result --detail-file <path>`, with shipped, in review, blocked, and waiting on the user in at most five lines of detail. Reply in the thread with one line that points at the banner.
 
 Once, `--in 2h`: "Check whether BBP-41's PR merged; if not, say why."

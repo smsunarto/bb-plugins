@@ -2,6 +2,7 @@ import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import { ASK_OPTION_COLUMNS, askItem, askOrRefuse, openAsk, resolveAsk } from "../asks.ts";
 import { actingFor, readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
+import { DRIVE_FILE_MAX_BYTES } from "../drive.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { TrackerError } from "../tracker.ts";
@@ -162,7 +163,18 @@ export async function textOption(
   file: string | undefined,
   stdinFlag: string,
 ): Promise<string> {
-  if (file === undefined) return inline ?? "";
+  if (file === undefined) {
+    const text = inline ?? "";
+    if (Buffer.byteLength(text) > DRIVE_FILE_MAX_BYTES) {
+      throw new Refusal([
+        {
+          reason: `the text is over ${DRIVE_FILE_MAX_BYTES} bytes`,
+          fix: "shorten it; put the long part in a Drive file and name its path",
+        },
+      ]);
+    }
+    return text;
+  }
   if (file.trim() === "-") {
     throw new Refusal([
       {

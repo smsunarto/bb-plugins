@@ -29,7 +29,11 @@ import {
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import {
   age,
+  collapseNotes,
+  isNote,
   isSending,
+  needsUser,
+  NOTE_TAB_LIMIT,
   nextWake,
   orderQueue,
   type HealthItem,
@@ -38,6 +42,7 @@ import {
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
+import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
 import { HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
 export { TAP };
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
@@ -162,11 +167,16 @@ function Banner({ captainId }: { captainId: string }) {
   const input = useMemo(() => ({ captainId }), [captainId]);
   const asks = useRpcQuery({ contract: captainContract, method: "asks", input });
   const crew = useRpcQuery({ contract: captainContract, method: "crew", input });
+  const notes = useRpcQuery({ contract: captainContract, method: "notes", input });
   const tasks = useRpcQuery({ contract: captainContract, method: "activeTasks", input });
-  const now = useNow([asks.data?.items, crew.data?.items]);
+  const now = useNow([asks.data?.items, crew.data?.items, notes.data?.items]);
   const allItems = useMemo(
-    () => [...(asks.data?.items ?? NO_ITEMS), ...(crew.data?.items ?? NO_ITEMS)],
-    [asks.data, crew.data],
+    () => [
+      ...(asks.data?.items ?? NO_ITEMS),
+      ...(crew.data?.items ?? NO_ITEMS),
+      ...(notes.data?.items ?? NO_ITEMS),
+    ],
+    [asks.data, crew.data, notes.data],
   );
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
@@ -176,7 +186,9 @@ function Banner({ captainId }: { captainId: string }) {
   );
   if (asks.data === undefined && asks.error === null) return null;
   const tasksRead = buildActiveTasksRead(tasks, activeTasks);
-  const laterCount = allItems.length - items.length;
+  const laterCount = allItems.filter(
+    (item) => item.snoozedUntil !== null && item.snoozedUntil > now,
+  ).length;
   return (
     <Queue
       captainId={captainId}
@@ -327,7 +339,12 @@ function QueueBody({
           onOpen={model.onOpenPlan}
         />
       ) : (
-        <Detail key={item.key} content={model.detail} onToggleGone={onToggleGone} />
+        <Detail
+          key={item.key}
+          content={model.detail}
+          onToggleGone={onToggleGone}
+          onExpand={() => model.see(item)}
+        />
       )}
     </div>
   );
@@ -340,8 +357,9 @@ function QueueBody({
  * overflow-hidden + rounded-lg here so expanded popover surfaces clip cleanly
  * until core's PluginComposerBanners wrapper adds overflow-hidden.
  */
+// A size container, so the counts row stacks by the banner's width (`@max-lg`).
 const FRAME_CLASS_NAME =
-  "flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground outline-none focus-visible:outline-1";
+  "@container flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground outline-none focus-visible:outline-1";
 
 function QueueEmptyContent({
   id,
@@ -435,6 +453,8 @@ function useAskCardModel({
   root,
   consumeShortcutEvent,
   onClearSelected,
+  onSee,
+  onDismissed,
 }: {
   captainId: string;
   id: string;
@@ -446,6 +466,10 @@ function useAskCardModel({
   root: HTMLElement | null;
   consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
   onClearSelected: () => void;
+  /** The user acted on this item; a note counts as seen. */
+  onSee: (item: QueueItem | undefined) => void;
+  /** A note was dismissed: pick what shows next. */
+  onDismissed: (noteId: string) => void;
 }) {
   const navigate = useBbNavigate();
   const panel = useAppPanel();
@@ -471,6 +495,12 @@ function useAskCardModel({
     }
   }, []);
   const { review: shipReview, caution: shipCaution } = useShipAskReview(captainId, item);
+  const dismiss = useDismissNote(
+    captainId,
+    root,
+    (value) => patchUi({ error: value }),
+    onDismissed,
+  );
   const disabled = sending || pending;
   const actions =
     item === undefined || disabled
@@ -491,6 +521,7 @@ function useAskCardModel({
           actions,
           later,
           skip,
+          deferrable: item?.kind !== "note",
           consumeShortcutEvent,
           onClearSelected,
         });
@@ -510,6 +541,8 @@ function useAskCardModel({
     onOpenPlan: () => patchUi({ planOpen: true }),
     answer,
     later,
+    dismiss,
+    see: onSee,
     pending,
     focusOther,
     markRestoreOtherFocus: () => {
@@ -591,10 +624,11 @@ function Queue({
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
-  const { queueItems, recordAnswer } = useRecordedAnswers(items);
-  const waiting = queueItems.filter((entry) => !isSending(entry));
-  const tabs = waiting.length > 0 ? waiting : queueItems;
-  const item = tabs.find((entry) => entry.key === selected) ?? tabs[0];
+  const queue = useQueueTabs(items, selected);
+  const { recordAnswer, waiting, tabs, item } = queue;
+  const see = useSeeNote(captainId);
+  useSeeOnFocus(root, item, see);
+  const scrollTo = useScrollTabIntoView(id, item?.key ?? null);
   const { frameHandlers, onToggleGone, consumeShortcutEvent } = useBannerFocusHandlers(root);
   const hasTasksToggle =
     tasksRead.loading || tasksRead.tasks.length > 0 || tasksRead.degradedCue !== null;
@@ -609,6 +643,14 @@ function Queue({
     root,
     consumeShortcutEvent,
     onClearSelected: () => setSelected(null),
+    onSee: see,
+    onDismissed: (noteId) => {
+      const next = noteAfterDismiss(waiting, noteId);
+      setSelected(next);
+      // With no note left, the queue's first item shows; bring its tab into view too.
+      const shown = next ?? tabs.find((entry) => entry.key !== `note:${noteId}`)?.key;
+      if (shown !== undefined) scrollTo(shown);
+    },
   });
   const focusReturnRef = useQueueFocusReturn(root, !model.sending);
   if (item === undefined || model.kind === undefined) {
@@ -639,8 +681,8 @@ function Queue({
     );
   }
   const activeModel: AskCardModel = { ...model, kind: model.kind };
-  const itemLabel = items.length === 1 ? "1 item" : `${items.length} items`;
-  const shortcuts = activeModel.kind === "ship" ? "1 2 L" : "1 2 3 4 5 6 7 8 9 Enter L";
+  const itemLabel = queueLabel(queue.needsCount, queue.updatesCount);
+  const shortcuts = queueShortcuts(item, activeModel.kind);
   return (
     <div
       ref={setRoot}
@@ -657,7 +699,11 @@ function Queue({
         captainId={captainId}
         id={id}
         tabs={tabs}
-        waitingCount={waiting.length}
+        needsCount={queue.needsCount}
+        updatesCount={queue.updatesCount}
+        hiddenNotes={queue.hiddenNotes}
+        notesExpanded={queue.notesExpanded}
+        onToggleNotes={queue.toggleNotes}
         item={item}
         tasksRead={tasksRead}
         placeholderTaskCount={inProgress.lastCount}
@@ -670,6 +716,7 @@ function Queue({
         focusReturnRef={focusReturnRef}
         onToggleGone={onToggleGone}
         onSelect={(entry) => {
+          see(entry);
           if (entry.key !== item.key) setSelected(entry.key);
         }}
         recordAnswer={recordAnswer}
@@ -678,11 +725,82 @@ function Queue({
   );
 }
 
+/**
+ * The tabs the banner walks: answers still sending go behind the rest, and
+ * notes past `NOTE_TAB_LIMIT` collapse into `+N more` until expanded.
+ */
+function useQueueTabs(items: readonly QueueItem[], selected: string | null) {
+  const [notesExpanded, setNotesExpanded] = useState(false);
+  const { queueItems, recordAnswer } = useRecordedAnswers(items);
+  const waiting = queueItems.filter((entry) => !isSending(entry));
+  const collapsed = collapseNotes(waiting.length > 0 ? waiting : queueItems, {
+    expanded: notesExpanded,
+    selected,
+  });
+  // Back under the limit, the next overflow starts collapsed again.
+  if (notesExpanded && collapsed.notes <= NOTE_TAB_LIMIT) setNotesExpanded(false);
+  const tabs = collapsed.shown;
+  const needsCount = waiting.filter(needsUser).length;
+  return {
+    recordAnswer,
+    waiting,
+    tabs,
+    item: tabs.find((entry) => entry.key === selected) ?? tabs[0],
+    needsCount,
+    updatesCount: waiting.length - needsCount,
+    hiddenNotes: collapsed.hidden,
+    notesExpanded: notesExpanded && collapsed.notes > NOTE_TAB_LIMIT,
+    toggleNotes: () => setNotesExpanded((open) => !open),
+  };
+}
+
+/**
+ * The note to show after one is dismissed: the next note, else the one
+ * before, else null, so the queue's first item shows.
+ */
+function noteAfterDismiss(waiting: readonly QueueItem[], noteId: string): string | null {
+  const notes = waiting.filter(isNote);
+  const index = notes.findIndex((note) => note.id === noteId);
+  if (index === -1) return null;
+  return (notes[index + 1] ?? notes[index - 1])?.key ?? null;
+}
+
+/** Scroll the tab the banner picked for the user into the strip's view, once it shows. */
+function useScrollTabIntoView(id: string, shown: string | null) {
+  const pending = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (pending.current === null || pending.current !== shown) return;
+    pending.current = null;
+    document
+      .getElementById(`${id}-${shown}`)
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [id, shown]);
+  return (key: string) => {
+    pending.current = key;
+  };
+}
+
+/** The toolbar's name, from the counts the banner shows: what needs the user, then the updates. */
+function queueLabel(needs: number, updates: number): string {
+  const head = needs === 1 ? "1 item" : `${needs} items`;
+  return updates === 0 ? head : `${head}, ${updates} ${updates === 1 ? "update" : "updates"}`;
+}
+
+/** The banner's key shortcuts for the item on show; a note takes none. */
+function queueShortcuts(item: QueueItem, kind: BannerKind): string | undefined {
+  if (item.kind === "note") return undefined;
+  return kind === "ship" ? "1 2 L" : "1 2 3 4 5 6 7 8 9 Enter L";
+}
+
 function QueueAskSections({
   captainId,
   id,
   tabs,
-  waitingCount,
+  needsCount,
+  updatesCount,
+  hiddenNotes,
+  notesExpanded,
+  onToggleNotes,
   item,
   tasksRead,
   placeholderTaskCount,
@@ -700,7 +818,11 @@ function QueueAskSections({
   captainId: string;
   id: string;
   tabs: readonly QueueItem[];
-  waitingCount: number;
+  needsCount: number;
+  updatesCount: number;
+  hiddenNotes: number;
+  notesExpanded: boolean;
+  onToggleNotes: () => void;
   item: QueueItem;
   tasksRead: ActiveTasksRead;
   placeholderTaskCount: number;
@@ -727,7 +849,11 @@ function QueueAskSections({
           id={id}
           tabs={tabs}
           showTabStrip={model.showTabStrip}
-          waitingCount={waitingCount}
+          needsCount={needsCount}
+          updatesCount={updatesCount}
+          hiddenNotes={hiddenNotes}
+          notesExpanded={notesExpanded}
+          onToggleNotes={onToggleNotes}
           selected={item}
           laterCount={laterCount}
           now={now}
@@ -755,7 +881,12 @@ function QueueAskSections({
         <Icon
           name={BANNER_ICONS[model.kind]}
           aria-hidden
-          className="mt-px size-3.5 shrink-0 text-warning-text"
+          className={cn(
+            "mt-px size-3.5 shrink-0",
+            item.kind === "note" && item.noteKind !== "blocker"
+              ? "text-muted-foreground"
+              : "text-warning-text",
+          )}
         />
         <Heading item={item} asksError={asksError} crewError={crewError} />
         <QueueBody
@@ -766,6 +897,7 @@ function QueueAskSections({
           onToggleGone={onToggleGone}
         />
         <QueueAskFooter
+          captainId={captainId}
           id={id}
           item={item}
           model={model}
@@ -787,12 +919,14 @@ function QueueAskSections({
 }
 
 function QueueAskFooter({
+  captainId,
   id,
   item,
   model,
   recordAnswer,
   focusReturnRef,
 }: {
+  captainId: string;
   id: string;
   item: QueueItem;
   model: AskCardModel;
@@ -805,7 +939,14 @@ function QueueAskFooter({
     : null;
   return (
     <>
-      {editing ? (
+      {item.kind === "note" ? (
+        <NoteFooter
+          captainId={captainId}
+          item={item}
+          onDismiss={model.dismiss}
+          onJump={() => model.see(item)}
+        />
+      ) : editing ? (
         <div key={item.key} ref={focusReturnRef} data-captain-answer-row="" className={ANSWER_ROW}>
           <OtherAnswer
             value={model.other ?? ""}
@@ -855,6 +996,7 @@ function createAskKeyDown({
   actions,
   later,
   skip,
+  deferrable,
   consumeShortcutEvent,
   onClearSelected,
 }: {
@@ -864,6 +1006,8 @@ function createAskKeyDown({
   actions: Action[];
   later: () => void;
   skip: () => void;
+  /** Notes take no Later or Skip; they are dismissed. */
+  deferrable: boolean;
   consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
   onClearSelected: () => void;
 }) {
@@ -875,15 +1019,16 @@ function createAskKeyDown({
       event.preventDefault();
       return;
     }
-    const defer = disabled
-      ? null
-      : {
-          later,
-          skip: () => {
-            onClearSelected();
-            skip();
-          },
-        };
+    const defer =
+      disabled || !deferrable
+        ? null
+        : {
+            later,
+            skip: () => {
+              onClearSelected();
+              skip();
+            },
+          };
     const run = shortcut(event, actions, defer, kind !== "ship");
     if (run === undefined) return;
     event.preventDefault();
@@ -1250,12 +1395,16 @@ const BANNER_ICONS = {
   plan: "ListTodo",
   blocked: "MessageCircle",
   health: "AlertTriangle",
+  answer: "MessageSquare",
+  result: "CircleCheck",
+  blocker: "AlertCircle",
 } as const;
 
 type BannerKind = keyof typeof BANNER_ICONS;
 
 /** Plan requests use the ordinary decision payload. Keep generic decisions on their own template. */
 function bannerKind(item: QueueItem): BannerKind {
+  if (item.kind === "note") return item.noteKind;
   if (item.kind !== "ask") return item.kind;
   if (
     item.askKind === "decision" &&
@@ -1282,7 +1431,11 @@ function QueueTabs({
   id,
   tabs,
   showTabStrip,
-  waitingCount,
+  needsCount,
+  updatesCount,
+  hiddenNotes,
+  notesExpanded,
+  onToggleNotes,
   selected,
   laterCount,
   now,
@@ -1300,7 +1453,11 @@ function QueueTabs({
   id: string;
   tabs: readonly QueueItem[];
   showTabStrip: boolean;
-  waitingCount: number;
+  needsCount: number;
+  updatesCount: number;
+  hiddenNotes: number;
+  notesExpanded: boolean;
+  onToggleNotes: () => void;
   selected: QueueItem;
   laterCount: number;
   now: number;
@@ -1324,12 +1481,8 @@ function QueueTabs({
           : "pointer-coarse:py-0 max-sm:min-h-7 max-sm:py-0.5",
       )}
     >
-      <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground" aria-live="polite">
-        <Badge variant="warning" size="sm" className="min-w-4.5 tabular-nums">
-          {waitingCount}
-        </Badge>
-        <span className="shrink-0">waiting</span>
-      </span>
+      <QueueCounts needsCount={needsCount} updatesCount={updatesCount} />
+      <MoreNotes hidden={hiddenNotes} expanded={notesExpanded} onToggle={onToggleNotes} />
       {!showTabStrip && selected.since !== null ? (
         <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
           <span aria-hidden className="shrink-0 opacity-60">
@@ -1354,7 +1507,7 @@ function QueueTabs({
           onToggle={onToggleTasks}
           degraded={tasksDegraded}
           buttonRef={tabRef}
-          className={showTabStrip ? "max-sm:ml-auto" : "ml-auto"}
+          className={showTabStrip ? "@max-lg:ml-auto" : "ml-auto"}
         />
       ) : null}
       {showTabStrip ? (
@@ -1364,7 +1517,8 @@ function QueueTabs({
           aria-label="Captain queue"
           className={cn(
             HORIZONTAL_SCROLL,
-            "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 max-sm:mt-1 max-sm:w-full max-sm:flex-none max-sm:items-stretch max-sm:gap-1 pointer-coarse:mt-0",
+            // Stacked under the counts when the banner, not the window, is narrow.
+            "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 @max-lg:mt-1 @max-lg:w-full @max-lg:flex-none max-sm:items-stretch max-sm:gap-1 pointer-coarse:mt-0",
           )}
           onKeyDown={(event) => {
             const index = tabs.indexOf(selected);
@@ -1420,6 +1574,66 @@ function QueueTabs({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** `N waiting` for what needs the user; notes count apart, as `M updates`. */
+function QueueCounts({ needsCount, updatesCount }: { needsCount: number; updatesCount: number }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground" aria-live="polite">
+      {needsCount > 0 || updatesCount === 0 ? (
+        <>
+          <Badge variant="warning" size="sm" className="min-w-4.5 tabular-nums">
+            {needsCount}
+          </Badge>
+          <span className="shrink-0">waiting</span>
+        </>
+      ) : null}
+      {updatesCount > 0 ? (
+        <>
+          <Badge variant="outline" size="sm" className="min-w-4.5 tabular-nums">
+            {updatesCount}
+          </Badge>
+          <span className="shrink-0">{updatesCount === 1 ? "update" : "updates"}</span>
+        </>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * The notes past the tab limit, as one chip beside the counts, outside the
+ * scrolling strip so it is always in view: `+N more` shows them, Show less
+ * collapses them again.
+ */
+function MoreNotes({
+  hidden,
+  expanded,
+  onToggle,
+}: {
+  hidden: number;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  if (hidden === 0 && !expanded) return null;
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="ghost"
+      tone="muted"
+      data-testid="captain-more-notes"
+      className={cn(TAP, surface.bannerHover, "shrink-0 tabular-nums")}
+      aria-expanded={expanded}
+      aria-label={
+        expanded
+          ? "Show fewer updates"
+          : `Show ${hidden} more ${hidden === 1 ? "update" : "updates"}`
+      }
+      onClick={onToggle}
+    >
+      {expanded ? "Show less" : `+${hidden} more`}
+    </Button>
   );
 }
 
@@ -1558,7 +1772,16 @@ const PREVIEW =
 const SUMMARISED = "button, table, img";
 
 /** The fade stays inside the preview. The disclosure has a separate hit area. */
-function Detail({ content, onToggleGone }: { content: string; onToggleGone: () => void }) {
+function Detail({
+  content,
+  onToggleGone,
+  onExpand,
+}: {
+  content: string;
+  onToggleGone: () => void;
+  /** The user opened the detail. */
+  onExpand?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const toggle = useToggleShown({ box, onToggleGone, open, content });
@@ -1596,6 +1819,7 @@ function Detail({ content, onToggleGone }: { content: string; onToggleGone: () =
             box.current.scrollTop = 0;
             box.current.scrollLeft = 0;
           }
+          if (!open) onExpand?.();
           setOpen(!open);
         }}
       >
@@ -1680,7 +1904,7 @@ function title(item: QueueItem): string {
   if (item.kind === "blocked") {
     return `${item.role ?? "Crew"} needs you: ${item.title}`;
   }
-  return item.kind === "ask" ? item.text : item.title;
+  return item.kind === "ask" || item.kind === "note" ? item.text : item.title;
 }
 
 export function itemActions(
@@ -1737,6 +1961,8 @@ export function itemActions(
       ];
     case "health":
       return healthActions(item, ctx);
+    case "note":
+      return [];
   }
 }
 

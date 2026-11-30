@@ -30,7 +30,7 @@ export type CrewMetadata = {
   restarts?: string;
 };
 
-const CREW_TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/u;
+export const CREW_TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/u;
 
 function nonEmptyString(value: unknown): string | null {
   if (typeof value !== "string") return null;

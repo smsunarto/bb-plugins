@@ -8,7 +8,6 @@ import {
 } from "../contract/routines.ts";
 import {
   activeTasksTag,
-  asksTag,
   captainContract,
   crewOfTag,
   crewTag,
@@ -20,6 +19,8 @@ import {
 } from "../contract/rpc.ts";
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
 import { resolveAsk } from "./asks.ts";
+import { createIdleLinker } from "./idle-links.ts";
+import { dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { listChildren } from "./crew.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
@@ -27,7 +28,6 @@ import { createOwnerBackfill, type OwnerBackfill } from "./owners.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { Refusal } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
-import { resolveAndPersistShipAskMessages } from "./ship-links.ts";
 import { startCaptain } from "./commands/new.ts";
 import { captainIcons, setCaptainIcon } from "./icon.ts";
 import {
@@ -59,6 +59,44 @@ export const CREW_POLL_MS = 10_000;
 export const TASKS_POLL_MS = 30_000;
 /** Runs an opened routine shows. */
 const ROUTINE_RUNS_SHOWN = 5;
+
+/**
+ * A banner write only the user makes, from a bb client; another plugin never
+ * acts for them. A refusal reaches the app as its message.
+ */
+function asUserOnly<T>(caller: { kind: string }, verb: string, run: () => T): T {
+  try {
+    if (caller.kind !== "client") {
+      throw new Refusal([
+        { reason: `only the user can ${verb} a note`, fix: "use the Captain's banner" },
+      ]);
+    }
+    return run();
+  } catch (error) {
+    if (error instanceof Refusal) throw new Error(error.message, { cause: error });
+    throw error;
+  }
+}
+
+/** The banner's note reads and writes. */
+function noteHandlers(deps: CommandDeps) {
+  return {
+    notes: ({ captainId }: { captainId: string }) => ({
+      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null),
+    }),
+    dismissNote: (
+      { captainId, noteId }: { captainId: string; noteId: string },
+      { experimental_caller: caller }: { experimental_caller: { kind: string } },
+    ) =>
+      asUserOnly(caller, "dismiss", () => ({
+        dismissedAt: dismissNote(deps, captainId, noteId, "user").note.dismissedAt ?? deps.now(),
+      })),
+    seeNote: (
+      { captainId, noteId }: { captainId: string; noteId: string },
+      { experimental_caller: caller }: { experimental_caller: { kind: string } },
+    ) => asUserOnly(caller, "see", () => ({ seenAt: seeNote(deps, captainId, noteId).seenAt })),
+  };
+}
 
 /**
  * The banner's RPCs. Logic lives in `queue.ts` and `asks.ts`, shared with the
@@ -107,6 +145,7 @@ export function registerRpc(
       projectIds: [...new Set(deps.store.liveCaptains().map((captain) => captain.homeProjectId))],
     }),
     asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
+    ...noteHandlers(deps),
     crew: async ({ captainId }) => {
       live(captainId);
       return { items: await crewItems(deps, captainId, readCrew) };
@@ -518,52 +557,7 @@ function registerEvents(
       captain === null ? [crewOfTag(thread.id)] : [crewTag(captain.threadId), crewOfTag(thread.id)],
     );
   };
-  /** Coalesces concurrent `thread.idle` timeline scans per Captain; `again` runs one more pass. */
-  const shipLinkPasses = new Map<string, { again: boolean; promise: Promise<void> }>();
-  const resolveShipLinksOnIdle = (captainId: string): Promise<void> => {
-    if (signal.aborted) return Promise.resolve();
-    const pendingShipAsks = () =>
-      deps.store
-        .pendingAsksOf(captainId)
-        .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
-    if (pendingShipAsks().length === 0) return Promise.resolve();
-
-    const running = shipLinkPasses.get(captainId);
-    if (running !== undefined) {
-      running.again = true;
-      return running.promise;
-    }
-
-    const pass = { again: false, promise: Promise.resolve() };
-    pass.promise = (async () => {
-      try {
-        do {
-          pass.again = false;
-          if (signal.aborted) return;
-          const shipAsks = pendingShipAsks();
-          if (shipAsks.length === 0) return;
-          const { linked } = await resolveAndPersistShipAskMessages(
-            bb,
-            deps.store,
-            captainId,
-            shipAsks,
-            signal,
-          );
-          if (signal.aborted) return;
-          if (linked.length > 0) {
-            for (const askId of linked) deps.ship.evict(askId);
-            bb.rpc.experimental_invalidate([asksTag(captainId)]);
-          }
-        } while (pass.again && !signal.aborted);
-      } catch {
-        // Best-effort; next idle retries any asks still unresolved.
-      } finally {
-        if (shipLinkPasses.get(captainId) === pass) shipLinkPasses.delete(captainId);
-      }
-    })();
-    shipLinkPasses.set(captainId, pass);
-    return pass.promise;
-  };
+  const linkOnIdle = createIdleLinker(deps, signal);
   for (const event of [
     "thread.created",
     "thread.active",
@@ -579,7 +573,7 @@ function registerEvents(
       if (event !== "thread.idle") return;
       const ownCaptain = deps.registry.get(payload.thread.id);
       if (ownCaptain === null) return;
-      return resolveShipLinksOnIdle(ownCaptain.threadId);
+      return linkOnIdle(ownCaptain.threadId);
     });
   }
 }

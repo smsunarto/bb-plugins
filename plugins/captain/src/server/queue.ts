@@ -37,7 +37,7 @@ import { TrackerError } from "./tracker.ts";
  * attempts for answers. Order is the app's, in `contract/queue.ts`.
  */
 
-export type QueueDeps = Pick<CommandDeps, "bb" | "store" | "registry" | "issues" | "now">;
+export type QueueDeps = Pick<CommandDeps, "bb" | "store" | "notes" | "registry" | "issues" | "now">;
 
 /** bb's own reads for the banner; a hung read must not hold the card. */
 export const READ_DEADLINE_MS = 8_000;
@@ -307,9 +307,10 @@ export async function crewRoster(
 }
 
 /**
- * How many items a Captain's banner holds: its `1 of N`, from the same reads
- * and order. 0 for a thread that is not a live Captain. When the crew read
- * fails, the asks alone, as the banner shows them then.
+ * How many items need a Captain's user: its banner's `N waiting`, from the
+ * same reads and order, open blocker notes included; answer and result notes
+ * only inform and are not counted. 0 for a thread that is not a live Captain.
+ * When the crew read fails, the asks and blockers alone.
  */
 export async function needsYouCount(deps: QueueDeps, captainId: string): Promise<number> {
   if (deps.registry.get(captainId) === null) return 0;
@@ -318,7 +319,7 @@ export async function needsYouCount(deps: QueueDeps, captainId: string): Promise
     deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${(error as Error).message}`);
     return [];
   });
-  return orderQueue([...asks, ...crew], deps.now()).length;
+  return orderQueue([...asks, ...crew], deps.now()).length + deps.notes.openBlockerCount(captainId);
 }
 
 export type SinceYouLeft = {

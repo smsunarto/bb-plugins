@@ -75,16 +75,71 @@ export type HealthItem = {
   skipOrder: number | null;
 };
 
-export type QueueItem = AskItem | BlockedItem | HealthItem;
+export const NOTE_KINDS = ["answer", "result", "blocker"] as const;
+export type NoteKind = (typeof NOTE_KINDS)[number];
+/** Notes that only inform: they leave the banner on their own (see `noteExpiresAt`). */
+const INFORM_KINDS: ReadonlySet<NoteKind> = new Set(["answer", "result"]);
+/** An informing note leaves the banner this long after it was posted… */
+export const NOTE_TTL_MS = 24 * 60 * 60_000;
+/** …or this long after the user first saw it, whichever comes first. */
+export const NOTE_SEEN_TTL_MS = 60 * 60_000;
+/** Note tabs the banner shows before the rest collapse into `+N more`. */
+export const NOTE_TAB_LIMIT = 3;
 
-/** Health first, then paused crew, then asks by kind; oldest first within each. */
-const RANK: Record<AskKind | "health" | "blocked", number> = {
+/**
+ * Something the Captain tells the user that needs no click: an answer, a
+ * result, or a blocker. Dismissed by the user; answers and results also expire.
+ */
+export type NoteItem = {
+  kind: "note";
+  /** `note:<id>`. */
+  key: string;
+  id: string;
+  noteKind: NoteKind;
+  text: string;
+  detail: string;
+  task: string | null;
+  since: number;
+  /** Captain message seq resolved once on thread.idle, if any. */
+  messageSeq: number | null;
+  /** The Captain thread's own project id, for deep-linking `#msg=<seq>`. */
+  captainProjectId: string | null;
+  /** When the user first had it open in the banner; null until then. */
+  seenAt: number | null;
+  /** When it leaves the banner on its own; null for a blocker, which never does. */
+  expiresAt: number | null;
+  /** Notes take no Later or Skip; always null from the server. */
+  snoozedUntil: number | null;
+  skipOrder: number | null;
+};
+
+/** When a note leaves the banner on its own: answers and results only. */
+export function noteExpiresAt(
+  kind: NoteKind,
+  postedAt: number,
+  seenAt: number | null,
+): number | null {
+  if (!INFORM_KINDS.has(kind)) return null;
+  const posted = postedAt + NOTE_TTL_MS;
+  return seenAt === null ? posted : Math.min(posted, seenAt + NOTE_SEEN_TTL_MS);
+}
+
+export type QueueItem = AskItem | BlockedItem | HealthItem | NoteItem;
+
+/**
+ * Health first, then paused crew, then asks by kind, then notes by kind;
+ * oldest first within each.
+ */
+const RANK: Record<AskKind | NoteKind | "health" | "blocked", number> = {
   health: 0,
   blocked: 1,
   access: 2,
   ship: 3,
   decision: 4,
   improve: 5,
+  blocker: 6,
+  answer: 7,
+  result: 8,
 };
 
 export const LATER_MS = 60 * 60_000;
@@ -93,18 +148,31 @@ export function isSending(item: QueueItem): boolean {
   return item.kind === "ask" && item.answer !== null;
 }
 
+export function isNote(item: QueueItem): item is NoteItem {
+  return item.kind === "note";
+}
+
+function isExpired(item: QueueItem, now: number): boolean {
+  return item.kind === "note" && item.expiresAt !== null && item.expiresAt <= now;
+}
+
 /**
- * The queue as the banner walks it: items under Later hidden, skipped items
- * behind the rest in the order they were skipped, and answers still sending
- * last, so the next item shows while they go.
+ * The queue as the banner walks it: items under Later and expired notes
+ * hidden, skipped items behind the rest in the order they were skipped, notes
+ * behind every ask, even a skipped one, and answers still sending last, so the
+ * next item shows while they go.
  */
 export function orderQueue(items: readonly QueueItem[], now: number): QueueItem[] {
-  const rank = (item: QueueItem) => RANK[item.kind === "ask" ? item.askKind : item.kind];
+  const rank = (item: QueueItem) =>
+    RANK[item.kind === "ask" ? item.askKind : item.kind === "note" ? item.noteKind : item.kind];
   return items
-    .filter((item) => item.snoozedUntil === null || item.snoozedUntil <= now)
+    .filter(
+      (item) => (item.snoozedUntil === null || item.snoozedUntil <= now) && !isExpired(item, now),
+    )
     .toSorted(
       (a, b) =>
         Number(isSending(a)) - Number(isSending(b)) ||
+        Number(isNote(a)) - Number(isNote(b)) ||
         (a.skipOrder ?? 0) - (b.skipOrder ?? 0) ||
         rank(a) - rank(b) ||
         (a.since ?? 0) - (b.since ?? 0) ||
@@ -112,14 +180,43 @@ export function orderQueue(items: readonly QueueItem[], now: number): QueueItem[
     );
 }
 
-/** The soonest Later that ends, so the banner can show that item again on time. */
+/**
+ * The soonest Later that ends or note that expires, so the banner shows or
+ * drops that item on time.
+ */
 export function nextWake(items: readonly QueueItem[], now: number): number | null {
-  const ends = items.flatMap((item) =>
-    item.snoozedUntil !== null && item.snoozedUntil > now ? [item.snoozedUntil] : [],
-  );
+  const ends = items.flatMap((item) => {
+    const end = item.kind === "note" ? item.expiresAt : item.snoozedUntil;
+    return end !== null && end > now ? [end] : [];
+  });
   return ends.length === 0 ? null : Math.min(...ends);
 }
 
+/**
+ * The tabs the banner shows: every item that is not a note, then the first
+ * `NOTE_TAB_LIMIT` notes unless `expanded`, plus the selected note wherever it
+ * sits. `hidden` is how many notes the `+N more` chip stands for; `notes` is
+ * how many there are in all.
+ */
+export function collapseNotes(
+  items: readonly QueueItem[],
+  options: { expanded: boolean; selected?: string | null },
+): { shown: QueueItem[]; hidden: number; notes: number } {
+  const notes = items.filter(isNote).length;
+  if (options.expanded) return { shown: [...items], hidden: 0, notes };
+  let seen = 0;
+  const shown = items.filter((item) => {
+    if (item.kind !== "note") return true;
+    seen += 1;
+    return seen <= NOTE_TAB_LIMIT || item.key === options.selected;
+  });
+  return { shown, hidden: items.length - shown.length, notes };
+}
+
+/** Whether an item needs the user: everything but answer and result notes, which inform. */
+export function needsUser(item: QueueItem): boolean {
+  return item.kind !== "note" || item.noteKind === "blocker";
+}
 /** `2h`, `40m`: an item's age. */
 export function age(now: number, since: number): string {
   const seconds = Math.max(0, Math.floor((now - since) / 1000));

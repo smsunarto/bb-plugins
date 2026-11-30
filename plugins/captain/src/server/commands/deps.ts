@@ -3,6 +3,7 @@ import type { InstructionFiles } from "@bb-plugins/instructions";
 import type { Drive } from "../drive.ts";
 import type { Fields } from "../fields.ts";
 import type { Issues } from "../issues.ts";
+import type { Notes } from "../notes.ts";
 import type { Registry } from "../registry.ts";
 import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
@@ -15,6 +16,8 @@ export type CommandDeps = {
   bb: BbPluginApi;
   registry: Registry;
   store: Store;
+  /** The banner's notes: answers, results and blockers from `bb captain post`. */
+  notes: Notes;
   drive: Drive;
   /** Tracker CRUD seam (projects, tasks, status, verdict fields, comments, PR links). */
   tracker: TrackerBackend;

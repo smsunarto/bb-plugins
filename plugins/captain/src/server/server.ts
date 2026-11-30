@@ -16,6 +16,7 @@ import { createRoutines } from "./routines.ts";
 import { registerRpc } from "./rpc.ts";
 import { createShipDataProvider, createShipService, type ShipDataProvider } from "./ship-data.ts";
 import { createTaskGuard } from "./spawn.ts";
+import { openNotes } from "./notes.ts";
 import { openStore } from "./store.ts";
 import { dropTitleSuffixes } from "./title.ts";
 import { createTasksClient } from "./tasks-client.ts";
@@ -84,6 +85,7 @@ function buildCheckOptions(options: StartOptions): CheckOptions {
 /** Wires the plugin; holds no logic of its own. Returns the parts tests drive. */
 export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const store = openStore(bb);
+  const notes = openNotes(bb);
   const registry = createRegistry(store);
   const drive = createDrive();
   const files = instructionFiles(import.meta.url);
@@ -97,6 +99,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     bb,
     registry,
     store,
+    notes,
     drive,
     tracker,
     tasks,
