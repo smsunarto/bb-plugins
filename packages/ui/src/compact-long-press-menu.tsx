@@ -13,6 +13,7 @@ import {
 } from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { DropdownMenu, DropdownMenuContent } from "./dropdown-menu";
+import { topPersistentDrawerPanel } from "./responsive-overlay";
 
 const LONG_PRESS_MS = 700;
 const LONG_PRESS_MOVE_SLOP_PX = 10;
@@ -69,15 +70,26 @@ function lastScrollUnder(element: Element): number {
   return latest;
 }
 
-/** Keys the drawer handles on the document: Escape closes it and Tab cycles its focus. */
-const DRAWER_DOCUMENT_KEYS: ReadonlySet<string> = new Set(["Escape", "Tab"]);
+/**
+ * Keys a menu row acts on. Only these stop at the menu, so a list row around the
+ * trigger never also takes them, while every other key goes on to the app's
+ * shortcuts on the document.
+ */
+const ROW_KEYS: ReadonlySet<string> = new Set([
+  "Enter",
+  " ",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+]);
 
 function stopAtMenu(event: SyntheticEvent) {
   event.stopPropagation();
 }
 
 function stopKeyAtMenu(event: ReactKeyboardEvent) {
-  if (!DRAWER_DOCUMENT_KEYS.has(event.key)) event.stopPropagation();
+  if (ROW_KEYS.has(event.key)) event.stopPropagation();
 }
 
 interface CompactLongPressMenuProps {
@@ -122,6 +134,17 @@ function useDragAwareOpen(dragging: boolean, onOpenChange: ((open: boolean) => v
   return { open, handleOpenChange };
 }
 
+/**
+ * bb's long-press menu: a touch hold, or a right-click, on `children` opens
+ * `items` as a menu, and a quick tap still reaches the control.
+ *
+ * Mount it only for coarse pointers, or pass `disabled` for fine ones: it also
+ * opens on a mouse right-click, and above the compact breakpoint it has no
+ * anchor to float from. Wrap it in `CompactViewportOverrideProvider` with
+ * `isCompactViewport` to keep the bottom drawer on a tablet.
+ *
+ * In the drawer, Escape closes only the drawer, not a popover it was opened from.
+ */
 export function CompactLongPressMenu({
   children,
   disabled = false,
@@ -153,8 +176,8 @@ export function CompactLongPressMenu({
   useEffect(() => clearPress, [clearPress]);
 
   useEffect(() => {
-    scrollTimeStamps(document);
-  }, []);
+    if (!disabled) scrollTimeStamps(document);
+  }, [disabled]);
 
   useEffect(() => {
     if (disabled || dragging) {
@@ -281,6 +304,26 @@ export function CompactLongPressMenu({
     };
   }, [handleClickCapture, open]);
 
+  // Radix layers, such as a popover the drawer was opened from, close on an Escape
+  // they see first, in the capture phase; bb's drawer handles it later. Taken first
+  // and marked handled here, one Escape closes only the drawer. As in bb's handler,
+  // the top drawer takes it wherever focus is.
+  const contentRef = useRef<HTMLDivElement>(null);
+  const closeOnEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    const content = contentRef.current;
+    const top = content ? topPersistentDrawerPanel(content.ownerDocument) : null;
+    if (!content || !top?.contains(content)) return;
+    event.preventDefault();
+    handleOpenChange(false);
+  });
+  useEffect(() => {
+    if (!open) return;
+    const listener = (event: KeyboardEvent) => closeOnEscape(event);
+    window.addEventListener("keydown", listener, true);
+    return () => window.removeEventListener("keydown", listener, true);
+  }, [open]);
+
   return (
     <>
       <Slot
@@ -300,13 +343,14 @@ export function CompactLongPressMenu({
       {hasOpened ? (
         // The menu is portaled, but React still bubbles its events to this
         // component's ancestors, such as a list row that selects on a click or
-        // Enter. Clicks and keys stop here. Pointer events go on, since a Radix
-        // layer around the row tracks outside presses on the document, and Escape
-        // and Tab go on to the drawer's own document handler.
+        // Enter. Clicks and the keys a row acts on stop here. Pointer events go on,
+        // since a Radix layer around the row tracks outside presses on the document,
+        // and other keys go on to the drawer's and the app's document handlers.
         // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- an event boundary, not a control; its DOM is empty
         <span hidden onClick={stopAtMenu} onKeyDown={stopKeyAtMenu} onKeyUp={stopKeyAtMenu}>
           <DropdownMenu open={open} onOpenChange={handleOpenChange}>
             <DropdownMenuContent
+              ref={contentRef}
               mobileTitle={label}
               aria-label={label}
               onPointerDownCapture={() => {
