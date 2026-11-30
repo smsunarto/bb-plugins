@@ -279,6 +279,10 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
           className="fixed inset-x-0 top-0 z-50 h-[var(--bb-shell-height,100dvh)] text-foreground outline-none"
         >
           <DialogPrimitive.Title className="sr-only">Annotate {name}</DialogPrimitive.Title>
+          {/* Says which mark an edit added or removed, whatever made it: the canvas is not read. */}
+          <output aria-live="polite" className="sr-only">
+            {editor.announcement}
+          </output>
           {/* The text box covers the editor; nothing behind it takes focus or clicks. */}
           <div inert={textBox.open || undefined} className="size-full">
             {floating ? <FloatingLayout {...layout} area={area} /> : <StackedLayout {...layout} />}

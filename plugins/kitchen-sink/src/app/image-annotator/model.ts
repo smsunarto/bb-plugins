@@ -224,6 +224,23 @@ export function pinNumbers(shapes: readonly Shape[]): ReadonlyMap<string, number
   return new Map(pinsOf(shapes).map((pin, index) => [pin.id, index + 1]));
 }
 
+const KIND_NAME: Readonly<Record<Shape["kind"], string>> = {
+  rect: "Rectangle",
+  text: "Text",
+  pin: "Comment",
+};
+
+/**
+ * Each mark's name for lists and announcements, numbered within its kind: "Rectangle 1",
+ * "Text 2", "Comment 3". A comment's number is its pin's.
+ */
+export function markLabels(shapes: readonly Shape[]): ReadonlyMap<string, string> {
+  const counts = { rect: 0, text: 0, pin: 0 };
+  return new Map(
+    shapes.map((shape) => [shape.id, `${KIND_NAME[shape.kind]} ${++counts[shape.kind]}`]),
+  );
+}
+
 /** A rectangle from two corners in any order, clamped to the image. */
 export function rectBetween(
   a: Point,
@@ -256,7 +273,16 @@ export function moveShape(shape: Shape, by: Point, image: Size, measure: Measure
  */
 export type Edit =
   | { readonly type: "add"; readonly shape: Shape }
-  | { readonly type: "change"; readonly id: string; readonly change: (shape: Shape) => Shape }
+  | {
+      readonly type: "change";
+      readonly id: string;
+      readonly change: (shape: Shape) => Shape;
+      /**
+       * Changes in a row with the same `merge` key make one undo step, as a held arrow key
+       * nudging one mark does.
+       */
+      readonly merge?: string;
+    }
   | { readonly type: "delete"; readonly id: string };
 
 export type HistoryAction = Edit | { readonly type: "undo" } | { readonly type: "redo" };
@@ -265,6 +291,8 @@ export interface History {
   readonly past: readonly (readonly Shape[])[];
   readonly present: readonly Shape[];
   readonly future: readonly (readonly Shape[])[];
+  /** The `merge` key of the edit that made `present`, which the next edit with that key joins. */
+  readonly merge?: string;
 }
 
 export const EMPTY_HISTORY: History = { past: [], present: [], future: [] };
@@ -316,5 +344,7 @@ export function historyReducer(history: History, action: HistoryAction): History
   ) {
     return history;
   }
-  return { past: [...history.past, history.present], present, future: [] };
+  const merge = action.type === "change" ? action.merge : undefined;
+  if (merge !== undefined && merge === history.merge) return { ...history, present, future: [] };
+  return { past: [...history.past, history.present], present, future: [], merge };
 }

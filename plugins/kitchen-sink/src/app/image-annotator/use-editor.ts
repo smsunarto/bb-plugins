@@ -15,6 +15,7 @@ import {
   clampShape,
   EMPTY_HISTORY,
   historyReducer,
+  markLabels,
   MAX_COMMENT_LENGTH,
   MAX_PINS,
   MAX_TEXT_LENGTH,
@@ -121,6 +122,7 @@ export function useEditor(image: Size | null) {
   const selected = shapes.find((shape) => shape.id === selectedId) ?? null;
 
   const pinCount = pinsOf(history.present).length;
+  const announcement = useAnnouncement(history.present);
   // Read by the stable callbacks below, which run in event handlers after render.
   const latest = useRef({ pending, image, color, pinCount });
   useLayoutEffect(() => {
@@ -175,6 +177,7 @@ export function useEditor(image: Size | null) {
             intent.type === "move"
               ? moveShape(shape, intent.by, size, canvasMeasure)
               : resizeShape(shape, intent.box, size),
+          merge: intent.merge,
         });
         return;
       }
@@ -241,7 +244,31 @@ export function useEditor(image: Size | null) {
     fresh,
     setFresh,
     pinCount,
+    announcement,
   };
+}
+
+/**
+ * What a screen reader hears after an edit: the mark added or removed, by any path (drawing,
+ * keys, undo). Moves and typing say nothing; the user caused them and hears their own field.
+ */
+function useAnnouncement(shapes: readonly Shape[]): string {
+  const [message, setMessage] = useState("");
+  const previous = useRef(shapes);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = shapes;
+    if (before === shapes) return;
+    const kept = new Set(shapes.map((shape) => shape.id));
+    const had = new Set(before.map((shape) => shape.id));
+    const added = shapes.filter((shape) => !had.has(shape.id));
+    const removed = before.filter((shape) => !kept.has(shape.id));
+    const name = (list: readonly Shape[], shape: Shape) => markLabels(list).get(shape.id);
+    if (added.length === 1) setMessage(`${name(shapes, added[0]!)} added`);
+    else if (removed.length === 1) setMessage(`${name(before, removed[0]!)} removed`);
+    else if (added.length || removed.length) setMessage(`${shapes.length} marks`);
+  }, [shapes]);
+  return message;
 }
 
 export type Editor = ReturnType<typeof useEditor>;

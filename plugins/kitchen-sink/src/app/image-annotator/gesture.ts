@@ -11,8 +11,19 @@ export type Tool = "select" | "rect" | "text" | "pin";
 /** What a finished gesture asks the editor to do; the stage keeps no document state. */
 export type StageIntent =
   | { readonly type: "select"; readonly id: string | null }
-  | { readonly type: "move"; readonly id: string; readonly by: Point }
-  | { readonly type: "resize"; readonly id: string; readonly box: Point & Size }
+  | {
+      readonly type: "move";
+      readonly id: string;
+      readonly by: Point;
+      /** Moves in a row with one key make one undo step (a held arrow key). */
+      readonly merge?: string;
+    }
+  | {
+      readonly type: "resize";
+      readonly id: string;
+      readonly box: Point & Size;
+      readonly merge?: string;
+    }
   | { readonly type: "rect"; readonly from: Point; readonly to: Point }
   | { readonly type: "place"; readonly kind: "text" | "pin"; readonly at: Point };
 

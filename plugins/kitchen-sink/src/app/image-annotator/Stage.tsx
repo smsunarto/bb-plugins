@@ -7,12 +7,18 @@ import type { Stage as KonvaStage } from "konva/lib/Stage";
 import {
   memo,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from "react";
+import { Button } from "@bb-plugins/ui/button";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { Icon } from "@bb-plugins/ui/icon";
 import { finishGesture, type Gesture, type StageIntent, type Tool } from "./gesture.ts";
 import { drawMark, type MarkOptions } from "./marks.ts";
 import {
@@ -69,6 +75,8 @@ interface Scene {
   readonly marks: Map<string, Mark>;
   /** The selection outline's colour, read from the theme once. */
   readonly outline: string;
+  /** Stops a resize in progress and puts the rectangle back, as a second finger does. */
+  readonly cancelResize: () => void;
 }
 
 /** A finger's minimum target, in CSS pixels (Apple's 44pt). */
@@ -116,6 +124,7 @@ function createScene(
   layer.on("mouseover", () => (container.style.cursor = "move"));
   layer.on("mouseout", () => (container.style.cursor = ""));
   const marks = new Map<string, Mark>();
+  let cancelling = false;
   handles.on("transformend", () => {
     const id = handles.nodes()[0]?.id();
     const mark = id === undefined ? undefined : marks.get(id);
@@ -130,37 +139,167 @@ function createScene(
     // Back to the document's box until it applies, which redraws the mark at scale 1.
     group.scale({ x: 1, y: 1 });
     group.position({ x: shape.x, y: shape.y });
-    onResize(shape.id, box);
+    if (!cancelling) onResize(shape.id, box);
   });
-  return { stage, layer, grabs, drawn, handles, preview, marks, outline };
+  const cancelResize = () => {
+    cancelling = true;
+    handles.stopTransform();
+    cancelling = false;
+    layer.batchDraw();
+  };
+  return { stage, layer, grabs, drawn, handles, preview, marks, outline, cancelResize };
+}
+
+/** How far the image is zoomed, and where its top-left corner sits, in the stage's CSS pixels. */
+interface View {
+  readonly zoom: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+const FIT_VIEW: View = { zoom: 1, x: 0, y: 0 };
+/** The closest zoom: four times the size that fits. */
+const MAX_ZOOM = 4;
+/** One zoom step from the keyboard or the zoom buttons. */
+const ZOOM_STEP = 1.5;
+/** An arrow key's step, in CSS pixels; with Shift, ten times that. */
+const NUDGE = 1;
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+/** `view` kept on the image: no zoom past `MAX_ZOOM` or under the fit, and no gap at an edge. */
+function clampView(view: View, fit: Size): View {
+  const zoom = clamp(view.zoom, 1, MAX_ZOOM);
+  const x = clamp(view.x, fit.width * (1 - zoom), 0);
+  const y = clamp(view.y, fit.height * (1 - zoom), 0);
+  return x === view.x && y === view.y && zoom === view.zoom ? view : { zoom, x, y };
+}
+
+/** `view` zoomed to `zoom`, keeping the point at `at` (stage CSS pixels) where it is. */
+function zoomAt(view: View, zoom: number, at: Point, fit: Size): View {
+  const next = clamp(zoom, 1, MAX_ZOOM);
+  const ratio = next / view.zoom;
+  return clampView(
+    { zoom: next, x: at.x - (at.x - view.x) * ratio, y: at.y - (at.y - view.y) * ratio },
+    fit,
+  );
+}
+
+const ARROWS: Readonly<Record<string, Point>> = {
+  ArrowLeft: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 },
+  ArrowUp: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 },
+};
+
+const imageTransform = (view: View) =>
+  view.zoom === 1 && view.x === 0 && view.y === 0
+    ? ""
+    : `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`;
+
+/**
+ * The view while two fingers pinch: zoomed by how far they spread, and moved so the image point
+ * under their starting midpoint stays under their midpoint.
+ */
+function pinchView(start: readonly Point[], now: readonly Point[], view: View, fit: Size): View {
+  const [a0, b0] = start as [Point, Point];
+  const [a, b] = now as [Point, Point];
+  const spread = Math.hypot(b.x - a.x, b.y - a.y) / (Math.hypot(b0.x - a0.x, b0.y - a0.y) || 1);
+  const zoom = clamp(view.zoom * spread, 1, MAX_ZOOM);
+  const ratio = zoom / view.zoom;
+  const mid0 = { x: (a0.x + b0.x) / 2, y: (a0.y + b0.y) / 2 };
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  return clampView(
+    { zoom, x: mid.x - (mid0.x - view.x) * ratio, y: mid.y - (mid0.y - view.y) * ratio },
+    fit,
+  );
+}
+
+/** What the canvas needs to know to turn a key into a change. */
+interface KeyContext {
+  readonly tool: Tool;
+  readonly view: View;
+  readonly fit: Size;
+  readonly image: Size;
+  readonly selected: Shape | undefined;
+  readonly minDrag: number;
+}
+
+/** A key on the focused canvas: a new view, an intent for the editor, or null if it does nothing. */
+export function stageKey(
+  key: string,
+  { shift, alt }: { shift: boolean; alt: boolean },
+  context: KeyContext,
+): { view: View } | { intent: StageIntent } | null {
+  const { view, fit } = context;
+  const centre = { x: fit.width / 2, y: fit.height / 2 };
+  if (key === "+" || key === "=") return { view: zoomAt(view, view.zoom * ZOOM_STEP, centre, fit) };
+  if (key === "-" || key === "_") return { view: zoomAt(view, view.zoom / ZOOM_STEP, centre, fit) };
+  if (key === "0") return { view: FIT_VIEW };
+  if (key === "Enter" || key === " ") return placeAtCentre(context);
+  const arrow = ARROWS[key];
+  return arrow ? nudge(arrow, shift ? NUDGE * 10 : NUDGE, alt, context) : null;
+}
+
+/** A mark with the current tool in the middle of what the view shows. */
+function placeAtCentre({ tool, view, fit, image }: KeyContext): { intent: StageIntent } | null {
+  if (tool === "select") return null;
+  const scale = {
+    x: (fit.width / image.width) * view.zoom,
+    y: (fit.height / image.height) * view.zoom,
+  };
+  const at = { x: (fit.width / 2 - view.x) / scale.x, y: (fit.height / 2 - view.y) / scale.y };
+  if (tool === "pin" || tool === "text") return { intent: { type: "place", kind: tool, at } };
+  // A rectangle a fifth of the view across, to move and resize with the arrow keys.
+  const half = { x: image.width / view.zoom / 10, y: image.height / view.zoom / 10 };
+  return {
+    intent: {
+      type: "rect",
+      from: { x: at.x - half.x, y: at.y - half.y },
+      to: { x: at.x + half.x, y: at.y + half.y },
+    },
+  };
 }
 
 /**
- * The image with its annotations: an `<img>` under a Konva canvas whose layer
- * is scaled from the image's natural size to `fit`. Mouse, pen
- * and touch share the Pointer Events path; the surface sets
- * `touch-action: none` so a finger draws instead of scrolling. One pointer at
- * a time: a second finger or a resting palm is ignored until the first lifts.
- * A drag moves Konva nodes directly and reports one intent when it ends, so
- * the document changes once per gesture.
+ * The selected mark moved `step` CSS pixels toward `arrow`, or with `resize` a rectangle grown or
+ * shrunk from its far corner; held keys make one undo step. With nothing selected and the image
+ * zoomed in, the view pans instead.
  */
-export default memo(function Stage({
-  url,
-  image,
-  fit,
-  alt,
-  shapes,
-  selectedId,
-  tool,
-  color,
-  onIntent,
-}: StageProps) {
-  const host = useRef<HTMLDivElement>(null);
-  const scene = useRef<Scene | null>(null);
-  const active = useRef<{ readonly pointerId: number; value: Gesture } | null>(null);
-  const m = metrics(image);
+function nudge(
+  arrow: Point,
+  step: number,
+  resize: boolean,
+  { view, fit, image, selected, minDrag }: KeyContext,
+): { view: View } | { intent: StageIntent } | null {
+  if (!selected) {
+    if (view.zoom === 1) return null;
+    return {
+      view: clampView({ ...view, x: view.x - arrow.x * 40, y: view.y - arrow.y * 40 }, fit),
+    };
+  }
+  const by = {
+    x: (arrow.x * step * image.width) / (fit.width * view.zoom),
+    y: (arrow.y * step * image.height) / (fit.height * view.zoom),
+  };
+  if (!resize)
+    return { intent: { type: "move", id: selected.id, by, merge: `move:${selected.id}` } };
+  if (selected.kind !== "rect") return null;
+  const box = {
+    x: selected.x,
+    y: selected.y,
+    width: Math.max(minDrag, selected.width + by.x),
+    height: Math.max(minDrag, selected.height + by.y),
+  };
+  return { intent: { type: "resize", id: selected.id, box, merge: `resize:${selected.id}` } };
+}
 
-  // The latest `onIntent`, for the resize handler the scene registers once.
+/** The Konva scene in `host`, made once; a finished resize reaches the latest `onIntent`. */
+function useScene(
+  host: RefObject<HTMLDivElement | null>,
+  onIntent: (intent: StageIntent) => void,
+): RefObject<Scene | null> {
+  const scene = useRef<Scene | null>(null);
   const intent = useRef(onIntent);
   useLayoutEffect(() => {
     intent.current = onIntent;
@@ -175,17 +314,106 @@ export default memo(function Stage({
       scene.current = null;
       created.stage.destroy();
     };
-  }, []);
+  }, [host]);
+  return scene;
+}
+
+/**
+ * Calls `onWheel` for wheel events on `element`, which may keep the page still: React's own wheel
+ * listener is passive and could not.
+ */
+function useWheel(element: RefObject<HTMLElement | null>, onWheel: (event: WheelEvent) => void) {
+  const latest = useRef(onWheel);
+  useLayoutEffect(() => {
+    latest.current = onWheel;
+  });
+  useEffect(() => {
+    const target = element.current;
+    if (!target) return;
+    const listener = (event: WheelEvent) => latest.current(event);
+    target.addEventListener("wheel", listener, { passive: false });
+    return () => target.removeEventListener("wheel", listener);
+  }, [element]);
+}
+
+/** What the pointers on the image are doing: a mark gesture, a pan, or a two-finger pinch. */
+type Active =
+  | { readonly kind: "gesture"; readonly pointerId: number; value: Gesture }
+  | { readonly kind: "pan"; readonly pointerId: number; readonly start: Point; readonly view: View }
+  | {
+      readonly kind: "pinch";
+      readonly start: ReadonlyMap<number, Point>;
+      readonly view: View;
+    };
+
+/**
+ * The image with its annotations: an `<img>` under a Konva canvas whose layer is scaled from the
+ * image's natural size to `fit`, times the zoom. Mouse, pen and touch share the Pointer Events
+ * path; the surface sets `touch-action: none` so a finger draws instead of scrolling. One finger
+ * draws, moves or (zoomed in, under Select) pans; a second finger turns the gesture into a pinch
+ * that zooms and pans, and the first finger's gesture is dropped. A drag moves Konva nodes
+ * directly and reports one intent when it ends, so the document changes once per gesture.
+ *
+ * The surface is focusable: Enter adds a mark with the current tool in the middle of the view,
+ * arrow keys move the selected mark (Alt resizes a rectangle), and + / − / 0 zoom.
+ */
+export default memo(function Stage({
+  url,
+  image,
+  fit,
+  alt,
+  shapes,
+  selectedId,
+  tool,
+  color,
+  onIntent,
+}: StageProps) {
+  const surface = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const picture = useRef<HTMLImageElement>(null);
+  const active = useRef<Active | null>(null);
+  /** Touch points down on the image, in stage CSS pixels. */
+  const touches = useRef(new Map<number, Point>());
+  const m = metrics(image);
+  const hintId = useId();
+
+  const [chosen, setView] = useState<View>(FIT_VIEW);
+  const view = clampView(chosen, fit);
+  /** The view as drawn now: ahead of `view` while a pinch or pan is in flight. */
+  const drawnView = useRef(view);
+  useLayoutEffect(() => {
+    if (active.current?.kind !== "pinch" && active.current?.kind !== "pan")
+      drawnView.current = view;
+  });
+  const scaleX = (fit.width / image.width) * view.zoom;
+  const scaleY = (fit.height / image.height) * view.zoom;
+
+  const scene = useScene(host, onIntent);
 
   const coarse = usePointerCoarse();
   /**
    * A finger's target in image pixels, so a scaled-down image's marks stay grabbable on a touch
    * screen. Only under Select: with a drawing tool a press places a mark, however close to another.
    */
-  const touchTarget = coarse && tool === "select" ? (TOUCH_TARGET * image.width) / fit.width : 0;
+  const touchTarget = coarse && tool === "select" ? TOUCH_TARGET / scaleX : 0;
   const numbers = useMemo(() => pinNumbers(shapes), [shapes]);
   // Pins above text above rectangles, so a press on a pin's badge never lands on an edge band.
   const ordered = useMemo(() => layered(shapes), [shapes]);
+
+  /** Shows `next` at once, without a render: the layer and the image follow the fingers. */
+  const showView = (next: View) => {
+    drawnView.current = next;
+    const current = scene.current;
+    if (current) {
+      current.layer.position({ x: next.x, y: next.y });
+      current.layer.scale({
+        x: (fit.width / image.width) * next.zoom,
+        y: (fit.height / image.height) * next.zoom,
+      });
+      current.layer.batchDraw();
+    }
+    if (picture.current) picture.current.style.transform = imageTransform(next);
+  };
 
   // Bring the canvas in line with the document: redraw only marks whose shape, number or
   // selection changed, keep their order, and drop deleted ones.
@@ -194,7 +422,8 @@ export default memo(function Stage({
     if (!current) return;
     const { stage, layer, grabs, drawn, handles, marks } = current;
     stage.size(fit);
-    layer.scale({ x: fit.width / image.width, y: fit.height / image.height });
+    layer.position({ x: view.x, y: view.y });
+    layer.scale({ x: scaleX, y: scaleY });
     const seen = new Set<string>();
     for (const shape of ordered) {
       seen.add(shape.id);
@@ -231,11 +460,10 @@ export default memo(function Stage({
     const selected = selectedId === null ? undefined : marks.get(selectedId);
     handles.nodes(selected?.shape.kind === "rect" ? [selected.group] : []);
     // The dashed frame a selected mark gets, in CSS pixels: the handles stay a constant size.
-    const scale = fit.width / image.width;
     handles.setAttrs({
-      padding: m.stroke * 2 * scale,
-      borderStrokeWidth: Math.max(1, m.stroke / 2) * scale,
-      borderDash: [m.stroke * 2 * scale, m.stroke * scale],
+      padding: m.stroke * 2 * scaleX,
+      borderStrokeWidth: Math.max(1, m.stroke / 2) * scaleX,
+      borderDash: [m.stroke * 2 * scaleX, m.stroke * scaleX],
     });
     // Under Select, a finger gets a 44px target around each handle, as it does around each mark.
     handles.anchorStyleFunc((anchor) =>
@@ -243,48 +471,105 @@ export default memo(function Stage({
     );
     // Drawn now, not next frame: the next press hit-tests against this layer.
     layer.draw();
-  }, [ordered, numbers, selectedId, touchTarget, fit, image, m.stroke]);
+  }, [
+    scene,
+    ordered,
+    numbers,
+    selectedId,
+    touchTarget,
+    fit,
+    image,
+    m.stroke,
+    view,
+    scaleX,
+    scaleY,
+  ]);
 
-  // Read where the image is now on every event, not once per gesture: if the layout moves
-  // mid-drag, the mark still follows the pointer.
-  const locate = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const onScreen = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
-    const inImage: Point = {
-      x: (onScreen.x / bounds.width) * image.width,
-      y: (onScreen.y / bounds.height) * image.height,
+  /** A point on the surface in stage CSS pixels, from the client position. */
+  const onStage = (clientX: number, clientY: number): Point => {
+    const bounds = surface.current?.getBoundingClientRect();
+    if (!bounds?.width || !bounds.height) return { x: 0, y: 0 };
+    return {
+      x: ((clientX - bounds.left) / bounds.width) * fit.width,
+      y: ((clientY - bounds.top) / bounds.height) * fit.height,
     };
-    return { onScreen, inImage };
+  };
+  /** A stage point in image pixels, through the view drawn now. */
+  const toImage = (point: Point, shown = drawnView.current): Point => ({
+    x: ((point.x - shown.x) / (fit.width * shown.zoom)) * image.width,
+    y: ((point.y - shown.y) / (fit.height * shown.zoom)) * image.height,
+  });
+
+  /** Drops the gesture in progress, as a cancelled pointer does: nothing is drawn or moved. */
+  const dropGesture = (element: HTMLElement) => {
+    const current = active.current;
+    active.current = null;
+    if (!current || current.kind !== "gesture") return;
+    if (element.hasPointerCapture(current.pointerId))
+      element.releasePointerCapture(current.pointerId);
+    const drawn = scene.current;
+    if (!drawn) return;
+    drawn.preview.visible(false);
+    if (current.value.kind === "move") placeMoved(current.value, { x: 0, y: 0 });
+    drawn.layer.batchDraw();
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     const current = scene.current;
-    if (event.button !== 0 || active.current || !current) return;
-    const { onScreen, inImage: start } = locate(event);
-    const target = current.stage.getIntersection(onScreen)?.getParent();
+    if (event.button !== 0 || !current) return;
+    const point = onStage(event.clientX, event.clientY);
+    if (event.pointerType === "touch") {
+      touches.current.set(event.pointerId, point);
+      if (touches.current.size === 2) {
+        // A second finger: whatever the first began becomes a pinch.
+        dropGesture(event.currentTarget);
+        current.cancelResize();
+        for (const id of touches.current.keys()) event.currentTarget.setPointerCapture(id);
+        active.current = {
+          kind: "pinch",
+          start: new Map(touches.current),
+          view: drawnView.current,
+        };
+        return;
+      }
+      if (touches.current.size > 2) return;
+    }
+    if (active.current) return;
+    const start = toImage(point);
+    const target = current.stage.getIntersection(point)?.getParent();
     // A press on a resize handle is the handles' own until it lifts.
     if (target === current.handles) return;
     const hit = target?.id() || null;
-    let next: Gesture | null;
+    let next: Active | null = null;
     if (hit !== null) {
       onIntent({ type: "select", id: hit });
-      next = { kind: "move", id: hit, start, by: { x: 0, y: 0 } };
+      next = {
+        kind: "gesture",
+        pointerId: event.pointerId,
+        value: { kind: "move", id: hit, start, by: { x: 0, y: 0 } },
+      };
     } else if (tool === "select") {
       onIntent({ type: "select", id: null });
-      next = null;
+      // Zoomed in, a drag on the image under Select pans it.
+      if (drawnView.current.zoom > 1)
+        next = { kind: "pan", pointerId: event.pointerId, start: point, view: drawnView.current };
     } else {
-      next = { kind: tool === "rect" ? "draw" : "tap", start, current: start };
+      next = {
+        kind: "gesture",
+        pointerId: event.pointerId,
+        value: { kind: tool === "rect" ? "draw" : "tap", start, current: start },
+      };
     }
     if (!next) return;
     if (event.pointerType !== "mouse") {
       // A tap's compatibility mouse events would collapse the selection in the text box a new
-      // mark opens, so typing appended to "Text". Move focus to the editor as a mouse press does,
-      // so its shortcuts keep working on a tablet with a keyboard.
+      // mark opens, so typing appended to "Text". Move focus to the surface as a mouse press does,
+      // so the editor's shortcuts keep working on a tablet with a keyboard.
       event.preventDefault();
-      event.currentTarget.closest<HTMLElement>('[role="dialog"]')?.focus();
+      event.currentTarget.focus();
     }
     event.currentTarget.setPointerCapture(event.pointerId);
-    active.current = { pointerId: event.pointerId, value: next };
+    active.current = next;
   };
 
   /** The moved mark's group placed where `gesture` has dragged it, kept inside the image. */
@@ -299,19 +584,43 @@ export default memo(function Stage({
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const current = active.current;
     const drawn = scene.current;
-    if (!current || !drawn || event.pointerId !== current.pointerId) return;
-    const point = locate(event).inImage;
+    if (!current || !drawn) return;
+    const point = onStage(event.clientX, event.clientY);
+    if (event.pointerType === "touch" && touches.current.has(event.pointerId))
+      touches.current.set(event.pointerId, point);
+    if (current.kind === "pinch") {
+      if (touches.current.size === 2)
+        showView(
+          pinchView([...current.start.values()], [...touches.current.values()], current.view, fit),
+        );
+      return;
+    }
+    if (event.pointerId !== current.pointerId) return;
+    if (current.kind === "pan") {
+      showView(
+        clampView(
+          {
+            ...current.view,
+            x: current.view.x + point.x - current.start.x,
+            y: current.view.y + point.y - current.start.y,
+          },
+          fit,
+        ),
+      );
+      return;
+    }
+    const at = toImage(point);
     const { value } = current;
     if (value.kind === "move") {
-      const by = { x: point.x - value.start.x, y: point.y - value.start.y };
+      const by = { x: at.x - value.start.x, y: at.y - value.start.y };
       current.value = { ...value, by };
       placeMoved(value, by);
     } else {
-      current.value = { ...value, current: point };
+      current.value = { ...value, current: at };
       // A tap draws nothing while it lasts.
       if (value.kind === "tap") return;
       drawn.preview.setAttrs({
-        ...rectBetween(value.start, point, image),
+        ...rectBetween(value.start, at, image),
         visible: true,
         stroke: COLOR_HEX[color],
         strokeWidth: m.stroke,
@@ -323,36 +632,112 @@ export default memo(function Stage({
   };
 
   const end = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    touches.current.delete(event.pointerId);
     const current = active.current;
-    if (!current || event.pointerId !== current.pointerId) return;
-    active.current = null;
+    if (!current) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
-    const intent = cancelled ? null : finishGesture(current.value, tool, m.minDrag);
+    if (current.kind === "pinch" || current.kind === "pan") {
+      if (current.kind === "pan" && event.pointerId !== current.pointerId) return;
+      // A pinch ends with its first lifted finger; the other then does nothing until it lifts.
+      active.current = null;
+      setView(drawnView.current);
+      return;
+    }
+    if (event.pointerId !== current.pointerId) return;
+    active.current = null;
+    const finished = cancelled ? null : finishGesture(current.value, tool, m.minDrag);
     const drawn = scene.current;
     if (drawn) {
       drawn.preview.visible(false);
       // A move that applies redraws from the document; any other puts the mark back.
-      if (current.value.kind === "move" && intent?.type !== "move")
+      if (current.value.kind === "move" && finished?.type !== "move")
         placeMoved(current.value, { x: 0, y: 0 });
       drawn.layer.batchDraw();
     }
-    if (intent) onIntent(intent);
+    if (finished) onIntent(finished);
+  };
+
+  // A wheel with Ctrl or ⌘ (a trackpad pinch) zooms at the pointer; zoomed in, a plain wheel pans.
+  useWheel(surface, (event) => {
+    const shown = drawnView.current;
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      const at = onStage(event.clientX, event.clientY);
+      setView(zoomAt(shown, shown.zoom * Math.exp(-event.deltaY / 200), at, fit));
+    } else if (shown.zoom > 1) {
+      event.preventDefault();
+      setView(clampView({ ...shown, x: shown.x - event.deltaX, y: shown.y - event.deltaY }, fit));
+    }
+  });
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget || event.ctrlKey || event.metaKey) return;
+    const change = stageKey(
+      event.key,
+      { shift: event.shiftKey, alt: event.altKey },
+      {
+        tool,
+        view,
+        fit,
+        image,
+        selected: shapes.find((shape) => shape.id === selectedId),
+        minDrag: m.minDrag,
+      },
+    );
+    if (!change) return;
+    event.preventDefault();
+    if ("view" in change) setView(change.view);
+    else onIntent(change.intent);
   };
 
   return (
-    <div
-      // The image's alt text names it; the canvas over it is drawn, not read.
-      data-annotation-surface
-      data-tool={tool}
-      className="relative size-full touch-none select-none data-[tool=pin]:cursor-cell data-[tool=rect]:cursor-crosshair data-[tool=text]:cursor-text"
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={(event) => end(event, false)}
-      onPointerCancel={(event) => end(event, true)}
-    >
-      <img src={url} alt={alt} draggable={false} className="block size-full select-none" />
-      <div ref={host} aria-hidden className="absolute inset-0" />
+    <div className="relative size-full">
+      {/* oxlint-disable jsx-a11y/no-noninteractive-tabindex, jsx-a11y/no-noninteractive-element-interactions -- the canvas is an ARIA application: focusable, with its own keys, described below. */}
+      <div
+        ref={surface}
+        role="application"
+        aria-roledescription="annotation canvas"
+        aria-label={alt}
+        aria-describedby={hintId}
+        tabIndex={0}
+        data-annotation-surface
+        data-tool={tool}
+        className="relative size-full touch-none overflow-hidden outline-offset-2 select-none focus-visible:outline-2 focus-visible:outline-ring data-[tool=pin]:cursor-cell data-[tool=rect]:cursor-crosshair data-[tool=text]:cursor-text"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={(event) => end(event, false)}
+        onPointerCancel={(event) => end(event, true)}
+        onKeyDown={onKeyDown}
+      >
+        <img
+          ref={picture}
+          src={url}
+          alt=""
+          draggable={false}
+          className="block size-full origin-top-left select-none"
+          style={{ transform: imageTransform(view) }}
+        />
+        <div ref={host} aria-hidden className="absolute inset-0" />
+        <span id={hintId} className="sr-only">
+          Enter adds a mark with the current tool. Arrow keys move the selected mark, Shift moves it
+          further, and Alt with the arrow keys resizes a rectangle. Plus and minus zoom; 0 fits the
+          image.
+        </span>
+      </div>
+      {/* oxlint-enable jsx-a11y/no-noninteractive-tabindex, jsx-a11y/no-noninteractive-element-interactions */}
+      {view.zoom > 1 ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          className="absolute right-2 bottom-2 pointer-coarse:h-11"
+          aria-label={`Zoom ${Math.round(view.zoom * 100)}%: fit the image`}
+          onClick={() => setView(FIT_VIEW)}
+        >
+          <Icon name="Minimize2" aria-hidden />
+          {Math.round(view.zoom * 100)}%
+        </Button>
+      ) : null}
     </div>
   );
 });

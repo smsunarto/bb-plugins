@@ -327,7 +327,7 @@ test("on a wide screen the toolbar and panel float with the image, and work the 
   render();
   const stage = await openImage();
   // The image keeps its own size, and the toolbar and panel are placed with it, not the screen.
-  const box = stage.parentElement?.parentElement as HTMLElement;
+  const box = stage.closest<HTMLElement>("[style]")!;
   expect(box.style.width).toBe(`${IMAGE.width}px`);
   expect(box.contains(screen.getByRole("toolbar"))).toBe(true);
   expect(box.contains(screen.getByRole("button", { name: "Cancel" }))).toBe(true);
@@ -360,6 +360,66 @@ test("Cancel works while the image is still loading", async () => {
   } finally {
     target["createImageBitmap"] = decode;
   }
+});
+
+test("keys on the canvas place, move and resize marks; a held arrow is one undo step", async () => {
+  render();
+  const stage = (await openImage()) as HTMLElement;
+  const key = (name: string, options: { shiftKey?: boolean; altKey?: boolean } = {}) => {
+    stage.focus();
+    fireEvent.keyDown(stage, { key: name, ...options });
+  };
+  tool("Numbered comment");
+  key("Enter");
+  expect(marks()).toHaveLength(1);
+  expect(marks()[0]!.position()).toEqual({ x: 50, y: 25 });
+  expect(screen.getByRole("status").textContent).toBe("Comment 1 added");
+  key("ArrowRight");
+  key("ArrowRight");
+  key("ArrowDown", { shiftKey: true });
+  expect(marks()[0]!.position()).toEqual({ x: 52, y: 35 });
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(marks()[0]!.position()).toEqual({ x: 50, y: 25 });
+
+  tool("Rectangle");
+  key("Enter");
+  const box = () => ofKind<KonvaShape>(marks()[0]!.getChildren() as KonvaShape[], "Rect")[0]!;
+  expect([box().width(), box().height()]).toEqual([20, 10]);
+  key("ArrowRight", { altKey: true });
+  key("ArrowDown", { altKey: true, shiftKey: true });
+  expect([box().width(), box().height()]).toEqual([21, 20]);
+  expect(screen.getByRole("status").textContent).toBe("Rectangle 1 added");
+  // The rectangle's Delete key works from the canvas, and says what it removed.
+  key("Delete");
+  expect(screen.getByRole("status").textContent).toBe("Rectangle 1 removed");
+});
+
+test("two fingers zoom and pan; the first finger's mark is dropped, and taps land through the zoom", async () => {
+  render();
+  const stage = await openImage();
+  const finger = (pointerId: number, point: { x: number; y: number }) => ({
+    ...at(point, pointerId),
+    pointerType: "touch",
+  });
+  tool("Numbered comment");
+  fireEvent.pointerDown(stage, finger(1, { x: 40, y: 25 }));
+  fireEvent.pointerDown(stage, finger(2, { x: 60, y: 25 }));
+  fireEvent.pointerMove(stage, finger(1, { x: 30, y: 25 }));
+  fireEvent.pointerMove(stage, finger(2, { x: 70, y: 25 }));
+  fireEvent.pointerUp(stage, finger(1, { x: 30, y: 25 }));
+  fireEvent.pointerUp(stage, finger(2, { x: 70, y: 25 }));
+  await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  expect(marks()).toHaveLength(0);
+  // The fingers spread twice as far about (50, 25): twice the size, that point kept in place.
+  expect([layer().scaleX(), layer().x(), layer().y()]).toEqual([2, -50, -25]);
+  await press(stage, { x: 10, y: 10 });
+  expect(marks()[0]!.position()).toEqual({ x: 30, y: 17.5 });
+
+  fireEvent.click(screen.getByRole("button", { name: /^Zoom 200%/ }));
+  expect([layer().scaleX(), layer().x(), layer().y()]).toEqual([1, 0, 0]);
+  fireEvent.wheel(stage, { ctrlKey: true, deltaY: -200, clientX: 0, clientY: 0 });
+  expect(layer().scaleX()).toBeCloseTo(Math.E);
+  expect(layer().x()).toBe(0);
 });
 
 test("Cancel discards without writing anything", async () => {
@@ -438,7 +498,7 @@ test("a second finger neither moves nor ends the first finger's drawing", async 
   expect([drawn.width, drawn.height]).toEqual([30, 20]);
 });
 
-test("a finger's press leaves the field for the editor, so its shortcuts still work", async () => {
+test("a finger's press leaves the field for the canvas, so the editor's shortcuts still work", async () => {
   render();
   const stage = await openImage();
   tool("Numbered comment");
@@ -450,12 +510,12 @@ test("a finger's press leaves the field for the editor, so its shortcuts still w
   const touch = (point: { x: number; y: number }) => ({ ...at(point), pointerType: "touch" });
   // Clear of the pin's grab ring, so the press draws rather than moves the pin.
   fireEvent.pointerDown(stage, touch({ x: 45, y: 10 }));
-  expectFocus(editor());
+  expectFocus(stage);
   fireEvent.pointerMove(stage, touch({ x: 80, y: 40 }));
   fireEvent.pointerUp(stage, touch({ x: 80, y: 40 }));
   await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
   expect(marks()).toHaveLength(2);
-  expectFocus(editor());
+  expectFocus(stage);
 
   fireEvent.keyDown(document.activeElement!, { key: "z", ctrlKey: true });
   expect(marks()).toHaveLength(1);
