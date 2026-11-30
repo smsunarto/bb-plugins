@@ -10,7 +10,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-snooze` hides a thread until 09:00 tomorrow under a counted `Snoozed` shelf.
 - `gtd-settle` archives a thread and moves it to `Settled`.
 - `gtd-grouping-setting` turns project groups off and on from the plugin settings.
-- `gtd-sidebar-choice` registers `GTD Sidebar (inbox)` as a sidebar thread list, with `No threads yet`, `No threads found`, and `Could not load threads.` empty states.
+- `gtd-sidebar-choice` registers `GTD Sidebar (inbox)` as a sidebar thread list, with `No threads yet`, `No threads found`, and `Couldn’t load threads.` (with `Retry`) empty states, and placeholder rows (status `Loading threads`) while the first reads land.
 - `gtd-pinned-shelf` lists pinned threads on an unfoldable `Pinned` shelf above `Next Action`.
 - `gtd-waiting-shelf` lists working threads on a `Waiting` shelf that starts open and folds to `Waiting (n)`; their Snooze is disabled.
 - `gtd-slopcop-shelf` collects SlopCop-originated reviews on a `SlopCop` shelf that starts folded.
