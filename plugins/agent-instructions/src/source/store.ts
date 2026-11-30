@@ -350,6 +350,10 @@ export function openSourceStore(bb: BbPluginApi) {
     rulesChanged: boolean;
     manifestChanged: boolean;
   }> {
+    // With source/ absent, a walk sees nothing; keep the boot state and write nothing.
+    if (unrestoredBackup !== null) {
+      return { changed: false, catalogChanged: false, rulesChanged: false, manifestChanged: false };
+    }
     const walked = await walkSyncTree(sourceDir, { statCache });
     lastWalk = walked;
     if (walked.symlinks.length > 0)
@@ -1346,6 +1350,7 @@ export function openSourceStore(bb: BbPluginApi) {
 
     updateRules(change: (current: Rule[]) => Rule[]): Promise<RulesState> {
       return withLock(async () => {
+        assertSourceWritable();
         await reloadFromDiskUnlocked("disk");
         const next = change([...rules]);
         await writeRulesUnlocked(next);
@@ -1359,6 +1364,7 @@ export function openSourceStore(bb: BbPluginApi) {
       expectedRevision: number,
     ): Promise<RulesState & { saved: boolean }> {
       return withLock(async () => {
+        assertSourceWritable();
         await reloadFromDiskUnlocked("disk");
         if (expectedRevision !== rulesRevision) {
           return { revision: rulesRevision, rules, saved: false };

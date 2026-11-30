@@ -45,10 +45,10 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
       });
 
       if (report.applied) {
-        await ctx.publisher.run();
         // Boot skipped mirror sync and watch setup while migration was blocked, and the reload
         // above emits nothing when the files already matched, so sync and re-watch every host now.
         void ctx.sync.syncAllConnected({ ensureWatch: true });
+        await ctx.publisher.run();
       }
 
       const exitCode = report.verification.ok ? 0 : 1;

@@ -919,6 +919,11 @@ test("R3 #2: failed backup restore blocks boot without creating source/, and the
   await first.harness.lifecycle.dispose();
   expect(await readFile(join(dataDir, "AGENTS.md"), "utf8")).toContain("Doc 1 body.");
   await fsPromises.rename(sourceDir, backupDir);
+  const snapshot = async () => ({
+    entries: (await fsPromises.readdir(pluginDir)).sort(),
+    revisions: await readFile(join(pluginDir, "revisions.json"), "utf8").catch(() => null),
+  });
+  const before = await snapshot();
 
   // Boot 1: restoring the backup fails; mkdir would still succeed.
   const realRename = fsPromises.rename;
@@ -944,7 +949,10 @@ test("R3 #2: failed backup restore blocks boot without creating source/, and the
   const forced = await second.harness.behavior.runCli(["migrate", "--apply", "--force"]);
   expect(forced.exitCode).not.toBe(0);
   expect((await second.harness.behavior.runCli(["add", "a new rule"])).exitCode).not.toBe(0);
+  expect((await second.harness.behavior.runCli(["sync"])).exitCode).not.toBe(0);
+  expect((await second.harness.behavior.runCli(["catalog", "--json"])).exitCode).toBe(0);
   expect(existsSync(sourceDir)).toBe(false);
+  expect(await snapshot()).toEqual(before);
   expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
   await second.harness.lifecycle.dispose();
   expect(existsSync(backupDir)).toBe(true);
