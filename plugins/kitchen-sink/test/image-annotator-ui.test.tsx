@@ -341,6 +341,35 @@ test("on a wide screen the toolbar and panel float with the image, and work the 
   await waitFor(() => expect(annotateRequest()).toBeNull());
 });
 
+test("an image whose size the opener knows holds its exact room while it loads: nothing moves", async () => {
+  wide = true;
+  render();
+  act(() => openAnnotator({ src: SRC, alt: "shot.png", size: IMAGE }));
+  // Before the image loads, the placeholder already has the loaded image's box.
+  const placeholder = screen.getByText("Loading image…").closest<HTMLElement>("[style]")!;
+  expect(placeholder.style.width).toBe(`${IMAGE.width + 14}px`);
+  const stage = await waitFor(() => {
+    const found = document.querySelector("[data-annotation-surface]");
+    if (!found) throw new Error("not ready");
+    return found;
+  });
+  expect(stage.closest<HTMLElement>("[style]")!.style.width).toBe(`${IMAGE.width + 14}px`);
+});
+
+test("the discard warning shows below Cancel, so a second press lands on the same spot", async () => {
+  wide = true;
+  render();
+  const stage = await openImage();
+  tool("Rectangle");
+  await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
+  const cancel = screen.getByRole("button", { name: "Cancel" });
+  fireEvent.click(cancel);
+  const warning = screen.getByRole("alert");
+  const discard = screen.getByRole("button", { name: "Discard" });
+  expect(discard).toBe(cancel);
+  expect(discard.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 test("Cancel works while the image is still loading", async () => {
   const target = globalThis as Record<string, unknown>;
   const decode = target["createImageBitmap"];
@@ -478,6 +507,22 @@ test("on a phone the text box takes focus and selects once; a re-render leaves t
   fireEvent.change(field, { target: { value: "Te" } });
   expect(document.activeElement).not.toBe(field);
   expect(field.selectionStart).toBe(field.selectionEnd);
+});
+
+test("on a phone the editor keeps its height while the text box is open, so the keyboard covers it", async () => {
+  coarse = true;
+  render();
+  const stage = await openImage();
+  const chrome = stage
+    .closest<HTMLElement>("[class*='size-full'][class]")!
+    .closest<HTMLElement>("[role=dialog] > div:not(.sr-only)")!;
+  expect(chrome.style.height).toBe("");
+  tool("Numbered comment");
+  await press(stage, { x: 20, y: 20 });
+  expect(textBox()).not.toBeNull();
+  expect(chrome.style.height).toMatch(/px$/);
+  done();
+  expect(chrome.style.height).toBe("");
 });
 
 test("on a phone the editor is one-row bars around the image, with no labels", async () => {

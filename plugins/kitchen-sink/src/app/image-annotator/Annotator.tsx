@@ -45,7 +45,8 @@ import { sendAnnotation, type Sent } from "./send.ts";
 import { AnnotatorSidebar, PromptField, promptEdit } from "./sidebar.tsx";
 import { handleEditorBack, TextBox } from "./TextBox.tsx";
 import { Toolbar } from "./toolbar.tsx";
-import { arrive, depart, prefersReducedMotion, setHidden, type Rect } from "./travel.ts";
+import { holdHeight, setHidden } from "./style.ts";
+import { arrive, depart, prefersReducedMotion, type Rect } from "./travel.ts";
 import {
   useEditor,
   useEditorKeys,
@@ -76,7 +77,7 @@ const CARD = "rounded-xl border border-border bg-popover text-popover-foreground
  * frames' padding holds its room, so the image keeps the size it fits at.
  */
 const MAT = 7;
-/** The space held for an image still loading, or one that failed. */
+/** The space held for an image still loading, or one that failed, when its size isn't known. */
 const PLACEHOLDER: Size = { width: 480, height: 300 };
 /** A small image grows until its long side reaches this, so its marks stay workable. */
 const SMALL_IMAGE_SIDE = 360;
@@ -92,7 +93,7 @@ function fitInto(area: Size, size: Size): Size | null {
  * The space the image may take, from the frame's content box, and the size it takes there. The
  * frame changes when the layout does, so it is observed through a callback ref.
  */
-function useFit(image: Size | null) {
+function useFit(image: Size | null, expected: Size | undefined) {
   const [frame, setFrame] = useState<HTMLDivElement | null>(null);
   const [area, setArea] = useState<Size | null>(null);
   useEffect(() => {
@@ -108,7 +109,10 @@ function useFit(image: Size | null) {
     return () => observer.disconnect();
   }, [frame]);
   // Stable while nothing changed: the stage is memoised, and the prompt re-renders on every key.
-  const fit = useMemo(() => (area ? fitInto(area, image ?? PLACEHOLDER) : null), [area, image]);
+  const fit = useMemo(
+    () => (area ? fitInto(area, image ?? expected ?? PLACEHOLDER) : null),
+    [area, image, expected],
+  );
   return { setFrame, area, fit };
 }
 
@@ -168,7 +172,10 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
   useEffect(() => void loadStage(), []);
   const editor = useEditor(loaded.state === "ready" ? loaded.image : null);
   const floating = useMediaQuery(FLOATING_QUERY);
-  const { setFrame, area, fit } = useFit(loaded.state === "ready" ? loaded.image : null);
+  const { setFrame, area, fit } = useFit(
+    loaded.state === "ready" ? loaded.image : null,
+    request.size,
+  );
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState<AbortController | null>(null);
   const keys = useEditorKeys(editor, prompt);
@@ -180,6 +187,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
   const stageBox = useRef<HTMLDivElement>(null);
   const chrome = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
+  useHeldWhileTyping(textBox.open, root, chrome);
   useArrival({
     from: request.from,
     url: loaded.state === "ready" ? loaded.url : null,
@@ -249,6 +257,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
     setFrame,
     fit,
     stageBox,
+    compact,
     stage: <StageArea loaded={loaded} alt={request.alt} editor={editor} fit={fit} />,
     toolbar: <Toolbar editor={editor} compact={compact} />,
     panel: compact ? (
@@ -333,6 +342,8 @@ interface LayoutProps {
   fit: Size | null;
   /** The image's own box, where the travel lands and leaves from. */
   stageBox: RefObject<HTMLDivElement | null>;
+  /** A phone's one-row bars, both as wide as the screen allows, so swapping their rows moves nothing. */
+  compact: boolean;
   stage: ReactNode;
   toolbar: ReactNode;
   panel: ReactNode;
@@ -345,7 +356,7 @@ function ImageBox({
   stage,
   above,
   children,
-}: Omit<LayoutProps, "setFrame" | "toolbar" | "panel"> & {
+}: Omit<LayoutProps, "setFrame" | "toolbar" | "panel" | "compact"> & {
   /** Placed before the image, so Tab meets it first, as the eye does. */
   above?: ReactNode;
   children?: ReactNode;
@@ -420,6 +431,7 @@ function StackedLayout({
   area,
   fit,
   stageBox,
+  compact,
   stage,
   toolbar,
   panel,
@@ -428,7 +440,11 @@ function StackedLayout({
   return (
     <div className="flex size-full flex-col gap-2 pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] pl-[max(0.5rem,env(safe-area-inset-left))]">
       <div
-        className={cn(CARD, "max-w-full shrink-0 self-center p-1 pointer-coarse:p-0.5")}
+        className={cn(
+          CARD,
+          "max-w-full shrink-0 self-center p-1 pointer-coarse:p-0.5",
+          compact && "w-full max-w-md",
+        )}
         style={{ transform: `translateY(${slack}px)` }}
       >
         {toolbar}
@@ -442,7 +458,8 @@ function StackedLayout({
       <div
         className={cn(
           CARD,
-          "flex max-h-[45%] w-full max-w-md shrink-0 flex-col self-center overflow-hidden",
+          // Not clipped: the phone bar's discard warning floats above it.
+          "relative flex max-h-[45%] w-full max-w-md shrink-0 flex-col self-center",
         )}
         style={{ transform: `translateY(${-slack}px)` }}
       >
@@ -467,7 +484,6 @@ function PanelFooter({ actions }: { actions: Actions }) {
   const { warnedBy, target, sending, canSend, onCancel, onSend } = actions;
   return (
     <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
-      {warnedBy ? <DiscardWarning by={warnedBy} /> : null}
       <TargetLine target={target} />
       <div className="flex gap-2">
         <Button
@@ -483,6 +499,8 @@ function PanelFooter({ actions }: { actions: Actions }) {
           {sending ? "Adding…" : "Add to composer"}
         </Button>
       </div>
+      {/* Below the buttons, so Cancel stays under the pointer for its second press. */}
+      {warnedBy ? <DiscardWarning by={warnedBy} /> : null}
     </div>
   );
 }
@@ -495,8 +513,9 @@ function PromptBar({ actions, children }: { actions: Actions; children: ReactNod
   const { warnedBy, target, sending, canSend, onCancel, onSend } = actions;
   return (
     <div className="flex flex-col gap-2 p-1.5">
+      {/* Floats above the bar, so the bar and the image keep their place while it shows. */}
       {warnedBy ? (
-        <div className="px-1.5 pt-1">
+        <div className={cn(CARD, "absolute inset-x-0 bottom-full mb-2 px-3 py-2.5")}>
           <DiscardWarning by={warnedBy} />
         </div>
       ) : null}
@@ -507,14 +526,14 @@ function PromptBar({ actions, children }: { actions: Actions; children: ReactNod
       )}
       <div className="flex items-end gap-1.5">
         <Button
-          // Quiet beside Add, the one filled action; red, and named, once it would discard.
+          // Quiet beside Add, the one filled action; red, the same size, once it would discard.
           variant={warnedBy ? "destructive" : "ghost"}
-          size={warnedBy ? "default" : "icon"}
-          className={cn("h-11 shrink-0", warnedBy ? "px-4" : "w-11")}
-          aria-label={warnedBy ? undefined : "Cancel"}
+          size="icon"
+          className="size-11 shrink-0"
+          aria-label={warnedBy ? "Discard" : "Cancel"}
           onClick={onCancel}
         >
-          {warnedBy ? "Discard" : <Icon name="X" aria-hidden />}
+          <Icon name={warnedBy ? "Trash2" : "X"} aria-hidden />
         </Button>
         <div className="min-w-0 flex-1">{children}</div>
         <Button
@@ -556,6 +575,23 @@ async function leaveFor(
   const [host, stage, editor] = [parts.root.current, parts.stageBox.current, parts.chrome.current];
   if (!host || !stage || !editor) return;
   await depart({ ...sent, host, stage, editor, overlay: parts.overlay.current });
+}
+
+/**
+ * While the phone's text box is open, the editor keeps the height it had: the keyboard then rises
+ * over it rather than squeezing it, so the image doesn't shrink and grow back around every edit.
+ * Measured before the box takes focus, so before the keyboard rises.
+ */
+function useHeldWhileTyping(
+  open: boolean,
+  root: RefObject<HTMLDivElement | null>,
+  chrome: RefObject<HTMLDivElement | null>,
+): void {
+  useLayoutEffect(() => {
+    const [host, editor] = [root.current, chrome.current];
+    if (!host || !editor) return;
+    holdHeight(editor, open ? host.clientHeight : null);
+  }, [open, root, chrome]);
 }
 
 /** How long the editor waits for its image before it shows without the travel. */

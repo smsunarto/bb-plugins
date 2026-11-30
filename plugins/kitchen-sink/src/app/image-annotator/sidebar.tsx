@@ -31,9 +31,9 @@ import { fieldRequest, type EditInTextBox, type Editor } from "./use-editor.ts";
 const MAX_PROMPT_LENGTH = 4000;
 const PROMPT_CLASS =
   "max-h-40 min-h-16 resize-none [field-sizing:content] pointer-coarse:text-base";
-/** One line at rest, up to three as it fills, beside the bar's buttons. */
+/** One line, however long the prompt: the bar never grows and the image never shrinks for it. */
 const BARE_PROMPT_CLASS =
-  "max-h-24 min-h-11 resize-none py-2.5 [field-sizing:content] pointer-coarse:text-base";
+  "h-11 min-h-11 resize-none overflow-hidden py-2.5 pointer-coarse:text-base";
 const PROMPT_PLACEHOLDER = "What should the agent do?";
 
 export function AnnotatorSidebar({
@@ -200,6 +200,7 @@ export function PromptField({
         {...label}
         value={value}
         rows={bare ? 1 : rowsFor(value)}
+        wrap={bare ? "off" : undefined}
         placeholder={PROMPT_PLACEHOLDER}
         className={cn(bare ? BARE_PROMPT_CLASS : PROMPT_CLASS, TAP_TO_EDIT)}
         {...textBoxProps(edit)}

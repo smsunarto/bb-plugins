@@ -49,11 +49,6 @@ const rectOf = (element: Element): Rect => {
   return { x, y, width, height };
 };
 
-/** Hides the editor while its image is on the way, or shows it again. */
-export function setHidden(element: HTMLElement, hidden: boolean): void {
-  element.style.opacity = hidden ? "0" : "";
-}
-
 export function prefersReducedMotion(view: Window | null): boolean {
   return view?.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }

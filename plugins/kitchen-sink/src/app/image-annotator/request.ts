@@ -17,8 +17,11 @@ export interface AnnotateRequest {
   readonly alt: string;
   /** Where the picture was on screen when a click opened it, so the editor grows from there. */
   readonly from?: Rect;
+  /** The picture's own size, when the opener knows it: the editor holds its exact room while it loads. */
+  readonly size?: Size;
 }
 
+import type { Size } from "./model.ts";
 import type { Rect } from "./travel.ts";
 
 type Listener = () => void;

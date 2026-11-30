@@ -98,7 +98,7 @@ export function mountLightboxAnnotate(
   document: Document,
   signal: AbortSignal,
   availability: Availability,
-  open: (image: Pick<AnnotateRequest, "src" | "alt" | "from">) => void,
+  open: (image: Pick<AnnotateRequest, "src" | "alt" | "from" | "size">) => void,
 ): () => void {
   const owner = document.defaultView;
   if (!owner || signal.aborted) return () => {};
@@ -117,14 +117,13 @@ export function mountLightboxAnnotate(
     if (!src) return;
     const alt = image.alt;
     // One read, on the click, before the lightbox goes: where the picture shows inside its box.
+    const natural = { width: image.naturalWidth, height: image.naturalHeight };
+    const size = natural.width > 0 && natural.height > 0 ? natural : undefined;
     const box = clicked ? image.getBoundingClientRect() : null;
-    const from =
-      box && box.width > 0 && box.height > 0
-        ? containRect(box, { width: image.naturalWidth, height: image.naturalHeight })
-        : undefined;
+    const from = box && box.width > 0 && box.height > 0 ? containRect(box, natural) : undefined;
     // Close bb's lightbox first: it traps Tab and Escape, so the two dialogs never stack.
     close.click();
-    open({ src, alt, from });
+    open({ src, alt, from, size });
   }
 
   function decorate(dialog: Element): void {
