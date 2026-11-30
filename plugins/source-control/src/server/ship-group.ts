@@ -9,7 +9,7 @@
  * asks the agent to settle the thread once the work has merged; Ship all does not.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { ThreadChange } from "../core/change.ts";
+import { findBranch, type Placement, type ThreadChange } from "../core/change.ts";
 import {
   checkoutDirective,
   parseCheckoutWorkKey,
@@ -19,6 +19,9 @@ import {
 import { summarize } from "../core/status.ts";
 import { instructionFiles } from "@bb-plugins/instructions";
 import type { GroupEntry } from "../core/directive.ts";
+import type { TrackOwnName } from "./publish.ts";
+import { localMatch } from "./review-change.ts";
+import type { Store } from "./store.ts";
 import { parseChangeKey, type ChangeDetail } from "../core/review.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { message } from "./host-calls.ts";
@@ -56,16 +59,55 @@ export function shipGroupPrompt(
   return files.read("ship-group", { changes: JSON.stringify({ changes }, null, 2) });
 }
 
+/** Where a Change's branch is checked out: the checkout bb lists with it, and its local name. */
+export type ShipMatch = { placement: Placement; branch: string };
+
+export function shipMatch(store: Store, key: ChangeKey): ShipMatch | null {
+  const found = localMatch(store, key);
+  const branch = found ? findBranch(found.workspace, found.row.branch) : null;
+  return found && branch ? { placement: found.placement, branch: branch.name } : null;
+}
+
+/**
+ * Why a Change cannot be shipped safely, or null: each branch a checkout
+ * has is first pointed at its own name, and a branch no listed checkout has
+ * cannot be, so it is refused. A pull request with no checkout ships as is.
+ */
+async function prepare(
+  entry: GroupEntry,
+  detail: ChangeDetail | undefined,
+  deps: { match: (key: ChangeKey) => ShipMatch | null; track: TrackOwnName },
+): Promise<string | null> {
+  const found = deps.match(entry.key);
+  if (found) {
+    const refused = await deps.track(found.placement, found.branch);
+    return refused === null ? null : `${found.branch}: ${refused}`;
+  }
+  if (detail?.state === "change" && detail.row.number !== null) return null;
+  const name = detail?.state === "change" ? detail.row.branch : entry.key;
+  return `${name}: no checkout bb lists has this branch, so bb can't make sure a push publishes it under its own name. Ship it from the thread that works on it.`;
+}
+
 export function createShipGroup(deps: {
   bb: BbPluginApi;
   detail: (keys: readonly ChangeKey[]) => Readonly<Record<string, ChangeDetail>>;
+  /** The checkout bb lists with the Change's branch; null when none has it. */
+  match: (key: ChangeKey) => ShipMatch | null;
+  track: TrackOwnName;
 }) {
   return async function shipGroup(
     threadId: string,
     entries: readonly GroupEntry[],
   ): Promise<{ ok: true } | { ok: false; message: string }> {
+    const details = deps.detail(entries.map((entry) => entry.key));
+    // Every branch is prepared at once; one refusal sends nothing.
+    const refusals = await Promise.all(
+      entries.map((entry) => prepare(entry, details[entry.key], deps)),
+    );
+    const refused = refusals.find((each) => each !== null);
+    if (refused) return { ok: false, message: refused };
     try {
-      const text = shipGroupPrompt(entries, deps.detail(entries.map((entry) => entry.key)));
+      const text = shipGroupPrompt(entries, details);
       await deps.bb.sdk.threads.send({
         threadId,
         mode: "queue-if-active",
@@ -103,6 +145,7 @@ export function createShipThread(deps: {
   bb: BbPluginApi;
   read: (threadIds: readonly string[]) => Readonly<Record<string, ThreadChange>>;
   readAt: (keys: readonly string[]) => Readonly<Record<string, CheckoutWork>>;
+  track: TrackOwnName;
 }) {
   return async function shipThread(
     threadId: string,
@@ -118,6 +161,12 @@ export function createShipThread(deps: {
         ok: false,
         message: row?.state === "none" ? row.reason : "This thread has no checkout to ship from.",
       };
+    // The agent may push: the branch publishes under its own name, never as the default branch.
+    const branch = summarize(row)?.branch;
+    if (branch) {
+      const refused = await deps.track(row.placement, branch.name);
+      if (refused !== null) return { ok: false, message: refused };
+    }
     try {
       await deps.bb.sdk.threads.send({
         threadId,

@@ -15,14 +15,14 @@ import {
 } from "../contract/host.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import type { ChangeKey } from "../core/ids.ts";
-import { createShipGroup, createShipThread } from "./ship-group.ts";
+import { createShipGroup, createShipThread, shipMatch } from "./ship-group.ts";
 import { parsePrReference, prLookup } from "../core/watch.ts";
 import { groupDirective, MAX_GROUP, shareDirective, type GroupEntry } from "../core/directive.ts";
 import { execGh } from "../forge/exec-gh.ts";
 import type { Exec } from "../forge/github.ts";
 import { REPLY, replyTool } from "./batches.ts";
 import { createAsk, type Ask } from "./ask.ts";
-import { createPublish, type Publish } from "./publish.ts";
+import { createPublish, createTrackOwnName, type Publish } from "./publish.ts";
 import { createFixChecks, type FixChecks } from "./fix-checks.ts";
 import { createCheckoutChat } from "./checkout-chat.ts";
 import { createForgeSites, MERGE_DEADLINE_MS, type HostForge } from "./forge-sites.ts";
@@ -274,6 +274,7 @@ function registerRpc(
   ask: Ask,
   moved: Moved,
   publish: Publish,
+  ship: { group: ReturnType<typeof createShipGroup>; thread: ReturnType<typeof createShipThread> },
   fix: FixChecks,
   checkoutChat: CheckoutChat,
   reads: CheckoutReads,
@@ -323,11 +324,7 @@ function registerRpc(
       ...reviewHandlers(runtime, changes.review, start),
       ...guideHandlers(guides),
       ...askHandlers(ask),
-      ...publishHandlers(
-        publish,
-        createShipGroup({ bb, detail: changes.review.detail }),
-        createShipThread({ bb, read: changes.read, readAt: changes.checkoutWork.read }),
-      ),
+      ...publishHandlers(publish, ship.group, ship.thread),
       ...moved.handlers,
     },
     { experimental_discoverable: true },
@@ -669,6 +666,12 @@ export function createSourceControl(deps: SourceControlDeps) {
       invalidate,
       now: deps.now,
     });
+    // Before an agent may push: Create PR, Ship it and Ship all point the branch at its own name.
+    const track = createTrackOwnName({
+      store,
+      host: checkoutCalls(host),
+      actionDeadlineMs: deps.actionDeadlineMs ?? ACTION_DEADLINE_MS,
+    });
     registerRpc(
       bb,
       runtime,
@@ -677,7 +680,21 @@ export function createSourceControl(deps: SourceControlDeps) {
       guides,
       ask,
       moved,
-      createPublish({ bb, store }),
+      createPublish({ bb, store, track }),
+      {
+        group: createShipGroup({
+          bb,
+          detail: changes.review.detail,
+          match: (key) => shipMatch(store, key),
+          track,
+        }),
+        thread: createShipThread({
+          bb,
+          read: changes.read,
+          readAt: changes.checkoutWork.read,
+          track,
+        }),
+      },
       createFixChecks({ bb, store, sites, worktreeHost }),
       createCheckoutChat({ bb, store }),
       createCheckoutReads({

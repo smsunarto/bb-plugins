@@ -26,7 +26,7 @@ import {
   subjectOf,
   type PatchSet,
 } from "./parse.ts";
-import { countSides } from "./upstream.ts";
+import { countSides, splitRemoteRef } from "./upstream.ts";
 
 export const MAX_PATCH_CHARS = 1_500_000;
 
@@ -49,16 +49,14 @@ async function remoteBranch(
   ref: string | null,
   signal: AbortSignal,
 ): Promise<GitRemoteBranch | null> {
-  if (!ref?.startsWith("refs/remotes/")) return null;
-  const rest = ref.slice("refs/remotes/".length);
-  const slash = rest.indexOf("/");
-  if (slash < 1 || slash === rest.length - 1) return null;
+  const split = splitRemoteRef(ref);
+  if (!ref || !split) return null;
   const head = await optionalGit(
     cwd,
     ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
     signal,
   );
-  return head ? { remote: rest.slice(0, slash), name: rest.slice(slash + 1), ref, head } : null;
+  return head ? { ...split, ref, head } : null;
 }
 
 /** `text` as a literal in git's extended regular expressions. */
@@ -123,16 +121,15 @@ async function trackingRefOf(cwd: string, branch: string, signal: AbortSignal) {
 }
 
 /**
- * The branch's remote, as git pushes and pulls it: its configured upstream,
- * else the same name on the push remote. The target is the default branch
- * of `origin` (or the only remote), from its `refs/remotes/<remote>/HEAD`.
+ * Where the branch publishes, from its settings alone: its push remote, and
+ * its upstream's remote when the upstream has the branch's own name. An
+ * upstream naming another branch, as `git switch -c fix origin/main`
+ * records, is never the branch's remote: Source Control never publishes a
+ * branch onto another branch's name.
  */
-async function remotes(cwd: string, branch: string, signal: AbortSignal) {
-  const [settings, trackingRef] = await Promise.all([
-    remoteSettings(cwd, branch, signal),
-    trackingRefOf(cwd, branch, signal),
-  ]);
-  const { configuredPush, branchRemote, branchMerge, defaultPush, projectPush } = settings;
+function publication(settings: Awaited<ReturnType<typeof remoteSettings>>, branch: string) {
+  const ownUpstream = settings.branchMerge === `refs/heads/${branch}`;
+  const branchRemote = ownUpstream ? settings.branchRemote : null;
   const available = settings.remotes;
   const defaultRemote = available.includes("origin")
     ? "origin"
@@ -140,14 +137,39 @@ async function remotes(cwd: string, branch: string, signal: AbortSignal) {
       ? available[0]!
       : null;
   const pushRemote =
-    configuredPush ||
-    defaultPush ||
-    projectPush ||
+    settings.configuredPush ||
+    settings.defaultPush ||
+    settings.projectPush ||
     (branchRemote !== "." ? branchRemote : null) ||
     defaultRemote;
+  return { ownUpstream, branchRemote, defaultRemote, pushRemote };
+}
+
+/** The remote the branch publishes to, from one `git config` read; null when none is configured. */
+export async function pushRemoteOf(
+  cwd: string,
+  branch: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  return publication(await remoteSettings(cwd, branch, signal), branch).pushRemote;
+}
+
+/**
+ * The branch's remote, as git pushes and pulls it: the branch of the same
+ * name on its configured upstream's remote, else on the push remote. The
+ * target is the default branch of `origin` (or the only remote), from its
+ * `refs/remotes/<remote>/HEAD`.
+ */
+async function remotes(cwd: string, branch: string, signal: AbortSignal) {
+  const [settings, configuredRef] = await Promise.all([
+    remoteSettings(cwd, branch, signal),
+    trackingRefOf(cwd, branch, signal),
+  ]);
+  const { ownUpstream, branchRemote, defaultRemote, pushRemote } = publication(settings, branch);
   const defaultTarget = defaultRemote
     ? await optionalGit(cwd, ["symbolic-ref", "-q", `refs/remotes/${defaultRemote}/HEAD`], signal)
     : null;
+  const trackingRef = ownUpstream ? configuredRef : null;
   const [target, tracking] = await Promise.all([
     remoteBranch(cwd, defaultTarget, signal),
     remoteBranch(
@@ -156,10 +178,7 @@ async function remotes(cwd: string, branch: string, signal: AbortSignal) {
       signal,
     ),
   ]);
-  const configuredTracking =
-    branchRemote && branchMerge?.startsWith("refs/heads/")
-      ? { remote: branchRemote, name: branchMerge.slice("refs/heads/".length) }
-      : null;
+  const configuredTracking = branchRemote ? { remote: branchRemote, name: branch } : null;
   return { target, tracking, pushRemote, configuredTracking };
 }
 

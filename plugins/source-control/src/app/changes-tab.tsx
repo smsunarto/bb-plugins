@@ -585,13 +585,13 @@ function PullRequestChip({
  */
 function headerNote(
   forge: Facet<ForgeValue>,
-  workspace: WorkspaceValue,
+  onGitHub: boolean,
   branch: Branch | null,
 ): string | null {
   const pr = forge.read?.value;
   const notes: string[] = [];
   if (forge.problem) notes.push(describeProblem(forge.problem));
-  else if (pr === undefined && workspace.github) notes.push("Reading the pull request…");
+  else if (pr === undefined && onGitHub) notes.push("Reading the pull request…");
   else if (pr && branch && forgeIsBehind(branch, pr)) notes.push("GitHub has an older head.");
   if (branch?.remote && (branch.ahead > 0 || branch.behind > 0))
     notes.push(
@@ -718,7 +718,9 @@ function ThisThread({
     // The pull request chip and branch card already show unpushed/local state here.
     return summary ? attentionChips(summary).filter((chip) => chip.id !== "local") : [];
   }, [row]);
-  const note = headerNote(forge, workspace, branch);
+  // The repository's own default branch is a local Change: GitHub has no pull request to read for it.
+  const onGitHub = workspace.github !== null && row.key?.startsWith("gh:") === true;
+  const note = headerNote(forge, onGitHub, branch);
   const uncommitted = uncommittedCount(workspace);
   const visible = useTabVisible();
   return (
@@ -730,7 +732,7 @@ function ThisThread({
       <div className="flex min-w-0 flex-col gap-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2">
-            <PullRequestChip threadId={threadId} forge={pr} onGitHub={workspace.github !== null} />
+            <PullRequestChip threadId={threadId} forge={pr} onGitHub={onGitHub} />
             <span
               className="min-w-0 flex-1 truncate text-[16px] leading-6 font-semibold text-foreground"
               data-testid="sc-title"

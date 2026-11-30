@@ -8,6 +8,6 @@ Open a pull request for one GitButler branch. Run these from the repository, exa
 
 {{prNew}}
 
-GitButler pushes the branch, and any branches below it in its stack, first. 4. Reply with the PR URL.
+GitButler pushes the branch, and any branches below it in its stack, first, each under its own name. If `but pr new` reports pushing a branch to a remote branch of another name, stop and report it. 4. Reply with the PR URL.
 
 Do not commit, amend, rename, or otherwise change any branch. If `but pr new` fails, report its error and stop.

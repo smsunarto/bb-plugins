@@ -7,7 +7,6 @@ import { Effect } from "effect";
 import {
   changeKeyForBranch,
   findBranch,
-  remoteBranchName,
   succeeded,
   type Facet,
   type ForgeAction,
@@ -18,6 +17,7 @@ import {
   type Placement,
 } from "../core/change.ts";
 import { changeTag, checksTag, reviewTag, type ChangeKey } from "../core/ids.ts";
+import { parseChangeKey } from "../core/review.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
@@ -111,13 +111,12 @@ export function createForgeReads(deps: {
     const branch = workspace ? findBranch(workspace, store.branch(threadId)) : null;
     if (!workspace || !branch || !workspace.github) return null;
     const key = changeKeyForBranch(placement.hostId, workspace, branch);
+    // The repository's own default branch is a local Change, with no pull request of its own.
+    const parsed = parseChangeKey(key);
+    if (parsed?.kind !== "gh") return null;
     return {
       key,
-      query: {
-        repo: workspace.github.repo,
-        headOwner: workspace.github.headOwner,
-        branch: remoteBranchName(branch),
-      },
+      query: { repo: parsed.repo, headOwner: parsed.headOwner, branch: parsed.branch },
     };
   }
 

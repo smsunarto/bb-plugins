@@ -192,20 +192,38 @@ export function findBranch(workspace: WorkspaceValue, name: string | null): Bran
   return branchesOf(workspace).find((entry) => entry.branch.name === name)?.branch ?? null;
 }
 
-/** The name a branch has on its remote, which a pull request's head names. */
-export function remoteBranchName(branch: Branch): string {
-  return branch.remote?.name ?? branch.name;
+/**
+ * Whether `name` is the checkout's default branch: its target's branch, or
+ * `main` or `master` when the checkout knows no target.
+ */
+export function isDefaultBranch(workspace: WorkspaceValue, name: string): boolean {
+  const target = workspace.target?.ref;
+  if (!target) return name === "main" || name === "master";
+  return name === target.slice(target.indexOf("/") + 1);
 }
 
-/** The Change a branch of a checkout is: keyed by its remote name, so a renamed local branch is the same Change. */
+/**
+ * The Change a branch of a checkout is, keyed by the local branch's own
+ * name: Source Control publishes a branch only under that name, so an
+ * upstream naming another branch (where it was cut from) never picks its
+ * pull request. The repository's own default branch is a local Change: a
+ * pull request from it, such as `main` into a release branch, is never a
+ * checkout's work. A fork's default branch keeps its pull request to the
+ * upstream repository.
+ */
 export function changeKeyForBranch(
   hostId: string,
   workspace: WorkspaceValue,
   branch: Branch,
 ): ChangeKey {
+  const home = workspace.github;
+  const ownDefault =
+    home !== null &&
+    home.headOwner.toLowerCase() === home.repo.owner.toLowerCase() &&
+    isDefaultBranch(workspace, branch.name);
   return changeKeyOf(
-    { hostId, commonDir: workspace.commonDir, branch: remoteBranchName(branch) },
-    workspace.github,
+    { hostId, commonDir: workspace.commonDir, branch: branch.name },
+    ownDefault ? null : home,
   );
 }
 
@@ -284,6 +302,12 @@ export const vcsActionSchema = z.discriminatedUnion("kind", [
       acceptedLoss: z.array(z.string()).max(1_000),
     })
     .strict(),
+  /**
+   * Points the branch, and any branch a push takes along with it, at the
+   * branch of its own name on its push remote, before an agent publishes it
+   * (Create PR, Ship it). Refused for the remote's default branch.
+   */
+  z.object({ kind: z.literal("track"), branch: branchNameSchema }).strict(),
   /** Brings the workspace up to its target. */
   z.object({ kind: z.literal("pull"), accepted: actionRiskSchema.nullable() }).strict(),
   z

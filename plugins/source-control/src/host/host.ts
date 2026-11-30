@@ -253,17 +253,22 @@ export default experimental_defineHostEntry({
         return { status: "conflict" as const, detail: "The checkout has no branch checked out." };
       const { commonDir } = resolved.checkout;
       return oneAtATime(commonDir, async () => {
-        // Nothing read before the write is handed out after it.
-        forget();
+        // Nothing read before the write is handed out after it; `track` forgets only once it wrote.
+        if (action.kind !== "track") forget();
         // Read again inside the queue: a write queued before this one may have moved it.
         const current = await resolveCheckout(path, readAs, signal);
         if (current.state !== "checkout" || current.provider !== resolved.provider)
           return { status: "conflict" as const, detail: "The checkout changed while waiting." };
         const result = await act(current.checkout, current.provider, action, expected, signal);
+        // A question or a refusal wrote nothing, nor did a `track` with nothing to point;
+        // anything else may have, a fetch before an up-to-date push included.
+        const untouched =
+          result.status === "confirm" ||
+          result.status === "conflict" ||
+          (action.kind === "track" && result.status === "upToDate");
+        if (untouched) return result;
         forget();
-        // A question or a refusal wrote nothing; anything else may have.
-        if (result.status !== "confirm" && result.status !== "conflict")
-          await changed(commonDir, context, path).catch(() => undefined);
+        await changed(commonDir, context, path).catch(() => undefined);
         return result;
       });
     },

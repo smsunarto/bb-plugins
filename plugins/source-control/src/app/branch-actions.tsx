@@ -508,9 +508,11 @@ function renameConfirmation(branch: Branch, name: string, native: boolean): Conf
   else if (!branchNameSchema.safeParse(next).success)
     blocked = "A branch name has no spaces and does not start with - or refs/.";
   const remote =
-    branch.status === "unpushed" || native
+    branch.status === "unpushed"
       ? ""
-      : " GitButler keeps its stack, and the remote branch keeps the old name until you push.";
+      : native
+        ? " The remote branch and its pull request keep the old name: the next push publishes the new name as a branch of its own."
+        : " GitButler keeps its stack, and the remote branch keeps the old name until you push.";
   return {
     prompt: (
       <>

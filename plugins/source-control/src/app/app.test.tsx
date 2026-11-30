@@ -486,6 +486,17 @@ function stacked(): ThreadChange {
   return row;
 }
 
+test("the repository's default branch reads as local, never Unknown or still reading its pull request (BBP-198)", async () => {
+  const row = checkout("main", null, {
+    key: changeKeySchema.parse("local:host-a:/work/main/.git:main"),
+    forge: { read: null, problem: null },
+  });
+  const { slot } = renderRow(row);
+  await slot.findByTestId("sc-ready");
+  expect(slot.getByTestId("sc-pr-chip").textContent).toBe("Local");
+  expect(slot.queryByText("Reading the pull request…")).toBeNull();
+});
+
 test("the tab omits the Workspace header and This thread heading, moves Pull beside the branch, and omits redundant local/unpushed clutter", async () => {
   const row = checkout("scott/local-only", null);
   if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");

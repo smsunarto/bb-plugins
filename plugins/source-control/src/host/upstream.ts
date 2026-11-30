@@ -56,9 +56,9 @@ export async function compareWithRemotes(
 }
 
 /**
- * Each branch's remote-tracking ref, as GitButler picks it: the upstream git
- * has configured for the branch, else the branch on the project's push
- * remote. A branch with neither, or whose ref does not exist, is left out:
+ * Each branch's remote-tracking ref: the upstream git has configured for
+ * the branch when it has the branch's own name, else the branch on the
+ * project's push remote. A branch with neither, or whose ref does not exist, is left out:
  * guessing a remote could compare against the wrong one and hide its commits.
  */
 export async function trackingRefs(
@@ -90,7 +90,9 @@ export async function trackingRefs(
   const wanted = new Map<string, string>();
   for (const name of names) {
     const configured = upstreamOf.get(`refs/heads/${name}`) ?? "";
-    const ref = configured || (pushRemote ? `refs/remotes/${pushRemote}/${name}` : "");
+    // An upstream naming another branch is where the branch was cut from, never its remote.
+    const own = splitRemoteRef(configured)?.name === name;
+    const ref = (own ? configured : "") || (pushRemote ? `refs/remotes/${pushRemote}/${name}` : "");
     if (ref.startsWith("refs/remotes/")) wanted.set(name, ref);
   }
   if (wanted.size === 0) return tracking;
@@ -103,12 +105,25 @@ export async function trackingRefs(
   return tracking;
 }
 
+/** `refs/remotes/origin/scott/x` as its remote `origin` and branch `scott/x`; null for any other ref. */
+export function splitRemoteRef(
+  ref: string | null | undefined,
+): { remote: string; name: string } | null {
+  const rest = ref?.startsWith("refs/remotes/") ? ref.slice("refs/remotes/".length) : null;
+  const slash = rest?.indexOf("/") ?? -1;
+  if (!rest || slash < 1 || slash === rest.length - 1) return null;
+  return { remote: rest.slice(0, slash), name: rest.slice(slash + 1) };
+}
+
 /**
  * The remote GitButler pushes to: its own setting, else the target branch's
  * remote, else `origin`. `but` 0.23 records its target as `refs/heads/<name>`,
  * which names no remote, so `origin` stands in for it there.
  */
-async function projectPushRemote(cwd: string, signal: AbortSignal): Promise<string | undefined> {
+export async function projectPushRemote(
+  cwd: string,
+  signal: AbortSignal,
+): Promise<string | undefined> {
   const settings = await runGit(
     cwd,
     [

@@ -129,9 +129,12 @@ export async function act(
   signal: AbortSignal,
 ): Promise<VcsResult> {
   try {
-    const value = await providers[provider].read(checkout, signal);
-    const conflict = revisionConflict(value, action, expected);
-    if (conflict !== null) return { status: "conflict", detail: conflict };
+    // `track` writes only the branch's upstream config: a moved head does not matter to it.
+    if (action.kind !== "track") {
+      const value = await providers[provider].read(checkout, signal);
+      const conflict = revisionConflict(value, action, expected);
+      if (conflict !== null) return { status: "conflict", detail: conflict };
+    }
     return await providers[provider].write(checkout.path, action, signal);
   } catch (error) {
     if (signal.aborted) throw error;

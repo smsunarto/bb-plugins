@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { findBranch, type Revision, type VcsAction, type WorkspaceValue } from "../core/change.ts";
 import { isolate } from "../../test/isolate.ts";
-import { BRANCH, buildRepos, git, ref, type Repos } from "../../test/repos.ts";
+import { BRANCH, but, buildRepos, git, ref, type Repos } from "../../test/repos.ts";
 import hostEntry from "./host.ts";
 
 const env = await isolate("source-control-contract");
@@ -216,6 +216,75 @@ describe.each(cases)("$provider provider", ({ path }) => {
     expect(branch).toMatchObject({ status: "pushed", ahead: 0, behind: 0, push: "none" });
   });
 });
+/** A branch whose upstream is origin/main (BBP-198): its own repositories, as the push moves X. */
+describe.each(cases)("$provider provider pushes a branch cut from main", ({ provider }) => {
+  let own: Repos;
+  beforeAll(async () => {
+    own = await buildRepos(env.root, provider === "gitbutler", join(env.root, `cut-${provider}`));
+  }, 60_000);
+  const path = () => (provider === "git" ? own.plain : own.gitbutler!);
+
+  test("publishes refs/heads/X, never origin/main, and then tracks origin/X", async () => {
+    git(path(), "config", `branch.${BRANCH}.merge`, "refs/heads/main");
+    // The read never takes main for X's remote.
+    expect(findBranch(await read(path()), BRANCH)?.remote?.name).toBe(BRANCH);
+    const result = await host.experimental_call("vcsAction", {
+      path: path(),
+      readAs: "auto",
+      action: { kind: "push", branch: BRANCH, force: false, acceptedLoss: [] },
+      expected: { head: own.unpushed, target: own.base },
+    });
+    expect(result).toEqual({ status: "done" });
+    expect(ref(own.origin, "refs/heads/main")).toBe(own.base);
+    expect(ref(own.origin, `refs/heads/${BRANCH}`)).toBe(own.unpushed);
+    expect(git(path(), "config", "--get", `branch.${BRANCH}.merge`).trim()).toBe(
+      `refs/heads/${BRANCH}`,
+    );
+  });
+});
+
+/** Create PR and Ship it: `track`, then the push an agent runs itself (BBP-198). */
+describe.each(cases)(
+  "$provider provider tracks a branch cut from main for an agent",
+  ({ provider }) => {
+    let own: Repos;
+    beforeAll(async () => {
+      own = await buildRepos(
+        env.root,
+        provider === "gitbutler",
+        join(env.root, `track-${provider}`),
+      );
+    }, 60_000);
+    const path = () => (provider === "git" ? own.plain : own.gitbutler!);
+    // Config only, so a head that moved since the card read it does not stop it.
+    const track = (branch: string) =>
+      host.experimental_call("vcsAction", {
+        path: path(),
+        readAs: "auto",
+        action: { kind: "track", branch },
+        expected: { head: STALE, target: STALE },
+      });
+
+    test("an agent's own push after it publishes refs/heads/X, never origin/main", async () => {
+      git(path(), "config", `branch.${BRANCH}.merge`, "refs/heads/main");
+      expect(await track(BRANCH)).toEqual({ status: "done" });
+      expect(await track(BRANCH)).toEqual({ status: "upToDate" });
+      if (provider === "git") git(path(), "push", "--quiet");
+      else but(path(), env.root, "push", BRANCH);
+      expect(ref(own.origin, "refs/heads/main")).toBe(own.base);
+      expect(ref(own.origin, `refs/heads/${BRANCH}`)).toBe(own.unpushed);
+    });
+
+    test.skipIf(provider !== "git")(
+      "Ship it on the default branch is let through: main tracks main",
+      async () => {
+        expect(await track("main")).toEqual({ status: "upToDate" });
+        expect(git(path(), "config", "--get", "branch.main.merge").trim()).toBe("refs/heads/main");
+      },
+    );
+  },
+);
+
 /** Delete removes the branch the shared repositories hold, so it gets its own. */
 describe.each(cases)("$provider provider deletes a branch", ({ provider }) => {
   let own: Repos;

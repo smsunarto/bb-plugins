@@ -16,7 +16,8 @@ import {
   uncommittedKinds,
   type ButBranch,
 } from "./parse.ts";
-import { compareWithRemotes, upstreamLoss } from "./upstream.ts";
+import { trackOwnName } from "./own-name.ts";
+import { compareWithRemotes, projectPushRemote, upstreamLoss } from "./upstream.ts";
 
 const DONE: VcsResult = { status: "done" };
 const UP_TO_DATE: VcsResult = { status: "upToDate" };
@@ -44,6 +45,12 @@ export async function runButWrite(
     );
     return DONE;
   }
+  if (action.kind === "track") {
+    const status = await runBut(cwd, ["status"], signal);
+    namedBranch(status, action.branch);
+    const changed = await publishUnderOwnNames(cwd, status, action.branch, signal);
+    return changed.length > 0 ? DONE : UP_TO_DATE;
+  }
   // Fetched first, so the status read next knows the remote's latest commits.
   const fetched = await fetchRemotes(cwd, signal);
   const status = await runBut(cwd, ["status"], signal);
@@ -51,12 +58,33 @@ export async function runButWrite(
   if (action.kind === "land") return land(cwd, fetched, status, branch, action, signal);
   const loss = await unacceptedLoss(cwd, status, branch, action.acceptedLoss, signal);
   if (loss !== null) return { status: "confirm", risk: null, loss };
+  await publishUnderOwnNames(cwd, status, action.branch, signal);
   await runButAction(
     cwd,
     ["push", action.branch, ...(action.force ? ["--with-force"] : [])],
     signal,
   );
   return DONE;
+}
+
+/**
+ * `but push` publishes the branch and every branch below it in its stack,
+ * each to its configured upstream. Each is first made to track the branch
+ * of its own name on the push remote, so the push never publishes a branch
+ * onto another branch's name. Returns the branches it changed.
+ */
+export async function publishUnderOwnNames(
+  cwd: string,
+  status: unknown,
+  name: string,
+  signal: AbortSignal,
+): Promise<string[]> {
+  const stack = parseWorkspace(status)
+    .stacks.map((entry) => entry.branches.map((branch) => branch.name))
+    .find((names) => names.includes(name));
+  const pushed = stack ? stack.slice(stack.indexOf(name)) : [name];
+  const remote = (await projectPushRemote(cwd, signal)) ?? "origin";
+  return trackOwnName(cwd, pushed, remote, signal);
 }
 
 /**

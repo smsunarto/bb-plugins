@@ -52,6 +52,12 @@ export function createActions(deps: {
     action: VcsAction,
     expected: Revision,
   ) {
+    // `track` is the server's own step before an agent publishes; no reader sends it.
+    if (action.kind === "track")
+      return {
+        status: "failed",
+        problem: { kind: "unavailable", detail: "Source Control runs this step itself." },
+      } satisfies VcsResult;
     const stored = store.placement(threadId);
     const current = yield* placements.resolve(threadId);
     if (

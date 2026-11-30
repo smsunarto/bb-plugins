@@ -141,6 +141,32 @@ test("Push fetches, then asks about every upstream commit it would delete that t
   ]);
 });
 
+test("Push first points every branch it publishes at its own name (BBP-198)", async () => {
+  const both = [sha["scott/top@remote"]!, sha["scott/bottom@remote"]!];
+  const push = { kind: "push", branch: "scott/top", force: true, acceptedLoss: both } as const;
+  const config = (key: string) => git(repository, "config", "--get", key).trim();
+  // Cut from origin/main: `but push` would follow these upstreams onto main.
+  for (const branch of ["scott/top", "scott/bottom"]) {
+    git(repository, "config", `branch.${branch}.remote`, "origin");
+    git(repository, "config", `branch.${branch}.merge`, "refs/heads/main");
+  }
+  cleanup.push(async () => {
+    for (const branch of ["scott/top", "scott/bottom"])
+      git(repository, "config", "--remove-section", `branch.${branch}`);
+  });
+  const calls = await script({
+    "pull --check": CHECK_CLEAN,
+    status: statusWith(1),
+    "push scott/top --with-force": "{}",
+  });
+  expect(await runButWrite(repository, push, signal)).toEqual({ status: "done" });
+  expect(await calls()).toContain("push scott/top --with-force --json");
+  // scott/bottom goes along under scott/top, so it is pointed at its own name too.
+  expect(config("branch.scott/top.merge")).toBe("refs/heads/scott/top");
+  expect(config("branch.scott/bottom.merge")).toBe("refs/heads/scott/bottom");
+  expect(config("branch.scott/bottom.remote")).toBe("origin");
+});
+
 const update = (accepted: ActionRisk | null = null) => ({ kind: "pull", accepted }) as const;
 
 test("the workspace pull goes straight through when nothing would conflict", async () => {

@@ -171,19 +171,28 @@ test("push publishes only the checked-out branch and sets its first upstream", a
   expect(ref(main, "HEAD")).toBe(base);
 });
 
-test("a differently named upstream is the remote and the push destination; a triangular push is refused", async () => {
-  git(isolated, "push", "--quiet", "-u", "origin", `${name}:review-feature`);
-  const next = await commit(isolated, "third.txt", "third\n", "feat: third");
-  // A pull request's head is the name on the remote, not the local one.
-  expect(await branch()).toMatchObject({
-    remote: { ref: "origin/review-feature", name: "review-feature" },
-    status: "ahead",
-    ahead: 1,
-  });
-  expect(await push()).toEqual({ status: "done" });
-  expect(ref(remote, "review-feature")).toBe(next);
-  expect(git(remote, "for-each-ref", "--format=%(refname)", `refs/heads/${name}`).trim()).toBe("");
+const upstreamOf = (path = isolated) =>
+  git(path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}").trim();
 
+test("an upstream naming another branch is never the remote: the push publishes the local name and tracks it (BBP-198)", async () => {
+  git(isolated, "push", "--quiet", "-u", "origin", `${name}:review-feature`);
+  const published = ref(remote, "review-feature");
+  const next = await commit(isolated, "third.txt", "third\n", "feat: third");
+  expect(await branch()).toMatchObject({ remote: null, status: "unpushed", push: "push" });
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, `refs/heads/${name}`)).toBe(next);
+  expect(ref(remote, "review-feature")).toBe(published);
+  expect(ref(remote, "main")).toBe(base);
+  expect(upstreamOf()).toBe(`origin/${name}`);
+  expect(await branch()).toMatchObject({
+    remote: { ref: `origin/${name}`, name },
+    status: "pushed",
+  });
+});
+
+test("a triangular push, upstream on one remote and push remote another, is refused", async () => {
+  await push();
+  await commit(isolated, "third.txt", "third\n", "feat: third");
   const fork = join(scratch, "fork.git");
   git(main, "init", "--bare", "--quiet", fork);
   git(main, "remote", "add", "fork", fork);
@@ -191,6 +200,117 @@ test("a differently named upstream is the remote and the push destination; a tri
   expect(await branch()).toMatchObject({ status: "unknown", push: "none" });
   await expect(push()).rejects.toThrow("push remote differs");
   expect(git(fork, "for-each-ref", "--format=%(refname)").trim()).toBe("");
+});
+
+test("a branch cut from the default branch with its upstream set is unpushed, and pushes under its own name", async () => {
+  // `git worktree add -b x path origin/main` records origin/main as x's upstream (BBP-198).
+  git(isolated, "branch", "--quiet", `--set-upstream-to=origin/main`, name);
+  expect(await branch()).toMatchObject({ name, remote: null, status: "unpushed", push: "push" });
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, "main")).toBe(base);
+  expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
+  expect(await branch()).toMatchObject({
+    remote: { ref: `origin/${name}`, name },
+    status: "pushed",
+  });
+  // The next push, bb's or anyone's `git push`, follows the branch's own name.
+  expect(upstreamOf()).toBe(`origin/${name}`);
+});
+
+test("a branch cut from main, with main moved on, still never moves main", async () => {
+  git(isolated, "branch", "--quiet", "--set-upstream-to=origin/main", name);
+  const other = join(scratch, "other");
+  git(scratch, "clone", "--quiet", remote, other);
+  const moved = await commit(other, "other.txt", "other\n", "feat: other");
+  git(other, "push", "--quiet", "origin", "main");
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, "main")).toBe(moved);
+  expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
+});
+
+test("a fork's branch cut from upstream/main pushes to its own push remote, origin (BBP-198)", async () => {
+  const upstream = join(scratch, "upstream.git");
+  git(main, "init", "--bare", "--quiet", "--initial-branch=main", upstream);
+  git(main, "remote", "add", "upstream", upstream);
+  git(main, "push", "--quiet", "upstream", "main");
+  git(main, "fetch", "--quiet", "upstream");
+  git(main, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main");
+  git(isolated, "branch", "--quiet", "--set-upstream-to=upstream/main", name);
+  expect(await branch()).toMatchObject({ remote: null, status: "unpushed", push: "push" });
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
+  expect(git(upstream, "for-each-ref", "--format=%(refname)").trim()).toBe("refs/heads/main");
+  expect(ref(upstream, "main")).toBe(base);
+  expect(upstreamOf()).toBe(`origin/${name}`);
+});
+
+test("the default branch pushes under its own name, a first push to an empty remote included (BBP-198)", async () => {
+  const moved = await commit(main, "local.txt", "local\n", "feat: on main");
+  const push = {
+    kind: "push",
+    branch: "main",
+    force: false,
+    acceptedLoss: [] as string[],
+  } as const;
+  expect(await runGitWrite(main, push, signal)).toEqual({ status: "done" });
+  expect(ref(remote, "main")).toBe(moved);
+  const empty = join(scratch, "empty.git");
+  git(main, "init", "--bare", "--quiet", "--initial-branch=main", empty);
+  git(main, "remote", "set-url", "origin", empty);
+  git(main, "branch", "--quiet", "--unset-upstream", "main");
+  expect(await runGitWrite(main, push, signal)).toEqual({ status: "done" });
+  expect(ref(empty, "main")).toBe(moved);
+  expect(upstreamOf(main)).toBe("origin/main");
+});
+
+test("a fork branch cut from upstream/main is tracked onto origin under its own name (BBP-198)", async () => {
+  git(main, "remote", "add", "upstream", join(scratch, "missing.git"));
+  git(main, "config", `branch.${name}.remote`, "upstream");
+  git(main, "config", `branch.${name}.merge`, "refs/heads/main");
+  // Tracking writes config only: a head that moved since the card read it does not stop it.
+  expect(await act({ kind: "track", branch: name })).toEqual({ status: "done" });
+  expect(git(isolated, "config", "--get", `branch.${name}.remote`).trim()).toBe("origin");
+  expect(git(isolated, "config", "--get", `branch.${name}.merge`).trim()).toBe(
+    `refs/heads/${name}`,
+  );
+  expect(await act({ kind: "track", branch: name })).toEqual({ status: "upToDate" });
+});
+
+test("a branch with no upstream is left untracked until its first push", async () => {
+  expect(await act({ kind: "track", branch: name })).toEqual({ status: "upToDate" });
+  expect(() => upstreamOf()).toThrow();
+});
+
+test("Rename leaves the old remote branch and its pull request alone: the next push publishes the new name (BBP-198)", async () => {
+  await push();
+  const published = ref(remote, `refs/heads/${name}`);
+  expect(await act({ kind: "rename", branch: name, name: "scott/renamed" })).toEqual({
+    status: "done",
+  });
+  expect(() => upstreamOf()).toThrow();
+  const next = await commit(isolated, "third.txt", "third\n", "feat: third");
+  const pushed = {
+    kind: "push",
+    branch: "scott/renamed",
+    force: false,
+    acceptedLoss: [] as string[],
+  } as const;
+  expect(await runGitWrite(isolated, pushed, signal)).toEqual({ status: "done" });
+  expect(ref(remote, "refs/heads/scott/renamed")).toBe(next);
+  expect(ref(remote, `refs/heads/${name}`)).toBe(published);
+  expect(upstreamOf()).toBe("origin/scott/renamed");
+});
+
+test("with a single-branch fetch refspec, Push still records the branch's own upstream (BBP-198)", async () => {
+  git(main, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main");
+  git(isolated, "branch", "--quiet", "--set-upstream-to=origin/main", name);
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
+  expect(ref(remote, "main")).toBe(base);
+  expect(git(isolated, "config", "--get", `branch.${name}.merge`).trim()).toBe(
+    `refs/heads/${name}`,
+  );
+  expect(git(isolated, "config", "--get", `branch.${name}.remote`).trim()).toBe("origin");
 });
 
 test("a force push asks about the upstream commits it would delete, then publishes the read tip", async () => {
@@ -317,6 +437,13 @@ test("a branch GitButler's metadata records is not changed from a plain checkout
   await writeFile(join(storage, "virtual_branches.toml"), metadata(name));
   await expect(push()).rejects.toThrow("recorded in GitButler metadata");
   expect(git(remote, "for-each-ref", "--format=%(refname)", `refs/heads/${name}`).trim()).toBe("");
+  // Before an agent pushes it, its upstream may still be pointed at its own name: config only.
+  git(isolated, "branch", "--quiet", "--set-upstream-to=origin/main", name);
+  expect(await act({ kind: "track", branch: name })).toEqual({ status: "done" });
+  expect(git(isolated, "config", "--get", `branch.${name}.merge`).trim()).toBe(
+    `refs/heads/${name}`,
+  );
+  expect(ref(isolated, name)).toBe(tip);
   // Another branch's record does not hold this one back.
   await writeFile(join(storage, "virtual_branches.toml"), metadata("scott/other"));
   expect(await push()).toEqual({ status: "done" });

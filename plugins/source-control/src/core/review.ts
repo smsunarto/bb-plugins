@@ -19,6 +19,7 @@ import {
 import { changeKeyOf, changeKeySchema, repoSchema, type ChangeKey, type Repo } from "./ids.ts";
 import {
   changeKeyForBranch,
+  isDefaultBranch,
   commitSchema,
   filePatchSchema,
   fileChangeSchema,
@@ -193,16 +194,6 @@ const folder = (path: string) =>
     .at(-1) ?? path;
 
 /**
- * Whether a branch is its checkout's default branch: the target's branch,
- * or `main` or `master` when the checkout knows no target.
- */
-function onDefault(workspace: WorkspaceValue, branch: Branch): boolean {
-  const target = workspace.target?.ref;
-  if (!target) return branch.name === "main" || branch.name === "master";
-  return branch.remote?.ref === target || branch.name === target.slice(target.indexOf("/") + 1);
-}
-
-/**
  * Every branch of a checkout's workspace as rows, with each branch's pull
  * request from the forge facets the server already holds. `listed` leaves
  * out branches with no pull request that are empty (no commits or
@@ -237,7 +228,7 @@ export function workspaceRows(input: {
       ? entries.filter(
           (entry, index) =>
             entry.pr ||
-            (!onDefault(workspace, entry.branch) &&
+            (!isDefaultBranch(workspace, entry.branch.name) &&
               (entry.branch.commits.length > 0 || hasOwnEdits(entry, index))),
         )
       : entries;

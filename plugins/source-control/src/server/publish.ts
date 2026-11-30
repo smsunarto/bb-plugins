@@ -11,8 +11,13 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
-import { findBranch, type Placement, type WorkspaceValue } from "../core/change.ts";
-import { message } from "./host-calls.ts";
+import {
+  describeProblem,
+  findBranch,
+  type Placement,
+  type WorkspaceValue,
+} from "../core/change.ts";
+import { message, type HostCalls } from "./host-calls.ts";
 import { fenced, quote } from "./review-start.ts";
 import { isNotFound } from "./placement.ts";
 import type { Store } from "./store.ts";
@@ -56,7 +61,45 @@ git remote`),
   });
 }
 
-export function createPublish(deps: { bb: BbPluginApi; store: Store }) {
+/**
+ * Before an agent publishes a branch (Create PR, Ship it, Ship all), the
+ * checkout's host points an upstream naming another branch at the branch's
+ * own name on its push remote, so the `but pr new` or `git push` the agent
+ * runs never publishes it onto another branch's name. It writes only
+ * config, so a head that moved since the last read does not stop it. Null
+ * when it is ready, else why not.
+ */
+export function createTrackOwnName(deps: {
+  store: Store;
+  host: Pick<HostCalls, "vcsAction">;
+  actionDeadlineMs: number;
+}) {
+  return async function track(placement: Placement, branch: string): Promise<string | null> {
+    const readAs = deps.store.readAs(placement.hostId, placement.path);
+    try {
+      const result = await deps.host.vcsAction(
+        placement.hostId,
+        {
+          path: placement.path,
+          readAs,
+          action: { kind: "track", branch },
+          expected: { head: null, target: null },
+        },
+        { signal: AbortSignal.timeout(deps.actionDeadlineMs), timeoutMs: deps.actionDeadlineMs },
+      );
+      if (result.status === "done" || result.status === "upToDate") return null;
+      if (result.status === "conflict") return result.detail;
+      if (result.status === "failed") return describeProblem(result.problem);
+      return `bb could not prepare ${branch} for publishing on ${placement.hostName}.`;
+    } catch (error) {
+      return `bb could not prepare ${branch} for publishing on ${placement.hostName}: ${message(error)}`;
+    }
+  };
+}
+
+export type TrackOwnName = ReturnType<typeof createTrackOwnName>;
+
+export function createPublish(deps: { bb: BbPluginApi; store: Store; track: TrackOwnName }) {
   const { bb, store } = deps;
   /** Requests for one checkout take turns: their records share one KV entry. */
   const claims = new Map<string, Promise<PublishResult>>();
@@ -159,6 +202,8 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store }) {
               (request) => request.branch === branch && request.running,
             );
             if (running) return { ok: true, threadId: running.threadId };
+            const refused = await deps.track(placement, branch);
+            if (refused !== null) return { ok: false, message: refused };
             return { ok: true, threadId: await spawn(threadId, placement, workspace, branch) };
           } catch (error) {
             return { ok: false, message: message(error) };

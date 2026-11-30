@@ -729,7 +729,7 @@ async function start(world: World, options: { hostDeadlineMs?: number } = {}) {
     next.runService("activation");
     return next;
   };
-  return { harness, read, checkout, hostCalls, invalidations, restart };
+  return { bb, harness, read, checkout, hostCalls, invalidations, restart };
 }
 
 function twoHosts(): World {
@@ -787,26 +787,53 @@ describe("identity", () => {
     expect(b2.forge.read?.value).toEqual(pr);
   });
 
-  test("a branch tracking a differently named remote branch is the remote branch's Change", async () => {
+  test("a branch is its own name's Change: an upstream naming another branch, or its pull request, never matches (BBP-198)", async () => {
     const world = twoHosts();
-    const renamed = branch({
-      name: "route",
-      remote: { ref: "origin/scott/route-gh", name: "scott/route-gh" },
-    });
+    // A read from before the host kept to its own name: cut from origin/main, upstream origin/main.
+    const cut = branch({ name: "route", remote: { ref: "origin/main", name: "main" } });
     world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
       checkedOut: "route",
-      stacks: [{ key: "route", branches: [renamed], assigned: [] }],
+      stacks: [{ key: "route", branches: [cut], assigned: [] }],
     });
-    world.pullRequests["scott/route-gh"] = [PR];
+    // `main` into a release branch, merged long ago.
+    world.pullRequests["main"] = [
+      { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
+    ];
     const { harness, checkout } = await start(world);
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
-    const [a, b] = [await checkout("thread-a"), await checkout("thread-b")];
+    const a = await checkout("thread-a");
     expect(a.branch).toBe("route");
-    expect(a.key).toBe("gh:smsunarto/bb-plugins:smsunarto:scott/route-gh");
-    expect(a.key).toBe(b.key);
-    expect(a.forge.read?.value).toMatchObject({ number: 482 });
-    expect(world.ghCalls).not.toContain("route");
+    expect(a.key).toBe("gh:smsunarto/bb-plugins:smsunarto:route");
+    expect(a.forge.read?.value).toBeNull();
+    expect(world.ghCalls).not.toContain("main");
+  });
+
+  test("a thread on its repository's own default branch reads no pull request; a fork's default branch keeps its own (BBP-198)", async () => {
+    const world = twoHosts();
+    const main = branch({ name: "main", remote: { ref: "origin/main", name: "main" } });
+    world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+      checkedOut: "main",
+      stacks: [{ key: "main", branches: [main], assigned: [] }],
+    });
+    world.hosts["host-b"]!.workspace = workspace("/home/scott/bb-plugins", {
+      checkedOut: "main",
+      github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "contributor" },
+      stacks: [{ key: "main", branches: [main], assigned: [] }],
+    });
+    world.pullRequests["main"] = [
+      { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
+      { ...PR, number: 300, headRefName: "main", headRepositoryOwner: { login: "contributor" } },
+    ];
+    const { harness, checkout } = await start(world);
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const own = await checkout("thread-a");
+    expect(own.key).toMatch(/^local:host-a:/);
+    expect(own.forge.read).toBeNull();
+    expect(world.ghCalls).not.toContain("main");
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+    const fork = await checkout("thread-b");
+    expect(fork.key).toBe("gh:smsunarto/bb-plugins:contributor:main");
+    expect(fork.forge.read?.value).toMatchObject({ number: 300 });
   });
 
   test("a GitButler thread with one applied branch takes it", async () => {
@@ -1579,6 +1606,34 @@ describe("a thread whose worktree is gone", () => {
         >
       )["thread-c"],
     ).toMatchObject({ state: "none" });
+  });
+
+  test("one recorded on its repository's default branch never takes a pull request from it (BBP-198)", async () => {
+    const world = twoHosts();
+    world.pullRequests["main"] = [
+      { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
+    ];
+    world.projects = [
+      { id: "proj-1", gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git" },
+    ];
+    world.threads["thread-c"] = {
+      hostId: "host-a",
+      path: "/Users/scott/gone",
+      removed: true,
+      branchName: "main",
+    };
+    const { harness } = await start(world);
+    // Someone opened #299's link, so its read is stored under main's key.
+    const main = "gh:smsunarto/bb-plugins:smsunarto:main";
+    await harness.behavior.callRpc("changeDetail", { keys: [main], prNumber: 299 });
+    expect(
+      JSON.stringify(await harness.behavior.callRpc("changeDetail", { keys: [main] })),
+    ).toContain("gitops");
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+    const reads = world.ghCalls.length;
+    expect(await status(harness, "thread-c")).toEqual({ state: "none" });
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+    expect(world.ghCalls.length).toBe(reads);
   });
 
   test.each([false, true])(
@@ -4194,6 +4249,20 @@ describe("ask agent", () => {
   });
 });
 
+/** The checkouts and branches the server had the host point at their own names before an agent published. */
+function tracked(calls: readonly { input: unknown }[]): { path: string; branch: string }[] {
+  return calls.flatMap(({ input }) => {
+    const { path, action, expected } = input as {
+      path: string;
+      action: { kind: string; branch: string };
+      expected: { head: string | null };
+    };
+    // Config only: no head is ever pinned.
+    expect(expected.head).toBeNull();
+    return action.kind === "track" ? [{ path, branch: action.branch }] : [];
+  });
+}
+
 describe("create PR", () => {
   test("Create PR starts one visible child with the checkout's own prompt, pinned to the head seen", async () => {
     const world = twoHosts();
@@ -4261,6 +4330,28 @@ describe("create PR", () => {
       head,
     });
     expect(world.spawned![1]!.prompt).toContain("but pr new 'scott/route-gh' -F <file>");
+  });
+
+  test("Create PR first has the host point the branch at its own name, and a refusal starts nothing (BBP-198)", async () => {
+    const world = twoHosts();
+    const { harness, hostCalls } = await start(world);
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const input = { threadId: "thread-a", branch: "scott/route-gh", head: branch().head! };
+    const refusal =
+      "main is origin's default branch, and Source Control publishes work only on a branch of its own.";
+    world.hosts["host-a"]!.action = { status: "conflict", detail: refusal };
+    expect(await harness.behavior.callRpc("createPullRequest", input)).toEqual({
+      ok: false,
+      message: refusal,
+    });
+    expect(world.spawned ?? []).toHaveLength(0);
+    world.hosts["host-a"]!.action = { status: "done" };
+    expect(await harness.behavior.callRpc("createPullRequest", input)).toMatchObject({ ok: true });
+    expect(world.spawned).toHaveLength(1);
+    expect(tracked(hostCalls("vcsAction"))).toContainEqual({
+      path: "/Users/scott/bb-plugins",
+      branch: "scott/route-gh",
+    });
   });
 
   test("a stopped child no longer counts, so Create PR starts a new one", async () => {
@@ -4725,4 +4816,287 @@ describe("refresh, signal, and idle efficiency", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(eventListCalls).toBe(0);
   });
+});
+
+test("a pull request from the repository's default branch never becomes a checkout's card (BBP-198)", async () => {
+  const path = "/Users/scott/git/dotfiles";
+  const world = twoHosts();
+  const main = branch({
+    name: "main",
+    head: "abc123",
+    remote: { ref: "origin/main", name: "main" },
+    status: "ahead",
+    push: "push",
+    ahead: 1,
+  });
+  world.hosts["host-a"]!.checkouts = {
+    [path]: workspace(path, {
+      checkedOut: "main",
+      github: { repo: { owner: "smsunarto", name: "dotfiles" }, headOwner: "smsunarto" },
+      uncommitted: [],
+      stacks: [{ key: "main", branches: [main], assigned: [] }],
+      target: { ref: "origin/main", head: "def4567", behind: 0, base: null, lastFetched: null },
+    }),
+  };
+  // `main` into a release branch: its head is `main`, merged long ago.
+  world.pullRequests["main"] = [
+    { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
+  ];
+  vi.useFakeTimers();
+  const { harness } = await start(world);
+  const key = checkoutWorkKey({ threadId: "thread-a", path, branch: "main" });
+  const stop = harness.behavior.experimental_watchRpc("workAtCheckout", { key });
+  await vi.advanceTimersByTimeAsync(1_000);
+  const shown = ((await harness.behavior.callRpc("workAtCheckout", { keys: [key] })) as any)[key];
+  expect(shown).toMatchObject({ reviewable: false, row: { state: "checkout", branch: "main" } });
+  expect(shown.row.key).toMatch(/^local:host-a:/);
+  expect(shown.row.forge.read).toBeNull();
+  const detail = await harness.behavior.callRpc("changeDetail", { keys: [shown.row.key] });
+  expect(JSON.stringify(detail)).not.toContain("gitops");
+  stop();
+});
+
+test("a card naming a branch cut from main shows that branch, never main's pull request (BBP-198)", async () => {
+  const path = "/Users/scott/git/monorepo-simplify";
+  const world = twoHosts();
+  // As the host read it before keeping to its own name: upstream origin/main.
+  const cut = branch({
+    name: "simplify/audit",
+    head: "3359f619",
+    remote: { ref: "origin/main", name: "main" },
+    status: "ahead",
+    push: "push",
+    ahead: 15,
+  });
+  world.hosts["host-a"]!.checkouts = {
+    [path]: workspace(path, {
+      checkedOut: "simplify/audit",
+      github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
+      uncommitted: [],
+      stacks: [{ key: "simplify/audit", branches: [cut], assigned: [] }],
+      target: { ref: "origin/main", head: "def4567", behind: 0, base: null, lastFetched: null },
+    }),
+  };
+  world.pullRequests["main"] = [
+    { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
+  ];
+  vi.useFakeTimers();
+  const { harness } = await start(world);
+  const key = checkoutWorkKey({ threadId: "thread-a", path, branch: "simplify/audit" });
+  const stop = harness.behavior.experimental_watchRpc("workAtCheckout", { key });
+  await vi.advanceTimersByTimeAsync(1_000);
+  const shown = ((await harness.behavior.callRpc("workAtCheckout", { keys: [key] })) as any)[key];
+  expect(shown).toMatchObject({
+    reviewable: false,
+    row: {
+      state: "checkout",
+      branch: "simplify/audit",
+      key: "gh:smsunarto/bb-plugins:smsunarto:simplify/audit",
+    },
+  });
+  expect(shown.row.forge.read?.value ?? null).toBeNull();
+  expect(world.ghCalls).not.toContain("main");
+  stop();
+});
+
+test("Ship it first has the host point the branch at its own name, and a refusal sends nothing (BBP-198)", async () => {
+  const world = twoHosts();
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  world.hosts["host-a"]!.action = {
+    status: "failed",
+    problem: { kind: "failed", site: "studio-mac", detail: "main is origin's default branch." },
+  };
+  const refused = await harness.behavior.callRpc("shipThread", { threadId: "thread-a" });
+  expect(refused).toMatchObject({ ok: false });
+  expect(world.messages?.["thread-a"] ?? []).toHaveLength(0);
+  world.hosts["host-a"]!.action = { status: "upToDate" };
+  expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a" })).toEqual({
+    ok: true,
+  });
+  expect(world.messages!["thread-a"]).toHaveLength(1);
+  expect(tracked(hostCalls("vcsAction"))).toContainEqual({
+    path: "/Users/scott/bb-plugins",
+    branch: "scott/route-gh",
+  });
+});
+
+test("Ship all first has each checkout's branch point at its own name, and one refusal sends nothing (BBP-198)", async () => {
+  const world = twoHosts();
+  delete world.threads["thread-b"];
+  const second = branch({
+    name: "scott/second",
+    head: "beef01",
+    remote: { ref: "origin/scott/second", name: "scott/second" },
+  });
+  world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+    stacks: [
+      { key: "scott/route-gh", branches: [branch()], assigned: [] },
+      { key: "scott/second", branches: [second], assigned: [] },
+    ],
+  });
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  const changes = [
+    { key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: branch().head },
+    { key: "gh:smsunarto/bb-plugins:smsunarto:scott/second", revision: "beef01" },
+  ];
+  world.hosts["host-a"]!.action = { status: "conflict", detail: "Refused." };
+  expect(await harness.behavior.callRpc("shipGroup", { threadId: "thread-a", changes })).toEqual({
+    ok: false,
+    message: "scott/route-gh: Refused.",
+  });
+  expect(world.messages?.["thread-a"] ?? []).toHaveLength(0);
+  world.hosts["host-a"]!.action = { status: "done" };
+  expect(await harness.behavior.callRpc("shipGroup", { threadId: "thread-a", changes })).toEqual({
+    ok: true,
+  });
+  expect(world.messages!["thread-a"]).toHaveLength(1);
+  const branches = tracked(hostCalls("vcsAction")).map((each) => each.branch);
+  expect(new Set(branches)).toEqual(new Set(["scott/route-gh", "scott/second"]));
+});
+
+test("Ship it from a card naming another checkout tracks the branch in that checkout (BBP-198)", async () => {
+  const path = "/Users/scott/git/monorepo-simplify";
+  const world = twoHosts();
+  const cut = branch({
+    name: "simplify/audit",
+    head: "3359f619",
+    remote: null,
+    status: "unpushed",
+    push: "push",
+    ahead: 15,
+  });
+  world.hosts["host-a"]!.checkouts = {
+    [path]: workspace(path, {
+      checkedOut: "simplify/audit",
+      uncommitted: [],
+      stacks: [{ key: "simplify/audit", branches: [cut], assigned: [] }],
+    }),
+  };
+  vi.useFakeTimers();
+  const { harness, hostCalls } = await start(world);
+  const at = checkoutWorkKey({ threadId: "thread-a", path, branch: "simplify/audit" });
+  const stop = harness.behavior.experimental_watchRpc("workAtCheckout", { key: at });
+  await vi.advanceTimersByTimeAsync(1_000);
+  // The card has read its checkout; the host call runs on real time.
+  vi.useRealTimers();
+  expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a", at })).toEqual({
+    ok: true,
+  });
+  expect(tracked(hostCalls("vcsAction"))).toEqual([{ path, branch: "simplify/audit" }]);
+  expect(world.messages!["thread-a"]![0]).toContain('"branch": "simplify/audit"');
+  stop();
+});
+
+test("the public vcsAction refuses `track`, the server's own step, and asks no host (BBP-198)", async () => {
+  const world = twoHosts();
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  const result = await harness.behavior.callRpc("vcsAction", {
+    threadId: "thread-a",
+    action: { kind: "track", branch: "scott/route-gh" },
+    expected: { head: null, target: null },
+  });
+  expect(result).toMatchObject({ status: "failed", problem: { kind: "unavailable" } });
+  expect(hostCalls("vcsAction")).toHaveLength(0);
+});
+
+test("Ship all refuses a branch no listed checkout has, and ships a pull request with none (BBP-198)", async () => {
+  const world = twoHosts();
+  delete world.threads["thread-b"];
+  world.pullRequests["scott/elsewhere"] = [
+    {
+      ...PR,
+      number: 501,
+      headRefName: "scott/elsewhere",
+      url: "https://github.com/smsunarto/bb-plugins/pull/501",
+    },
+  ];
+  const { harness } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  const pr = "gh:smsunarto/bb-plugins:smsunarto:scott/elsewhere";
+  await harness.behavior.callRpc("changeDetail", { keys: [pr], prNumber: 501 });
+  const orphan = "local:host-b:/gone/.git:scott/orphan";
+  expect(
+    await harness.behavior.callRpc("shipGroup", {
+      threadId: "thread-a",
+      changes: [
+        { key: pr, revision: null },
+        { key: orphan, revision: null },
+      ],
+    }),
+  ).toMatchObject({
+    ok: false,
+    message: expect.stringContaining("no checkout bb lists has this branch"),
+  });
+  expect(world.messages?.["thread-a"] ?? []).toHaveLength(0);
+  expect(
+    await harness.behavior.callRpc("shipGroup", {
+      threadId: "thread-a",
+      changes: [
+        { key: pr, revision: null },
+        { key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: null },
+      ],
+    }),
+  ).toEqual({ ok: true });
+  expect(world.messages!["thread-a"]![0]).toContain("only to the remote branch of its own name");
+});
+
+test("Ship it on the repository's default branch is sent: main publishes as main (BBP-198)", async () => {
+  const world = twoHosts();
+  const main = branch({
+    name: "main",
+    status: "ahead",
+    push: "push",
+    ahead: 1,
+    remote: { ref: "origin/main", name: "main" },
+  });
+  world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+    checkedOut: "main",
+    stacks: [{ key: "main", branches: [main], assigned: [] }],
+  });
+  world.hosts["host-a"]!.action = { status: "upToDate" };
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a" })).toEqual({
+    ok: true,
+  });
+  expect(tracked(hostCalls("vcsAction"))).toContainEqual({
+    path: "/Users/scott/bb-plugins",
+    branch: "main",
+  });
+  expect(world.messages!["thread-a"]![0]).toContain('"branch": "main"');
+});
+
+test("a thread remembered on its repository's default branch before BBP-198 shows and reads nothing from it", async () => {
+  const world = twoHosts();
+  world.pullRequests["main"] = [
+    { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
+  ];
+  world.threads["thread-c"] = {
+    hostId: "host-a",
+    path: "/Users/scott/gone",
+    removed: true,
+    branchName: "scott/route-gh",
+  };
+  const { bb, harness } = await start(world);
+  const main = "gh:smsunarto/bb-plugins:smsunarto:main";
+  // #299's read is stored under main's key, and an old forge read remembered the thread there.
+  await harness.behavior.callRpc("changeDetail", { keys: [main], prNumber: 299 });
+  bb.storage
+    .database()
+    .prepare(
+      "INSERT INTO thread_change (thread_id, change_key, host_id, host_name, inferred) VALUES (?, ?, ?, ?, 0)",
+    )
+    .run("thread-c", main, "host-a", "studio-mac");
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  const reads = world.ghCalls.length;
+  const status = async () =>
+    ((await harness.behavior.callRpc("statusForThread", { keys: ["thread-c"] })) as any)[
+      "thread-c"
+    ];
+  expect(await status()).toEqual({ state: "none" });
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  expect(world.ghCalls.length).toBe(reads);
 });
