@@ -773,6 +773,21 @@ function filterShelves(shelves: readonly RepoShelf[], needle: string): readonly 
  * own list, so the footer ends the column at the screen's edge instead of floating above the
  * home indicator's strip that bb Monokai pads the column's end with.
  */
+/**
+ * The list's own scroll, and the bottom inset nothing below it keeps clear
+ * when no sources footer does.
+ */
+function scrollAreaClass(phone: boolean, drawer: boolean, footer: boolean): string {
+  return cx(
+    "min-h-0 flex-1",
+    (phone || drawer) && "overflow-y-auto overscroll-contain",
+    phone &&
+      !footer &&
+      "pb-[max(0.75rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]",
+    drawer && !footer && "pb-[var(--sidebar-list-bottom-inset,0px)]",
+  );
+}
+
 export function ChangesList({
   subPath,
   variant,
@@ -869,17 +884,7 @@ export function ChangesList({
       {/* bb's sidebar scrolls this list; on a phone page, and in a phone drawer that the nav
           fills, nothing above it does, so it scrolls itself. The window follows `list`'s nearest
           scrolling ancestor, so the ref sits inside. */}
-      <div
-        data-testid="sc-nav-scroll"
-        className={cx(
-          "min-h-0 flex-1",
-          (phone || drawer) && "overflow-y-auto overscroll-contain",
-          phone &&
-            !footer &&
-            "pb-[max(0.75rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]",
-          drawer && !footer && "pb-[var(--sidebar-list-bottom-inset,0px)]",
-        )}
-      >
+      <div data-testid="sc-nav-scroll" className={scrollAreaClass(phone, drawer, footer)}>
         <div ref={setList} className="pb-2">
           {body}
         </div>

@@ -981,6 +981,47 @@ export function DiffColumn({
   );
 }
 
+/** On a narrow page, with no tree: a menu of the files that scrolls to the one picked. */
+function FileJump({
+  files,
+  current,
+  onPick,
+}: {
+  files: readonly ChangeFile[];
+  current: string | null;
+  onPick: (path: string) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            size="sm"
+            variant="outline"
+            data-testid="sc-mobile-file-jump"
+            className="max-w-full gap-2 text-xs font-medium"
+          >
+            <span className="truncate">{current ? current : "Jump to file"}</span>
+            <span className="shrink-0 text-muted-foreground">({files.length})</span>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="max-h-80 w-80 overflow-y-auto">
+          {files.map((file) => (
+            <DropdownMenuItem
+              key={file.path}
+              onSelect={() => onPick(file.path)}
+              className="flex items-center justify-between gap-2"
+            >
+              <span className="min-w-0 flex-1 truncate font-mono text-xs">{file.path}</span>
+              <FileStatus kind={file.kind} />
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
 export function FilesView({
   changeKey,
   revision,
@@ -1098,35 +1139,7 @@ export function FilesView({
           <div className="flex min-w-0 flex-col gap-4 px-4 py-4 @3xl:px-6">
             {lead}
             {!showTree && files && files.length > 1 ? (
-              <div className="flex items-center justify-between gap-2">
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      data-testid="sc-mobile-file-jump"
-                      className="max-w-full gap-2 text-xs font-medium"
-                    >
-                      <span className="truncate">{current ? current : "Jump to file"}</span>
-                      <span className="shrink-0 text-muted-foreground">({files.length})</span>
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="max-h-80 w-80 overflow-y-auto">
-                    {files.map((file) => (
-                      <DropdownMenuItem
-                        key={file.path}
-                        onSelect={() => pick(file.path)}
-                        className="flex items-center justify-between gap-2"
-                      >
-                        <span className="min-w-0 flex-1 truncate font-mono text-xs">
-                          {file.path}
-                        </span>
-                        <FileStatus kind={file.kind} />
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
+              <FileJump files={files} current={current} onPick={pick} />
             ) : null}
             <ViewerContext.Provider value={viewer}>{cards}</ViewerContext.Provider>
           </div>
