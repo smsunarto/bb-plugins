@@ -70,15 +70,7 @@ export function sessionIsOpen(session: BrowserSession, now: number): boolean {
   return session.state === "ready" && session.expiresAt > now;
 }
 
-export type LinkCheck =
-  | {
-      ok: true;
-      url: string;
-      host: string;
-      /** The registrable domain the host belongs to, which the banner never clips. */
-      site: string;
-    }
-  | { ok: false; reason: string };
+export type LinkCheck = { ok: true; url: string; host: string } | { ok: false; reason: string };
 
 /**
  * Whether `raw` may be a banner link: an absolute `https:` URL, or `http:` on
@@ -104,7 +96,7 @@ export function checkLinkUrl(raw: string): LinkCheck {
   }
   // Normalizing can lengthen it: each non-ASCII character becomes up to 9 escapes.
   if (url.href.length > LINK_URL_MAX) return tooLong;
-  const ok = { ok: true, url: url.href, host: url.host, site: siteOf(url.host) } as const;
+  const ok = { ok: true, url: url.href, host: url.host } as const;
   if (url.protocol === "https:") {
     if (url.hostname === "") return { ok: false, reason: "the URL names no host" };
     // `github.com.` loads the same site as `github.com`, but the banner shows
@@ -123,61 +115,6 @@ export function checkLinkUrl(raw: string): LinkCheck {
     };
   }
   return { ok: false, reason: `${url.protocol.replace(/:$/u, "")}: links are not allowed` };
-}
-
-/**
- * Two-label public suffixes, so the registrable domain under them takes three
- * labels: country second levels, and shared hosting where every customer
- * gets a subdomain (`evil.github.io` is not GitHub's). Not the full Public
- * Suffix List, which is too heavy for every client's bundle; a host this
- * misses still shows in full whenever the button has room.
- */
-const TWO_LABEL_SUFFIXES: ReadonlySet<string> = new Set([
-  "amazonaws.com",
-  "appspot.com",
-  "azurewebsites.net",
-  "blogspot.com",
-  "cloudfront.net",
-  "firebaseapp.com",
-  "fly.dev",
-  "github.io",
-  "gitlab.io",
-  "glitch.me",
-  "herokuapp.com",
-  "netlify.app",
-  "ngrok-free.app",
-  "ngrok.io",
-  "onrender.com",
-  "pages.dev",
-  "railway.app",
-  "vercel.app",
-  "web.app",
-  "workers.dev",
-]);
-/** Second-level labels under a two-letter country code, as in `co.uk` or `com.au`. */
-const COUNTRY_SECOND_LEVEL = /^(?:ac|co|com|edu|go|gov|ne|net|or|org)$/u;
-
-/**
- * The registrable domain of a URL `host` (port kept): `linear.app` for
- * `accounts.linear.app`, `example.co.uk` for `www.example.co.uk`,
- * `evil.github.io` for `a.evil.github.io`. An IP address, a bracketed IPv6
- * host or a single label is its own site.
- */
-export function siteOf(host: string): string {
-  const match = /^(.*?)(:\d+)?$/u.exec(host);
-  const name = match?.[1] ?? host;
-  const port = match?.[2] ?? "";
-  if (name.startsWith("[") || /^[\d.]+$/u.test(name)) return host;
-  const labels = name.split(".");
-  if (labels.length <= 2) return host;
-  const top = labels.at(-1) as string;
-  const second = labels.at(-2) as string;
-  const suffixLabels =
-    TWO_LABEL_SUFFIXES.has(`${second}.${top}`) ||
-    (top.length === 2 && COUNTRY_SECOND_LEVEL.test(second))
-      ? 2
-      : 1;
-  return `${labels.slice(-(suffixLabels + 1)).join(".")}${port}`;
 }
 
 export type LabelCheck = { ok: true; label: string } | { ok: false; reason: string };

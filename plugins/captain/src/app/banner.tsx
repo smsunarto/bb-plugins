@@ -147,8 +147,6 @@ export type Action = {
   direct?: boolean;
   /** The host a direct link opens, shown on its button. */
   host?: string;
-  /** The registrable domain of `host`, which its button never clips. */
-  site?: string;
   /** A leading icon for a direct action. */
   icon?: string;
   /** Shown but not clickable, such as a request already sent. */
@@ -1134,7 +1132,7 @@ function QueueAskFooter({
               action={action}
               index={index}
               bannerKind={model.kind}
-              className="max-sm:col-span-full"
+              className={action.direct ? DIRECT_OWN_ROW : "max-sm:col-span-full"}
             />
           ))}
         />
@@ -1954,35 +1952,23 @@ function DirectIcon({ name }: { name: string | undefined }) {
   );
 }
 
-/** Truncates at the start, keeping a host's end in view. */
-const CLIP_FROM_LEFT = "min-w-0 truncate [direction:rtl]";
-
 /**
  * The host a link opens, on its button, so the destination is never hidden
- * behind a label. Everything clips from the left, so the end of the host, its
- * TLD included, always shows: any subdomain in front of the registrable
- * domain clips first (`linear.app.evil.com` cannot pass for `linear.app`),
- * then the domain itself. The chip takes at most 60% of the button.
+ * behind a label. It clips from the left, so the end of the host, its TLD
+ * included, always shows: the subdomains in front of the registrable domain
+ * go first (`linear.app.evil.com` cannot pass for `linear.app`), then the
+ * domain itself. The chip takes at most 60% of the button; the full host is
+ * its title.
  */
-function LinkHost({ host, site }: { host: string | undefined; site: string | undefined }) {
+function LinkHost({ host }: { host: string | undefined }) {
   if (host === undefined) return null;
-  const domain = site !== undefined && host.endsWith(site) ? site : host;
-  const prefix = host.slice(0, host.length - domain.length);
   return (
     <span
       data-captain-link-host=""
-      dir="ltr"
       title={host}
-      className="flex max-w-[60%] min-w-0 shrink font-normal whitespace-nowrap opacity-70"
+      className="max-w-[60%] min-w-0 shrink truncate font-normal whitespace-nowrap opacity-70 [direction:rtl]"
     >
-      {prefix === "" ? null : (
-        <span className={cn(CLIP_FROM_LEFT, "shrink-[1000]")}>
-          <bdi dir="ltr">{prefix}</bdi>
-        </span>
-      )}
-      <span data-captain-link-site="" className={cn(CLIP_FROM_LEFT, "shrink")}>
-        <bdi dir="ltr">{domain}</bdi>
-      </span>
+      <bdi dir="ltr">{host}</bdi>
     </span>
   );
 }
@@ -2063,7 +2049,7 @@ export function ActionButton({
       >
         {action.label}
       </span>
-      <LinkHost host={action.host} site={action.site} />
+      <LinkHost host={action.host} />
       {action.recommended ? (
         <span
           className={bannerKind ? "sr-only" : "shrink-0 font-normal whitespace-nowrap opacity-70"}

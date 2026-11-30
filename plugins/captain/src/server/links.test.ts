@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { checkLinkLabel, checkLinkUrl, siteOf } from "../contract/link.ts";
+import { checkLinkLabel, checkLinkUrl } from "../contract/link.ts";
 import type { QueueItem } from "../contract/queue.ts";
 import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 import { DEFAULT_LINK_LABEL, parseLink } from "./links.ts";
@@ -51,42 +51,18 @@ const access = (...extra: string[]) => [
 
 describe("a banner link's URL", () => {
   test.each([
-    ["https://linear.app/login", "https://linear.app/login", "linear.app", "linear.app"],
-    ["  https://expo.dev/login?next=/  ", "https://expo.dev/login?next=/", "expo.dev", "expo.dev"],
-    [
-      "http://localhost:5173/auth",
-      "http://localhost:5173/auth",
-      "localhost:5173",
-      "localhost:5173",
-    ],
-    ["http://127.0.0.1:8080/", "http://127.0.0.1:8080/", "127.0.0.1:8080", "127.0.0.1:8080"],
-    [
-      "https://bücher.example/",
-      "https://xn--bcher-kva.example/",
-      "xn--bcher-kva.example",
-      "xn--bcher-kva.example",
-    ],
+    ["https://linear.app/login", "https://linear.app/login", "linear.app"],
+    ["  https://expo.dev/login?next=/  ", "https://expo.dev/login?next=/", "expo.dev"],
+    ["http://localhost:5173/auth", "http://localhost:5173/auth", "localhost:5173"],
+    ["http://127.0.0.1:8080/", "http://127.0.0.1:8080/", "127.0.0.1:8080"],
+    ["https://bücher.example/", "https://xn--bcher-kva.example/", "xn--bcher-kva.example"],
     [
       "https://accounts.linear.app/login",
       "https://accounts.linear.app/login",
       "accounts.linear.app",
-      "linear.app",
     ],
-  ])("%s is allowed, normalized", (raw, url, host, site) => {
-    expect(checkLinkUrl(raw)).toEqual({ ok: true, url, host, site });
-  });
-
-  test.each([
-    ["linear.app.accounts-signin.verify.example-evil.com", "example-evil.com"],
-    ["www.example.co.uk", "example.co.uk"],
-    ["a.evil.github.io", "evil.github.io"],
-    ["preview-123.my-app.vercel.app", "my-app.vercel.app"],
-    ["app.example.com:8443", "example.com:8443"],
-    ["127.0.0.1:3000", "127.0.0.1:3000"],
-    ["[::1]:3000", "[::1]:3000"],
-    ["localhost:5173", "localhost:5173"],
-  ])("the registrable domain of %s is %s", (host, site) => {
-    expect(siteOf(host)).toBe(site);
+  ])("%s is allowed, normalized", (raw, url, host) => {
+    expect(checkLinkUrl(raw)).toEqual({ ok: true, url, host });
   });
 
   test.each([

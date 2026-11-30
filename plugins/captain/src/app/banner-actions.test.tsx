@@ -618,7 +618,7 @@ test("a link labelled like an answer still renders both buttons, with distinct k
   expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
 });
 
-test("a long look-alike host clips from the left, its subdomains first, so its end always shows", async () => {
+test("a long look-alike host clips from the left, so its end and TLD always show", async () => {
   const ask = {
     ...signIn,
     link: {
@@ -628,17 +628,13 @@ test("a long look-alike host clips from the left, its subdomains first, so its e
   } as QueueItem;
   const { slot } = render({ asks: [ask] });
   await slot.findByTestId("captain-needs-you");
-  const chip = document.querySelector("[data-captain-link-host]")!;
-  const [prefix, domain] = [...chip.children] as HTMLElement[];
-  expect(domain?.textContent).toBe("example-evil.com");
-  expect(prefix?.textContent).toBe("linear.app.accounts-signin.verify.");
-  // Both clip at their start; the prefix gives way first, the domain only then.
-  for (const part of [prefix, domain]) {
-    expect(part?.className).toContain("[direction:rtl]");
-    expect(part?.className).toContain("truncate");
-    expect(part?.className).not.toContain("shrink-0");
-  }
-  expect(prefix?.className).toContain("shrink-[1000]");
+  const chip = document.querySelector<HTMLElement>("[data-captain-link-host]")!;
+  // One run of text: clipping at its start drops the subdomains before the domain.
+  expect(chip.textContent).toBe("linear.app.accounts-signin.verify.example-evil.com");
+  expect(chip.children).toHaveLength(1);
+  expect(chip.className).toContain("[direction:rtl]");
+  expect(chip.className).toContain("truncate");
+  expect(chip.className).not.toContain("shrink-0");
   expect(chip.className).toContain("max-w-[60%]");
   expect(chip.getAttribute("title")).toBe("linear.app.accounts-signin.verify.example-evil.com");
 });

@@ -113,7 +113,11 @@ export function NoteFooter({
   return (
     <div
       data-captain-answer-row=""
-      className="col-start-2 flex min-w-0 items-center gap-1.5 max-sm:col-span-2 max-sm:col-start-1 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
+      className={cn(
+        "col-start-2 flex min-w-0 items-center gap-1.5 max-sm:col-span-2 max-sm:col-start-1 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1",
+        // A link or browser button takes its own row in a narrow pane; Dismiss wraps below it.
+        leading !== undefined && leading.length > 0 && "sm:@max-2xl:flex-wrap",
+      )}
     >
       {leading !== undefined && leading.length > 0 ? leading : null}
       <CompactButton

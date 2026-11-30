@@ -40,8 +40,6 @@ export type DirectAction = {
   direct: true;
   /** The host a link opens, shown on its button so the destination is never hidden. */
   host?: string;
-  /** The registrable domain of `host`, which the button never clips. */
-  site?: string;
   /** `ExternalLink`, `Globe`, `Lock`… */
   icon: string;
   tooltip: string;
@@ -510,7 +508,6 @@ function linkAction(link: ItemLink, ctx: DirectContext): DirectAction | null {
     primary: true,
     direct: true,
     host: check.host,
-    site: check.site,
     icon: link.bbBrowser ? "Globe" : "ExternalLink",
     tooltip: `Opens ${check.host}${where} (O)`,
     run: () => openLink(link, ctx.navigate),
