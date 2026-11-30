@@ -61,13 +61,14 @@
   font-size: 12px;
   color: var(--muted-foreground);
 }
-/* A finger needs a 36px target, and iOS zooms into a field under 16px. */
+/* A finger needs a 44px target, and iOS zooms into a field under 16px. */
 @media (max-width: 767px) and (pointer: coarse) {
   .bb-markdown-editor-toolbar button {
-    min-height: 2.25rem;
+    min-height: 2.75rem;
     padding-inline: 0.75rem;
   }
-  .bb-markdown-editor-source {
+  .bb-markdown-editor-source,
+  .bb-markdown-editor-surface .tiptap {
     font-size: 16px;
   }
 }

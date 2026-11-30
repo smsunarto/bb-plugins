@@ -38,6 +38,7 @@ function resetDrawerKeyboardStyles(drawerElement: HTMLElement | null): void {
   drawerElement.style.height = "";
   drawerElement.style.bottom = "";
   drawerElement.style.removeProperty(DRAWER_KEYBOARD_INSET_PROPERTY);
+  delete drawerElement.dataset.keyboardOpen;
 }
 
 export function measureDrawerKeyboardOverlap({
@@ -79,10 +80,12 @@ function useDrawerKeyboardInset(
       if (overlap === 0) {
         panel.style.bottom = "";
         panel.style.removeProperty(DRAWER_KEYBOARD_INSET_PROPERTY);
+        delete panel.dataset.keyboardOpen;
         return;
       }
       panel.style.bottom = `${overlap}px`;
       panel.style.setProperty(DRAWER_KEYBOARD_INSET_PROPERTY, `${overlap}px`);
+      panel.dataset.keyboardOpen = "true";
     };
     const scheduleUpdate = () => {
       if (animationFrame !== null) {
@@ -806,7 +809,7 @@ export function PersistentResponsiveDrawerShell({
         role="dialog"
         tabIndex={-1}
         className={cn(
-          "fixed inset-x-0 bottom-0 z-50 mt-24 flex max-h-[calc(92dvh-var(--bb-drawer-keyboard-inset,0px))] flex-col rounded-t-xl border bg-background pb-[var(--bb-safe-area-bottom,env(safe-area-inset-bottom))] outline-none",
+          "fixed inset-x-0 bottom-0 z-50 mt-24 flex max-h-[calc(92dvh-env(safe-area-inset-top,0px)-var(--bb-drawer-keyboard-inset,0px))] flex-col rounded-t-xl border bg-background pb-[var(--bb-safe-area-bottom,env(safe-area-inset-bottom))] data-[keyboard-open=true]:pb-0 outline-none",
           contentClassName,
         )}
         style={{
@@ -822,7 +825,7 @@ export function PersistentResponsiveDrawerShell({
       >
         <div
           data-persistent-drawer-handle=""
-          className="mx-auto flex h-8 w-16 shrink-0 touch-none cursor-grab items-center justify-center active:cursor-grabbing"
+          className="mx-auto flex h-11 w-full shrink-0 touch-none cursor-grab items-center justify-center active:cursor-grabbing"
           onPointerDown={handleDragStart}
           onPointerMove={handleDragMove}
           onPointerUp={(event) => finishDrag(event, false)}

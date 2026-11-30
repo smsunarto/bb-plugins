@@ -4,7 +4,7 @@ import { mountPanelDepth } from "../app/panel-depth.ts";
 
 installDom();
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
-const WIDTH = window.innerWidth * 0.9;
+const WIDTH = window.innerWidth * 0.86;
 
 let inset: HTMLElement;
 let controller: AbortController;

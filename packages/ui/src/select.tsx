@@ -192,7 +192,7 @@ const SelectTrigger = React.forwardRef<
     <SelectPrimitive.Trigger
       ref={anchorRef}
       className={cn(
-        `${styles["hit"]} flex h-9 w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-md border border-input bg-transparent py-2 pr-2 pl-2.5 text-sm shadow-xs ${CONTROL_HOVER_TRANSITION} placeholder:text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1`,
+        `${styles["hit"]} flex h-9 w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-md border border-input bg-transparent py-2 pr-2 pl-2.5 text-sm shadow-xs ${CONTROL_HOVER_TRANSITION} placeholder:text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 max-md:pointer-coarse:min-h-11 [&>span]:line-clamp-1`,
         className,
       )}
       {...props}

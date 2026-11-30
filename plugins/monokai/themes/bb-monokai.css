@@ -1300,21 +1300,23 @@
  * where the rounded corners would show it. */
 @media (max-width: 767px) {
   .dark [data-testid="secondary-panel-shelf"] {
-    width: 90vw !important;
+    width: 86vw !important;
     border-left-width: 0;
     z-index: 0 !important;
   }
 
   .dark [data-sidebar="inset"][data-panel-shelf="full"] {
-    translate: -90vw;
+    translate: -86vw;
   }
 }
 
 /* bb pads the compact right panel's bottom by the home indicator's safe area,
  * so every tab ended in a hard cut above it. Run tab content to the screen's
- * bottom edge, under the indicator. */
+ * bottom edge, under the indicator, while exposing the safe area inset as a
+ * token for sticky panel footers and scroll padding. */
 .dark [data-testid="secondary-panel-shelf"] {
   padding-bottom: 0;
+  --bb-panel-bottom-inset: env(safe-area-inset-bottom, 0px);
 }
 
 .dark [data-sidebar="inset"][data-monokai-panel-depth] {
@@ -1577,15 +1579,11 @@
 }
 
 @media (max-width: 767px) {
-  /* Center the new-thread composer in the page, as Capy's home does, with the
-   * column's bottom padding lifting it a tenth of the viewport above center.
-   * Current home wraps it in root-compose-compact-composer; older layouts put
-   * the prompt shell directly inside the column's child. Move that outer
-   * wrapper so additional composer wrappers do not break the alignment.
-   * Homepage sections stay above it. */
+  /* Anchor the mobile new-thread composer in the bottom thumb zone above the
+   * safe area so typing and picking a model stay within one-handed reach. */
   #root-compose-main-panel .\@container\/page > .mx-auto.flex-col {
     min-height: 100%;
-    padding-bottom: calc(0.5rem + 10dvh);
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
   }
 
   #root-compose-main-panel [data-testid="root-compose-compact-composer"],
@@ -1595,7 +1593,7 @@
     > [data-promptbox-shell] {
     order: 1;
     margin-top: auto;
-    margin-bottom: auto;
+    margin-bottom: 0;
   }
 }
 
@@ -2948,6 +2946,35 @@ diffs-container {
 
   /* bb still declares bottom-position data attributes. Reverse Sonner's stack
    * direction without replacing its animation, dismissal, or button handlers. */
+  .dark [data-sonner-toast] {
+    top: 0;
+    bottom: auto;
+    width: 100%;
+    --lift: 1;
+    --lift-amount: var(--gap);
+  }
+
+  .dark [data-sonner-toast][data-mounted="false"] {
+    --y: translateY(-100%);
+  }
+}
+
+/* On phones, float Sonner toasts below the Dynamic Island / status bar so
+ * Archive Undo and error notifications never collide with the bottom composer
+ * or open virtual keyboard. */
+@media (max-width: 767px) {
+  .dark [data-sonner-toaster] {
+    top: calc(env(safe-area-inset-top, 0px) + 8px) !important;
+    right: auto !important;
+    bottom: auto !important;
+    left: 50% !important;
+    width: min(384px, calc(100vw - 24px)) !important;
+    transform: translateX(-50%) !important;
+    --normal-bg: var(--popover);
+    --normal-text: var(--popover-foreground);
+    --normal-border: var(--border);
+  }
+
   .dark [data-sonner-toast] {
     top: 0;
     bottom: auto;

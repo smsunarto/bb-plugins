@@ -114,3 +114,27 @@
 [data-monokai-filename-overflow] {
   mask-image: linear-gradient(to right, transparent, black 16px);
 }
+
+@media (max-width: 767px) and (pointer: coarse) {
+  .dark[data-monokai-diff-headers] [data-monokai-diff-panel] [data-monokai-diff-shell] {
+    min-height: 48px;
+  }
+
+  [data-monokai-diff-headers] [data-monokai-diff-header] {
+    padding-right: 48px;
+  }
+
+  [data-monokai-diff-headers] [data-monokai-diff-header] button[aria-label^="Copy path for "],
+  [data-monokai-diff-headers]
+    :is(
+      [id^="thread-detail-secondary-panel"]:not(#thread-detail-secondary-panel-handle),
+      [data-testid="secondary-panel-shelf"]
+    )
+    .bg-background
+    > .flex
+    > span
+    > button[aria-expanded] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

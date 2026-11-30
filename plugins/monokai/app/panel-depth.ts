@@ -39,8 +39,8 @@ const WASH = "data-monokai-panel-wash";
 const NO_SIDEBAR_SWIPE = "data-no-sidebar-swipe";
 /** bb's own horizontal swipe threshold for panel tabs. */
 const SWIPE_MIN_PX = 30;
-/** The theme's panel width: 90vw. */
-const panelWidth = (view: Window) => view.innerWidth * 0.9;
+/** The theme's panel width: 86vw (leaving >=55px exposed scrim on 393px phones). */
+const panelWidth = (view: Window) => view.innerWidth * 0.86;
 /** bb's settle is 220ms; this covers a missed transitionend. */
 const SETTLE_FALLBACK_MS = 260;
 
