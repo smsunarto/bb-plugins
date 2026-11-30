@@ -269,85 +269,186 @@ ${buttons}
 </html>`;
 }
 
-/** Changed share of pixels between two shots, and the mean lightness change across them. */
-type Delta = { changed: number; lighter: number };
+/** CSS px of page shot around each control. A press must not paint past the
+ * box, and this ring is where it would show: wider than the 4px a spread tap
+ * highlight or a focus ring reaches, and narrower than the fixture's 8px row
+ * gap and popover padding, so no neighbouring row falls inside it. */
+const PAD = 6;
+const DPR = 3;
 
-async function shoot(page: Page, id: string) {
-  return (await page.locator(`#${id}`).screenshot({ animations: "disabled" })).toString("base64");
+/** A padded page shot of one control, and where its border box sits in it. */
+type Shot = {
+  src: string;
+  /** The border box, in device px of the shot. */
+  box: { left: number; top: number; right: number; bottom: number };
+  /** Device px to skip inside the box: its border, and its rounded corners. */
+  border: number;
+  radius: number;
+};
+
+async function shoot(page: Page, id: string): Promise<Shot> {
+  // The clip is in viewport px, so the control and its ring must be on screen.
+  await page.evaluate(
+    (target) => document.getElementById(target)!.scrollIntoView({ block: "center" }),
+    id,
+  );
+  const box = (await page.locator(`#${id}`).boundingBox())!;
+  const { border, radius } = await page.evaluate((target) => {
+    const style = getComputedStyle(document.getElementById(target)!);
+    return {
+      border: Number.parseFloat(style.borderTopWidth) || 0,
+      radius: Number.parseFloat(style.borderTopLeftRadius) || 0,
+    };
+  }, id);
+  const buffer = await page.screenshot({
+    animations: "disabled",
+    clip: {
+      x: box.x - PAD,
+      y: box.y - PAD,
+      width: box.width + 2 * PAD,
+      height: box.height + 2 * PAD,
+    },
+  });
+  return {
+    src: buffer.toString("base64"),
+    box: {
+      left: PAD * DPR,
+      top: PAD * DPR,
+      right: (PAD + box.width) * DPR,
+      bottom: (PAD + box.height) * DPR,
+    },
+    border: Math.ceil(border * DPR),
+    radius: Math.ceil(radius * DPR),
+  };
 }
 
-/** Decodes two element shots in the page and compares their pixels (sRGB luma, 0-255). */
-function compare(page: Page, after: string, before: string): Promise<Delta> {
+/** Changed share of pixels between two shots, and the mean lightness change across them. */
+type Delta = { changed: number; lighter: number };
+/** What a press paints, split at the border box: inside it, and in the ring of
+ * page around it, where nothing the control paints at rest reaches. */
+type Measure = {
+  inside: { fromRest: Delta; fromHover: Delta };
+  outside: { fromRest: Delta; fromHover: Delta };
+  /** The commonest colour inside the pressed box, away from its edge and corners. */
+  pressGround: [number, number, number];
+  /** The commonest colour in the ring around the pressed box. */
+  pressRing: [number, number, number];
+  /** WCAG contrast between the ground and the furthest ink inside the box,
+   * away from its edge and corners, where the page and any spill can't count. */
+  contrast: { rest: number; press: number };
+};
+
+/** Decodes three shots of one control in the page and measures them (sRGB, 0-255). */
+function measure(page: Page, press: Shot, rest: Shot, hover: Shot): Promise<Measure> {
   return page.evaluate(
-    async ([a, b]) => {
-      const pixels = async (src: string) => {
+    async ([p, r, h]) => {
+      const decode = async (shot: Shot) => {
         const image = new Image();
-        image.src = `data:image/png;base64,${src}`;
+        image.src = `data:image/png;base64,${shot.src}`;
         await image.decode();
         const canvas = new OffscreenCanvas(image.width, image.height);
         const context = canvas.getContext("2d")!;
         context.drawImage(image, 0, 0);
-        return context.getImageData(0, 0, image.width, image.height).data;
+        return context.getImageData(0, 0, image.width, image.height);
       };
-      const [x, y] = await Promise.all([pixels(a), pixels(b)]);
+      const [pi, ri, hi] = await Promise.all([decode(p), decode(r), decode(h)]);
+      const width = Math.min(pi.width, ri.width, hi.width);
+      const height = Math.min(pi.height, ri.height, hi.height);
+      const { box, border, radius } = p;
+      // A device pixel either side of the box edge is antialiased; neither region counts it.
+      const x0 = Math.ceil(box.left) + 1;
+      const y0 = Math.ceil(box.top) + 1;
+      const x1 = Math.floor(box.right) - 1;
+      const y1 = Math.floor(box.bottom) - 1;
+      const inside = (x: number, y: number) => x >= x0 && x < x1 && y >= y0 && y < y1;
+      const outside = (x: number, y: number) =>
+        x < Math.floor(box.left) - 1 ||
+        x >= Math.ceil(box.right) + 1 ||
+        y < Math.floor(box.top) - 1 ||
+        y >= Math.ceil(box.bottom) + 1;
+      // Inside the border and clear of the rounded corners.
+      const core = (x: number, y: number) => {
+        if (x < x0 + border || x >= x1 - border || y < y0 + border || y >= y1 - border) {
+          return false;
+        }
+        const nearX = x < x0 + radius || x >= x1 - radius;
+        const nearY = y < y0 + radius || y >= y1 - radius;
+        return !(nearX && nearY);
+      };
+      const at = (image: ImageData, x: number, y: number) => (y * image.width + x) * 4;
       const luma = (d: Uint8ClampedArray, i: number) =>
         0.2126 * d[i]! + 0.7152 * d[i + 1]! + 0.0722 * d[i + 2]!;
-      let changed = 0;
-      let lighter = 0;
-      for (let i = 0; i < x.length; i += 4) {
-        const step = Math.max(
-          Math.abs(x[i]! - y[i]!),
-          Math.abs(x[i + 1]! - y[i + 1]!),
-          Math.abs(x[i + 2]! - y[i + 2]!),
-        );
-        if (step <= 8) continue;
-        changed++;
-        lighter += luma(x, i) - luma(y, i);
-      }
-      return { changed: changed / (x.length / 4), lighter: changed ? lighter / changed : 0 };
+      const delta = (a: ImageData, b: ImageData, region: (x: number, y: number) => boolean) => {
+        let total = 0;
+        let changed = 0;
+        let lighter = 0;
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            if (!region(x, y)) continue;
+            total++;
+            const i = at(a, x, y);
+            const j = at(b, x, y);
+            const step = Math.max(
+              Math.abs(a.data[i]! - b.data[j]!),
+              Math.abs(a.data[i + 1]! - b.data[j + 1]!),
+              Math.abs(a.data[i + 2]! - b.data[j + 2]!),
+            );
+            if (step <= 8) continue;
+            changed++;
+            lighter += luma(a.data, i) - luma(b.data, j);
+          }
+        }
+        return { changed: total ? changed / total : 0, lighter: changed ? lighter / changed : 0 };
+      };
+      const mode = (image: ImageData, region: (x: number, y: number) => boolean) => {
+        const counts = new Map<number, number>();
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            if (!region(x, y)) continue;
+            const i = at(image, x, y);
+            const key = (image.data[i]! << 16) | (image.data[i + 1]! << 8) | image.data[i + 2]!;
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+          }
+        }
+        let best = 0;
+        let most = 0;
+        for (const [key, count] of counts) if (count > most) [best, most] = [key, count];
+        return [(best >> 16) & 255, (best >> 8) & 255, best & 255] as [number, number, number];
+      };
+      const channel = (c: number) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+      };
+      const luminance = ([r, g, b]: readonly number[]) =>
+        0.2126 * channel(r!) + 0.7152 * channel(g!) + 0.0722 * channel(b!);
+      const contrast = (image: ImageData) => {
+        const lg = luminance(mode(image, core));
+        let most = 1;
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            if (!core(x, y)) continue;
+            const i = at(image, x, y);
+            const l = luminance([image.data[i]!, image.data[i + 1]!, image.data[i + 2]!]);
+            most = Math.max(most, (Math.max(l, lg) + 0.05) / (Math.min(l, lg) + 0.05));
+          }
+        }
+        return most;
+      };
+      return {
+        inside: { fromRest: delta(pi, ri, inside), fromHover: delta(pi, hi, inside) },
+        outside: { fromRest: delta(pi, ri, outside), fromHover: delta(pi, hi, outside) },
+        pressGround: mode(pi, core),
+        pressRing: mode(pi, outside),
+        contrast: { rest: contrast(ri), press: contrast(pi) },
+      };
     },
-    [after, before] as const,
+    [press, rest, hover] as const,
   );
 }
 
-/** WCAG contrast between a shot's most common colour (its ground) and the
- * pixel furthest from it (its ink). */
-function inkContrast(page: Page, shot: string): Promise<number> {
-  return page.evaluate(async (src) => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${src}`;
-    await image.decode();
-    const canvas = new OffscreenCanvas(image.width, image.height);
-    const context = canvas.getContext("2d")!;
-    context.drawImage(image, 0, 0);
-    const d = context.getImageData(0, 0, image.width, image.height).data;
-    const channel = (c: number) => {
-      const v = c / 255;
-      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-    };
-    const luminance = (i: number) =>
-      0.2126 * channel(d[i]!) + 0.7152 * channel(d[i + 1]!) + 0.0722 * channel(d[i + 2]!);
-    const counts = new Map<number, number>();
-    for (let i = 0; i < d.length; i += 4) {
-      const key = (d[i]! << 16) | (d[i + 1]! << 8) | d[i + 2]!;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    let ground = 0;
-    let most = 0;
-    for (const [key, count] of counts) if (count > most) [ground, most] = [key, count];
-    const g = d.findIndex(
-      (_, i) => i % 4 === 0 && ((d[i]! << 16) | (d[i + 1]! << 8) | d[i + 2]!) === ground,
-    );
-    const lg = luminance(g);
-    let best = 1;
-    for (let i = 0; i < d.length; i += 4) {
-      const l = luminance(i);
-      best = Math.max(best, (Math.max(l, lg) + 0.05) / (Math.min(l, lg) + 0.05));
-    }
-    return best;
-  }, shot);
-}
-
+/** Largest sRGB channel step between two colours. */
+const step = (a: readonly number[], b: readonly number[]) =>
+  Math.max(...a.map((v, i) => Math.abs(v - b[i]!)));
 async function nodeId(cdp: CDPSession, id: string) {
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   return (await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: `#${id}` })).nodeId;
@@ -410,32 +511,57 @@ for (const theme of Object.keys(themes) as Theme[]) {
           await touch(cdp, page, id, "up");
           await cdp.send("CSS.forcePseudoState", { nodeId: node, forcedPseudoClasses: [] });
 
-          const fromRest = await compare(page, press, rest);
-          const fromHover = await compare(page, press, hover);
+          const { inside, outside, pressGround, pressRing, contrast } = await measure(
+            page,
+            press,
+            rest,
+            hover,
+          );
+          const seen = JSON.stringify({ inside, outside, pressGround, pressRing, contrast });
           // A press repaints a visible share of the control, not a hairline.
-          expect(fromRest.changed, `${id} press vs rest`).toBeGreaterThan(ink ? 0.03 : 0.08);
-          expect(fromHover.changed, `${id} press vs stuck hover`).toBeGreaterThan(
+          expect(inside.fromRest.changed, `${id} press vs rest ${seen}`).toBeGreaterThan(
+            ink ? 0.03 : 0.08,
+          );
+          expect(inside.fromHover.changed, `${id} press vs stuck hover ${seen}`).toBeGreaterThan(
             ink ? 0.03 : 0.08,
           );
           // On a dark ground every press lightens, never darkens.
           if (themes[theme].dark) {
-            expect(fromRest.lighter, `${id} press lightens past rest`).toBeGreaterThan(4);
-            expect(fromHover.lighter, `${id} press lightens past hover`).toBeGreaterThan(4);
-          }
-          // A link's re-press, over the stuck hover that already underlines it,
-          // shows on any ground and under any ink: its ink moves well past a
-          // few luma steps, or a fill repaints most of its box. Its ink keeps
-          // its contrast against the pressed ground.
-          if (ink) {
             expect(
-              fromHover.lighter > 40 || fromHover.changed > 0.5,
-              `${id} re-press is visible (${JSON.stringify(fromHover)})`,
-            ).toBe(true);
-            // AA, or no lower than at rest where the theme's own ink is below AA.
-            const restContrast = await inkContrast(page, rest);
-            expect(await inkContrast(page, press), `${id} pressed ink contrast`).toBeGreaterThan(
-              Math.min(4.5, restContrast),
+              inside.fromRest.lighter,
+              `${id} press lightens past rest ${seen}`,
+            ).toBeGreaterThan(4);
+            expect(
+              inside.fromHover.lighter,
+              `${id} press lightens past hover ${seen}`,
+            ).toBeGreaterThan(4);
+          }
+          if (ink) {
+            // A link's re-press, over the stuck hover that already underlines
+            // it, shows on any ground and under any ink: a tap highlight fills
+            // most of its box, and the same fill spreads past the box.
+            expect(
+              inside.fromHover.changed,
+              `${id} re-press fills its box ${seen}`,
+            ).toBeGreaterThan(0.5);
+            expect(
+              step(pressRing, pressGround),
+              `${id} tap highlight spreads its fill ${seen}`,
+            ).toBeLessThanOrEqual(8);
+            expect(outside.fromRest.changed, `${id} tap highlight spreads ${seen}`).toBeGreaterThan(
+              0.3,
             );
+            // Its ink keeps its contrast against the pressed ground: AA, or no
+            // lower than at rest where the theme's own ink is below AA.
+            expect(contrast.press, `${id} pressed ink contrast ${seen}`).toBeGreaterThan(
+              Math.min(4.5, contrast.rest),
+            );
+          } else {
+            // Every other press stays inside its box.
+            expect(
+              outside.fromRest.changed,
+              `${id} press paints past its box ${seen}`,
+            ).toBeLessThan(0.01);
           }
           if (monokai !== undefined && theme === "bb Monokai Dark") {
             expect(pressFill, `${id} press fills with Monokai ink`).toMatch(
