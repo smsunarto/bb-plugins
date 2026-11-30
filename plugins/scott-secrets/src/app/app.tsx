@@ -8,6 +8,7 @@ import {
   sudoRequestPayloadSchema,
 } from "../shared/schema.ts";
 import { secretValueErrors, sudoPasswordError } from "../shared/validate.ts";
+import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@bb-plugins/ui/field";
@@ -20,6 +21,33 @@ import {
 
 type SubmitEvent = { preventDefault(): void };
 type Busy = "submit" | "cancel" | null;
+
+function actionErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim().length > 0) return error.message;
+  return fallback;
+}
+
+/** Parse pasted KEY=VALUE dotenv lines into a name→value map for 1-tap mobile bulk fill. */
+function parseDotenvPaste(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of text.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const stripped = line.startsWith("export ") ? line.slice(7).trim() : line;
+    const eq = stripped.indexOf("=");
+    if (eq <= 0) continue;
+    const key = stripped.slice(0, eq).trim();
+    let value = stripped.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (key && value) out[key] = value;
+  }
+  return out;
+}
 
 /** Brings the first invalid field into view above the sticky actions, then focuses it. */
 function focusFirstInvalid(form: HTMLFormElement | null) {
@@ -53,16 +81,18 @@ function Actions({
   busy,
   submitLabel,
   cancelLabel,
+  cancellingLabel,
   onCancel,
 }: {
   busy: Busy;
   submitLabel: string;
   cancelLabel: string;
+  cancellingLabel: string;
   onCancel: () => void;
 }) {
   return (
     // A phone stacks the actions full width; a fine pointer puts them in one row.
-    <div className="sticky -bottom-3 z-10 -mx-3 -mb-3 flex flex-col-reverse gap-2 border-t border-border bg-surface-recessed-solid px-3 pb-3 pt-4 @min-[24rem]/secrets:not-pointer-coarse:flex-row @min-[24rem]/secrets:not-pointer-coarse:items-center @min-[24rem]/secrets:not-pointer-coarse:justify-end">
+    <div className="sticky -bottom-3 z-10 -mx-3 -mb-3 flex flex-col-reverse gap-2 border-t border-border bg-surface-recessed-solid px-3 pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] @min-[24rem]/secrets:not-pointer-coarse:flex-row @min-[24rem]/secrets:not-pointer-coarse:items-center @min-[24rem]/secrets:not-pointer-coarse:justify-end">
       <Button
         type="button"
         variant="ghost"
@@ -71,7 +101,7 @@ function Actions({
         disabled={busy !== null}
         onClick={onCancel}
       >
-        {cancelLabel}
+        {busy === "cancel" ? cancellingLabel : cancelLabel}
       </Button>
       <Button
         type="submit"
@@ -95,28 +125,69 @@ function SecretField(props: {
   disabled: boolean;
   invalid: boolean;
   describedBy: string | undefined;
+  autoComplete?: string;
+  enterKeyHint?: "next" | "done";
+  allowPaste?: boolean;
+  nextFieldName?: string;
   onChange: (value: string) => void;
 }) {
   const [visible, setVisible] = useState(false);
+  const canPaste =
+    props.allowPaste &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.clipboard?.readText === "function";
+
+  const pasteValue = async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).replace(/[\r\n]+/gu, "").trim();
+      if (text) props.onChange(text);
+    } catch {
+      // Clipboard permission denied or unavailable; native paste remains available.
+    }
+  };
+
   return (
     <InputGroup>
       <InputGroupInput
         id={props.id}
         name={props.name}
         type={visible ? "text" : "password"}
-        // `new-password` keeps password managers from filling a saved login here.
-        autoComplete="new-password"
+        // `new-password` keeps password managers from filling a saved login into env secrets.
+        autoComplete={props.autoComplete ?? "new-password"}
         autoCapitalize="none"
         autoCorrect="off"
         spellCheck={false}
+        enterKeyHint={props.enterKeyHint}
         aria-invalid={props.invalid}
         aria-describedby={props.describedBy}
         value={props.value}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && props.nextFieldName) {
+            const next = event.currentTarget.form?.elements.namedItem(props.nextFieldName);
+            if (next instanceof HTMLInputElement) {
+              event.preventDefault();
+              next.focus();
+            }
+          }
+        }}
         onChange={(event) => props.onChange(event.target.value)}
         disabled={props.disabled}
         className="font-mono"
       />
       <InputGroupAddon align="inline-end">
+        {canPaste ? (
+          <InputGroupButton
+            type="button"
+            aria-label={`Paste ${props.label}`}
+            className="relative max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-x-1 max-md:pointer-coarse:after:-inset-y-2.5 max-md:pointer-coarse:after:content-['']"
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => void pasteValue()}
+            disabled={props.disabled}
+          >
+            Paste
+          </InputGroupButton>
+        ) : null}
         {/* The name flips with the visible text, so it carries the state; no aria-pressed.
             On a phone an ::after extends the 24px button to a 44px tap target. */}
         <InputGroupButton
@@ -144,10 +215,41 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
   );
   const [values, setValues] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
   if (!parsed.success) return <InvalidRequest cancel={cancel} what="secret" />;
   const request = parsed.data;
   const names = request.fields.map((field) => field.name);
+  const canReadClipboard =
+    typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function";
+
+  const pasteDotenvBlock = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      const matched = parseDotenvPaste(text);
+      const next: Record<string, string> = {};
+      let count = 0;
+      for (const field of request.fields) {
+        if (matched[field.name] !== undefined) {
+          next[field.name] = matched[field.name]!;
+          count++;
+        }
+      }
+      if (count === 0) {
+        setSubmitError("Clipboard did not contain matching KEY=VALUE entries.");
+        return;
+      }
+      setSubmitError(null);
+      setValues((current) => ({ ...current, ...next }));
+      setErrors((current) => {
+        const remaining = { ...current };
+        for (const key of Object.keys(next)) delete remaining[key];
+        return remaining;
+      });
+    } catch {
+      setSubmitError("Could not read clipboard. Paste into each field instead.");
+    }
+  };
 
   const onSubmit = async (event: SubmitEvent, form: HTMLFormElement) => {
     event.preventDefault();
@@ -158,18 +260,24 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
       requestAnimationFrame(() => focusFirstInvalid(form));
       return;
     }
+    setSubmitError(null);
     setBusy("submit");
     try {
       await submit({ values });
-    } catch {
+    } catch (reason) {
+      setSubmitError(
+        actionErrorMessage(reason, "Could not save secrets. The request may have expired."),
+      );
       setBusy(null);
     }
   };
   const onCancel = async () => {
+    setSubmitError(null);
     setBusy("cancel");
     try {
       await cancel();
-    } catch {
+    } catch (reason) {
+      setSubmitError(actionErrorMessage(reason, "Could not cancel the request."));
       setBusy(null);
     }
   };
@@ -184,17 +292,31 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
         {request.purpose ? (
           <p className="text-pretty text-sm leading-relaxed text-foreground">{request.purpose}</p>
         ) : null}
-        <p className="min-w-0 text-xs text-muted-foreground">
-          Secrets will be written directly to{" "}
-          <code className="rounded bg-surface-raised px-1 font-mono text-foreground [overflow-wrap:anywhere]">
-            {request.destination.path}
-          </code>
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 text-xs text-muted-foreground">
+            Secrets will be written directly to{" "}
+            <code className="rounded bg-surface-raised px-1 font-mono text-foreground [overflow-wrap:anywhere]">
+              {request.destination.path}
+            </code>
+          </p>
+          {request.fields.length > 1 && canReadClipboard ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy !== null}
+              onClick={() => void pasteDotenvBlock()}
+            >
+              Paste .env
+            </Button>
+          ) : null}
+        </div>
       </div>
       <div className="flex flex-col gap-4">
-        {request.fields.map((field) => {
+        {request.fields.map((field, index) => {
           const id = `secret-${interaction.id}-${field.name}`;
           const error = errors[field.name];
+          const isLast = index === request.fields.length - 1;
           return (
             <Field
               key={field.name}
@@ -214,6 +336,9 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
                 value={values[field.name] ?? ""}
                 disabled={busy !== null}
                 invalid={error !== undefined}
+                allowPaste
+                enterKeyHint={isLast ? "done" : "next"}
+                nextFieldName={request.fields[index + 1]?.name}
                 describedBy={describedBy(
                   field.description && `${id}-description`,
                   error && `${id}-error`,
@@ -228,10 +353,12 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
           );
         })}
       </div>
+      {submitError ? <FieldError>{submitError}</FieldError> : null}
       <Actions
         busy={busy}
         submitLabel="Add secrets"
         cancelLabel="Cancel"
+        cancellingLabel="Cancelling…"
         onCancel={() => void onCancel()}
       />
     </form>
@@ -266,15 +393,18 @@ function SudoRequestForm({ interaction, submit, cancel }: PluginPendingInteracti
     setBusy("submit");
     try {
       await submit({ approved: true, password });
-    } catch {
+    } catch (reason) {
+      setError(actionErrorMessage(reason, "Could not submit password. The request may have expired."));
       setBusy(null);
     }
   };
   const onCancel = async () => {
+    setError(null);
     setBusy("cancel");
     try {
       await cancel();
-    } catch {
+    } catch (reason) {
+      setError(actionErrorMessage(reason, "Could not deny the request."));
       setBusy(null);
     }
   };
@@ -286,6 +416,12 @@ function SudoRequestForm({ interaction, submit, cancel }: PluginPendingInteracti
       onSubmit={(event) => void onSubmit(event, event.currentTarget)}
     >
       <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="warning">ROOT · {request.host}</Badge>
+          <span className="text-xs text-muted-foreground">
+            Caches for {request.cacheMinutes} min in this thread
+          </span>
+        </div>
         {request.previousPasswordRejected ? (
           <p className="text-pretty text-sm leading-relaxed text-warning-text">
             sudo rejected the previous password, so nothing ran. Type it again to run this command.
@@ -294,7 +430,7 @@ function SudoRequestForm({ interaction, submit, cancel }: PluginPendingInteracti
         {request.purpose ? (
           <p className="text-pretty text-sm leading-relaxed text-foreground">{request.purpose}</p>
         ) : null}
-        <pre className="max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-surface-raised p-2 font-mono text-xs text-foreground">
+        <pre className="max-h-48 overflow-auto whitespace-pre rounded-md bg-surface-raised p-2 font-mono text-xs text-foreground">
           <span className="select-none text-muted-foreground"># </span>
           {command}
         </pre>
@@ -318,6 +454,8 @@ function SudoRequestForm({ interaction, submit, cancel }: PluginPendingInteracti
           value={password}
           disabled={busy !== null}
           invalid={error !== null}
+          autoComplete="current-password"
+          enterKeyHint="done"
           describedBy={describedBy(`${passwordId}-cache`, error && `${passwordId}-error`)}
           onChange={(value) => {
             setPassword(value);
@@ -334,6 +472,7 @@ function SudoRequestForm({ interaction, submit, cancel }: PluginPendingInteracti
         busy={busy}
         submitLabel={`Run as root · allow ${request.cacheMinutes} min`}
         cancelLabel="Deny"
+        cancellingLabel="Denying…"
         onCancel={() => void onCancel()}
       />
     </form>
