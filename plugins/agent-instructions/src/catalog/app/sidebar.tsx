@@ -13,6 +13,7 @@ import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { BlockReasonText, BLOCK_SUMMARY_CLASS } from "../../app/blocked-alert.tsx";
 import { blockTitle, failureText } from "../../shared/block.ts";
 import { Hint, UnsavedDot } from "../../app/hint.tsx";
+import { claimEscape } from "../../app/keys.ts";
 import { queryClient } from "../../app/query.ts";
 import { RulesSection } from "../../app/rules.tsx";
 import { useRpcQuery } from "../../app/rpc.ts";
@@ -298,9 +299,7 @@ function InlineFormFields(props: {
               maxLength={field.maxLength}
               value={values[field.name] ?? ""}
               onChange={(event) => setValues({ ...values, [field.name]: event.target.value })}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") props.onClose();
-              }}
+              onKeyDown={(event) => claimEscape(event, props.onClose)}
             />
           ))}
           {errors.map((error) => (
@@ -578,6 +577,9 @@ function CatalogTabBody({ subPath, compactHome }: { subPath: string; compactHome
             placeholder="Filter docs, skills, and files"
             value={filterText}
             onChange={(event) => setFilterText(event.target.value)}
+            onKeyDown={(event) => {
+              if (filterText) claimEscape(event, () => setFilterText(""));
+            }}
           />
         </div>
       </div>

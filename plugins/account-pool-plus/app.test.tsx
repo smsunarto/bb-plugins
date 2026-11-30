@@ -691,6 +691,87 @@ describe("Account Pool settings", () => {
     );
   });
 
+  it("retries a Codex poll that cannot reach bb and says so in the dialog", async () => {
+    let polls = 0;
+    const slot = render([], {
+      "codexLogin.start": () => ({ ...codexLoginStart(), intervalMs: 1 }),
+      "codexLogin.poll": () => {
+        polls += 1;
+        if (polls === 1) throw new Error("Failed to fetch");
+        return { status: "pending" };
+      },
+      "codexLogin.cancel": () => ({ cancelled: true }),
+    });
+    fireEvent.click(await slot.findByRole("button", { name: "Sign in to Codex" }));
+    const dialog = await slot.findByRole("dialog", { name: "Sign in to Codex" });
+    await waitFor(() => expect(dialog.textContent).toContain("Retrying in"));
+    await waitFor(() => expect(polls).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(dialog.textContent).not.toContain("Retrying in"));
+    expect(dialog.textContent).toContain("Waiting for you to authorize");
+  });
+
+  it("keeps a background status failure out of the sign-in dialog", async () => {
+    let statusCalls = 0;
+    const slot = render([account()], {
+      "status.get": () => {
+        statusCalls += 1;
+        if (statusCalls > 1) throw new Error("status unavailable");
+        return status([account()]);
+      },
+      "login.start": () => ({
+        sessionId: "22222222-2222-4222-8222-222222222222",
+        authorizeUrl: "https://claude.ai/oauth/authorize?state=state",
+      }),
+    });
+    await slot.findByRole("button", { name: "Open person@example.com details" });
+    openMenu(await slot.findByRole("button", { name: "person@example.com actions" }));
+    fireEvent.click(await slot.findByText("Sign in again…"));
+    fireEvent.change(await slot.findByLabelText("Claude authorization code"), {
+      target: { value: "code#state" },
+    });
+    // Starting sign-in refreshes status, which now fails in the background.
+    await waitFor(() => expect(statusCalls).toBeGreaterThanOrEqual(2));
+    expect(slot.getByRole("button", { name: "Complete" }).hasAttribute("disabled")).toBe(false);
+    const dialog = slot.getByRole("dialog", { name: "Sign in again to person@example.com" });
+    expect(dialog.textContent).not.toContain("status unavailable");
+  });
+
+  it("edits the switch threshold as a percent and stores a fraction", async () => {
+    const slot = render([account()], { "config.set": () => config({ switchThreshold: 0.9 }) });
+    fireEvent.click(await slot.findByRole("button", { name: "Advanced" }));
+    const threshold = await slot.findByLabelText("Quota switch threshold");
+    if (!(threshold instanceof HTMLInputElement)) throw new Error("Expected an input.");
+    await waitFor(() => expect(threshold.value).toBe("98"));
+    fireEvent.change(threshold, { target: { value: "150" } });
+    fireEvent.blur(threshold);
+    expect(await slot.findByText("Enter a percent greater than 0 and at most 100.")).toBeTruthy();
+    fireEvent.change(threshold, { target: { value: "90" } });
+    fireEvent.blur(threshold);
+    await waitFor(() =>
+      expect(slot.rpcCalls).toContainEqual({
+        method: "config.set",
+        input: { switchThreshold: 0.9 },
+      }),
+    );
+  });
+
+  it("submits the priority dialog with Enter", async () => {
+    const slot = render([account()], { "account.setPriority": () => null });
+    openMenu(await slot.findByRole("button", { name: "person@example.com actions" }));
+    fireEvent.click(await slot.findByText("Set priority…"));
+    const input = await slot.findByLabelText("Account priority");
+    fireEvent.change(input, { target: { value: "5" } });
+    const form = input.closest("form");
+    if (form === null) throw new Error("Expected the priority field inside a form.");
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(slot.rpcCalls).toContainEqual({
+        method: "account.setPriority",
+        input: { accountId: account().id, priority: 5 },
+      }),
+    );
+  });
+
   it("offers a fresh Codex login after device-code polling fails", async () => {
     let starts = 0;
     const slot = render([], {

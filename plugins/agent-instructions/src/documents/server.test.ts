@@ -209,6 +209,12 @@ test("lists reference files and exposes incomplete results", async () => {
     ]),
   });
 });
+test("marks root instruction files that do not exist yet", async () => {
+  const f = await setup();
+  await f.put("CLAUDE.md", "claude");
+  const listing = (await f.call("documentFiles", f.source)) as { missing: string[] };
+  expect(listing.missing).toEqual([".bb/AGENTS.md", "AGENTS.md"]);
+});
 test("global source selection is persisted and generated files cannot be overwritten", async () => {
   const f = await setup();
   await f.call("setGlobalProject", { projectId: "project" });

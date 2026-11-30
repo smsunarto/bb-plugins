@@ -158,39 +158,67 @@ export function buildDraftConditions(draft: RuleDraft, rule: RuleView | null): C
   return list;
 }
 
-function hasValidAgentSettings(
+/**
+ * What the agent settings still need before a rule can dispatch, in the order
+ * the section asks for them. An existing rule keeps its saved workspace while
+ * its project is unchanged.
+ */
+export function missingAgentSettings(
   request: ThreadRequest,
   existingRequest: ThreadRequest | null,
-): boolean {
-  if (!request.projectId || !request.model) return false;
-  if (request.environment) return true;
-  return existingRequest !== null && request.projectId === existingRequest.projectId;
+): string[] {
+  const missing: string[] = [];
+  if (!request.projectId) missing.push("project");
+  const keepsSavedWorkspace =
+    existingRequest !== null && request.projectId === existingRequest.projectId;
+  if (!request.environment && !keepsSavedWorkspace) missing.push("workspace");
+  if (!request.model) missing.push("model");
+  return missing;
+}
+
+/** Rule form fields that can fail validation, in on-screen order. */
+export const DRAFT_ERROR_FIELDS = [
+  "name",
+  "repo",
+  "triggers",
+  "commentKeywords",
+  "excludedAuthors",
+  "request",
+] as const;
+export type DraftErrorField = (typeof DRAFT_ERROR_FIELDS)[number];
+export type DraftErrors = Partial<Record<DraftErrorField, string>>;
+
+function joinMissing(items: readonly string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/** Every validation failure at once, keyed by the field that must change. */
+export function validateDraft(draft: RuleDraft, rule: RuleView | null): DraftErrors {
+  const errors: DraftErrors = {};
+  if (draft.name.trim().length === 0) errors.name = "Give the rule a name.";
+  if (!/^[\w.-]+\/[\w.-]+$/.test(draft.repo.trim())) {
+    errors.repo = "Enter the repository as owner/repo.";
+  }
+  if (draft.triggers.length === 0) errors.triggers = "Select at least one trigger.";
+  if (usesKeywordTrigger(draft.triggers) && splitCsv(draft.commentKeywords).length === 0) {
+    errors.commentKeywords = "Add at least one comment or description keyword.";
+  }
+  const excludedError = excludedAuthorsValidationError(draft.excludedAuthors);
+  if (excludedError !== null) errors.excludedAuthors = excludedError;
+  const missing = missingAgentSettings(draft.request, rule?.request ?? null);
+  if (missing.length > 0) errors.request = `Choose a ${joinMissing(missing)} in Agent settings.`;
+  return errors;
 }
 
 export function draftToRuleInput(draft: RuleDraft, rule: RuleView | null) {
+  const errors = validateDraft(draft, rule);
+  const firstError = DRAFT_ERROR_FIELDS.map((field) => errors[field]).find(Boolean);
+  if (firstError !== undefined) throw new Error(firstError);
   const name = draft.name.trim();
-  if (name.length === 0) {
-    throw new Error("Give the rule a name first");
-  }
   const repo = draft.repo.trim();
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
-    throw new Error("Repository must look like owner/repo");
-  }
-  if (draft.triggers.length === 0) {
-    throw new Error("Select at least one trigger");
-  }
-  const excludedError = excludedAuthorsValidationError(draft.excludedAuthors);
-  if (excludedError !== null) {
-    throw new Error(excludedError);
-  }
   const keywords = splitCsv(draft.commentKeywords);
   const keywordTrigger = usesKeywordTrigger(draft.triggers);
-  if (keywordTrigger && keywords.length === 0) {
-    throw new Error("Add at least one comment or description keyword");
-  }
-  if (!hasValidAgentSettings(draft.request, rule?.request ?? null)) {
-    throw new Error("Choose a project, workspace, and model in Agent settings.");
-  }
 
   return {
     name,

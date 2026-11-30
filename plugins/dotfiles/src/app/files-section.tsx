@@ -21,12 +21,13 @@ import {
   DialogTitle,
 } from "@bb-plugins/ui/dialog";
 import { queryClient } from "./query.ts";
-import { HostPicker, usePanelOverview } from "./host-picker.tsx";
-import { queryKey, useRpcMutation, type RPCOutput } from "./rpc.ts";
+import { HostPicker, usePanelView, type ReadyOverview } from "./host-picker.tsx";
+import { GitStatusBadge } from "./git-status-badge.tsx";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { queryKey, useRpcMutation } from "./rpc.ts";
 import { useDotfilesRoute, type DotfilesNavigation } from "./route.ts";
 import { errorMessage } from "./tasks.ts";
 
-type ReadyOverview = Extract<RPCOutput<"overview">, { state: "ready" }>;
 type OverviewFile = ReadyOverview["groups"][number]["files"][number];
 
 interface SkillRow {
@@ -42,7 +43,7 @@ interface PendingRemoval extends SkillRow {
 /** The machine header and file list; `workflows` shows the workflow group instead of the rest. */
 export function FilesSection(props: PluginNavPanelProps & { workflows: boolean }): ReactElement {
   const nav = useDotfilesRoute(props.subPath);
-  const overview = usePanelOverview();
+  const overview = usePanelView();
   const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval | null>(null);
   const removeSkillMutation = useRpcMutation("removeSkill", {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKey("overview") }),
@@ -67,17 +68,14 @@ export function FilesSection(props: PluginNavPanelProps & { workflows: boolean }
   }
 
   const ready = overview.data?.state === "ready" ? overview.data : undefined;
-  const dirtyCount = ready?.gitEntries.length ?? 0;
 
   return (
     <>
       <div className="border-b border-border p-3">
         {ready !== undefined && (
-          <div className="mb-1 text-sm font-medium text-foreground">
-            {ready.branch}
-            <Badge variant="count" className="ml-2">
-              {dirtyCount === 0 ? "clean" : `${dirtyCount} dirty`}
-            </Badge>
+          <div className="mb-1 flex min-w-0 items-center gap-2 text-sm font-medium text-foreground">
+            <span className="truncate">{ready.branch ?? "Unknown branch"}</span>
+            <GitStatusBadge overview={ready} className="shrink-0" />
           </div>
         )}
         <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
@@ -87,24 +85,26 @@ export function FilesSection(props: PluginNavPanelProps & { workflows: boolean }
       </div>
       {props.workflows && (
         <p className="shrink-0 border-b border-border px-4 py-3 text-xs text-muted-foreground">
-          After saving, run Refresh agent skills in Tasks to update installed copies, then start a
-          new agent session.
+          Rows marked with an arrow open in Agent Instructions. After saving there, run Refresh
+          agent skills in Tasks to update installed copies, then start a new agent session.
         </p>
       )}
-      {overview.isPending ? (
-        <div className="h-full" aria-busy="true" aria-label="Loading dotfiles" />
-      ) : overview.isError ? (
-        <div className="p-2">
-          <Alert variant="destructive" role="none">
-            <AlertTitle>Failed to load dotfiles</AlertTitle>
-            <AlertDescription>{errorMessage(overview.error)}</AlertDescription>
-            <AlertAction>
-              <Button size="sm" variant="outline" onClick={() => void overview.refetch()}>
-                Retry
-              </Button>
-            </AlertAction>
-          </Alert>
-        </div>
+      {overview.data === undefined ? (
+        overview.error !== null ? (
+          <div className="p-2">
+            <Alert variant="destructive">
+              <AlertTitle>Failed to load dotfiles</AlertTitle>
+              <AlertDescription>{errorMessage(overview.error)}</AlertDescription>
+              <AlertAction>
+                <Button size="sm" variant="outline" onClick={overview.retry}>
+                  Retry
+                </Button>
+              </AlertAction>
+            </Alert>
+          </div>
+        ) : (
+          <FileListSkeleton />
+        )
       ) : overview.data.state === "offline" ? (
         <EmptyState className="m-4" message={`${overview.data.host.name} is not connected.`} />
       ) : overview.data.state === "noRepository" ? (
@@ -153,6 +153,18 @@ export function FilesSection(props: PluginNavPanelProps & { workflows: boolean }
         </Dialog>
       )}
     </>
+  );
+}
+
+/** Reserves a group heading and a few rows while the first overview loads. */
+function FileListSkeleton(): ReactElement {
+  return (
+    <div className="flex flex-col gap-1 p-2" aria-busy="true" aria-label="Loading files">
+      <Skeleton className="mx-2 mb-1 h-3 w-24" />
+      {[0, 1, 2, 3, 4].map((row) => (
+        <Skeleton key={row} className="h-9 w-full max-md:pointer-coarse:h-11" />
+      ))}
+    </div>
   );
 }
 
@@ -214,8 +226,12 @@ function FileRow({
           aria-current={selected ? "true" : undefined}
           className="min-w-0 flex-1"
         >
-          <UrlLink href={instructionHref} title="Edit in Agent Instructions">
-            <FileRowLabel item={item} />
+          <UrlLink
+            href={instructionHref}
+            title="Opens in Agent Instructions"
+            aria-description="Opens in Agent Instructions"
+          >
+            <FileRowLabel item={item} external />
           </UrlLink>
         </Item>
       ) : (
@@ -240,7 +256,7 @@ function FileRow({
               size="icon-xs"
               aria-label={`Remove skill ${item.title}`}
               onClick={() => onRemove({ name: removeSkillName, path: item.path })}
-              className="shrink-0 opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 max-md:pointer-coarse:size-9 max-md:pointer-coarse:opacity-100"
+              className="shrink-0 opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 max-md:pointer-coarse:size-11 max-md:pointer-coarse:opacity-100"
             >
               <Icon name="X" className="size-3.5" />
             </Button>
@@ -252,14 +268,27 @@ function FileRow({
   );
 }
 
-function FileRowLabel({ item }: { readonly item: OverviewFile }): ReactElement {
+/** `external`: the row leaves for Agent Instructions instead of opening here. */
+function FileRowLabel({
+  item,
+  external = false,
+}: {
+  readonly item: OverviewFile;
+  readonly external?: boolean;
+}): ReactElement {
+  // A missing file's row is disabled, so its note shows inline rather than in a tooltip.
+  const note = !item.exists ? item.note : undefined;
   return (
     <>
       <ItemContent>
         <ItemTitle>{item.title}</ItemTitle>
+        {note !== undefined && <p className="truncate text-xs text-muted-foreground">{note}</p>}
       </ItemContent>
       {!item.exists && <Badge variant="danger">missing</Badge>}
       {item.dirty && <StatusDot tone="warning" size="sm" aria-label="uncommitted changes" />}
+      {external && (
+        <Icon name="ArrowUpRight" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      )}
     </>
   );
 }

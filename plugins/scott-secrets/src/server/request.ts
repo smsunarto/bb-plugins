@@ -157,7 +157,7 @@ export async function runRequest(
     {
       threadId: target.threadId,
       rendererId: SECRET_REQUEST_RENDERER,
-      title: "Add secrets",
+      title: clamp(`Secrets for ${label}`, PENDING_LABEL_MAX),
       payload: {
         purpose: request.purpose,
         destination: { kind: "dotenv", path },

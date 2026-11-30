@@ -4,7 +4,8 @@ import { z } from "zod";
 export const SECRET_REQUEST_RENDERER = "secret-request";
 export const SUDO_REQUEST_RENDERER = "sudo-request";
 
-const SECRET_VALUE_MAX_BYTES = 16 * 1024;
+/** Longest accepted value, in UTF-16 code units (`string.length`). */
+export const SECRET_VALUE_MAX_CHARS = 16 * 1024;
 
 export const variableNameSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u);
 
@@ -20,7 +21,7 @@ export type SecretRequestPayload = z.infer<typeof secretRequestPayloadSchema>;
 const singleLineSecret = z
   .string()
   .min(1)
-  .max(SECRET_VALUE_MAX_BYTES)
+  .max(SECRET_VALUE_MAX_CHARS)
   .refine((value) => !value.includes("\n") && !value.includes("\r"), {
     message: "Secret values must be single-line strings",
   })
@@ -37,6 +38,8 @@ export const sudoRequestPayloadSchema = z.object({
   host: z.string().min(1),
   purpose: z.string().min(1).nullable(),
   cacheMinutes: z.number().int().positive(),
+  /** sudo rejected the password typed into this thread's previous form; nothing ran. */
+  previousPasswordRejected: z.boolean().default(false),
 });
 export type SudoRequestPayload = z.infer<typeof sudoRequestPayloadSchema>;
 

@@ -21,3 +21,17 @@ test("lists plugins with agent text, editable ones first, then by name", async (
     ["alpha", "Alpha"],
   ]);
 });
+
+test("names plugins that share a display name by their ids", async () => {
+  const { call } = await host([
+    plugin(FILES, { id: "secrets", name: "Secrets" }),
+    plugin(FILES, { id: "scott-secrets", name: "Secrets" }),
+    plugin(FILES, { id: "zulu", name: "Zulu" }),
+  ]);
+  const { plugins } = (await call("plugins")) as { plugins: Array<{ id: string; name: string }> };
+  expect(plugins.map((p) => p.name).sort()).toEqual([
+    "Secrets (scott-secrets)",
+    "Secrets (secrets)",
+    "Zulu",
+  ]);
+});

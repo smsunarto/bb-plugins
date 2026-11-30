@@ -89,8 +89,9 @@ Open the **Dotfiles** panel in bb, or run `bb dotfiles`.
   policy — plus a Skills group scanned from the repo, so a new skill appears with no
   code change. Dirty files get an amber dot; absent files get a red `missing` badge.
 - **Text editor and live diff.** The editor owns the working file while the diff compares
-  it with `git show HEAD:<path>`. Unified and Split views update while you type, and a
-  view toggle does not lose unsaved edits.
+  it with `git show HEAD:<path>`. The diff is split side by side in a wide pane and
+  unified in a narrow one, updates while you type, and a view toggle does not lose unsaved
+  edits.
 - **Compare-and-swap saves.** The sha256 recorded when the file was opened is passed to
   the write. If the file changed on disk, the save is refused instead of merged.
 - **Stale-render warning.** Saving a file that feeds a generated consumer shows an amber

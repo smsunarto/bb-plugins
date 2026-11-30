@@ -48,8 +48,9 @@
   padding: 4px 0 8px 8px;
 }
 .pe-label {
-  color: var(--subtle-foreground, var(--muted-foreground));
-  font-size: 10.5px;
+  /* Section headings carry information, so they use the readable muted tone, not the subtle one. */
+  color: var(--muted-foreground);
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -113,9 +114,30 @@
   overflow-y: auto;
   resize: none;
 }
-.pe-textarea:focus {
+/* A line of agent text past about 100 characters is hard to read and to edit. */
+.pe-textarea,
+.pe-readonly {
+  max-width: 100ch;
+}
+.pe-prose {
+  max-width: 80ch;
+}
+/* The markdown editor is a fieldset whose own reset drops the border; two classes keep the
+   card surface regardless of stylesheet order. Its toolbar and text carry their own padding. */
+.pe-textarea.bb-markdown-editor {
+  padding: 4px;
+  border: 1px solid var(--pe-hairline, var(--border));
+  border-radius: 8px;
+  background: var(--card, var(--background));
+}
+/* Focus lands on the contenteditable or source textarea inside, never on the fieldset. */
+.pe-textarea:focus,
+.pe-textarea:focus-within {
   outline: none;
   border-color: var(--ring);
+}
+.pe-textarea .bb-markdown-editor-source[readonly] {
+  resize: none;
 }
 .pe-editor-foot {
   flex-wrap: wrap;

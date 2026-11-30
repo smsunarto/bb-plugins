@@ -7,11 +7,6 @@
   {
     "file": "plugins/agent-instructions/src/prompts/app/prompt-editor.css",
     "rule": "hairline-literal",
-    "source": "font-size: 10.5px;"
-  },
-  {
-    "file": "plugins/agent-instructions/src/prompts/app/prompt-editor.css",
-    "rule": "hairline-literal",
     "source": "font: 12.5px/1.6 var(--pe-mono);"
   },
   {

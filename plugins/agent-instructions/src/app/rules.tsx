@@ -28,6 +28,7 @@ import { BlockedAlert } from "./blocked-alert.tsx";
 import { createRulesDraft } from "./draft.ts";
 import { queryClient } from "./query.ts";
 import { queryKey, useAgentInstructionsRpc, useRpcQuery } from "./rpc.ts";
+import { TOUCH_TARGET } from "./keys.ts";
 
 /** The rules editor, shown on the Global tab at `global/rules`. */
 
@@ -386,7 +387,13 @@ function RulesEditor({
         </Alert>
       )}
       <div className="flex min-h-8 items-center justify-between gap-4">
-        <Button size="sm" variant="outline" className="gap-1" disabled={readOnly} onClick={addRule}>
+        <Button
+          size="sm"
+          variant="outline"
+          className={`gap-1 ${TOUCH_TARGET}`}
+          disabled={readOnly}
+          onClick={addRule}
+        >
           <Icon name="Plus" className="size-3.5" aria-hidden />
           Add rule
         </Button>

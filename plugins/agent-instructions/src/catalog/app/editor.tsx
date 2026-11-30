@@ -21,6 +21,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Switch } from "@bb-plugins/ui/switch";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { BlockedAlert } from "../../app/blocked-alert.tsx";
+import { claimEscape, TOUCH_TARGET } from "../../app/keys.ts";
 import { blockOf, failureText, isReadOnlyRefusal, type Block } from "../../shared/block.ts";
 import { queryClient } from "../../app/query.ts";
 import { queryKey, useRpcQuery } from "../../app/rpc.ts";
@@ -64,7 +65,7 @@ function Overview({ listing }: { listing: CatalogListing }) {
           </Alert>
         </output>
       ))}
-      <p className="pe-meta pe-wrap">
+      <p className="pe-meta pe-wrap pe-prose">
         bb gives every agent the enabled global instructions as one AGENTS.md, appends the rules
         that match its machine, provider, model, or project, and lists the enabled cross-project
         skills. Edit files here or directly in <code className="pe-mono">{listing.sourcePath}</code>
@@ -231,9 +232,7 @@ function RenameForm(props: { open: OpenFile; doc: Doc; onDone: () => void }) {
         maxLength={80}
         value={name}
         onChange={(event) => setName(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") props.onDone();
-        }}
+        onKeyDown={(event) => claimEscape(event, props.onDone)}
       />
       <Button type="button" variant="ghost" size="sm" onClick={props.onDone}>
         Cancel
@@ -297,6 +296,7 @@ function EditorHeader(props: {
               type="button"
               variant="outline"
               size="sm"
+              className={TOUCH_TARGET}
               disabled={open.draft === undefined || isPending}
               onClick={() => updateDraft(open.key, () => undefined)}
             >
@@ -305,6 +305,7 @@ function EditorHeader(props: {
             <Button
               type="button"
               size="sm"
+              className={TOUCH_TARGET}
               disabled={!canSave || isPending || readOnly}
               aria-keyshortcuts="Control+S Meta+S"
               onClick={onSubmit}
@@ -806,9 +807,7 @@ function NewFilePath(props: {
         maxLength={512}
         value={path}
         onChange={(event) => setPath(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") props.onClose();
-        }}
+        onKeyDown={(event) => claimEscape(event, props.onClose)}
       />
       <Button type="button" variant="ghost" size="sm" onClick={props.onClose}>
         Cancel
@@ -830,7 +829,7 @@ function CatalogPageBody({ subPath }: { subPath: string }) {
   const shadows = useRpcQuery("catalogShadows", null, { staleTime: 5 * 60_000 });
   if (!listing.data) {
     return (
-      <main className="pe-panel">
+      <div className="pe-panel">
         {listing.isError ? (
           <div className="pe-editor">
             <Alert variant="destructive" role="alert">
@@ -844,7 +843,7 @@ function CatalogPageBody({ subPath }: { subPath: string }) {
             <Skeleton className="min-h-60 flex-1" />
           </div>
         )}
-      </main>
+      </div>
     );
   }
   const selection = parseCatalogRoute(subPath);
@@ -881,7 +880,7 @@ function CatalogPageBody({ subPath }: { subPath: string }) {
       <Missing what={`The ${selection.skill} skill`} />
     );
   }
-  return <main className="pe-panel">{body}</main>;
+  return <div className="pe-panel">{body}</div>;
 }
 
 function Missing({ what }: { what: string }) {

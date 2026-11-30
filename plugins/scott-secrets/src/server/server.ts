@@ -1,4 +1,5 @@
 import { PluginCliError, cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
 import { hostContract } from "../shared/host-contract.ts";
 import { foldDescribePairs, parseRequest, runRequest } from "./request.ts";
 import type { ServerContext } from "./shared.ts";
@@ -20,10 +21,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       description:
         "How long a thread keeps its sudo password in memory after you type it. Until then that thread runs sudo commands without asking; running commands does not extend the window. Restarting bb forgets the password.",
       default: CACHE_MINUTES_DEFAULT,
+      experimental_schema: z
+        .number()
+        .int("Use whole minutes.")
+        .min(1, "Use at least 1 minute.")
+        .max(CACHE_MINUTES_MAX, `Use at most ${CACHE_MINUTES_MAX} minutes (24 hours).`),
     },
   });
   const ctx: ServerContext = {
     bb,
+    sudoRejected: new Set(),
     host: bb.hosts.experimental_client({ contract: hostContract }),
     async sudoCacheMinutes() {
       const { sudoCacheMinutes } = await settings.get();

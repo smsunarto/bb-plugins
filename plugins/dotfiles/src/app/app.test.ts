@@ -175,7 +175,7 @@ test("the page prompts for a selection at the panel root", async () => {
   const panel = captured.navPanels[0];
   assert.ok(panel, "app.tsx registers one nav panel");
   const slot = renderSlot(panel, { subPath: "" }, { rpc: server("host_server") });
-  await slot.findByText("Select a file in the sidebar's Files or Workflows section.");
+  await slot.findByText("Select a file in the sidebar's Files section to edit it here.");
   slot.unmount();
 });
 
@@ -203,7 +203,7 @@ test("workflows open their source on the picked machine and stay out of Files", 
     }),
   };
   const workflows = renderSection(captured, "Workflows", { subPath: "" }, { rpc });
-  await workflows.findByText(/After saving, run Refresh agent skills/);
+  await workflows.findByText(/After saving there, run Refresh/);
   const workflow = await workflows.findByRole("link", { name: /^Feature/ });
   assert.ok(workflow.getAttribute("href")?.includes("/global/at/host_mac/"));
   assert.ok(workflow.getAttribute("href")?.endsWith(workflowPath));
@@ -240,4 +240,94 @@ test("the refresh action targets the machine selected in Dotfiles", async () => 
     task: "install:agent-plugins",
   });
   slot.unmount();
+});
+
+test("a failed refresh keeps the loaded page and says it may be out of date", async () => {
+  const captured = await loadPluginApp(() => import("./app.tsx"));
+  const panel = captured.navPanels[0];
+  assert.ok(panel, "app.tsx registers one nav panel");
+  const backend = server("host_server");
+  let failing = false;
+  const rpc = {
+    ...backend,
+    overview: async (input: unknown) => {
+      if (failing) throw new Error("bb server unreachable");
+      return backend.overview(input);
+    },
+  };
+  const slot = renderSlot(panel, { subPath: "" }, { rpc });
+  await slot.findByText("Select a file in the sidebar's Files section to edit it here.");
+
+  failing = true;
+  await queryClient.refetchQueries().catch(() => {});
+  await slot.findByText(/Couldn't refresh: bb server unreachable/);
+  // The content stays; only the banner reports the failure.
+  slot.getByText("Select a file in the sidebar's Files section to edit it here.");
+  assert.equal(slot.queryByText("Failed to load dotfiles"), null);
+  slot.unmount();
+});
+
+test("a machine that drops offline keeps its last state, labelled offline", async () => {
+  const captured = await loadPluginApp(() => import("./app.tsx"));
+  const panel = captured.navPanels[0];
+  assert.ok(panel, "app.tsx registers one nav panel");
+  const backend = server("host_server");
+  let offline = false;
+  const rpc = {
+    ...backend,
+    overview: async (input: unknown) => {
+      const ready = await backend.overview(input);
+      return offline ? { state: "offline" as const, host: ready.host } : ready;
+    },
+  };
+  const slot = renderSlot(panel, { subPath: "" }, { rpc });
+  await slot.findByText("Select a file in the sidebar's Files section to edit it here.");
+
+  offline = true;
+  await queryClient.refetchQueries();
+  await slot.findByText(/linux-builder is not connected\. Showing its last known state/);
+  slot.getByText("Select a file in the sidebar's Files section to edit it here.");
+  slot.unmount();
+});
+
+test("a failed git status reads as unavailable, not clean", async () => {
+  const captured = await loadPluginApp(() => import("./app.tsx"));
+  const backend = server("host_server");
+  const rpc = {
+    ...backend,
+    overview: async (input: unknown) => ({ ...(await backend.overview(input)), branch: null }),
+  };
+  const files = renderSection(captured, "Files", { subPath: "" }, { rpc });
+  await files.findByText("git unavailable");
+  assert.equal(files.queryByText("clean"), null);
+  files.unmount();
+});
+
+test("the dirty badge lists every changed path, including ones without a row", async () => {
+  const captured = await loadPluginApp(() => import("./app.tsx"));
+  const backend = server("host_server");
+  const rpc = {
+    ...backend,
+    overview: async (input: unknown) => ({
+      ...(await backend.overview(input)),
+      gitEntries: [
+        { status: "M", path: "mise.toml" },
+        { status: "??", path: "scratch/notes.txt" },
+      ],
+    }),
+  };
+  const files = renderSection(captured, "Files", { subPath: "" }, { rpc });
+  const trigger = await files.findByRole("button", { name: /2 uncommitted changes/ });
+  fireEvent.click(trigger);
+  await files.findByText("scratch/notes.txt");
+  files.unmount();
+});
+
+test("quick task summaries match the server's task definitions", async () => {
+  const { quickTaskInfo, quickTasks } = await import("./tasks.ts");
+  const { publishTask, taskDefinitions } = await import("../shared/domain.ts");
+  for (const task of quickTasks) {
+    const expected = task === "publish" ? publishTask.summary : taskDefinitions[task].summary;
+    assert.equal(quickTaskInfo[task].summary, expected, task);
+  }
 });

@@ -8,6 +8,13 @@ export function status(ctx: GitContext) {
     summary: "Git status of the dotfiles repo on this thread's machine",
     async run(_input, cli) {
       const snapshot = await commandCheckout(ctx, cli);
+      if (snapshot.branch === null) {
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: `git status failed in the dotfiles checkout.\n${actedOn(snapshot)}`,
+        };
+      }
       const body = snapshot.gitEntries
         .map((entry) => `${entry.status.padEnd(2)} ${entry.path}`)
         .join("\n");

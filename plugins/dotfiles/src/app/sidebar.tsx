@@ -58,7 +58,7 @@ export function DotfilesSidebar(props: PluginNavPanelProps): ReactElement {
                 <TabsTrigger
                   key={id}
                   value={id}
-                  className="px-2 py-1 text-xs max-md:pointer-coarse:h-9 max-md:pointer-coarse:px-3"
+                  className="px-2 py-1 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-3"
                 >
                   {label}
                 </TabsTrigger>

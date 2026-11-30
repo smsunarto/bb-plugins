@@ -13,6 +13,8 @@ import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { FieldError } from "@bb-plugins/ui/field";
 import { Input } from "@bb-plugins/ui/input";
 import { Label } from "@bb-plugins/ui/label";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { TruncateStart } from "@bb-plugins/ui/truncate-start";
 import {
   Select,
   SelectContent,
@@ -22,7 +24,9 @@ import {
   SelectValue,
 } from "@bb-plugins/ui/select";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { claimEscape, TOUCH_TARGET } from "../app/keys.ts";
 import { queryClient } from "../app/query.ts";
+import "../prompts/app/prompt-editor.css";
 import { queryKey, useRpcMutation, useRpcQuery } from "../app/rpc.ts";
 import {
   documentBoundary,
@@ -134,71 +138,81 @@ function SourceControls({
   const projectId = useId();
   const checkoutId = useId();
   return (
-    <div className="flex flex-wrap gap-3 border-b border-border p-4">
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <Label htmlFor={projectId} className="text-xs font-normal text-muted-foreground">
-          {projectLabel}
-        </Label>
-        <Select
-          value={source?.projectId || undefined}
-          disabled={configure.isPending}
-          onValueChange={(id) => {
-            if (route.scope === "global") configure.mutate({ projectId: id });
-            else navigate.toPluginPanel("instructions", { subPath: `projects/${id}` });
-          }}
-        >
-          <SelectTrigger id={projectId} className="w-full min-w-0">
-            <SelectValue placeholder="Choose a project" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              {metadata.projects.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-      </div>
-      {project && (
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <Label htmlFor={checkoutId} className="text-xs font-normal text-muted-foreground">
-            Checkout / machine
+    <div className="@container border-b border-border p-4">
+      <div className="grid gap-3 @min-[520px]:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <Label htmlFor={projectId} className="text-xs font-normal text-muted-foreground">
+            {projectLabel}
           </Label>
           <Select
-            value={source?.sourceId || undefined}
+            value={source?.projectId || undefined}
+            disabled={configure.isPending}
             onValueChange={(id) => {
-              const next = project.sources.find((s) => s.id === id);
-              if (next)
-                navigate.toPluginPanel("instructions", {
-                  subPath: routePath({
-                    scope: route.scope,
-                    projectId: project.id,
-                    sourceId: next.id,
-                    hostId: next.hostId,
-                    rootPath: next.rootPath,
-                  }),
-                });
+              if (route.scope === "global") configure.mutate({ projectId: id });
+              else navigate.toPluginPanel("instructions", { subPath: `projects/${id}` });
             }}
           >
-            <SelectTrigger id={checkoutId} className="w-full min-w-0">
-              <SelectValue placeholder="Choose a checkout" />
+            <SelectTrigger id={projectId} className={`w-full min-w-0 ${TOUCH_TARGET}`}>
+              <SelectValue placeholder="Choose a project" />
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                {project.sources.map((s) => (
-                  <SelectItem key={s.id} value={s.id}>
-                    {s.hostName}
-                    {s.connected ? "" : " (offline)"} · {s.rootPath}
+                {metadata.projects.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.name}
                   </SelectItem>
                 ))}
               </SelectGroup>
             </SelectContent>
           </Select>
         </div>
+        {project && (
+          <div className="flex min-w-0 flex-col gap-1">
+            <Label htmlFor={checkoutId} className="text-xs font-normal text-muted-foreground">
+              Checkout / machine
+            </Label>
+            <Select
+              value={source?.sourceId || undefined}
+              onValueChange={(id) => {
+                const next = project.sources.find((s) => s.id === id);
+                if (next)
+                  navigate.toPluginPanel("instructions", {
+                    subPath: routePath({
+                      scope: route.scope,
+                      projectId: project.id,
+                      sourceId: next.id,
+                      hostId: next.hostId,
+                      rootPath: next.rootPath,
+                    }),
+                  });
+              }}
+            >
+              <SelectTrigger id={checkoutId} className={`w-full min-w-0 ${TOUCH_TARGET}`}>
+                <SelectValue placeholder="Choose a checkout" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {project.sources.map((s) => (
+                    <SelectItem key={s.id} value={s.id}>
+                      {/* The path's end tells two checkouts apart, so it truncates from the start. */}
+                      <span className="flex min-w-0 items-center gap-1">
+                        <span className="shrink-0">
+                          {s.hostName}
+                          {s.connected ? "" : " (offline)"} ·
+                        </span>
+                        <TruncateStart className="min-w-0">{s.rootPath}</TruncateStart>
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
+      {configure.isError && (
+        <FieldError className="mt-2 w-full">{configure.error.message}</FieldError>
       )}
-      {configure.isError && <FieldError className="w-full">{configure.error.message}</FieldError>}
     </div>
   );
 }
@@ -227,10 +241,14 @@ function DocumentEditor({ file, online }: { file: DocumentFile; online: boolean 
         </Alert>
       </div>
     );
+  if (!online) return <p className="p-4 text-sm">No cached copy is available on this device.</p>;
   return (
-    <p className="p-4 text-sm">
-      {online ? "Loading file…" : "No cached copy is available on this device."}
-    </p>
+    <div className="flex h-full min-h-0 flex-col gap-3 p-4" aria-busy="true">
+      <span className="sr-only">Loading {file.path}…</span>
+      <Skeleton className="h-3 w-24" />
+      <Skeleton className="h-5 w-1/2" />
+      <Skeleton className="min-h-48 flex-1" />
+    </div>
   );
 }
 
@@ -265,6 +283,10 @@ function LoadedDocumentEditor({
   const content = draft?.content ?? stored.content;
   const changed = content !== stored.content;
   const disabled = !online || !changed || !!stored.readOnly || save.isPending;
+  const submit = () => {
+    if (disabled) return;
+    save.mutate({ ...file, content, expectedSha256: draft ? draft.sha256 : stored.sha256 });
+  };
   const discard = () => {
     setDraft(key, undefined);
     save.reset();
@@ -281,24 +303,22 @@ function LoadedDocumentEditor({
           </p>
           <h2 className="break-all font-mono text-sm font-medium">{file.path}</h2>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" disabled={!draft || save.isPending} onClick={discard}>
-            Revert
-          </Button>
-          <Button
-            size="sm"
-            disabled={disabled}
-            onClick={() =>
-              save.mutate({
-                ...file,
-                content,
-                expectedSha256: draft ? draft.sha256 : stored.sha256,
-              })
-            }
-          >
-            {save.isPending ? "Saving…" : "Save"}
-          </Button>
-        </div>
+        {!stored.readOnly && (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className={TOUCH_TARGET}
+              disabled={!draft || save.isPending}
+              onClick={discard}
+            >
+              Revert
+            </Button>
+            <Button size="sm" className={TOUCH_TARGET} disabled={disabled} onClick={submit}>
+              {save.isPending ? "Saving…" : "Save"}
+            </Button>
+          </div>
+        )}
       </header>
       {stored.sha256 === null && (
         <p className="text-xs text-muted-foreground">
@@ -317,7 +337,10 @@ function LoadedDocumentEditor({
         aria-label={file.path}
         readOnly={!!stored.readOnly}
         value={content}
-        className="min-h-48 w-full min-w-0 flex-1 resize-none rounded-md border border-input bg-background p-3 font-mono text-sm"
+        // The shared card surface shows where to type, even for an empty new file.
+        className="pe-textarea min-h-48 w-full min-w-0"
+        aria-keyshortcuts="Control+S Meta+S"
+        onSave={submit}
         onChange={(content) =>
           setDraft(key, {
             content,
@@ -422,6 +445,45 @@ function GlobalApply({ file, disabled }: { file: DocumentFile; disabled: boolean
   );
 }
 
+/** The sources' load failure with a retry, or a placeholder shaped like the pickers and list. */
+function SourcesFallback({
+  error,
+  list,
+  retry,
+}: {
+  error: Error | null;
+  list: boolean;
+  retry: () => unknown;
+}) {
+  if (error)
+    return (
+      <div className="p-4">
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>{error.message}</AlertDescription>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" onClick={() => void retry()}>
+              Retry
+            </Button>
+          </div>
+        </Alert>
+      </div>
+    );
+  return (
+    <div className="flex flex-col gap-3 p-4" aria-busy="true">
+      <span className="sr-only">Loading sources…</span>
+      {!list && (
+        <div className="grid gap-3 border-b border-border pb-4 sm:grid-cols-2">
+          <Skeleton className="h-9" />
+          <Skeleton className="h-9" />
+        </div>
+      )}
+      {Array.from({ length: list ? 6 : 3 }, (_, index) => (
+        <Skeleton key={index} className="h-4" />
+      ))}
+    </div>
+  );
+}
+
 /**
  * `list` is the sidebar's file list; `home` is a phone's Projects root, which has no sidebar,
  * so it shows the project pickers and then that list in the page.
@@ -435,11 +497,7 @@ function DocumentsBody({
   const compact = useIsCompactViewport();
   const metadata = useRpcQuery("documentSources", null);
   if (!metadata.data)
-    return (
-      <p className="p-4 text-sm">
-        {metadata.isError ? metadata.error.message : "Loading sources…"}
-      </p>
-    );
+    return <SourcesFallback error={metadata.error} list={list} retry={() => metadata.refetch()} />;
   const source = selected(metadata.data, route);
   const connected =
     source &&
@@ -462,7 +520,7 @@ function DocumentsBody({
         <Button
           size="sm"
           variant="ghost"
-          className="self-end"
+          className={`self-end ${TOUCH_TARGET}`}
           onClick={() => void metadata.refetch()}
         >
           Refresh sources
@@ -527,6 +585,7 @@ function DocumentList({
         .sort(),
     [files.data, extra.data, query],
   );
+  const missing = useMemo(() => new Set(files.data?.missing ?? []), [files.data]);
   const incomplete = settledQuery && extra.data ? extra.data.truncated : files.data?.truncated;
 
   const navigate = useBbNavigate();
@@ -541,6 +600,9 @@ function DocumentList({
         className="h-8"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (query) claimEscape(event, () => setQuery(""));
+        }}
       />
       {files.isError && (
         <Alert variant="destructive" role="alert">
@@ -563,12 +625,25 @@ function DocumentList({
         </Alert>
       ))}
       <nav aria-label="Instruction and skill files" className="flex min-h-0 flex-1 flex-col">
-        {!files.data && !files.isError && (
-          <p className="text-sm">
-            {online ? "Loading files…" : "This machine is offline and no file list is cached."}
-          </p>
-        )}
-        <DocumentTree paths={paths} selectedPath={selectedPath} filtering={!!query} onOpen={open} />
+        {!files.data &&
+          !files.isError &&
+          (online ? (
+            <div className="flex flex-col gap-2 py-1" aria-busy="true">
+              <span className="sr-only">Loading files…</span>
+              {Array.from({ length: 6 }, (_, index) => (
+                <Skeleton key={index} className="h-4" />
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm">This machine is offline and no file list is cached.</p>
+          ))}
+        <DocumentTree
+          paths={paths}
+          missing={missing}
+          selectedPath={selectedPath}
+          filtering={!!query}
+          onOpen={open}
+        />
         {files.data && paths.length === 0 && (
           <EmptyState className="m-2" message="No matching files." />
         )}
@@ -586,7 +661,7 @@ function DocumentList({
           onChange={(event) => setNewPath(event.target.value)}
         />
         <Button
-          className="mt-2"
+          className={`mt-2 ${TOUCH_TARGET}`}
           size="sm"
           variant="outline"
           disabled={documentBoundary(source.scope, newPath) === null}

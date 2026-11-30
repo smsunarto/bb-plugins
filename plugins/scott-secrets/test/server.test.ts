@@ -94,6 +94,8 @@ test("first sudo asks for the password; later ones in the thread run without ask
   expect(ask.payload).toMatchObject({ argv: ["echo", "one"], cwd: dir, host: "dev-pc" });
   const described = await ask.describeSubmission?.({ approved: true, password: PASSWORD });
   expect(JSON.stringify(described)).not.toContain(PASSWORD);
+  // sudo checks the password after the form closes, so the record never says "approved".
+  expect(described?.title).toBe("Sudo password submitted: echo one");
   harness.submitInteraction(ask.id, { approved: true, password: PASSWORD });
   expect(await first).toMatchObject({ exitCode: 0, stdout: "one\n" });
 
@@ -157,6 +159,19 @@ test("a wrong password fails once with no retry and caches nothing", async () =>
   expect(harness.pendingInteractions).toHaveLength(0);
   expect(sudo.cache.status(THREAD).cached).toBe(false);
   expect(readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n")).toHaveLength(1);
+
+  // The next form says the previous password was rejected, once.
+  const retry = sudoCli(harness, "true");
+  const again = await nextInteraction(harness);
+  expect(again.payload).toMatchObject({ previousPasswordRejected: true });
+  expect(again.title).toBe("Run with sudo: true");
+  harness.cancelInteraction(again.id);
+  await retry;
+  const third = sudoCli(harness, "true");
+  const fresh = await nextInteraction(harness);
+  expect(fresh.payload).toMatchObject({ previousPasswordRejected: false });
+  harness.cancelInteraction(fresh.id);
+  await third;
 });
 
 test("an expired cache asks for the password again", async () => {
@@ -227,6 +242,7 @@ test("request still writes the dotenv file with mode 0600", async () => {
   );
   const ask = await nextInteraction(harness);
   expect(ask.payload).toMatchObject({ fields: [{ name: "API_KEY", description: "The key" }] });
+  expect(ask.title).toBe("Secrets for API_KEY");
   harness.submitInteraction(ask.id, { values: { API_KEY: "s3cret" } });
   const result = await run;
   expect(JSON.parse(result.stdout ?? "")).toEqual({

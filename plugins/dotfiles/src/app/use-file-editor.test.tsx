@@ -80,3 +80,24 @@ test("the draft is dirty after an edit, clean once saved, and dirty again for an
   assert.equal(status(), "clean");
   slot.unmount();
 });
+
+test("a draft whose save fails on unmount comes back when the file reopens", async () => {
+  window.sessionStorage.clear();
+  const rpc = {
+    readFile: () => ({ content: "a", sha256: "s0", headContent: null }),
+    saveFile: () => Promise.reject(new Error("host unreachable")),
+  } as never;
+  const first = renderSlot({ component: Probe }, {}, { rpc });
+  await first.findByText("clean");
+  fireEvent.click(first.getByRole("button", { name: "Edit" }));
+  await act(async () => {
+    first.unmount();
+    await Promise.resolve();
+  });
+
+  const second = renderSlot({ component: Probe }, {}, { rpc });
+  // The restored draft differs from disk, so the editor opens dirty.
+  await second.findByText("dirty");
+  second.unmount();
+  window.sessionStorage.clear();
+});

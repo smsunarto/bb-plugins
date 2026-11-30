@@ -1,16 +1,13 @@
 import { definePluginApp, type PluginPendingInteractionProps } from "@get-bb/plugin-sdk/app";
-import { useId, useMemo, useState, type ReactNode } from "react";
-
-type SubmitEvent = { preventDefault(): void };
+import { useId, useMemo, useState } from "react";
 import { displayCommand } from "../shared/command.ts";
-import { reconcileDotenv } from "../shared/dotenv.ts";
 import {
   SECRET_REQUEST_RENDERER,
   SUDO_REQUEST_RENDERER,
   secretRequestPayloadSchema,
-  secretRequestResponseSchema,
   sudoRequestPayloadSchema,
 } from "../shared/schema.ts";
+import { secretValueErrors, sudoPasswordError } from "../shared/validate.ts";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@bb-plugins/ui/field";
@@ -21,7 +18,25 @@ import {
   InputGroupInput,
 } from "@bb-plugins/ui/input-group";
 
+type SubmitEvent = { preventDefault(): void };
 type Busy = "submit" | "cancel" | null;
+
+/** Brings the first invalid field into view above the sticky actions, then focuses it. */
+function focusFirstInvalid(form: HTMLFormElement | null) {
+  const input = form?.querySelector<HTMLInputElement>("input[aria-invalid=true]");
+  if (!input) return;
+  input.closest("[data-slot=field]")?.scrollIntoView({ block: "nearest" });
+  input.focus({ preventScroll: true });
+}
+
+/** Ids of the description and error that describe a field, for `aria-describedby`. */
+function describedBy(...ids: Array<string | false | null | undefined>): string | undefined {
+  const present = ids.filter((id): id is string => typeof id === "string");
+  return present.length > 0 ? present.join(" ") : undefined;
+}
+
+/** Wide enough for an iPhone tap: 44px on a coarse pointer in the compact layout. */
+const TOUCH = "max-md:pointer-coarse:min-h-11";
 
 function InvalidRequest({ cancel, what }: { cancel: () => Promise<void>; what: string }) {
   return (
@@ -32,10 +47,6 @@ function InvalidRequest({ cancel, what }: { cancel: () => Promise<void>; what: s
       </Button>
     </div>
   );
-}
-
-function ErrorLine({ children }: { children: ReactNode }) {
-  return <FieldError aria-live="polite">{children}</FieldError>;
 }
 
 function Actions({
@@ -50,12 +61,13 @@ function Actions({
   onCancel: () => void;
 }) {
   return (
-    <div className="sticky -bottom-3 z-10 -mx-3 -mb-3 flex flex-col-reverse gap-2 border-t border-border bg-surface-recessed-solid px-3 pb-3 pt-4 @min-[24rem]/secrets:flex-row @min-[24rem]/secrets:items-center @min-[24rem]/secrets:justify-end">
+    // A phone stacks the actions full width; a fine pointer puts them in one row.
+    <div className="sticky -bottom-3 z-10 -mx-3 -mb-3 flex flex-col-reverse gap-2 border-t border-border bg-surface-recessed-solid px-3 pb-3 pt-4 @min-[24rem]/secrets:not-pointer-coarse:flex-row @min-[24rem]/secrets:not-pointer-coarse:items-center @min-[24rem]/secrets:not-pointer-coarse:justify-end">
       <Button
         type="button"
         variant="ghost"
         size="sm"
-        className="w-full @min-[24rem]/secrets:w-auto"
+        className={`w-full @min-[24rem]/secrets:not-pointer-coarse:w-auto ${TOUCH}`}
         disabled={busy !== null}
         onClick={onCancel}
       >
@@ -64,10 +76,10 @@ function Actions({
       <Button
         type="submit"
         size="sm"
-        className="w-full @min-[24rem]/secrets:w-auto"
+        className={`w-full @min-[24rem]/secrets:not-pointer-coarse:w-auto ${TOUCH}`}
         disabled={busy !== null}
       >
-        {busy === "submit" ? "Working…" : submitLabel}
+        {busy === "submit" ? "Sending…" : submitLabel}
       </Button>
     </div>
   );
@@ -75,9 +87,14 @@ function Actions({
 
 function SecretField(props: {
   id: string;
+  /** The form field's `name`. */
   name: string;
+  /** What the Show/Hide toggle names, such as the variable. */
+  label: string;
   value: string;
   disabled: boolean;
+  invalid: boolean;
+  describedBy: string | undefined;
   onChange: (value: string) => void;
 }) {
   const [visible, setVisible] = useState(false);
@@ -87,21 +104,25 @@ function SecretField(props: {
         id={props.id}
         name={props.name}
         type={visible ? "text" : "password"}
-        autoComplete="off"
+        // `new-password` keeps password managers from filling a saved login here.
+        autoComplete="new-password"
         autoCapitalize="none"
         autoCorrect="off"
         spellCheck={false}
-        required
+        aria-invalid={props.invalid}
+        aria-describedby={props.describedBy}
         value={props.value}
         onChange={(event) => props.onChange(event.target.value)}
         disabled={props.disabled}
         className="font-mono"
       />
       <InputGroupAddon align="inline-end">
+        {/* The name flips with the visible text, so it carries the state; no aria-pressed.
+            On a phone an ::after extends the 24px button to a 44px tap target. */}
         <InputGroupButton
           type="button"
-          aria-label={`${visible ? "Hide" : "Show"} ${props.name}`}
-          aria-pressed={visible}
+          aria-label={`${visible ? "Hide" : "Show"} ${props.label}`}
+          className="relative max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-x-1 max-md:pointer-coarse:after:-inset-y-2.5 max-md:pointer-coarse:after:content-['']"
           // The press leaves focus in the field, so a phone keeps its keyboard up.
           onPointerDown={(event) => event.preventDefault()}
           onMouseDown={(event) => event.preventDefault()}
@@ -115,32 +136,28 @@ function SecretField(props: {
   );
 }
 
-/** The builtin Secrets form, unchanged in behaviour. */
+/** The builtin Secrets form, with each value checked under its own field. */
 function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInteractionProps) {
   const parsed = useMemo(
     () => secretRequestPayloadSchema.safeParse(interaction.payload),
     [interaction.payload],
   );
   const [values, setValues] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<Busy>(null);
-  const [error, setError] = useState<string | null>(null);
   if (!parsed.success) return <InvalidRequest cancel={cancel} what="secret" />;
   const request = parsed.data;
+  const names = request.fields.map((field) => field.name);
 
-  const onSubmit = async (event: SubmitEvent) => {
+  const onSubmit = async (event: SubmitEvent, form: HTMLFormElement) => {
     event.preventDefault();
-    const checked = secretRequestResponseSchema.safeParse({ values });
-    if (!checked.success) {
-      setError("Every secret must be a non-empty single-line value no larger than 16 KiB.");
+    const found = secretValueErrors(names, values);
+    setErrors(found);
+    if (Object.keys(found).length > 0) {
+      // After React commits aria-invalid.
+      requestAnimationFrame(() => focusFirstInvalid(form));
       return;
     }
-    try {
-      reconcileDotenv("", checked.data.values);
-    } catch {
-      setError("One value cannot be represented safely in a dotenv assignment.");
-      return;
-    }
-    setError(null);
     setBusy("submit");
     try {
       await submit({ values });
@@ -159,8 +176,9 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
 
   return (
     <form
+      noValidate
       className="@container/secrets flex flex-col gap-4"
-      onSubmit={(event) => void onSubmit(event)}
+      onSubmit={(event) => void onSubmit(event, event.currentTarget)}
     >
       <div className="flex flex-col gap-2">
         {request.purpose ? (
@@ -168,7 +186,7 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
         ) : null}
         <p className="min-w-0 text-xs text-muted-foreground">
           Secrets will be written directly to{" "}
-          <code className="break-all rounded bg-surface-raised px-1 font-mono text-foreground">
+          <code className="rounded bg-surface-raised px-1 font-mono text-foreground [overflow-wrap:anywhere]">
             {request.destination.path}
           </code>
         </p>
@@ -176,24 +194,40 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
       <div className="flex flex-col gap-4">
         {request.fields.map((field) => {
           const id = `secret-${interaction.id}-${field.name}`;
+          const error = errors[field.name];
           return (
-            <Field key={field.name} className="min-w-0 gap-1">
+            <Field
+              key={field.name}
+              data-invalid={error ? true : undefined}
+              className="min-w-0 scroll-mb-24 gap-1 max-md:pointer-coarse:scroll-mb-36"
+            >
               <FieldLabel htmlFor={id} className="font-mono" translate="no">
                 {field.name}
               </FieldLabel>
-              {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+              {field.description ? (
+                <FieldDescription id={`${id}-description`}>{field.description}</FieldDescription>
+              ) : null}
               <SecretField
                 id={id}
                 name={field.name}
+                label={field.name}
                 value={values[field.name] ?? ""}
                 disabled={busy !== null}
-                onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))}
+                invalid={error !== undefined}
+                describedBy={describedBy(
+                  field.description && `${id}-description`,
+                  error && `${id}-error`,
+                )}
+                onChange={(value) => {
+                  setValues((current) => ({ ...current, [field.name]: value }));
+                  if (error) setErrors(({ [field.name]: _fixed, ...rest }) => rest);
+                }}
               />
+              {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
             </Field>
           );
         })}
       </div>
-      {error ? <ErrorLine>{error}</ErrorLine> : null}
       <Actions
         busy={busy}
         submitLabel="Add secrets"
@@ -221,13 +255,14 @@ function SudoRequestForm({ interaction, submit, cancel }: PluginPendingInteracti
   const request = parsed.data;
   const command = displayCommand(request.argv);
 
-  const onSubmit = async (event: SubmitEvent) => {
+  const onSubmit = async (event: SubmitEvent, form: HTMLFormElement) => {
     event.preventDefault();
-    if (password.length === 0 || /[\r\n\0]/u.test(password)) {
-      setError("Enter the sudo password on one line.");
+    const found = sudoPasswordError(password);
+    setError(found);
+    if (found) {
+      requestAnimationFrame(() => focusFirstInvalid(form));
       return;
     }
-    setError(null);
     setBusy("submit");
     try {
       await submit({ approved: true, password });
@@ -246,40 +281,55 @@ function SudoRequestForm({ interaction, submit, cancel }: PluginPendingInteracti
 
   return (
     <form
+      noValidate
       className="@container/secrets flex flex-col gap-4"
-      onSubmit={(event) => void onSubmit(event)}
+      onSubmit={(event) => void onSubmit(event, event.currentTarget)}
     >
       <div className="flex flex-col gap-2">
+        {request.previousPasswordRejected ? (
+          <p className="text-pretty text-sm leading-relaxed text-warning-text">
+            sudo rejected the previous password, so nothing ran. Type it again to run this command.
+          </p>
+        ) : null}
         {request.purpose ? (
           <p className="text-pretty text-sm leading-relaxed text-foreground">{request.purpose}</p>
         ) : null}
-        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface-raised p-2 font-mono text-xs text-foreground">
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-surface-raised p-2 font-mono text-xs text-foreground">
           <span className="select-none text-muted-foreground"># </span>
           {command}
         </pre>
         <p className="min-w-0 text-xs text-muted-foreground">
           Runs as root in{" "}
-          <code className="break-all rounded bg-surface-raised px-1 font-mono text-foreground">
+          <code className="rounded bg-surface-raised px-1 font-mono text-foreground [overflow-wrap:anywhere]">
             {request.cwd}
           </code>{" "}
           on <span className="font-medium text-foreground">{request.host}</span>.
         </p>
       </div>
-      <Field className="min-w-0 gap-1">
+      <Field
+        data-invalid={error ? true : undefined}
+        className="min-w-0 scroll-mb-24 gap-1 max-md:pointer-coarse:scroll-mb-36"
+      >
         <FieldLabel htmlFor={passwordId}>sudo password</FieldLabel>
         <SecretField
           id={passwordId}
-          name="sudo password"
+          name="sudo-password"
+          label="sudo password"
           value={password}
           disabled={busy !== null}
-          onChange={setPassword}
+          invalid={error !== null}
+          describedBy={describedBy(`${passwordId}-cache`, error && `${passwordId}-error`)}
+          onChange={(value) => {
+            setPassword(value);
+            if (error) setError(null);
+          }}
         />
-        <FieldDescription>
+        {error ? <FieldError id={`${passwordId}-error`}>{error}</FieldError> : null}
+        <FieldDescription id={`${passwordId}-cache`}>
           Kept only in memory on {request.host}, for this thread only, for {request.cacheMinutes}{" "}
           min. Until then, this thread runs sudo commands without asking again.
         </FieldDescription>
       </Field>
-      {error ? <ErrorLine>{error}</ErrorLine> : null}
       <Actions
         busy={busy}
         submitLabel="Run as root"
