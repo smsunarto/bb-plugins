@@ -5,6 +5,7 @@ import { groupCollapseKey, type ProjectGroup } from "../lib/project-groups.ts";
 import {
   buildInboxWindow,
   encodeWindowedNav,
+  estimateInboxItemSize,
   pinnedRowIndexes,
   windowSegments,
 } from "../lib/inbox-window.ts";
@@ -195,5 +196,31 @@ describe("pinnedRowIndexes", () => {
 describe("encodeWindowedNav", () => {
   it("writes bb's threadId:projectId pairs in list order", () => {
     expect(encodeWindowedNav([row("a", "p1"), row("b", "p2")])).toBe("a:p1 b:p2");
+  });
+});
+
+describe("estimateInboxItemSize", () => {
+  const card = { kind: "row", shelf: "nextAction" } as Parameters<typeof estimateInboxItemSize>[0];
+  const slim = { kind: "row", shelf: "snoozed" } as Parameters<typeof estimateInboxItemSize>[0];
+  const header = { kind: "group" } as Parameters<typeof estimateInboxItemSize>[0];
+
+  it("sizes compact cards and project headers to 44px plus the gap on a coarse pointer", () => {
+    const coarse = { isCompactViewport: true, isCoarsePointer: true };
+    expect(estimateInboxItemSize(card, coarse)).toBe(48);
+    expect(estimateInboxItemSize(header, coarse)).toBe(48);
+    expect(estimateInboxItemSize(slim, coarse)).toBe(48);
+  });
+
+  it("keeps 40px cards and headers in a narrow mouse window", () => {
+    const fine = { isCompactViewport: true, isCoarsePointer: false };
+    expect(estimateInboxItemSize(card, fine)).toBe(44);
+    expect(estimateInboxItemSize(header, fine)).toBe(44);
+    expect(estimateInboxItemSize(slim, fine)).toBe(48);
+  });
+
+  it("ignores the pointer on the desktop layout", () => {
+    const wide = { isCompactViewport: false, isCoarsePointer: true };
+    expect(estimateInboxItemSize(card, wide)).toBe(36);
+    expect(estimateInboxItemSize(header, wide)).toBe(36);
   });
 });

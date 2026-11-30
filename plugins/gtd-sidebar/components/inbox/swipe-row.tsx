@@ -9,8 +9,8 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { experimental_Icon as HostIcon } from "@get-bb/plugin-sdk/app";
 import { cn } from "../../lib/utils";
+import { Icon } from "../ui/icon";
 import { haptic } from "../../lib/native-shell";
 import {
   beginSwipeDrag,
@@ -51,12 +51,40 @@ const TILE_LABEL_FADE_END_PX = 62;
 
 type SwipeRowPhase = "closed" | "dragging" | "armed" | "open";
 
+/**
+ * How a transform pass treats the backdrop colour and the tile labels:
+ * - `follow`: set them from the offset, as during a drag and once a settle ends.
+ * - `hold`: while a settle animates, keep the backdrop's colour as it was and
+ *   show no label the target would hide or the row still covers, so the
+ *   colour never drops out and a label never clips under the sliding row.
+ */
+type FadeMode = "follow" | "hold";
+
 interface SwipeVisualState {
   phase: SwipeRowPhase;
   animating: boolean;
 }
 
 const RESTING_VISUAL: SwipeVisualState = { phase: "closed", animating: false };
+
+/** Label opacity for the tile at `index` when the row sits at `offset`. */
+function tileLabelOpacity(index: number, offset: number, revealWidth: number): number {
+  const uncovered =
+    offset >= revealWidth ? SWIPE_TILE_WIDTH_PX : offset - index * SWIPE_TILE_WIDTH_PX;
+  if (uncovered <= TILE_LABEL_FADE_START_PX) return 0;
+  if (uncovered >= TILE_LABEL_FADE_END_PX) return 1;
+  const opacity =
+    (uncovered - TILE_LABEL_FADE_START_PX) / (TILE_LABEL_FADE_END_PX - TILE_LABEL_FADE_START_PX);
+  return Math.round(opacity * 100) / 100;
+}
+
+/**
+ * Writes an inline opacity only when it changes. Opacity reads back as written,
+ * unlike transforms, which the browser reserializes.
+ */
+function writeOpacity(node: HTMLElement, value: string): void {
+  if (node.style.opacity !== value) node.style.opacity = value;
+}
 
 interface RegisteredSwipeRow {
   threadId: string;
@@ -453,6 +481,7 @@ export function SwipeableThreadRow({
   const armedRef = useRef(false);
   const revealWidthRef = useRef(actions.length * SWIPE_TILE_WIDTH_PX);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tileInnersRef = useRef<{ tray: HTMLElement; nodes: HTMLElement[] } | null>(null);
 
   const latestRef = useRef({ actions, disabled });
   useLayoutEffect(() => {
@@ -467,49 +496,64 @@ export function SwipeableThreadRow({
     }
   }, []);
 
-  const applyTransforms = useCallback((offset: number, revealWidth: number, armed: boolean) => {
-    offsetRef.current = offset;
-    armedRef.current = armed;
-    revealWidthRef.current = revealWidth;
-    if (rowRef.current !== null) {
-      rowRef.current.toggleAttribute("data-no-sidebar-swipe", offset > 0);
+  /** The tray's label nodes, queried again only when the tray or its tiles remount. */
+  const getTileInners = useCallback((tray: HTMLElement): readonly HTMLElement[] => {
+    const cached = tileInnersRef.current;
+    if (
+      cached !== null &&
+      cached.tray === tray &&
+      cached.nodes.length === latestRef.current.actions.length &&
+      cached.nodes.every((node) => node.isConnected)
+    ) {
+      return cached.nodes;
     }
-    if (contentRef.current !== null) {
-      contentRef.current.style.transform = `translate3d(${offset}px, 0, 0)`;
-    }
-    if (backdropRef.current !== null) {
-      const showBackdrop = offset > revealWidth || armed;
-      backdropRef.current.style.opacity = showBackdrop ? "1" : "0";
-      // Right edge stops flush with the sliding row (`offset + 1px`), never
-      // extending behind the row's rounded right corners.
-      backdropRef.current.style.transform = `translate3d(calc(${offset + 1}px - 100%), 0, 0)`;
-    }
-    if (trayRef.current !== null) {
-      const trayShift = Math.max(0, offset - revealWidth);
-      trayRef.current.style.transform = `translate3d(${trayShift}px, 0, 0)`;
-      // Hide each tile's label until enough of the tile is uncovered so labels
-      // never clip mid-drag when opening or dragging an open row back closed.
-      const tileInners = trayRef.current.querySelectorAll<HTMLElement>(
-        "[data-gtd-swipe-tile-inner]",
-      );
-      for (let i = 0; i < tileInners.length; i++) {
-        const uncovered =
-          offset >= revealWidth ? SWIPE_TILE_WIDTH_PX : offset - i * SWIPE_TILE_WIDTH_PX;
-        const opacity =
-          uncovered <= TILE_LABEL_FADE_START_PX
-            ? 0
-            : uncovered >= TILE_LABEL_FADE_END_PX
-              ? 1
-              : (uncovered - TILE_LABEL_FADE_START_PX) /
-                (TILE_LABEL_FADE_END_PX - TILE_LABEL_FADE_START_PX);
-        tileInners[i]!.style.opacity = String(opacity);
-      }
-    }
-    if (armedBadgeRef.current !== null) {
-      const badgeX = Math.max(12, offset - SWIPE_TILE_WIDTH_PX - 12);
-      armedBadgeRef.current.style.transform = `translate3d(${badgeX}px, 0, 0)`;
-    }
+    const nodes = Array.from(tray.querySelectorAll<HTMLElement>("[data-gtd-swipe-tile-inner]"));
+    tileInnersRef.current = { tray, nodes };
+    return nodes;
   }, []);
+
+  const applyTransforms = useCallback(
+    (offset: number, revealWidth: number, armed: boolean, fades: FadeMode) => {
+      offsetRef.current = offset;
+      armedRef.current = armed;
+      revealWidthRef.current = revealWidth;
+      if (rowRef.current !== null) {
+        rowRef.current.toggleAttribute("data-no-sidebar-swipe", offset > 0);
+      }
+      if (contentRef.current !== null) {
+        contentRef.current.style.transform = `translate3d(${offset}px, 0, 0)`;
+      }
+      if (backdropRef.current !== null) {
+        if (fades === "follow") {
+          const showBackdrop = offset > revealWidth || armed;
+          writeOpacity(backdropRef.current, showBackdrop ? "1" : "0");
+        }
+        // Right edge stops flush with the sliding row (`offset + 1px`), never
+        // extending behind the row's rounded right corners.
+        backdropRef.current.style.transform = `translate3d(calc(${offset + 1}px - 100%), 0, 0)`;
+      }
+      if (trayRef.current !== null) {
+        const trayShift = Math.max(0, offset - revealWidth);
+        trayRef.current.style.transform = `translate3d(${trayShift}px, 0, 0)`;
+        // Hide each tile's label until enough of the tile is uncovered so labels
+        // never clip mid-drag when opening or dragging an open row back closed.
+        const tileInners = getTileInners(trayRef.current);
+        for (let i = 0; i < tileInners.length; i++) {
+          const node = tileInners[i]!;
+          let opacity = tileLabelOpacity(i, offset, revealWidth);
+          if (fades === "hold" && node.style.opacity !== "") {
+            opacity = Math.min(opacity, Number(node.style.opacity));
+          }
+          writeOpacity(node, String(opacity));
+        }
+      }
+      if (armedBadgeRef.current !== null) {
+        const badgeX = Math.max(12, offset - SWIPE_TILE_WIDTH_PX - 12);
+        armedBadgeRef.current.style.transform = `translate3d(${badgeX}px, 0, 0)`;
+      }
+    },
+    [getTileInners],
+  );
 
   const clearTransforms = useCallback(() => {
     offsetRef.current = 0;
@@ -533,7 +577,7 @@ export function SwipeableThreadRow({
       getOffset: () => offsetRef.current,
       applyOffset: (offset, revealWidth, armed) => {
         clearSettleTimer();
-        applyTransforms(offset, revealWidth, armed);
+        applyTransforms(offset, revealWidth, armed, "follow");
       },
       setDragging: (armed) => {
         const nextPhase: SwipeRowPhase = armed ? "armed" : "dragging";
@@ -554,12 +598,13 @@ export function SwipeableThreadRow({
           return;
         }
         clearSettleTimer();
-        applyTransforms(targetOffset, revealWidth, false);
+        applyTransforms(targetOffset, revealWidth, false, "hold");
         const nextPhase: SwipeRowPhase = targetOffset > 0 ? "open" : "closed";
         setVisual({ phase: nextPhase, animating: true });
         settleTimerRef.current = setTimeout(() => {
           settleTimerRef.current = null;
           if (targetOffset === 0) clearTransforms();
+          else applyTransforms(targetOffset, revealWidth, false, "follow");
           setVisual((current) =>
             current.phase === "dragging" || current.phase === "armed"
               ? current
@@ -601,7 +646,12 @@ export function SwipeableThreadRow({
   // without reading offsetRef during render.
   useLayoutEffect(() => {
     if (showSurface || isArmed) {
-      applyTransforms(offsetRef.current, revealWidthRef.current, armedRef.current || isArmed);
+      applyTransforms(
+        offsetRef.current,
+        revealWidthRef.current,
+        armedRef.current || isArmed,
+        settleTimerRef.current === null ? "follow" : "hold",
+      );
     }
   }, [showSurface, isArmed, applyTransforms]);
 
@@ -700,7 +750,7 @@ function SwipeActionTray({
           style={{ width: `${SWIPE_TILE_WIDTH_PX}px` }}
         >
           <span className="flex w-full flex-col items-center justify-center gap-0.5 text-2xs font-medium leading-none select-none">
-            <HostIcon name={primary.icon} className="size-3.5 shrink-0" aria-hidden />
+            <Icon name={primary.icon} className="size-3.5 shrink-0" aria-hidden />
             <span className="whitespace-nowrap">{primary.label}</span>
           </span>
         </div>
@@ -736,7 +786,7 @@ function SwipeActionButton({
         data-gtd-swipe-tile-inner=""
         className="flex flex-col items-center justify-center gap-0.5"
       >
-        <HostIcon name={action.icon} className="size-3.5 shrink-0" aria-hidden />
+        <Icon name={action.icon} className="size-3.5 shrink-0" aria-hidden />
         <span className="whitespace-nowrap">{action.label}</span>
       </span>
     </button>

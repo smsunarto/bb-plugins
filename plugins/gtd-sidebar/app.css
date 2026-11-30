@@ -440,10 +440,18 @@
   position: static;
   transform: none;
   flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   border-radius: 12px;
   opacity: 1;
+}
+/* A finger gets the 44px target; a narrow mouse window keeps the 40px header
+   its 40px rows match. */
+@media (pointer: coarse) {
+  .gtd-project-group-header-touch .gtd-project-group-new {
+    width: 44px;
+    height: 44px;
+  }
 }
 .gtd-project-group-header-touch .gtd-project-group-new svg {
   width: 16px;
@@ -741,7 +749,7 @@
 
 .gtd-swipe-tile-info {
   background-color: var(--info, var(--primary));
-  color: var(--info-foreground, var(--primary-foreground));
+  color: var(--primary-foreground);
 }
 
 /* Rubber-band pull-to-refresh at the top of the compact thread list. */
