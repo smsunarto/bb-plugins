@@ -9,6 +9,7 @@ import {
 } from "@/components/annotation-panel.tsx";
 import { AgentationStagedAnnotationsAction } from "@/components/staged-annotations-action.tsx";
 import { AnnotationToolbarOverlay } from "@/components/annotation-toolbar.tsx";
+import { PLUGIN_ICON } from "@/lib/icons.ts";
 import { createRpcClient } from "@/lib/plugin-rpc.ts";
 import {
   activateFeedbackMode,
@@ -53,7 +54,7 @@ export default definePluginApp((app) => {
     kind: "action",
     id: "toggle-toolbar",
     label: feedbackModeLauncherLabel(navigator.platform),
-    icon: "ChatFeedback",
+    icon: PLUGIN_ICON,
     onActivate: queueToolbarToggle,
   });
 
@@ -71,7 +72,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "annotations",
     title: "Agentation",
-    icon: "agentation/plugin",
+    icon: PLUGIN_ICON,
     path: "annotations",
     component: AnnotationPanel,
     headerContent: AnnotationPanelHeader,

@@ -37,6 +37,7 @@ import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport"
 import { cn } from "@/lib/utils";
 import { Icon } from "@bb-plugins/ui/icon";
 import type { StoredAnnotation } from "@/lib/afs.ts";
+import { FEEDBACK_ICON, MENTION_ICON } from "@/lib/icons.ts";
 import {
   ANNOTATION_MENTION_PROVIDER,
   annotationMentionItemId,
@@ -474,7 +475,7 @@ function AnnotationsAction({
           )}
         >
           <Icon
-            name="ChatFeedback"
+            name={FEEDBACK_ICON}
             className={cn("size-4 shrink-0", asChip && "text-muted-foreground")}
             aria-hidden="true"
           />
@@ -553,7 +554,7 @@ function AnnotationsActionContent({
               dismiss(onReturnFocus);
             }}
           >
-            <Icon name="AtSign" aria-hidden="true" />
+            <Icon name={MENTION_ICON} aria-hidden="true" />
             Mention all
           </CompactButton>
           <CompactButton
@@ -668,7 +669,7 @@ function AnnotationRow({
             aria-describedby={descriptionId}
             onClick={onMention}
           >
-            <Icon name="AtSign" aria-hidden="true" />
+            <Icon name={MENTION_ICON} aria-hidden="true" />
           </CompactButton>
           {onSend === null ? null : (
             <CompactButton
