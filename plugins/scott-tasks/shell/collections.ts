@@ -74,36 +74,47 @@ function labelIdsOf(expression: Expression): string[] | null {
   return ids;
 }
 
+/** Which subset field an `eq(field, value)` term fills. */
+const EQ_SUBSET_FIELDS: Readonly<
+  Record<string, "taskId" | "taskKey" | "projectId" | "parentTaskId">
+> = { id: "taskId", key: "taskKey", projectId: "projectId", parentTaskId: "parentTaskId" };
+
+/** Which subset field an `inArray(field, values)` term fills. */
+const IN_SUBSET_FIELDS: Readonly<
+  Record<string, "taskIds" | "parentTaskIds" | "statuses" | "priorities">
+> = { id: "taskIds", parentTaskId: "parentTaskIds", status: "statuses", priority: "priorities" };
+
+/** Fold one non-label term into the subset, or report that it cannot be pushed down. */
+function readSubsetTerm(subset: TaskSubset, term: Expression): void {
+  if (term.type !== "func") throw new UnsupportedSubsetError("tasks", term);
+  const [left, right] = term.args;
+  const field = refName(left) ?? "";
+  if (term.name === "isNull" && field === "parentTaskId") {
+    subset.parentTaskId = null;
+    return;
+  }
+  const target = value(right);
+  const eqField = Object.hasOwn(EQ_SUBSET_FIELDS, field) ? EQ_SUBSET_FIELDS[field] : undefined;
+  if (term.name === "eq" && typeof target === "string" && eqField !== undefined) {
+    subset[eqField] = target;
+    return;
+  }
+  const targets = strings(target);
+  const inField = Object.hasOwn(IN_SUBSET_FIELDS, field) ? IN_SUBSET_FIELDS[field] : undefined;
+  if (term.name === "in" && targets !== null && inField !== undefined) {
+    // Statuses and priorities pass unchecked, as the typed live queries send them.
+    Object.assign(subset, { [inField]: targets });
+    return;
+  }
+  throw new UnsupportedSubsetError("tasks", term);
+}
+
 export function readTaskSubset(where: Expression | undefined): TaskSubset {
   const subset: TaskSubset = {};
   for (const term of conjuncts(where)) {
     const labelIds = labelIdsOf(term);
-    if (labelIds !== null) {
-      subset.labelIds = labelIds;
-      continue;
-    }
-    if (term.type !== "func") throw new UnsupportedSubsetError("tasks", term);
-    const [left, right] = term.args;
-    const field = refName(left);
-    if (term.name === "isNull" && field === "parentTaskId") {
-      subset.parentTaskId = null;
-    } else if (term.name === "eq" && typeof value(right) === "string") {
-      const target = value(right) as string;
-      if (field === "id") subset.taskId = target;
-      else if (field === "key") subset.taskKey = target;
-      else if (field === "projectId") subset.projectId = target;
-      else if (field === "parentTaskId") subset.parentTaskId = target;
-      else throw new UnsupportedSubsetError("tasks", term);
-    } else if (term.name === "in" && strings(value(right)) !== null) {
-      const targets = strings(value(right))!;
-      if (field === "id") subset.taskIds = targets;
-      else if (field === "parentTaskId") subset.parentTaskIds = targets;
-      else if (field === "status") subset.statuses = targets as TaskStatus[];
-      else if (field === "priority") subset.priorities = targets as TaskPriority[];
-      else throw new UnsupportedSubsetError("tasks", term);
-    } else {
-      throw new UnsupportedSubsetError("tasks", term);
-    }
+    if (labelIds === null) readSubsetTerm(subset, term);
+    else subset.labelIds = labelIds;
   }
   return subset;
 }
