@@ -797,3 +797,85 @@ describe("bb captain task (round 1)", () => {
     expect(tags).toContain(sinceTag(captainId));
   });
 });
+
+describe("round 2", () => {
+  test("task show still shows the stored reports, with a warning, when the crew sync fails", async () => {
+    const { host, captainId, crew } = await reportHost();
+    await run(host, ["report", "BBPLUGINS-1", "--body", "Final: done"], crew);
+    host.tasks.failing.add("crewSnapshot");
+
+    const result = await run(host, ["task", "show", "BBPLUGINS-1", "--json"], captainId);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stderr).toContain("warning: reports not synced:");
+    const { reports } = JSON.parse(result.stdout) as { reports: Record<string, unknown>[] };
+    expect(reports).toEqual([
+      expect.objectContaining({ threadId: crew, firstLine: "Final: done" }),
+    ]);
+  });
+
+  test("a send that lands as the signal aborts is settled, so the Captain gets one wake", async () => {
+    const { host, captainId, crew } = await reportHost();
+    host.sendFails.add(captainId);
+    host.setNow(20_000);
+    await run(host, ["report", "BBPLUGINS-1", "--body", "Final: done"], crew);
+    host.sendFails.delete(captainId);
+    const at = 20_000 + 60_000;
+    host.setNow(at);
+    const controller = new AbortController();
+    const threads = host.bb.sdk.threads;
+    const send = (args: Parameters<typeof threads.send>[0]) => threads.send(args);
+    const wrappedThreads = new Proxy(threads, {
+      get: (target, key, receiver) =>
+        key === "send"
+          ? async (args: Parameters<typeof threads.send>[0]) => {
+              const sent = await send(args);
+              // A reload lands just as bb takes the message.
+              controller.abort();
+              return sent;
+            }
+          : Reflect.get(target, key, receiver),
+    });
+    const sdk = new Proxy(host.bb.sdk, {
+      get: (target, key, receiver) =>
+        key === "threads" ? wrappedThreads : Reflect.get(target, key, receiver),
+    });
+    const bb = new Proxy(host.bb, {
+      get: (target, key, receiver) => (key === "sdk" ? sdk : Reflect.get(target, key, receiver)),
+    });
+
+    await retryReports({ bb, store: host.server.store, now: () => at }, controller.signal).catch(
+      () => undefined,
+    );
+    host.setNow(at + 60 * 60_000);
+    await host.server.check.pass();
+
+    const wakes = wakesTo(host, captainId).filter((message) => message.text.startsWith("[tasks]"));
+    expect(wakes).toHaveLength(1);
+    const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
+    expect(host.server.store.reportsOfTask(task?.id ?? "")[0]?.delivery).toEqual({
+      state: "delivered",
+    });
+  });
+
+  test("an undeliverable report from idle crew pushes once: the check's read finds it claimed", async () => {
+    const { host, captainId, crew } = await reportHost();
+    host.updateThread(crew, { status: "idle", updatedAt: 20_000 });
+    host.updateThread(captainId, { archivedAt: 16_000 });
+    host.setNow(20_000);
+
+    const result = await run(host, ["report", "BBPLUGINS-1", "--body", "Final: done"], crew);
+    expect(result.exitCode).toBe(1);
+    host.setNow(25_000);
+    await host.server.check.pass();
+    // The check reads the idle crew's row and sees it undeliverable.
+    expect((await statusRow(host, captainId, crew))?.state).toBe("undeliverable");
+
+    const pushed = host.pushes.filter(
+      (push) =>
+        push.method === "notifications.send" &&
+        (push.input as { title?: string }).title === "Report not delivered: BBPLUGINS-1",
+    );
+    expect(pushed).toHaveLength(1);
+  });
+});

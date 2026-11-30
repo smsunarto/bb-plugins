@@ -1089,8 +1089,19 @@ export async function captainHost(options: FakeOptions = {}) {
             return { ok: true, delivery: "sent" } as never;
           },
         },
-        get: async ({ threadId }) => {
-          await threadHolds.get;
+        get: async ({ threadId, signal }) => {
+          // A held read ends when its signal aborts, as bb's request does.
+          if (threadHolds.get !== null && signal !== undefined) {
+            await Promise.race([
+              threadHolds.get,
+              new Promise<never>((_, reject) => {
+                signal.throwIfAborted();
+                signal.addEventListener("abort", () => reject(signal.reason as Error), {
+                  once: true,
+                });
+              }),
+            ]);
+          } else await threadHolds.get;
           const thread = threads.get(threadId);
           // As bb answers a thread it no longer has: HTTP 404.
           if (thread === undefined)

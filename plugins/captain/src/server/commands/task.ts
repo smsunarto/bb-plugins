@@ -90,11 +90,16 @@ export function taskShowCommand(deps: CommandDeps) {
               notes.push(`warning: pull requests not read: ${error.message}`);
               return NO_PULL_REQUESTS;
             }),
-            // Carry the attached crew's reports from Tasks first, as status does,
-            // so a bb tasks comment --notify-parent report shows at once.
+            // Carry the attached crew's reports from Tasks first, so a bb tasks
+            // comment --notify-parent report shows at once. A failed carry shows
+            // the stored reports with a warning rather than refusing the read.
             deps.tasks
               .taskThreads(task.id)
-              .then((threads) => deps.issues.read(threads.map((thread) => thread.threadId))),
+              .then((threads) => deps.issues.carryCrew(threads.map((thread) => thread.threadId)))
+              .catch((error: unknown) => {
+                if (!(error instanceof TrackerError)) throw error;
+                notes.push(`warning: reports not synced: ${error.message}`);
+              }),
           ]),
         );
         const reports = withFirstLines(deps, deps.store.reportsOfTask(task.id), comments);

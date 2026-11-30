@@ -86,6 +86,7 @@ async function send(
     if ((parent.archivedAt ?? null) !== null) {
       return { kind: "undeliverable", reason: `parent thread ${target} is archived` };
     }
+    // The last point an abort stops the send; once it is sent, it is delivered.
     signal.throwIfAborted();
     try {
       await steer(bb, target, report.wakeText, report.threadId);
@@ -113,10 +114,17 @@ export function refreshReportReads(bb: Pick<BbPluginApi, "rpc" | "log">, captain
   }
 }
 
-/** Push once per report that turns undeliverable, whatever its crew thread is doing. */
-async function pushUndeliverable(deps: ReportDeps, report: OwnedReport, reason: string) {
-  const key = NOTICE.undeliverablePush(report.commentId ?? `report:${report.id}`);
-  if (!deps.store.claimNotice(key, deps.now())) return;
+/**
+ * Push "Report not delivered" once per report comment, claimed in `notices`.
+ * The one push for both paths: a Captain-sent wake that settles undeliverable,
+ * and a Tasks wake the check reads as undeliverable.
+ */
+export async function pushReportUndeliverable(
+  deps: Pick<CommandDeps, "bb" | "store" | "now">,
+  report: { commentId: string; taskKey: string; threadId: string; captainId: string },
+  reason: string,
+): Promise<void> {
+  if (!deps.store.claimNotice(NOTICE.undeliverablePush(report.commentId), deps.now())) return;
   const name = deps.store.captain(report.captainId)?.name;
   const warning = await sendPush(deps.bb, {
     title: `Report not delivered: ${report.taskKey}`,
@@ -133,8 +141,12 @@ async function settle(
   sent: boolean,
 ): Promise<ReportDelivery | null> {
   const settled = deps.store.settleReport(report.id, delivery, deps.now(), sent);
-  if (settled && delivery.state === "undeliverable") {
-    await pushUndeliverable(deps, report, delivery.reason ?? "unknown");
+  if (settled && delivery.state === "undeliverable" && report.commentId !== null) {
+    await pushReportUndeliverable(
+      deps,
+      { ...report, commentId: report.commentId },
+      delivery.reason ?? "unknown",
+    );
   }
   return deps.store.crewReport(report.id)?.delivery ?? null;
 }
@@ -154,27 +166,26 @@ export async function deliverReport(
   if (report.delivery?.state !== "pending") return report.delivery;
   const now = deps.now();
   if (report.nextAttemptAt !== null && report.nextAttemptAt > now) return report.delivery;
-  if (report.attempts >= REPORT_MAX_ATTEMPTS) {
-    const last = report.delivery.reason === undefined ? "" : `: ${report.delivery.reason}`;
-    return await settle(
-      deps,
-      report,
-      { state: "undeliverable", reason: `gave up after ${report.attempts} attempts${last}` },
-      false,
-    );
-  }
+  // The send that reaches the cap settles undeliverable, so a pending wake is always under it.
   const attempt = report.attempts + 1;
   if (!deps.store.claimReportAttempt(report, now + retryDelayMs(attempt))) {
     return deps.store.crewReport(report.id)?.delivery ?? null;
   }
   let outcome: Outcome;
   try {
-    outcome = await withDeadline((sig) => send(deps.bb, report, sig), ATTEMPT_DEADLINE_MS, signal);
+    // Only the deadline races the send: an abort reaches its reads, and a send
+    // that lands while the signal aborts still comes back as delivered.
+    outcome = await withDeadline(
+      (sig) => send(deps.bb, report, signal === undefined ? sig : AbortSignal.any([sig, signal])),
+      ATTEMPT_DEADLINE_MS,
+    );
   } catch (error) {
+    // Cut off before an outcome: nothing is written, and the send is retried after its lease.
     if (signal?.aborted) throw error;
     outcome = { kind: "failed", error: (error as Error).message };
   }
-  signal?.throwIfAborted();
+  // Once the outcome is in hand it is settled even if the signal aborted since:
+  // dropping a delivered send would leave it pending and wake the Captain twice.
   switch (outcome.kind) {
     case "delivered":
       return await settle(deps, report, { state: "delivered" }, true);

@@ -22,7 +22,7 @@ import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { recordCrewTasks } from "./owners.ts";
-import { retryReports } from "./reports.ts";
+import { pushReportUndeliverable, retryReports } from "./reports.ts";
 
 /**
  * The background check: one pass a minute while any Captain has live crew, or
@@ -123,8 +123,8 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
 
   async function runPass(signal: AbortSignal | undefined): Promise<PassResult> {
     signal?.throwIfAborted();
-    // Wakes of `bb captain report` reports a send missed, first, so a report
-    // that turns undeliverable gets its push in this same pass.
+    // Retry the wakes of `bb captain report` reports a send missed. A report
+    // that turns undeliverable pushes from its settle, whatever its crew is doing.
     await retryReports(deps, signal);
     signal?.throwIfAborted();
     const captains = deps.store
@@ -578,13 +578,16 @@ async function pushUndeliverable(
     signal.throwIfAborted();
     const comment = row.lastNotifyingComment;
     if (comment?.delivery.state !== "undeliverable") continue;
-    if (!deps.store.claimNotice(NOTICE.undeliverablePush(comment.id), now)) continue;
-    const warning = await sendPush(deps.bb, {
-      title: `Report not delivered: ${row.task.key}`,
-      body: `${captain.name} Captain · ${row.threadId} · ${comment.delivery.reason ?? "unknown"}`,
-      threadId: captain.threadId,
-    });
-    if (warning !== null) deps.bb.log.warn(warning);
+    await pushReportUndeliverable(
+      { ...deps, now: () => now },
+      {
+        commentId: comment.id,
+        taskKey: row.task.key,
+        threadId: row.threadId,
+        captainId: captain.threadId,
+      },
+      comment.delivery.reason ?? "unknown",
+    );
   }
 }
 
