@@ -295,6 +295,12 @@ export function expandDirectories(
 const neverRan = (row: GuideRow | null): boolean =>
   row === null || (row.state === "none" && row.revision === null);
 
+/** A run's phase: waiting for a slot or writing once its thread runs; else its state. */
+const phaseOf = (row: GuideRow): GuidePhase => {
+  if (row.state !== "running") return row.state;
+  return row.threadId ? "writing" : "waiting";
+};
+
 /** The head bb last read for the Change, or null before it has one. */
 const headIn = (detail: ChangeDetail): string | null =>
   detail.state === "change" ? (detail.revision?.head ?? null) : null;
@@ -314,8 +320,11 @@ export function createGuides(deps: {
   bb: BbPluginApi;
   store: Store;
   detail: (key: ChangeKey) => ChangeDetail;
-  /** Reads the Change's sources now, so the run is given its current head. */
-  refresh: (key: ChangeKey) => Effect.Effect<void>;
+  /**
+   * Reads the Change's sources now, so the run is given its current head;
+   * with `checkout: false`, only its pull request.
+   */
+  refresh: (key: ChangeKey, options?: { checkout?: boolean }) => Effect.Effect<void>;
   files: (key: ChangeKey, revision: ReviewRevision) => Effect.Effect<FilesResult>;
   invalidate: (tags: readonly string[]) => void;
   fork: (work: Effect.Effect<void>) => void;
@@ -333,6 +342,14 @@ export function createGuides(deps: {
   /** Threads this server saw running since it started; any other is asked about once. */
   const alive = new Set<string>();
   const asking = new Set<string>();
+  /**
+   * Waiting runs claimed right after a read of their checkout, which their
+   * start reuses. A pass that ends with every slot taken drops them: a run
+   * that waits for a slot reads its checkout when it starts.
+   */
+  const justRead = new Set<ChangeKey>();
+  /** Runs left on a path Change whose checkout is being read before they hand over. */
+  const reading = new Set<ChangeKey>();
 
   const changed = (key: ChangeKey) => deps.invalidate([guideTag(key)]);
 
@@ -385,27 +402,45 @@ export function createGuides(deps: {
   };
 
   /**
+   * A run an earlier version left waiting on a path Change: the listed
+   * Change's starts instead, or the row fails saying why none can. It holds
+   * no slot, and a checkout not read this lifetime, or missing at the last
+   * read, is read off the pump, so a hung host holds up no other run.
+   */
+  const handOver = (key: ChangeKey, row: GuideRow, runs: RunsAt) => {
+    // With `read`, the checkout was just read, and the listed Change's start reuses that read.
+    const settle = (now: RunsAt, read: boolean) => {
+      if (now.kind === "here") return startPump();
+      if (now.kind === "listed") claim(now.key, false, false, read);
+      fail(key, { ...row, revision: headIn(deps.detail(key)) }, unavailable(whyNone(now)!));
+    };
+    if (runs.kind !== "unread") return settle(runs, false);
+    // One read per row: passes while it runs leave the row to it.
+    if (reading.has(key)) return;
+    reading.add(key);
+    deps.fork(
+      deps.refresh(key).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            reading.delete(key);
+            settle(deps.runsAt(key), true);
+          }),
+        ),
+      ),
+    );
+  };
+
+  /**
    * Starts one waiting run: resolves the revision, lists its files, spawns
    * the hidden thread. Every way it settles records the head it tried, so
-   * opening the page again retries only once the head moves.
+   * opening the page again retries only once the head moves. A run claimed
+   * right after its checkout's read starts from that read.
    */
   const start = (key: ChangeKey, row: GuideRow) =>
     Effect.gen(function* () {
       const failAt = (problem: Problem, revision = headIn(deps.detail(key))) =>
         fail(key, { ...row, revision }, problem);
-      let runs = deps.runsAt(key);
-      // Its checkout unread, as just after a restart: read it, to know whose Change this is.
-      if (runs.kind === "unread") {
-        yield* deps.refresh(key);
-        runs = deps.runsAt(key);
-      }
-      // A run an earlier version left waiting on a path Change: the listed Change's starts instead.
-      const why = whyNone(runs);
-      if (why) {
-        if (runs.kind === "listed") claim(runs.key, false);
-        return failAt(unavailable(why));
-      }
-      yield* deps.refresh(key);
+      yield* deps.refresh(key, { checkout: !justRead.delete(key) });
       const detail = deps.detail(key);
       if (detail.state !== "change" || !detail.revision)
         return failAt(unavailable("This Change has no commits to guide yet."));
@@ -440,8 +475,13 @@ export function createGuides(deps: {
     const rows = store.runningGuides();
     let active = rows.filter((each) => each.row.threadId !== null).length;
     for (const { key, row } of rows) {
-      if (active >= MAX_RUNS) break;
       if (row.threadId !== null) continue;
+      const runs = deps.runsAt(key);
+      if (runs.kind !== "here") {
+        handOver(key, row, runs);
+        continue;
+      }
+      if (active >= MAX_RUNS) continue;
       yield* start(key, row).pipe(
         Effect.catchCause((cause) =>
           Effect.sync(() =>
@@ -452,6 +492,7 @@ export function createGuides(deps: {
       // A run that could not start holds no slot.
       if (store.guide(key)?.threadId) active += 1;
     }
+    if (active >= MAX_RUNS) justRead.clear();
   });
 
   // One pump at a time; a claim or a freed slot during a pass runs one more pass after it.
@@ -535,11 +576,6 @@ export function createGuides(deps: {
     );
   };
 
-  const phaseOf = (row: GuideRow): GuidePhase => {
-    if (row.state !== "running") return row.state;
-    return row.threadId ? "writing" : "waiting";
-  };
-
   const view = (key: ChangeKey): GuideView => {
     const row = store.guide(key);
     const viewed = store.viewed(key);
@@ -592,11 +628,13 @@ export function createGuides(deps: {
 
   /**
    * Claims a run and starts the pump; returns the view after the claim. A
-   * first-only claim leaves any settled row alone: it never retries.
+   * first-only claim leaves any settled row alone: it never retries. `read`
+   * says the Change's checkout was read just now, so the run's start need not.
    */
-  const claim = (key: ChangeKey, again: boolean, firstOnly = false): GuideView => {
+  const claim = (key: ChangeKey, again: boolean, firstOnly = false, read = false): GuideView => {
     if (firstOnly && !neverRan(store.guide(key))) return view(key);
     if (store.claimGuide(key, deps.now(), again, headIn(deps.detail(key)))) {
+      if (read) justRead.add(key);
       changed(key);
       startPump();
     }
@@ -604,10 +642,10 @@ export function createGuides(deps: {
   };
 
   /** A run for where the Change's runs start; the view of the Change asked about. */
-  const claimFor = (key: ChangeKey, again: boolean, firstOnly = false): GuideView => {
+  const claimFor = (key: ChangeKey, again: boolean, firstOnly = false, read = false): GuideView => {
     const runs = deps.runsAt(key);
-    if (runs.kind === "here") return claim(key, again, firstOnly);
-    if (runs.kind === "listed") claim(runs.key, again, firstOnly);
+    if (runs.kind === "here") return claim(key, again, firstOnly, read);
+    if (runs.kind === "listed") claim(runs.key, again, firstOnly, read);
     return shown(key, runs);
   };
 
@@ -622,8 +660,11 @@ export function createGuides(deps: {
      * the server asks when a thread arrives at an open path review's checkout
      * or bb reads it, only a Change that never had a run starts one: the
      * server retries nothing, so a slow read that flips the head cannot loop.
+     * With `read`, the caller has just read the Change's checkout, and the
+     * run starts from that read if it starts at once.
      */
-    open: (key: ChangeKey, { firstOnly = false } = {}) => claimFor(key, false, firstOnly),
+    open: (key: ChangeKey, { firstOnly = false, read = false } = {}) =>
+      claimFor(key, false, firstOnly, read),
     /** "Regenerate guide" and "Try again": a new run for the current head, unless one is running. */
     rewrite: (key: ChangeKey) => claimFor(key, true),
     setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): void {
