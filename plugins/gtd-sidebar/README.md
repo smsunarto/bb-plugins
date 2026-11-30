@@ -229,11 +229,11 @@ agent's renames.
   **Read / Unread** (full rightward swipe runs the primary action: Archive, or Pin / Unpin on
   long-lived Captains). Leftward swipes on closed rows are never claimed so bb's sidebar drawer
   can be swiped closed from any row.
-- Pull down at the top of the compact thread list — or return to the foreground — to refresh
-  GTD Sidebar's own queries (snooze/lifecycle state, thread folds, Captain
-  roster/attention counts, and hidden worker activity). bb's `experimental_useSidebarThreads`
-  hook exposes no client refetch API, so bb's core thread roster continues to sync over bb's
-  own realtime connection rather than a full pull refetch.
+- Returning bb's mobile app to the foreground refreshes GTD Sidebar's own queries
+  (snooze/lifecycle state, thread folds, Captain roster/attention counts, and hidden worker
+  activity). bb's `experimental_useSidebarThreads` hook exposes no client refetch API, so bb's
+  core thread roster syncs over bb's own realtime connection. The list has no pull-to-refresh:
+  a downward drag at its top only overscrolls.
 - On a phone, hold a row for a moment (iOS's Fast Haptic Touch timing) for the full action
   menu, drawn as an iOS-style frosted sheet beside the lifted row: below a row in the
   top half of the screen, above one in the bottom half. Hold a project group header on a coarse
@@ -241,7 +241,7 @@ agent's renames.
   and `Shift+F10` keep the desktop context menu on fine pointers, including narrow desktop
   windows. A choice list, such as notification levels, opens in place with Back. In bb's mobile
   app (iOS and Android), long-pressing a row plays a light impact haptic, and swipe threshold
-  crossings, pull-to-refresh arming, and menu-item taps play a selection haptic when enabled in
+  crossings and menu-item taps play a selection haptic when enabled in
   settings. Haptics run only inside bb's mobile app (no iOS Safari switch overlay or Android
   browser `navigator.vibrate` fallback). On a tablet the same hold opens the desktop menu.
 - Drag a card to a split pane, or Cmd/Ctrl-click to open one.
