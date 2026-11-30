@@ -570,13 +570,17 @@ export const captainContract = defineRpcContract({
       .object({ state: z.enum(["answered", "undelivered"]), warnings: z.array(z.string()) })
       .strict(),
   },
-  /** Later hides an item for an hour; Skip moves it to the back of the queue. */
+  /**
+   * Later hides an item until `until` (an hour when omitted; null unsnoozes it);
+   * Skip moves it to the back of the queue and takes no `until`.
+   */
   defer: {
     input: z
       .object({
         captainId: threadId,
         key: z.string().regex(DEFERRABLE_KEY),
         action: z.enum(["later", "skip"]),
+        until: z.number().nullable().optional(),
       })
       .strict(),
     output: z.object(defer).strict(),

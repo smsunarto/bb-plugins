@@ -224,6 +224,55 @@ describe("Later and Skip", () => {
     ]);
   });
 
+  test("Later takes an exact until, a null until unsnoozes, and a bad until is refused", async () => {
+    const { host, captainId, rpc, asks } = await bannerHost();
+    const at = host.now() + 3 * 86_400_000;
+    expect(await rpc("defer", { captainId, key: "ask:a1", action: "later", until: at })).toEqual({
+      snoozedUntil: at,
+      skipOrder: null,
+    });
+    await rpc("defer", { captainId, key: "ask:a1", action: "skip" });
+    expect(await rpc("defer", { captainId, key: "ask:a1", action: "later", until: null })).toEqual({
+      snoozedUntil: null,
+      skipOrder: host.now(),
+    });
+    expect(await asks()).toEqual([expect.objectContaining({ snoozedUntil: null })]);
+    await expect(
+      rpc("defer", { captainId, key: "ask:a1", action: "later", until: host.now() - 1 }),
+    ).rejects.toThrow(/future/u);
+    await expect(
+      rpc("defer", {
+        captainId,
+        key: "ask:a1",
+        action: "later",
+        until: host.now() + 400 * 86_400_000,
+      }),
+    ).rejects.toThrow(/within a year/u);
+    await expect(
+      rpc("defer", { captainId, key: "ask:a1", action: "skip", until: at }),
+    ).rejects.toThrow(/skip/u);
+  });
+
+  test("a null until unsnoozes a blocked row kept in notices", async () => {
+    const { host, captainId, rpc, as, crew } = await bannerHost();
+    const blocked = await dispatched(as, "BBPLUGINS-2");
+    host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
+    host.interactions.set(blocked, [
+      {
+        id: "int_9",
+        threadId: blocked,
+        status: "pending",
+        createdAt: 1_000,
+        payload: { kind: "plugin", title: "Approve", data: null },
+      },
+    ]);
+    await rpc("defer", { captainId, key: "blocked:int_9", action: "later" });
+    await rpc("defer", { captainId, key: "blocked:int_9", action: "later", until: null });
+    expect(await crew()).toEqual([
+      expect.objectContaining({ key: "blocked:int_9", snoozedUntil: null }),
+    ]);
+  });
+
   test("Later may not write the check's own notices", async () => {
     const { captainId, rpc } = await bannerHost();
     await expect(

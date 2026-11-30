@@ -23,6 +23,7 @@ import {
   useState,
   type FocusEvent,
   type KeyboardEvent,
+  type ReactNode,
   type RefCallback,
   type RefObject,
 } from "react";
@@ -86,6 +87,7 @@ export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "@bb-plugins/ui/utils";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { ShipAskBody } from "./ship-ask.tsx";
+import { revealSnoozed, SnoozeMenu, useDefer } from "./snooze.tsx";
 import { activeWorkTasks } from "./task-status.tsx";
 
 const NO_INPUT = {};
@@ -105,7 +107,6 @@ const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
 const NO_ITEMS: QueueItem[] = [];
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
 const TICK_MS = 30_000;
-const FAR = Number.MAX_SAFE_INTEGER;
 const MOBILE_ANSWER =
   "max-sm:h-auto max-sm:px-2 max-sm:py-1 max-sm:leading-4 max-sm:whitespace-normal";
 const ANSWER_ROW =
@@ -267,6 +268,7 @@ function QueueStatus({
   degraded,
   onRetry,
   retrying = false,
+  extra,
 }: {
   id: string;
   label: string;
@@ -274,6 +276,8 @@ function QueueStatus({
   degraded: boolean;
   onRetry?: () => void;
   retrying?: boolean;
+  /** A control beside Overview, such as `N later`. */
+  extra?: ReactNode;
 }) {
   return (
     <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5">
@@ -302,6 +306,7 @@ function QueueStatus({
           {retrying ? "Retrying…" : "Retry"}
         </CompactButton>
       )}
+      {extra}
       <OverviewButton className="-mr-1.5" />
     </div>
   );
@@ -484,6 +489,7 @@ function QueueEmptyContent({
   asksError,
   crewError,
   focusReturnRef,
+  later,
 }: {
   id: string;
   tasksRead: ActiveTasksRead;
@@ -492,10 +498,12 @@ function QueueEmptyContent({
   asksError: string | undefined;
   crewError: string | undefined;
   focusReturnRef: RefCallback<HTMLElement>;
+  /** `N later`, when anything is snoozed. */
+  later: ReactNode;
 }) {
   if (asksError !== undefined) return <QueueStatus id={id} label={ASKS_UNAVAILABLE} degraded />;
   if (crewError !== undefined) {
-    return <QueueStatus id={id} label="Crew status unavailable" degraded />;
+    return <QueueStatus id={id} label="Crew status unavailable" degraded extra={later} />;
   }
   if (!crewReady) return null;
   if (tasksRead.loading) {
@@ -510,6 +518,7 @@ function QueueEmptyContent({
         degraded
         onRetry={tasksRead.notices?.onRetry}
         retrying={tasksRead.notices?.isFetching}
+        extra={later}
       />
     );
   }
@@ -522,6 +531,7 @@ function QueueEmptyContent({
         onToggleOpen={inProgress.onToggleOpen}
         notices={tasksRead.notices}
         focusReturnRef={focusReturnRef}
+        extra={later}
       />
     );
   }
@@ -536,11 +546,12 @@ function QueueEmptyContent({
         degraded={first.retryable}
         onRetry={first.retryable ? tasksRead.notices?.onRetry : undefined}
         retrying={tasksRead.notices?.isFetching}
+        extra={later}
       />
     );
   }
   if (!tasksRead.ready) return null;
-  return <QueueStatus id={id} label="All clear" degraded={false} />;
+  return <QueueStatus id={id} label="All clear" degraded={false} extra={later} />;
 }
 
 /** Tracks the desktop inline task drawer under an open ask; closes when asks clear or on phone. */
@@ -824,6 +835,7 @@ function Queue({
           asksError={asksError}
           crewError={crewError}
           focusReturnRef={focusReturnRef}
+          later={<LaterChip captainId={captainId} count={laterCount} />}
         />
       </div>
     );
@@ -1032,6 +1044,7 @@ function QueueAskSections({
     <>
       {model.showHeader ? (
         <QueueTabs
+          captainId={captainId}
           id={id}
           tabs={tabs}
           showTabStrip={model.showTabStrip}
@@ -1198,7 +1211,7 @@ function createAskKeyDown({
   disabled: boolean;
   kind: BannerKind;
   actions: Action[];
-  later: () => void;
+  later: (until?: number) => void;
   skip: () => void;
   /** Notes take no Later or Skip; they are dismissed. */
   deferrable: boolean;
@@ -1217,7 +1230,7 @@ function createAskKeyDown({
       disabled || !deferrable
         ? null
         : {
-            later,
+            later: () => later(),
             skip: () => {
               onClearSelected();
               skip();
@@ -1348,29 +1361,34 @@ function SecondaryActions({
   showOther: boolean;
   singleInlineRow: boolean;
   compactShipRow: boolean;
-  later: () => void;
+  later: (until?: number) => void;
   openOther: () => void;
   focusOther: (node: HTMLButtonElement | null) => void;
 }) {
   const laterButton = (
-    <CompactButton
-      type="button"
-      size="sm"
-      variant="outline"
-      className={cn(
-        TAP,
-        surface.bannerHover,
-        "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
-        !compactShipRow && "max-sm:w-full max-sm:justify-center",
-      )}
-      aria-keyshortcuts="L"
-      aria-description="Hide for an hour without answering"
-      title="Remind me later — hide for an hour without answering (L)"
-      onClick={later}
-    >
-      <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
-      <span>Remind me later</span>
-    </CompactButton>
+    <SnoozeMenu
+      onSnooze={later}
+      trigger={
+        <CompactButton
+          type="button"
+          size="sm"
+          variant="outline"
+          className={cn(
+            TAP,
+            surface.bannerHover,
+            "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
+            !compactShipRow && "max-sm:w-full max-sm:justify-center",
+          )}
+          aria-keyshortcuts="L"
+          aria-description="Hide without answering until a time you pick; L hides it for an hour"
+          title="Remind me later — pick when it comes back (L: in 1 hour)"
+          data-captain-snooze=""
+        >
+          <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
+          <span>Remind me later</span>
+        </CompactButton>
+      }
+    />
   );
   if (compactShipRow) return laterButton;
   const mobileLayout = singleInlineRow
@@ -1433,7 +1451,7 @@ function AnswerRow({
   kind: BannerKind;
   actions: Action[];
   pending: boolean;
-  later: () => void;
+  later: (until?: number) => void;
   openOther: () => void;
   focusOther: (node: HTMLButtonElement | null) => void;
   plan: { id: string; open: boolean; toggle: () => void } | null;
@@ -1524,7 +1542,8 @@ export function useItemCommands(
   setError: (value: string | null) => void,
   editInPlace = false,
 ) {
-  const { resolve, defer } = useQueueMutations(captainId, editInPlace);
+  const resolve = useResolveMutation(captainId, editInPlace);
+  const defer = useDefer(captainId);
   const keepFocus = () => {
     if (root?.contains(document.activeElement)) root.focus();
   };
@@ -1545,24 +1564,28 @@ export function useItemCommands(
     setError(null);
     return deliver(askId, text);
   };
-  const deferItem = (action: "later" | "skip") => {
-    if (key === null) return;
-    keepFocus();
-    void defer.mutate({ captainId, key, action }).catch(fail);
-  };
   return {
     answer,
-    later: () => deferItem("later"),
-    skip: () => deferItem("skip"),
+    /** Snooze the item on show until `until`; an hour when omitted. */
+    later: (until?: number) => {
+      if (key === null) return;
+      keepFocus();
+      void defer.later(key, until).catch(fail);
+    },
+    skip: () => {
+      if (key === null) return;
+      keepFocus();
+      void defer.skip(key).catch(fail);
+    },
     fail,
     /** An answer is on its way to the server. */
     pending: resolve.pendingInputs.some(({ askId }) => key === `ask:${askId}`),
   };
 }
 
-/** The answer and defer mutations, each updating the cached queue before the server replies. */
-function useQueueMutations(captainId: string, editInPlace: boolean) {
-  const resolve = useRpcMutation({
+/** The answer mutation, marking the cached ask answered before the server replies. */
+function useResolveMutation(captainId: string, editInPlace: boolean) {
+  return useRpcMutation({
     contract: captainContract,
     method: "resolveAsk",
     optimistic({ askId, answer }, cache) {
@@ -1576,21 +1599,6 @@ function useQueueMutations(captainId: string, editInPlace: boolean) {
       }));
     },
   });
-  const defer = useRpcMutation({
-    contract: captainContract,
-    method: "defer",
-    optimistic({ key, action }, cache) {
-      const patch = action === "later" ? { snoozedUntil: FAR } : { skipOrder: FAR };
-      const apply = <T extends QueueItem>(list: T[]): T[] =>
-        list.map((item) => (item.key === key ? { ...item, ...patch } : item));
-      cache.update("asks", { captainId }, (current) => ({ items: apply(current.items) }));
-      cache.update("crew", { captainId }, (current) => ({
-        ...current,
-        items: apply(current.items),
-      }));
-    },
-  });
-  return { resolve, defer };
 }
 
 /** What a key on the banner runs, if anything; typing in a field is never a shortcut. */
@@ -1691,6 +1699,7 @@ function tabTitle(item: QueueItem): string {
 }
 
 function QueueTabs({
+  captainId,
   id,
   tabs,
   showTabStrip,
@@ -1713,6 +1722,7 @@ function QueueTabs({
   onSelect,
   tabRef,
 }: {
+  captainId: string;
   id: string;
   tabs: readonly QueueItem[];
   showTabStrip: boolean;
@@ -1754,11 +1764,7 @@ function QueueTabs({
           <span className="shrink-0 tabular-nums">{age(now, selected.since)}</span>
         </span>
       ) : null}
-      {!showTabStrip && laterCount > 0 ? (
-        <Badge variant="outline" size="sm" className="shrink-0">
-          {laterCount} later
-        </Badge>
-      ) : null}
+      {!showTabStrip ? <LaterChip captainId={captainId} count={laterCount} /> : null}
       {tasksLoading || activeTaskCount > 0 || tasksDegraded !== null ? (
         <InProgressToggle
           count={activeTaskCount}
@@ -1829,14 +1835,37 @@ function QueueTabs({
               </Button>
             );
           })}
-          {laterCount > 0 ? (
-            <Badge variant="outline" size="sm">
-              {laterCount} later
-            </Badge>
-          ) : null}
+          <LaterChip captainId={captainId} count={laterCount} />
         </div>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * `N later`: what is snoozed. It opens the Overview with its Snoozed list
+ * expanded, where each comes back with one click.
+ */
+function LaterChip({ captainId, count }: { captainId: string; count: number }) {
+  const panel = useAppPanel();
+  if (count === 0) return null;
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      tone="muted"
+      data-testid="captain-later-chip"
+      aria-description="Opens the Overview's Snoozed list to bring items back"
+      className={cn(TAP, surface.bannerHover, "h-5 shrink-0 gap-1 px-1.5 font-normal tabular-nums")}
+      onClick={() => {
+        revealSnoozed(captainId);
+        panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB });
+      }}
+    >
+      <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3!" />
+      {count} later
+    </Button>
   );
 }
 

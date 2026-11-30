@@ -195,9 +195,9 @@ export function registerRpc(
         throw error;
       }
     },
-    defer: ({ captainId, key, action }) => {
+    defer: ({ captainId, key, action, until }) => {
       live(captainId);
-      return deferItem(deps, captainId, key, action);
+      return deferItem(deps, captainId, key, action, until);
     },
     markSeen: ({ captainId, client }) => {
       live(captainId);

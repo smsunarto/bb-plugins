@@ -381,12 +381,13 @@ export function asksTables(db: Database) {
         .all(maxAttempts ?? Number.MAX_SAFE_INTEGER)
         .map(toAsk);
     },
-    /** Later or Skip on an ask. */
+    /** Later or Skip on an ask; a `snoozedUntil` of null unsnoozes it, an absent one keeps it. */
     deferAsk(id: string, defer: Partial<Defer>): void {
+      const clear = defer.snoozedUntil === null ? 1 : 0;
       db.prepare(
-        `UPDATE asks SET snoozed_until = COALESCE(?, snoozed_until),
+        `UPDATE asks SET snoozed_until = CASE WHEN ? THEN NULL ELSE COALESCE(?, snoozed_until) END,
            skip_order = COALESCE(?, skip_order) WHERE id = ?`,
-      ).run(defer.snoozedUntil ?? null, defer.skipOrder ?? null, id);
+      ).run(clear, defer.snoozedUntil ?? null, defer.skipOrder ?? null, id);
     },
   };
 }
@@ -450,14 +451,19 @@ export function noticesTables(db: Database) {
         claimedAt,
       );
     },
-    /** Later or Skip on a banner row with no ask, kept in `notices` under the row's key. */
+    /**
+     * Later or Skip on a banner row with no ask, kept in `notices` under the row's key;
+     * a `snoozedUntil` of null unsnoozes it, an absent one keeps it.
+     */
     deferNotice(key: string, at: number, defer: Partial<Defer>): void {
+      const clear = defer.snoozedUntil === null ? 1 : 0;
       db.prepare(
         `INSERT INTO notices (key, first_seen, snoozed_until, skip_order) VALUES (?, ?, ?, ?)
          ON CONFLICT (key) DO UPDATE SET
-           snoozed_until = COALESCE(excluded.snoozed_until, notices.snoozed_until),
+           snoozed_until = CASE WHEN ? THEN NULL
+             ELSE COALESCE(excluded.snoozed_until, notices.snoozed_until) END,
            skip_order = COALESCE(excluded.skip_order, notices.skip_order)`,
-      ).run(key, at, defer.snoozedUntil ?? null, defer.skipOrder ?? null);
+      ).run(key, at, defer.snoozedUntil ?? null, defer.skipOrder ?? null, clear);
     },
     noticeDefer(key: string): Defer {
       const row = db

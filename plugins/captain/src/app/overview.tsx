@@ -27,7 +27,14 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { age, isSending, needsUser, orderQueue, type QueueItem } from "../contract/queue.ts";
+import {
+  age,
+  isSending,
+  needsUser,
+  orderQueue,
+  snoozedItems,
+  type QueueItem,
+} from "../contract/queue.ts";
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { NoteFooter, useDismissNote } from "./banner-notes.tsx";
 import {
@@ -50,6 +57,7 @@ import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@bb-plugins/ui/utils";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
+import { SnoozedList } from "./snooze.tsx";
 import { TaskRow } from "./task-status.tsx";
 
 const NO_INPUT = {};
@@ -74,6 +82,8 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
     input,
     enabled: visible,
   });
+  // Only for what is snoozed: paused crew and health rows can be snoozed in the banner too.
+  const crew = useRpcQuery({ contract: captainContract, method: "crew", input, enabled: visible });
   const tasks = useRpcQuery({
     contract: captainContract,
     method: "tasks",
@@ -94,7 +104,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   });
   const [collapsed, toggle] = useCollapsed(threadId);
   const scheduled = routines.data;
-  const now = useNow([asks.data?.items, notes.data?.items], visible);
+  const now = useNow([asks.data?.items, notes.data?.items, crew.data?.items], visible);
   // The banner's queue: its order, Later's hidden items left out, and of the
   // notes only blockers, which need the user, so both count alike.
   const asked = useMemo(
@@ -103,6 +113,10 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
         ? undefined
         : orderQueue([...asks.data.items, ...(notes.data?.items ?? [])], now).filter(needsUser),
     [asks.data, notes.data, now],
+  );
+  const snoozed = useMemo(
+    () => snoozedItems([...(asks.data?.items ?? []), ...(crew.data?.items ?? [])], now),
+    [asks.data, crew.data, now],
   );
   const listed = tasks.data;
   const drived = drive.data;
@@ -134,6 +148,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
                 ))}
               </ul>
             )}
+            <SnoozedList captainId={threadId} items={snoozed} now={now} />
           </ReadState>
         </Section>
         <Section

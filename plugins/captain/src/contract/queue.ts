@@ -184,8 +184,6 @@ const RANK: Record<AskKind | NoteKind | "health" | "blocked", number> = {
   result: 8,
 };
 
-export const LATER_MS = 60 * 60_000;
-
 export function isSending(item: QueueItem): boolean {
   return item.kind === "ask" && item.answer !== null;
 }
@@ -219,6 +217,15 @@ export function orderQueue(items: readonly QueueItem[], now: number): QueueItem[
         rank(a) - rank(b) ||
         (a.since ?? 0) - (b.since ?? 0) ||
         a.key.localeCompare(b.key),
+    );
+}
+
+/** Items under Later at `now`, the soonest to come back first. */
+export function snoozedItems<T extends QueueItem>(items: readonly T[], now: number): T[] {
+  return items
+    .filter((item) => item.snoozedUntil !== null && item.snoozedUntil > now)
+    .toSorted(
+      (a, b) => (a.snoozedUntil ?? 0) - (b.snoozedUntil ?? 0) || a.key.localeCompare(b.key),
     );
 }
 

@@ -88,6 +88,10 @@ type State = {
   /** Reads that never answer, to hold their placeholders. */
   pending?: Set<string>;
   routines?: RoutineView[];
+  /** The crew read's rows: paused crew and health. */
+  crew?: QueueItem[];
+  /** Inputs the defer RPC was called with. */
+  deferred?: unknown[];
 };
 
 function render(
@@ -145,7 +149,11 @@ function render(
           };
         },
         resolveAsk: () => ({ state: "answered", warnings: [] }),
-        defer: () => ({ snoozedUntil: null, skipOrder: null }),
+        crew: () => ({ items: state.crew ?? [] }),
+        defer: (input: unknown) => {
+          state.deferred?.push(input);
+          return { snoozedUntil: null, skipOrder: null };
+        },
       } as never,
       openFilePreview: () => true,
       openFileExternally: () => true,
@@ -731,4 +739,62 @@ test("an open ask stays open when bb remounts the tab", async () => {
   // Close it, so no other test starts with it open.
   fireEvent.click(again.slot.getByRole("button", { name: /Ship the sidebar fix/u }));
   await waitFor(() => expect(again.slot.queryByTestId("captain-overview-answer")).toBeNull());
+});
+
+test("snoozed asks and crew fold under Snoozed, each with its wake time and Unsnooze", async () => {
+  const deferred: unknown[] = [];
+  const blocked: QueueItem = {
+    kind: "blocked",
+    key: "blocked:int_1",
+    threadId: "thr_crew9",
+    title: "Approve the deploy",
+    interactionKind: "approval",
+    task: "BBP-9",
+    role: "Implement",
+    since: NOW - 60_000,
+    snoozedUntil: NOW + 7_200_000,
+    skipOrder: null,
+  };
+  const later = { ...decision, snoozedUntil: NOW + 3_600_000 };
+  const { slot } = render({ asks: [later], tasks: [], files: [], crew: [blocked], deferred });
+  const needs = await slot.findByRole("region", { name: "Needs you" });
+  await within(needs).findByText("Nothing needs you.");
+  const toggle = await within(needs).findByRole("button", { name: /Snoozed\s*2/u });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(within(needs).queryByText("Pick the cache backend")).toBeNull();
+  act(() => toggle.click());
+  const rows = within(needs).getAllByRole("listitem");
+  // The soonest back first, each saying until when.
+  expect(rows.map((row) => row.textContent)).toEqual([
+    expect.stringMatching(/Pick the cache backend.*BBP-43 · until/u),
+    expect.stringMatching(/Implement needs you: Approve the deploy.*BBP-9 · until/u),
+  ]);
+  act(() =>
+    within(rows[0]!)
+      .getByRole("button", { name: /Unsnooze/u })
+      .click(),
+  );
+  await waitFor(() =>
+    expect(deferred).toEqual([{ captainId: CAPTAIN, key: "ask:a1", action: "later", until: null }]),
+  );
+});
+
+test("Unsnooze all brings every snoozed item back", async () => {
+  const deferred: unknown[] = [];
+  const asks = [
+    { ...decision, snoozedUntil: NOW + 3_600_000 },
+    { ...ship, snoozedUntil: NOW + 7_200_000 },
+  ];
+  const { slot } = render({ asks, tasks: [], files: [], deferred });
+  const needs = await slot.findByRole("region", { name: "Needs you" });
+  const toggle = await within(needs).findByRole("button", { name: /Snoozed\s*2/u });
+  // Snoozed's open state is kept per Captain across remounts, so an earlier test may have opened it.
+  if (toggle.getAttribute("aria-expanded") === "false") act(() => toggle.click());
+  act(() => within(needs).getByRole("button", { name: "Unsnooze all" }).click());
+  await waitFor(() =>
+    expect(deferred).toEqual([
+      { captainId: CAPTAIN, key: "ask:a1", action: "later", until: null },
+      { captainId: CAPTAIN, key: "ask:a2", action: "later", until: null },
+    ]),
+  );
 });

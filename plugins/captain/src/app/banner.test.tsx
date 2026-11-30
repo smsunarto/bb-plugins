@@ -22,6 +22,17 @@ import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { useNow } from "./banner.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
+
+/** Open a Remind me later menu from the keyboard and pick one of its presets. */
+function snoozeWith(trigger: HTMLElement, preset: string): void {
+  act(() => trigger.focus());
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  const item = within(document.body)
+    .getAllByRole("menuitem")
+    .find((entry) => entry.textContent?.startsWith(preset));
+  if (item === undefined) throw new Error(`no ${preset} in the snooze menu`);
+  fireEvent.click(item);
+}
 const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
 
 afterEach(() => {
@@ -266,7 +277,7 @@ test("answer shortcuts use accessible attributes, with a labeled Remind me later
   });
   const later = slot.getByRole("button", { name: "Remind me later" });
   expect(later.getAttribute("aria-keyshortcuts")).toBe("L");
-  expect(later.getAttribute("title")).toContain("(L)");
+  expect(later.getAttribute("title")).toContain("(L: in 1 hour)");
   expect(later.textContent).toBe("Remind me later");
   expect(slot.queryByRole("button", { name: "Skip" })).toBeNull();
 });
@@ -292,7 +303,7 @@ test("unfocused and pointer-focused controls do not arm letter or number shortcu
 test("Enter picks the recommended option only when the banner itself has focus", async () => {
   const { slot, of } = render(CAPTAIN, [decision]);
   const card = await slot.findByTestId("captain-needs-you");
-  fireEvent.keyDown(slot.getByRole("button", { name: /Remind me later/u }), { key: "Enter" });
+  fireEvent.keyDown(slot.getByRole("button", { name: "Other…" }), { key: "Enter" });
   act(() => card.focus());
   fireEvent.keyDown(card, { key: "Enter" });
   await waitFor(() =>
@@ -817,10 +828,51 @@ test("a click on a chip in the collapsed detail acts and leaves the detail as it
   }
 });
 
-test("the Remind me later button defers the item on show", async () => {
+test("an item that arrives while the snooze menu is open is not the one snoozed", async () => {
+  let asks: QueueItem[] = [decision];
+  const { slot, of } = render(CAPTAIN, () => asks);
+  await slot.findByText("Pick the cache backend");
+  const trigger = slot.getByRole("button", { name: "Remind me later" });
+  act(() => trigger.focus());
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  await within(document.body).findAllByRole("menuitem");
+  // An access ask outranks the decision, so it takes the banner while the menu is open.
+  asks = [decision, access];
+  await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
+  await waitFor(() =>
+    expect(slot.getByTestId("captain-needs-you").textContent).toContain("deploy key"),
+  );
+  const item = within(document.body)
+    .getAllByRole("menuitem")
+    .find((entry) => entry.textContent?.startsWith("In 1 hour"))!;
+  fireEvent.click(item);
+  await waitFor(() =>
+    expect(of("defer").map((call) => (call.input as { key: string }).key)).toEqual(["ask:a1"]),
+  );
+});
+
+test("Remind me later's menu snoozes the item on show until the picked preset", async () => {
   const { slot, of } = render(CAPTAIN, [decision]);
   await slot.findByTestId("captain-needs-you");
-  act(() => slot.getByRole("button", { name: "Remind me later" }).click());
+  const before = Date.now();
+  snoozeWith(slot.getByRole("button", { name: "Remind me later" }), "Tomorrow 9 AM");
+  await waitFor(() =>
+    expect(of("defer").map((call) => call.input)).toEqual([
+      { captainId: CAPTAIN, key: "ask:a1", action: "later", until: expect.any(Number) },
+    ]),
+  );
+  const until = (of("defer")[0]!.input as { until: number }).until;
+  const tomorrow = new Date(before);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  expect(until).toBe(tomorrow.getTime());
+});
+
+test("L snoozes the item on show for an hour", async () => {
+  const { slot, of } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  act(() => card.focus());
+  fireEvent.keyDown(card, { key: "l" });
   await waitFor(() =>
     expect(of("defer").map((call) => call.input)).toEqual([
       { captainId: CAPTAIN, key: "ask:a1", action: "later" },
@@ -975,7 +1027,7 @@ test("a ship panel does not answer on implicit Enter, uses plain action labels w
   const remindBtn = slot.getByRole("button", { name: "Remind me later" });
   expect(shipBtn.getAttribute("title")).toContain("(1)");
   expect(dontShipBtn.getAttribute("title")).toContain("(2)");
-  expect(remindBtn.getAttribute("title")).toContain("(L)");
+  expect(remindBtn.getAttribute("title")).toContain("(L: in 1 hour)");
   fireEvent.click(dontShipBtn);
   await waitFor(() =>
     expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a1", answer: "Hold" }]),
@@ -1604,7 +1656,7 @@ test("clearing the final ask while crew is still loading leaves only an empty fr
   await slot.findByTestId("captain-needs-you");
   // Deferring the final ask clears items while crew has not resolved yet.
   currentAsks = [];
-  fireEvent.click(slot.getByRole("button", { name: "Remind me later" }));
+  snoozeWith(slot.getByRole("button", { name: "Remind me later" }), "In 1 hour");
   await waitFor(() => expect(slot.queryByTestId("captain-needs-you")).toBeNull());
 
   // Wrap rendered children in BB's host <section aria-label="captain"> to verify
@@ -2273,11 +2325,16 @@ test("blocked crew item exposes Open thread and Remind me later without Other", 
   expect(slot.inspection.navigateCalls).toEqual([
     expect.objectContaining({ method: "toThread", threadId: "thr_crew_m" }),
   ]);
-  fireEvent.click(slot.getByRole("button", { name: "Remind me later" }));
+  snoozeWith(slot.getByRole("button", { name: "Remind me later" }), "In 1 hour");
   await waitFor(() =>
     expect(calls).toContainEqual({
       method: "defer",
-      input: { captainId: CAPTAIN, key: "blocked:int_mobile", action: "later" },
+      input: {
+        captainId: CAPTAIN,
+        key: "blocked:int_mobile",
+        action: "later",
+        until: expect.any(Number),
+      },
     }),
   );
 });
@@ -2383,4 +2440,42 @@ test("with an ask open, the header keeps a loading placeholder toggle so height 
   });
   const loadedToggle = await slot.findByRole("button", { name: "3 in progress" });
   expect(loadedToggle.getAttribute("aria-busy")).toBeNull();
+});
+
+test("with everything snoozed, All clear keeps an `N later` chip that opens Overview's Snoozed", async () => {
+  const snoozed = { ...decision, snoozedUntil: Date.now() + 3_600_000 };
+  const { slot } = render(CAPTAIN, [snoozed]);
+  await slot.findByText("All clear");
+  const chip = await slot.findByTestId("captain-later-chip");
+  expect(chip.textContent).toContain("1 later");
+  fireEvent.click(chip);
+  expect(slot.experimental_panelCalls).toEqual([
+    expect.objectContaining({
+      method: "openTab",
+      options: { tab: expect.objectContaining({ id: "overview" }) },
+    }),
+  ]);
+});
+
+test("Pick a time… snoozes until the local date and time typed", async () => {
+  const { slot, of } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  snoozeWith(slot.getByRole("button", { name: "Remind me later" }), "Pick a time…");
+  const dialog = await within(document.body).findByTestId("captain-snooze-pick");
+  const input = within(dialog).getByLabelText("Until");
+  const next = new Date();
+  next.setDate(next.getDate() + 2);
+  next.setHours(14, 30, 0, 0);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  fireEvent.change(input, {
+    target: {
+      value: `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}T14:30`,
+    },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Snooze" }));
+  await waitFor(() =>
+    expect(of("defer").map((call) => call.input)).toEqual([
+      { captainId: CAPTAIN, key: "ask:a1", action: "later", until: next.getTime() },
+    ]),
+  );
 });

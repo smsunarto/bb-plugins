@@ -1,6 +1,6 @@
 import { surface } from "@bb-plugins/ui/surface";
 import { experimental_useAppPanel as useAppPanel } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, type RefCallback } from "react";
+import { useCallback, useEffect, type ReactNode, type RefCallback } from "react";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { TAP } from "./banner-tokens.ts";
@@ -238,6 +238,7 @@ export function InProgressBanner({
   onToggleOpen,
   notices,
   focusReturnRef,
+  extra,
 }: {
   id: string;
   tasks: readonly CaptainTaskItem[];
@@ -245,6 +246,8 @@ export function InProgressBanner({
   onToggleOpen: () => void;
   notices?: ActiveTasksNotices;
   focusReturnRef?: RefCallback<HTMLElement>;
+  /** A control beside Overview, such as the banner's `N later`. */
+  extra?: ReactNode;
 }) {
   const listId = `${id}-tasks`;
   const cue = degradedCueOf(null, notices);
@@ -294,6 +297,7 @@ export function InProgressBanner({
             className="size-3.5 shrink-0 text-muted-foreground"
           />
         </button>
+        {extra}
         <OverviewButton className="me-1.5" />
       </div>
       {open ? (

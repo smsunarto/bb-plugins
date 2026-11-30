@@ -1,5 +1,4 @@
 import {
-  LATER_MS,
   orderQueue,
   type AskItem,
   type BlockedItem,
@@ -17,6 +16,7 @@ import {
   type CrewState,
 } from "../contract/rpc.ts";
 import { toShipPreview } from "../contract/ship.ts";
+import { SNOOZE_DEFAULT_MS, snoozeProblem } from "../contract/snooze.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
@@ -34,7 +34,7 @@ import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import { actionFields } from "./store/action.ts";
-import { NOTICE, visibleMessageSeq, type Ask } from "./store.ts";
+import { NOTICE, visibleMessageSeq, type Ask, type Defer } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TrackerError } from "./tracker.ts";
 
@@ -537,15 +537,28 @@ export async function sinceYouLeft(deps: QueueDeps, captainId: string): Promise<
   return { cutoff, done: [...done.values()], ready: [...ready.values()], failed };
 }
 
-/** Later hides a row for an hour; Skip moves it behind every other row. */
+/**
+ * Later hides a row until `until` (an hour when omitted) and a null `until`
+ * shows it again; Skip moves it behind every other row. A `until` outside the
+ * next year is refused, as is one sent with Skip.
+ */
 export function deferItem(
   deps: Pick<QueueDeps, "bb" | "store" | "now">,
   captainId: string,
   key: string,
   action: "later" | "skip",
+  until?: number | null,
 ): { snoozedUntil: number | null; skipOrder: number | null } {
   const now = deps.now();
-  const patch = action === "later" ? { snoozedUntil: now + LATER_MS } : { skipOrder: now };
+  if (action === "skip" && until !== undefined) throw new Error("skip takes no until");
+  if (typeof until === "number") {
+    const problem = snoozeProblem(until, now);
+    if (problem !== null) throw new Error(`can't snooze ${key}: ${problem}`);
+  }
+  const patch: Partial<Defer> =
+    action === "skip"
+      ? { skipOrder: now }
+      : { snoozedUntil: until === undefined ? now + SNOOZE_DEFAULT_MS : until };
   if (key.startsWith("ask:")) {
     const ask = deps.store.ask(key.slice("ask:".length));
     if (ask === null || ask.captainId !== captainId)
