@@ -83,9 +83,15 @@ describe("theme control roles", () => {
     expect(renderToStaticMarkup(<Button variant="secondary">More</Button>)).toContain(
       'data-bb-control="secondary"',
     );
-    expect(renderToStaticMarkup(<Button variant="ghost">Menu</Button>)).not.toContain(
-      "data-bb-control",
+    expect(renderToStaticMarkup(<Button variant="ghost">Menu</Button>)).toContain(
+      'data-bb-control="ghost"',
     );
+    expect(renderToStaticMarkup(<CompactButton variant="ghost">Menu</CompactButton>)).toContain(
+      'data-bb-control="ghost"',
+    );
+    expect(
+      renderToStaticMarkup(<CompactButton variant="outline">Edit</CompactButton>),
+    ).not.toContain("data-bb-control");
     expect(renderToStaticMarkup(<CompactButton>Send</CompactButton>)).toContain(
       'data-bb-control="primary"',
     );

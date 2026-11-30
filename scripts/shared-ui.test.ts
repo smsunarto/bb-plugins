@@ -86,3 +86,34 @@ test("shared selectors match their content fingerprint", () => {
   expect(darkRule!.body).toContain(`--bb-banner-hover-shadow: ${BANNER_HOVER.darkShadow};`);
   expect(darkRule!.body).toContain(`--bb-banner-hover-primary-bg: ${BANNER_HOVER.darkPrimaryBg};`);
 });
+
+test("each button variant has a coarse-pointer press that outranks its hover", () => {
+  const source = readFileSync("packages/ui/src/controls.css", "utf8").replace(
+    /\/\*[\s\S]*?\*\//g,
+    "",
+  );
+  const start = source.indexOf("@media (pointer: coarse) {");
+  expect(start, "coarse press block").toBeGreaterThan(-1);
+  const end = source.indexOf("\n  }\n", start);
+  const block = source.slice(start, end);
+  const components = source.slice(0, source.indexOf("@layer utilities"));
+  // Inside @layer components, after every hover and open rule it has to beat on source order.
+  expect(start).toBeLessThan(components.length);
+  // Rules under (hover: hover) never match where a finger is the only pointer.
+  const later = components.slice(end).replace(/@media \(hover: hover\) \{[\s\S]*?\n  \}\n/g, "");
+  const variants = ["default", "destructive", "outline", "ghost", "secondary", "plain", "link"];
+  for (const variant of [...variants, "danger"] as const) {
+    const name = styles[variant as keyof typeof styles];
+    expect(block, variant).toContain(`.${name}:active`);
+    // A hover rule for the same variant later in the layer would win on source order.
+    expect(later, `${variant} hover after its press`).not.toMatch(
+      new RegExp(`\\.${name}(?:\\.[\\w-]+|:where\\([^)]*\\))*:hover`),
+    );
+  }
+  // .ghost.danger:hover has three classes; the press needs as many to win.
+  expect(block).toContain(`.${styles.ghost}.${styles.danger}:active`);
+  expect(block).toMatch(new RegExp(`\\.${styles.motion}:active \\{\\s*transition-duration: 0ms;`));
+  // Colour only: BBP-166 found that clip-path and pseudo-elements move the hit area,
+  // and 9ce143f78 dropped the press shift as a shake.
+  expect(block).not.toMatch(/clip-path|::?after|::?before|translate|scale|transform/);
+});

@@ -38,8 +38,10 @@ const buttonRole: Partial<Record<string, ControlRole>> = {
   default: "primary",
   outline: "outline",
   secondary: "secondary",
+  ghost: "ghost",
 };
-const compactRole: Partial<Record<string, ControlRole>> = { default: "primary" };
+// Compact outline keeps its border-colored edge, which the outline role would replace.
+const compactRole: Partial<Record<string, ControlRole>> = { default: "primary", ghost: "ghost" };
 
 export interface ButtonProps
   extends

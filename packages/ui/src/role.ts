@@ -1,6 +1,7 @@
 /** The role a theme adapts, rendered as `data-bb-control`. Monokai gives a
- * shared control the treatment it gives bb's own control of the same role. */
-export type ControlRole = "primary" | "outline" | "secondary" | "field";
+ * shared control the treatment it gives bb's own control of the same role.
+ * `ghost` names the borderless, unfilled button so a theme can reach it too. */
+export type ControlRole = "primary" | "outline" | "secondary" | "ghost" | "field";
 
 const ownFill = /(?:^|\s)(?:[\w-]+:)*bg-/;
 
