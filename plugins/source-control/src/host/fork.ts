@@ -57,29 +57,35 @@ export function ghParentOf(exec: Exec): ParentOf {
 
 /** How long one question to GitHub may take before it counts as unanswered. */
 export const LOOKUP_MS = 4_000;
-/** How long a definite answer is kept: a project can rename its default branch, or a fork its parent. */
+/** How long a definite answer stands before GitHub is asked again: a project can rename its default branch, or a fork its parent. */
 export const KNOWN_MS = 60 * 60_000;
 /** How long an answer GitHub refused (not found, no access) stands before it is asked again. */
 export const UNKNOWN_MS = 60_000;
 /** How long a question that ran out of time stands, so writes in a row while offline wait once. */
 export const RETRY_MS = 10_000;
 
+/** What is remembered of a repository: GitHub's last definite answer, if any, and when to ask again. */
 type Entry = { answer: ForgeParent | null | undefined; until: number };
 
 /**
- * The forge, two ways: `ask` puts a question to it when no answer is
- * remembered; `known` only reads what is remembered, and never waits.
+ * The forge, two ways: `ask` puts a question to it when its answer is due
+ * for asking again; `known` only reads what is remembered, and never waits.
  */
 export type Forge = { ask: ParentOf; known: ParentOf };
 
+const keyOf = (repo: Repo) => `${repo.owner}/${repo.name}`.toLowerCase();
+
 /**
- * `inner`, bounded to `LOOKUP_MS` and remembered: a definite answer for
- * `KNOWN_MS`, a refusal for `UNKNOWN_MS`, a timeout for `RETRY_MS`. Callers
- * asking at once share one question, and one who has already given up
- * starts none. A caller that gives up stops waiting; the question runs on to
- * its own bound, so no caller's cancel is remembered. `known` answers
- * undefined, "GitHub cannot say", for a question not yet answered or an
- * answer past its time.
+ * `inner`, bounded to `LOOKUP_MS` and remembered. Its last definite answer
+ * stands until a newer definite one replaces it; a question that cannot say
+ * never erases it. How long since the last question decides only when
+ * GitHub is asked again: `KNOWN_MS` after a definite answer, `UNKNOWN_MS`
+ * after a refusal, `RETRY_MS` after a timeout. Callers asking at once share
+ * one question, and one who has already given up starts none. A caller that
+ * gives up stops waiting with what is remembered; the question runs on to
+ * its own bound, so no caller's cancel is remembered. `known` answers with
+ * the last definite answer, whatever its age, and undefined ("GitHub cannot
+ * say") when there is none.
  */
 export function cachedParentOf(
   inner: ParentOf,
@@ -87,11 +93,6 @@ export function cachedParentOf(
 ): Forge {
   const answers = new Map<string, Entry>();
   const asking = new Map<string, Promise<ForgeParent | null | undefined>>();
-  const keyOf = (repo: Repo) => `${repo.owner}/${repo.name}`.toLowerCase();
-  const remembered = (key: string) => {
-    const entry = answers.get(key);
-    return entry && now() < entry.until ? entry : undefined;
-  };
   const start = (key: string, repo: Repo) => {
     const bound = AbortSignal.timeout(timeoutMs);
     const question = Promise.race([
@@ -99,8 +100,9 @@ export function cachedParentOf(
       new Promise<undefined>((resolve) =>
         bound.addEventListener("abort", () => resolve(undefined), { once: true }),
       ),
-    ]).then((answer) => {
-      const life = answer !== undefined ? KNOWN_MS : bound.aborted ? RETRY_MS : UNKNOWN_MS;
+    ]).then((said) => {
+      const life = said !== undefined ? KNOWN_MS : bound.aborted ? RETRY_MS : UNKNOWN_MS;
+      const answer = said !== undefined ? said : answers.get(key)?.answer;
       answers.set(key, { answer, until: now() + life });
       asking.delete(key);
       return answer;
@@ -111,27 +113,51 @@ export function cachedParentOf(
   return {
     ask: (repo, signal) => {
       const key = keyOf(repo);
-      const entry = remembered(key);
-      if (entry) return Promise.resolve(entry.answer);
-      if (signal.aborted) return Promise.resolve(undefined);
+      const entry = answers.get(key);
+      if (entry && now() < entry.until) return Promise.resolve(entry.answer);
+      if (signal.aborted) return Promise.resolve(entry?.answer);
       const question = asking.get(key) ?? start(key, repo);
       return Promise.race([
         question,
-        new Promise<undefined>((resolve) =>
-          signal.addEventListener("abort", () => resolve(undefined), { once: true }),
+        new Promise<ForgeParent | null | undefined>((resolve) =>
+          signal.addEventListener("abort", () => resolve(answers.get(key)?.answer), {
+            once: true,
+          }),
         ),
       ]);
     },
-    known: (repo) => Promise.resolve(remembered(keyOf(repo))?.answer),
+    known: (repo) => Promise.resolve(answers.get(keyOf(repo))?.answer),
   };
 }
 
 /**
  * The host's: `gh` against github.com, bounded and remembered. A write asks
- * (`ask`) before it takes the repository's write queue, and inside the queue
- * reads only what that left (`known`), so no write in the queue runs `gh`.
+ * before it takes the repository's write queue (`primed`), so no write in
+ * the queue runs `gh`.
  */
 export const hostForge: Forge = cachedParentOf(ghParentOf(execGh));
+
+/**
+ * One write's view of `forge`. `ask`, before the write takes the
+ * repository's write queue, asks and keeps each answer it gives; `answered`,
+ * inside the queue, gives back those same answers without asking again, and
+ * for a repository `ask` was not asked about, what `forge` last knew. So
+ * the write acts on what its own question found, however long it waited.
+ */
+export function primed(forge: Forge): { ask: ParentOf; answered: ParentOf } {
+  const answers = new Map<string, ForgeParent | null | undefined>();
+  return {
+    ask: async (repo, signal) => {
+      const answer = await forge.ask(repo, signal);
+      answers.set(keyOf(repo), answer);
+      return answer;
+    },
+    answered: (repo, signal) => {
+      const key = keyOf(repo);
+      return answers.has(key) ? Promise.resolve(answers.get(key)) : forge.known(repo, signal);
+    },
+  };
+}
 
 /**
  * Whether `origin` is a fork of `upstream`'s repository, from `remotes`

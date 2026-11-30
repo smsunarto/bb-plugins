@@ -567,9 +567,9 @@ async function land(
 
 /**
  * Runs one write in the plain checkout at `cwd`. Callers serialize writes
- * per Git directory. `parentOf` answers whether the checkout is a fork: on
- * the host, only what `branchFork` left remembered before the write took the
- * repository's write queue.
+ * per Git directory. `parentOf` answers whether the checkout is a fork, and
+ * never waits on GitHub: the host passes what its question before the
+ * write's queue found (`primed` in fork.ts).
  */
 export async function runGitWrite(
   cwd: string,

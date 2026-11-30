@@ -12,6 +12,7 @@ import {
   findFork,
   ghParentOf,
   KNOWN_MS,
+  primed,
   RETRY_MS,
   UNKNOWN_MS,
   type ForgeParent,
@@ -126,7 +127,7 @@ test("callers asking at once share one question, and one who gives up leaves no 
   expect(asked).toBe(1);
 });
 
-test("known reads only what is remembered: nothing is asked, and an unanswered or expired question cannot say", async () => {
+test("known reads only what is remembered: nothing is asked, and a definite answer stands past its time", async () => {
   let now = 0;
   let answer: (value: ForgeParent) => void = () => {};
   let asked = 0;
@@ -137,18 +138,51 @@ test("known reads only what is remembered: nothing is asked, and an unanswered o
     },
     { now: () => now },
   );
-  // Never asked.
+  // Never asked, or asked and not yet answered: GitHub cannot say.
   expect(await forge.known(REPO, signal)).toBeUndefined();
-  // Being asked, not yet answered.
   const asking = forge.ask(REPO, signal);
   expect(await forge.known(REPO, signal)).toBeUndefined();
   answer(PARENT);
   await asking;
   expect(await forge.known({ owner: "ME", name: "app" }, signal)).toEqual(PARENT);
-  // Past its time.
+  // Its time decides only when GitHub is asked again.
   now += KNOWN_MS;
-  expect(await forge.known(REPO, signal)).toBeUndefined();
+  expect(await forge.known(REPO, signal)).toEqual(PARENT);
   expect(asked).toBe(1);
+});
+
+test("a question that cannot say leaves the last definite answer standing; a newer definite one replaces it", async () => {
+  let now = 0;
+  const forge = turns(PARENT, "hang", undefined, null);
+  const { ask, known } = cachedParentOf(forge.parentOf, { now: () => now, timeoutMs: 50 });
+  expect(await ask(REPO, signal)).toEqual(PARENT);
+  now += KNOWN_MS;
+  // Timed out, then refused: still the fork it was.
+  expect(await ask(REPO, signal)).toEqual(PARENT);
+  now += RETRY_MS;
+  expect(await ask(REPO, signal)).toEqual(PARENT);
+  expect(await known(REPO, signal)).toEqual(PARENT);
+  // A caller who gives up meanwhile is answered with it too.
+  now += UNKNOWN_MS;
+  expect(await ask(REPO, AbortSignal.abort())).toEqual(PARENT);
+  expect(await ask(REPO, signal)).toBeNull();
+  expect(await known(REPO, signal)).toBeNull();
+  expect(forge.asked()).toBe(4);
+});
+
+test("a write acts on what its own question found, without asking again", async () => {
+  let now = 0;
+  const forge = turns(PARENT, null);
+  const cache = cachedParentOf(forge.parentOf, { now: () => now });
+  const write = primed(cache);
+  expect(await write.ask(REPO, signal)).toEqual(PARENT);
+  // GitHub answers another write differently while this one waits.
+  now += KNOWN_MS;
+  expect(await cache.ask(REPO, signal)).toBeNull();
+  expect(await write.answered(REPO, signal)).toEqual(PARENT);
+  // A repository its question did not ask about: what the forge last knew.
+  expect(await write.answered({ owner: "me", name: "other" }, signal)).toBeUndefined();
+  expect(forge.asked()).toBe(2);
 });
 
 test("only origin is asked about, and only a fork of the tracked remote's repository counts", async () => {

@@ -19,6 +19,7 @@ import { runButWrite } from "./actions.ts";
 import { readButPatches, readButWorkspace } from "./but-workspace.ts";
 import { readCheckout, type Checkout } from "./checkout.ts";
 import { ToolMissingError } from "./cli.ts";
+import type { ParentOf } from "./fork.ts";
 import { runGitWrite } from "./git-actions.ts";
 import { readGitPatches, readGitWorkspace } from "./git-workspace.ts";
 
@@ -31,7 +32,13 @@ type Provider = {
     source: PatchSource,
     signal: AbortSignal,
   ): Promise<Patches & { truncated: boolean }>;
-  write(cwd: string, action: VcsAction, signal: AbortSignal): Promise<VcsResult>;
+  /** `parentOf` answers whether the checkout is a fork; each provider has its own default. */
+  write(
+    cwd: string,
+    action: VcsAction,
+    signal: AbortSignal,
+    parentOf?: ParentOf,
+  ): Promise<VcsResult>;
 };
 
 export const providers: Readonly<Record<ProviderKind, Provider>> = {
@@ -127,6 +134,7 @@ export async function act(
   action: VcsAction,
   expected: Revision,
   signal: AbortSignal,
+  parentOf?: ParentOf,
 ): Promise<VcsResult> {
   try {
     // `track` writes only the branch's upstream config: a moved head does not matter to it.
@@ -135,7 +143,7 @@ export async function act(
       const conflict = revisionConflict(value, action, expected);
       if (conflict !== null) return { status: "conflict", detail: conflict };
     }
-    return await providers[provider].write(checkout.path, action, signal);
+    return await providers[provider].write(checkout.path, action, signal, parentOf);
   } catch (error) {
     if (signal.aborted) throw error;
     return { status: "failed", problem: problemOf(error) };

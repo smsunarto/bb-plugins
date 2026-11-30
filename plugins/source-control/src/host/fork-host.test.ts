@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { githubRemote } from "../../test/forge.ts";
 import { isolate } from "../../test/isolate.ts";
+import { butlerBranch, butlerFork, plainFork } from "../../test/fork-layouts.ts";
 import { git, ref } from "../../test/repos.ts";
 import { LOOKUP_MS } from "./fork.ts";
 import hostEntry from "./host.ts";
@@ -46,35 +47,7 @@ afterAll(async () => {
   await env.cleanup();
 });
 
-/** A fork checkout: origin is github.com/me/<name>, upstream project/app, and main tracks upstream/main, one commit ahead. */
-async function forkCheckout(name: string, originSlug = `me/${name}`) {
-  const dir = join(env.root, name);
-  const [up, fork, seed, checkout] = ["up.git", "fork.git", "seed", "checkout"].map((each) =>
-    join(dir, each),
-  ) as [string, string, string, string];
-  await mkdir(seed, { recursive: true });
-  git(dir, "init", "--bare", "--quiet", "--initial-branch=main", up);
-  git(dir, "init", "--bare", "--quiet", "--initial-branch=main", fork);
-  git(seed, "init", "--quiet", "--initial-branch=main", ".");
-  await writeFile(join(seed, "base.txt"), "base\n");
-  git(seed, "add", ".");
-  git(seed, "commit", "--quiet", "-m", "chore: base");
-  git(seed, "push", "--quiet", up, "main");
-  git(seed, "push", "--quiet", fork, "main");
-  git(dir, "clone", "--quiet", fork, checkout);
-  const base = git(checkout, "rev-parse", "HEAD").trim();
-  git(checkout, "remote", "remove", "origin");
-  githubRemote(checkout, "origin", originSlug, fork);
-  githubRemote(checkout, "upstream", "project/app", up);
-  git(checkout, "fetch", "--quiet", "origin");
-  git(checkout, "fetch", "--quiet", "upstream");
-  git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  git(checkout, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
-  await writeFile(join(checkout, "one.txt"), "one\n");
-  git(checkout, "add", ".");
-  git(checkout, "commit", "--quiet", "-m", "feat: one");
-  return { up, fork, checkout, base, head: git(checkout, "rev-parse", "HEAD").trim() };
-}
+const forkCheckout = (name: string, slug?: string) => plainFork(env.root, name, slug);
 
 const push = (checkout: string, head: string, base: string) =>
   host.experimental_call("vcsAction", {
@@ -130,8 +103,9 @@ test("a GitHub that never answers holds no other write on the repository, and th
 
 test("a write waiting in the queue asks GitHub nothing there: its question timed out and expired while a push held the queue", async () => {
   const slow = await forkCheckout("queued", "me/slow-queued");
-  // GitHub cannot say, so main pushes to the upstream it tracks, which takes 13 s: longer than
-  // LOOKUP_MS and RETRY_MS together, so the timed-out answer expires while the push runs.
+  // GitHub cannot say, so main pushes to the upstream it tracks, which takes 13 s. The push
+  // starts once its question times out at LOOKUP_MS, and that answer is asked again RETRY_MS
+  // later: 13 s is longer than RETRY_MS, so the answer is due again while the push runs.
   await writeFile(join(slow.up, "hooks", "pre-receive"), "#!/bin/sh\ncat >/dev/null\nsleep 13\n");
   await chmod(join(slow.up, "hooks", "pre-receive"), 0o755);
   let pushed = 0;
@@ -230,4 +204,36 @@ test("remote.pushDefault=. names no remote: a fork's main publishes to the fork,
   expect(await push(fork.checkout, fork.head, fork.base)).toEqual({ status: "done" });
   expect(ref(fork.fork, "refs/heads/main")).toBe(fork.head);
   expect(ref(fork.up, "refs/heads/main")).toBe(fork.base);
+});
+
+describe.skipIf(env.but === null)("GitButler, through the host", () => {
+  test("a new branch in a fork publishes to the fork: the answer asked before the queue reaches the write", async () => {
+    const fork = await butlerFork(env.root, "gb-new", "me/gb-new");
+    const head = await butlerBranch(fork.gb, env.root, "nb");
+    const pushed = await host.experimental_call("vcsAction", {
+      path: fork.gb,
+      readAs: "auto",
+      action: { kind: "push", branch: "nb", force: false, acceptedLoss: [] },
+      expected: { head, target: null },
+    });
+    expect(pushed).toEqual({ status: "done" });
+    expect(ref(fork.fork, "refs/heads/nb")).toBe(head);
+    expect(ref(fork.up, "refs/heads/nb")).toBeNull();
+    expect(git(fork.gb, "config", "--get", "branch.nb.remote").trim()).toBe("origin");
+    expect(await asked("me/gb-new")).toBe(1);
+  }, 60_000);
+
+  test("Ship it on main, unapplied and tracking upstream, in a fork whose target is origin's master: main's push goes to the fork", async () => {
+    const fork = await butlerFork(env.root, "gb-master", "me/gb-master", "master");
+    const tracked = await host.experimental_call("vcsAction", {
+      path: fork.gb,
+      readAs: "auto",
+      action: { kind: "track", branch: "main" },
+      expected: { head: ref(fork.gb, "refs/heads/main"), target: null },
+    });
+    expect(tracked).toEqual({ status: "done" });
+    expect(git(fork.gb, "config", "--get", "branch.main.pushRemote").trim()).toBe("origin");
+    expect(git(fork.gb, "config", "--get", "branch.main.remote").trim()).toBe("upstream");
+    expect(await asked("me/gb-master")).toBe(1);
+  }, 60_000);
 });

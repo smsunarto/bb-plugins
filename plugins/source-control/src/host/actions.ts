@@ -14,6 +14,7 @@ import {
   parseWorkspace,
   pullCheck,
   uncommittedKinds,
+  type ButBoard,
   type ButBranch,
 } from "./parse.ts";
 import { findFork, hostForge, type Fork, type ParentOf } from "./fork.ts";
@@ -26,8 +27,8 @@ const UP_TO_DATE: VcsResult = { status: "upToDate" };
 
 /**
  * Runs one write in the GitButler workspace at `cwd`. `parentOf` answers
- * whether the project is a fork: on the host, only what `projectFork` left
- * remembered before the write took the repository's write queue.
+ * whether the project is a fork, and never waits on GitHub: the host passes
+ * what its question before the write's queue found (`primed` in fork.ts).
  */
 export async function runButWrite(
   cwd: string,
@@ -53,7 +54,7 @@ export async function runButWrite(
     return DONE;
   }
   if (action.kind === "track") {
-    const stack = stackOf(await runBut(cwd, ["status"], signal), action.branch);
+    const stack = stackOf(parseWorkspace(await runBut(cwd, ["status"], signal)), action.branch);
     // A branch the workspace does not apply, such as its target, is plain config.
     if (!stack) return trackBranch(cwd, action.branch, parentOf, signal);
     // The whole stack: a later `but push` of a branch above takes this one along.
@@ -63,12 +64,13 @@ export async function runButWrite(
   // Fetched first, so the status read next knows the remote's latest commits.
   const fetched = await fetchRemotes(cwd, signal);
   const status = await runBut(cwd, ["status"], signal);
-  const branch = namedBranch(status, action.branch);
+  const workspace = parseWorkspace(status);
+  const branch = namedBranch(status, action.branch, workspace);
   if (action.kind === "land") return land(cwd, fetched, status, branch, action, signal);
-  const loss = await unacceptedLoss(cwd, status, branch, action.acceptedLoss, signal);
+  const loss = await unacceptedLoss(cwd, workspace, branch, action.acceptedLoss, signal);
   if (loss !== null) return { status: "confirm", risk: null, loss };
   // `but push` takes the branch and every branch below it in its stack.
-  const stack = stackOf(status, action.branch) ?? [action.branch];
+  const stack = stackOf(workspace, action.branch) ?? [action.branch];
   await publishUnderOwnNames(cwd, stack.slice(stack.indexOf(action.branch)), {
     parentOf,
     signal,
@@ -82,9 +84,9 @@ export async function runButWrite(
 }
 
 /** The names of the stack holding `name`, top first; undefined when no applied stack has it. */
-function stackOf(status: unknown, name: string): string[] | undefined {
-  return parseWorkspace(status)
-    .stacks.map((entry) => entry.branches.map((branch) => branch.name))
+function stackOf(workspace: ButBoard, name: string): string[] | undefined {
+  return workspace.stacks
+    .map((entry) => entry.branches.map((branch) => branch.name))
     .find((names) => names.includes(name));
 }
 
@@ -349,12 +351,12 @@ async function fetchRemotes(cwd: string, signal: AbortSignal): Promise<unknown> 
  */
 async function unacceptedLoss(
   cwd: string,
-  status: unknown,
+  board: ButBoard,
   branch: ButBranch,
   accepted: readonly string[],
   signal: AbortSignal,
 ): Promise<string[] | null> {
-  const workspace = await compareWithRemotes(cwd, parseWorkspace(status), signal);
+  const workspace = await compareWithRemotes(cwd, board, signal);
   const stack = workspace.stacks.find((candidate) =>
     candidate.branches.some((entry) => entry.name === branch.name),
   )?.branches;

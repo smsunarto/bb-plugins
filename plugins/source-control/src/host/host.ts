@@ -22,15 +22,23 @@ import {
   closeAt,
   submitReviewAt,
 } from "../forge/github.ts";
+import type { VcsAction } from "../core/change.ts";
 import type { Checkout } from "./checkout.ts";
 import { runBut } from "./cli.ts";
 import { readBaseHistory } from "./history.ts";
 import { parseOplog } from "./parse.ts";
 import { projectFork } from "./actions.ts";
-import { hostForge } from "./fork.ts";
+import { hostForge, primed, type ParentOf } from "./fork.ts";
 import { branchFork } from "./git-workspace.ts";
 import { forget, share } from "./memo.ts";
-import { act, hostFailure, problemOf, providers, resolveCheckout } from "./providers.ts";
+import {
+  act,
+  hostFailure,
+  problemOf,
+  providers,
+  resolveCheckout,
+  type ProviderKind,
+} from "./providers.ts";
 import { rangeCommits, rangeFiles, rangePatches, resolveBase } from "./range.ts";
 import { readCheckoutFiles, readCheckoutPatches, readCheckoutStatus } from "./checkout-reads.ts";
 import { mergeAt } from "../forge/merge.ts";
@@ -58,6 +66,25 @@ async function watch(name: string, checkout: Checkout, context: Context): Promis
   await keepWatching({ name, real, gitDir, commonDir }, context).catch((error: unknown) => {
     if (context.signal.aborted) throw error;
   });
+}
+
+/**
+ * Asks whether the checkout is a fork the way the write will need it: plain
+ * git about the branch's own upstream; GitButler about its target's remote,
+ * and for a `track`, which may name a branch no stack applies, about the
+ * branch's too. Both ask about `origin`, so GitHub is asked at most once.
+ */
+async function primeFork(
+  resolved: { checkout: Checkout; provider: ProviderKind },
+  action: Extract<VcsAction, { kind: "push" | "track" }>,
+  ask: ParentOf,
+  signal: AbortSignal,
+): Promise<void> {
+  const cwd = resolved.checkout.path;
+  const branch = () => branchFork(cwd, action.branch, ask, signal);
+  if (resolved.provider === "git") await branch();
+  else
+    await Promise.all([projectFork(cwd, ask, signal), action.kind === "track" ? branch() : null]);
 }
 
 /**
@@ -260,16 +287,13 @@ export default experimental_defineHostEntry({
       const { commonDir } = resolved.checkout;
       const configOnly = action.kind === "track";
       // Push and track may need GitHub's word on whether the checkout is a fork. It is asked
-      // here, bounded and remembered, and only when the answer can change the write; inside
-      // the write queue they read only what this left, so no write there waits on GitHub.
-      if (action.kind === "push" || action.kind === "track") {
-        const cwd = resolved.checkout.path;
-        await (
-          resolved.provider === "gitbutler"
-            ? projectFork(cwd, hostForge.ask, signal)
-            : branchFork(cwd, action.branch, hostForge.ask, signal)
-        ).catch(() => null);
-      }
+      // here, bounded and remembered, and the write acts on that answer: inside the write queue
+      // nothing asks, so no write there waits on GitHub. Plain git asks only when the answer
+      // can change where the branch publishes. GitButler asks whenever its target tracks a
+      // remote other than origin: which branches a push takes is known only inside the queue.
+      const forge = primed(hostForge);
+      if (action.kind === "push" || action.kind === "track")
+        await primeFork(resolved, action, forge.ask, signal).catch(() => null);
       return oneAtATime(commonDir, async () => {
         let current = resolved;
         if (!configOnly) {
@@ -282,7 +306,14 @@ export default experimental_defineHostEntry({
             return { status: "conflict" as const, detail: "The checkout changed while waiting." };
           current = again;
         }
-        const result = await act(current.checkout, current.provider, action, expected, signal);
+        const result = await act(
+          current.checkout,
+          current.provider,
+          action,
+          expected,
+          signal,
+          forge.answered,
+        );
         // A question or a refusal wrote nothing, nor did a `track` with nothing to point;
         // anything else may have, a fetch before an up-to-date push included.
         const untouched =
