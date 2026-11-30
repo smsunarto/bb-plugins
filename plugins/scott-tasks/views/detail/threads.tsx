@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   REVIEW_REQUEST_ATTRIBUTE,
@@ -198,6 +198,12 @@ function useRefreshOpenPullRequests(threadIds: readonly string[]) {
   }, [idsKey]);
 }
 
+/**
+ * The thread whose side panel shows this task, when the detail view renders in
+ * a thread tab. Its card says so instead of offering to open the open thread.
+ */
+export const CurrentThreadIdContext = createContext<string | null>(null);
+
 function ThreadCard({
   thread,
   pullRequest,
@@ -210,6 +216,7 @@ function ThreadCard({
   onDetach: () => void;
 }) {
   const navigate = useBbNavigate();
+  const isCurrent = useContext(CurrentThreadIdContext) === thread.threadId;
   const meta = THREAD_STATUS_META[thread.liveStatus];
   return (
     <div className="mb-2 min-w-0 rounded-md border border-border-hairline bg-card px-3 py-2">
@@ -231,15 +238,19 @@ function ThreadCard({
           openOnGitHub={(url) => void navigate.openUrl(url)}
           threadId={thread.threadId}
         />
-        <Button
-          variant="link"
-          size="sm"
-          className="h-7 shrink-0 gap-1 p-0 max-md:pointer-coarse:h-11"
-          onClick={() => navigate.toThread(thread.threadId)}
-        >
-          Open thread
-          <Icon name="ArrowUpRight" className="size-3" />
-        </Button>
+        {isCurrent ? (
+          <span className="text-xs text-muted-foreground">This thread</span>
+        ) : (
+          <Button
+            variant="link"
+            size="sm"
+            className="h-7 shrink-0 gap-1 p-0 max-md:pointer-coarse:h-11"
+            onClick={() => navigate.toThread(thread.threadId)}
+          >
+            Open thread
+            <Icon name="ArrowUpRight" className="size-3" />
+          </Button>
+        )}
         <Hint label="Detach from task">
           <CompactButton
             variant="ghost"

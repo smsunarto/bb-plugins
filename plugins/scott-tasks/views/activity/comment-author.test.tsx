@@ -51,7 +51,7 @@ describe("CommentAuthor", () => {
     );
 
     expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.getByText("agent (thr_worker)")).toBeTruthy();
+    expect(screen.getByText("Agent")).toBeTruthy();
     expect(onOpenThread).not.toHaveBeenCalled();
   });
 

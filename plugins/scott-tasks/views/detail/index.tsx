@@ -166,7 +166,7 @@ function SubTasksSection({
       <CompactButton
         variant="ghost"
         size="sm"
-        className="gap-1 text-muted-foreground"
+        className="gap-1 text-muted-foreground max-md:pointer-coarse:h-11"
         onClick={() => setAdding(true)}
       >
         <Icon name="Plus" className="size-3" />
@@ -393,6 +393,7 @@ function TaskDetail({ task }: { task: Task }) {
             variant="doc"
             className="min-h-20 @[45rem]:[--tasks-editor-font-size:15px]"
             placeholder="Add a description…"
+            ariaLabel="Description"
             onUploadImage={uploadForTask}
             mentionItems={mentionItems}
             onOpenThread={(threadId) => navigate.toThread(threadId)}

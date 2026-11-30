@@ -398,7 +398,8 @@ export function TasksTopbar({
             />
           )}
           <RefreshTasksButton />
-          {browsing ? (
+          {/* A task needs a project; first run offers New project instead. */}
+          {browsing && projects?.length !== 0 ? (
             <Hint label="New task (C)" side="bottom">
               <Button
                 size="sm"

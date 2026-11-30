@@ -142,7 +142,7 @@ export function AttachmentsGrid({
           tone="muted"
           aria-label={label}
           disabled={busy}
-          className="shrink-0"
+          className="shrink-0 max-md:pointer-coarse:size-11"
           onClick={onClick}
         >
           {glyph}
@@ -155,7 +155,7 @@ export function AttachmentsGrid({
         size="icon"
         aria-label={label}
         disabled={busy}
-        className="absolute right-1 top-1 z-10 size-5 rounded-full"
+        className="absolute right-1 top-1 z-10 size-5 rounded-full max-md:pointer-coarse:size-8 max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-1.5"
         onClick={onClick}
       >
         {glyph}

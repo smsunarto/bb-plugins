@@ -239,7 +239,7 @@ export const TaskRow = memo(function TaskRow({
           data-open-task={task.key}
           title="Open task (Enter) · Move (↑/↓ or J/K)"
           onClick={() => onOpen(task.key)}
-          className="absolute inset-0 scroll-mt-11 rounded-none focus-visible:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          className="absolute inset-0 scroll-mt-11 rounded-none focus-visible:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
         />
         {onToggleSelection ? (
           <label

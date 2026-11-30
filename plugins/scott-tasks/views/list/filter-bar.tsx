@@ -102,7 +102,7 @@ function SortMenu({ sort, onChange }: { sort: TaskSort; onChange: (sort: TaskSor
         <CompactButton
           variant="ghost"
           size="sm"
-          aria-label={`Sort: ${SORT_LABELS[sort]}`}
+          aria-label={sort === "manual" ? "Display · Sort: Manual" : `Sort: ${SORT_LABELS[sort]}`}
           className={COMPACT_TRIGGER_CLASS}
         >
           <Icon name="SlidersHorizontal" className="size-3.5" />

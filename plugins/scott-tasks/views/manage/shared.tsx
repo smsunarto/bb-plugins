@@ -59,7 +59,7 @@ export function ColorSwatchPicker({
           value={swatch.value}
           aria-label={swatch.label}
           title={swatch.label}
-          className="size-5 min-w-0 rounded-md p-0 data-[state=on]:ring-2 data-[state=on]:ring-ring data-[state=on]:ring-offset-2 data-[state=on]:ring-offset-background"
+          className="size-5 min-w-0 rounded-md p-0 max-md:pointer-coarse:size-11 data-[state=on]:ring-2 data-[state=on]:ring-ring data-[state=on]:ring-offset-2 data-[state=on]:ring-offset-background"
           style={{ backgroundColor: swatch.value }}
         />
       ))}
