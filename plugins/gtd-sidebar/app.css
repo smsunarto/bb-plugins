@@ -335,8 +335,8 @@
   outline: none;
 }
 .gtd-project-group-toggle:focus-visible {
-  outline: 1px solid var(--ring);
-  outline-offset: -1px;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
   border-radius: 6px;
 }
 .gtd-disclosure.gtd-project-group-chevron {
@@ -354,9 +354,11 @@
   width: 24px;
   height: 40px;
 }
+/* The project name steps back to the rows' tone so the titles it holds, not
+   the folder, carry the list; weight alone marks it as a header. */
 .gtd-project-group-name {
   flex: 1;
-  color: var(--sidebar-accent-foreground);
+  color: var(--sidebar-foreground);
 }
 .gtd-project-group-count {
   flex: 0 0 auto;
@@ -404,7 +406,7 @@
   }
 }
 .gtd-project-group-new:focus-visible {
-  outline: 1px solid var(--ring);
+  outline: 2px solid var(--ring);
 }
 /* Wider touch screens keep the desktop header height but need the action
    visible without hover, including when the project is folded. */

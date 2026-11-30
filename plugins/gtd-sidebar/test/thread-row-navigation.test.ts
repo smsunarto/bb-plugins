@@ -792,7 +792,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it("lifts age labels to the readback tint on a phone, keeping desktop's ghost tint", () => {
+    it("lifts age labels to the readback tint on a phone and full muted on desktop", () => {
       // An hour clear of the bucket edge: the age reads a minute-quantized clock.
       const threeDaysAgo = Date.now() - 3 * 86_400_000 - 3_600_000;
       const threads = [
@@ -804,7 +804,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         fireEvent.click(view.slot.getByRole("button", { name: "Settled (1)" }));
         const result = ["card", "parked"].map((id) => {
           const age = within(row(view.slot, id).parentElement!).getByText("3d");
-          return ["text-readback-foreground", "text-muted-foreground/40"].filter((name) =>
+          return ["text-readback-foreground", "text-muted-foreground"].filter((name) =>
             age.classList.contains(name),
           );
         });
@@ -815,7 +815,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         [tints(true), tints(false)],
         [
           [["text-readback-foreground"], ["text-readback-foreground"]],
-          [["text-muted-foreground/40"], ["text-muted-foreground/40"]],
+          [["text-muted-foreground"], ["text-muted-foreground"]],
         ],
       );
     });
@@ -3003,7 +3003,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
             "text-sidebar-accent-foreground",
           ],
         ],
-        ["child", ["flex-1", "gtd-thread-title", "min-w-0", "text-muted-foreground/70"]],
+        ["child", ["flex-1", "gtd-thread-title", "min-w-0", "text-muted-foreground"]],
       ] as const) {
         const title = typography(titleOf(id));
         assert.deepEqual(title, [...expected].sort());

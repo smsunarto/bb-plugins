@@ -1306,10 +1306,11 @@ function ShelfHeader({
   fold?: ShelfFold;
   isCompactViewport: boolean;
 } & HeaderMeasureProps) {
-  const mutedClass = isCompactViewport ? "text-muted-foreground" : "text-muted-foreground/70";
   const folded = fold?.expanded === false;
+  // The shelves are the plugin's core idea, so their names read at full muted
+  // tone and the group names' 11px, never the faintest text in the list.
   const title = (
-    <span className={cn("text-2xs font-medium", mutedClass)}>
+    <span className="text-[11px] font-medium text-muted-foreground">
       {folded ? `${label} (${count})` : label}
     </span>
   );

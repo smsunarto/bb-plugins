@@ -84,7 +84,8 @@ const SlimRowBody = memo(function SlimRowBody({
     isCompactViewport ? "h-11" : "h-8 rounded-md",
   );
   const titleClassName = cn(
-    isCompactViewport ? "text-muted-foreground" : "text-muted-foreground/70",
+    "text-muted-foreground",
+    isUnread && "font-medium text-sidebar-foreground",
     isActive && "text-foreground",
   );
   const status = shortcut ? (
@@ -192,8 +193,7 @@ function SlimRowStatus({
         className={cn(
           "gtd-slim-status-slot",
           STATUS_SLOT_CLASS,
-          "pointer-events-none relative tabular-nums text-2xs",
-          isCompactViewport ? "text-muted-foreground" : "text-muted-foreground/60",
+          "pointer-events-none relative tabular-nums text-2xs text-muted-foreground",
         )}
       >
         <span
@@ -235,9 +235,9 @@ function RestoreButton({
         action.execute();
       }}
       className={cn(
-        "pointer-events-auto rounded text-muted-foreground hover:text-foreground",
+        "pointer-events-auto rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         isCompactViewport
-          ? "relative z-[1] flex size-11 shrink-0 items-center justify-center hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          ? "relative z-[1] flex size-11 shrink-0 items-center justify-center hover:bg-sidebar-accent"
           : "gtd-restore-button absolute -right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center opacity-0 focus-visible:opacity-100 group-hover/slim:opacity-100",
       )}
     >
