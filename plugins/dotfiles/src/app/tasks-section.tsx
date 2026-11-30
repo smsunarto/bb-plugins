@@ -27,7 +27,7 @@ export function TasksSection(): ReactElement {
   return (
     <>
       <div className="border-b border-border p-3">
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-2">
           {quickTasks.map((task) => {
             const info = quickTaskInfo[task];
             const isRunning = running && tasks.current?.task === task;
@@ -59,7 +59,7 @@ export function TasksSection(): ReactElement {
           </div>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div className="min-h-0 flex-1 overflow-auto pb-[max(1rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]">
         {tasks.current === null ? (
           <EmptyState className="m-4" message="Run a task to see its output." />
         ) : tasks.current.status === "running" ? (

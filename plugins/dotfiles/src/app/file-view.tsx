@@ -4,6 +4,8 @@ import { Alert, AlertAction, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { buildDiff } from "./diff.ts";
@@ -20,9 +22,10 @@ export interface FileViewProps {
   /** The machine the file is read from and saved to. */
   readonly host: TaskHost;
   readonly path: RepoPath;
+  readonly onBack?: () => void;
 }
 
-export function FileView({ host, path }: FileViewProps): ReactElement {
+export function FileView({ host, path, onBack }: FileViewProps): ReactElement {
   const editor = useFileEditor(host.id, path);
   const tasks = useTasks();
 
@@ -59,7 +62,7 @@ export function FileView({ host, path }: FileViewProps): ReactElement {
       </div>
     );
   }
-  return <ReadyFileView host={host} path={path} editor={editor} tasks={tasks} />;
+  return <ReadyFileView host={host} path={path} editor={editor} tasks={tasks} onBack={onBack} />;
 }
 
 function saveStatusLabel(editor: ReadyFileEditor): string {
@@ -81,15 +84,18 @@ function ReadyFileView({
   path,
   editor,
   tasks,
+  onBack,
 }: {
   readonly host: TaskHost;
   readonly path: RepoPath;
   readonly editor: ReadyFileEditor;
   readonly tasks: Tasks;
+  readonly onBack?: () => void;
 }): ReactElement {
   const [view, setView] = useState<"source" | "diff">("source");
   const diffSection = useRef<HTMLElement>(null);
   const diffLayout = useSplitWhenWide(diffSection);
+  const isCompactViewport = useIsCompactViewport();
   const deferredContent = useDeferredValue(editor.content);
   const diff = useMemo(
     () => (view === "diff" ? buildDiff(path, editor.headContent, deferredContent) : null),
@@ -107,11 +113,24 @@ function ReadyFileView({
         }
       }}
     >
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
-        <div className="min-w-48 flex-1 basis-64">
-          <div className="truncate font-mono text-sm text-foreground">{path}</div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 border-b border-border px-4 py-2">
+        <div className="flex min-w-0 flex-1 basis-full items-center gap-2 sm:basis-auto">
+          {onBack !== undefined && (
+            <Button size="sm" variant="ghost" className="-ml-2 shrink-0" onClick={onBack}>
+              <Icon name="ChevronLeft" />
+              Files
+            </Button>
+          )}
+          <div className="min-w-0 flex-1 truncate font-mono text-sm text-foreground">{path}</div>
+          <Badge
+            aria-live="polite"
+            variant={saveStatusVariant(editor)}
+            className="shrink-0 sm:hidden"
+          >
+            {saveStatusLabel(editor)}
+          </Badge>
         </div>
-        <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end">
           <ToggleGroup
             type="single"
             size="sm"
@@ -125,12 +144,23 @@ function ReadyFileView({
             <ToggleGroupItem value="source">Source</ToggleGroupItem>
             <ToggleGroupItem value="diff">Diff</ToggleGroupItem>
           </ToggleGroup>
-          <Button size="sm" variant="outline" onClick={editor.reload} disabled={editor.saving}>
-            Reload
-          </Button>
-          <Badge aria-live="polite" variant={saveStatusVariant(editor)}>
-            {saveStatusLabel(editor)}
-          </Badge>
+          <div className="flex items-center gap-2">
+            {editor.dirty && (
+              <Button size="sm" onClick={editor.flush} disabled={editor.saving}>
+                Save
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={editor.reload} disabled={editor.saving}>
+              Reload
+            </Button>
+            <Badge
+              aria-live="polite"
+              variant={saveStatusVariant(editor)}
+              className="hidden sm:inline-flex"
+            >
+              {saveStatusLabel(editor)}
+            </Badge>
+          </div>
         </div>
       </div>
 
@@ -192,11 +222,12 @@ function ReadyFileView({
             value={editor.content}
             onChange={editor.setContent}
             onSave={editor.flush}
+            lineWrap={isCompactViewport}
           />
         </section>
         <section
           ref={diffSection}
-          className={`min-h-0 flex-1 overflow-auto ${view === "diff" ? "" : "hidden"}`}
+          className={`min-h-0 flex-1 overflow-auto pb-[max(1rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))] ${view === "diff" ? "" : "hidden"}`}
         >
           {view === "diff" &&
             (diff ? (

@@ -5,20 +5,23 @@ import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState, EmptyStatePanel } from "@bb-plugins/ui/empty-state";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { FileView } from "./file-view.tsx";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "./query.ts";
 import { usePanelView, type OverviewStaleness } from "./host-picker.tsx";
 import { GitStatusBadge } from "./git-status-badge.tsx";
-import { Icon } from "@bb-plugins/ui/icon";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import type { RPCOutput } from "./rpc.ts";
 import { useDotfilesRoute } from "./route.ts";
+import { DotfilesSidebar } from "./sidebar.tsx";
 import { errorMessage } from "./tasks.ts";
 
 function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
   const nav = useDotfilesRoute(props.subPath);
   const overview = usePanelView();
+  const isCompactViewport = useIsCompactViewport();
 
   if (overview.data === undefined) {
     if (overview.error !== null) {
@@ -41,7 +44,13 @@ function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
   return (
     <>
       {overview.stale !== null && <StaleBanner stale={overview.stale} retry={overview.retry} />}
-      <PageContent overview={overview.data} path={nav.path} />
+      <PageContent
+        overview={overview.data}
+        path={nav.path}
+        onBack={isCompactViewport ? nav.clear : undefined}
+        isCompactViewport={isCompactViewport}
+        panelProps={props}
+      />
     </>
   );
 }
@@ -88,9 +97,15 @@ function StaleBanner({
 function PageContent({
   overview,
   path,
+  onBack,
+  isCompactViewport,
+  panelProps,
 }: {
   readonly overview: RPCOutput<"overview">;
   readonly path: string | null;
+  readonly onBack?: () => void;
+  readonly isCompactViewport: boolean;
+  readonly panelProps: PluginNavPanelProps;
 }): ReactElement {
   if (overview.state === "offline") {
     return (
@@ -115,6 +130,9 @@ function PageContent({
     );
   }
   if (path === null) {
+    if (isCompactViewport) {
+      return <DotfilesSidebar {...panelProps} />;
+    }
     return (
       <div className="flex h-full items-center justify-center p-6">
         <EmptyState message="Select a file in the sidebar's Files section to edit it here." />
@@ -125,7 +143,15 @@ function PageContent({
   const instructionHref = instructionLink(path, machine.id, overview.repoPath);
   if (instructionHref)
     return (
-      <div className="p-6 text-sm">
+      <div className="flex flex-col gap-3 p-4 text-sm">
+        {onBack !== undefined && (
+          <div>
+            <Button size="sm" variant="ghost" onClick={onBack}>
+              <Icon name="ChevronLeft" />
+              Files
+            </Button>
+          </div>
+        )}
         <UrlLink
           className="inline-flex items-center gap-1 text-primary underline"
           href={instructionHref}
@@ -135,7 +161,7 @@ function PageContent({
         </UrlLink>
       </div>
     );
-  return <FileView key={`${machine.id}:${path}`} host={machine} path={path} />;
+  return <FileView key={`${machine.id}:${path}`} host={machine} path={path} onBack={onBack} />;
 }
 
 export function DotfilesPage(props: PluginNavPanelProps): ReactElement {
