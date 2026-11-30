@@ -63,7 +63,7 @@ export function createCheckoutReads(deps: {
         const stillConnected = yield* placements.connected(placement.hostId);
         return {
           ok: false,
-          problem: callProblem(placement, answer.failure, stillConnected),
+          problem: callProblem(placement, answer.failure, stillConnected, deps.hostDeadlineMs),
         } as Read<T>;
       }
       return (

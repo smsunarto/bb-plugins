@@ -65,7 +65,13 @@ function render(
         ...(checkoutChat ? { checkoutChat } : {}),
         hostChanges: ({ keys }: { keys: string[] }) => {
           calls.push(keys);
-          return hostChanges(keys);
+          // No checkout in trouble unless the test says so.
+          return Object.fromEntries(
+            Object.entries(hostChanges(keys) as Record<string, object>).map(([key, value]) => [
+              key,
+              { checkouts: [], ...value },
+            ]),
+          );
         },
       } as never,
     },
@@ -128,6 +134,46 @@ test("an offline host shows its last read and why, and one never read says only 
   expect(hosts[0]!.textContent).toContain("other");
   expect(hosts[1]!.textContent).toContain("laptop is not answering.");
   expect(hosts[1]!.querySelector("[aria-busy]")).toBeNull();
+});
+
+test("a slow checkout's problem stays on it: other repositories on the host read as current", async () => {
+  const slow = (path: string) => ({
+    path,
+    problem: { kind: "host-slow", host: "build-linux", path, seconds: 30 },
+    at: 1_000_000 - 180_000,
+  });
+  const answer = (path: string) => (keys: string[]) =>
+    Object.fromEntries(
+      keys.map((key) => [
+        key,
+        key === "host-b"
+          ? {
+              read: { rows: [row("other")], at: 1_000_000 - 180_000 },
+              problem: null,
+              checkouts: [slow(path)],
+            }
+          : { read: { rows: [], at: 1_000_000 }, problem: null },
+      ]),
+    );
+  // This repository's checkout is slow: its section says so, with the age of its last read.
+  const mine = render(answer("/home/scott/api"));
+  await act(async () => mine.slot.getByRole("button", { name: "Other machines" }).click());
+  const hosts = await mine.slot.findAllByTestId("sc-other-host");
+  await waitFor(() =>
+    expect(hosts[0]!.textContent).toContain(
+      "build-linux took longer than 30 s to read api. Read 3 min ago.",
+    ),
+  );
+  expect(hosts[0]!.textContent).not.toContain("not answering");
+  expect(hosts[0]!.textContent).toContain("other");
+  mine.slot.unmount();
+  // Another repository's checkout on the same host is slow: this section is untouched.
+  const theirs = render(answer("/home/scott/web"));
+  await act(async () => theirs.slot.getByRole("button", { name: "Other machines" }).click());
+  const others = await theirs.slot.findAllByTestId("sc-other-host");
+  await waitFor(() => expect(others[0]!.textContent).toContain("other"));
+  expect(others[0]!.textContent).not.toContain("took longer");
+  expect(others[0]!.textContent).not.toContain("not answering");
 });
 
 test("a host not read yet stays pending while the others show", async () => {

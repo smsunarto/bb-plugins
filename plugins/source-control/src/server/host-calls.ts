@@ -30,6 +30,13 @@ import type {
 } from "../contract/host.ts";
 
 export const HOST_DEADLINE_MS = 10_000;
+/**
+ * A checkout's workspace read. `but status` on a large GitButler checkout
+ * (rampage-client, about 14,500 files) took 2 s warm and 7 s cold, and 13.7 s
+ * when the SDK's mid-timeout resend restarted it: past `HOST_DEADLINE_MS`. A
+ * read the server gives up on is abandoned, so the next starts from nothing.
+ */
+export const WORKSPACE_DEADLINE_MS = 30_000;
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: HostFailure };
 export type CallOptions = { signal: AbortSignal; timeoutMs: number };
@@ -115,18 +122,37 @@ export const offline = (placement: Placement): Problem => ({
   host: placement.hostName,
 });
 
-/** A call that rejected, as a problem: offline when bb no longer has the host connected. */
+/** A connected host that did not answer a read of the checkout within `deadlineMs`. */
+export const slow = (placement: Placement, deadlineMs: number): Problem => ({
+  kind: "host-slow",
+  host: placement.hostName,
+  path: placement.path,
+  seconds: Math.max(1, Math.round(deadlineMs / 1000)),
+});
+
+/** Whether the call ran out of time, by the server's deadline or the SDK's own. */
+export function timedOut(error: HostDeadline | HostCallFailed): boolean {
+  if (error._tag === "HostDeadline") return true;
+  const cause = error.cause;
+  return (
+    cause instanceof Error && (cause.name === "TimeoutError" || /timed? ?out/i.test(cause.message))
+  );
+}
+
+/**
+ * A call that rejected, as a problem. Offline only when bb no longer has the
+ * host connected: a connected host that ran out of time is slow, and the
+ * problem stays on the checkout it was reading.
+ */
 export function callProblem(
   placement: Placement,
   error: HostDeadline | HostCallFailed,
   stillConnected: boolean,
+  deadlineMs: number,
 ): Problem {
-  if (error._tag === "HostDeadline" || !stillConnected) return offline(placement);
-  const cause = error.cause;
-  const timedOut =
-    cause instanceof Error && (cause.name === "TimeoutError" || /timed? ?out/i.test(cause.message));
-  if (timedOut) return offline(placement);
-  return { kind: "failed", site: placement.hostName, detail: message(cause) };
+  if (!stillConnected) return offline(placement);
+  if (timedOut(error)) return slow(placement, deadlineMs);
+  return { kind: "failed", site: placement.hostName, detail: message(error.cause) };
 }
 
 /** A failure the host reported, as a problem naming the host. */

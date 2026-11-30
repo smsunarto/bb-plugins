@@ -47,6 +47,7 @@ import {
   filesResultSchema,
   pageSourcesSchema,
   reviewRevisionSchema,
+  hostRowsSchema,
   sourceRowsSchema,
 } from "../core/review.ts";
 import {
@@ -246,7 +247,7 @@ export const sourceControlContract = defineRpcContract({
     experimental_description:
       "Each host's Changes, keyed by host id: the branches of every checkout the placement table has on it, as list rows from their last read. Read again while watched.",
     input: z.object({ keys: z.array(z.string().min(1).max(128)).min(1).max(50) }).strict(),
-    output: z.record(z.string(), sourceRowsSchema),
+    output: z.record(z.string(), hostRowsSchema),
     keyTags: (key: string) => [hostTag(key)],
   },
   changeDetail: {

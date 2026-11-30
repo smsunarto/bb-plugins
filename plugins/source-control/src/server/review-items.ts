@@ -67,6 +67,7 @@ export type ReviewItemsDeps = {
 
 const TRANSIENT = new Set<Problem["kind"]>([
   "host-offline",
+  "host-slow",
   "auth",
   "rate-limited",
   "tool-missing",

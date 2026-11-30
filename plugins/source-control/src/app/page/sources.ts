@@ -16,7 +16,9 @@ import {
   filterOf,
   mergeChanges,
   type ChangeRow,
+  type CheckoutProblem,
   type Filter,
+  type HostRows,
   type NavRow,
   type PageSources,
   type SourceRows,
@@ -117,16 +119,22 @@ export type SourceState = {
   kind: "host" | "account";
   name: string;
   status: SourceStatus;
+  /** The source's own problem: an account's read, or a host bb reports disconnected. */
   problem: Problem | null;
+  /** A host's checkouts whose last read hit a problem; the rest of the host is current. */
+  checkouts: readonly CheckoutProblem[];
   at: number | null;
 };
 
 const NO_ROWS: readonly ChangeRow[] = Object.freeze([]);
+const NO_CHECKOUTS: readonly CheckoutProblem[] = Object.freeze([]);
 
-function statusOf(source: SourceRows | undefined): SourceStatus {
-  if (!source || (!source.read && !source.problem)) return "pending";
+function statusOf(source: SourceRows | HostRows | undefined): SourceStatus {
+  const troubled =
+    !!source?.problem || (source && "checkouts" in source && source.checkouts.length > 0);
+  if (!source || (!source.read && !troubled)) return "pending";
   if (!source.read) return "failed";
-  return source.problem ? "stale" : "ready";
+  return troubled ? "stale" : "ready";
 }
 
 /** The same array as last time when every element is the same: rows keep their identity. */
@@ -192,6 +200,7 @@ export function useChangeSources(): ChangeSources {
           name: login,
           status: statusOf(source),
           problem: source?.problem ?? null,
+          checkouts: NO_CHECKOUTS,
           at: source?.read?.at ?? null,
         };
       }),
@@ -203,6 +212,7 @@ export function useChangeSources(): ChangeSources {
           name: name.get(id) ?? id,
           status: statusOf(source),
           problem: source?.problem ?? null,
+          checkouts: source?.checkouts ?? NO_CHECKOUTS,
           at: source?.read?.at ?? null,
         };
       }),

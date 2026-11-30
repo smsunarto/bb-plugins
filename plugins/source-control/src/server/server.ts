@@ -56,8 +56,10 @@ export type SourceControlDeps = {
   now: () => number;
   /** How long a write may run on the host. */
   actionDeadlineMs?: number;
-  /** How long a host read may take before the host counts as offline. */
+  /** How long a host read may take before it counts as slow. */
   hostDeadlineMs?: number;
+  /** How long a checkout's workspace read may take before it counts as slow. */
+  workspaceDeadlineMs?: number;
 };
 
 type HostClient = ReturnType<typeof hostClient>;
@@ -608,6 +610,9 @@ export function createSourceControl(deps: SourceControlDeps) {
       },
       worktreeHost,
       ...(deps.hostDeadlineMs === undefined ? {} : { hostDeadlineMs: deps.hostDeadlineMs }),
+      ...(deps.workspaceDeadlineMs === undefined
+        ? {}
+        : { workspaceDeadlineMs: deps.workspaceDeadlineMs }),
       // Bound below: the guides are built from these Changes.
       pathReviewsMoved: (keys) => {
         for (const key of keys) guides.open(key);

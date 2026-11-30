@@ -19,9 +19,9 @@ import {
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { describeProblem, readAgo } from "../core/change.ts";
+import { describeProblem, readAgo, type Problem } from "../core/change.ts";
 import type { ChangeKey } from "../core/ids.ts";
-import type { ChangeRow, SourceRows } from "../core/review.ts";
+import type { ChangeRow, HostRows } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { cx } from "./format.ts";
 import { useOpenReview } from "./open-review.ts";
@@ -38,7 +38,7 @@ type Host = { hostId: string; name: string; checkouts: Checkout[] };
 
 /** The repository's rows on one host, this thread's Change first. */
 export function repositoryRows(
-  source: SourceRows | undefined,
+  source: HostRows | undefined,
   repo: string,
   changeKey: ChangeKey | null,
 ): ChangeRow[] {
@@ -167,6 +167,39 @@ function CheckoutActions({ hostId, checkout }: { hostId: string; checkout: Check
   );
 }
 
+/**
+ * The host header's note: the host's own problem, else the problem of one
+ * of this repository's checkouts there, else the age of the last read.
+ */
+function hostNote(
+  source: HostRows | undefined,
+  checkouts: readonly Checkout[],
+  now: number,
+): { note: string | null; problem: Problem | null } {
+  const lastRead = source?.read?.at ?? null;
+  const own = source?.problem ?? null;
+  if (own)
+    return {
+      problem: own,
+      note:
+        lastRead === null
+          ? describeProblem(own)
+          : `${describeProblem(own)} ${readAgo(lastRead, now)}.`,
+    };
+  const mine = source?.checkouts.find((each) =>
+    checkouts.some((checkout) => checkout.path === each.path),
+  );
+  if (mine)
+    return {
+      problem: mine.problem,
+      note:
+        mine.at === null
+          ? describeProblem(mine.problem)
+          : `${describeProblem(mine.problem)} ${readAgo(mine.at, now)}.`,
+    };
+  return { problem: null, note: lastRead === null ? null : readAgo(lastRead, now) };
+}
+
 function HostSection({
   host,
   source,
@@ -176,7 +209,7 @@ function HostSection({
   openReview,
 }: {
   host: Host;
-  source: SourceRows | undefined;
+  source: HostRows | undefined;
   repo: string;
   changeKey: ChangeKey | null;
   now: number;
@@ -187,12 +220,7 @@ function HostSection({
     () => host.checkouts.filter((each) => each.repo?.toLowerCase() === repo.toLowerCase()),
     [host.checkouts, repo],
   );
-  let note: string | null = null;
-  if (source?.problem)
-    note = source.read
-      ? `${describeProblem(source.problem)} ${readAgo(source.read.at, now)}.`
-      : describeProblem(source.problem);
-  else if (source?.read) note = readAgo(source.read.at, now);
+  const { note, problem } = hostNote(source, checkouts, now);
   return (
     <section
       className="flex min-w-0 flex-col border-t border-border-hairline first:border-t-0"
@@ -208,7 +236,7 @@ function HostSection({
           <span
             className={cx(
               "ms-auto min-w-0 truncate text-[11px] leading-4",
-              source?.problem ? "text-warning" : "text-muted-foreground",
+              problem ? "text-warning" : "text-muted-foreground",
             )}
             title={note}
           >
@@ -238,7 +266,7 @@ function HostSection({
             message={`No checkout of ${repo} here.`}
           />
         )
-      ) : source?.problem ? null : (
+      ) : source && (source.problem || source.checkouts.length > 0) ? null : (
         <div className="px-3 pb-2" aria-busy="true" aria-label={`Reading ${host.name}`}>
           <Skeleton className="h-4 w-48 max-w-full" />
         </div>

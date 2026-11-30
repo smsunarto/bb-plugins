@@ -16,6 +16,7 @@ import {
   type ChangeRow,
   type PageSources,
   type ReviewRevision,
+  type HostRows,
   type SourceRows,
 } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
@@ -53,6 +54,9 @@ function row(branch: string, overrides: Partial<ChangeRow> = {}): ChangeRow {
 
 const read = (rows: ChangeRow[]): SourceRows => ({ read: { rows, at: Date.now() }, problem: null });
 const PENDING: SourceRows = { read: null, problem: null };
+/** A host's rows: no checkout of it in trouble. */
+const hostRead = (rows: ChangeRow[]): HostRows => ({ ...read(rows), checkouts: [] });
+const HOST_PENDING: HostRows = { ...PENDING, checkouts: [] };
 
 const SOURCES: PageSources = {
   hosts: [
@@ -154,7 +158,7 @@ function render(rpc: Partial<Handlers>, start = "") {
       rpc: {
         pageSources: () => SOURCES,
         inbox: ({ keys }) => Object.fromEntries(keys.map((login) => [login, read([])])),
-        hostChanges: ({ keys }) => Object.fromEntries(keys.map((id) => [id, read([])])),
+        hostChanges: ({ keys }) => Object.fromEntries(keys.map((id) => [id, hostRead([])])),
         changeDetail: ({ keys }) =>
           Object.fromEntries(keys.map((k) => [k, { state: "missing", problem: null }])),
         checksForChange: ({ keys }) =>
@@ -200,7 +204,9 @@ test("with one host's read hung, the selected change is usable and that host sta
       inbox: () => ({ smsunarto: read([selected]) }),
       // studio-mac answers from its last read; build-linux has never been read.
       hostChanges: ({ keys }) =>
-        Object.fromEntries(keys.map((id) => [id, id === "host-a" ? read([local]) : PENDING])),
+        Object.fromEntries(
+          keys.map((id) => [id, id === "host-a" ? hostRead([local]) : HOST_PENDING]),
+        ),
       changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail(selected)])),
       changeFiles: () => ({ ok: true as const, files: [file("src/a.ts")], more: false }),
     },
@@ -222,6 +228,33 @@ test("with one host's read hung, the selected change is usable and that host sta
   fireEvent.click(slot.getByRole("button", { name: "Stop" }));
   await waitFor(() => expect(slot.queryAllByTestId("sc-source-pending")).toHaveLength(0));
   expect(slot.getByText("Not reading build-linux")).toBeTruthy();
+});
+
+test("a slow checkout names itself in the footer, keeps its rows, and the host is not offline", async () => {
+  const local = row("scott/change-view", { hostId: "host-a", state: "local" });
+  const at = Date.now() - 180_000;
+  const slow = (path: string) => ({
+    path,
+    problem: { kind: "host-slow" as const, host: "studio-mac", path, seconds: 30 },
+    at,
+  });
+  const slot = render({
+    hostChanges: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((id) => [
+          id,
+          id === "host-a"
+            ? { ...hostRead([local]), checkouts: [slow("/Users/scott/git/rampage-client")] }
+            : hostRead([]),
+        ]),
+      ),
+  });
+  await waitFor(() => expect(navRows(slot)).toEqual([local.key]));
+  const line = await slot.findByTestId("sc-source-problem");
+  expect(line.getAttribute("data-source")).toBe("host-a");
+  expect(line.textContent).toContain("studio-mac: rampage-client slow · 3m");
+  expect(line.textContent).toContain("studio-mac took longer than 30 s to read rampage-client.");
+  expect(line.textContent).not.toContain("offline");
 });
 
 test("a hostChanges call that never answers blocks neither the inbox rows nor the page", async () => {
@@ -433,7 +466,7 @@ test("filters count every source's rows once and show only their own", async () 
     // The same Change from a checkout counts once.
     hostChanges: ({ keys }) =>
       Object.fromEntries(
-        keys.map((id) => [id, read(id === "host-a" ? [{ ...both, hostId: "host-a" }] : [])]),
+        keys.map((id) => [id, hostRead(id === "host-a" ? [{ ...both, hostId: "host-a" }] : [])]),
       ),
   });
   await waitFor(() => expect(navRows(slot)).toHaveLength(3));
@@ -461,7 +494,9 @@ test("a stack groups its branches top first under one header", async () => {
       Object.fromEntries(
         keys.map((id) => [
           id,
-          read(id === "host-a" ? [stack("bottom", 1), stack("top", 3), stack("middle", 2)] : []),
+          hostRead(
+            id === "host-a" ? [stack("bottom", 1), stack("top", 3), stack("middle", 2)] : [],
+          ),
         ]),
       ),
   });

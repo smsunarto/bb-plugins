@@ -75,6 +75,8 @@ export function createRevisionReads(deps: {
   local: LocalReads;
   share: Share;
   deadlineMs: number;
+  /** Whether bb has the host connected now. */
+  connected: (hostId: string) => Effect.Effect<boolean>;
   paths: Pick<PathChanges, "placementFor">;
 }) {
   const { store } = deps;
@@ -99,10 +101,19 @@ export function createRevisionReads(deps: {
       const answer = yield* hostCall(deps.deadlineMs, (options) =>
         deps.host.range(hostId, { path, base: revision.base, head: revision.head, read }, options),
       ).pipe(
-        Effect.mapError((error) => callProblem(placement, error, true)),
-        // A host that missed its deadline is unreachable for the checkout's header too.
+        Effect.catch((error) =>
+          deps
+            .connected(hostId)
+            .pipe(
+              Effect.flatMap((connected) =>
+                Effect.fail(callProblem(placement, error, connected, deps.deadlineMs)),
+              ),
+            ),
+        ),
+        // A host that is gone, or too slow to answer, is so for the checkout's header
+        // too: the review moves to the forge's copy until the checkout reads again.
         Effect.tapError((problem) =>
-          problem.kind === "host-offline"
+          problem.kind === "host-offline" || problem.kind === "host-slow"
             ? deps.local.unreachable(placement, problem)
             : Effect.void,
         ),

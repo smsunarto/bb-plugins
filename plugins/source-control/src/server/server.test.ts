@@ -13,7 +13,8 @@ import type {
   WorkspaceValue,
 } from "../core/change.ts";
 import { resolveGuide, viewedAtHead, type GuideView } from "../core/guide.ts";
-import type { ChangeFile, ReviewRevision } from "../core/review.ts";
+import type { ChangeFile, HostRows, ReviewRevision } from "../core/review.ts";
+import { WORKSPACE_DEADLINE_MS } from "./host-calls.ts";
 import { readPullRequest, type Exec } from "../forge/github.ts";
 import { runReviewRead } from "../forge/review.ts";
 import { reviewAnswerSchema, reviewReadSchema } from "../contract/host.ts";
@@ -142,6 +143,8 @@ type Host = {
   delayMs?: number;
   /** Never answers a range read, while its workspace reads still answer. */
   rangeHung?: boolean;
+  /** Never answers a workspace read of these paths, while the rest of the host answers. */
+  hungPaths?: string[];
   /** A range read's patch text by path, between whatever two commits were asked. */
   patches?: Record<string, string>;
   /** A range read's file list, in place of one modified `src/a.ts`. */
@@ -307,6 +310,7 @@ function fakeInbox(world: World, login: string): Run {
 
 /** A host's workspace read, after its delay, counting the reads in flight. */
 async function fakeWorkspace(world: World, host: Host, path?: string) {
+  if (path !== undefined && host.hungPaths?.includes(path)) return new Promise(() => undefined);
   if (host.delayMs) {
     world.inFlight = (world.inFlight ?? 0) + 1;
     world.maxInFlight = Math.max(world.maxInFlight ?? 0, world.inFlight);
@@ -679,7 +683,10 @@ function fakeSdk(world: World) {
   };
 }
 
-async function start(world: World, options: { hostDeadlineMs?: number } = {}) {
+async function start(
+  world: World,
+  options: { hostDeadlineMs?: number; workspaceDeadlineMs?: number } = {},
+) {
   const { bb, harness } = createFakePluginHost({
     pluginId: PLUGIN,
     agentSkillIds: ["babysit-pr"],
@@ -913,18 +920,100 @@ describe("offline", () => {
   });
 });
 
-test("a host that stops answering is offline once the host deadline passes, though its call has not settled", async () => {
-  const world = twoHosts();
-  const { harness, checkout } = await start(world, { hostDeadlineMs: 50 });
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  const before = await checkout("thread-a");
-  world.hosts["host-a"]!.hung = true;
-  const started = performance.now();
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  expect(performance.now() - started).toBeLessThan(1_000);
-  const after = await checkout("thread-a");
-  expect(after.local.problem).toEqual({ kind: "host-offline", host: "studio-mac" });
-  expect(after.local.read).toEqual(before.local.read);
+describe("a slow host", () => {
+  const HOME = "/Users/scott/bb-plugins";
+  const slowWarnings = (harness: {
+    inspection: { logEntries: { level: string; message: string }[] };
+  }) =>
+    harness.inspection.logEntries.filter(
+      (entry) => entry.level === "warn" && entry.message.includes("deadline"),
+    );
+
+  test("a connected host past the workspace deadline is slow on that checkout, keeps its last read, and is logged once", async () => {
+    const world = twoHosts();
+    const { harness, checkout } = await start(world, { workspaceDeadlineMs: 50 });
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const before = await checkout("thread-a");
+    world.hosts["host-a"]!.hung = true;
+    const started = performance.now();
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    expect(performance.now() - started).toBeLessThan(1_000);
+    // A second read while it stays slow says nothing new to the log.
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const after = await checkout("thread-a");
+    expect(after.local.problem).toEqual({
+      kind: "host-slow",
+      host: "studio-mac",
+      path: HOME,
+      seconds: 1,
+    });
+    expect(after.local.read).toEqual(before.local.read);
+    const warnings = slowWarnings(harness);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message).toContain(HOME);
+    expect(warnings[0]!.message).toContain("studio-mac");
+    expect(warnings[0]!.message).toMatch(/took \d+ ms, past its 50 ms deadline/);
+    // The host's list keeps its rows and names the slow checkout, not the host, as the problem.
+    const hosts = (await harness.behavior.callRpc("hostChanges", { keys: ["host-a"] })) as Record<
+      string,
+      HostRows
+    >;
+    expect(hosts["host-a"]!.problem).toBeNull();
+    expect(hosts["host-a"]!.read?.rows.length).toBeGreaterThan(0);
+    expect(hosts["host-a"]!.checkouts).toEqual([
+      { path: HOME, problem: after.local.problem, at: before.local.read!.at },
+    ]);
+  });
+
+  test("one checkout timing out leaves the host's other checkout current; only a disconnect is offline", async () => {
+    const world = twoHosts();
+    world.hosts["host-a"]!.checkouts = {
+      [DOTFILES]: workspace(DOTFILES, {
+        github: { repo: { owner: "smsunarto", name: "dotfiles" }, headOwner: "smsunarto" },
+      }),
+    };
+    world.threads["thread-c"] = { hostId: "host-a", path: DOTFILES };
+    const { harness, checkout } = await start(world, { workspaceDeadlineMs: 50 });
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+    const rowsBefore = (
+      (await harness.behavior.callRpc("hostChanges", { keys: ["host-a"] })) as Record<
+        string,
+        HostRows
+      >
+    )["host-a"]!.read!.rows;
+
+    world.hosts["host-a"]!.hungPaths = [DOTFILES];
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+    expect((await checkout("thread-a")).local.problem).toBeNull();
+    expect((await checkout("thread-c")).local.problem).toMatchObject({
+      kind: "host-slow",
+      path: DOTFILES,
+    });
+    const slow = (
+      (await harness.behavior.callRpc("hostChanges", { keys: ["host-a"] })) as Record<
+        string,
+        HostRows
+      >
+    )["host-a"]!;
+    expect(slow.problem).toBeNull();
+    expect(slow.checkouts.map((each) => each.path)).toEqual([DOTFILES]);
+    expect(slow.read!.rows.map((row) => row.key).sort()).toEqual(
+      rowsBefore.map((row) => row.key).sort(),
+    );
+
+    world.hosts["host-a"]!.online = false;
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const away = (
+      (await harness.behavior.callRpc("hostChanges", { keys: ["host-a"] })) as Record<
+        string,
+        HostRows
+      >
+    )["host-a"]!;
+    expect(away.problem).toEqual({ kind: "host-offline", host: "studio-mac" });
+    expect(away.checkouts).toEqual([]);
+  });
 });
 
 describe("forge sites", () => {
@@ -2303,7 +2392,7 @@ describe("review page", () => {
     expect(hostCalls("range")).toHaveLength(1);
   });
 
-  test("a host that misses the deadline on a range read moves the Change to the forge's revision at once", async () => {
+  test("a connected host that misses the deadline on a range read is slow, and moves the Change to the forge's revision at once", async () => {
     const world = twoHosts();
     world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
       target: { ref: "origin/main", head: "aaa1111", behind: 0, base: null, lastFetched: null },
@@ -2321,7 +2410,7 @@ describe("review page", () => {
     world.hosts["host-a"]!.rangeHung = true;
     expect(await harness.behavior.callRpc("changeFiles", { key, revision: atHost })).toMatchObject({
       ok: false,
-      problem: { kind: "host-offline" },
+      problem: { kind: "host-slow", host: "studio-mac", path: "/Users/scott/bb-plugins" },
     });
     expect((await detail()).revision).toEqual({
       head: "c0ffee",
@@ -4570,7 +4659,7 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     const hosts = (await harness.behavior.callRpc("checkoutHosts", {})) as any;
     expect(JSON.stringify(hosts)).toContain(DOTFILES);
     // The read gives up at its deadline, and that tells the checkout's Changes.
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 5_000);
     expect(told().slice(2)).toEqual([1, 1, 1]);
     await pending;
     review();

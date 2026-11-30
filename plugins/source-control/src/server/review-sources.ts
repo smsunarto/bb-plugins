@@ -10,6 +10,7 @@ import {
   inboxRow,
   workspaceRows,
   type ChangeRow,
+  type HostRows,
   type PageSources,
   type SourceRows,
 } from "../core/review.ts";
@@ -52,22 +53,37 @@ export function rowsOf(
 export const checkoutsOn = (store: Store, hostId: string) =>
   store.checkouts().filter((placement) => placement.hostId === hostId);
 
-/** A host's list from its checkouts' last reads: no read yet is pending; a failed read keeps its rows. */
-function hostRows(store: Store, hostId: string): SourceRows {
+/**
+ * A host's list from its checkouts' last reads: no read yet is pending; a
+ * failed read keeps its rows. The host is offline when a read found bb
+ * reporting it disconnected; any other problem is its checkout's alone.
+ */
+function hostRows(store: Store, hostId: string): HostRows {
   const checkouts = checkoutsOn(store, hostId);
   const facets = checkouts.map((placement) => store.local(placement.hostId, placement.path));
   const read = facets.flatMap((facet) => (facet.read ? [facet.read.at] : []));
-  const problem = facets.find((facet) => facet.problem !== null)?.problem ?? null;
-  if (read.length === 0) return { read: null, problem };
+  const problem = facets.find((facet) => facet.problem?.kind === "host-offline")?.problem ?? null;
+  const problems = problem
+    ? []
+    : checkouts.flatMap((placement, index) => {
+        const facet = facets[index]!;
+        return facet.problem
+          ? [{ path: placement.path, problem: facet.problem, at: facet.read?.at ?? null }]
+          : [];
+      });
   return {
-    read: {
-      rows: checkouts.flatMap((placement, index) => {
-        const workspace = facets[index]?.read?.value;
-        return workspace ? rowsOf(store, placement, { listed: true, workspace }) : [];
-      }),
-      at: Math.min(...read),
-    },
+    read:
+      read.length === 0
+        ? null
+        : {
+            rows: checkouts.flatMap((placement, index) => {
+              const workspace = facets[index]?.read?.value;
+              return workspace ? rowsOf(store, placement, { listed: true, workspace }) : [];
+            }),
+            at: Math.min(...read),
+          },
     problem,
+    checkouts: problems,
   };
 }
 
@@ -223,7 +239,7 @@ export function createReviewSources(deps: {
       }
       return { hosts: [...hosts.values()] };
     },
-    hostChanges(keys: readonly string[]): Record<string, SourceRows> {
+    hostChanges(keys: readonly string[]): Record<string, HostRows> {
       return Object.fromEntries(keys.map((hostId) => [hostId, hostRows(store, hostId)]));
     },
     watchHost,

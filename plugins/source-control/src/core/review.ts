@@ -22,6 +22,7 @@ import {
   isDefaultBranch,
   commitSchema,
   filePatchSchema,
+  folderName,
   fileChangeSchema,
   problemSchema,
   pullRequestSchema,
@@ -116,6 +117,30 @@ export const sourceRowsSchema = z
   .strict();
 export type SourceRows = z.infer<typeof sourceRowsSchema>;
 
+/**
+ * A host's rows from its checkouts' last reads. `problem` is the host's own:
+ * bb reports it disconnected. A problem one checkout's read hit stays with
+ * that checkout in `checkouts`, with when it was last read, so the rest of
+ * the host still reads as current.
+ */
+export const hostRowsSchema = sourceRowsSchema
+  .extend({
+    checkouts: z
+      .array(
+        z
+          .object({
+            path: z.string(),
+            problem: problemSchema,
+            at: z.number().int().nonnegative().nullable(),
+          })
+          .strict(),
+      )
+      .max(500),
+  })
+  .strict();
+export type HostRows = z.infer<typeof hostRowsSchema>;
+export type CheckoutProblem = HostRows["checkouts"][number];
+
 /** The hosts the placement table knows, and the forge accounts: what the nav reads from. */
 export const pageSourcesSchema = z
   .object({
@@ -186,13 +211,6 @@ export function inboxRow(entry: {
   };
 }
 
-/** A checkout's folder name, for a repository with no GitHub home. */
-const folder = (path: string) =>
-  path
-    .replace(/[\\/]+$/, "")
-    .split(/[\\/]/)
-    .at(-1) ?? path;
-
 /**
  * Every branch of a checkout's workspace as rows, with each branch's pull
  * request from the forge facets the server already holds. `listed` leaves
@@ -209,7 +227,7 @@ export function workspaceRows(input: {
   const { hostId, workspace } = input;
   const repo = workspace.github
     ? `${workspace.github.repo.owner}/${workspace.github.repo.name}`
-    : folder(workspace.commonDir.replace(/[\\/]\.git$/, ""));
+    : folderName(workspace.commonDir.replace(/[\\/]\.git$/, ""));
   const uncommitted = uncommittedCount(workspace);
   return workspace.stacks.flatMap((stack: Stack) => {
     const entries = stack.branches.map((branch: Branch, index) => {

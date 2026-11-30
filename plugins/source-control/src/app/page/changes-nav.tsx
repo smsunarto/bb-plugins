@@ -5,11 +5,12 @@
  * without measuring anything.
  */
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
-import { describeProblem, readAgo } from "../../core/change.ts";
+import { describeProblem, folderName, readAgo, type Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   lineTone,
   parseReviewPath,
+  type CheckoutProblem,
   type Filter,
   type NavRow,
   type RepoShelf,
@@ -418,6 +419,36 @@ function Filters({ counts, variant }: { counts: Record<Filter, number>; variant:
 
 // ── Footer: sources still reading or in trouble ────────────────────────
 
+/** A source whose own read is in trouble: offline, or not refreshed since `at`. */
+function sourceProblemLine(where: string, problem: Problem, at: number | null, now: number) {
+  const offline = problem.kind === "host-offline";
+  const label =
+    at !== null
+      ? `${where} ${offline ? "offline" : "not refreshed"} · ${readAgo(at, now).toLowerCase()}`
+      : offline
+        ? `${where} offline`
+        : `Couldn't read ${where}`;
+  return { problem: describeProblem(problem), label };
+}
+
+/**
+ * A connected host whose problems are some checkouts' own: the line names
+ * those checkouts, short enough to fit the sidebar, as `Dev PC: rampage-client
+ * slow · 3m`; the full problem waits in the tooltip.
+ */
+function checkoutsProblemLine(where: string, checkouts: readonly CheckoutProblem[], now: number) {
+  const only = checkouts.length === 1 ? checkouts[0]! : null;
+  const which = only ? folderName(only.path) : `${checkouts.length} checkouts`;
+  const slow = checkouts.every((each) => each.problem.kind === "host-slow");
+  const read = checkouts.flatMap((each) => (each.at === null ? [] : [each.at]));
+  const at = read.length === checkouts.length && read.length > 0 ? Math.min(...read) : null;
+  const label =
+    at !== null
+      ? `${where}: ${which} ${slow ? "slow" : "not refreshed"} · ${shortAge(new Date(at).toISOString(), now)}`
+      : `${where}: couldn't read ${which}`;
+  return { problem: checkouts.map((each) => describeProblem(each.problem)).join(" "), label };
+}
+
 function SourceLine({
   state,
   now,
@@ -455,16 +486,11 @@ function SourceLine({
         </li>
       </Item>
     );
-  const problem = state.problem ? describeProblem(state.problem) : "";
   // One line per source: the full problem waits in the tooltip, so two
   // sleeping hosts don't push three-line paragraphs over the list.
-  const offline = state.problem?.kind === "host-offline";
-  const stale = state.status === "stale" && state.at !== null;
-  const label = stale
-    ? `${where} ${offline ? "offline" : "not refreshed"} · ${readAgo(state.at!, now).toLowerCase()}`
-    : offline
-      ? `${where} offline`
-      : `Couldn't read ${where}`;
+  const { problem, label } = state.problem
+    ? sourceProblemLine(where, state.problem, state.status === "stale" ? state.at : null, now)
+    : checkoutsProblemLine(where, state.checkouts, now);
   const retry = () =>
     state.kind === "host" ? sources.refetchHost(state.id) : sources.refetchAccount(state.id);
   return (

@@ -98,12 +98,21 @@ export function createLocalReads(deps: {
         if (!(yield* placements.connected(hostId))) {
           next = failed(previous, offline(placement));
         } else {
+          const started = deps.now();
           const answer = yield* hostCall(deps.deadlineMs, (options) =>
             deps.host.workspace(hostId, { path, readAs: store.readAs(hostId, path) }, options),
           ).pipe(Effect.result);
           if (answer._tag === "Failure") {
             const stillConnected = yield* placements.connected(hostId);
-            next = failed(previous, callProblem(placement, answer.failure, stillConnected));
+            const problem = callProblem(placement, answer.failure, stillConnected, deps.deadlineMs);
+            // Once as the checkout turns slow, not on every watched re-read while it stays so.
+            if (problem.kind === "host-slow" && previous.problem?.kind !== "host-slow")
+              yield* Effect.logWarning(
+                `Reading ${path} on ${placement.hostName} took ${deps.now() - started} ms, ` +
+                  `past its ${deps.deadlineMs} ms deadline, with the host connected: ` +
+                  `keeping its last read.`,
+              );
+            next = failed(previous, problem);
           } else if (!answer.success.ok) {
             next = failed(previous, failureProblem(placement, answer.success.error));
           } else if (answer.success.value.state === "workspace") {
@@ -161,14 +170,20 @@ export function createLocalReads(deps: {
     );
 
   /**
-   * Another read of the checkout's host timed out or found it gone: the
+   * Another read of the checkout's host found it gone or too slow: the
    * checkout is marked so at once, keeping its last read, so the review page
    * moves to the forge's copy without waiting for the next checkout read.
    */
   const unreachable = (placement: Placement, problem: Problem) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       const { hostId, path } = placement;
-      if (!store.setLocal(hostId, path, failed(store.local(hostId, path), problem))) return;
+      const previous = store.local(hostId, path);
+      if (problem.kind === "host-slow" && previous.problem?.kind !== "host-slow")
+        yield* Effect.logWarning(
+          `A read of ${path} on ${placement.hostName} ran past its ${problem.seconds} s ` +
+            `deadline, with the host connected: keeping the checkout's last read.`,
+        );
+      if (!store.setLocal(hostId, path, failed(previous, problem))) return;
       announce(store.threadsAt(hostId, path));
       deps.checkoutRead?.(hostId, path);
     });

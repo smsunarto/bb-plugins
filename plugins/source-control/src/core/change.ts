@@ -10,8 +10,20 @@ import { changeKeyOf, changeKeySchema, repoSchema, type ChangeKey } from "./ids.
 
 /** Why a facet could not be read now. Each names where it happened. */
 export const problemSchema = z.discriminatedUnion("kind", [
-  /** The checkout's host is disconnected or did not answer in time. */
+  /** bb reports the checkout's host disconnected. */
   z.object({ kind: z.literal("host-offline"), host: z.string() }).strict(),
+  /**
+   * The host is connected but did not answer a read of the checkout at
+   * `path` within `seconds`: the read was abandoned and the last one kept.
+   */
+  z
+    .object({
+      kind: z.literal("host-slow"),
+      host: z.string(),
+      path: z.string(),
+      seconds: z.number().int().positive(),
+    })
+    .strict(),
   /** A tool the read needs is not installed where it ran. */
   z
     .object({
@@ -569,11 +581,20 @@ export function readAgo(at: number, now: number): string {
   return `Read ${Math.round(hours / 24)} days ago`;
 }
 
+/** A checkout's folder name: the last segment of its path. */
+export const folderName = (path: string) =>
+  path
+    .replace(/[\\/]+$/, "")
+    .split(/[\\/]/)
+    .at(-1) ?? path;
+
 /** One line a person can act on, for each problem. */
 export function describeProblem(problem: Problem): string {
   switch (problem.kind) {
     case "host-offline":
       return `${problem.host} is not answering.`;
+    case "host-slow":
+      return `${problem.host} took longer than ${problem.seconds} s to read ${folderName(problem.path)}.`;
     case "tool-missing":
       if (problem.tool === "git")
         return `${problem.host} has no git, so bb cannot read this checkout.`;
