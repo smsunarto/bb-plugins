@@ -109,7 +109,7 @@ export function TextBox({
       {/* The crop gives way first when the keyboard leaves little room. */}
       <div className="flex shrink-0 flex-col gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))]">
         {preview ? (
-          <div className="max-h-[clamp(0rem,calc(var(--bb-shell-height,100dvh)-20rem),10rem)] overflow-hidden">
+          <div className="flex max-h-[clamp(0rem,calc(var(--bb-shell-height,100dvh)-20rem),10rem)] flex-col justify-center overflow-hidden">
             {preview}
           </div>
         ) : null}

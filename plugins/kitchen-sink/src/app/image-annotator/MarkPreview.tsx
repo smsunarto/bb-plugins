@@ -71,6 +71,9 @@ async function drawCrop(
       region,
       Math.min(3, OUTPUT_WIDTH / region.width),
     );
+    // Konva sizes and places its canvases inline; the crop instead fills its box, scaled down
+    // whole when the keyboard leaves less room.
+    canvas.style.cssText = "";
     canvas.className = "block size-full object-contain";
     canvas.setAttribute("aria-hidden", "true");
     host.current.replaceChildren(canvas);

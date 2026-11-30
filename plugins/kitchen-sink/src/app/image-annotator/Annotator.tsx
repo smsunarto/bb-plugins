@@ -323,14 +323,20 @@ interface LayoutProps {
 function ImageBox({
   fit,
   stage,
+  above,
   children,
-}: Omit<LayoutProps, "setFrame" | "toolbar" | "panel"> & { children?: ReactNode }) {
+}: Omit<LayoutProps, "setFrame" | "toolbar" | "panel"> & {
+  /** Placed before the image, so Tab meets it first, as the eye does. */
+  above?: ReactNode;
+  children?: ReactNode;
+}) {
   if (!fit) return null;
   return (
     <div
       className={cn(CARD, "relative shrink-0 p-1.5")}
       style={{ width: fit.width + 2 * MAT, height: fit.height + 2 * MAT }}
     >
+      {above}
       <div className="size-full overflow-hidden rounded-sm">{stage}</div>
       {children}
     </div>
@@ -358,10 +364,17 @@ function FloatingLayout({
       ref={setFrame}
       className="flex size-full items-center justify-center pt-[calc(max(2rem,6vh)+3.75rem+7px)] pr-[calc(max(2rem,5vw)+21rem+7px)] pb-[calc(max(2rem,6vh)+7px)] pl-[calc(max(2rem,5vw)+7px)]"
     >
-      <ImageBox fit={fit} stage={stage}>
-        <div className={cn(CARD, "absolute bottom-full left-1/2 mb-3 w-max -translate-x-1/2 p-1")}>
-          {toolbar}
-        </div>
+      <ImageBox
+        fit={fit}
+        stage={stage}
+        above={
+          <div
+            className={cn(CARD, "absolute bottom-full left-1/2 mb-3 w-max -translate-x-1/2 p-1")}
+          >
+            {toolbar}
+          </div>
+        }
+      >
         <div
           className={cn(CARD, "absolute top-0 left-full ml-4 flex w-80 flex-col overflow-hidden")}
           style={panelHeight}

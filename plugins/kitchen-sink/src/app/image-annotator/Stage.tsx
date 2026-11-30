@@ -703,7 +703,7 @@ export default memo(function Stage({
         tabIndex={0}
         data-annotation-surface
         data-tool={tool}
-        className="relative size-full touch-none overflow-hidden outline-offset-2 select-none focus-visible:outline-2 focus-visible:outline-ring data-[tool=pin]:cursor-cell data-[tool=rect]:cursor-crosshair data-[tool=text]:cursor-text"
+        className="relative size-full touch-none overflow-hidden select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[tool=pin]:cursor-cell data-[tool=rect]:cursor-crosshair data-[tool=text]:cursor-text"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(event) => end(event, false)}
