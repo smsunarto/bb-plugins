@@ -29,7 +29,6 @@ import { RowMenuArea, type RowMenuTarget } from "./row-menu";
 import { SwipeRowArea, useCloseOpenSwipeRow } from "./swipe-row";
 import { PullToRefreshSurface } from "./pull-to-refresh";
 import { useCollapsedThreads } from "../../hooks/use-collapsed-threads";
-import { useNamingThreads } from "../../hooks/use-naming-threads";
 import {
   useSidebarDrag,
   type SidebarDragApi,
@@ -184,7 +183,6 @@ function InboxList({
   const sidebarThreads = useStableThreads(workerActivity.threads);
   const now = useMinuteClock();
   const lifecycle = useLifecycle(sidebarThreads);
-  const namingThreads = useNamingThreads();
   // The cut is made against the list's own clock, so a row ages off the shelf
   // while the sidebar sits open rather than on the next unrelated refresh.
   useSettledArchivePaging(sidebar, now);
@@ -344,7 +342,6 @@ function InboxList({
       return (
         <SlimRow
           isUnread={row.isUnread}
-          isNaming={namingThreads.has(thread.id)}
           thread={thread}
           isActive={thread.id === activeThreadId}
           shelf={shelf}
@@ -363,7 +360,6 @@ function InboxList({
     return (
       <ThreadCard
         isUnread={row.isUnread}
-        isNaming={namingThreads.has(thread.id)}
         thread={thread}
         shelf={shelf}
         depth={row.depth}

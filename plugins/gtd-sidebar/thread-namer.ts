@@ -17,13 +17,10 @@ export type ThreadRenameResult =
 export interface ThreadNamer {
   /** Sets a title the thread's agent chose. */
   renameThread(threadId: string, title: string): Promise<ThreadRenameResult>;
-  /** Threads whose naming is in flight, kept for RPC compatibility. */
-  listNamingThreads(): string[];
 }
 
 export function createThreadNamer(bb: BbPluginApi): ThreadNamer {
   return {
-    listNamingThreads: () => [],
     async renameThread(threadId, requested) {
       const title = sanitizeGeneratedTitle(requested);
       if (title === null) {

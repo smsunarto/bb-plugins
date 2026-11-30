@@ -228,7 +228,6 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     }),
   }));
   mock.module("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
-  mock.module("../hooks/use-naming-threads.ts", () => ({ useNamingThreads: () => new Set() }));
   const { isLongLivedThread } = await import("../lib/long-lived.ts");
   const EMPTY_NEEDS_YOU: Readonly<Record<string, number>> = {};
   mock.module("../hooks/use-captain.ts", () => ({

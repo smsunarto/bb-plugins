@@ -66,7 +66,7 @@ export default async function plugin(bb: BbPluginApi) {
       default: false,
     },
   });
-  const { threadNamer, renameCommand } = registerThreadNaming(bb, {
+  const { renameCommand } = registerThreadNaming(bb, {
     settings,
   });
 
@@ -158,7 +158,6 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(
     gtdSidebarRpcContract,
     {
-      listNamingThreads: threadNamer.listNamingThreads,
       async listCollapsedThreads({ familyIds }) {
         const expanded = new Set(await expandedThreads.read());
         return { threadIds: familyIds.filter((id) => !expanded.has(id)) };

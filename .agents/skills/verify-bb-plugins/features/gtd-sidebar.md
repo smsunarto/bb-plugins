@@ -1,6 +1,6 @@
 # GTD Sidebar
 
-GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by who can act next, split into project groups once two projects are in view, and leave the list through snooze or settle. Each row carries a status-or-age slot, a hover card, a shared context menu (a long-press sheet on a phone), and family nesting; a `bb gtd-sidebar` CLI renames threads and edits layout preferences, and an opt-in setting has each root thread's agent name its own thread.
+GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by who can act next, split into project groups once two projects are in view, and leave the list through snooze or settle. Each row carries a status-or-age slot, a hover card, a shared context menu (a long-press sheet on a phone), and family nesting; a `bb gtd-sidebar rename` CLI command sets thread titles, and an opt-in setting has each root thread's agent name its own thread.
 
 ## Sub-features
 
@@ -63,7 +63,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - Double-click a row's title, or choose **Rename** in its menu, to rename it in place.
 - On an open thread, bb's command palette lists **GTD Sidebar: settle thread**.
 - In a window under 768px wide, hold a row for its action sheet, use the floating **New** pill for a new thread, and use the thread header's **New thread** and **Settle** buttons.
-- In a terminal: `bb gtd-sidebar rename …` and `bb gtd-sidebar prefs …`.
+- In a terminal: `bb gtd-sidebar rename …`.
 - **Settings → Appearance → Sidebar navigation** lists `Automatic` (which chooses `GTD Sidebar (Capy list) (gtd-sidebar)`) and `GTD Sidebar (Capy list)`. With the plugin installed, the rows above the inbox (`New thread`, `Source Control`, …, `More`) are already the Capy list.
 - The agent-text files and the `configure-gtd-naming` skill appear under **Agent instructions → Plugin prompts → GTD Sidebar** when the Agent Instructions plugin is enabled. The Capy list's `Agent instructions` row opens it at `/plugins/agent-instructions/instructions`.
 
@@ -164,7 +164,7 @@ Preconditions:
   - A child spawned with `--parent-thread <id>` gets no `Thread title (GTD Sidebar)` section, nor does the parent's later turn that bb starts to report the child's result.
   - The skills list in the same prompt includes `configure-gtd-naming` with its `SKILL.md` path.
   - Whether a real model makes `bb gtd-sidebar rename` its first tool call and picks a `[Verify]` title depends on the model, so it needs a real model's paid turn. <!-- unverified -->
-- **Naming skill and prompts (`gtd-naming-skill`).** With the Agent Instructions plugin enabled, open the Capy list's `Agent instructions` row (`find text "Agent instructions" click`; it is not a link), choose `Plugin prompts`, then the `GTD Sidebar 6 files` button. Under `PROMPTS` it lists `agent-rename-rules-unloaded.md`, `agent-rename.md`, `generate-title.md`, `thread-title-data.md`, and `thread-title-format.md`; under `SKILLS`, a `configure-gtd-naming` disclosure. The skill also reaches root threads' skills list (Thread namer above).
+- **Naming skill and prompts (`gtd-naming-skill`).** With the Agent Instructions plugin enabled, open the Capy list's `Agent instructions` row (`find text "Agent instructions" click`; it is not a link), choose `Plugin prompts`, then the `GTD Sidebar 4 files` button. Under `PROMPTS` it lists `agent-rename-rules-unloaded.md`, `agent-rename.md`, and `thread-title-format.md`; under `SKILLS`, a `configure-gtd-naming` disclosure. The skill also reaches root threads' skills list (Thread namer above).
   - Running the skill writes `.agents/GTD_NAMING.md` of at most 500 characters from what the model reads in the project; that needs a real model's paid turn. <!-- unverified -->
 - **Rename CLI (`gtd-rename-cli`).** Run `"$TB" gtd-sidebar rename <beta-one-id> --title "Beta via CLI"`. It prints `Renamed "Beta fixture one" → "Beta via CLI"`, the row title updates without a reload, and `thread show … | jq -r .thread.title` agrees. Then check the refusals:
   - `"$TB" gtd-sidebar rename notanid` exits 2 with `"notanid" is not a thread id. Pass the title with --title.`
@@ -195,7 +195,7 @@ Preconditions:
 - `Move up` / `Move down` appear only where a move is possible: never past the edge group, never on the personal project, and never in the compact layout.
 - A working row has no park buttons at all, and its menu omits `Snooze until tomorrow` while keeping `Settle`. Whether a working child also removes Snooze from its idle parent's row and menu is untested.
 - `"$TB"` drops every `BB_*` variable, so a CLI call never runs as a thread. `rename` needs an explicit thread id; use `scripts/as-thread.sh` to run it as a thread.
-- Never run `gtd-sidebar rename <id>` without `--title`, or the menu's `Regenerate title`, on a thread that has had a turn: both ask Codex for a title, a paid call.
+- Never choose the menu's `Regenerate title` on a thread that has had a turn: it asks Codex for a title, a paid call.
 - `agent-browser get text` on a row omits its status slot; read the slot through the row link's `aria-describedby` (Status slot step).
 - agent-browser holds modifiers with `keydown <key>` / `keyup <key>`; `keyboard down` does not exist.
 - Settling a parent archives its children with no confirmation (a `window.confirm` spy records no call). Its row's `Un-settle` restores only the parent; the toast's `Undo` restores the family.

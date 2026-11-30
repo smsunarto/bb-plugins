@@ -1,8 +1,8 @@
 import { memo, type PointerEvent, type ReactNode } from "react";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { Icon } from "../hugeicon";
-import { usePointerCoarse } from "../ui/hooks/use-pointer-coarse";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@bb-plugins/ui/utils";
 import {
   findThreadAction,
@@ -11,7 +11,7 @@ import {
   type ThreadAction,
 } from "./thread-actions";
 import { STATUS_SLOT_CLASS, ShortcutPill, StatusOrTime } from "./status-slot";
-import { FadingText, HostLead, NAMING_TITLE_CLASS } from "./thread-details";
+import { FadingText, HostLead } from "./thread-details";
 import { snoozeWakeLabel } from "../../lib/lifecycle";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
 import {
@@ -25,7 +25,6 @@ interface SlimRowProps {
   thread: PluginSidebarThread;
   isUnread: boolean;
   isActive: boolean;
-  isNaming?: boolean;
   shelf: "snoozed" | "settled";
   wakeAt: number | null;
   isCompactViewport: boolean;
@@ -53,7 +52,6 @@ const SlimRowBody = memo(function SlimRowBody({
   thread,
   isUnread,
   isActive,
-  isNaming = false,
   shelf,
   wakeAt,
   isCompactViewport,
@@ -134,11 +132,8 @@ const SlimRowBody = memo(function SlimRowBody({
         </span>
       ) : (
         <span
-          data-gtd-naming={isNaming || undefined}
-          aria-busy={isNaming || undefined}
           className={cn(
             "pointer-events-none relative min-w-0 flex-1 truncate",
-            isNaming && NAMING_TITLE_CLASS,
             titleClassName,
             "group-hover/slim:text-foreground",
           )}

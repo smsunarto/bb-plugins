@@ -16,8 +16,8 @@ export const SIDEBAR_REFRESH_MAX_WAIT_MS = 10_000;
  * One deduplicated refresh path for pull-to-refresh and app resume. The
  * returned promise settles once every part has landed, or after
  * `SIDEBAR_REFRESH_MAX_WAIT_MS`, whichever is first; it never rejects.
- * - gtd-sidebar's own RPC queries (`listLifecycle`, `listCollapsedThreads`,
- *   `listNamingThreads`) refresh once through the SDK.
+ * - gtd-sidebar's own RPC queries (`listLifecycle`, `listCollapsedThreads`)
+ *   refresh once through the SDK.
  * - `refetchCaptain()` refreshes Captain's separate plugin scope.
  * - `refreshWorkers()` refreshes hidden Review/Arena worker counts.
  *

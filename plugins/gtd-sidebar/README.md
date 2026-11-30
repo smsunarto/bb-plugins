@@ -61,7 +61,6 @@ reinstall.
 
 - bb 0.47.0+
 - Sidebar organization needs nothing else.
-- `bb gtd-sidebar rename` without `--title` needs an existing Codex login on bb's primary host.
 
 ## Usage
 
@@ -212,9 +211,10 @@ The plugin reads the file from the active workspace on every naming request and
 injects up to 500 characters of whole lines. The setup skill keeps the entire file
 within that budget. An empty or non-UTF-8 file uses default instructions.
 
-To replace a title by hand, run `bb gtd-sidebar rename [<threadId>]`. The command
-uses the current thread when you omit the id. Explicit regeneration can replace a title even when
-the task has not changed.
+To set a title by hand, run `bb gtd-sidebar rename <threadId> --title "<title>"`
+from a terminal, or rename the row in the sidebar. Run from inside a thread, the
+command defaults to that thread and follows the same once-per-request rule as the
+agent's renames.
 
 ### The rest
 
@@ -230,7 +230,7 @@ the task has not changed.
   long-lived Captains). Leftward swipes on closed rows are never claimed so bb's sidebar drawer
   can be swiped closed from any row.
 - Pull down at the top of the compact thread list — or return to the foreground — to refresh
-  GTD Sidebar's own queries (snooze/lifecycle state, thread folds, naming indicators, Captain
+  GTD Sidebar's own queries (snooze/lifecycle state, thread folds, Captain
   roster/attention counts, and hidden worker activity). bb's `experimental_useSidebarThreads`
   hook exposes no client refetch API, so bb's core thread roster continues to sync over bb's
   own realtime connection rather than a full pull refetch.
@@ -259,19 +259,18 @@ these preferences on the server and updates open clients when they change.
 
 Core means available while GTD Sidebar is your sidebar. Core actions run
 only when you use them, apart from reads and clocks needed to keep the inbox
-accurate. Normal inbox behavior does not invoke an AI model or poll external
-services. The explicit naming command below is a separate user-requested inference.
+accurate. GTD Sidebar never invokes an AI model or polls external services.
 
-| Core sidebar feature    | What it does                                                                                                                                     |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Action shelves          | Pinned, Next Action, Waiting, Snoozed, and the last 24 hours of Settled. Running work and pending interactions stay visible.                     |
-| Repository groups       | Group shelves by BB repository, toggle groups from plugin settings, fold groups, create a thread from a group, and reorder groups.               |
-| Thread families         | Fold using BB's shared preference. Desktop drag or keyboard drag nests/un-nests threads using BB's parent relation.                              |
-| Thread actions          | Pin, snooze until tomorrow at 09:00, settle/archive with native Undo, restore, delete, and insert a thread reference into the composer.          |
-| Navigation              | Row click, search, Cmd/Ctrl-click split-open, and drag-to-split. Preserve BB/Vimium thread shortcut anchors.                                     |
-| Status and details      | Unread titles, activity indicators/counts, time, PR badges, machine globe/color and host identity. These make thread state and location visible. |
-| Row layout              | Every thread takes one line. On mobile, long-press opens the action sheet without requiring haptics.                                             |
-| Explicit naming command | `bb gtd-sidebar rename [<threadId>]` is an explicit request for Codex title inference even with automatic naming off.                            |
+| Core sidebar feature | What it does                                                                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Action shelves       | Pinned, Next Action, Waiting, Snoozed, and the last 24 hours of Settled. Running work and pending interactions stay visible.                     |
+| Repository groups    | Group shelves by BB repository, toggle groups from plugin settings, fold groups, create a thread from a group, and reorder groups.               |
+| Thread families      | Fold using BB's shared preference. Desktop drag or keyboard drag nests/un-nests threads using BB's parent relation.                              |
+| Thread actions       | Pin, snooze until tomorrow at 09:00, settle/archive with native Undo, restore, delete, and insert a thread reference into the composer.          |
+| Navigation           | Row click, search, Cmd/Ctrl-click split-open, and drag-to-split. Preserve BB/Vimium thread shortcut anchors.                                     |
+| Status and details   | Unread titles, activity indicators/counts, time, PR badges, machine globe/color and host identity. These make thread state and location visible. |
+| Row layout           | Every thread takes one line. On mobile, long-press opens the action sheet without requiring haptics.                                             |
+| Rename command       | `bb gtd-sidebar rename [<threadId>] --title "<title>"` sets the title you pass, with automatic naming on or off.                                 |
 
 | Optional setting (key)                               | Default | Effect when enabled                                                                                                                                                                         |
 | ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

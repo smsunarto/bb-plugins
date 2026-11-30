@@ -136,7 +136,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   const sdk = { ...(await import("@get-bb/plugin-sdk/app")) };
 
   interface HostState {
-    naming?: ReadonlySet<string>;
     listHosts?: () => Promise<{ id: string; machineProviderId: string }[]>;
     /** bb's primary host. Unset leaves the read unanswered, as at startup. */
     primaryHostId?: string | null;
@@ -245,9 +244,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     },
   }));
   mock.module("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
-  mock.module("../hooks/use-naming-threads.ts", () => ({
-    useNamingThreads: () => useHost().naming ?? new Set(),
-  }));
   // Every row body calls this once per render, and nothing else does.
   const rowBodyRender = spyOn(
     await import("../components/inbox/status-slot.tsx"),
@@ -1355,27 +1351,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   });
 
   describe("row render isolation", () => {
-    it.each([false, true])(
-      "marks only naming titles busy, including parked rows, with mobile=%s",
-      (isCompactViewport) => {
-        const host = hostState([thread("a"), thread("b"), thread("snoozed")]);
-        host.lifecycle = lifecycle(["snoozed"]);
-        host.naming = new Set(["a", "snoozed"]);
-        const view = mount(host, { isCompactViewport });
-        fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
-        for (const id of ["a", "snoozed"]) {
-          const title = row(view.slot, id).parentElement!.querySelector('[data-gtd-naming="true"]');
-          assert.equal(title?.getAttribute("aria-busy"), "true");
-          // bb's compositor sweep, on the element that holds the title.
-          assert.equal(title?.classList.contains("animate-shine"), true);
-        }
-        assert.equal(row(view.slot, "b").parentElement!.querySelector("[data-gtd-naming]"), null);
-        view.update({ host: { ...host, naming: new Set() } });
-        assert.equal(view.slot.container.querySelector("[data-gtd-naming]"), null);
-        assert.equal(view.slot.container.querySelector(".animate-shine"), null);
-      },
-    );
-
     it.each([false, true])(
       "only redraws selection changes with compact=%s",
       (isCompactViewport) => {

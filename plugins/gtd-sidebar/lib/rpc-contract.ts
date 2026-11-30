@@ -12,7 +12,6 @@ import { z } from "zod";
 export const GTD_TAGS = {
   lifecycle: "lifecycle",
   collapsed: "collapsed",
-  naming: "naming",
 } as const;
 
 const threadIdSchema = z.object({ threadId: z.string().trim().min(1) });
@@ -31,12 +30,6 @@ const lifecycleWriteSchema = z.object({
 });
 
 export const gtdSidebarRpcContract = defineRpcContract({
-  listNamingThreads: {
-    experimental_description: "Threads whose title the plugin is currently generating.",
-    input: z.object({}),
-    output: z.array(z.string()),
-    tags: () => [GTD_TAGS.naming],
-  },
   listLifecycle: {
     experimental_description: "Every snoozed thread with its wake time.",
     input: z.object({}),

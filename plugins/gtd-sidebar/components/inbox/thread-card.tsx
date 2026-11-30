@@ -12,7 +12,7 @@ import {
   type PluginSidebarThreadShortcut,
 } from "@get-bb/plugin-sdk/app";
 import { Icon, type IconName } from "../hugeicon";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@bb-plugins/ui/utils";
 import { SwipeableThreadRow, type SwipeAction } from "./swipe-row";
 import {
@@ -24,7 +24,7 @@ import {
   type ThreadActionPlan,
 } from "./thread-actions";
 import { STATUS_SLOT_CLASS, StatusOrTime } from "./status-slot";
-import { FadingText, HostLead, NAMING_TITLE_CLASS } from "./thread-details";
+import { FadingText, HostLead } from "./thread-details";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
 import { isLongLivedThread } from "../../lib/long-lived";
@@ -55,7 +55,6 @@ interface ThreadCardProps {
   statusThread: PluginSidebarThread;
   toggleThread: (threadId: string) => void;
   isActive: boolean;
-  isNaming?: boolean;
   /** False while the thread is working or blocked on the user. */
   canPark: boolean;
   isCompactViewport: boolean;
@@ -123,7 +122,6 @@ const ThreadCardBody = memo(function ThreadCardBody({
   statusThread,
   toggleThread,
   isActive,
-  isNaming = false,
   canPark,
   isCompactViewport,
   command,
@@ -173,7 +171,6 @@ const ThreadCardBody = memo(function ThreadCardBody({
       <ThreadTitle
         editor={rename.editor}
         title={titleText}
-        isNaming={isNaming}
         isActive={isActive}
         isUnread={isUnread && thread.isUnread}
         isChild={depth > 0}
@@ -318,7 +315,6 @@ function RowMetadata({ thread, hidden }: { thread: PluginSidebarThread; hidden: 
 function ThreadTitle({
   editor,
   title,
-  isNaming,
   isActive,
   isUnread,
   isChild,
@@ -327,7 +323,6 @@ function ThreadTitle({
   /** The in-place rename editor, drawn instead of the title while open. */
   editor: ReactNode;
   title: string;
-  isNaming: boolean;
   isActive: boolean;
   isUnread: boolean;
   isChild: boolean;
@@ -354,11 +349,7 @@ function ThreadTitle({
     return <span className={cn(typography, "pointer-events-auto relative z-10")}>{editor}</span>;
   }
   return (
-    <span
-      data-gtd-naming={isNaming || undefined}
-      aria-busy={isNaming || undefined}
-      className={cn(typography, isNaming && NAMING_TITLE_CLASS)}
-    >
+    <span className={typography}>
       <FadingText text={title} />
     </span>
   );

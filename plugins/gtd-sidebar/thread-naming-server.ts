@@ -1,11 +1,7 @@
 import { cliCommand, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createProjectTitleRulesCache } from "./lib/project-title-rules.ts";
 import { renderAgentRenameInstructions, selectProjectTitleRules } from "./lib/thread-naming.ts";
-import {
-  createThreadNamer,
-  loadProjectTitleInstructions,
-  type ThreadNamer,
-} from "./thread-namer.ts";
+import { createThreadNamer, loadProjectTitleInstructions } from "./thread-namer.ts";
 
 interface NamingSettings {
   get(): Promise<{ automaticallyNameThreads: boolean }>;
@@ -21,7 +17,7 @@ interface NamingSettings {
 export function registerThreadNaming(
   bb: BbPluginApi,
   options: { settings: NamingSettings },
-): { threadNamer: ThreadNamer; renameCommand: ReturnType<typeof cliCommand> } {
+): { renameCommand: ReturnType<typeof cliCommand> } {
   const { settings } = options;
   const projectTitleRules = createProjectTitleRulesCache(
     (environmentId) => loadProjectTitleInstructions(bb, environmentId),
@@ -134,7 +130,7 @@ export function registerThreadNaming(
     },
   });
 
-  return { threadNamer, renameCommand };
+  return { renameCommand };
 }
 
 type AgentRenameSlot = { claimed: true; release(): void } | { claimed: false; reason: string };
