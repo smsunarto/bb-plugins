@@ -707,6 +707,160 @@ test("a refused new doc keeps its form and notice, and focus, until the block cl
   tab.unmount();
 });
 
+/**
+ * A server that refuses edits, and whose listing fetches fail from the refusal until
+ * `recover()`, so the refusal shows before any listing fetched after it. `block` is what the
+ * listing reports once it recovers.
+ */
+function failingRefusalServer(block: { blocked?: string; readOnly?: boolean }) {
+  let failing = false;
+  let current: typeof block = {};
+  const fake = server({
+    catalog: () => {
+      if (failing) throw new Error("offline");
+      return listing(current);
+    },
+    changeCatalog: () => {
+      failing = true;
+      current = block;
+      return refuseEdits();
+    },
+  });
+  return {
+    fake,
+    /** Lets the listing load again, later than the refusal, and refetches it. */
+    recover: async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      failing = false;
+      await queryClient.invalidateQueries({ queryKey: ["catalog"] });
+    },
+  };
+}
+
+test("a new doc refusal clears once a later listing is not read-only, though none was", async () => {
+  // The block lifted before a listing fetch succeeded, so no listing is read-only.
+  const { fake, recover } = failingRefusalServer({});
+  const tab = await sidebar("global", fake);
+  fireEvent.click(await tab.findByRole("button", { name: "+ New doc" }));
+  fireEvent.change(tab.getByRole("textbox", { name: "Doc name" }), { target: { value: "Mine" } });
+  fireEvent.click(tab.getByRole("button", { name: "Create" }));
+  // Shown once the refetch after the refusal fails, retry included.
+  const notice = (
+    await tab.findByText("Not saved: read-only.", undefined, { timeout: 3000 })
+  ).closest('[role="alert"]');
+  expect(document.activeElement).toBe(notice);
+
+  await recover();
+  await waitFor(() => expect(tab.queryByText("Not saved: read-only.")).toBeNull());
+  expect(tab.getByRole("button", { name: "Create" })).toHaveProperty("disabled", false);
+  const name = tab.getByRole("textbox", { name: "Doc name" });
+  expect(name).toHaveProperty("value", "Mine");
+  expect(document.activeElement).toBe(name);
+  tab.unmount();
+});
+
+test("a new doc refusal is gone once the listing after it is not read-only", async () => {
+  // The block lifted before the listing refetched after the refusal; no listing is read-only.
+  const fake = server({ catalog: () => listing({}), changeCatalog: refuseEdits });
+  const tab = await sidebar("global", fake);
+  fireEvent.click(await tab.findByRole("button", { name: "+ New doc" }));
+  fireEvent.change(tab.getByRole("textbox", { name: "Doc name" }), { target: { value: "Mine" } });
+  fireEvent.click(tab.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(changes(fake.calls)).toHaveLength(1));
+  await waitFor(() =>
+    expect(tab.getByRole("button", { name: "Create" }).textContent).toBe("Create"),
+  );
+  await new Promise((r) => setTimeout(r, 5));
+  await queryClient.invalidateQueries({ queryKey: ["catalog"] });
+  await waitFor(() => expect(tab.queryByText("Not saved: read-only.")).toBeNull());
+  expect(tab.getByRole("button", { name: "Create" })).toHaveProperty("disabled", false);
+  expect(tab.getByRole("textbox", { name: "Doc name" })).toHaveProperty("value", "Mine");
+  tab.unmount();
+});
+
+test("a sidebar refusal notice scrolls into view again once the read-only block lands above it", async () => {
+  const scrolled: Element[] = [];
+  const original = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this);
+  };
+  const reason = "source/ awaits restore from a backup. Reload to retry.";
+  const refuse = {
+    "+ New skill": async (tab: Awaited<ReturnType<typeof sidebar>>) => {
+      fireEvent.click(await tab.findByRole("button", { name: "+ New skill" }));
+      fireEvent.change(tab.getByRole("textbox", { name: "Skill name" }), {
+        target: { value: "mine" },
+      });
+      fireEvent.click(tab.getByRole("button", { name: "Create" }));
+      return () => tab.getByRole("button", { name: "Create" });
+    },
+    Restore: async (tab: Awaited<ReturnType<typeof sidebar>>) => {
+      const deleted = await tab.findByRole("region", { name: "Recently deleted" });
+      fireEvent.click(within(deleted).getByRole("button", { name: "Restore" }));
+      return () => within(deleted).getByRole("button", { name: "Restore" });
+    },
+  };
+  try {
+    for (const [action, run] of Object.entries(refuse)) {
+      queryClient.clear();
+      const { fake, recover } = failingRefusalServer({ blocked: reason, readOnly: true });
+      const tab = await sidebar("global", fake);
+      const control = await run(tab);
+      const notice = (
+        await tab.findByText("Not saved: read-only.", undefined, { timeout: 3000 })
+      ).closest('[role="alert"]');
+      expect(document.activeElement).toBe(notice);
+      expect(
+        scrolled.filter((el) => el === notice),
+        action,
+      ).toHaveLength(1);
+
+      // The read-only listing lands later, and its block lines push the notice down.
+      await recover();
+      await waitFor(() => expect(control()).toHaveProperty("disabled", true));
+      await tab.findByText("Read-only: edits, publishing, and mirror sync are blocked");
+      expect(
+        scrolled.filter((el) => el === notice),
+        action,
+      ).toHaveLength(2);
+      expect(document.activeElement).toBe(notice);
+      tab.unmount();
+    }
+  } finally {
+    HTMLElement.prototype.scrollIntoView = original;
+  }
+});
+
+test("a refusal notice that lost focus is not scrolled back when the read-only block lands", async () => {
+  const scrolled: Element[] = [];
+  const original = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this);
+  };
+  try {
+    const { fake, recover } = failingRefusalServer({ blocked: "Blocked.", readOnly: true });
+    const tab = await sidebar("global", fake);
+    fireEvent.click(await tab.findByRole("button", { name: "+ New doc" }));
+    fireEvent.change(tab.getByRole("textbox", { name: "Doc name" }), { target: { value: "M" } });
+    fireEvent.click(tab.getByRole("button", { name: "Create" }));
+    const notice = (
+      await tab.findByText("Not saved: read-only.", undefined, { timeout: 3000 })
+    ).closest('[role="alert"]');
+    // The user has moved on, so the list stays where they scrolled it.
+    const filter = tab.getByRole("searchbox", { name: "Filter the catalog" });
+    filter.focus();
+    await recover();
+    await waitFor(() =>
+      expect(tab.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true),
+    );
+    expect(scrolled.filter((el) => el === notice)).toHaveLength(1);
+    expect(document.activeElement).toBe(filter);
+    tab.unmount();
+  } finally {
+    HTMLElement.prototype.scrollIntoView = original;
+  }
+});
+
 test("a refused SKILL.md save gives focus back to its body, not its frontmatter", async () => {
   const { fake, clear } = refusingServer();
   const slot = await page("global/skills/dev/SKILL.md", fake);
@@ -723,6 +877,22 @@ test("a refused SKILL.md save gives focus back to its body, not its frontmatter"
   slot.unmount();
 });
 
+test("a refused save of a plain-text skill file gives focus back to its text", async () => {
+  const { fake, clear } = refusingServer();
+  const slot = await page("global/skills/dev/scripts/run.sh", fake);
+  const text = await slot.findByRole("textbox", { name: "scripts/run.sh" });
+  expect(text.tagName).toBe("TEXTAREA");
+  fireEvent.change(text, { target: { value: "#!/bin/sh\necho edited\n" } });
+  fireEvent.click(slot.getByRole("button", { name: "Save" }));
+  const notice = (await slot.findByText("Not saved: read-only.")).closest('[role="alert"]');
+  expect(document.activeElement).toBe(notice);
+  await clear();
+  await waitFor(() => expect(slot.queryByText("Not saved: read-only.")).toBeNull());
+  // The textarea itself, not the On switch the editor falls back to without a text editor.
+  expect(document.activeElement).toBe(slot.getByRole("textbox", { name: "scripts/run.sh" }));
+  slot.unmount();
+});
+
 test("a refused change to a binary file gives focus back to its On switch", async () => {
   const { fake, clear } = refusingServer();
   const slot = await page("global/skills/dev/logo.png", fake);
@@ -735,7 +905,7 @@ test("a refused change to a binary file gives focus back to its On switch", asyn
   slot.unmount();
 });
 
-test("a refetch with unchanged data re-renders nothing in the sidebar or editor", async () => {
+test("a refetch with unchanged data re-renders nothing in the sidebar, editor, or rules page", async () => {
   const commits: string[] = [];
   const Sidebar = (await panel()).experimental_sidebar as ComponentType<PluginNavPanelProps>;
   const Page = (await panel()).component as ComponentType<PluginNavPanelProps>;
@@ -756,8 +926,14 @@ test("a refetch with unchanged data re-renders nothing in the sidebar or editor"
     { subPath: "global/docs/doc_shared" },
     { rpc: fake.rpc as never },
   );
+  const rulesPage = renderSlot(
+    { component: profiled("rules", Page) },
+    { subPath: "global/rules" },
+    { rpc: fake.rpc as never },
+  );
   await tab.findByRole("button", { name: "+ New rule" });
   await slot.findByText("instructions/doc_shared.md");
+  await rulesPage.findByRole("button", { name: "Add rule" });
   await new Promise((r) => setTimeout(r, 50));
   const fetched = () => fake.calls.filter((c) => c.method === "catalog" || c.method === "rules");
   const before = fetched().length;
@@ -770,6 +946,7 @@ test("a refetch with unchanged data re-renders nothing in the sidebar or editor"
   expect(commits).toEqual([]);
   tab.unmount();
   slot.unmount();
+  rulesPage.unmount();
 });
 
 // With only the sidebar open nothing remounts, so the sidebar's own fetch must lift a rules

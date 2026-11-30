@@ -251,7 +251,9 @@ function InlineForm(props: {
   fields: FormField[];
   submit: string;
   /** The catalog is read-only, so the row cannot open its form. */
-  disabled?: boolean;
+  readOnly: boolean;
+  /** When the listing `readOnly` came from arrived. */
+  receivedAt: () => number;
   onSubmit: (values: Record<string, string>) => Promise<string[] | null>;
 }) {
   const [open, setOpen] = useState(false);
@@ -259,7 +261,7 @@ function InlineForm(props: {
   if (!open) {
     return (
       <Item asChild size="row">
-        <button type="button" disabled={props.disabled} onClick={() => setOpen(true)}>
+        <button type="button" disabled={props.readOnly} onClick={() => setOpen(true)}>
           <ItemTitle>+ {props.label}</ItemTitle>
         </button>
       </Item>
@@ -272,25 +274,30 @@ function InlineFormFields(props: {
   label: string;
   fields: FormField[];
   submit: string;
-  disabled?: boolean;
+  readOnly: boolean;
+  receivedAt: () => number;
   onSubmit: (values: Record<string, string>) => Promise<string[] | null>;
   onClose: () => void;
 }) {
+  const { readOnly, receivedAt } = props;
   const [values, setValues] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const disabled = props.disabled === true;
   const first = useFocusOnMount<HTMLInputElement>();
-  // A read-only refusal shows until the block that caused it clears. It arrives before the
-  // listing turns read-only, so only that read-only listing turning back clears it.
-  const [refused, setRefused] = useState(false);
-  const [wasDisabled, setWasDisabled] = useState(disabled);
-  if (wasDisabled !== disabled) {
-    setWasDisabled(disabled);
-    if (!disabled) setRefused(false);
-  }
+  // A read-only refusal, shown as DeletedRow's and the editor's are: until a listing fetched
+  // after it reports no read-only block.
+  const [refusal, setRefusal] = useState<{ error: unknown; submittedAt: number } | null>(null);
+  const reset = useCallback(() => setRefusal(null), []);
+  const refused = useClearedRefusal(
+    { error: refusal?.error, submittedAt: refusal?.submittedAt ?? 0, reset },
+    { readOnly, receivedAt },
+  );
   const returnTo = useCallback(() => first.current, [first]);
-  const refusal = useRefusalFocus<HTMLDivElement>(refused, { scroll: "nearest", returnTo });
+  const notice = useRefusalFocus<HTMLDivElement>(refused, {
+    scroll: "nearest",
+    returnTo,
+    readOnly,
+  });
   return (
     <Card size="xs" className="my-1">
       <CardContent>
@@ -299,15 +306,16 @@ function InlineFormFields(props: {
           aria-label={props.label}
           onSubmit={async (event) => {
             event.preventDefault();
+            const submittedAt = Date.now();
             setBusy(true);
-            setRefused(false);
+            setRefusal(null);
             setErrors([]);
             try {
               const failed = await props.onSubmit(values);
               if (failed === null) props.onClose();
               else setErrors(failed);
             } catch (error) {
-              if (isReadOnlyRefusal(error)) setRefused(true);
+              if (isReadOnlyRefusal(error)) setRefusal({ error, submittedAt });
               else setErrors([failureText(error)]);
             } finally {
               setBusy(false);
@@ -319,7 +327,7 @@ function InlineFormFields(props: {
               key={field.name}
               ref={index === 0 ? first : undefined}
               className="h-8"
-              disabled={disabled}
+              disabled={readOnly}
               aria-label={field.label}
               placeholder={field.placeholder}
               maxLength={field.maxLength}
@@ -329,7 +337,7 @@ function InlineFormFields(props: {
             />
           ))}
           {refused && (
-            <Alert variant="destructive" role="alert" {...refusal}>
+            <Alert variant="destructive" role="alert" {...notice}>
               <AlertDescription>{NOT_SAVED_READ_ONLY}</AlertDescription>
             </Alert>
           )}
@@ -342,7 +350,7 @@ function InlineFormFields(props: {
             <Button type="button" variant="ghost" size="sm" onClick={props.onClose}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={busy || disabled}>
+            <Button type="submit" size="sm" disabled={busy || readOnly}>
               {busy ? "Creating…" : props.submit}
             </Button>
           </div>
@@ -370,7 +378,11 @@ function DeletedRow({
   const restore = useRef<HTMLButtonElement>(null);
   const forget = useRef<HTMLButtonElement>(null);
   const returnTo = useCallback(() => restore.current ?? forget.current, []);
-  const refusal = useRefusalFocus<HTMLDivElement>(refused, { scroll: "nearest", returnTo });
+  const refusal = useRefusalFocus<HTMLDivElement>(refused, {
+    scroll: "nearest",
+    returnTo,
+    readOnly,
+  });
   const errors = [
     ...failed,
     ...(change.error && !isReadOnlyRefusal(change.error) ? [failureText(change.error)] : []),
@@ -538,7 +550,8 @@ function CatalogNav(props: {
         <InlineForm
           label="New doc"
           submit="Create"
-          disabled={listing.readOnly === true}
+          readOnly={listing.readOnly === true}
+          receivedAt={receivedAt}
           fields={[{ name: "name", label: "Doc name", placeholder: "Doc name", maxLength: 80 }]}
           onSubmit={async ({ name = "" }) => {
             const result = await create({ op: "createDoc", name });
@@ -574,7 +587,8 @@ function CatalogNav(props: {
         <InlineForm
           label="New skill"
           submit="Create"
-          disabled={listing.readOnly === true}
+          readOnly={listing.readOnly === true}
+          receivedAt={receivedAt}
           fields={[
             { name: "name", label: "Skill name", placeholder: "skill-name", maxLength: 64 },
             {
