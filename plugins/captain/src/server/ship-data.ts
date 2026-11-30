@@ -30,6 +30,7 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
+import { activeTasksTag } from "../contract/rpc.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { crewOnTask, readCrew, taskPrefix, type CrewThread } from "./crew.ts";
 import type { Blocker } from "./output.ts";
@@ -1353,6 +1354,8 @@ export function createShipService(provider: ShipDataProvider) {
       ...(sourceControlKey === null ? {} : { sourceControlKey }),
     };
     deps.store.setAskShipData(ask.id, JSON.stringify(summary));
+    // The banner's waiting-on-ship row reads its link from this snapshot.
+    deps.bb.rpc.experimental_invalidate([activeTasksTag(captain.threadId)]);
     return summary;
   }
 

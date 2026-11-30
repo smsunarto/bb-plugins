@@ -447,7 +447,10 @@ export function InProgressToggle({
   );
 }
 
-/** Scroll-bounded list of in-progress and in-review tasks; each row opens its task or crew thread. */
+/**
+ * Scroll-bounded list of in-progress and in-review tasks; each row opens its
+ * task (or, waiting on ship, its change) or crew thread.
+ */
 export function InProgressTaskList({
   id,
   tasks,

@@ -1,4 +1,4 @@
-import { asksTag } from "../contract/rpc.ts";
+import { activeTasksTag, asksTag } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER, type ShipPath } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { steer } from "./crew.ts";
@@ -358,7 +358,14 @@ export async function openAsk(
     const warning = await captainComment(deps, captain, task.id, body);
     if (warning !== null) notes.push(`warning: ${warning}`);
   }
-  if (existing === null) deps.bb.rpc.experimental_invalidate([asksTag(captain.threadId)]);
+  if (existing === null) {
+    // A ship ask carries the link the banner's waiting-on-ship row opens, so its
+    // active tasks read refreshes too: the verdict refreshed it before the ask existed.
+    deps.bb.rpc.experimental_invalidate([
+      asksTag(captain.threadId),
+      ...(ask.kind === "ship" ? [activeTasksTag(captain.threadId)] : []),
+    ]);
+  }
   const pushKey = NOTICE.askPush(ask.id);
   if (deps.store.noticeSentAt(pushKey) === null) {
     const warning = await sendPush(deps.bb, {

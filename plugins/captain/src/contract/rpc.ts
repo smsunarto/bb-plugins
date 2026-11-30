@@ -16,6 +16,7 @@ import {
   shipPathSchema,
   shipPreviewSchema,
   shipReviewResultSchema,
+  shipSourceControlLinkSchema,
 } from "./ship.ts";
 import {
   ROUTINE_ACTIONS,
@@ -192,6 +193,12 @@ const captainTask = z
       .strict()
       .nullable(),
     updatedAt: z.number(),
+    /**
+     * Where a ready task's change is reviewed, from its ship ask's snapshot:
+     * Source Control's change page, or the PR or pinned compare on GitHub.
+     * Only the banner's active read sets it; absent when no link resolves.
+     */
+    sourceControl: shipSourceControlLinkSchema.optional(),
   })
   .strict();
 

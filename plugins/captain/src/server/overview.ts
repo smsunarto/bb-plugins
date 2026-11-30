@@ -2,6 +2,7 @@ import { createHash, type Hash } from "node:crypto";
 import { type Dirent, lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { type CaptainTaskItem, DRIVE_EXCERPT_BYTES, type DriveFileItem } from "../contract/rpc.ts";
+import { buildSourceControlLink, FULL_SHA_RE } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { ensureStorageRoot } from "./commands/deps.ts";
 import { type CrewThread, crewThreadState, isActive, joinCrew } from "./crew.ts";
@@ -9,8 +10,9 @@ import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { OwnerBackfill, OwnersState } from "./owners.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
+import { parseStoredShipSummary } from "./ship-data.ts";
 import { ACTIVE_STATUSES } from "./tasks-client.ts";
-import { isStaleTrackerCursor, type TrackerTask } from "./tracker.ts";
+import { isStaleTrackerCursor, type TrackerFieldValue, type TrackerTask } from "./tracker.ts";
 
 /**
  * The Overview tab's reads: the Captain's tasks as rows, and its Drive as
@@ -120,26 +122,61 @@ async function readCaptainTasks(
   const owned = unknown.size === 0 ? mine : mine.filter((task) => !unknown.has(task.id));
   const crewOf = crewByTask(joined.crew);
   const rank = scope === "active" ? activeRankOf : rankOf;
+  const readyReviews = new Map<string, TrackerFieldValue>();
+  for (const task of owned) {
+    const review = (fields.get(task.id) ?? []).find(
+      (field) => field.key === "review" && SHIP_READY_REVIEWS.has(field.value),
+    );
+    if (review !== undefined) readyReviews.set(task.key, review);
+  }
   const ranked = owned
     .map((task): CaptainTaskItem => ({
       key: task.key,
       title: task.title,
       status: task.status,
-      ready: (fields.get(task.id) ?? []).some(
-        (field) => field.key === "review" && SHIP_READY_REVIEWS.has(field.value),
-      ),
+      ready: readyReviews.has(task.key),
       crew: crewOf.get(task.key) ?? null,
       updatedAt: Date.parse(task.updatedAt) || 0,
     }))
     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
+  const shown = ranked.slice(0, TASKS_SHOWN);
   return {
-    tasks: ranked.slice(0, TASKS_SHOWN),
+    tasks:
+      scope === "active"
+        ? shown.map((task) => withSourceControl(deps, captainId, task, readyReviews))
+        : shown,
     total: ranked.length,
     truncated: read.truncated,
     crewError: joined.error,
     unavailable: read.unavailable,
     owners: owners.state(),
   };
+}
+
+/**
+ * A ready task with the link to its change, built as the ship ask's links
+ * card builds it from the newest ship ask at the passed review's head.
+ * Unchanged when the task is not ready or no link resolves.
+ */
+function withSourceControl(
+  deps: Pick<CommandDeps, "store">,
+  captainId: string,
+  task: CaptainTaskItem,
+  readyReviews: ReadonlyMap<string, TrackerFieldValue>,
+): CaptainTaskItem {
+  const review = readyReviews.get(task.key);
+  if (review === undefined) return task;
+  // A review recorded without `--ship` may name a short or no head: then the newest ship ask.
+  const head = review.head?.toLowerCase() ?? null;
+  const ask = deps.store.latestShipAsk(
+    captainId,
+    task.key,
+    head !== null && FULL_SHA_RE.test(head) ? head : null,
+  );
+  if (ask === null) return task;
+  const summary = parseStoredShipSummary(ask.shipData, ask.head);
+  const sourceControl = buildSourceControlLink(summary);
+  return sourceControl === null ? task : { ...task, sourceControl };
 }
 
 /** The tasks of a read the Captain owns, in the read's order. */

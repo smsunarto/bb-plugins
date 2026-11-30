@@ -1759,6 +1759,88 @@ test("with no open ask, in-progress and in-review tasks replace All clear and op
   ]);
 });
 
+const PR_CHANGE_KEY = "gh:smsunarto/bb-plugins:smsunarto:scott/bbp-203";
+const PR_CHANGE_HREF =
+  "/plugins/source-control/source-control/c/gh%253Asmsunarto%252Fbb-plugins%253Asmsunarto%253Ascott%252Fbbp-203/overview";
+const DIRECT_COMPARE_HREF =
+  "https://github.com/smsunarto/bb-plugins/compare/main...0123456789abcdef0123456789abcdef01234567";
+
+function waitingOnShip(key: string, overrides: Partial<CaptainTaskItem> = {}): CaptainTaskItem {
+  return {
+    key,
+    title: `${key} waits on ship`,
+    status: "in_review",
+    ready: true,
+    crew: null,
+    updatedAt: NOW - 5_000,
+    ...overrides,
+  };
+}
+
+test("a waiting-on-ship row opens its change: the Source Control page for a PR, the pinned compare for a direct ship", async () => {
+  const { slot } = render(CAPTAIN, [], {
+    tasks: [
+      waitingOnShip("BBP-301", {
+        sourceControl: {
+          kind: "change",
+          key: PR_CHANGE_KEY,
+          href: PR_CHANGE_HREF,
+          label: "PR #42",
+        },
+      }),
+      waitingOnShip("BBP-302", {
+        crew: { threadId: "thr_impl_302", role: "Implement", state: "idle" },
+        sourceControl: {
+          kind: "external",
+          href: DIRECT_COMPARE_HREF,
+          label: "main...0123456",
+        },
+      }),
+    ],
+  });
+  await slot.findByTestId("captain-in-progress-list");
+
+  const pr = slot.getByRole("link", { name: /BBP-301/u });
+  expect(pr.getAttribute("href")).toBe(PR_CHANGE_HREF);
+  expect(pr.getAttribute("title")).toContain("Open PR #42 in Source Control");
+
+  const direct = slot.getByRole("link", { name: /BBP-302/u });
+  expect(direct.getAttribute("href")).toBe(DIRECT_COMPARE_HREF);
+  expect(direct.getAttribute("title")).toContain("Open main...0123456 on GitHub");
+  // The crew control still opens the crew thread.
+  fireEvent.click(slot.getByRole("button", { name: /Open BBP-302's Implement thread/u }));
+  expect(slot.inspection.navigateCalls).toEqual([
+    expect.objectContaining({ method: "toThread", threadId: "thr_impl_302" }),
+  ]);
+});
+
+test("a waiting-on-ship row with no resolvable change, and every other row, still opens the task", async () => {
+  const link = {
+    kind: "change",
+    key: PR_CHANGE_KEY,
+    href: PR_CHANGE_HREF,
+    label: "PR #42",
+  } as const;
+  const { slot } = render(CAPTAIN, [], {
+    tasks: [
+      waitingOnShip("BBP-311"),
+      // Ready, but its crew is still working: not waiting on ship yet.
+      waitingOnShip("BBP-312", {
+        crew: { threadId: "thr_impl_312", role: "Implement", state: "working" },
+        sourceControl: link,
+      }),
+      waitingOnShip("BBP-313", { ready: false, status: "in_progress", sourceControl: link }),
+    ],
+  });
+  await slot.findByTestId("captain-in-progress-list");
+
+  for (const key of ["BBP-311", "BBP-312", "BBP-313"]) {
+    expect(slot.getByRole("link", { name: new RegExp(key, "u") }).getAttribute("href")).toBe(
+      `/plugins/scott-tasks/tasks/task/${key}`,
+    );
+  }
+});
+
 test("when an ask is open, it takes priority and the in-progress task list stays reachable from the header", async () => {
   const { slot } = render(CAPTAIN, [decision], { tasks: activeTasksFixture });
   await slot.findByTestId("captain-needs-you");

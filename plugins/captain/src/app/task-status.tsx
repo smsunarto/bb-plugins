@@ -1,5 +1,5 @@
 import { surface } from "@bb-plugins/ui/surface";
-import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { experimental_Icon as Icon, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { RefCallback } from "react";
 import type { CaptainTaskItem, CrewState } from "../contract/rpc.ts";
 import { TAP } from "./banner-tokens.ts";
@@ -57,6 +57,7 @@ export function activeWorkTasks(tasks: readonly CaptainTaskItem[] | undefined): 
  * such as "Implement working", "Review running", or "Waiting on ship".
  */
 export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
+  if (isWaitingOnShip(task)) return { label: "Waiting on ship", tone: "success" };
   const crew = task.crew;
   if (crew !== null) {
     const role = crew.role ?? "Crew";
@@ -71,14 +72,16 @@ export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
           tone: "active",
         };
       case "idle":
-        return task.ready
-          ? { label: "Waiting on ship", tone: "success" }
-          : { label: `${role} idle`, tone: "muted" };
+        return { label: `${role} idle`, tone: "muted" };
     }
   }
-  if (task.ready) return { label: "Waiting on ship", tone: "success" };
   if (task.status === "in_review") return { label: "In review", tone: "muted" };
   return { label: "In progress", tone: "muted" };
+}
+
+/** A ready task whose crew, if any, sits idle: only shipping is left. */
+export function isWaitingOnShip(task: CaptainTaskItem): boolean {
+  return task.ready && (task.crew === null || task.crew.state === "idle");
 }
 
 /** Route to a task in the Tasks plugin. */
@@ -111,11 +114,18 @@ function BannerTaskRow({
   const toneClass = ACTIVE_TONE_CLASS[state.tone];
   const tooltip = `${task.key} ${task.title}\n${state.label}`;
   const icon = crew === null ? null : bannerCrewIcon(crew, task.ready);
+  // A task waiting on ship opens its change, as the ship ask's links card does.
+  const change = isWaitingOnShip(task) ? (task.sourceControl ?? null) : null;
+  const RowLink = change === null ? "a" : UrlLink;
+  const opens =
+    change === null
+      ? ""
+      : `\nOpen ${change.label} ${change.kind === "change" ? "in Source Control" : "on GitHub"}`;
   return (
     <li ref={rowRef} className={cn("flex min-w-0 items-center", divider && surface.divider)}>
-      <a
-        href={taskUrl(task.key)}
-        title={tooltip}
+      <RowLink
+        href={change?.href ?? taskUrl(task.key)}
+        title={`${tooltip}${opens}`}
         className={cn(
           TAP,
           surface.bannerHover,
@@ -137,7 +147,7 @@ function BannerTaskRow({
             {state.label}
           </span>
         ) : null}
-      </a>
+      </RowLink>
       {crew === null || icon === null ? null : (
         <CompactButton
           type="button"
@@ -167,7 +177,8 @@ function BannerTaskRow({
 
 /**
  * One task row shared by Overview and the Captain banner. Both open the task
- * in Tasks and its crew thread from the trailing control; Overview keeps an
+ * in Tasks (in the banner, a task waiting on ship opens its change instead)
+ * and its crew thread from the trailing control; Overview keeps an
  * icon-only thread button while the banner pairs the shared crew glyph with the
  * active state label and stacks the key under the title on phones so long and
  * RTL titles stay readable.

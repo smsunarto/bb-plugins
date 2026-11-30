@@ -210,6 +210,21 @@ export function asksTables(db: Database) {
         .get(captainId, taskKey, head, verdict);
       return row === undefined ? null : toAsk(row);
     },
+    /**
+     * This Captain's newest ship ask on a task, answered or not; with `head`
+     * (a lowercase full sha) only one covering that commit, so a ready task
+     * never points at a change an older review round pinned.
+     */
+    latestShipAsk(captainId: string, taskKey: string, head: string | null): Ask | null {
+      const row = db
+        .prepare<[string, string, string | null, string | null], AskRecord>(
+          `SELECT * FROM asks
+           WHERE captain_id = ? AND kind = 'ship' AND task_key = ? AND (? IS NULL OR lower(head) = ?)
+           ORDER BY asked_at DESC, rowid DESC LIMIT 1`,
+        )
+        .get(captainId, taskKey, head, head);
+      return row === undefined ? null : toAsk(row);
+    },
     /** Insert an ask under the next short id, `a1`, `a2`, …. */
     openAsk(
       ask: Omit<
