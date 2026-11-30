@@ -215,9 +215,11 @@ export async function readAntigravityIdentity(
 const bucketSchema = z.object({
   name: z.string(),
   window: z.string().optional(),
-  // agy tags this `omitempty`, so an exhausted bucket (0 left) omits it.
+  // agy 1.5.20 sends 0 for an exhausted bucket; a missing fraction also reads as 0 left.
   remaining_fraction: z.number().min(0).max(1).optional(),
   reset_time: z.string().optional(),
+  // A group's session is `disabled` while its weekly limit is hit: "the 5-hour limit does not currently apply".
+  disabled: z.boolean().optional(),
 });
 
 const usageSchema = z.object({
@@ -283,7 +285,7 @@ export function parseAntigravityUsage(body: unknown): ParsedUsage {
   if (!parsed.success) return { kind: "failed" };
   const windows = (parsed.data.command.data.groups ?? []).flatMap((group) => {
     const heading = groupLabel(group.name);
-    return (group.buckets ?? [])
+    const windows = (group.buckets ?? [])
       .map((bucket): MenuWindow => {
         const known = WINDOWS.get(bucket.window ?? "");
         return {
@@ -297,6 +299,14 @@ export function parseAntigravityUsage(body: unknown): ParsedUsage {
         };
       })
       .sort(byWindowLength);
+    // agy disables a group's shorter limits while a longer one is hit, so that longer one is blocked.
+    const disabled = (group.buckets ?? []).flatMap((bucket) =>
+      bucket.disabled === true ? [WINDOWS.get(bucket.window ?? "")?.minutes ?? null] : [],
+    );
+    const shortest = Math.min(...disabled.map((minutes) => minutes ?? Number.POSITIVE_INFINITY));
+    for (const window of windows)
+      if (window.windowMinutes !== null && window.windowMinutes > shortest) window.blocked = true;
+    return windows;
   });
   return { kind: "ok", windows };
 }

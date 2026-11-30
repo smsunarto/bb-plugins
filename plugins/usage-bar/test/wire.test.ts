@@ -199,6 +199,54 @@ test.skipIf(process.platform !== "darwin")(
 );
 
 test.skipIf(process.platform !== "darwin")(
+  "the pool's exhausted status shows used up before the weekly reads 0%, as menuBarShown says",
+  async () => {
+    // Review repro: session 60% left, weekly 0.5% left, the pool reports codex-2 exhausted.
+    const pool = structuredClone(livePool);
+    const account = pool.find((account) => account.id === "codex-2")!;
+    account.inFlight = 1;
+    account.status = "exhausted";
+    account.limitWindows[0]!.utilization = 0.4;
+    account.limitWindows[1]!.utilization = 0.995;
+    const texts = await menuBar(await liveSnapshot(liveAntigravity, pool), LIVE_AT);
+    expect(texts.find((text) => text.id === "codex")).toEqual({
+      id: "codex",
+      title: "0%",
+      tooltip: "Codex · codex2@example.com\nCodex weekly limit reached, resets in 7d",
+      exhausted: true,
+    });
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "agy's disabled session blocks its weekly above 0%, and a used-up smallest scope is used up",
+  async () => {
+    const agy = structuredClone(exhaustedAntigravity);
+    agy.command.data.groups[0]!.buckets[0]!.remaining_fraction = 0.3;
+    const pool = structuredClone(livePool);
+    // codex-1, in use, reports only its weekly: the smallest scope, here used up.
+    pool.find((account) => account.id === "codex-1")!.limitWindows[0]!.utilization = 1;
+    const texts = await menuBar(await liveSnapshot(agy, pool), EXHAUSTED_AT);
+    expect(texts.find((text) => text.id === "antigravity")).toEqual({
+      id: "antigravity",
+      title: "0%",
+      tooltip:
+        "Antigravity · Antigravity CLI\nAntigravity Gemini weekly limit reached, resets in 3d 5h",
+      exhausted: true,
+    });
+    expect(texts.find((text) => text.id === "codex")).toMatchObject({
+      title: "0%",
+      tooltip: expect.stringMatching(
+        /^Codex · codex1@example.com\nCodex weekly limit reached, resets in /,
+      ),
+      exhausted: true,
+    });
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
   "the helper decodes Antigravity's Google Cloud billing, set or missing",
   async () => {
     const state = createMenuState(new AbortController().signal, () => {});
