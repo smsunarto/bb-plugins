@@ -338,8 +338,7 @@ function ProjectGroupTouchSheet({
   };
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
-      {/* Opens under a finger still held on the header, where iOS's selection hold lands next. */}
-      <DropdownMenuContent className="select-none" mobileTitle={`${name} project actions`}>
+      <DropdownMenuContent mobileTitle={`${name} project actions`}>
         <DropdownMenuLabel>{name}</DropdownMenuLabel>
         <DropdownMenuItem className="min-h-11" onSelect={select(onNewThread)}>
           <Icon name="Plus" aria-hidden />

@@ -59,19 +59,34 @@ describe("CompactLongPressMenu", () => {
     expect(screen.getByRole("dialog", { name: "Sonnet 5.5" })).toBe(drawer);
   });
 
-  test("opens over a backdrop that the held finger cannot select", () => {
-    // A hold can open the drawer under a finger still down; iOS's selection
-    // hold then lands on the backdrop, and a selectable one selects the page.
+  test("opens a drawer the held finger cannot select, over a target that opts out too", () => {
+    // A hold opens the drawer under a finger still down; iOS's selection hold
+    // then lands on whatever is under it, and a selectable surface selects the
+    // whole page (BBP-226). bb's host CSS keeps inputs inside selectable.
     jest.useFakeTimers();
     renderInRow(
       () => {},
       () => {},
     );
-    openWithRightClick(screen.getByRole("button", { name: "star" }));
-    const backdrop = document.querySelector<HTMLElement>(
-      '[data-persistent-drawer-backdrop][data-state="open"]',
+    const target = screen.getByRole("button", { name: "star" });
+    expect(target.style.userSelect).toBe("none");
+    openWithRightClick(target);
+    for (const selector of [
+      "[data-persistent-drawer-backdrop]",
+      "[data-persistent-drawer-content]",
+    ]) {
+      const surface = document.querySelector<HTMLElement>(`${selector}[data-state="open"]`);
+      expect(surface?.classList.contains("select-none")).toBe(true);
+    }
+  });
+
+  test("leaves a disabled target's text selectable", () => {
+    render(
+      <CompactLongPressMenu label="Sonnet 5.5" disabled items={null}>
+        <button type="button">star</button>
+      </CompactLongPressMenu>,
     );
-    expect(backdrop?.classList.contains("select-none")).toBe(true);
+    expect(screen.getByRole("button", { name: "star" }).style.userSelect).toBe("");
   });
 
   test("stops only the keys a row acts on, so the rest reach the app's shortcuts", () => {
