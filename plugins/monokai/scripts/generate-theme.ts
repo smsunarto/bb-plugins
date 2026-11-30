@@ -96,8 +96,8 @@ export const roleValues = {
   "shell.panelScrim": withAlpha(palette.shell.panel, 0xeb),
   "shell.ink": palette.shell.ink,
   "shell.ink08": withAlpha(palette.shell.ink, 0x14),
-  "shell.ink25": withAlpha(palette.shell.ink, 0x40),
   "shell.ink30": withAlpha(palette.shell.ink, 0x4d),
+  "shell.ink45": withAlpha(palette.shell.ink, 0x73),
   "shell.ink55": withAlpha(palette.shell.ink, 0x8c),
   "shell.secondary": palette.shell.secondary,
   "shell.halftone": palette.shell.halftone,
@@ -142,6 +142,9 @@ export const roleValues = {
   "accent.match": withAlpha(palette.accent, 0x44),
   "feedback.error": palette.feedback.error,
   "feedback.error08": withAlpha(palette.feedback.error, 0x14),
+  // Error text on its own tint: the error hue lifted 25% toward shell ink, so
+  // a failure title or count on the destructive surface clears 4.5:1.
+  "feedback.errorText": flatten(withAlpha(palette.shell.ink, 0x40), palette.feedback.error),
   "feedback.error27": withAlpha(palette.feedback.error, 0x44),
   "feedback.error30": withAlpha(palette.feedback.error, 0x4d),
   "feedback.warning": palette.feedback.warning,
@@ -549,7 +552,10 @@ const darkTokenEntries: Record<string, string> = {
   "--foreground": palette.shell.ink,
   "--muted-foreground": palette.shell.secondary,
   "--readback-foreground": roleValues["shell.ink55"],
-  "--subtle-foreground": roleValues["shell.ink30"],
+  // Labels, hints, placeholders, and timestamps read at the readback tier;
+  // the 30% tier stays for decoration (rules and edges) that carries no text.
+  "--subtle-foreground": roleValues["shell.ink55"],
+  "--bb-monokai-faint": roleValues["shell.ink30"],
   // The contract's normal-white gray (#ADADA9): opaque, so it holds on tinted fills.
   "--tertiary-foreground": palette.contentTint.white,
   "--info": palette.feedback.info,
@@ -559,12 +565,13 @@ const darkTokenEntries: Record<string, string> = {
   "--primary-foreground": palette.ground.chrome,
   "--timeline-accent": palette.accent,
   "--file-accent": palette.accent,
-  "--ring": roleValues["shell.ink25"],
-  "--sidebar-ring": roleValues["shell.ink25"],
+  // Focus clears the 3:1 non-text floor on every shell ground and layer.
+  "--ring": roleValues["shell.ink45"],
+  "--sidebar-ring": roleValues["shell.ink45"],
   "--sidebar-search-match": roleValues["accent.match"],
   "--destructive": palette.feedback.error,
   "--destructive-foreground": palette.ground.chrome,
-  "--destructive-text": palette.feedback.error,
+  "--destructive-text": roleValues["feedback.errorText"],
   "--warning": palette.feedback.warning,
   "--warning-text": palette.feedback.warning,
   "--attention": palette.feedback.warning,
@@ -629,7 +636,7 @@ const darkTokenEntries: Record<string, string> = {
   "--trees-accent-override": palette.accent,
   "--trees-indent-guide-bg-override": roleValues["layer.edge"],
   "--trees-fg-muted-override": roleValues["shell.ink55"],
-  "--trees-focus-ring-color-override": roleValues["shell.ink25"],
+  "--trees-focus-ring-color-override": roleValues["shell.ink45"],
   "--trees-file-icon-color": roleValues["shell.ink55"],
   "--trees-file-icon-vermilion": roleValues["shell.ink55"],
   "--trees-file-icon-cyan": roleValues["shell.ink55"],
@@ -798,7 +805,7 @@ const requiredRules: Array<{
       "--sh-comment": "var(--bb-monokai-code-comment)",
       "--sh-keyword": "var(--bb-monokai-code-keyword)",
       "--sh-string": "var(--bb-monokai-code-string)",
-      "--sh-class": "var(--bb-monokai-code-type)",
+      "--sh-class": "var(--bb-monokai-code-constant)",
       "--sh-entity": "var(--bb-monokai-code-entity)",
       "--sh-jsxliterals": "var(--bb-monokai-code-keyword)",
     },
@@ -945,6 +952,14 @@ export function auditTheme(source: string): void {
     ["--muted-foreground", "--background", 4.5],
     ["--readback-foreground", "--background", 4.5],
     ["--tertiary-foreground", "--background", 4.5],
+    // The faint text tier carries labels, hints, and placeholders, so it is text.
+    ["--subtle-foreground", "--background", 4.5],
+    ["--subtle-foreground", "--sidebar", 4.5],
+    ["--subtle-foreground", "--popover", 4.5],
+    // Focus is a non-text indicator: 3:1 against each ground it draws on.
+    ["--ring", "--background", 3],
+    ["--ring", "--sidebar", 3],
+    ["--ring", "--popover", 3],
     ["--sidebar-foreground", "--sidebar", 4.5],
     ["--primary-foreground", "--primary", 4.5],
     ["--destructive-foreground", "--destructive", 4.5],
@@ -961,6 +976,18 @@ export function auditTheme(source: string): void {
       token(foreground),
       token(background),
       floor,
+      violations,
+    );
+  }
+  for (const [label, tint] of [
+    ["destructive surface", roleValues["feedback.error08"]],
+    ["destructive hover", withAlpha(palette.feedback.error, 0x33)],
+  ] as const) {
+    requireContrast(
+      `--destructive-text on ${label}`,
+      roleValues["feedback.errorText"],
+      flatten(tint, palette.shell.panel),
+      4.5,
       violations,
     );
   }

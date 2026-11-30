@@ -1,4 +1,5 @@
-const PHONE_CLEAR_SIZE = 32;
+// Apple's 44px touch minimum; the cross stays a 20px glyph (project-control.css).
+const PHONE_CLEAR_SIZE = 44;
 
 /** BB owns project selection. This adapter only invokes its native no-project option. */
 export function mountProjectControl() {

@@ -215,13 +215,15 @@ test("does not double-paint New thread halftone at fractional width 767.5px", as
       doc.documentElement.setAttribute("data-monokai-home", "");
       doc.head.innerHTML = `<style>${css}</style>`;
       doc.body.innerHTML = `
-        <div data-app-content-shell="">
-          <div id="root-compose-main-panel"></div>
-        </div>
+        <main data-sidebar="inset">
+          <div data-app-content-shell="">
+            <div id="root-compose-main-panel"></div>
+          </div>
+        </main>
       `;
     }, themeCss);
 
-    const displays = await frame.locator("[data-app-content-shell]").evaluate((shell) => {
+    const displays = await frame.locator('[data-sidebar="inset"]').evaluate((shell) => {
       const panel = shell.querySelector("#root-compose-main-panel")!;
       return {
         shellBefore: getComputedStyle(shell, "::before").display,

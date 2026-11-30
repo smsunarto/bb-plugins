@@ -2,9 +2,10 @@
  * bb's search fields drawn as the shadcn Input from @bb-plugins/ui
  * (packages/ui/src/controls.css): 36px, a hairline --input edge, --radius-md
  * corners, the theme's --control-background fill (shadcn's dark bg-input/30),
- * --text-sm, 10px inline padding, and Vega's keyboard focus: a 3px band of --ring
- * at half strength inside the --input edge, drawn inset like every Monokai focus
- * ring so an overflow-hidden ancestor cannot clip it.
+ * --text-sm, 10px inline padding, and the kit's keyboard focus: a 2px band of
+ * the full --ring inside the --input edge, drawn inset like every Monokai focus
+ * ring so an overflow-hidden ancestor cannot clip it. Placeholders take the
+ * kit Input's --muted-foreground, so every search field reads at one tier.
  * Phones get 44px, the repo's touch minimum, and 16px text so iOS does not
  * zoom. Applies under every palette, from the `bb-dom-styles` content script.
  *
@@ -52,7 +53,15 @@ ${list([
   `${PALETTE_FIELD}:focus-within`,
 ])} {
   outline: none;
-  box-shadow: inset 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+${list([
+  `${BB_SEARCH_INPUT}::placeholder`,
+  `${CMDK_FIELD} > input::placeholder`,
+  `${PALETTE_FIELD} input::placeholder`,
+  `${LABEL_FIELD} > input::placeholder`,
+])} {
+  color: var(--muted-foreground);
 }
 ${CMDK_FIELD} {
   margin: 0.5rem 0.5rem 0.25rem;

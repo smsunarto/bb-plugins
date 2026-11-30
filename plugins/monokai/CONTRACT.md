@@ -255,7 +255,10 @@ Syntax rules may never borrow these for non-feedback meaning:
   steps must differ by ≥ 20 alpha points to read as different tiers:
   primary `E8` (91%), secondary `BD` (74%), muted `8C` (55%), faint `4D`
   (30% — gitignored files, descriptions, and resource paths: everything that
-  answers "where" rather than "what"; deliberately ghosted).
+  answers "where" rather than "what"; deliberately ghosted). In bb's chrome the
+  faint tier is decoration only (rules and edges, `--bb-monokai-faint`):
+  bb's `--subtle-foreground` paints palette headings, shortcut hints,
+  placeholders, and timestamps, so it takes the 55% step and clears 4.5:1.
 - **One accent**: `#88C0D0`, meaning interactive/attention (the activity-bar
   badge, find matches, links). It is the only chromatic voice in the chrome
   and is distinct from all six code hues.
@@ -462,8 +465,10 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   that meet at a rounded corner do not stack into a bright stub. They draw at
   `--hairline-width`: 1px at 1x, 0.5px at 2x, and 2/3px at 3x, where small
   controls draw the same edge as a one-device-pixel inset ring. `--input` is an
-  edge, not a fill. Seams use 4%, and strong edges use 20%. Focus keeps the existing
-  neutral 25% ink ring. Apply alpha to colors, never the whole component.
+  edge, not a fill. Seams use 4%, and strong edges use 20%. Focus is a
+  neutral 45% ink ring, the lightest step that clears the 3:1 non-text floor
+  on the panel, the frame, and popovers (3.4:1 or more); the generator audits
+  it. Apply alpha to colors, never the whole component.
   A translucent control uses `background-clip: padding-box` so its fill does
   not compound under the border. Native select option sheets are opaque.
   Menu navigation highlights, including model/reasoning selection, use the
@@ -499,15 +504,21 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   Conversation links drop the underline and reveal a rounded `#88C0D026`
   accent-alpha surface on hover, preserving the conversation ground beneath it.
 - Chrome text is the shell ladder: `--foreground` is shell ink, secondary
-  text is the opaque `#99999A`, and readback, faint, and focus tiers are shell
-  ink at 55%, 30%, and 25%. Capy's dimmer `#737374` tier is not used because
+  text is the opaque `#99999A`, readback and subtle text are shell ink at
+  55%, focus is 45%, and the decorative faint tier is 30%. Capy's dimmer `#737374` tier is not used because
   it reaches only 3.95:1 on the panel.
 - On desktop widths the page sits in Capy's borderless inset panel: an 8px gap
   from the frame on every side and 12px corners, with no outer frame border on
   any page. The New thread screen centers its composer and paints a static
   dither of `#566A9E` squares behind it, Capy's halftone ink.
 - Feedback, code-text, comment, and ANSI hue roles are byte-identical to this
-  contract. bb gives backtick-delimited inline code the shared 8% ink layer
+  contract. One derived text role: `--destructive-text` is the error hue lifted
+  25% toward shell ink (`#E56F90`), so error text on the destructive tint and
+  its hover clears 4.5:1; the error hue itself still marks icons, edges, and
+  fills. Chat fences render through sugar-high, whose `class` token holds
+  numbers and capitalised names; it takes constant purple to match the diff
+  theme's numbers and constants, at the cost of type names reading purple in
+  chat. bb gives backtick-delimited inline code the shared 8% ink layer
   while fenced code remains on content `#181818`. bb maps ANSI black
   and its dark background
   companions to its `#181818` chrome ground; bright black on `#7C7865` is

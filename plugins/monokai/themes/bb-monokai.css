@@ -229,7 +229,8 @@
   --foreground: #ebebec;
   --muted-foreground: #99999a;
   --readback-foreground: #ebebec8c;
-  --subtle-foreground: #ebebec4d;
+  --subtle-foreground: #ebebec8c;
+  --bb-monokai-faint: #ebebec4d;
   --tertiary-foreground: #adada9;
   --info: #6796e6;
   --accent-foreground: #ebebec;
@@ -238,12 +239,12 @@
   --primary-foreground: #181818;
   --timeline-accent: #88c0d0;
   --file-accent: #88c0d0;
-  --ring: #ebebec40;
-  --sidebar-ring: #ebebec40;
+  --ring: #ebebec73;
+  --sidebar-ring: #ebebec73;
   --sidebar-search-match: #88c0d044;
   --destructive: #e34671;
   --destructive-foreground: #181818;
-  --destructive-text: #e34671;
+  --destructive-text: #e56f90;
   --warning: #f1b467;
   --warning-text: #f1b467;
   --attention: #f1b467;
@@ -338,7 +339,7 @@
   --trees-accent-override: #88c0d0;
   --trees-indent-guide-bg-override: #ebebec1f;
   --trees-fg-muted-override: #ebebec8c;
-  --trees-focus-ring-color-override: #ebebec40;
+  --trees-focus-ring-color-override: #ebebec73;
   --trees-file-icon-color: #ebebec8c;
   --trees-file-icon-vermilion: #ebebec8c;
   --trees-file-icon-cyan: #ebebec8c;
@@ -570,8 +571,8 @@
   color: inherit;
 }
 
-/* bb draws the tab's icons in the faint tier: 30% beside a muted label read
- * as missing. File icons and folder carets carry the class on the icon, and
+/* bb draws the tab's icons in the subtle tier, a step below the muted label
+ * beside them, which read as missing. File icons and folder carets carry the class on the icon, and
  * detail-row label icons on the icon or its wrapper. Related-thread glyphs
  * inherit it from a wrapper in the row's leading slot. Icon buttons (open
  * file, search, new environment) carry it on the button and climb to
@@ -617,9 +618,9 @@
   padding: 10px 14px;
 }
 
-/* Some bb captions deliberately reduce the already-faint subtle token to 75%.
- * On this dark ground that falls below readable body-text contrast, so keep
- * that utility at the muted ladder step instead of multiplying two fades. */
+/* Some bb captions deliberately reduce the subtle token to 75%. On this dark
+ * ground that falls below readable body-text contrast, so keep that utility
+ * at the readback step instead of multiplying two fades. */
 .dark .text-subtle-foreground\/75 {
   color: var(--readback-foreground);
 }
@@ -1068,6 +1069,14 @@
       monokai-fade-gate, monokai-fade-gate, monokai-fade-top, none, monokai-fade-left, monokai-fade-right;
   }
 
+  /* A scroller that draws its own mask with a mask-* utility, such as a chip
+   * row's edge fade, keeps it: these unlayered fades would replace it with a
+   * gate that may stay closed, and the row cut chips off mid-word. */
+  .dark [class*="mask-"] {
+    mask: revert-layer;
+    animation: revert-layer;
+  }
+
   @keyframes monokai-fade-gate {
     from,
     to {
@@ -1428,7 +1437,7 @@
 
 /* Compact selection controls (Radix/kit Radio, Checkbox, and Switch, carrying
  * data-state="checked"|"unchecked"|"indeterminate") fill with solid --foreground
- * when checked, where an inset --ring (same ink at 25% alpha) composites to zero
+ * when checked, where an inset --ring (same ink at 45% alpha) composites to zero
  * contrast and an unchecked inset ring falls below 3:1. Draw an outer neutral-
  * ladder outline separated by a 2px transparent gap so focus clears 3:1 against
  * every dark surface (3.39:1-6.58:1) while staying visually distinct from the
@@ -1493,13 +1502,23 @@
   background-color: var(--bb-monokai-shell-panel);
 }
 
-/* Conversation links copy T3 Code: plain accent text with no underline, then
- * a dotted underline on hover or keyboard focus. The dots are a background
- * so they sit under descenders without moving the line box. */
+/* Conversation links copy T3 Code: accent text with a dotted underline that
+ * fills in on hover or keyboard focus. The accent alone is 1.7:1 against body
+ * text, too close to mark a link by colour, so the dots show at 40% at rest.
+ * They are a background so they sit under descenders without moving the
+ * line box. */
 .dark [data-message-column] [data-markdown-preview] a.underline,
 .dark .bb-markdown-prose a {
   color: var(--primary);
   text-decoration-line: none;
+  background-image: radial-gradient(
+    circle,
+    color-mix(in oklab, currentcolor 40%, transparent) 0.75px,
+    transparent 1px
+  );
+  background-position: left bottom;
+  background-repeat: repeat-x;
+  background-size: 4px 2px;
 }
 
 .dark [data-message-column] [data-markdown-preview] a.underline:focus-visible,
@@ -1599,8 +1618,8 @@
  * --bb-window-frame-top to the title bar's height there and 0px elsewhere. */
 .dark #root-compose-main-panel::before,
 .dark #root-compose-main-panel::after,
-.dark[data-monokai-home] [data-app-content-shell]::before,
-.dark[data-monokai-home] [data-app-content-shell]::after {
+.dark[data-monokai-home] [data-sidebar="inset"]::before,
+.dark[data-monokai-home] [data-sidebar="inset"]::after {
   position: absolute;
   inset: var(--bb-window-frame-top, 0px) 0 0;
   z-index: -1;
@@ -1619,7 +1638,7 @@
 }
 
 .dark #root-compose-main-panel::before,
-.dark[data-monokai-home] [data-app-content-shell]::before {
+.dark[data-monokai-home] [data-sidebar="inset"]::before {
   background-position:
     0 0,
     6px 6px;
@@ -1629,7 +1648,7 @@
 }
 
 .dark #root-compose-main-panel::after,
-.dark[data-monokai-home] [data-app-content-shell]::after {
+.dark[data-monokai-home] [data-sidebar="inset"]::after {
   background-image:
     conic-gradient(from 270deg at 2px 2px, var(--bb-monokai-halftone-70) 25%, transparent 0),
     conic-gradient(from 270deg at 2px 2px, var(--bb-monokai-halftone-70) 25%, transparent 0);
@@ -1645,15 +1664,17 @@
 
 /* On phones bb pads the content shell by the status bar's safe area and clips
  * the panel below it, so the panel's dither stopped short of the screen's top
- * edge. Paint it from the shell instead, which spans the safe area. Wider
- * layouts keep it on the panel. */
+ * edge. Paint it from the inset page instead, which spans the safe area. Not
+ * from the content shell: its ::before and ::after draw the sidebar toggle's
+ * copy off a thread, and sharing them masked the toggle with the dither and
+ * moved the dither into the toggle. Wider layouts keep it on the panel. */
 @media (max-width: 767px) {
-  .dark[data-monokai-home] [data-app-content-shell] {
+  .dark[data-monokai-home] [data-sidebar="inset"] {
     isolation: isolate;
   }
 
-  .dark[data-monokai-home] [data-app-content-shell]::before,
-  .dark[data-monokai-home] [data-app-content-shell]::after {
+  .dark[data-monokai-home] [data-sidebar="inset"]::before,
+  .dark[data-monokai-home] [data-sidebar="inset"]::after {
     mask-size: 100% 100%;
   }
 
@@ -1664,8 +1685,8 @@
 }
 
 @media (width > 767px) {
-  .dark[data-monokai-home] [data-app-content-shell]::before,
-  .dark[data-monokai-home] [data-app-content-shell]::after {
+  .dark[data-monokai-home] [data-sidebar="inset"]::before,
+  .dark[data-monokai-home] [data-sidebar="inset"]::after {
     display: none;
   }
 }
@@ -2100,7 +2121,11 @@
                             * deliberately sub-AA comment tier */
   --sh-keyword: var(--bb-monokai-code-keyword); /* language machinery — 6.02:1 */
   --sh-string: var(--bb-monokai-code-string); /* literal text — 11.95:1 */
-  --sh-class: var(--bb-monokai-code-type); /* compile-time structure — 10.62:1 */
+  /* sugar-high's class token is numbers and capitalised names (`3`,
+   * `RETRY_LIMIT`), which the diff and code themes paint as constants, so it
+   * takes constant purple. Type names (`Theme`) go purple too; sugar-high
+   * cannot tell them apart. */
+  --sh-class: var(--bb-monokai-code-constant);
   --sh-entity: var(--bb-monokai-code-entity); /* callables — 10.91:1 */
   --sh-jsxliterals: var(--bb-monokai-code-keyword); /* JSX tags are machinery, same as keywords */
   /* The pre inherits the prose `leading-relaxed` strut from the thread
@@ -2552,6 +2577,20 @@
   .dark [data-testid="mobile-panel-tab-viewport"] [data-tab-pill] > [data-tab-pill-close] {
     translate: 4px 0;
     color: var(--foreground);
+  }
+
+  /* The close glyph's button is 36px; an invisible ::after takes its target
+   * to 44px, as the toast dismiss does, without growing the chip. bb's 36px
+   * viewport clips both axes, so it clips only sideways, where the next
+   * chips wait, and lets the target reach into the pill above and below. */
+  .dark [data-testid="mobile-panel-tab-viewport"] {
+    overflow: clip visible;
+  }
+
+  .dark [data-testid="mobile-panel-tab-viewport"] [data-tab-pill] > [data-tab-pill-close]::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - 44px) / 2));
   }
 
   .dark [data-testid="mobile-panel-tab-pager"] > div:first-child > [data-tab-pill] {
@@ -3011,7 +3050,8 @@ diffs-container {
   }
 }
 
-/* Archive confirmations follow the single-row card: dismiss, title, Undo.
+/* Archive confirmations follow the single-row card: title, Undo, dismiss.
+ * The dismiss stays trailing, where every other toast keeps it.
  * The content script tags the native toast; React keeps every handler. */
 .dark [data-sonner-toast].bb-app-toast[data-monokai-archive-toast] > div {
   padding: 12px 16px;
@@ -3052,7 +3092,6 @@ diffs-container {
 }
 
 .dark [data-sonner-toast].bb-app-toast[data-monokai-archive-toast] button[aria-label="Dismiss notification"] {
-  order: -1;
   width: 20px;
   height: 20px;
   background: var(--secondary);
@@ -3217,10 +3256,10 @@ diffs-container {
 }
 
 /* T3's quote rule is a 2px edge at 35% of the text color. The ladder's 30%
- * faint tier is the nearest role. Quoted text keeps the body color. */
+ * decorative tier is the nearest role. Quoted text keeps the body color. */
 .dark [data-message-column].group\/message [data-markdown-preview] blockquote:not([data-bb-plugin-root] *),
 .dark .bb-markdown-prose blockquote {
-  border-inline-start: 2px solid var(--subtle-foreground);
+  border-inline-start: 2px solid var(--bb-monokai-faint);
   padding-inline-start: calc(var(--agent-md-rem) * 0.8);
   color: inherit;
   font-style: normal;
