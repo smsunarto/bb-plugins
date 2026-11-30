@@ -18,7 +18,7 @@
  * be asleep, and must not hold this thread's read up.
  */
 import { Effect } from "effect";
-import type { ThreadChange } from "../core/change.ts";
+import { isDefaultBranch, type ThreadChange } from "../core/change.ts";
 import type { ChangeKey, Repo } from "../core/ids.ts";
 import { parseChangeKey } from "../core/review.ts";
 import { rememberedStatus, threadStatus, type ThreadStatus } from "../core/status.ts";
@@ -49,11 +49,31 @@ export function createRemembered(deps: {
   /** When each thread with no checkout was last resolved. */
   const lookedAt = new Map<string, number>();
 
+  /**
+   * Whether a GitHub Change is its repository's own default branch, which no
+   * thread's pull request is: a pull request from it, such as `main` into a
+   * release branch, is never a thread's work. The default is a checkout's
+   * target, or `main` or `master` when no checkout of the repository has one.
+   */
+  function ownDefault(parsed: Extract<ReturnType<typeof parseChangeKey>, { kind: "gh" }>) {
+    const { repo, headOwner, branch } = parsed;
+    if (headOwner.toLowerCase() !== repo.owner.toLowerCase()) return false;
+    const same = (other: Repo) =>
+      other.owner.toLowerCase() === repo.owner.toLowerCase() &&
+      other.name.toLowerCase() === repo.name.toLowerCase();
+    for (const { hostId, path } of store.checkouts()) {
+      const workspace = store.local(hostId, path).read?.value;
+      if (workspace?.github && workspace.target && same(workspace.github.repo))
+        return isDefaultBranch(workspace, branch);
+    }
+    return branch === "main" || branch === "master";
+  }
+
   /** The thread's remembered GitHub Change, noting that the thread shows it. */
   function last(threadId: string) {
     const remembered = store.lastChange(threadId);
     const parsed = remembered ? parseChangeKey(remembered.key) : null;
-    if (!remembered || parsed?.kind !== "gh") return null;
+    if (!remembered || parsed?.kind !== "gh" || ownDefault(parsed)) return null;
     if (remembered.inferred) {
       const { repo, branch } = parsed;
       const branchId = identity(repo, branch);
@@ -81,9 +101,11 @@ export function createRemembered(deps: {
       repo &&
       parsed?.kind === "gh" &&
       identity(repo, recorded.branchName) === identity(parsed.repo, parsed.branch);
-    const key = repo
+    const found = repo
       ? store.knownBranchChange(repo, recorded.branchName, sameBranch ? prior?.key : undefined)
       : null;
+    const known = found ? parseChangeKey(found) : null;
+    const key = known?.kind === "gh" && ownDefault(known) ? null : found;
     if (!key) {
       if (store.forgetInference(threadId)) deps.announce([threadId]);
       return;

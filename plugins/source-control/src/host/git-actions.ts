@@ -13,6 +13,7 @@ import type { VcsAction, VcsResult } from "../core/change.ts";
 import { readCheckout, unchanged, type Checkout } from "./checkout.ts";
 import { CommandFailedError, runBut, runGit, runGitCommand } from "./cli.ts";
 import { countCommits, readGitDetails, readGitStatus, type GitDetails } from "./git-workspace.ts";
+import { refuseDefault, remoteDefaultBranch, trackOwnName } from "./own-name.ts";
 import { parseWorkspace } from "./parse.ts";
 
 const DONE: VcsResult = { status: "done" };
@@ -243,13 +244,23 @@ async function publish(
   }
 }
 
+/** Before an agent publishes the branch: its upstream names its own branch, and it is not the default. */
+async function track(before: Checkout, signal: AbortSignal): Promise<VcsResult> {
+  const remote = (await readGitDetails(before, signal)).pushRemote;
+  if (!remote || !before.branch)
+    throw new CommandFailedError("This branch has no configured push remote.");
+  refuseDefault(before.branch, remote, await remoteDefaultBranch(before.path, remote, signal));
+  const changed = await trackOwnName(before.path, [before.branch], remote, signal);
+  return changed.length > 0 ? DONE : UP_TO_DATE;
+}
+
 async function push(
   action: Extract<VcsAction, { kind: "push" }>,
   before: Checkout,
   signal: AbortSignal,
 ): Promise<VcsResult> {
   const cwd = before.path;
-  let details = await readGitDetails(before, signal);
+  const details = await readGitDetails(before, signal);
   const remote = details.pushRemote;
   if (!remote || !before.head || !before.branch)
     throw new CommandFailedError("This branch has no commit or configured push remote.");
@@ -258,10 +269,11 @@ async function push(
       "The push remote differs from this branch's upstream. Choose a matching upstream before pushing here.",
     );
   }
+  // Published only under its own name, never as the remote's default branch.
+  refuseDefault(before.branch, remote, await remoteDefaultBranch(cwd, remote, signal));
   await fetchRemote(cwd, remote, signal);
   await unchanged(before, signal);
-  details = await readGitDetails(before, signal);
-  const destination = details.configuredTracking?.name ?? details.tracking?.name ?? before.branch;
+  const destination = before.branch;
   const ref = `refs/heads/${destination}`;
   const expected = await remoteTip(cwd, remote, ref, signal);
   if (expected === before.head) return UP_TO_DATE;
@@ -294,14 +306,16 @@ async function push(
   }
   await unchanged(before, signal);
   await publish(cwd, remote, ref, before.head, expected, signal);
-  // Git updates a configured remote-tracking ref on push. Configure the first
-  // upstream only after publication, never replacing an existing upstream.
-  const configured = await runGit(
+  // Git updates a configured remote-tracking ref on push. The upstream is set
+  // only after publication: a first one, or one naming another branch, which
+  // is where this branch was cut from and would send the next push there.
+  const upstream = await runGit(
     cwd,
     ["for-each-ref", "--format=%(refname)%00%(upstream)", `refs/heads/${before.branch}`],
     signal,
   );
-  if (configured.split("\n").some((line) => line === `refs/heads/${before.branch}\0`)) {
+  const own = `refs/remotes/${remote}/${destination}`;
+  if (!upstream.split("\n").some((line) => line === `refs/heads/${before.branch}\0${own}`)) {
     await runGit(
       cwd,
       ["branch", `--set-upstream-to=${remote}/${destination}`, before.branch],
@@ -544,6 +558,8 @@ export async function runGitWrite(
   switch (action.kind) {
     case "push":
       return push(action, before, signal);
+    case "track":
+      return track(before, signal);
     case "pull":
       return rebase(action, before, signal);
     case "land":

@@ -86,7 +86,7 @@ function branchOf(branch: ButBranch, remote: string | undefined, counts: [number
  * push remote, older versions as `refs/remotes/<remote>/<name>`; without
  * either, it is `origin`'s default branch.
  */
-async function targetRef(cwd: string, signal: AbortSignal): Promise<string> {
+export async function targetRef(cwd: string, signal: AbortSignal): Promise<string> {
   const settings =
     (await optionalGit(
       cwd,

@@ -171,19 +171,28 @@ test("push publishes only the checked-out branch and sets its first upstream", a
   expect(ref(main, "HEAD")).toBe(base);
 });
 
-test("a differently named upstream is the remote and the push destination; a triangular push is refused", async () => {
-  git(isolated, "push", "--quiet", "-u", "origin", `${name}:review-feature`);
-  const next = await commit(isolated, "third.txt", "third\n", "feat: third");
-  // A pull request's head is the name on the remote, not the local one.
-  expect(await branch()).toMatchObject({
-    remote: { ref: "origin/review-feature", name: "review-feature" },
-    status: "ahead",
-    ahead: 1,
-  });
-  expect(await push()).toEqual({ status: "done" });
-  expect(ref(remote, "review-feature")).toBe(next);
-  expect(git(remote, "for-each-ref", "--format=%(refname)", `refs/heads/${name}`).trim()).toBe("");
+const upstreamOf = (path = isolated) =>
+  git(path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}").trim();
 
+test("an upstream naming another branch is never the remote: the push publishes the local name and tracks it (BBP-198)", async () => {
+  git(isolated, "push", "--quiet", "-u", "origin", `${name}:review-feature`);
+  const published = ref(remote, "review-feature");
+  const next = await commit(isolated, "third.txt", "third\n", "feat: third");
+  expect(await branch()).toMatchObject({ remote: null, status: "unpushed", push: "push" });
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, `refs/heads/${name}`)).toBe(next);
+  expect(ref(remote, "review-feature")).toBe(published);
+  expect(ref(remote, "main")).toBe(base);
+  expect(upstreamOf()).toBe(`origin/${name}`);
+  expect(await branch()).toMatchObject({
+    remote: { ref: `origin/${name}`, name },
+    status: "pushed",
+  });
+});
+
+test("a triangular push, upstream on one remote and push remote another, is refused", async () => {
+  await push();
+  await commit(isolated, "third.txt", "third\n", "feat: third");
   const fork = join(scratch, "fork.git");
   git(main, "init", "--bare", "--quiet", fork);
   git(main, "remote", "add", "fork", fork);
@@ -204,6 +213,43 @@ test("a branch cut from the default branch with its upstream set is unpushed, an
     remote: { ref: `origin/${name}`, name },
     status: "pushed",
   });
+  // The next push, bb's or anyone's `git push`, follows the branch's own name.
+  expect(upstreamOf()).toBe(`origin/${name}`);
+});
+
+test("a branch cut from main, with main moved on, still never moves main", async () => {
+  git(isolated, "branch", "--quiet", "--set-upstream-to=origin/main", name);
+  const other = join(scratch, "other");
+  git(scratch, "clone", "--quiet", remote, other);
+  const moved = await commit(other, "other.txt", "other\n", "feat: other");
+  git(other, "push", "--quiet", "origin", "main");
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, "main")).toBe(moved);
+  expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
+});
+
+test("a fork's branch cut from upstream/main pushes to its own push remote, origin (BBP-198)", async () => {
+  const upstream = join(scratch, "upstream.git");
+  git(main, "init", "--bare", "--quiet", "--initial-branch=main", upstream);
+  git(main, "remote", "add", "upstream", upstream);
+  git(main, "push", "--quiet", "upstream", "main");
+  git(main, "fetch", "--quiet", "upstream");
+  git(main, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main");
+  git(isolated, "branch", "--quiet", "--set-upstream-to=upstream/main", name);
+  expect(await branch()).toMatchObject({ remote: null, status: "unpushed", push: "push" });
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
+  expect(git(upstream, "for-each-ref", "--format=%(refname)").trim()).toBe("refs/heads/main");
+  expect(ref(upstream, "main")).toBe(base);
+  expect(upstreamOf()).toBe(`origin/${name}`);
+});
+
+test("the remote's default branch is never pushed", async () => {
+  await commit(main, "local.txt", "local\n", "feat: on main");
+  await expect(
+    runGitWrite(main, { kind: "push", branch: "main", force: false, acceptedLoss: [] }, signal),
+  ).rejects.toThrow("default branch");
+  expect(ref(remote, "main")).toBe(base);
 });
 
 test("a force push asks about the upstream commits it would delete, then publishes the read tip", async () => {

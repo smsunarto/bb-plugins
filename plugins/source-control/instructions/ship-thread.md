@@ -4,6 +4,8 @@ This came from the Ship it button on this thread's Source Control card. The card
 
 {{state}}
 
+Publish the branch only to the remote branch of its own name, even when its upstream names another branch, such as the `main` it was cut from.
+
 The click also asks you to settle the thread once the work has merged:
 
 - Settle only after the work has merged (its pull request merged or its commits landed on the default branch), nothing of this session's is uncommitted or unpushed, and no follow-up work is open.

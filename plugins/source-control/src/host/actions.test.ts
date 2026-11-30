@@ -141,6 +141,40 @@ test("Push fetches, then asks about every upstream commit it would delete that t
   ]);
 });
 
+test("Push first points every branch it publishes at its own name, and never publishes the default branch (BBP-198)", async () => {
+  const both = [sha["scott/top@remote"]!, sha["scott/bottom@remote"]!];
+  const push = { kind: "push", branch: "scott/top", force: true, acceptedLoss: both } as const;
+  const config = (key: string) => git(repository, "config", "--get", key).trim();
+  // Cut from origin/main: `but push` would follow these upstreams onto main.
+  for (const branch of ["scott/top", "scott/bottom"]) {
+    git(repository, "config", `branch.${branch}.remote`, "origin");
+    git(repository, "config", `branch.${branch}.merge`, "refs/heads/main");
+  }
+  cleanup.push(async () => {
+    for (const branch of ["scott/top", "scott/bottom"])
+      git(repository, "config", "--remove-section", `branch.${branch}`);
+  });
+  const target = (name: string) => ({
+    ...CHECK_CLEAN,
+    baseBranch: { name: `origin/${name}`, remoteName: "origin", currentSha: sha["scott/top"] },
+  });
+  // scott/bottom goes along under scott/top; as origin's default it is never pushed.
+  let calls = await script({ "pull --check": target("scott/bottom"), status: statusWith(1) });
+  await expect(runButWrite(repository, push, signal)).rejects.toThrow("default branch");
+  expect(await calls()).not.toContain("push scott/top --with-force --json");
+  expect(config("branch.scott/top.merge")).toBe("refs/heads/main");
+
+  calls = await script({
+    "pull --check": target("main"),
+    status: statusWith(1),
+    "push scott/top --with-force": "{}",
+  });
+  expect(await runButWrite(repository, push, signal)).toEqual({ status: "done" });
+  expect((await calls()).at(-1)).toBe("push scott/top --with-force --json");
+  expect(config("branch.scott/top.merge")).toBe("refs/heads/scott/top");
+  expect(config("branch.scott/bottom.merge")).toBe("refs/heads/scott/bottom");
+});
+
 const update = (accepted: ActionRisk | null = null) => ({ kind: "pull", accepted }) as const;
 
 test("the workspace pull goes straight through when nothing would conflict", async () => {

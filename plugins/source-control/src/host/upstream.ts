@@ -56,9 +56,9 @@ export async function compareWithRemotes(
 }
 
 /**
- * Each branch's remote-tracking ref, as GitButler picks it: the upstream git
- * has configured for the branch, else the branch on the project's push
- * remote. A branch with neither, or whose ref does not exist, is left out:
+ * Each branch's remote-tracking ref: the upstream git has configured for
+ * the branch when it has the branch's own name, else the branch on the
+ * project's push remote. A branch with neither, or whose ref does not exist, is left out:
  * guessing a remote could compare against the wrong one and hide its commits.
  */
 export async function trackingRefs(
@@ -87,17 +87,12 @@ export async function trackingRefs(
       return [ref, upstream] as const;
     }),
   );
-  // Asked only when an upstream names another branch, as a branch cut from the target has.
-  const renamed = names.some((name) => {
-    const configured = upstreamOf.get(`refs/heads/${name}`) ?? "";
-    return configured.startsWith("refs/remotes/") && remoteName(configured) !== name;
-  });
-  const defaults = renamed ? await remoteDefaults(cwd, signal) : new Set<string>();
   const wanted = new Map<string, string>();
   for (const name of names) {
-    let configured = upstreamOf.get(`refs/heads/${name}`) ?? "";
-    if (isBaseUpstream(name, configured, defaults)) configured = "";
-    const ref = configured || (pushRemote ? `refs/remotes/${pushRemote}/${name}` : "");
+    const configured = upstreamOf.get(`refs/heads/${name}`) ?? "";
+    // An upstream naming another branch is where the branch was cut from, never its remote.
+    const own = configured.startsWith("refs/remotes/") && remoteName(configured) === name;
+    const ref = (own ? configured : "") || (pushRemote ? `refs/remotes/${pushRemote}/${name}` : "");
     if (ref.startsWith("refs/remotes/")) wanted.set(name, ref);
   }
   if (wanted.size === 0) return tracking;
@@ -111,40 +106,9 @@ export async function trackingRefs(
 }
 
 /** The branch name `refs/remotes/<remote>/<name>` names on its remote. */
-export function remoteName(ref: string): string {
+function remoteName(ref: string): string {
   const rest = ref.slice("refs/remotes/".length);
   return rest.slice(rest.indexOf("/") + 1);
-}
-
-/**
- * Whether a branch's configured upstream is the base it was cut from rather
- * than its own remote: a remote's default branch under another name.
- * `git switch -c fix origin/main` records `origin/main` as the upstream of
- * `fix`, yet `fix` was never pushed, its pull request's head is `fix`, and
- * pushing it must never move `main`. `defaults` holds the full refs the
- * remotes' `HEAD`s point at.
- */
-export function isBaseUpstream(
-  branch: string,
-  upstream: string | null,
-  defaults: ReadonlySet<string>,
-): boolean {
-  return (
-    !!upstream &&
-    upstream.startsWith("refs/remotes/") &&
-    defaults.has(upstream) &&
-    remoteName(upstream) !== branch
-  );
-}
-
-/** The full refs every remote's `HEAD` points at: each remote's default branch, as last fetched. */
-export async function remoteDefaults(cwd: string, signal: AbortSignal): Promise<Set<string>> {
-  const output = await runGit(
-    cwd,
-    ["for-each-ref", "--format=%(symref)", "refs/remotes/*/HEAD"],
-    signal,
-  ).catch(() => "");
-  return new Set(output.split("\n").filter((ref) => ref.startsWith("refs/remotes/")));
 }
 
 /**
@@ -152,7 +116,10 @@ export async function remoteDefaults(cwd: string, signal: AbortSignal): Promise<
  * remote, else `origin`. `but` 0.23 records its target as `refs/heads/<name>`,
  * which names no remote, so `origin` stands in for it there.
  */
-async function projectPushRemote(cwd: string, signal: AbortSignal): Promise<string | undefined> {
+export async function projectPushRemote(
+  cwd: string,
+  signal: AbortSignal,
+): Promise<string | undefined> {
   const settings = await runGit(
     cwd,
     [

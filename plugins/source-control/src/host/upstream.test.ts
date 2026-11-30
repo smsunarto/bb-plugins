@@ -167,7 +167,7 @@ test("a push deletes the new upstream commits of the branch and every branch bel
   expect(upstreamLoss([top, copies])).toEqual(["a".repeat(40)]);
 });
 
-test("an upstream that is a remote's default branch under another name is the branch's base, not its remote", async () => {
+test("an upstream naming another branch is never the branch's remote (BBP-198)", async () => {
   git(repository, "update-ref", "refs/remotes/origin/main", "main");
   git(repository, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   git(repository, "branch", "scott/cut", "main");

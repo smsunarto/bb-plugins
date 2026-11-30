@@ -22,7 +22,7 @@ import { execGh } from "../forge/exec-gh.ts";
 import type { Exec } from "../forge/github.ts";
 import { REPLY, replyTool } from "./batches.ts";
 import { createAsk, type Ask } from "./ask.ts";
-import { createPublish, type Publish } from "./publish.ts";
+import { createPublish, createTrackOwnName, type Publish } from "./publish.ts";
 import { createFixChecks, type FixChecks } from "./fix-checks.ts";
 import { createCheckoutChat } from "./checkout-chat.ts";
 import { createForgeSites, MERGE_DEADLINE_MS, type HostForge } from "./forge-sites.ts";
@@ -325,8 +325,18 @@ function registerRpc(
       ...askHandlers(ask),
       ...publishHandlers(
         publish,
-        createShipGroup({ bb, detail: changes.review.detail }),
-        createShipThread({ bb, read: changes.read, readAt: changes.checkoutWork.read }),
+        createShipGroup({
+          bb,
+          detail: changes.review.detail,
+          match: publish.match,
+          track: publish.track,
+        }),
+        createShipThread({
+          bb,
+          read: changes.read,
+          readAt: changes.checkoutWork.read,
+          track: publish.track,
+        }),
       ),
       ...moved.handlers,
     },
@@ -677,7 +687,15 @@ export function createSourceControl(deps: SourceControlDeps) {
       guides,
       ask,
       moved,
-      createPublish({ bb, store }),
+      createPublish({
+        bb,
+        store,
+        track: createTrackOwnName({
+          store,
+          host: checkoutCalls(host),
+          actionDeadlineMs: deps.actionDeadlineMs ?? ACTION_DEADLINE_MS,
+        }),
+      }),
       createFixChecks({ bb, store, sites, worktreeHost }),
       createCheckoutChat({ bb, store }),
       createCheckoutReads({

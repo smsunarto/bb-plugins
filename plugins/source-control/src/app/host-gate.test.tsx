@@ -18,12 +18,14 @@ const SAMPLES: { [K in VcsAction["kind"]]: Extract<VcsAction, { kind: K }> } = {
   rename: { kind: "rename", branch: "scott/a", name: "scott/b" },
   delete: { kind: "delete", branch: "scott/a", accepted: null },
   commit: { kind: "commit", branch: "scott/a", message: "m", paths: ["a.ts"] },
+  track: { kind: "track", branch: "scott/a" },
 };
 
 test("every write the host runs is behind the gate", () => {
   const kinds = vcsActionSchema.options.map((option) => option.shape.kind.value);
   expect(kinds.toSorted()).toEqual(Object.keys(SAMPLES).toSorted());
-  for (const kind of kinds) expect(HOST_BOUND).toHaveProperty(kind);
+  // `track` runs only inside Create PR and Ship it, which the gate covers.
+  for (const kind of kinds) if (kind !== "track") expect(HOST_BOUND).toHaveProperty(kind);
   expect(HOST_BOUND).toHaveProperty("createPullRequest");
   expect(offlineReason("studio-mac")).toBe(
     "studio-mac is offline. Pull, commit, push, land, rename, delete and Create PR need it.",
