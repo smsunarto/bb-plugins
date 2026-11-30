@@ -39,6 +39,16 @@ export type Fallback = {
   archived: boolean;
   wokeAt: number | null;
   createdAt: number;
+  /**
+   * For a fallback opened from an idle agy quota turn, that turn's
+   * `turn/completed` seq: the thread reads as failed until it runs again.
+   * Null for an errored thread, and once the hold is released.
+   */
+  heldSeq: number | null;
+  /** The thread `updatedAt` the last release check read events for. */
+  heldCheckedAt: number | null;
+  /** The thread ran again: it no longer reads as failed, and the row waits to close. */
+  holdReleased: boolean;
 };
 
 /** The fixed instructions a thread's session holds, as `configure` rendered them. */
@@ -81,6 +91,9 @@ type FallbackRecord = {
   archived: number;
   woke_at: number | null;
   created_at: number;
+  held_seq: number | null;
+  held_checked_at: number | null;
+  hold_released: number;
 };
 
 export function toCrewRole(row: CrewRoleRecord): CrewRole | null {
@@ -117,6 +130,9 @@ function toFallback(row: FallbackRecord): Fallback | null {
     archived: row.archived === 1,
     wokeAt: row.woke_at,
     createdAt: row.created_at,
+    heldSeq: row.held_seq,
+    heldCheckedAt: row.held_checked_at,
+    holdReleased: row.hold_released === 1,
   };
 }
 
@@ -381,12 +397,17 @@ export function fallbacksAndServedTables(db: Database) {
     },
     fallback: getFallback,
     /** Record a fallback once; false when the failed thread already has one. */
-    openFallback(fallback: Omit<Fallback, "newThreadId" | "archived" | "wokeAt">): boolean {
+    openFallback(
+      fallback: Omit<
+        Fallback,
+        "newThreadId" | "archived" | "wokeAt" | "heldCheckedAt" | "holdReleased"
+      >,
+    ): boolean {
       const result = db
         .prepare(
           `INSERT INTO fallbacks (failed_thread_id, captain_id, task_id, task_key, role,
-             from_rung, from_label, to_rung, to_label, base_branch, skipped, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (failed_thread_id) DO NOTHING`,
+             from_rung, from_label, to_rung, to_label, base_branch, skipped, created_at, held_seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (failed_thread_id) DO NOTHING`,
         )
         .run(
           fallback.failedThreadId,
@@ -401,8 +422,85 @@ export function fallbacksAndServedTables(db: Database) {
           fallback.baseBranch,
           JSON.stringify(fallback.skipped),
           fallback.createdAt,
+          fallback.heldSeq,
         );
       return result.changes > 0;
+    },
+    /** Fallbacks among these threads that hold their thread, or were released and wait to close. */
+    heldFallbacks(threadIds: readonly string[]): Fallback[] {
+      if (threadIds.length === 0) return [];
+      return db
+        .prepare<string[], FallbackRecord>(
+          `SELECT * FROM fallbacks WHERE held_seq IS NOT NULL
+             AND failed_thread_id IN (${threadIds.map(() => "?").join(", ")})`,
+        )
+        .all(...threadIds)
+        .flatMap((row) => toFallback(row) ?? []);
+    },
+    /**
+     * The thread ran again: it no longer reads as failed. A restart's row
+     * drops its hold; a blocked row keeps `held_seq` until it can close.
+     */
+    releaseFallbackHold(threadId: string): void {
+      db.prepare(
+        `UPDATE fallbacks SET hold_released = 1,
+           held_seq = CASE WHEN to_rung IS NULL THEN held_seq ELSE NULL END
+         WHERE failed_thread_id = ? AND held_seq IS NOT NULL AND hold_released = 0`,
+      ).run(threadId);
+    },
+    /**
+     * Close a released blocked fallback whose wake was sent, so a later quota
+     * turn is judged afresh: the closed `held_seq`, or null when it stays.
+     */
+    closeReleasedFallback(threadId: string): number | null {
+      const row = db
+        .prepare<[string], { held_seq: number }>(
+          `DELETE FROM fallbacks WHERE failed_thread_id = ? AND held_seq IS NOT NULL
+             AND hold_released = 1 AND to_rung IS NULL AND woke_at IS NOT NULL
+           RETURNING held_seq`,
+        )
+        .get(threadId);
+      return row?.held_seq ?? null;
+    },
+    setFallbackHoldChecked(threadId: string, updatedAt: number): void {
+      db.prepare("UPDATE fallbacks SET held_checked_at = ? WHERE failed_thread_id = ?").run(
+        updatedAt,
+        threadId,
+      );
+    },
+    /** The `updatedAt` an idle agy crew thread was last judged not a quota turn at. */
+    agyJudgedAt(threadId: string): number | null {
+      return (
+        db
+          .prepare<[string], { seen_updated_at: number }>(
+            "SELECT seen_updated_at FROM agy_idle_judged WHERE thread_id = ?",
+          )
+          .get(threadId)?.seen_updated_at ?? null
+      );
+    },
+    /** The highest turn seq a closed fallback answered: turns at or below it are never judged again. */
+    agyFloorSeq(threadId: string): number | null {
+      return (
+        db
+          .prepare<[string], { floor_seq: number | null }>(
+            "SELECT floor_seq FROM agy_idle_judged WHERE thread_id = ?",
+          )
+          .get(threadId)?.floor_seq ?? null
+      );
+    },
+    /** Raise the floor after a close, and let the next pass judge the thread again. */
+    setAgyFloorSeq(threadId: string, seq: number): void {
+      db.prepare(
+        `INSERT INTO agy_idle_judged (thread_id, seen_updated_at, floor_seq) VALUES (?, -1, ?)
+         ON CONFLICT (thread_id) DO UPDATE SET seen_updated_at = -1,
+           floor_seq = MAX(COALESCE(floor_seq, excluded.floor_seq), excluded.floor_seq)`,
+      ).run(threadId, seq);
+    },
+    setAgyJudgedAt(threadId: string, updatedAt: number): void {
+      db.prepare(
+        `INSERT INTO agy_idle_judged (thread_id, seen_updated_at) VALUES (?, ?)
+         ON CONFLICT (thread_id) DO UPDATE SET seen_updated_at = excluded.seen_updated_at`,
+      ).run(threadId, updatedAt);
     },
     /** A Captain's fallbacks whose wake has not been sent, oldest first. */
     openFallbacks(captainId: string): Fallback[] {

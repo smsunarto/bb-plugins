@@ -227,6 +227,7 @@ function defaultProviders(): FakeProvider[] {
     { id: "claude-code", available: true, permissionModes: all },
     { id: "codex", available: true, permissionModes: all },
     { id: "acp-antigravity", available: true, permissionModes: ["accept-edits", "full"] },
+    { id: "antigravity", available: true, permissionModes: all },
   ];
 }
 
@@ -235,6 +236,7 @@ function defaultProviderCatalog(): FakeProviderCatalogEntry[] {
     { id: "claude-code", enabled: true, pluginEnabled: true, pluginName: "Claude Code provider" },
     { id: "codex", enabled: true, pluginEnabled: true, pluginName: "Codex provider" },
     { id: "acp-antigravity", enabled: true, pluginEnabled: true, pluginName: "Antigravity (ACP)" },
+    { id: "antigravity", enabled: true, pluginEnabled: true, pluginName: "Antigravity" },
   ];
 }
 
@@ -526,7 +528,10 @@ function createFakeHostState(options: FakeOptions, root: string) {
   /** bb's provider-retry decision per thread; absent reads as no decision. */
   const retryDecisions = new Map<string, unknown>();
   /** Thread events per thread, oldest first, as `threads.events.list` serves them. */
-  const events = new Map<string, { type: string; createdAt: number; data: unknown }[]>();
+  const events = new Map<
+    string,
+    { type: string; createdAt: number; data: unknown; scope?: { kind: string; turnId?: string } }[]
+  >();
   /** Rendered timelines per thread, as `threads.timeline` serves them. */
   const timelines = new Map<
     string,
@@ -548,6 +553,10 @@ function createFakeHostState(options: FakeOptions, root: string) {
   const timelineHold: { gate: Promise<void> | null; onCall?: () => void } = { gate: null };
   /** Threads whose archive fails. */
   const archiveFails = new Set<string>();
+  /** Threads whose `threads.events.list` rejects. */
+  const eventsFail = new Set<string>();
+  /** Threads whose `threads.events.list` never answers, until its signal aborts. */
+  const eventsHang = new Set<string>();
   const threads = new Map<string, Thread>();
   /** `providers.models` calls, and how many of the next ones fail. */
   const providerModels = { calls: 0, fails: 0 };
@@ -646,6 +655,8 @@ function createFakeHostState(options: FakeOptions, root: string) {
     pool,
     retryDecisions,
     events,
+    eventsFail,
+    eventsHang,
     timelines,
     timelineCalls,
     timelineHold,
@@ -1346,17 +1357,31 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         threadId,
         types,
         order,
+        limit,
+        signal,
       }: {
         threadId: string;
         types?: readonly string[];
         order?: "asc" | "desc";
+        limit?: string;
+        signal?: AbortSignal;
       }) => {
+        if (state.eventsFail.has(threadId)) throw new Error(`events of ${threadId} failed`);
+        if (state.eventsHang.has(threadId)) {
+          await new Promise((_, reject) => {
+            signal?.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+          });
+        }
         const rows = (state.events.get(threadId) ?? [])
-          .filter((event) => types === undefined || types.includes(event.type))
           .map((event, index) =>
-            Object.assign({ id: `evt_${index}`, threadId, seq: index }, event),
-          );
-        return (order === "desc" ? rows.reverse() : rows) as never;
+            Object.assign(
+              { id: `evt_${index}`, threadId, seq: index, scope: { kind: "thread" } },
+              event,
+            ),
+          )
+          .filter((event) => types === undefined || types.includes(event.type));
+        const ordered = order === "desc" ? rows.reverse() : rows;
+        return (limit === undefined ? ordered : ordered.slice(0, Number(limit))) as never;
       },
     } as never,
     timeline: async ({
@@ -1583,6 +1608,8 @@ export async function captainHost(options: FakeOptions = {}) {
     pool: state.pool,
     retryDecisions: state.retryDecisions,
     events: state.events,
+    eventsFail: state.eventsFail,
+    eventsHang: state.eventsHang,
     timelines: state.timelines,
     timelineCalls: state.timelineCalls,
     timelineHold: state.timelineHold,

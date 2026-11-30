@@ -209,7 +209,7 @@ function askRow(ask: Ask): StatusRow {
 export function crewState(member: CrewThread, now: number): RowState {
   const { thread, crewRole } = member;
   if (thread.hasPendingInteraction) return "blocked";
-  if (thread.status === "error") return "failed";
+  if (thread.status === "error" || member.held) return "failed";
   if (member.rows[0]?.lastNotifyingComment?.delivery.state === "undeliverable")
     return "undeliverable";
   if (thread.status !== "idle") return "working";
@@ -257,7 +257,9 @@ function threadRow(
       break;
     }
     case "failed":
-      parts.push("errored");
+      parts.push(
+        thread.status === "error" ? "errored" : "quota reached; rate-limit fallback took it",
+      );
       break;
     case "undeliverable":
       parts.push(

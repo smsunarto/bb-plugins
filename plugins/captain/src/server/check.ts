@@ -13,6 +13,7 @@ import {
 } from "./crew.ts";
 import { mapLimit, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
+import type { Fallback } from "./store.ts";
 import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
@@ -192,7 +193,11 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       bb.events.on("thread.failed", nudge);
       bb.events.on("experimental_thread.parentChanged", nudge);
       // A thread that runs again can take the notice bb refused it.
-      bb.events.on("thread.active", ({ thread }) => rearm(thread.id));
+      bb.events.on("thread.active", ({ thread }) => {
+        rearm(thread.id);
+        // A thread a fallback held as failed is running again.
+        deps.store.releaseFallbackHold(thread.id);
+      });
       bb.background.service("check", {
         async start(signal) {
           while (!signal.aborted) {
@@ -266,6 +271,95 @@ async function readPassSnapshot(
   }
 }
 
+/** Per-read cap and concurrency of the hold checks. */
+export const HOLD_READ_DEADLINE_MS = 3_000;
+const HOLD_READ_CONCURRENCY = 4;
+/** Cap on all of a pass's hold checks, well inside `CAPTAIN_DEADLINE_MS`; the rest wait a pass. */
+export const HOLD_READS_BUDGET_MS = 5_000;
+
+/**
+ * Close a released blocked fallback whose wake was sent: its row and wake
+ * notice go, and the turns it answered are never judged again, so only a
+ * later quota turn opens a fallback and wakes afresh.
+ */
+function closeHold(deps: Pick<CheckDeps, "store">, threadId: string): void {
+  const closedSeq = deps.store.closeReleasedFallback(threadId);
+  if (closedSeq === null) return;
+  deps.store.forgetNotice(NOTICE.fallbackWake(threadId));
+  deps.store.setAgyFloorSeq(threadId, closedSeq);
+}
+
+/**
+ * Keep fallback holds in step with what each held thread did. One that runs
+ * again, seen running or with a `turn/started` after the held turn, is
+ * released and reads as crew again. A released blocked row closes once a
+ * later `turn/completed` exists and its Blocked wake was sent. A mark-read,
+ * pin or rename moves `updatedAt` but starts no turn, so nothing changes;
+ * events are read only after `updatedAt` moved since the last check. A read
+ * that fails, runs out its deadline, or falls outside the pass's budget
+ * leaves that row as it was until the next pass, and never costs the rest.
+ */
+async function releaseFallbackHolds(
+  deps: CheckDeps,
+  threads: readonly ListedThread[],
+  signal: AbortSignal,
+  options?: FallbackOptions,
+): Promise<void> {
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const toRead: { thread: ListedThread; fallback: Fallback; heldSeq: number }[] = [];
+  for (const fallback of deps.store.heldFallbacks([...byId.keys()])) {
+    const thread = byId.get(fallback.failedThreadId);
+    if (thread === undefined || fallback.heldSeq === null) continue;
+    if (thread.status !== "idle") {
+      deps.store.releaseFallbackHold(thread.id);
+      continue;
+    }
+    // A released row needs a read only to close, and it closes only once its wake was sent.
+    if (fallback.holdReleased && fallback.wokeAt === null) continue;
+    if (fallback.heldCheckedAt === thread.updatedAt) continue;
+    toRead.push({ thread, fallback, heldSeq: fallback.heldSeq });
+  }
+  if (toRead.length === 0) return;
+  const budget = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(options?.holdReadsBudgetMs ?? HOLD_READS_BUDGET_MS),
+  ]);
+  await mapLimit(
+    toRead,
+    HOLD_READ_CONCURRENCY,
+    async ({ thread, fallback, heldSeq }) => {
+      try {
+        const events = await withDeadline(
+          (sig) =>
+            deps.bb.sdk.threads.events.list({
+              threadId: thread.id,
+              types: ["turn/started", "turn/completed"],
+              order: "desc",
+              limit: "2",
+              signal: sig,
+            }),
+          options?.holdReadDeadlineMs ?? HOLD_READ_DEADLINE_MS,
+          budget,
+        );
+        signal.throwIfAborted();
+        const later = events.filter((event) => event.seq > heldSeq);
+        if (later.length > 0) deps.store.releaseFallbackHold(thread.id);
+        if (later.some((event) => event.type === "turn/completed") && fallback.wokeAt !== null) {
+          closeHold(deps, thread.id);
+        } else {
+          deps.store.setFallbackHoldChecked(thread.id, thread.updatedAt);
+        }
+      } catch (error) {
+        if (signal.aborted) throw error;
+        deps.bb.log.warn(
+          `fallback hold on ${thread.id} not checked, next pass retries: ${(error as Error).message}`,
+        );
+      }
+    },
+    budget,
+  );
+}
+
 function collectStalls(
   deps: CheckDeps,
   threads: readonly ListedThread[],
@@ -306,6 +400,8 @@ async function checkCaptain(
   signal.throwIfAborted();
   // Before any Tasks read, so a Tasks outage does not hold back the notice.
   await sendInstructionChanges(deps, captain, threads, now, refusals, signal);
+  signal.throwIfAborted();
+  await releaseFallbackHolds(deps, threads, signal, fallbackOptions);
   signal.throwIfAborted();
   for (const thread of threads) {
     if (thread.status !== "error") continue;
