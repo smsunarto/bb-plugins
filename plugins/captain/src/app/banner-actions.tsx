@@ -136,6 +136,15 @@ function threadComposer(threadId: string, layout: SplitLayout): Element | null {
   return composers.length === 1 ? (composers[0] ?? null) : null;
 }
 
+/** The one pending wait for a form to render; a newer jump replaces it. */
+let formPoll: number | undefined;
+
+/** Stop waiting for a form, so a stale jump cannot take focus later. */
+export function stopFormPoll(): void {
+  window.clearTimeout(formPoll);
+  formPoll = undefined;
+}
+
 /**
  * Open a thread beside the Captain (bb focuses the pane when the thread is
  * already open there) and focus its pending form once the pane renders it.
@@ -147,15 +156,17 @@ export function openThreadForm(
   navigate: Pick<Navigate, "toThread">,
   layout: () => SplitLayout,
 ): void {
+  stopFormPoll();
   navigate.toThread(threadId, { split: true });
   let waited = 0;
   const look = () => {
+    formPoll = undefined;
     const composer = threadComposer(threadId, layout());
     if (composer !== null && focusPendingForm(composer, selector)) return;
     waited += FORM_POLL_MS;
-    if (waited < FORM_WAIT_MS) window.setTimeout(look, FORM_POLL_MS);
+    if (waited < FORM_WAIT_MS) formPoll = window.setTimeout(look, FORM_POLL_MS);
   };
-  window.setTimeout(look, FORM_POLL_MS);
+  formPoll = window.setTimeout(look, FORM_POLL_MS);
 }
 
 /** The window's split layout as bb last reported it: one per window, read after a navigation. */
@@ -450,6 +461,7 @@ export function useReopen(
   captainId: string,
   browser: BrowserSessionRef | null,
   tell: (message: string) => void,
+  fail: (message: string) => void,
 ): (() => void) | undefined {
   const mutation = useRpcMutation({ contract: captainContract, method: "reopenBrowser" });
   const sent = useRef(new Set<string>());
@@ -461,7 +473,7 @@ export function useReopen(
       () => tell("Asked the crew thread to open a new browser session."),
       (error: unknown) => {
         sent.current.delete(browser.sessionId);
-        tell((error as Error).message);
+        fail((error as Error).message);
       },
     );
   };

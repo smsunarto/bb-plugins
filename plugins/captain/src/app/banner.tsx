@@ -91,8 +91,15 @@ const NO_INPUT = {};
 const NO_UNAVAILABLE: readonly string[] = [];
 /** Matches Tailwind `max-sm` (< 640 px) or touch-primary devices where tall asks cannot expand tasks inline. */
 const PHONE_BANNER_QUERY = "(max-width: 639px), (pointer: coarse)";
-type ItemUi = { key: string | null; other: string | null; error: string | null; planOpen: boolean };
-const CLOSED_UI = { other: null, error: null, planOpen: false };
+type ItemUi = {
+  key: string | null;
+  other: string | null;
+  error: string | null;
+  /** A neutral note on a direct action's outcome, such as a sent reopen request. */
+  note: string | null;
+  planOpen: boolean;
+};
+const CLOSED_UI = { other: null, error: null, note: null, planOpen: false };
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
 const NO_ITEMS: QueueItem[] = [];
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
@@ -582,7 +589,7 @@ function useAskCardModel({
     panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB }),
   );
   const sending = item !== undefined && isSending(item);
-  const { other, error, planOpen, patchUi } = useItemUi(item?.key ?? null);
+  const { other, error, note, planOpen, patchUi } = useItemUi(item?.key ?? null);
   const setOther = (value: string | null) => patchUi({ other: value });
   const { answer, later, skip, fail, pending } = useItemCommands(
     captainId,
@@ -641,6 +648,7 @@ function useAskCardModel({
     sending,
     other,
     error,
+    note,
     planOpen,
     setOther,
     onOpenPlan: () => patchUi({ planOpen: true }),
@@ -679,12 +687,13 @@ function useDirectContext(
   captainId: string,
   item: QueueItem | undefined,
   root: HTMLElement | null,
-  patchUi: (patch: { error: string }) => void,
+  patchUi: (patch: { error?: string | null; note?: string | null }) => void,
 ) {
-  const tell = (message: string) => patchUi({ error: message });
+  const tell = (message: string) => patchUi({ note: message, error: null });
+  const fail = (message: string) => patchUi({ error: message, note: null });
   const browser = itemBrowser(item);
   const session = useSessionState(browser);
-  const reopen = useReopen(captainId, browser, tell);
+  const reopen = useReopen(captainId, browser, tell, fail);
   const layout = useSplitLayoutReader();
   return {
     captainId,
@@ -1122,6 +1131,10 @@ function QueueAskFooter({
         <Alert variant="destructive" role="none" className="col-start-2 min-w-0">
           <AlertDescription className="break-words">{model.error}</AlertDescription>
         </Alert>
+      ) : model.note ? (
+        <Alert role="none" className="col-start-2 min-w-0">
+          <AlertDescription className="break-words">{model.note}</AlertDescription>
+        </Alert>
       ) : null}
     </>
   );
@@ -1201,7 +1214,7 @@ const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
 const ANSWERS_WRAP = "min-w-0 flex-wrap";
 
 /** A direct action's own row: on a phone, and in a pane too narrow for it beside the answers. */
-const DIRECT_OWN_ROW = "max-sm:col-span-full @max-xl:basis-full @max-xl:justify-center";
+const DIRECT_OWN_ROW = "max-sm:col-span-full sm:@max-3xl:basis-full sm:@max-3xl:justify-center";
 
 /** A button's React key: a direct action's label can equal an answer's. */
 function actionKey(action: Action): string {
@@ -1234,7 +1247,14 @@ function AnswerChoices({
       ? `${ANSWERS_BASE} ${ANSWERS_WRAP} max-sm:contents`
       : `${ANSWERS_BASE} ${ANSWERS_WRAP} ${ANSWERS_MOBILE_GRID}`;
   return (
-    <div data-captain-answers="" className={layoutClass}>
+    <div
+      data-captain-answers=""
+      className={cn(
+        layoutClass,
+        // In a narrow pane the direct action takes its own row, the answers wrap below.
+        directCount > 0 && "sm:@max-3xl:basis-full",
+      )}
+    >
       {actions.map((action, index) => (
         <ActionButton
           key={actionKey(action)}
@@ -1391,7 +1411,15 @@ function AnswerRow({
       ? "sm:flex-wrap sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1"
       : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
   return (
-    <div data-captain-answer-row="" className={cn(ANSWER_ROW, rowLayout)}>
+    <div
+      data-captain-answer-row=""
+      className={cn(
+        ANSWER_ROW,
+        rowLayout,
+        // In a narrow pane the direct action's row spans the card; Later and Other wrap below.
+        actions.some((action) => action.direct) && "sm:@max-3xl:flex-wrap",
+      )}
+    >
       <AnswerChoices
         kind={kind}
         actions={actions}
@@ -1929,8 +1957,9 @@ function actionButtonClass(
       // The theme insets every focus outline (`.dark :focus-visible`); on a white
       // button that hides it, so this one sits outside.
       "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
-    // A link's button shrinks with its pane rather than pushing the answers out.
-    action.host !== undefined && "max-w-full min-w-0",
+    // A link's button is capped beside the answers, so a long host never pushes
+    // them out; in a narrow pane it takes its own row instead.
+    action.host !== undefined && "max-w-full min-w-0 @3xl:max-w-80 @3xl:shrink-0",
     className,
   );
 }

@@ -10,7 +10,7 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
-import { directActions, openLink } from "./banner-actions.tsx";
+import { directActions, openLink, stopFormPoll } from "./banner-actions.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
@@ -18,6 +18,7 @@ const banner = app.composerCustomizations.find((each) => each.id === "needs-you"
 Element.prototype.scrollIntoView ??= () => undefined;
 
 afterEach(() => {
+  stopFormPoll();
   cleanup();
   vi.restoreAllMocks();
   window.localStorage.clear();
