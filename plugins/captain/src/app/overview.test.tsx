@@ -11,12 +11,16 @@ import {
   type DriveFileItem,
 } from "../contract/rpc.ts";
 import type { RoutineView } from "../contract/routines.ts";
+import { resetDraftCache } from "./other-drafts.ts";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const tab = app.tabs.find((each) => each.id === "overview")!;
 const useVisible = tab.useVisible as (props: { threadId: string; environment: null }) => boolean;
 
-beforeEach(() => window.localStorage.clear());
+beforeEach(() => {
+  window.localStorage.clear();
+  resetDraftCache();
+});
 afterEach(cleanup);
 
 const CAPTAIN = "thr_captain";
@@ -797,4 +801,37 @@ test("Unsnooze all brings every snoozed item back", async () => {
       { captainId: CAPTAIN, key: "ask:a2", action: "later", until: null },
     ]),
   );
+});
+
+test("the banner's Other… draft shows in the Overview's Other…, live", async () => {
+  const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
+  const bar = renderSlot(banner as never, {} as never, {
+    experimental_rpcContract: captainContract,
+    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
+    experimental_panel: { openTab: () => true },
+    rpc: {
+      captains: () => ({ ids: [CAPTAIN] }),
+      asks: () => ({ items: [decision] }),
+      crew: () => ({ items: [] }),
+      notes: () => ({ items: [] }),
+      activeTasks: () => ({ tasks: [], crewError: null, unavailable: [], owners: "ready" }),
+    } as never,
+  });
+  await bar.findByTestId("captain-needs-you");
+  act(() => within(bar.container).getByRole("button", { name: "Other…" }).click());
+  fireEvent.change(within(bar.container).getByRole("textbox", { name: "Your answer" }), {
+    target: { value: "Redis, but" },
+  });
+  const slot = answering({ asks: () => [decision], resolveAsk: () => undefined });
+  fireEvent.click(await slot.findByRole("button", { name: /Pick the cache backend/u }));
+  const answer = await slot.findByTestId("captain-overview-answer");
+  // A draft opens Other… in place, on the banner's words.
+  const box = within(answer).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
+  expect(box.value).toBe("Redis, but");
+  fireEvent.change(box, { target: { value: "Redis, but shared" } });
+  expect(
+    (within(bar.container).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement).value,
+  ).toBe("Redis, but shared");
+  fireEvent.keyDown(box, { key: "Escape" });
+  await closeOpenAsk();
 });

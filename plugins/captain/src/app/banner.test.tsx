@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { QueueItem } from "../contract/queue.ts";
@@ -20,6 +20,7 @@ import {
 } from "../contract/ship.ts";
 import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { useNow } from "./banner.tsx";
+import { resetDraftCache } from "./other-drafts.ts";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 
@@ -41,6 +42,7 @@ afterEach(() => {
   window.sessionStorage.clear();
   clearSessionNotes();
   window.localStorage.clear();
+  resetDraftCache();
 });
 
 const CAPTAIN = "thr_captain";
@@ -2478,4 +2480,78 @@ test("Pick a time… snoozes until the local date and time typed", async () => {
       { captainId: CAPTAIN, key: "ask:a1", action: "later", until: next.getTime() },
     ]),
   );
+});
+
+describe("Other… drafts", () => {
+  test("a half-typed answer survives a remount and a reload, and goes once sent", async () => {
+    const first = render(CAPTAIN, [decision]);
+    await first.slot.findByTestId("captain-needs-you");
+    act(() => first.slot.getByRole("button", { name: "Other…" }).click());
+    fireEvent.change(first.slot.getByRole("textbox", { name: "Your answer" }), {
+      target: { value: "Valkey, if" },
+    });
+    cleanup();
+    // A reload: nothing kept in memory, only what localStorage holds.
+    resetDraftCache();
+    const second = render(CAPTAIN, [decision]);
+    await second.slot.findByTestId("captain-needs-you");
+    const other = second.slot.getByRole("button", { name: "Other…" });
+    expect(other.hasAttribute("data-captain-other-draft")).toBe(true);
+    act(() => other.click());
+    const box = second.slot.getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
+    expect(box.value).toBe("Valkey, if");
+    fireEvent.change(box, { target: { value: "Valkey, if it is free" } });
+    fireEvent.submit(box.closest("form")!);
+    await waitFor(() =>
+      expect(second.of("resolveAsk").map((call) => call.input)).toEqual([
+        { askId: "a1", answer: "Valkey, if it is free" },
+      ]),
+    );
+    await waitFor(() =>
+      expect(Object.keys(window.localStorage).some((key) => key.includes("other-draft"))).toBe(
+        false,
+      ),
+    );
+  });
+
+  test("Alt-click and Shift-click put an option in Other… instead of sending it", async () => {
+    const { slot, of } = render(CAPTAIN, [decision]);
+    await slot.findByTestId("captain-needs-you");
+    const sqlite = slot.getByRole("button", { name: /SQLite/u });
+    expect(sqlite.getAttribute("title")).toContain("Alt- or Shift-click");
+    fireEvent.click(sqlite, { altKey: true });
+    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
+    expect(box.value).toBe("SQLite ");
+    expect(document.activeElement).toBe(box);
+    expect(box.selectionStart).toBe("SQLite ".length);
+    fireEvent.keyDown(box, { key: "Escape" });
+    fireEvent.click(slot.getByRole("button", { name: /Redis/u }), { shiftKey: true });
+    expect((slot.getByRole("textbox", { name: "Your answer" }) as HTMLInputElement).value).toBe(
+      "Redis ",
+    );
+    expect(of("resolveAsk")).toEqual([]);
+  });
+
+  test("on a ship ask Shift-click prefills Hold, never Ship, and typed words never ship", async () => {
+    const ship = { ...decision, askKind: "ship" as const, options: ["Ship", "Hold"] };
+    const { slot, of } = render(CAPTAIN, [ship]);
+    await slot.findByTestId("captain-needs-you");
+    expect(
+      slot.getByRole("button", { name: "Ship Recommended" }).getAttribute("title"),
+    ).not.toContain("Shift-click");
+    fireEvent.click(slot.getByRole("button", { name: "Don’t ship" }), { shiftKey: true });
+    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
+    expect(box.value).toBe("Hold ");
+    fireEvent.change(box, { target: { value: "Ship" } });
+    fireEvent.submit(box.closest("form")!);
+    await slot.findByText(/Ship only with the Ship button/u);
+    expect(of("resolveAsk")).toEqual([]);
+    fireEvent.change(box, { target: { value: "Hold until CI is green" } });
+    fireEvent.submit(box.closest("form")!);
+    await waitFor(() =>
+      expect(of("resolveAsk").map((call) => call.input)).toEqual([
+        { askId: "a1", answer: "Hold until CI is green" },
+      ]),
+    );
+  });
 });

@@ -45,6 +45,7 @@ import {
   bannerIcon,
   bannerKind,
   itemActions,
+  typedAnswerProblem,
   useItemCommands,
   useNow,
 } from "./banner.tsx";
@@ -57,6 +58,7 @@ import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@bb-plugins/ui/utils";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
+import { useOtherDraft } from "./other-drafts.ts";
 import { SnoozedList } from "./snooze.tsx";
 import { TaskRow } from "./task-status.tsx";
 
@@ -436,8 +438,6 @@ function subscribeOpenAsks(listener: () => void): () => void {
   openListeners.add(listener);
   return () => openListeners.delete(listener);
 }
-/** An Other… answer being typed, per ask, so a remount keeps it. */
-const otherDrafts = new Map<string, string>();
 
 /**
  * The banner's answer controls on the Overview's 4px grid: an 8px inset around
@@ -510,11 +510,15 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
   const navigate = useBbNavigate();
   const sdk = useSdk();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const [other, setOtherState] = useState<string | null>(() => otherDrafts.get(item.key) ?? null);
+  // The draft is shared with the banner and kept across reloads; a draft
+  // reopens Other… here, so a remount keeps a half-typed answer in view.
+  const [draft, setDraft] = useOtherDraft(captainId, item.key);
+  const [editing, setEditing] = useState(() => draft !== null);
+  const other = editing ? (draft ?? "") : null;
+  /** Open Other… on `value`, or cancel it with null, which drops its draft. */
   const setOther = (value: string | null) => {
-    if (value === null) otherDrafts.delete(item.key);
-    else otherDrafts.set(item.key, value);
-    setOtherState(value);
+    setDraft(value);
+    setEditing(value !== null);
   };
   const [error, setError] = useState<string | null>(null);
   const { answer, later, fail, pending } = useItemCommands(captainId, item.key, root, setError);
@@ -547,11 +551,19 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
             root?.focus();
           }}
           onSubmit={(text) => {
+            const refused = typedAnswerProblem(item, text);
+            if (refused !== null) {
+              setError(refused);
+              return;
+            }
             root?.focus();
             // The form closes; its draft stays until the server takes the
             // answer, so a refused one reopens with what was typed.
-            setOtherState(null);
-            void answer(item.id, text).then((accepted) => accepted && otherDrafts.delete(item.key));
+            setEditing(false);
+            void answer(item.id, text).then((accepted) => {
+              if (accepted) setDraft(null);
+              return accepted;
+            });
           }}
         />
       ) : null}
@@ -571,6 +583,7 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
             index={index}
             shortcuts={false}
             className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
+            onPrefill={(text) => setOther(text)}
           />
         ))}
         {item.kind === "ask" && item.askKind !== "ship" && !sending && other === null ? (
@@ -579,9 +592,13 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
             size="sm"
             variant="ghost"
             className={cn(TAP, "text-muted-foreground")}
-            onClick={() => setOther(otherDrafts.get(item.key) ?? "")}
+            aria-description={draft === null ? undefined : "Your draft answer is kept"}
+            onClick={() => setOther(draft ?? "")}
           >
             Other…
+            {draft === null ? null : (
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
+            )}
           </Button>
         ) : null}
         {item.kind !== "note" && !sending ? (

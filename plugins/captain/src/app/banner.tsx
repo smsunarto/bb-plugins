@@ -87,6 +87,7 @@ export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "@bb-plugins/ui/utils";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { ShipAskBody } from "./ship-ask.tsx";
+import { prefillText, useOtherDraft } from "./other-drafts.ts";
 import { revealSnoozed, SnoozeMenu, useDefer } from "./snooze.tsx";
 import { activeWorkTasks } from "./task-status.tsx";
 
@@ -94,15 +95,16 @@ const NO_INPUT = {};
 const NO_UNAVAILABLE: readonly string[] = [];
 /** Matches Tailwind `max-sm` (< 640 px) or touch-primary devices where tall asks cannot expand tasks inline. */
 const PHONE_BANNER_QUERY = "(max-width: 639px), (pointer: coarse)";
+/** `editing`: Other… is open here; its text is the item's shared draft (see other-drafts.ts). */
 type ItemUi = {
   key: string | null;
-  other: string | null;
+  editing: boolean;
   error: string | null;
   /** A neutral note on a direct action's outcome, such as a sent reopen request. */
   note: string | null;
   planOpen: boolean;
 };
-const CLOSED_UI = { other: null, error: null, note: null, planOpen: false };
+const CLOSED_UI = { editing: false, error: null, note: null, planOpen: false };
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
 const NO_ITEMS: QueueItem[] = [];
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
@@ -152,6 +154,11 @@ export type Action = {
   icon?: string;
   /** Shown but not clickable, such as a request already sent. */
   disabled?: boolean;
+  /**
+   * An answer Alt- or Shift-click puts in Other… instead of sending, so the
+   * user can add a caveat; absent where a click must stay the only way, as on Ship.
+   */
+  prefill?: string;
 };
 
 type ActiveTasksRead = {
@@ -604,8 +611,14 @@ function useAskCardModel({
     panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB }),
   );
   const sending = item !== undefined && isSending(item);
-  const { other, error, note, planOpen, patchUi } = useItemUi(item?.key ?? null);
-  const setOther = (value: string | null) => patchUi({ other: value });
+  const { editing, error, note, planOpen, patchUi } = useItemUi(item?.key ?? null);
+  const [draft, setDraft] = useOtherDraft(captainId, item?.key ?? null);
+  const other = editing ? (draft ?? "") : null;
+  /** Open Other… on `value`, or cancel it with null, which drops its draft. */
+  const setOther = (value: string | null) => {
+    setDraft(value);
+    patchUi({ editing: value !== null });
+  };
   const { answer, later, skip, fail, pending } = useItemCommands(
     captainId,
     item?.key ?? null,
@@ -662,10 +675,17 @@ function useAskCardModel({
     onToggleTasks,
     sending,
     other,
+    draft,
     error,
     note,
+    setError: (value: string | null) => patchUi({ error: value }),
     planOpen,
     setOther,
+    /** The server took the typed answer: close Other… and drop its draft. */
+    sent: () => {
+      setDraft(null);
+      patchUi({ editing: false });
+    },
     onOpenPlan: () => patchUi({ planOpen: true }),
     answer,
     later,
@@ -1161,10 +1181,15 @@ function QueueAskFooter({
               model.setOther(null);
             }}
             onSubmit={(text) => {
+              const refused = typedAnswerProblem(item, text);
+              if (refused !== null) {
+                model.setError(refused);
+                return;
+              }
               void model.answer(item.id, text).then((accepted) => {
                 if (accepted) {
                   recordAnswer(item.id, text);
-                  model.setOther(null);
+                  model.sent();
                 }
                 return accepted;
               });
@@ -1178,7 +1203,8 @@ function QueueAskFooter({
           actions={model.actions}
           pending={model.pending}
           later={model.later}
-          openOther={() => model.setOther("")}
+          openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
+          hasDraft={model.draft !== null}
           focusOther={model.focusOther}
           plan={planControl}
         />
@@ -1285,12 +1311,14 @@ function AnswerChoices({
   plan,
   singleInlineRow,
   compactShipRow,
+  onPrefill,
 }: {
   kind: BannerKind;
   actions: Action[];
   plan: { id: string; open: boolean; toggle: () => void } | null;
   singleInlineRow: boolean;
   compactShipRow: boolean;
+  onPrefill: (text: string) => void;
 }) {
   if (actions.length === 0 && !plan) return null;
   const directCount = actions.filter((each) => each.direct).length;
@@ -1317,6 +1345,7 @@ function AnswerChoices({
           action={action}
           index={action.direct ? index : index - directCount}
           bannerKind={kind}
+          onPrefill={onPrefill}
           className={
             action.direct
               ? DIRECT_OWN_ROW
@@ -1352,6 +1381,7 @@ function AnswerChoices({
 
 function SecondaryActions({
   showOther,
+  hasDraft,
   singleInlineRow,
   compactShipRow,
   later,
@@ -1359,6 +1389,8 @@ function SecondaryActions({
   focusOther,
 }: {
   showOther: boolean;
+  /** Other… holds a typed answer, from here or the Overview. */
+  hasDraft: boolean;
   singleInlineRow: boolean;
   compactShipRow: boolean;
   later: (until?: number) => void;
@@ -1410,6 +1442,8 @@ function SecondaryActions({
           variant="ghost"
           tone="muted"
           aria-label="Other…"
+          aria-description={hasDraft ? "Your draft answer is kept" : undefined}
+          data-captain-other-draft={hasDraft ? "" : undefined}
           className={cn(
             TAP,
             surface.bannerHover,
@@ -1431,6 +1465,9 @@ function SecondaryActions({
             <path d="M13 21h8m.174-14.188a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
           </svg>
           <span>Other…</span>
+          {hasDraft ? (
+            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
+          ) : null}
         </CompactButton>
       ) : null}
     </div>
@@ -1444,6 +1481,7 @@ function AnswerRow({
   pending,
   later,
   openOther,
+  hasDraft,
   focusOther,
   plan,
 }: {
@@ -1452,7 +1490,9 @@ function AnswerRow({
   actions: Action[];
   pending: boolean;
   later: (until?: number) => void;
-  openOther: () => void;
+  /** Open Other…, on `prefill` when an option was Alt- or Shift-clicked. */
+  openOther: (prefill?: string) => void;
+  hasDraft: boolean;
   focusOther: (node: HTMLButtonElement | null) => void;
   plan: { id: string; open: boolean; toggle: () => void } | null;
 }) {
@@ -1487,13 +1527,15 @@ function AnswerRow({
         plan={plan}
         singleInlineRow={singleInlineRow}
         compactShipRow={compactShipRow}
+        onPrefill={openOther}
       />
       <SecondaryActions
         showOther={showOther}
+        hasDraft={hasDraft}
         singleInlineRow={singleInlineRow}
         compactShipRow={compactShipRow}
         later={later}
-        openOther={openOther}
+        openOther={() => openOther()}
         focusOther={focusOther}
       />
     </div>
@@ -2038,6 +2080,7 @@ export function ActionButton({
   shortcuts = true,
   bannerKind,
   className,
+  onPrefill,
 }: {
   action: Action;
   index: number;
@@ -2046,8 +2089,15 @@ export function ActionButton({
   bannerKind?: BannerKind;
   /** The caller's spacing, such as the Overview's grid; the banner keeps its own. */
   className?: string;
+  /** Alt- or Shift-click on an action with a `prefill` opens Other… on it instead. */
+  onPrefill?: (text: string) => void;
 }) {
   const Control = bannerKind ? CompactButton : Button;
+  const prefill = onPrefill === undefined ? undefined : action.prefill;
+  const tooltip =
+    action.tooltip === undefined || prefill === undefined
+      ? action.tooltip
+      : `${action.tooltip} · Alt- or Shift-click to add a note first`;
   return (
     <Control
       type="button"
@@ -2055,10 +2105,20 @@ export function ActionButton({
       variant={action.primary ? "default" : "outline"}
       className={actionButtonClass(action, bannerKind, className)}
       aria-keyshortcuts={shortcuts ? actionShortcut(action, index) : undefined}
-      {...(bannerKind && action.tooltip !== undefined ? { title: action.tooltip } : {})}
-      {...(action.host === undefined ? {} : { "aria-description": `Opens ${action.host}` })}
+      {...(bannerKind && tooltip !== undefined ? { title: tooltip } : {})}
+      {...(action.host !== undefined
+        ? { "aria-description": `Opens ${action.host}` }
+        : prefill !== undefined
+          ? { "aria-description": "Alt- or Shift-click to add a note before sending" }
+          : {})}
       disabled={action.disabled}
-      onClick={action.run}
+      onClick={(event) => {
+        if (prefill !== undefined && (event.altKey || event.shiftKey)) {
+          onPrefill?.(prefillText(prefill));
+          return;
+        }
+        action.run();
+      }}
     >
       <DirectIcon name={action.icon} />
       {action.recommended ? (
@@ -2337,6 +2397,7 @@ function askActions(
         primary: index === 0 && !leads,
         recommended: index === 0,
         tooltip: `Don’t ship — keep open without shipping${keyHint}`,
+        prefill: option,
       };
     }
     return {
@@ -2346,6 +2407,7 @@ function askActions(
       // A Captain lists its recommendation first.
       recommended: index === 0,
       tooltip: `${option}${keyHint}`,
+      prefill: option,
     };
   });
 }
@@ -2472,7 +2534,19 @@ export function OtherAnswer({
 
 /** The answer box opens on request, so it takes focus as it mounts. */
 function focusOnMount(node: HTMLInputElement | null): void {
-  node?.focus();
+  if (node === null) return;
+  node.focus();
+  // A prefilled or restored draft continues where it ends.
+  node.setSelectionRange(node.value.length, node.value.length);
+}
+
+/**
+ * Why a typed answer cannot go, or null: words on a ship ask never ship, so
+ * typing the Ship answer itself is refused; Ship is its button's alone.
+ */
+export function typedAnswerProblem(item: QueueItem, text: string): string | null {
+  if (item.kind !== "ask" || item.askKind !== "ship" || !isShipApproval(text.trim())) return null;
+  return "Ship only with the Ship button; a typed answer holds the change";
 }
 
 /** The clock for ages and Later: a coarse tick while visible, plus a wake when the next Later ends. */
