@@ -11,6 +11,7 @@ import antigravityUsage from "./fixtures/antigravity-usage.json";
 import liveAntigravity from "./fixtures/antigravity-usage-live.json";
 import exhaustedAntigravity from "./fixtures/antigravity-usage-weekly-exhausted.json";
 import livePool from "./fixtures/pool-accounts.json";
+import { codexPool, RESET_T } from "./fixtures/codex-pool.ts";
 
 const NOW = Date.parse("2026-10-01T05:00:00Z");
 const NO_FAMILIES = { fable: null, sonnet: null, opus: null, haiku: null, other: null };
@@ -61,11 +62,15 @@ async function menuBar(snapshot: MenuSnapshot, at: number) {
 }
 
 /** The live pool and agy readings recorded 2026-11-29, identities redacted. */
-async function liveSnapshot(agy: unknown = liveAntigravity, pool: unknown = livePool) {
+async function liveSnapshot(
+  agy: unknown = liveAntigravity,
+  pool: unknown = livePool,
+  readAt = Date.parse("2026-11-29T23:33:00Z"),
+) {
   const state = createMenuState(new AbortController().signal, () => {});
   state.setSource({
     kind: "pool",
-    providers: poolProviders(accountListSchema.parse(pool)),
+    providers: poolProviders(accountListSchema.parse(pool), readAt),
     extras: () => async () => NO_EXTRAS,
   });
   state.setAntigravity(
@@ -145,14 +150,15 @@ test.skipIf(process.platform !== "darwin")(
   "once the used-up weekly resets, the item shows the smallest scope again",
   async () => {
     // Gemini weekly resets 2026-12-03T07:01:47Z; the Claude/GPT session reset has passed too.
+    // Gemini's session is disabled, so it is no candidate until agy reports it again.
     const texts = await menuBar(
       await liveSnapshot(exhaustedAntigravity),
       Date.parse("2026-12-03T08:00:00Z"),
     );
     expect(texts.find((text) => text.id === "antigravity")).toEqual({
       id: "antigravity",
-      title: "24%",
-      tooltip: "Antigravity · Antigravity CLI\nGemini session 24% left",
+      title: "100%",
+      tooltip: "Antigravity · Antigravity CLI\nClaude/GPT session 100% left",
       exhausted: false,
     });
   },
@@ -198,22 +204,94 @@ test.skipIf(process.platform !== "darwin")(
   120_000,
 );
 
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+/** The Codex item as the helper draws it at `at`, for codex-2 read at `readAt`. */
+async function codexItem(options: Parameters<typeof codexPool>[0], at: number, readAt: number) {
+  const texts = await menuBar(await liveSnapshot(liveAntigravity, codexPool(options), readAt), at);
+  return texts.find((text) => text.id === "codex");
+}
+const codexText = (title: string, line: string, exhausted: boolean) => ({
+  id: "codex",
+  title,
+  tooltip: `Codex · codex2@example.com\n${line}`,
+  exhausted,
+});
+
 test.skipIf(process.platform !== "darwin")(
-  "the pool's exhausted status shows used up before the weekly reads 0%, as menuBarShown says",
+  "the pool's exhausted status names its one refused window, or none, and lapses at the next reset",
   async () => {
-    // Review repro: session 60% left, weekly 0.5% left, the pool reports codex-2 exhausted.
-    const pool = structuredClone(livePool);
-    const account = pool.find((account) => account.id === "codex-2")!;
-    account.inFlight = 1;
-    account.status = "exhausted";
-    account.limitWindows[0]!.utilization = 0.4;
-    account.limitWindows[1]!.utilization = 0.995;
-    const texts = await menuBar(await liveSnapshot(liveAntigravity, pool), LIVE_AT);
-    expect(texts.find((text) => text.id === "codex")).toEqual({
-      id: "codex",
+    // Review repro: session 40% used (resets T+3h), weekly 99.5% used (resets T), read at T-1m.
+    const repro = (sessionStatus: "allowed" | "rejected", weeklyStatus: "rejected" | null) => ({
+      session: { used: 0.4, resetAt: RESET_T + 3 * HOUR, status: sessionStatus },
+      weekly: { used: 0.995, resetAt: RESET_T, status: weeklyStatus },
+    });
+    const read = RESET_T - 60_000;
+    expect(await codexItem(repro("allowed", "rejected"), RESET_T - 1_000, read)).toEqual(
+      codexText("0%", "Codex weekly limit reached, resets in 1m", true),
+    );
+    // bb main refuses both windows at once, and a status with no refused window names none.
+    for (const [session, weekly] of [
+      ["rejected", "rejected"],
+      ["allowed", null],
+    ] as const) {
+      expect(await codexItem(repro(session, weekly), RESET_T - 1_000, read)).toEqual(
+        codexText("0%", "Codex account used up", true),
+      );
+      // After the weekly resets, the status from before it no longer marks the session.
+      expect(await codexItem(repro(session, weekly), RESET_T + 1_000, read)).toEqual(
+        codexText("60%", "Session 60% left", false),
+      );
+    }
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "the pool's restriction names the account-wide limit before refused windows, until its reset",
+  async () => {
+    // bb 0.50.1 sends spend control with allowed windows; bb main refuses both windows too.
+    for (const status of ["allowed", "rejected"] as const) {
+      const options = {
+        session: { used: 0.3, resetAt: RESET_T + HOUR, status },
+        weekly: { used: 0.5, resetAt: RESET_T + 6 * DAY, status },
+        restriction: { reason: "spend_control_reached", resetAt: RESET_T + DAY },
+      };
+      expect(await codexItem(options, RESET_T + 2 * HOUR, RESET_T)).toEqual(
+        codexText("0%", "Codex spend limit reached, resets in 22h", true),
+      );
+    }
+    // A workspace hard stop has no reset, so it holds through window resets until the next read.
+    const hardStop = {
+      session: { used: 0.1, resetAt: RESET_T + HOUR, status: "allowed" as const },
+      weekly: { used: 0.2, resetAt: RESET_T + 6 * DAY, status: "allowed" as const },
+      restriction: { reason: "workspace_member_credits_depleted", resetAt: null },
+    };
+    expect(await codexItem(hardStop, RESET_T + HOUR + 1_000, RESET_T)).toEqual(
+      codexText("0%", "Codex workspace credits used up", true),
+    );
+  },
+  120_000,
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "a disabled agy session at 0% doesn't stay used up after its weekly resets",
+  async () => {
+    const agy = structuredClone(exhaustedAntigravity);
+    agy.command.data.groups[0]!.buckets[1]!.remaining_fraction = 0;
+    const antigravity = async (at: number) =>
+      (await menuBar(await liveSnapshot(agy), at)).find((text) => text.id === "antigravity");
+    expect(await antigravity(EXHAUSTED_AT)).toMatchObject({
       title: "0%",
-      tooltip: "Codex · codex2@example.com\nCodex weekly limit reached, resets in 7d",
+      tooltip: expect.stringMatching(/\nAntigravity Gemini weekly limit reached, resets in /),
       exhausted: true,
+    });
+    expect(await antigravity(Date.parse("2026-12-03T08:00:00Z"))).toEqual({
+      id: "antigravity",
+      title: "100%",
+      tooltip: "Antigravity · Antigravity CLI\nClaude/GPT session 100% left",
+      exhausted: false,
     });
   },
   120_000,
