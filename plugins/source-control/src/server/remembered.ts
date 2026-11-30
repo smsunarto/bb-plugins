@@ -19,7 +19,7 @@
  */
 import { Effect } from "effect";
 import { isDefaultBranch, type ThreadChange } from "../core/change.ts";
-import type { ChangeKey, Repo } from "../core/ids.ts";
+import { sameRepo, type ChangeKey, type Repo } from "../core/ids.ts";
 import { parseChangeKey } from "../core/review.ts";
 import { rememberedStatus, threadStatus, type ThreadStatus } from "../core/status.ts";
 import type { ForgeHost } from "./forge-sites.ts";
@@ -58,9 +58,7 @@ export function createRemembered(deps: {
   function ownDefault(parsed: Extract<ReturnType<typeof parseChangeKey>, { kind: "gh" }>) {
     const { repo, headOwner, branch } = parsed;
     if (headOwner.toLowerCase() !== repo.owner.toLowerCase()) return false;
-    const same = (other: Repo) =>
-      other.owner.toLowerCase() === repo.owner.toLowerCase() &&
-      other.name.toLowerCase() === repo.name.toLowerCase();
+    const same = (other: Repo) => sameRepo(other, repo);
     for (const { hostId, path } of store.checkouts()) {
       const workspace = store.local(hostId, path).read?.value;
       if (workspace?.github && workspace.target && same(workspace.github.repo))

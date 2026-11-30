@@ -769,11 +769,6 @@ function filterShelves(shelves: readonly RepoShelf[], needle: string): readonly 
 }
 
 /**
- * `drawer`: the nav fills a phone drawer's sidebar column (useSidebarColumnFill) and scrolls its
- * own list, so the footer ends the column at the screen's edge instead of floating above the
- * home indicator's strip that bb Monokai pads the column's end with.
- */
-/**
  * The list's own scroll, and the bottom inset nothing below it keeps clear
  * when no sources footer does.
  */
@@ -788,6 +783,11 @@ function scrollAreaClass(phone: boolean, drawer: boolean, footer: boolean): stri
   );
 }
 
+/**
+ * `drawer`: the nav fills a phone drawer's sidebar column (useSidebarColumnFill) and scrolls its
+ * own list, so the footer ends the column at the screen's edge instead of floating above the
+ * home indicator's strip that bb Monokai pads the column's end with.
+ */
 export function ChangesList({
   subPath,
   variant,

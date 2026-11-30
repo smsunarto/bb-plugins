@@ -258,12 +258,15 @@ export default experimental_defineHostEntry({
       return oneAtATime(commonDir, async () => {
         // Nothing read before the write is handed out after it; `track` forgets only once it wrote.
         if (action.kind !== "track") forget();
-        // Read again inside the queue: a write queued before this one may have moved it.
-        // `track` writes only config, so the checkout as first read serves.
-        const current =
-          action.kind === "track" ? resolved : await resolveCheckout(path, readAs, signal);
-        if (current.state !== "checkout" || current.provider !== resolved.provider)
-          return { status: "conflict" as const, detail: "The checkout changed while waiting." };
+        // Any other write reads again inside the queue, since a write queued before it may have
+        // moved it. `track` writes only config, so the checkout as first read serves it.
+        let current = resolved;
+        if (action.kind !== "track") {
+          const again = await resolveCheckout(path, readAs, signal);
+          if (again.state !== "checkout" || again.provider !== resolved.provider)
+            return { status: "conflict" as const, detail: "The checkout changed while waiting." };
+          current = again;
+        }
         const result = await act(current.checkout, current.provider, action, expected, signal);
         // A question or a refusal wrote nothing, nor did a `track` with nothing to point;
         // anything else may have, a fetch before an up-to-date push included.

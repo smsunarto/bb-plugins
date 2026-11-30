@@ -6696,7 +6696,7 @@ test("Ship all refuses a branch no listed checkout has, and ships a pull request
     }),
   ).toMatchObject({
     ok: false,
-    message: expect.stringContaining("no checkout bb lists has this branch"),
+    message: expect.stringContaining("no checkout of this thread's has this branch"),
   });
   expect(world.messages?.["thread-a"] ?? []).toHaveLength(0);
   expect(
@@ -6711,13 +6711,10 @@ test("Ship all refuses a branch no listed checkout has, and ships a pull request
   expect(world.messages!["thread-a"]![0]).toContain("only to the remote branch of its own name");
 });
 
-test("Ship all tracks a pull request's branch in a listed checkout of its repository, even keyed under another owner (BBP-215)", async () => {
+test("Ship all tracks a pull request's branch where this thread's checkout has it, and ships one no checkout here has untracked (BBP-215)", async () => {
   const world = twoHosts();
   delete world.threads["thread-b"];
-  const { harness, hostCalls } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  // The checkout keys scott/route-gh under smsunarto; the card names its pull request under a fork's owner.
-  const forked = "gh:smsunarto/bb-plugins:someone-else:scott/route-gh";
+  world.pullRequests["scott/route-gh"] = [PR];
   const elsewhere = "gh:smsunarto/bb-plugins:smsunarto:scott/elsewhere";
   world.pullRequests["scott/elsewhere"] = [
     {
@@ -6727,18 +6724,39 @@ test("Ship all tracks a pull request's branch in a listed checkout of its reposi
       url: "https://github.com/smsunarto/bb-plugins/pull/501",
     },
   ];
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
   await harness.behavior.callRpc("changeDetail", { keys: [elsewhere], prNumber: 501 });
   world.hosts["host-a"]!.action = { status: "done" };
   expect(
     await harness.behavior.callRpc("shipGroup", {
       threadId: "thread-a",
       changes: [
-        { key: forked, revision: null },
+        { key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: null },
         { key: elsewhere, revision: null },
       ],
     }),
   ).toEqual({ ok: true });
-  // No listed checkout has scott/elsewhere: nothing there can follow a wrong upstream.
+  expect(tracked(hostCalls("vcsAction"))).toEqual([
+    { path: "/Users/scott/bb-plugins", branch: "scott/route-gh" },
+  ]);
+});
+
+test("Ship all never tracks another thread's checkout on the same host (BBP-215)", async () => {
+  const world = twoHosts();
+  delete world.threads["thread-b"];
+  // thread-c works in its own clone of the same branch, on the same host.
+  const other = "/Users/scott/bb-plugins-other";
+  world.threads["thread-c"] = { hostId: "host-a", path: other };
+  world.hosts["host-a"]!.checkouts = { [other]: workspace(other) };
+  const { harness, hostCalls } = await start(world);
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  world.hosts["host-a"]!.action = { status: "done" };
+  const changes = [{ key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: null }];
+  expect(await harness.behavior.callRpc("shipGroup", { threadId: "thread-a", changes })).toEqual({
+    ok: true,
+  });
   expect(tracked(hostCalls("vcsAction"))).toEqual([
     { path: "/Users/scott/bb-plugins", branch: "scott/route-gh" },
   ]);
@@ -6761,6 +6779,20 @@ test("Ship all tracks the branch only on the receiving thread's host: another ho
   expect(tracked(hostCalls("vcsAction"))).toEqual([
     { path: "/Users/scott/bb-plugins", branch: "scott/route-gh" },
   ]);
+  // A branch only another host has cannot be pushed from here: refused, nothing sent.
+  const sent = world.messages!["thread-a"]!.length;
+  world.hosts["host-b"]!.workspace = workspace("/home/scott/bb-plugins", {
+    checkedOut: "scott/b-only",
+    stacks: [{ key: "scott/b-only", branches: [branch({ name: "scott/b-only" })], assigned: [] }],
+  });
+  await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+  expect(
+    await harness.behavior.callRpc("shipGroup", {
+      threadId: "thread-a",
+      changes: [{ key: "gh:smsunarto/bb-plugins:smsunarto:scott/b-only", revision: null }],
+    }),
+  ).toMatchObject({ ok: false, message: expect.stringContaining("Ship it from the thread") });
+  expect(world.messages!["thread-a"]).toHaveLength(sent);
 });
 
 test("Ship it on the repository's default branch is sent: main publishes as main (BBP-198)", async () => {

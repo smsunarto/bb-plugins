@@ -63,6 +63,13 @@ export function githubRepo(url: string | null): Repo | null {
   return match ? { owner: match[1]!, name: match[2]! } : null;
 }
 
+/** Whether two names are the same GitHub repository, which GitHub matches without case. */
+export function sameRepo(a: Repo, b: Repo): boolean {
+  return (
+    a.owner.toLowerCase() === b.owner.toLowerCase() && a.name.toLowerCase() === b.name.toLowerCase()
+  );
+}
+
 /**
  * Where a checkout's branch lives on GitHub: the repository pull requests
  * target, and the owner whose copy holds the branch. A fork checkout names

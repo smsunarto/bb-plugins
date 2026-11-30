@@ -7,7 +7,7 @@
  * accept returns `confirm` and changes nothing; a refusal throws.
  */
 import type { ActionRisk, VcsAction, VcsResult } from "../core/change.ts";
-import { CommandFailedError, runBut, runButAction, runGit, runGitCommand } from "./cli.ts";
+import { CommandFailedError, runBut, runButAction, runGit } from "./cli.ts";
 import {
   checkedTarget,
   namedBranch,
@@ -16,17 +16,21 @@ import {
   uncommittedKinds,
   type ButBranch,
 } from "./parse.ts";
+import { findFork, hostParentOf, type ParentOf } from "./fork.ts";
+import { trackBranch } from "./git-actions.ts";
 import { trackOwnName } from "./own-name.ts";
-import { compareWithRemotes, projectPushRemote, upstreamLoss } from "./upstream.ts";
+import { compareWithRemotes, projectRemotes, upstreamLoss } from "./upstream.ts";
 
 const DONE: VcsResult = { status: "done" };
 const UP_TO_DATE: VcsResult = { status: "upToDate" };
 
 /** Runs one write in the GitButler workspace at `cwd`. */
+/** `parentOf` answers whether the project is a fork; the host asks GitHub. */
 export async function runButWrite(
   cwd: string,
   action: VcsAction,
   signal: AbortSignal,
+  parentOf: ParentOf = hostParentOf,
 ): Promise<VcsResult> {
   if (action.kind === "pull") return updateWorkspace(cwd, action.accepted, signal);
   if (action.kind === "delete") return deleteBranch(cwd, action, signal);
@@ -46,18 +50,14 @@ export async function runButWrite(
     return DONE;
   }
   if (action.kind === "track") {
-    // Config only, so no `but` id is named: a branch the workspace does not
-    // apply, such as its target `main`, is tracked like a plain git branch.
     const status = await runBut(cwd, ["status"], signal);
-    const exists = await runGitCommand(
-      cwd,
-      ["rev-parse", "--verify", "--quiet", `refs/heads/${action.branch}`],
-      signal,
-    );
-    if (exists.code !== 0)
-      throw new CommandFailedError(`${action.branch} is no longer in this checkout.`);
+    // A branch the workspace does not apply, such as its target, is plain config.
+    if (!stackOf(status, action.branch)) return trackBranch(cwd, action.branch, parentOf, signal);
     // The whole stack: a later `but push` of a branch above takes this one along.
-    const changed = await publishUnderOwnNames(cwd, status, action.branch, "stack", signal);
+    const changed = await publishUnderOwnNames(cwd, status, action.branch, "stack", {
+      parentOf,
+      signal,
+    });
     return changed.length > 0 ? DONE : UP_TO_DATE;
   }
   // Fetched first, so the status read next knows the remote's latest commits.
@@ -67,7 +67,7 @@ export async function runButWrite(
   if (action.kind === "land") return land(cwd, fetched, status, branch, action, signal);
   const loss = await unacceptedLoss(cwd, status, branch, action.acceptedLoss, signal);
   if (loss !== null) return { status: "confirm", risk: null, loss };
-  await publishUnderOwnNames(cwd, status, action.branch, "pushed", signal);
+  await publishUnderOwnNames(cwd, status, action.branch, "pushed", { parentOf, signal });
   await runButAction(
     cwd,
     ["push", action.branch, ...(action.force ? ["--with-force"] : [])],
@@ -76,29 +76,38 @@ export async function runButWrite(
   return DONE;
 }
 
+/** The names of the stack holding `name`, top first; undefined when no applied stack has it. */
+function stackOf(status: unknown, name: string): string[] | undefined {
+  return parseWorkspace(status)
+    .stacks.map((entry) => entry.branches.map((branch) => branch.name))
+    .find((names) => names.includes(name));
+}
+
 /**
  * `but push` publishes the branch and every branch below it in its stack,
  * each to its configured upstream. Each is first made to track the branch
  * of its own name on the push remote, so the push never publishes a branch
  * onto another branch's name: the branches `but push <name>` takes
  * (`pushed`), or the whole stack, for an agent that may push any of them.
- * Returns the branches it changed.
+ * In a fork, as the forge says, a branch with no upstream yet is pointed at
+ * the fork. Returns the branches it changed.
  */
 async function publishUnderOwnNames(
   cwd: string,
   status: unknown,
   name: string,
   scope: "pushed" | "stack",
-  signal: AbortSignal,
+  { parentOf, signal }: { parentOf: ParentOf; signal: AbortSignal },
 ): Promise<string[]> {
-  const stack = parseWorkspace(status)
-    .stacks.map((entry) => entry.branches.map((branch) => branch.name))
-    .find((names) => names.includes(name));
-  const pushed = !stack ? [name] : scope === "stack" ? stack : stack.slice(stack.indexOf(name));
-  const remote = await projectPushRemote(cwd, signal);
-  // No remote at all: nothing can publish, and `but push` says so itself.
-  if (!remote) return [];
-  return trackOwnName(cwd, pushed, remote, signal);
+  const stack = stackOf(status, name) ?? [name];
+  const pushed = scope === "stack" ? stack : stack.slice(stack.indexOf(name));
+  const { remotes, targetRemote, pushRemote } = await projectRemotes(cwd, signal);
+  // No remote is clearly the push remote (none, or several and none `origin`): nothing is
+  // written, and `but push` goes where GitButler's own settings send it, or refuses.
+  if (!pushRemote) return [];
+  const fork = async () =>
+    targetRemote ? ((await findFork(remotes, targetRemote, parentOf, signal))?.fork ?? null) : null;
+  return trackOwnName(cwd, pushed, pushRemote, fork, signal);
 }
 
 /**

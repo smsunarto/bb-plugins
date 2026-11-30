@@ -7,13 +7,15 @@
  * root (see test/isolate.ts), so the user's own GitButler projects and
  * settings are never read or written.
  */
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { findBranch, type Revision, type VcsAction, type WorkspaceValue } from "../core/change.ts";
 import { isolate } from "../../test/isolate.ts";
+import { githubRemote, stubForge, type Parents } from "../../test/forge.ts";
 import { BRANCH, but, buildRepos, git, ref, type Repos } from "../../test/repos.ts";
+import { runButWrite } from "./actions.ts";
 import hostEntry from "./host.ts";
 
 const env = await isolate("source-control-contract");
@@ -478,45 +480,6 @@ describe.skipIf(env.but === null)("a GitButler project's remotes", () => {
       expected: { head, target },
     });
 
-  test("a fork's main, checked out in its GitButler project, pushes to origin and keeps GitButler's target", async () => {
-    const own = await buildRepos(env.root, true, join(env.root, "fork-gitbutler"));
-    const path = own.gitbutler!;
-    const upstream = join(env.root, "fork-gitbutler", "upstream.git");
-    git(path, "init", "--bare", "--quiet", "--initial-branch=main", upstream);
-    git(path, "remote", "add", "upstream", upstream);
-    git(path, "push", "--quiet", "upstream", "main");
-    git(path, "fetch", "--quiet", "upstream");
-    // GitButler takes its target, and the remote it pushes to, from main's upstream.
-    git(path, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
-    const targetRef = git(path, "config", "--get", "gitbutler.project.targetref");
-    git(path, "switch", "--quiet", "main");
-    const commit = async (file: string) => {
-      await writeFile(join(path, file), `${file}\n`);
-      git(path, "add", file);
-      git(path, "commit", "--quiet", "-m", `feat: ${file} on the fork's main`);
-      return git(path, "rev-parse", "HEAD").trim();
-    };
-    // Ship it: track, then the agent's own `git push`.
-    const shipped = await commit("ship.txt");
-    const track = await host.experimental_call("vcsAction", {
-      path,
-      readAs: "auto",
-      action: { kind: "track", branch: "main" },
-      expected: { head: null, target: null },
-    });
-    expect(track).toEqual({ status: "done" });
-    git(path, "push", "--quiet");
-    expect(ref(own.origin, "refs/heads/main")).toBe(shipped);
-    expect(ref(upstream, "refs/heads/main")).toBe(own.base);
-    // Push.
-    const head = await commit("fork.txt");
-    expect(await push(path, "main", head, own.base)).toEqual({ status: "done" });
-    expect(ref(own.origin, "refs/heads/main")).toBe(head);
-    expect(ref(upstream, "refs/heads/main")).toBe(own.base);
-    expect(git(path, "config", "--get", "branch.main.remote").trim()).toBe("upstream");
-    expect(git(path, "config", "--get", "gitbutler.project.targetref")).toBe(targetRef);
-  });
-
   test("a project whose only remote is not origin pushes there and records it as the branch's remote", async () => {
     const own = await buildRepos(env.root, false, join(env.root, "gh-remote"));
     const path = join(env.root, "gh-remote", "clone");
@@ -534,5 +497,89 @@ describe.skipIf(env.but === null)("a GitButler project's remotes", () => {
     expect(git(path, "config", "--get", "branch.a.remote").trim()).toBe("gh");
     // So git's own push and pull of a find their remote.
     expect(git(path, "rev-parse", "--abbrev-ref", "a@{upstream}").trim()).toBe("gh/a");
+  });
+});
+
+/**
+ * A GitButler project in a fork, as GitHub has it: origin is me/app, a fork
+ * of upstream's project/app, and main, GitButler's target, tracks
+ * upstream/main. The forge is a table, so no test asks the real GitHub.
+ */
+describe.skipIf(env.but === null)("a GitButler project in a fork (BBP-215)", () => {
+  const FORK: Parents = {
+    "me/app": { parent: "project/app", defaultBranch: "main" },
+    "project/app": null,
+  };
+  let dir = "";
+  let gb = "";
+  let up = "";
+  let fork = "";
+  const signal = new AbortController().signal;
+  beforeAll(async () => {
+    dir = join(env.root, "gitbutler-fork");
+    up = join(dir, "upstream.git");
+    fork = join(dir, "fork.git");
+    const seed = join(dir, "seed");
+    gb = join(dir, "gb");
+    await mkdir(seed, { recursive: true });
+    git(dir, "init", "--bare", "--quiet", "--initial-branch=main", up);
+    git(dir, "init", "--bare", "--quiet", "--initial-branch=main", fork);
+    git(seed, "init", "--quiet", "--initial-branch=main", ".");
+    await writeFile(join(seed, "base.txt"), "base\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "--quiet", "-m", "chore: base");
+    git(seed, "push", "--quiet", up, "main");
+    git(seed, "push", "--quiet", fork, "main");
+    git(dir, "clone", "--quiet", fork, gb);
+    git(gb, "remote", "remove", "origin");
+    githubRemote(gb, "origin", "me/app", fork);
+    githubRemote(gb, "upstream", "project/app", up);
+    git(gb, "fetch", "--quiet", "origin");
+    git(gb, "fetch", "--quiet", "upstream");
+    git(gb, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
+    git(gb, "branch", "--quiet", "--no-track", "v3", "upstream/main");
+    but(gb, env.root, "apply", "v3");
+    expect(git(gb, "symbolic-ref", "HEAD").trim()).toBe("refs/heads/gitbutler/workspace");
+  }, 60_000);
+
+  async function newBranch(name: string): Promise<string> {
+    but(gb, env.root, "branch", "new", name);
+    await writeFile(join(gb, `${name}.txt`), `${name}\n`);
+    but(gb, env.root, "commit", "--message", `feat: ${name}`, "--branch", name);
+    return ref(gb, `refs/heads/${name}`)!;
+  }
+  const pushOf = (branch: string, parents: Parents) =>
+    runButWrite(
+      gb,
+      { kind: "push", branch, force: false, acceptedLoss: [] },
+      signal,
+      stubForge(parents),
+    );
+
+  test("a new branch publishes to the fork, never upstream", async () => {
+    const head = await newBranch("nb");
+    expect(await pushOf("nb", FORK)).toEqual({ status: "done" });
+    expect(ref(fork, "refs/heads/nb")).toBe(head);
+    expect(ref(up, "refs/heads/nb")).toBeNull();
+    expect(git(gb, "config", "--get", "branch.nb.remote").trim()).toBe("origin");
+  });
+
+  test("with GitHub unable to say, a new branch goes where GitButler sends it, as before", async () => {
+    const head = await newBranch("nb2");
+    expect(await pushOf("nb2", {})).toEqual({ status: "done" });
+    expect(ref(up, "refs/heads/nb2")).toBe(head);
+    expect(ref(fork, "refs/heads/nb2")).toBeNull();
+  });
+
+  test("Ship it on main, the target the workspace does not apply, points git's push at the fork and leaves GitButler's target", async () => {
+    const target = but(gb, env.root, "config", "target");
+    const pushRemote = but(gb, env.root, "config", "push-remote");
+    expect(
+      await runButWrite(gb, { kind: "track", branch: "main" }, signal, stubForge(FORK)),
+    ).toEqual({ status: "done" });
+    expect(git(gb, "config", "--get", "branch.main.pushRemote").trim()).toBe("origin");
+    expect(git(gb, "config", "--get", "branch.main.remote").trim()).toBe("upstream");
+    expect(but(gb, env.root, "config", "target")).toBe(target);
+    expect(but(gb, env.root, "config", "push-remote")).toBe(pushRemote);
   });
 });

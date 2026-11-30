@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
 import type { VcsAction } from "../core/change.ts";
 import { fakeBut } from "../../test/fake-but.ts";
 import { isolate } from "../../test/isolate.ts";
+import { githubRemote, stubForge, type Parents } from "../../test/forge.ts";
 import { git } from "../../test/repos.ts";
 import { readCheckout, type Checkout } from "./checkout.ts";
 import { runGitWrite } from "./git-actions.ts";
@@ -190,16 +191,19 @@ test("an upstream naming another branch is never the remote: the push publishes 
   });
 });
 
-test("a triangular push, upstream on one remote and push remote another, is refused", async () => {
+test("a triangular branch, upstream on one remote and its own push remote another, publishes to its push remote under its own name", async () => {
   await push();
-  await commit(isolated, "third.txt", "third\n", "feat: third");
+  const third = await commit(isolated, "third.txt", "third\n", "feat: third");
   const fork = join(scratch, "fork.git");
   git(main, "init", "--bare", "--quiet", fork);
   git(main, "remote", "add", "fork", fork);
   git(main, "config", `branch.${name}.pushRemote`, "fork");
-  expect(await branch()).toMatchObject({ status: "unknown", push: "none" });
-  await expect(push()).rejects.toThrow("push remote differs");
-  expect(git(fork, "for-each-ref", "--format=%(refname)").trim()).toBe("");
+  expect(await branch()).toMatchObject({ remote: null, status: "unpushed", push: "push" });
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(fork, `refs/heads/${name}`)).toBe(third);
+  expect(ref(remote, `refs/heads/${name}`)).not.toBe(third);
+  // It still pulls from its upstream.
+  expect(upstreamOf()).toBe(`origin/${name}`);
 });
 
 test("a branch cut from the default branch with its upstream set is unpushed, and pushes under its own name", async () => {
@@ -263,50 +267,133 @@ test("the default branch pushes under its own name, a first push to an empty rem
   expect(upstreamOf(main)).toBe("origin/main");
 });
 
-/** `main` here as a fork's: it tracks upstream/main, and origin is the fork. Returns the upstream repository. */
-function forkMain(): string {
-  const upstream = join(scratch, "upstream.git");
-  git(main, "init", "--bare", "--quiet", "--initial-branch=main", upstream);
-  git(main, "remote", "add", "upstream", upstream);
-  git(main, "push", "--quiet", "upstream", "main");
-  git(main, "fetch", "--quiet", "upstream");
-  git(main, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
-  return upstream;
+/**
+ * `main`'s remotes as GitHub repositories: `origin` is `originSlug` (the
+ * bare `remote`), and `other` is `otherSlug`, a new bare repository with
+ * main at `base`. Returns the other's bare repository.
+ */
+function githubRemotes(originSlug: string, other: string, otherSlug: string): string {
+  const bare = join(scratch, `${other}.git`);
+  git(main, "init", "--bare", "--quiet", "--initial-branch=main", bare);
+  const url = `https://github.com/${originSlug}.git`;
+  git(main, "remote", "set-url", "origin", url);
+  git(main, "config", `url.${remote}.insteadOf`, url);
+  githubRemote(main, other, otherSlug, bare);
+  git(main, "push", "--quiet", other, "main");
+  git(main, "fetch", "--quiet", other);
+  return bare;
 }
+
+/** A fork, as GitHub has it: origin, me/app, is a fork of the project, project/app. */
+const FORK: Parents = {
+  "me/app": { parent: "project/app", defaultBranch: "main" },
+  "project/app": null,
+};
 const pushMain: VcsAction = { kind: "push", branch: "main", force: false, acceptedLoss: [] };
 const trackMain: VcsAction = { kind: "track", branch: "main" };
+const onMain = (action: VcsAction, parents: Parents = FORK) =>
+  runGitWrite(main, action, signal, stubForge(parents));
+const pushRemoteOf = (branch: string) => {
+  try {
+    return git(main, "config", "--get", `branch.${branch}.pushRemote`).trim();
+  } catch {
+    return null;
+  }
+};
 
-test("a fork's main pushes to origin, the fork, and keeps pulling from upstream/main (BBP-215)", async () => {
-  const upstream = forkMain();
+test("a fork's main, as GitHub says, pushes to the fork and keeps pulling from upstream/main (BBP-215)", async () => {
+  const upstream = githubRemotes("me/app", "upstream", "project/app");
+  git(main, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
   const one = await commit(main, "one.txt", "one\n", "feat: one");
-  expect(await runGitWrite(main, pushMain, signal)).toEqual({ status: "done" });
+  expect(await onMain(pushMain)).toEqual({ status: "done" });
   expect(ref(remote, "main")).toBe(one);
   expect(ref(upstream, "main")).toBe(base);
   expect(upstreamOf(main)).toBe("upstream/main");
-  expect(git(main, "config", "--get", "branch.main.pushRemote").trim()).toBe("origin");
-  // The card reads origin/main as its remote, and a second Push goes there too.
+  expect(pushRemoteOf("main")).toBe("origin");
+  // The card reads without asking GitHub: the branch's own push remote is where it publishes.
   expect((await workspace(main)).stacks[0]!.branches[0]).toMatchObject({
-    name: "main",
     remote: { ref: "origin/main", name: "main" },
     status: "pushed",
   });
   const two = await commit(main, "two.txt", "two\n", "feat: two");
-  expect(await runGitWrite(main, pushMain, signal)).toEqual({ status: "done" });
+  expect((await workspace(main)).stacks[0]!.branches[0]).toMatchObject({ push: "push" });
+  // A host restarted offline knows no fork, and still pushes where the config says.
+  expect(await onMain(pushMain, {})).toEqual({ status: "done" });
   expect(ref(remote, "main")).toBe(two);
-  expect(await runGitWrite(main, trackMain, signal)).toEqual({ status: "upToDate" });
+  expect(await onMain(trackMain)).toEqual({ status: "upToDate" });
   expect(ref(upstream, "main")).toBe(base);
 });
 
-test("Ship it on a fork's main: the agent's own `git push` publishes to origin, never upstream (BBP-215)", async () => {
-  const upstream = forkMain();
+test("Ship it on a fork's main: the agent's own `git push` publishes to the fork, never upstream (BBP-215)", async () => {
+  const upstream = githubRemotes("me/app", "upstream", "project/app");
+  git(main, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
   const one = await commit(main, "one.txt", "one\n", "feat: one");
-  expect(await runGitWrite(main, trackMain, signal)).toEqual({ status: "done" });
-  expect(await runGitWrite(main, trackMain, signal)).toEqual({ status: "upToDate" });
+  expect(await onMain(trackMain)).toEqual({ status: "done" });
+  expect(await onMain(trackMain)).toEqual({ status: "upToDate" });
   git(main, "push", "--quiet");
   expect(ref(remote, "main")).toBe(one);
   expect(ref(upstream, "main")).toBe(base);
   expect(upstreamOf(main)).toBe("upstream/main");
-  expect(await runGitWrite(main, pushMain, signal)).toEqual({ status: "upToDate" });
+  expect(await onMain(pushMain)).toEqual({ status: "upToDate" });
+});
+
+test("a fork still on master, its origin/HEAD naming master, is a fork all the same (BBP-215)", async () => {
+  const upstream = githubRemotes("me/app", "upstream", "project/app");
+  git(main, "push", "--quiet", "origin", "main:master");
+  git(main, "fetch", "--quiet", "origin");
+  git(main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+  git(main, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
+  const one = await commit(main, "one.txt", "one\n", "feat: one");
+  expect(await onMain(pushMain)).toEqual({ status: "done" });
+  expect(ref(remote, "main")).toBe(one);
+  expect(ref(upstream, "main")).toBe(base);
+});
+
+test("the project cloned, then a fork added: main tracking fork/main pushes there and writes nothing (BBP-215)", async () => {
+  const fork = githubRemotes("project/app", "fork", "me/app");
+  git(main, "push", "--quiet", "-u", "fork", "main");
+  const one = await commit(main, "one.txt", "one\n", "feat: one");
+  expect(await onMain(pushMain)).toEqual({ status: "done" });
+  expect(ref(fork, "main")).toBe(one);
+  expect(ref(remote, "main")).toBe(base);
+  expect(pushRemoteOf("main")).toBeNull();
+  const two = await commit(main, "two.txt", "two\n", "feat: two");
+  expect(await onMain(trackMain)).toEqual({ status: "upToDate" });
+  git(main, "push", "--quiet");
+  expect(ref(fork, "main")).toBe(two);
+  expect(ref(remote, "main")).toBe(base);
+});
+
+test.each([
+  ["GitHub cannot say", {}],
+  [
+    "origin's parent is another repository",
+    { "me/app": { parent: "else/app", defaultBranch: "main" } },
+  ],
+  [
+    "main is not the project's default branch",
+    { "me/app": { parent: "project/app", defaultBranch: "trunk" } },
+  ],
+] satisfies [string, Parents][])(
+  "not a fork's default branch when %s: main pushes as git would, writing nothing (BBP-215)",
+  async (_case, parents) => {
+    const upstream = githubRemotes("me/app", "upstream", "project/app");
+    git(main, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
+    const one = await commit(main, "one.txt", "one\n", "feat: one");
+    expect(await onMain(trackMain, parents)).toEqual({ status: "upToDate" });
+    expect(await onMain(pushMain, parents)).toEqual({ status: "done" });
+    expect(ref(upstream, "main")).toBe(one);
+    expect(ref(remote, "main")).toBe(base);
+    expect(pushRemoteOf("main")).toBeNull();
+  },
+);
+
+test("Push repairs an own-name upstream that names no remote (BBP-215)", async () => {
+  git(main, "config", `branch.${name}.merge`, `refs/heads/${name}`);
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
+  expect(git(main, "config", "--get", `branch.${name}.remote`).trim()).toBe("origin");
+  expect(upstreamOf()).toBe(`origin/${name}`);
 });
 
 test("a fork branch cut from upstream/main is tracked onto origin under its own name (BBP-198)", async () => {

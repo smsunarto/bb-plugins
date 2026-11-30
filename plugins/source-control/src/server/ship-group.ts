@@ -20,7 +20,7 @@ import { summarize } from "../core/status.ts";
 import { instructionFiles } from "@bb-plugins/instructions";
 import type { GroupEntry } from "../core/directive.ts";
 import type { TrackOwnName } from "./publish.ts";
-import { rowsOf } from "./review-sources.ts";
+import { localMatch } from "./review-change.ts";
 import type { Store } from "./store.ts";
 import { parseChangeKey, type ChangeDetail } from "../core/review.ts";
 import type { ChangeKey } from "../core/ids.ts";
@@ -63,65 +63,44 @@ export function shipGroupPrompt(
 type ShipMatch = { placement: Placement; branch: string };
 
 /**
- * The listed checkouts the receiving thread's agent could push the Change's
- * branch from, on its host (`hostId`, null when the thread has no checkout):
- * those whose read holds the Change, else, for a GitHub Change, those of its
- * repository with a branch of its name, which a pull request's key misses
- * when the checkout keys the branch under another owner. With none on that
- * host, the first checkout anywhere whose read holds it, as before.
- * Checkouts on other hosts are not waited on: a sleeping one would hold
- * Ship all to the action deadline.
+ * Where the receiving thread's agent can push the Change's branch from: its
+ * own checkout, when that checkout's read holds the Change. Every checkout
+ * bb lists is some thread's, so another thread's checkout, or one on
+ * another host, is never written to or waited on.
  */
-function shipMatches(store: Store, key: ChangeKey, hostId: string | null): ShipMatch[] {
-  const keyed: ShipMatch[] = [];
-  for (const placement of store.checkoutsWith(key)) {
-    const workspace = store.local(placement.hostId, placement.path).read?.value;
-    if (!workspace) continue;
-    const row = rowsOf(store, placement, { workspace }).find((each) => each.key === key);
-    const branch = row ? findBranch(workspace, row.branch) : null;
-    if (branch) keyed.push({ placement, branch: branch.name });
-  }
-  const here = keyed.filter((match) => match.placement.hostId === hostId);
-  if (here.length > 0) return here;
-  if (keyed.length > 0) return keyed.slice(0, 1);
-  const parsed = parseChangeKey(key);
-  if (parsed?.kind !== "gh" || hostId === null) return [];
-  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-  return store.checkouts().flatMap((placement): ShipMatch[] => {
-    if (placement.hostId !== hostId) return [];
-    const workspace = store.local(placement.hostId, placement.path).read?.value;
-    const home = workspace?.github?.repo;
-    if (!workspace || !home || !same(home.owner, parsed.repo.owner)) return [];
-    const branch = same(home.name, parsed.repo.name) ? findBranch(workspace, parsed.branch) : null;
-    return branch ? [{ placement, branch: branch.name }] : [];
-  });
+function shipMatch(store: Store, key: ChangeKey, threadId: string): ShipMatch | null {
+  const at = store.placement(threadId);
+  if (at?.state !== "checkout") return null;
+  const own = at.placement;
+  const found = localMatch(
+    store,
+    key,
+    (placement) => placement.hostId === own.hostId && placement.path === own.path,
+  );
+  const branch = found ? findBranch(found.workspace, found.row.branch) : null;
+  return found && branch ? { placement: found.placement, branch: branch.name } : null;
 }
 
 /**
  * Why a Change cannot be shipped safely, or null: the branch is first
- * pointed at its own name in each checkout the agent could push it from.
- * A branch no listed checkout has is refused; a pull request with none
- * ships as is, since a branch checked out for it later tracks its own name.
+ * pointed at its own name in the receiving thread's checkout. A branch that
+ * checkout lacks is refused; a pull request it lacks ships as is, since a
+ * branch checked out for it later tracks its own name.
  */
 async function prepare(
   entry: GroupEntry,
   detail: ChangeDetail | undefined,
-  hostId: string | null,
+  threadId: string,
   deps: { store: Store; track: TrackOwnName },
 ): Promise<string | null> {
-  const found = shipMatches(deps.store, entry.key, hostId);
-  if (found.length > 0) {
-    const refusals = await Promise.all(
-      found.map(async ({ placement, branch }) => {
-        const refused = await deps.track(placement, branch);
-        return refused === null ? null : `${branch}: ${refused}`;
-      }),
-    );
-    return refusals.find((each) => each !== null) ?? null;
+  const found = shipMatch(deps.store, entry.key, threadId);
+  if (found) {
+    const refused = await deps.track(found.placement, found.branch);
+    return refused === null ? null : `${found.branch}: ${refused}`;
   }
   if (detail?.state === "change" && detail.row.number !== null) return null;
   const name = detail?.state === "change" ? detail.row.branch : entry.key;
-  return `${name}: no checkout bb lists has this branch, so bb can't make sure a push publishes it under its own name. Ship it from the thread that works on it.`;
+  return `${name}: no checkout of this thread's has this branch, so bb can't make sure a push publishes it under its own name. Ship it from the thread that works on it.`;
 }
 
 export function createShipGroup(deps: {
@@ -136,10 +115,8 @@ export function createShipGroup(deps: {
   ): Promise<{ ok: true } | { ok: false; message: string }> {
     const details = deps.detail(entries.map((entry) => entry.key));
     // Every branch is prepared at once; one refusal sends nothing.
-    const at = deps.store.placement(threadId);
-    const hostId = at?.state === "checkout" ? at.placement.hostId : null;
     const refusals = await Promise.all(
-      entries.map((entry) => prepare(entry, details[entry.key], hostId, deps)),
+      entries.map((entry) => prepare(entry, details[entry.key], threadId, deps)),
     );
     const refused = refusals.find((each) => each !== null);
     if (refused) return { ok: false, message: refused };

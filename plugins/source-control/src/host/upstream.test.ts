@@ -200,6 +200,11 @@ test("GitButler's push remote with no origin: the only remote, else the remote t
   // Two remotes and neither is origin: the one main tracks.
   git(project, "remote", "add", "mirror", join(env.root, "mirror.git"));
   expect(await remote()).toBeUndefined();
+  // A target tracking no remote by name (`.`, or a URL) names none.
+  for (const named of [".", join(env.root, "mirror.git")]) {
+    git(project, "config", "branch.main.remote", named);
+    expect(await remote()).toBeUndefined();
+  }
   git(project, "config", "branch.main.remote", "mirror");
   expect(await remote()).toBe("mirror");
   // origin, when there is one, comes first: in a fork it is the fork.

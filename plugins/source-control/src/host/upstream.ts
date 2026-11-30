@@ -3,6 +3,7 @@
  * Ported from `plugins/gitbutler/src/host/upstream.ts`.
  */
 import { runGit } from "./cli.ts";
+import { configValues, defaultRemote, REMOTE_URLS, remotesOf } from "./config.ts";
 import type { ButBoard, ButBranch } from "./parse.ts";
 
 /**
@@ -116,47 +117,43 @@ export function splitRemoteRef(
 }
 
 /**
- * The remote GitButler pushes to: its own setting, else the target branch's
- * remote, else `origin`, else the only remote, else the remote the local
- * target branch tracks. `but` 0.23 records its target as `refs/heads/<name>`,
- * which names no remote, so `origin` stands in for it there. `but` itself
- * would take the local target's remote first, which in a fork is the
- * upstream project; `origin`, the fork, comes before it here.
+ * The project's remotes as GitButler pushes to them, from one `git config`
+ * read: every remote with its URL; the remote its target branch tracks
+ * (`targetRemote`); and the push remote: GitButler's own setting, else the
+ * target's remote-tracking branch's remote, else `origin`, else the only
+ * remote, else the remote the local target branch tracks. `but` 0.23
+ * records its target as `refs/heads/<name>`, which names no remote. `but`
+ * itself would take the local target's remote before `origin`; in a fork
+ * that is the upstream project, so `origin` comes first here.
  */
+export async function projectRemotes(cwd: string, signal: AbortSignal) {
+  const values = await configValues(
+    cwd,
+    `^(gitbutler\\.project\\.(pushremote|targetref)|${REMOTE_URLS}|branch\\..+\\.remote)$`,
+    signal,
+  ).catch(() => new Map<string, string>());
+  const remotes = remotesOf(values);
+  const known = (name: string | undefined) => (name && remotes.has(name) ? name : undefined);
+  const targetRef = values.get("gitbutler.project.targetref") ?? "";
+  const tracking = /^refs\/remotes\/([^/]+)\//.exec(targetRef)?.[1];
+  const local = /^refs\/heads\/(.+)$/.exec(targetRef)?.[1];
+  const targetRemote = known(
+    tracking ?? (local ? values.get(`branch.${local}.remote`) : undefined),
+  );
+  const pushRemote =
+    values.get("gitbutler.project.pushremote") ||
+    tracking ||
+    defaultRemote(remotes.keys()) ||
+    targetRemote;
+  return { remotes, targetRemote, pushRemote: pushRemote || undefined };
+}
+
+/** The remote GitButler pushes to, as `projectRemotes` has it. */
 export async function projectPushRemote(
   cwd: string,
   signal: AbortSignal,
 ): Promise<string | undefined> {
-  const settings = await runGit(
-    cwd,
-    [
-      "config",
-      "-z",
-      "--get-regexp",
-      "^(gitbutler\\.project\\.(pushremote|targetref)|remote\\..+\\.url)$",
-    ],
-    signal,
-  ).catch(() => "");
-  const values = new Map<string, string>();
-  for (const entry of settings.split("\0")) {
-    const newline = entry.indexOf("\n");
-    if (newline !== -1) values.set(entry.slice(0, newline), entry.slice(newline + 1));
-  }
-  const remotes = [...values.keys()]
-    .filter((key) => key.startsWith("remote.") && key.endsWith(".url"))
-    .map((key) => key.slice("remote.".length, -".url".length));
-  const targetRef = values.get("gitbutler.project.targetref") ?? "";
-  const chosen =
-    values.get("gitbutler.project.pushremote") ||
-    /^refs\/remotes\/([^/]+)\//.exec(targetRef)?.[1] ||
-    (remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : undefined);
-  if (chosen) return chosen;
-  const target = /^refs\/heads\/(.+)$/.exec(targetRef)?.[1];
-  if (!target) return undefined;
-  const tracked = await runGit(cwd, ["config", "--get", `branch.${target}.remote`], signal).catch(
-    () => "",
-  );
-  return tracked.trim() || undefined;
+  return (await projectRemotes(cwd, signal)).pushRemote;
 }
 
 /** Commits only the local branch has, and only the remote has, equivalents aside. */
