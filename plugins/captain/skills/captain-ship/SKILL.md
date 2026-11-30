@@ -112,7 +112,7 @@ The subagent runs the direct-ship git sequence through `<skill-dir>/scripts/dire
 2. The subagent runs the Shipping direct checks (`clone`, `verify`, reads the commit list, runs the brief's checks in `<workdir>/checks`, and reads `gh run list -R`), then pushes as a separate call: `<skill-dir>/scripts/direct-ship.mjs push --repo "<owner>/<repo>" --dir "<workdir>" --target "<target>" --sha "<sha>"`. None of the git calls the script makes run client-side hooks (including `pre-push`), and Shipping direct check 4 already ran the brief's checks in `<workdir>/checks`. Act on `push`'s `status:` line per the table above.
 3. Run `<skill-dir>/scripts/direct-ship.mjs confirm --repo "<owner>/<repo>" --dir "<workdir>" --target "<target>" --sha "<sha>"`, then run `<skill-dir>/scripts/direct-ship.mjs cleanup --dir "<workdir>"`. The target may already have moved past the head, so the tip need not equal it.
 4. Poll `gh run list -R "<owner>/<repo>" --commit "<sha>" --branch "<target>" --limit 100 --json status,conclusion,name` outside any crew checkout once a minute for up to 30 minutes, until every run is `completed`. Report "no runs" only after 5 minutes with none, since GitHub registers runs a little after the push. When the 30 minutes pass, report the runs still pending.
-5. The subagent reports the push, the `confirm` landing check, and the CI result to you. **If a run fails:** tell the user in your ship report, skip Go live, run Finish, and fix or revert only through a new task. Otherwise, **if the repo reloads or deploys after landing:** run Go live, then Finish; else run Finish.
+5. The subagent reports the push, the `confirm` landing check, and the CI result to you. **If a run fails:** say so in your ship report, skip Go live, run Finish, and fix or revert only through a new task. Otherwise, **if the repo reloads or deploys after landing:** run Go live, then Finish; else run Finish.
 
 ## Go live
 
@@ -133,7 +133,7 @@ The ship is done when all of these hold:
 - The task is `done`.
 - Its crew threads are archived.
 
-Report the ship as plain text with no Landed card: write no `::source-control-landed` and call no `source_control_share_landed`. Archive crew threads only; the Captain thread stays open.
+Report the ship in the user's banner: `bb captain post "<task> shipped" --kind result --task <key> --detail-file <path>`, with the landing, CI and go-live results in the detail. The thread gets one line that points at the banner and no Landed card: write no `::source-control-landed` and call no `source_control_share_landed`. Archive crew threads only; the Captain thread stays open.
 
 ## Several approved changes
 

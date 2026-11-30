@@ -29,6 +29,7 @@ Review checks a change against its brief through blind lens subagents and report
 - **If Review reports `Final: 0 findings`:** check that its head equals the implementer's head, then record `bb captain verdict <task> review passed --head <sha>`. Add `--ship` when the change is ready to ship: its PR is open, or for `direct ship` its branch is pushed. `--ship` needs the full 40-hex `--head` and classifies the ship path automatically; `--reason` is optional.
 - **If Review reports findings:** check each against the code, inline or through a background subagent, then record `bb captain verdict <task> review findings --head <sha>`.
 - Drop findings you checked and found wrong. Keep "checked by me" apart from "reported by Review".
+- **When `--ship` opens the ship ask:** that ask is your message to the user. End the turn with one line in the thread that points at the banner, or none.
 
 ## Send one follow-up
 
@@ -39,7 +40,7 @@ Review checks a change against its brief through blind lens subagents and report
 
 ## Stop
 
-- Stop when a round finds only rare edge cases. File those as follow-up tasks with `bb captain create` (using `--priority low` for low-severity follow-ups), then record `review passed`; those `--priority low` follow-ups stay parked in `backlog` by default with no dispatch ask.
+- Stop when a round finds only rare edge cases. File those as follow-up tasks with `bb captain create` (using `--priority low` for low-severity follow-ups), then record `review passed`; those `--priority low` follow-ups stay parked in `backlog` by default with no dispatch ask. Name the follow-up tasks in a `bb captain post --kind result` note, not in thread text.
 - **Follow-up of a follow-up:** ask the user with `bb captain ask` before filing or dispatching a follow-up spawned from an earlier follow-up task.
 - **Final round:** once the Captain calls a fix round final, any new findings from it become a follow-up task or a `bb captain ask`, never another round.
 - **When most findings sit in code the last fix added, or round 1 has more than about 10 findings:** stop patching. Step back to redesign or simplify the mechanism — removing the fragile layer or asking the user with `bb captain ask` — instead of running another fix round.
