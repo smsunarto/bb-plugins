@@ -1389,7 +1389,7 @@ function ShelfHeader({
         data-index={measureIndex}
         className={cn(
           "gtd-shelf-header flex items-center gap-2 pr-2",
-          isCompactViewport ? "min-h-10" : "h-6 pt-2",
+          isCompactViewport ? "min-h-11" : "h-6 pt-2",
         )}
       >
         {title}
@@ -1417,7 +1417,7 @@ function ShelfHeader({
         // and the whole header is the hit target for collapsing the shelf.
         className={cn(
           "flex cursor-pointer items-center gap-2 pr-2 text-left",
-          isCompactViewport ? "min-h-10" : "h-6 pt-2",
+          isCompactViewport ? "min-h-11" : "h-6 pt-2",
         )}
       >
         {title}

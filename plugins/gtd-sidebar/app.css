@@ -505,11 +505,19 @@
     height: 44px;
   }
 }
+/* The 32px column stays, since the title is laid out against it, but the hit
+   area reaches 4px toward the row edge and 8px toward the title: 44px wide,
+   the HIG minimum. The row's link still opens the thread from the rest. */
+.gtd-disclosure.gtd-disclosure-touch::before {
+  content: "";
+  position: absolute;
+  inset: 0 -8px 0 -4px;
+}
 .gtd-disclosure:focus {
   outline: none;
 }
 .gtd-disclosure:focus-visible {
-  outline: 1px solid var(--ring);
+  outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
 .gtd-trailing-actions {
