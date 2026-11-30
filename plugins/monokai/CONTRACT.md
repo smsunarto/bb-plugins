@@ -439,11 +439,13 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   separators use 6% ink. Neutral diff selections and their gutters use 14%
   ink, and hover uses 8%. Change highlights retain their feedback fills.
 - Neutral in-flow surfaces use shell-ink `#EBEBEC` alpha layers, modeled on Cursor's
-  live foreground-relative ladder: 4%, 6%, 8%, 14%, and 20%. These are
+  live foreground-relative ladder: 4%, 6%, 8%, 14%, 20%, and 28%. These are
   composited over the actual parent, never flattened to a fixed control color.
   Cards and editable fields use 4%, user surfaces and secondary buttons use 6%,
   inline-code emphasis and hover use 8%,
-  filled actions and selected rows use 14%, and pressed/strong hover uses 20%.
+  filled actions and selected rows use 14%, and strong hover and open or
+  pressed controls use 20%. A touch press on a shared filled action whose hover
+  is already 20% uses the 28% pressed layer (`--control-primary-active`).
   Dropdown triggers use the field layer and share its border and hover rules
   across every parent. Ghost buttons stay transparent at rest.
 - `--input`, `--border`, `--sidebar-border`, and `--border-hairline` are the

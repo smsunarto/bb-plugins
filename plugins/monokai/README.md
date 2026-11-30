@@ -137,6 +137,7 @@ upstream contract changes explicitly when importing palette changes; the local
 | Hover layer         | ink at 8%          | controls, rows, inline code               |
 | Selected layer      | ink at 14%         | primary actions and selected rows         |
 | Active layer        | ink at 20%         | pressed controls and primary hover        |
+| Pressed layer       | ink at 28%         | primary press on touch                    |
 | Control edge        | ink at 18%, opaque | fields, buttons, pane boundaries          |
 | Ink                 | `#E3E3DD`          | text and neutral layer source             |
 | Accent              | `#88C0D0`          | links, mentions, search matches           |
