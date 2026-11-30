@@ -219,7 +219,8 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
       target={target}
       sending={sending !== null}
       canSend={ready && target !== null && sending === null}
-      onCancel={() => closeAnnotator(request.id)}
+      // Like Escape and back, Cancel asks once before it throws work away.
+      onCancel={() => keys.onCancel() || closeAnnotator(request.id)}
       onSend={() => void send()}
     />
   );
@@ -248,7 +249,7 @@ function Annotator({ request, threadId }: { request: AnnotateRequest; threadId: 
     >
       <DialogPrimitive.Portal>
         {/* bb stays in view behind the editor, dimmed. */}
-        <DialogOverlay className="bg-black/70" />
+        <DialogOverlay className="bg-black/80" />
         <DialogPrimitive.Content
           {...scope}
           // Radix leaves this off; other plugins' key handlers (vimium) read it to stand aside.
@@ -384,8 +385,12 @@ function PanelFooter({
       {warnedBy ? <DiscardWarning by={warnedBy} /> : null}
       <TargetLine target={target} />
       <div className="flex gap-2">
-        <Button variant="outline" className="flex-1 pointer-coarse:h-11" onClick={onCancel}>
-          Cancel
+        <Button
+          variant={warnedBy ? "destructive" : "outline"}
+          className="flex-1 pointer-coarse:h-11"
+          onClick={onCancel}
+        >
+          {warnedBy ? "Discard" : "Cancel"}
         </Button>
         <Button className="flex-1 pointer-coarse:h-11" disabled={!canSend} onClick={onSend}>
           {sending ? <Spinner /> : null}
@@ -414,10 +419,12 @@ function useEditorBack(onBack: () => boolean, requestId: number) {
  */
 function DiscardWarning({ by }: { by: DiscardBy }) {
   return (
-    <p role="alert" className="m-0 rounded-md bg-muted px-3 py-2 text-sm text-foreground">
+    <p role="alert" className="m-0 text-sm text-destructive">
       {by === "back"
-        ? "Go back again or tap Cancel to discard your annotations."
-        : "Press Esc again or Cancel to discard your annotations."}
+        ? "Go back again or tap Discard to lose your annotations."
+        : by === "escape"
+          ? "Press Esc again or Discard to lose your annotations."
+          : "Your annotations haven't been added. Discard them?"}
     </p>
   );
 }

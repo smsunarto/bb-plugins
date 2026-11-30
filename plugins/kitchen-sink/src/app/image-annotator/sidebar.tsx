@@ -1,4 +1,11 @@
-import { memo, useId, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import {
+  memo,
+  useEffect,
+  useId,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Button } from "@bb-plugins/ui/button";
 import { Field, FieldLabel } from "@bb-plugins/ui/field";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
@@ -40,10 +47,6 @@ export function AnnotatorSidebar({
       aria-label="Comments and prompt"
       className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-3"
     >
-      {editor.selected?.kind === "text" ? (
-        <TextField editor={editor} shape={editor.selected} edit={edit} />
-      ) : null}
-      <Comments editor={editor} edit={edit} />
       <PromptField
         value={prompt}
         onChange={onPromptChange}
@@ -62,6 +65,10 @@ export function AnnotatorSidebar({
             ))
         }
       />
+      {editor.selected?.kind === "text" ? (
+        <TextField editor={editor} shape={editor.selected} edit={edit} />
+      ) : null}
+      <Comments editor={editor} edit={edit} />
     </aside>
   );
 }
@@ -277,8 +284,13 @@ function PinRow({
   selected: boolean;
   edit: EditInTextBox | null;
 }) {
+  // A pin selected on the image brings its row into view; the panel may be scrolled away from it.
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (selected) row.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selected]);
   return (
-    <li className="flex items-start gap-2" aria-current={selected || undefined}>
+    <li ref={row} className="flex items-start gap-2" aria-current={selected || undefined}>
       <PinBadge color={pin.color} number={number} selected={selected} />
       <div className="min-w-0 flex-1">
         <ShapeField

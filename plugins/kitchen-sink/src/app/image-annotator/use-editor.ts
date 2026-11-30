@@ -249,7 +249,7 @@ export type Editor = ReturnType<typeof useEditor>;
 const TOOL_KEYS: Readonly<Record<string, Tool>> = { v: "select", r: "rect", t: "text", c: "pin" };
 
 /** What asked to discard the work, which the warning tells the user to repeat. */
-export type DiscardBy = "escape" | "back";
+export type DiscardBy = "escape" | "back" | "cancel";
 
 /** Shortcuts outside text fields, and Escape's steps back before it discards. */
 export function useEditorKeys(editor: Editor, prompt: string) {
@@ -286,13 +286,20 @@ export function useEditorKeys(editor: Editor, prompt: string) {
     else return;
     event.preventDefault();
   };
-  /** Back, on a phone with no text box open: asks once, as Escape does. Returns whether to stay open. */
-  const onBack = () => {
+  /** Asks once before discarding work, as Escape does. Returns whether to stay open. */
+  const askToDiscard = (by: DiscardBy) => {
     if (!dirty || confirming) return false;
-    setWarned({ history, prompt, by: "back" });
+    setWarned({ history, prompt, by });
     return true;
   };
-  return { onKeyDown, onEscape, onBack, warnedBy: confirming ? warned.by : null };
+  return {
+    onKeyDown,
+    onEscape,
+    /** Back, on a phone with no text box open. */
+    onBack: () => askToDiscard("back"),
+    onCancel: () => askToDiscard("cancel"),
+    warnedBy: confirming ? warned.by : null,
+  };
 }
 
 /** Opens the text box for a field, and gives focus back to `opener` when it closes. */

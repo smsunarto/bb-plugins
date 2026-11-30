@@ -306,7 +306,7 @@ test("Escape steps back, asks once, then discards every annotation", async () =>
   escape(); // clears the selection
   expect(annotateRequest()).not.toBeNull();
   escape(); // asks before discarding
-  expect(screen.getByRole("alert").textContent).toContain("discard");
+  expect(screen.getByRole("alert").textContent).toContain("Discard");
 
   // Drawing again withdraws the warning: the next Escape asks afresh.
   tool("Rectangle");
@@ -314,7 +314,7 @@ test("Escape steps back, asks once, then discards every annotation", async () =>
   expect(screen.queryByRole("alert")).toBeNull();
   escape(); // clears the new rectangle's selection
   escape(); // asks again
-  expect(screen.getByRole("alert").textContent).toContain("discard");
+  expect(screen.getByRole("alert").textContent).toContain("Discard");
   escape(); // discards
   await waitFor(() => expect(annotateRequest()).toBeNull());
 
@@ -367,7 +367,13 @@ test("Cancel discards without writing anything", async () => {
   const stage = await openImage();
   await press(stage, { x: 10, y: 10 }, { x: 60, y: 40 });
   expect(marks()).toHaveLength(1);
+  // With work on the image, Cancel asks first and becomes Discard.
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Your annotations haven't been added. Discard them?",
+  );
+  expect(annotateRequest()).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await waitFor(() => expect(annotateRequest()).toBeNull());
   expect(slot.inspection.sdkCalls).toEqual([]);
   expect(slot.inspection.composer.draft.text).toBe("Context first");
@@ -512,6 +518,7 @@ test("Cancel during an add leaves the draft alone, and a late finish can't close
   fireEvent.click(screen.getByRole("button", { name: "Add to composer" }));
   await waitFor(() => expect(finish).toBeDefined());
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await waitFor(() => expect(annotateRequest()).toBeNull());
 
   await openImage();
@@ -964,7 +971,7 @@ test("on a touch screen, Escape's warning names Escape, and Escape never leaves 
   escape(); // asks before discarding
   // No text box took a history entry, so back would leave the thread: the warning must not say it.
   expect(screen.getByRole("alert").textContent).toBe(
-    "Press Esc again or Cancel to discard your annotations.",
+    "Press Esc again or Discard to lose your annotations.",
   );
   escape(); // discards
   await waitFor(() => expect(annotateRequest()).toBeNull());
