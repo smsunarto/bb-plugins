@@ -1,6 +1,8 @@
 import { ROUTINES_PER_CAPTAIN, routinesTag } from "../contract/routines.ts";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, test } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, test, vi } from "vitest";
 import { ROUTINE_ENV, ROUTINE_SCRIPT } from "./automations-client.ts";
 import { DEFAULT_ROUTINES } from "./default-routines.ts";
 import { Refusal } from "./output.ts";
@@ -1253,3 +1255,133 @@ async function waitFor(check: () => boolean, ms = 1_000): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
+
+describe("default routine refresh", () => {
+  const fixture = (id: string) =>
+    readFileSync(
+      fileURLToPath(new URL(`../../test/fixtures/routines/${id}.md`, import.meta.url)),
+      "utf8",
+    ).trim();
+
+  /** A Captain whose defaults were seeded by an older release: r14's and r34's bodies, r18's and r30's edits. */
+  async function olderCaptain() {
+    const host = await captainHost({ defaultTimezone: "UTC" });
+    const captainId = await newCaptain(host);
+    const store = host.server.store;
+    const carry = (name: string, fixtureId: string) => {
+      const routine = store.findRoutine(captainId, name);
+      if (routine === null) throw new Error(`no ${name}`);
+      return store.updateRoutine(routine.id, { instruction: fixture(fixtureId) }, host.now());
+    };
+    return {
+      host,
+      captainId,
+      grooming: carry("Backlog grooming", "r14"),
+      sweep: carry("Drive sweep", "r18"),
+      rebase: carry("Rebase crew work", "r30"),
+      cleanup: carry("Stuck crew cleanup", "r34"),
+    };
+  }
+
+  const current = (host: CaptainHost, file: string) => host.server.files.read(`routines/${file}`);
+  const refreshLogs = (host: CaptainHost) =>
+    host.logs().filter((entry) => JSON.stringify(entry).includes("to the current one"));
+
+  test("a reload moves unedited earlier defaults to the current body, keeping id, name, schedule, pause and runs", async () => {
+    const { host, captainId, grooming, sweep, rebase, cleanup } = await olderCaptain();
+    await host.server.routines.act(grooming, "pause");
+    await host.server.routines.fire(grooming.id, {
+      automationId: grooming.automationId as string,
+      runId: null,
+    });
+    const before = structuredClone(host.automations.rows.get(grooming.automationId as string));
+    const runsBefore = host.server.store.routineRuns(grooming.id);
+    expect(runsBefore).toHaveLength(1);
+    const sentBefore = host.sent.length;
+
+    await host.reload();
+
+    const store = host.server.store;
+    const after = store.routine(grooming.id);
+    expect(after).toMatchObject({
+      id: grooming.id,
+      name: "Backlog grooming",
+      schedule: grooming.schedule,
+      automationId: grooming.automationId,
+      instruction: current(host, "backlog-grooming"),
+    });
+    expect(host.automations.rows.get(grooming.automationId as string)).toEqual(before);
+    expect(before?.enabled).toBe(false);
+    expect(store.routineRuns(grooming.id)).toEqual(runsBefore);
+    expect(store.routine(cleanup.id)?.instruction).toBe(current(host, "stuck-crew-cleanup"));
+    expect(store.routine(sweep.id)).toEqual(sweep);
+    expect(store.routine(rebase.id)).toEqual(rebase);
+    expect(host.sent.length).toBe(sentBefore);
+    expect(refreshLogs(host)).toEqual([
+      {
+        level: "info",
+        message: `routine ${grooming.id} of Captain Plugins (${captainId}) moved from the "Backlog grooming" default of BBP-128 hardening to the current one`,
+      },
+      {
+        level: "info",
+        message: `routine ${cleanup.id} of Captain Plugins (${captainId}) moved from the "Stuck crew cleanup" default of BBP-138 to the current one`,
+      },
+    ]);
+
+    // The automation runs the fixed script; the next fire sends the new body.
+    await host.server.routines.fire(grooming.id, {
+      automationId: grooming.automationId as string,
+      runId: null,
+    });
+    expect(routineSends(host, captainId).at(-1)?.text).toContain(current(host, "backlog-grooming"));
+  });
+
+  test("a renamed but unedited default is moved; a current one is left; a second pass changes nothing", async () => {
+    const { host, grooming, cleanup } = await olderCaptain();
+    const renamed = await host.server.routines.update(grooming, { name: "Morning grooming" });
+    const store = host.server.store;
+    const currentCleanup = store.updateRoutine(
+      cleanup.id,
+      { instruction: current(host, "stuck-crew-cleanup") },
+      host.now() + 1,
+    );
+
+    expect(await host.server.routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
+    expect(store.routine(renamed.id)).toMatchObject({
+      name: "Morning grooming",
+      instruction: current(host, "backlog-grooming"),
+    });
+    expect(store.routine(cleanup.id)).toEqual(currentCleanup);
+
+    const snapshot = store.routinesOf(renamed.captainId);
+    const calls = host.automations.calls.length;
+    const logs = refreshLogs(host).length;
+    expect(await host.server.routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
+    expect(store.routinesOf(renamed.captainId)).toEqual(snapshot);
+    expect(host.automations.calls.length).toBe(calls);
+    expect(refreshLogs(host)).toHaveLength(logs);
+  });
+
+  test("an edit landing between the pass's read and its write wins, and the routine is left alone", async () => {
+    const { host, grooming, cleanup } = await olderCaptain();
+    const routines = host.server.routines;
+    const gate = deferred();
+    host.automations.gate = { until: gate.promise, methods: new Set(["automations_get"]) };
+    // The user's edit holds the routine while Automations answers.
+    const edit = routines.update(grooming, { instruction: "Groom only the todo column." });
+    await vi.waitFor(() => expect(host.automations.inFlight).toBe(1));
+    const pass = routines.backfillDefaults();
+    await vi.waitFor(() => expect(host.automations.inFlight).toBe(2));
+    host.automations.gate = null;
+    gate.resolve();
+    await edit;
+
+    expect(await pass).toEqual({ complete: false, warnings: [] });
+    const store = host.server.store;
+    expect(store.routine(grooming.id)?.instruction).toBe("Groom only the todo column.");
+    expect(store.routine(cleanup.id)?.instruction).toBe(current(host, "stuck-crew-cleanup"));
+
+    expect(await routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
+    expect(store.routine(grooming.id)?.instruction).toBe("Groom only the todo column.");
+  });
+});

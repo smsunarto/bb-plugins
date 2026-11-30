@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import {
   ROUTINES_PER_CAPTAIN,
@@ -13,7 +14,8 @@ import type { Store } from "./store.ts";
  * Built-in daily routines seeded once per Captain: created by `bb captain new`
  * and backfilled once for existing Captains. Each becomes an ordinary routine
  * the user can pause, edit, or remove; prompt bodies live under
- * `instructions/routines/`.
+ * `instructions/routines/`. A routine still carrying an earlier shipped body
+ * (`shipped`) is moved to the current one; an edited routine is never touched.
  */
 export type DefaultRoutineSpec = {
   /** Stable per-routine key for the per-(captain, spec) seeded notice. */
@@ -22,7 +24,17 @@ export type DefaultRoutineSpec = {
   readonly cron: string;
   /** Path relative to `instructions/` (without `.md`), read through `instructionFiles`. */
   readonly instructionFile: string;
+  /**
+   * Every body this default has shipped with, oldest first; the last is the
+   * file on disk. A routine still carrying an earlier one was never edited, so
+   * the refresh moves it to the current body. When you change the file, append
+   * its new hash here (the default-routines test prints it) and keep the old ones.
+   */
+  readonly shipped: readonly ShippedBody[];
 };
+
+/** One shipped body of a default: the task that shipped it and `bodyHash` of the text. */
+export type ShippedBody = { readonly version: string; readonly sha256: string };
 
 /** Staggered by 30 minutes in the bb server's time zone so no two defaults land in one turn. */
 export const DEFAULT_ROUTINES: readonly DefaultRoutineSpec[] = [
@@ -31,24 +43,96 @@ export const DEFAULT_ROUTINES: readonly DefaultRoutineSpec[] = [
     name: "Backlog grooming",
     cron: "0 9 * * *",
     instructionFile: "routines/backlog-grooming",
+    shipped: [
+      {
+        version: "BBP-128 seed",
+        sha256: "f62c49b5aebac93960f548cdc4371a842d927e5c1966e2a9c8b30a0abe54de42",
+      },
+      {
+        version: "BBP-128 hardening",
+        sha256: "29110f8b1a61489b4e70372e3b061f01db8a2f0ba1f2885f4587a21718ae0a50",
+      },
+      {
+        version: "BBP-143",
+        sha256: "ebec11ff15fd6cfc578bf29bf325c54ff6f7130b6e3093b94221c70595159164",
+      },
+      {
+        version: "BBP-145",
+        sha256: "b6a62639f6f63287b24ab5654009a2426dd1072ec05520c4095a0ddcaa80e068",
+      },
+      {
+        version: "BBP-172",
+        sha256: "61e2a152a43d75ac2c3225631db2beef70bb04b86aaba6aba37a54bb57103246",
+      },
+      {
+        version: "BBP-171",
+        sha256: "a2f9ab964a9c8e4ecdf41826c87ff7af8fbbd122f1ba4bfa5408aa6e8c2f3e15",
+      },
+    ],
   },
   {
     key: "drive-sweep",
     name: "Drive sweep",
     cron: "30 9 * * *",
     instructionFile: "routines/drive-sweep",
+    shipped: [
+      {
+        version: "BBP-128 seed",
+        sha256: "5f420ed0c5198d601edeb1e48908eca1c100b9bd1788c9673159f4ef938a8219",
+      },
+      {
+        version: "BBP-128 hardening",
+        sha256: "ddcee2b8663f7b77ec1f87614051ba44d225b0e558c680b20148789c34ca3faf",
+      },
+      {
+        version: "BBP-145",
+        sha256: "a73c0bc93abe55fa129e4433b5162415333dabe2d64a3eda99170f1c8961a143",
+      },
+    ],
   },
   {
     key: "rebase-crew-work",
     name: "Rebase crew work",
     cron: "0 10 * * *",
     instructionFile: "routines/rebase-crew-work",
+    shipped: [
+      {
+        version: "BBP-138",
+        sha256: "018fec2ac472e24d6f53972f8193cfc0614b092281fc2e6a80f49fd567cb5b17",
+      },
+      {
+        version: "BBP-145",
+        sha256: "6d7f0b8bc958910846fbd57125531e677280924dc1ebbf503591491c6529c519",
+      },
+      {
+        version: "BBP-172",
+        sha256: "a8172a2f2494ff809494be1afb4eeb2851e4935a81a95d1e0c48bed969d90b61",
+      },
+      {
+        version: "BBP-171",
+        sha256: "885cf09778de14e5db9eafdf0f762d6d24f4a76911f60983bc21019fb0c37ba7",
+      },
+    ],
   },
   {
     key: "stuck-crew-cleanup",
     name: "Stuck crew cleanup",
     cron: "30 10 * * *",
     instructionFile: "routines/stuck-crew-cleanup",
+    shipped: [
+      {
+        version: "BBP-138",
+        sha256: "7ba66959ed3b2a237c246815346a063c640fed00431a0ccd07bf0d5e0b8eef49",
+      },
+      {
+        version: "BBP-145",
+        sha256: "8b8d535b0cdb17ec2ee5584ab560aecd8728eb27d1089fb5fab8311a99e408be",
+      },
+      {
+        version: "BBP-171",
+        sha256: "8b03f359c3060f1f7dc0d5206b0520b3ee6393b499a604a59497f3e4c9cbac83",
+      },
+    ],
   },
 ];
 
@@ -234,4 +318,56 @@ export async function seedCaptainDefaults(
     };
   }
   return seedPendingSpecs(deps, captain, pending);
+}
+
+/**
+ * The hash `shipped` records: sha256 of the body as a routine stores it,
+ * trimmed as `instructionFiles.read` and the routine schema both trim. Any
+ * other byte difference is an edit.
+ */
+export function bodyHash(body: string): string {
+  return createHash("sha256").update(body.trim()).digest("hex");
+}
+
+/** A default the refresh can move routines to, with the hashes of its earlier bodies. */
+export type RefreshTarget = {
+  spec: DefaultRoutineSpec;
+  body: string;
+  current: string;
+  earlier: ReadonlyMap<string, string>;
+};
+
+/**
+ * The defaults whose file on disk is their newest recorded body. A file
+ * edited in place (Plugin prompts) or changed without a record is left out,
+ * so no routine is moved to a body the next release would not recognise.
+ */
+export function refreshTargets(files: Pick<InstructionFiles, "read">): RefreshTarget[] {
+  return DEFAULT_ROUTINES.flatMap((spec) => {
+    const body = files.read(spec.instructionFile);
+    const current = bodyHash(body);
+    if (spec.shipped.at(-1)?.sha256 !== current) return [];
+    const earlier = new Map(spec.shipped.slice(0, -1).map((old) => [old.sha256, old.version]));
+    return [{ spec, body, current, earlier }];
+  });
+}
+
+/** The newer default body for a routine still carrying an earlier shipped one. */
+export type StaleDefault = { spec: DefaultRoutineSpec; from: string; body: string };
+
+/**
+ * Whether this routine instruction is an earlier shipped body of a default,
+ * matched by exact hash, never by name. Null for a current, edited or custom one.
+ */
+export function staleDefault(
+  instruction: string,
+  targets: readonly RefreshTarget[],
+): StaleDefault | null {
+  const hash = bodyHash(instruction);
+  if (targets.some((target) => target.current === hash)) return null;
+  for (const target of targets) {
+    const from = target.earlier.get(hash);
+    if (from !== undefined) return { spec: target.spec, from, body: target.body };
+  }
+  return null;
 }
