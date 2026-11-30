@@ -17,15 +17,10 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
       json: { type: "boolean", description: "Print the migration report as JSON" },
     },
     async run({ options }) {
-      const unrestored = ctx.store.unrestoredBackup();
-      if (options.apply === true && unrestored !== null) {
-        // A new source/ would make the next boot delete the backup as stale, losing its edits.
-        return {
-          exitCode: 1,
-          stderr: `Refusing to migrate: ${ctx.store.migrationBlocked() ?? `source/ awaits restore from ${unrestored}`}\n`,
-        };
-      }
-      const report = await ctx.store.withLock(async () => {
+      const outcome = await ctx.store.withLock(async () => {
+        // Checked inside the lock so a call queued behind boot's load() sees its result.
+        const restoreBlocked = ctx.store.restoreBlocked();
+        if (options.apply === true && restoreBlocked !== null) return { refused: restoreBlocked };
         // Explicit CLI migration fails loudly on unreadable legacy KV state rather than dropping rules silently.
         const data = await ctx.store.readLegacyData({ lenient: false });
         const result = await runMigration({
@@ -37,12 +32,18 @@ export function migrateCommand(ctx: AgentInstructionsContext) {
           force: options.force === true,
         });
         if (result.applied) {
+          await ctx.store.clearStaleBackups();
           ctx.store.clearMigrationBlocked();
           ctx.store.restartWatch();
           await ctx.store.reloadUnlocked("disk");
         }
-        return result;
+        return { report: result };
       });
+      if ("refused" in outcome) {
+        // A new source/ would replace the backup's catalog; restore the backup first.
+        return { exitCode: 1, stderr: `Refusing to migrate: ${outcome.refused}\n` };
+      }
+      const { report } = outcome;
 
       if (report.applied) {
         // Boot skipped mirror sync and watch setup while migration was blocked, and the reload
