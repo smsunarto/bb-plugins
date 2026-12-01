@@ -1,8 +1,17 @@
-import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { Label, Project, Task, TaskThread } from "../../shared/contract.js";
 import { Badge } from "@bb-plugins/ui/badge";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
 import { observeSharedResize } from "@bb-plugins/ui/lib/shared-resize-observer";
@@ -103,6 +112,49 @@ function LabelChipRow({ labels, maxVisible }: { labels: readonly Label[]; maxVis
   );
 }
 
+/**
+ * A chip's place while labels load: a real outline chip, so it has a chip's height, with its text
+ * hidden under a skeleton. Width is a typical chip's; the name is not known yet.
+ */
+function PendingLabelChip() {
+  return (
+    <Badge variant="outline" size="sm" className="relative w-16 gap-1 overflow-hidden">
+      <span className="invisible">Label</span>
+      <Skeleton className="absolute inset-0 rounded-none" />
+    </Badge>
+  );
+}
+
+function PendingLabelChipRow({ count, maxVisible }: { count: number; maxVisible: number }) {
+  const visible = Math.min(count, maxVisible);
+  return (
+    <>
+      {Array.from({ length: visible }, (_, index) => (
+        <PendingLabelChip key={`label-${index + 1}-of-${visible}`} />
+      ))}
+      {count > maxVisible ? (
+        <Badge variant="outline" size="sm" className="invisible tabular-nums">
+          +{count - maxVisible}
+        </Badge>
+      ) : null}
+    </>
+  );
+}
+
+/** The chips' place for a task whose labels have not loaded, laid out as its chips will be. */
+function PendingLabelChips({ count }: { count: number }) {
+  return (
+    <span aria-hidden data-label-chips-pending="" className="contents">
+      <span className="hidden items-center gap-1 @xl:flex">
+        <PendingLabelChipRow count={count} maxVisible={2} />
+      </span>
+      <span className="flex items-center gap-1 @xl:hidden">
+        <PendingLabelChipRow count={count} maxVisible={1} />
+      </span>
+    </span>
+  );
+}
+
 function LabelChips({ task, labelsById }: { task: Task; labelsById: Map<string, Label> }) {
   const labels = task.labelIds.flatMap((id) => labelsById.get(id) ?? []);
   if (labels.length === 0) return null;
@@ -131,6 +183,8 @@ interface TaskRowProps {
   project: Project | undefined;
   showProject: boolean;
   labelsById: Map<string, Label>;
+  /** Labels have not loaded: a labelled row holds its chips' place. */
+  labelsPending?: boolean;
   projectLabels: readonly Label[];
   projects: readonly Project[];
   onEdit: EditFn;
@@ -188,6 +242,184 @@ export function KeyColumnScope({
   );
 }
 
+type RowMenu = "status" | "priority" | "labels";
+
+const ROW_MENU_KEYS: Readonly<Record<string, RowMenu | undefined>> = {
+  s: "status",
+  p: "priority",
+  l: "labels",
+};
+
+/** The row's bare-key shortcuts: S, P, and L open its menus, X toggles its selection. */
+function handleRowKey(
+  event: KeyboardEvent<HTMLDivElement>,
+  taskId: string,
+  setOpenMenu: (menu: RowMenu) => void,
+  onToggleSelection: ((taskId: string) => void) | undefined,
+): void {
+  // Menus portal out of the row; their events still bubble through React.
+  if (
+    !event.currentTarget.contains(event.target as Node) ||
+    !isBareKey(event) ||
+    event.defaultPrevented
+  )
+    return;
+  const key = event.key.toLowerCase();
+  const menu = ROW_MENU_KEYS[key];
+  if (menu) {
+    event.preventDefault();
+    setOpenMenu(menu);
+  } else if (key === "x" && onToggleSelection) {
+    event.preventDefault();
+    onToggleSelection(taskId);
+  }
+}
+
+function RowSelection({
+  id,
+  taskId,
+  taskKey,
+  selected,
+  selectionActive,
+  onToggleSelection,
+}: {
+  id: string;
+  taskId: string;
+  taskKey: string;
+  selected: boolean;
+  selectionActive: boolean;
+  onToggleSelection: (taskId: string) => void;
+}) {
+  return (
+    <label
+      htmlFor={id}
+      className={cn(
+        "absolute inset-y-0 left-3 z-20 grid w-11 cursor-pointer place-items-center pointer-fine:@md:left-0 pointer-fine:@md:w-7",
+        selectionActive || selected
+          ? "bg-background group-hover:bg-state-hover"
+          : "pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100 pointer-fine:group-hover:pointer-events-auto pointer-fine:group-hover:opacity-100",
+        selected && "bg-surface-selected",
+      )}
+      title="Select task (X)"
+    >
+      <Checkbox
+        id={id}
+        checked={selected}
+        aria-label={`Select ${taskKey}`}
+        aria-keyshortcuts="X"
+        onCheckedChange={() => onToggleSelection(taskId)}
+      />
+    </label>
+  );
+}
+
+function RowTitle({
+  task,
+  subTasks,
+  subTasksOpen,
+  subTasksLocked,
+  onToggleSubTasks,
+}: {
+  task: Task;
+  subTasks: SubTaskProgress | undefined;
+  subTasksOpen: boolean;
+  subTasksLocked: boolean;
+  onToggleSubTasks: ((taskId: string) => void) | undefined;
+}) {
+  return (
+    <span
+      className={cn(
+        "pointer-events-none relative col-start-2 row-start-1 flex min-w-0 items-center gap-1.5 pointer-fine:@md:col-start-4",
+        subTasks === undefined ? "pointer-coarse:self-end" : "pointer-coarse:self-center",
+      )}
+    >
+      <span className="min-w-0 truncate text-sm font-semibold pointer-fine:@md:text-[0.9375rem] pointer-fine:@md:font-medium">
+        {task.title}
+      </span>
+      {subTasks !== undefined ? (
+        <CompactButton
+          type="button"
+          variant="outline"
+          size="xs"
+          aria-expanded={subTasksOpen}
+          aria-label={`${subTasksOpen ? "Collapse" : "Expand"} sub-tasks of ${task.key}`}
+          disabled={subTasksLocked}
+          onClick={() => onToggleSubTasks?.(task.id)}
+          className="pointer-events-auto relative z-10 h-5 shrink-0 gap-0.5 px-1.5 text-2xs tabular-nums text-muted-foreground disabled:opacity-70 pointer-coarse:h-11 pointer-coarse:min-w-11"
+        >
+          <Icon name={subTasksOpen ? "ChevronDown" : "ChevronRight"} className="size-3" />
+          {subTasks.done}/{subTasks.total}
+        </CompactButton>
+      ) : null}
+    </span>
+  );
+}
+
+/** The row's live-agent chip and, in a view across projects, its project swatch. */
+function RowMarkers({
+  activeThreads,
+  project,
+}: {
+  activeThreads: readonly TaskThread[] | undefined;
+  project: Project | undefined;
+}) {
+  return (
+    <span className="flex shrink-0 items-center justify-center gap-1">
+      {activeThreads ? <ActiveChip threads={activeThreads} /> : null}
+      {project !== undefined ? (
+        <span
+          aria-hidden
+          title={project.name}
+          className="size-2.5 shrink-0 rounded-sm"
+          style={{ backgroundColor: project.color }}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+function RowLabels({
+  task,
+  labelsById,
+  labelsPending,
+  projectLabels,
+  onEdit,
+  open,
+  onOpenChange,
+}: {
+  task: Task;
+  labelsById: Map<string, Label>;
+  labelsPending: boolean;
+  projectLabels: readonly Label[];
+  onEdit: EditFn;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const chipsPending = labelsPending && task.labelIds.length > 0;
+  const hasLabels = chipsPending || task.labelIds.some((id) => labelsById.has(id));
+  return (
+    // On a phone the chips only show labels, and a bare row shows no tag: a tap opens the task
+    // and a long press edits labels, so the second line needs no 44px target.
+    <span
+      className={cn(
+        "min-w-0 overflow-hidden justify-self-end pointer-fine:pointer-events-auto",
+        !hasLabels && "pointer-coarse:hidden",
+      )}
+    >
+      <LabelsEditor
+        task={task}
+        labels={projectLabels}
+        onEdit={onEdit}
+        open={open}
+        onOpenChange={onOpenChange}
+      >
+        {chipsPending ? <PendingLabelChips count={task.labelIds.length} /> : null}
+        {!chipsPending && hasLabels ? <LabelChips task={task} labelsById={labelsById} /> : null}
+      </LabelsEditor>
+    </span>
+  );
+}
+
 export const TaskRow = memo(function TaskRow({
   task,
   child = false,
@@ -200,6 +432,7 @@ export const TaskRow = memo(function TaskRow({
   project,
   showProject,
   labelsById,
+  labelsPending = false,
   projectLabels,
   projects,
   onEdit,
@@ -210,10 +443,12 @@ export const TaskRow = memo(function TaskRow({
   onToggleSelection,
   pending,
 }: TaskRowProps) {
-  const [openMenu, setOpenMenu] = useState<"status" | "priority" | "labels" | null>(null);
+  const [openMenu, setOpenMenu] = useState<RowMenu | null>(null);
   const selectionId = useId();
-  const hasLabels = task.labelIds.some((id) => labelsById.has(id));
-
+  const menu = (name: RowMenu) => ({
+    open: openMenu === name,
+    onOpenChange: (next: boolean) => setOpenMenu(next ? name : null),
+  });
   return (
     <TaskContextMenu
       task={task}
@@ -228,23 +463,7 @@ export const TaskRow = memo(function TaskRow({
         data-task-key={task.key}
         data-child={child || undefined}
         data-muted={muted || undefined}
-        onKeyDown={(event) => {
-          // Menus portal out of the row; their events still bubble through React.
-          if (
-            !event.currentTarget.contains(event.target as Node) ||
-            !isBareKey(event) ||
-            event.defaultPrevented
-          )
-            return;
-          const key = event.key.toLowerCase();
-          if (key === "s" || key === "p" || key === "l") {
-            event.preventDefault();
-            setOpenMenu(key === "s" ? "status" : key === "p" ? "priority" : "labels");
-          } else if (key === "x" && onToggleSelection) {
-            event.preventDefault();
-            onToggleSelection(task.id);
-          }
-        }}
+        onKeyDown={(event) => handleRowKey(event, task.id, setOpenMenu, onToggleSelection)}
         aria-busy={pending || undefined}
         className={cn(
           "group relative grid min-h-14 w-full grid-cols-[2.75rem_minmax(0,1fr)] grid-rows-[1.75rem_1.75rem] items-center gap-x-2 px-3 text-left hover:bg-state-hover pointer-coarse:grid-rows-[2rem_2.25rem]",
@@ -266,31 +485,19 @@ export const TaskRow = memo(function TaskRow({
           className="absolute inset-0 scroll-mt-11 rounded-none focus-visible:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
         />
         {onToggleSelection ? (
-          <label
-            htmlFor={selectionId}
-            className={cn(
-              "absolute inset-y-0 left-3 z-20 grid w-11 cursor-pointer place-items-center pointer-fine:@md:left-0 pointer-fine:@md:w-7",
-              selectionActive || selected
-                ? "bg-background group-hover:bg-state-hover"
-                : "pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100 pointer-fine:group-hover:pointer-events-auto pointer-fine:group-hover:opacity-100",
-              selected && "bg-surface-selected",
-            )}
-            title="Select task (X)"
-          >
-            <Checkbox
-              id={selectionId}
-              checked={selected}
-              aria-label={`Select ${task.key}`}
-              aria-keyshortcuts="X"
-              onCheckedChange={() => onToggleSelection(task.id)}
-            />
-          </label>
+          <RowSelection
+            id={selectionId}
+            taskId={task.id}
+            taskKey={task.key}
+            selected={selected}
+            selectionActive={selectionActive}
+            onToggleSelection={onToggleSelection}
+          />
         ) : null}
         <PriorityEditor
           task={task}
           onEdit={onEdit}
-          open={openMenu === "priority"}
-          onOpenChange={(next) => setOpenMenu(next ? "priority" : null)}
+          {...menu("priority")}
           className="col-start-1 row-start-1 hidden pointer-fine:@md:inline-flex"
         />
         <span className="pointer-events-none relative col-start-2 row-start-2 flex min-w-0 items-center gap-1 self-center whitespace-nowrap text-2xs tabular-nums text-muted-foreground pointer-fine:@md:row-start-1 pointer-fine:@md:text-xs">
@@ -302,65 +509,26 @@ export const TaskRow = memo(function TaskRow({
         <StatusEditor
           task={task}
           onEdit={onEdit}
-          open={openMenu === "status"}
-          onOpenChange={(next) => setOpenMenu(next ? "status" : null)}
+          {...menu("status")}
           className="col-start-1 row-start-1 justify-self-center pointer-coarse:row-span-2 pointer-coarse:size-11 pointer-coarse:self-start pointer-fine:@md:col-start-3"
         />
-        <span
-          className={cn(
-            "pointer-events-none relative col-start-2 row-start-1 flex min-w-0 items-center gap-1.5 pointer-fine:@md:col-start-4",
-            subTasks === undefined ? "pointer-coarse:self-end" : "pointer-coarse:self-center",
-          )}
-        >
-          <span className="min-w-0 truncate text-sm font-semibold pointer-fine:@md:text-[0.9375rem] pointer-fine:@md:font-medium">
-            {task.title}
-          </span>
-          {subTasks !== undefined ? (
-            <CompactButton
-              type="button"
-              variant="outline"
-              size="xs"
-              aria-expanded={subTasksOpen}
-              aria-label={`${subTasksOpen ? "Collapse" : "Expand"} sub-tasks of ${task.key}`}
-              disabled={subTasksLocked}
-              onClick={() => onToggleSubTasks?.(task.id)}
-              className="pointer-events-auto relative z-10 h-5 shrink-0 gap-0.5 px-1.5 text-2xs tabular-nums text-muted-foreground disabled:opacity-70 pointer-coarse:h-11 pointer-coarse:min-w-11"
-            >
-              <Icon name={subTasksOpen ? "ChevronDown" : "ChevronRight"} className="size-3" />
-              {subTasks.done}/{subTasks.total}
-            </CompactButton>
-          ) : null}
-        </span>
+        <RowTitle
+          task={task}
+          subTasks={subTasks}
+          subTasksOpen={subTasksOpen}
+          subTasksLocked={subTasksLocked}
+          onToggleSubTasks={onToggleSubTasks}
+        />
         <span className="pointer-events-none relative col-start-2 row-start-2 flex max-w-[calc(100%-4.25rem)] min-w-0 items-center gap-1 self-center justify-self-end text-2xs text-muted-foreground pointer-fine:@md:col-span-3 pointer-fine:@md:col-start-5 pointer-fine:@md:row-start-1 pointer-fine:@md:grid pointer-fine:@md:w-full pointer-fine:@md:max-w-none pointer-fine:@md:grid-cols-[minmax(0,1fr)_2.25rem_4.25rem] pointer-fine:@md:self-center">
-          {/* On a phone the chips only show labels, and a bare row shows no tag: a tap opens the
-              task and a long press edits labels, so the second line needs no 44px target. */}
-          <span
-            className={cn(
-              "min-w-0 overflow-hidden justify-self-end pointer-fine:pointer-events-auto",
-              !hasLabels && "pointer-coarse:hidden",
-            )}
-          >
-            <LabelsEditor
-              task={task}
-              labels={projectLabels}
-              onEdit={onEdit}
-              open={openMenu === "labels"}
-              onOpenChange={(next) => setOpenMenu(next ? "labels" : null)}
-            >
-              {hasLabels ? <LabelChips task={task} labelsById={labelsById} /> : null}
-            </LabelsEditor>
-          </span>
-          <span className="flex shrink-0 items-center justify-center gap-1">
-            {activeThreads ? <ActiveChip threads={activeThreads} /> : null}
-            {showProject && project !== undefined ? (
-              <span
-                aria-hidden
-                title={project.name}
-                className="size-2.5 shrink-0 rounded-sm"
-                style={{ backgroundColor: project.color }}
-              />
-            ) : null}
-          </span>
+          <RowLabels
+            task={task}
+            labelsById={labelsById}
+            labelsPending={labelsPending}
+            projectLabels={projectLabels}
+            onEdit={onEdit}
+            {...menu("labels")}
+          />
+          <RowMarkers activeThreads={activeThreads} project={showProject ? project : undefined} />
           <TaskDate task={task} />
         </span>
       </div>

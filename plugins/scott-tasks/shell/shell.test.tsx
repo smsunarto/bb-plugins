@@ -296,8 +296,9 @@ describe("task pager", () => {
     await waitFor(() => expect(slot.queryByRole("button", { name: "Previous task" })).toBeNull());
   });
 
-  // The rail's label chip drew a read after the rail and pushed its controls along (BBP-246).
-  it("draws a labelled task's page with its label chips", async () => {
+  // BBP-246 review: the task's own read has arrived, so its title and description draw at once;
+  // only the rail's chips wait, held by chip-sized placeholders, one per label.
+  it("draws a labelled task's page before labels load, holding its chips' place", async () => {
     const labelId = "01HZZZZZZZZZZZZZZZZZZZZZL1";
     const current = { ...pagerTask("TSK-30", "todo", 1), labelIds: [labelId] };
     let answerLabels: (read: unknown) => void = () => {};
@@ -316,13 +317,15 @@ describe("task pager", () => {
         }),
       },
     );
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(slot.queryByRole("textbox", { name: "Task title" })).toBeNull();
+    await slot.findByRole("textbox", { name: "Task title" });
+    const rail = slot.getByRole("button", { name: "Edit labels (L)" }).parentElement!;
+    expect(rail.querySelectorAll("[data-label-chip-pending]")).toHaveLength(1);
+    expect(slot.queryByText("bug")).toBeNull();
     answerLabels({
       labels: [{ id: labelId, projectId: PROJECT_ID, name: "bug", color: "red" }],
     });
-    await slot.findByRole("textbox", { name: "Task title" });
-    expect(slot.getAllByText("bug").length).toBeGreaterThan(0);
+    await waitFor(() => expect(slot.getAllByText("bug").length).toBeGreaterThan(0));
+    expect(rail.querySelectorAll("[data-label-chip-pending]")).toHaveLength(0);
   });
 
   it("skips a task deleted remotely while detail is open", async () => {

@@ -221,6 +221,8 @@ interface ListStatusSectionProps {
   projectsById: ReadonlyMap<string, Project>;
   showProject: boolean;
   labelsById: Map<string, Label>;
+  /** Labels have not loaded: rows hold their chips' place instead of waiting for them. */
+  labelsPending: boolean;
   labelsByProject: ReadonlyMap<string, readonly Label[]>;
   projectList: readonly Project[];
   onMoveToProject: (task: Task, projectId: string) => void;
@@ -246,6 +248,7 @@ function ListStatusSection({
   projectsById,
   showProject,
   labelsById,
+  labelsPending,
   labelsByProject,
   projectList,
   onMoveToProject,
@@ -313,6 +316,7 @@ function ListStatusSection({
                 project={projectsById.get(task.projectId)}
                 showProject={showProject}
                 labelsById={labelsById}
+                labelsPending={labelsPending}
                 projectLabels={labelsByProject.get(task.projectId) ?? NO_LABELS}
                 projects={projectList}
                 onMoveToProject={onMoveToProject}
@@ -338,8 +342,6 @@ interface ListBodyProps extends Omit<
 > {
   tasksQuery: ListTasksResult;
   emptyWhilePending: boolean;
-  /** Rows wait for labels they show, so chips do not widen rows that are already drawn. */
-  labelsPending: boolean;
   displayCount: number;
   filtered: boolean;
   activeOnly: boolean;
@@ -356,7 +358,6 @@ interface ListBodyProps extends Omit<
 function ListBody({
   tasksQuery,
   emptyWhilePending,
-  labelsPending,
   displayCount,
   filtered,
   activeOnly,
@@ -379,7 +380,7 @@ function ListBody({
       />
     );
   }
-  if (tasksQuery.phase === "loading" || emptyWhilePending || labelsPending) return <LoadingRows />;
+  if (tasksQuery.phase === "loading" || emptyWhilePending) return <LoadingRows />;
   if (displayCount === 0) {
     return (
       <ListEmptyState
@@ -948,7 +949,7 @@ export function ListView({ projectId, scope, resume, onOpenTask, onError: push }
           <ListBody
             tasksQuery={tasksQuery}
             emptyWhilePending={emptyWhilePending}
-            labelsPending={labelsPending && displayTasks.some((task) => task.labelIds.length > 0)}
+            labelsPending={labelsPending}
             displayCount={displayTasks.length}
             filtered={filtered}
             activeOnly={controls.activeOnly}

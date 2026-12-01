@@ -41,6 +41,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
 import { Icon } from "@bb-plugins/ui/icon";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { cn } from "@/lib/utils";
 
@@ -56,6 +57,8 @@ interface TaskPropertiesProps {
   project: Project | undefined;
   projects: Project[] | undefined;
   labels: Label[] | undefined;
+  /** Labels have not loaded: the task's chips hold their place. */
+  labelsPending?: boolean;
   threads: TaskThread[];
   children?: React.ReactNode;
   onUpdate: (update: TaskPropertyUpdate) => void;
@@ -85,6 +88,21 @@ function LabelChip({ label }: { label: Label }) {
         style={{ backgroundColor: label.color }}
       />
       {label.name}
+    </Badge>
+  );
+}
+
+/** A label chip's place while labels load: a real chip, its name hidden under a skeleton. */
+function PendingLabelChip() {
+  return (
+    <Badge
+      variant="outline"
+      aria-hidden
+      data-label-chip-pending=""
+      className="relative w-16 gap-1 overflow-hidden font-normal"
+    >
+      <span className="invisible">Label</span>
+      <Skeleton className="absolute inset-0 rounded-none" />
     </Badge>
   );
 }
@@ -254,6 +272,7 @@ export function PropertiesRail({
   project,
   projects,
   labels,
+  labelsPending = false,
   threads,
   presets,
   onUpdate,
@@ -370,9 +389,9 @@ export function PropertiesRail({
           />
 
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 @[45rem]:px-2 @[45rem]:py-1">
-            {taskLabels.map((label) => (
-              <LabelChip key={label.id} label={label} />
-            ))}
+            {labelsPending
+              ? task.labelIds.map((id) => <PendingLabelChip key={id} />)
+              : taskLabels.map((label) => <LabelChip key={label.id} label={label} />)}
             <LabelsPicker
               projectId={task.projectId}
               labels={labels}

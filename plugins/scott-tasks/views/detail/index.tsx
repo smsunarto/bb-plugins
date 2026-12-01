@@ -256,6 +256,7 @@ function useTaskRelations(task: Task) {
     parentTask: parent.data ?? null,
     subtasks,
     labels,
+    labelsPending: allLabels.data === undefined && allLabels.error === null,
     threads: threads.data ?? NO_THREADS,
   };
 }
@@ -338,7 +339,7 @@ function TaskDetail({ task }: { task: Task }) {
   const description = useDescriptionDraft(task, rpc);
   const projects = useProjects();
   const project = projects.data?.find((entry) => entry.id === task.projectId);
-  const { parentTask, subtasks, labels, threads } = useTaskRelations(task);
+  const { parentTask, subtasks, labels, labelsPending, threads } = useTaskRelations(task);
   const attachments = useTaskAttachments(task.id);
   const { moveToProject, createSubtask } = useTaskWrites(task, description.flush);
   const presets = usePresets();
@@ -390,6 +391,7 @@ function TaskDetail({ task }: { task: Task }) {
           project={project}
           projects={projects.data}
           labels={labels}
+          labelsPending={labelsPending}
           threads={threads}
           presets={presets.data}
           onUpdate={updateTask}
@@ -489,14 +491,7 @@ export function DetailView({ taskKey }: DetailViewProps) {
       .findOne(),
   );
 
-  // The rail lists the task's label chips ahead of its other controls. A labelled task waits
-  // for the labels read, which runs beside its own, so the chips draw with the rail instead of
-  // pushing Edit labels and Dispatch target along when they land.
-  const labels = useLabels();
-  const awaitingLabels =
-    (query.data?.labelIds.length ?? 0) > 0 && labels.data === undefined && labels.error === null;
-
-  if (!query.isReady || awaitingLabels) {
+  if (!query.isReady) {
     return query.isError ? (
       <div className="flex h-full items-center justify-center p-6 text-sm text-destructive">
         {tasksLoadError()}

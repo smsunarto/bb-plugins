@@ -179,17 +179,32 @@ describe("list-row metadata rail", () => {
   });
 
   // Chips drew a read after their rows and widened them (BBP-246).
-  it("draws labelled rows with their chips, not before them", async () => {
+  // BBP-246 review: rows that have arrived draw at once; only a labelled row's chip area waits,
+  // held by chip-sized placeholders, so neither the rows nor their height wait for labels.
+  it("draws rows before labels load and holds only the labelled row's chip place", async () => {
     const bug = label("A", "bug");
     let answerLabels: (read: { labels: Label[] }) => void = () => {};
     const labelsRead = new Promise<{ labels: Label[] }>((resolve) => (answerLabels = resolve));
     const { slot } = renderList({ tasks: [task(1), task(2, [bug.id])], labelsRead });
-    // Every other read has answered; the rows still wait for the labels.
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(slot.queryByText("TSK-2")).toBeNull();
+    const plain = (await slot.findByText("TSK-1")).closest("[data-task-key]")!;
+    const labelled = slot.getByText("TSK-2").closest("[data-task-key]")!;
+    expect(plain.querySelector("[data-label-chips-pending]")).toBeNull();
+    expect(labelled.querySelector("[data-label-chips-pending]")).not.toBeNull();
+    expect(slot.queryByText("bug")).toBeNull();
+
     answerLabels({ labels: [bug] });
-    await slot.findByText("TSK-2");
-    expect(slot.getAllByText("bug").length).toBeGreaterThan(0);
+    await waitFor(() => expect(slot.getAllByText("bug").length).toBeGreaterThan(0));
+    expect(labelled.isConnected).toBe(true);
+    expect(labelled.querySelector("[data-label-chips-pending]")).toBeNull();
+  });
+
+  it("drops the chip placeholders when the labels read fails", async () => {
+    const { slot } = renderList({
+      tasks: [task(2, ["lbl_missing"])],
+      labelsRead: Promise.reject(new Error("labels unavailable")),
+    });
+    const labelled = (await slot.findByText("TSK-2")).closest("[data-task-key]")!;
+    await waitFor(() => expect(labelled.querySelector("[data-label-chips-pending]")).toBeNull());
   });
 
   it("renders zero, one, and many labels with a bounded chip count", async () => {

@@ -123,6 +123,10 @@ export const presetsQuery = queryOptions({
 export const labelsQuery = queryOptions({
   queryKey: tasksKeys.labels,
   queryFn: async () => (await tasksRpc().call("listLabels", {})).labels,
+  // Rows draw their label chips from the last-known labels instead of placeholders.
+  ...snapshot("labels", () =>
+    readQuerySnapshot("labels", tasksRpcContract.listLabels.output.shape.labels),
+  ),
 });
 
 export const openTaskCountQuery = queryOptions({
