@@ -162,6 +162,16 @@ export function AttachmentTracks({
   );
 }
 
+/** Each segment with its offset in the body, a stable key for segments that can repeat. */
+function withOffsets<T extends { text: string }>(segments: readonly T[]) {
+  let at = 0;
+  return segments.map((segment) => {
+    const entry = { segment, at };
+    at += segment.text.length;
+    return entry;
+  });
+}
+
 function SystemEvent({ comment, nowMs }: { comment: Comment; nowMs: number }) {
   return (
     <div className="relative z-[1] my-2 flex items-center gap-2 text-xs text-muted-foreground">
@@ -170,13 +180,13 @@ function SystemEvent({ comment, nowMs }: { comment: Comment; nowMs: number }) {
         className="mx-1.5 size-2 shrink-0 rounded-full border border-border bg-background"
       />
       <span className="min-w-0 truncate">
-        {splitSystemBody(comment.body, comment.authorName).map((segment, index) =>
+        {withOffsets(splitSystemBody(comment.body, comment.authorName)).map(({ segment, at }) =>
           segment.bold ? (
-            <span key={index} className="font-medium text-foreground/80">
+            <span key={at} className="font-medium text-foreground/80">
               {segment.text}
             </span>
           ) : (
-            <span key={index}>{segment.text}</span>
+            <span key={at}>{segment.text}</span>
           ),
         )}
         <span className="text-muted-foreground">
@@ -426,8 +436,15 @@ export function TaskActivity({ taskId }: TaskActivityProps) {
         {feed.error ? (
           <div className="text-xs text-destructive">{errorMessage(feed.error)}</div>
         ) : null}
-        {comments.length === 0 && !feed.isLoading && !feed.error ? (
-          <EmptyState message="No activity yet." />
+        {comments.length === 0 && !feed.error ? (
+          // While the feed loads, the empty line holds its place, so the composer below does
+          // not drop when a task with no activity finishes loading.
+          <div
+            aria-hidden={feed.isLoading || undefined}
+            className={cn(feed.isLoading && "invisible")}
+          >
+            <EmptyState message="No activity yet." />
+          </div>
         ) : null}
         {comments.map((comment) =>
           comment.source.kind === "system" ? (

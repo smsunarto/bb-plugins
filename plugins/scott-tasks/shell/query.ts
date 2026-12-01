@@ -138,6 +138,11 @@ export const machinesQuery = queryOptions({
 export const bbProjectsQuery = queryOptions({
   queryKey: tasksKeys.bbProjects,
   queryFn: async () => (await tasksRpc().call("listBbProjects")).bbProjects,
+  // The task rail names a project's dispatch target from this list; the last-known names paint
+  // with the rail instead of the raw id that a later read swaps for a narrower name.
+  ...snapshot("bb-projects", () =>
+    readQuerySnapshot("bb-projects", tasksRpcContract.listBbProjects.output.shape.bbProjects),
+  ),
 });
 
 export function attachmentsQuery(taskId: string) {

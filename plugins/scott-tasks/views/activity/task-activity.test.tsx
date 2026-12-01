@@ -4,11 +4,14 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createComment, createStore } from "../../api/index.js";
 import type { Attachment, DisplayComment } from "../../shared/contract.js";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { setTasksRpc, tasksQueryClient, type TasksRpc } from "../../shell/query.js";
 import {
   AgentNotificationControl,
   AttachmentTracks,
   agentNotificationTarget,
   CommentComposer,
+  TaskActivity,
 } from "./task-activity.js";
 
 const { rpcCall } = vi.hoisted(() => ({ rpcCall: vi.fn() }));
@@ -352,5 +355,25 @@ describe("CommentComposer", () => {
       releaseSend();
       await harness.dispose();
     }
+  });
+});
+
+describe("TaskActivity", () => {
+  // The empty line drew after the feed loaded and pushed the composer down (BBP-246).
+  it("holds the empty line's place while the feed loads", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const feed = new Promise((resolve) => (answer = resolve));
+    setTasksRpc({ call: () => feed } as unknown as TasksRpc);
+    render(
+      <QueryClientProvider client={tasksQueryClient}>
+        <TaskActivity taskId="01HZZZZZZZZZZZZZZZZZZZZZT9" />
+      </QueryClientProvider>,
+    );
+    const line = screen.getByText("No activity yet.").parentElement!.parentElement!;
+    expect(line.className).toContain("invisible");
+    expect(line.getAttribute("aria-hidden")).toBe("true");
+    answer({ comments: [] });
+    await waitFor(() => expect(line.className).not.toContain("invisible"));
+    expect(line.hasAttribute("aria-hidden")).toBe(false);
   });
 });
