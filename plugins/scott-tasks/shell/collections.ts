@@ -21,7 +21,10 @@ type Expression = IR.BasicExpression;
 /** The flat filter a live query's `where` can push down to the server. */
 export interface TaskSubset {
   taskId?: string;
+  /** A task page's key: the read brings its parent and sub-tasks with it. */
   taskKey?: string;
+  /** Tasks by key alone, as a card in a message shows one. */
+  taskKeys?: string[];
   taskIds?: string[];
   projectId?: string;
   parentTaskId?: string | null;
@@ -81,8 +84,14 @@ const EQ_SUBSET_FIELDS: Readonly<
 
 /** Which subset field an `inArray(field, values)` term fills. */
 const IN_SUBSET_FIELDS: Readonly<
-  Record<string, "taskIds" | "parentTaskIds" | "statuses" | "priorities">
-> = { id: "taskIds", parentTaskId: "parentTaskIds", status: "statuses", priority: "priorities" };
+  Record<string, "taskIds" | "taskKeys" | "parentTaskIds" | "statuses" | "priorities">
+> = {
+  id: "taskIds",
+  key: "taskKeys",
+  parentTaskId: "parentTaskIds",
+  status: "statuses",
+  priority: "priorities",
+};
 
 /** Fold one non-label term into the subset, or report that it cannot be pushed down. */
 function readSubsetTerm(subset: TaskSubset, term: Expression): void {
@@ -127,7 +136,7 @@ function chunks<T>(items: readonly T[]): T[][] {
   return result;
 }
 
-type TaskListInput = Omit<TaskSubset, "taskId" | "taskKey" | "parentTaskIds">;
+type TaskListInput = Omit<TaskSubset, "taskId" | "taskKey" | "taskKeys" | "parentTaskIds">;
 
 /** Every page of one listTasks query. */
 export async function listAllTasks(rpc: TasksRpc, input: TaskListInput = {}): Promise<Task[]> {
@@ -161,6 +170,12 @@ async function loadTasks(subset: TaskSubset): Promise<Task[]> {
       withRelated: true,
     });
     return task === null ? [] : [task, ...related];
+  }
+  if (subset.taskKeys !== undefined) {
+    const found = await Promise.all(
+      subset.taskKeys.map(async (taskKey) => (await rpc.call("getTaskByKey", { taskKey })).task),
+    );
+    return found.filter((task) => task !== null);
   }
   if (subset.taskId !== undefined) {
     const { task } = await rpc.call("getTask", { taskId: subset.taskId });

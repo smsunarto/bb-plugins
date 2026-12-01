@@ -101,6 +101,17 @@ describe("tasks collection loads only what a live query names", () => {
     expect(rows.map((task) => task.title)).toEqual([TASK.title]);
   });
 
+  // BBP-246 review: a card in a message shows one task, so it must not pull a parent's every
+  // sub-task and description.
+  it("reads a card's task by key alone, without the page's related tasks", async () => {
+    const calls = fakeRpc({ getTaskByKey: () => ({ task: TASK, related: [] }) });
+    const rows = await load((q) =>
+      q.from({ task: tasksCollection }).where(({ task }) => inArray(task.key, ["TSK-1"])),
+    );
+    expect(calls).toEqual([{ method: "getTaskByKey", input: { taskKey: "TSK-1" } }]);
+    expect(rows.map((task) => task.title)).toEqual([TASK.title]);
+  });
+
   it("has a task page's sub-tasks before their own read answers", async () => {
     const parent = makeTask({
       id: "01HZZZZZZZZZZZZZZZZZZZZZR1",
