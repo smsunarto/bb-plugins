@@ -65,14 +65,21 @@ export const taskFields = z.object({
 });
 
 export const projectFields = z.object({
-  name: z.string(),
+  /** Named, without outer spaces, as projects.ts stores it. */
+  name: z.string().refine((n) => n.length > 0 && n.trim() === n, "Name the project"),
   color: paletteColor,
   order: z.number(),
   createdAt: z.number(),
   icon: z.string().optional(),
 });
 
-export const tagFields = z.object({ name: z.string(), color: paletteColor, order: z.number() });
+/** Tag names are what quick add matches after a `#`: lowercase letters, numbers and hyphens (tags.ts cleans to this). */
+export const TAG_NAME = { max: 32, shape: /^[a-z0-9][a-z0-9-]*$/ } as const;
+export const tagFields = z.object({
+  name: z.string().max(TAG_NAME.max).regex(TAG_NAME.shape),
+  color: paletteColor,
+  order: z.number(),
+});
 
 /**
  * One document as an action found it (`before`) and left it (`after`); null means it didn't exist. Undo runs only while

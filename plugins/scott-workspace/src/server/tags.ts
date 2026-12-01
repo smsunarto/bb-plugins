@@ -6,8 +6,9 @@ import type { TagFields, TaskFields } from "../shared/types";
 import type { Docs } from "./docs";
 import { isPaletteColor } from "../shared/palette";
 import { WorkspaceError, type UndoBefore } from "./lib";
+import { TAG_NAME } from "./validators";
 
-const MAX_NAME = 32;
+const MAX_NAME = TAG_NAME.max;
 
 /** Tag names are what quick add matches after a `#`, so they stay lowercase letters, numbers and hyphens. */
 function cleanName(raw: string): string {
@@ -15,7 +16,7 @@ function cleanName(raw: string): string {
   if (!name) throw new WorkspaceError("Name the tag");
   if (name.length > MAX_NAME)
     throw new WorkspaceError(`Tag names are at most ${MAX_NAME} characters`);
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(name))
+  if (!TAG_NAME.shape.test(name))
     throw new WorkspaceError("Tag names use letters, numbers and hyphens");
   return name;
 }

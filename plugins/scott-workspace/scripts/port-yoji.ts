@@ -177,7 +177,7 @@ export const FILES: Ported[] = [
   c(
     "validators.ts",
     "validators.ts",
-    "zod schemas in place of Convex validators; no session tables, and no op may name a session or a time. Ids are checked per table; undo entries carry the document as the action left it.",
+    "zod schemas in place of Convex validators; no session tables, and no op may name a session or a time. Ids are checked per table, and tag and project names as tags.ts and projects.ts store them; undo entries carry the document as the action left it.",
   ),
   c(
     "lib.ts",

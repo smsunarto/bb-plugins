@@ -146,6 +146,27 @@ describe("undo", () => {
     expect("issues" in parsed && parsed.issues?.length).toBeTruthy();
   });
 
+  it("takes tag and project names only as a normal write would store them", () => {
+    const { ws } = setup();
+    const tag = ws.snapshot().tags[0]!;
+    const { _id, _creationTime, ...fields } = tag;
+    void _creationTime;
+    const valid = (before: object, table = "tags", id = _id) =>
+      !(
+        "issues" in
+        workspaceRpcContract.restore.input["~standard"].validate({
+          entries: [{ table, id, before, after: null }],
+        })
+      );
+    expect(valid(fields)).toBe(true);
+    expect(valid({ ...fields, name: "Has Spaces" })).toBe(false);
+    expect(valid({ ...fields, name: "x".repeat(33) })).toBe(false);
+    const p = ws.project({ kind: "create", name: "Launch", color: "var(--ansi-4)" }).id!;
+    const proj = { name: "Launch", color: "var(--ansi-4)", order: 0, createdAt: 1 };
+    expect(valid(proj, "projects", p)).toBe(true);
+    expect(valid({ ...proj, name: "  " }, "projects", p)).toBe(false);
+  });
+
   it("brings a deleted task back under its own id and creation time", () => {
     const { ws, make } = setup();
     const id = make("A");
