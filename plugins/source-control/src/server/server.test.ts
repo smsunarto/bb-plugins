@@ -15,7 +15,6 @@ import type {
 import { resolveGuide, viewedAtHead, type GuideView } from "../core/guide.ts";
 import type { ChangeFile, HostRows, ReviewRevision } from "../core/review.ts";
 import { WORKSPACE_DEADLINE_MS } from "./host-calls.ts";
-import { GUIDE_RECOVERY_READS } from "./guides.ts";
 import { readPullRequest, type Exec } from "../forge/github.ts";
 import { runReviewRead } from "../forge/review.ts";
 import { reviewAnswerSchema, reviewReadSchema } from "../contract/host.ts";
@@ -233,6 +232,8 @@ type World = {
   /** Host workspace reads in flight now, and the most at once. */
   inFlight?: number;
   maxInFlight?: number;
+  /** The first spawn answers after this long, as a slow bb would. */
+  firstSpawnMs?: number;
   /** Threads the plugin spawned, with what it asked for. */
   spawned?: {
     id: string;
@@ -628,6 +629,8 @@ function fakeSdk(world: World) {
       spawn: (async (args: { pluginMetadata: unknown; prompt: string; environment: unknown }) => {
         const id = `review-${(world.spawned ??= []).length + 1}`;
         world.spawned.push({ id, ...args });
+        if (world.firstSpawnMs && world.spawned.length === 1)
+          await new Promise((resolve) => setTimeout(resolve, world.firstSpawnMs));
         return makeThreadResponse({ id, status: "active" } as never);
       }) as never,
       send: (async ({ threadId, input }: { threadId: string; input: { text: string }[] }) => {
@@ -5410,8 +5413,8 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     review();
   });
 
-  test("a run claimed on arrival that starts after an older waiting run in the same pass reads its checkout", async () => {
-    const { world, harness, bb, checkout } = await namedOnce();
+  test("a run claimed on arrival starts alongside an older waiting run, not behind its slow start", async () => {
+    const { world, harness, bb, checkout, hostCalls } = await namedOnce();
     vi.useRealTimers();
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
     const prior = (await checkout("thread-b")).key!;
@@ -5421,19 +5424,170 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     const store = openStore(bb);
     expect(store.claimGuide(prior, Date.now(), false, null)).toBe(true);
     world.hosts["host-b"]!.delayMs = 800;
+    const reads = () =>
+      hostCalls("workspace").filter((call) => (call.input as { path?: string }).path === DOTFILES)
+        .length;
+    const before = reads();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-    await vi.waitFor(() => expect(store.guide(KEY as ChangeKey)?.state).toBe("running"));
-    expect(store.guide(KEY as ChangeKey)?.threadId).toBeNull();
-    world.hosts["host-a"]!.checkouts![DOTFILES]!.stacks[0]!.branches[0]!.head = "abc999";
-    await vi.waitFor(
-      () =>
-        expect(
-          (world.spawned ?? []).find((each: any) => each.pluginMetadata?.changeKey === KEY),
-        ).toMatchObject({ pluginMetadata: { revision: "abc999" } }),
-      { timeout: 4_000 },
+    // Both take a slot in one pass and start together: the arrival's run spawns first.
+    await vi.waitFor(() =>
+      expect((world.spawned ?? []).map((each: any) => each.pluginMetadata?.changeKey)).toEqual([
+        KEY,
+      ]),
     );
+    expect(world.spawned![0]!.pluginMetadata).toMatchObject({ revision: "abc123" });
+    expect(reads() - before).toBe(1);
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(2), { timeout: 4_000 });
     review();
+  });
+
+  test("two guides from one arrival start together, so a slow first spawn holds up neither the other nor its read", async () => {
+    const world = elsewhere();
+    world.firstSpawnMs = 1_000;
+    const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+    const git = branch({
+      name: "scott/git",
+      head: "abc456",
+      remote: null,
+      status: "unpushed",
+      push: "push",
+      ahead: 1,
+    });
+    checkout.stacks.push({ key: git.name, branches: [git], assigned: [] });
+    const { harness, hostCalls } = await namedOnce(world);
+    const keys = [PATH_KEY, pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: git.name })];
+    const reviews = keys.map((key) =>
+      harness.behavior.experimental_watchRpc("changeDetail", { key }),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    const reads = () =>
+      hostCalls("workspace").filter((call) => (call.input as { path?: string }).path === DOTFILES)
+        .length;
+    const before = reads();
+    world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
+    const arrived = harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await vi.advanceTimersByTimeAsync(100);
+    await arrived;
+    // Both spawned within 100 ms, though the first spawn answers only after a second.
+    expect(
+      (world.spawned ?? [])
+        .map((each: any) => [each.pluginMetadata.changeKey, each.pluginMetadata.revision])
+        .toSorted(),
+    ).toEqual([
+      ["gh:smsunarto/dotfiles:smsunarto:scott/git", "abc456"],
+      [KEY, "abc123"],
+    ]);
+    expect(reads() - before).toBe(1);
+    for (const stop of reviews) stop();
+  });
+
+  test("of two guides from one arrival, the one that waits for a slot reads its checkout when it starts", async () => {
+    const world = elsewhere();
+    const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+    const git = branch({
+      name: "scott/git",
+      head: "abc456",
+      remote: null,
+      status: "unpushed",
+      push: "push",
+      ahead: 1,
+    });
+    checkout.stacks.push({ key: git.name, branches: [git], assigned: [] });
+    const { harness, bb } = await namedOnce(world);
+    const keys = [PATH_KEY, pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: git.name })];
+    const reviews = keys.map((key) =>
+      harness.behavior.experimental_watchRpc("changeDetail", { key }),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    vi.useRealTimers();
+    // One slot held by another run.
+    const store = openStore(bb);
+    const busy = "gh:acme/api:acme:busy" as ChangeKey;
+    expect(store.claimGuide(busy, Date.now(), false, null)).toBe(true);
+    store.putGuide(busy, { ...store.guide(busy)!, threadId: "busy-1" });
+    world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await vi.waitFor(() => expect(world.spawned ?? []).toHaveLength(1));
+    const first = (world.spawned![0]!.pluginMetadata as { changeKey: string }).changeKey;
+    const waiting = first === KEY ? git : checkout.stacks[0]!.branches[0]!;
+    // The waiting run's branch moves; then the slot frees.
+    waiting.head = "abc999";
+    await harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "busy-1" }),
+      lastAssistantText: "Done.",
+    } as never);
+    await vi.waitFor(() => expect(world.spawned ?? []).toHaveLength(2));
+    expect(world.spawned![1]!.pluginMetadata).toMatchObject({ revision: "abc999" });
+    for (const stop of reviews) stop();
+  });
+
+  test("after a restart, runs left on many branches of one checkout settle from one read of it", async () => {
+    const { world, restart, bb } = await namedOnce();
+    const store = openStore(bb);
+    for (let index = 0; index < 24; index += 1)
+      expect(
+        store.claimGuide(
+          pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: `retired-${index}` }),
+          Date.now(),
+          false,
+          null,
+        ),
+      ).toBe(true);
+    world.hosts["host-a"]!.delayMs = 1_000;
+    const next = await restart();
+    next.runService("guides");
+    await vi.advanceTimersByTimeAsync(30_000);
+    const reads = next.inspection.experimental_hostRpcCalls.filter(
+      (call) => call.method === "workspace" && (call.input as { path?: string }).path === DOTFILES,
+    );
+    expect(reads).toHaveLength(1);
+    // Each branch is gone from the checkout, so each run says so rather than waiting.
+    const views = (await next.behavior.callRpc("guideForChange", {
+      keys: [pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: "retired-0" })],
+    })) as Record<string, GuideView>;
+    expect(Object.values(views)[0]).toMatchObject({ problem: { kind: "unavailable" } });
+  });
+
+  test("after a restart, hung recovery reads on one host hold up neither an ordinary start, another host's recovery, nor the next checkout's turn", async () => {
+    const { world, harness, restart, bb, checkout } = await namedOnce();
+    vi.useRealTimers();
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+    const store = openStore(bb);
+    const route = (await checkout("thread-b")).key!;
+    const saved = store.local("host-a", DOTFILES);
+    const paths = ["/a/hung1", "/a/hung2", "/a/next", "/b/other"];
+    paths.forEach((path, index) => {
+      const hostId = index < 3 ? "host-a" : "host-b";
+      store.setLocal(hostId, path, saved);
+      expect(
+        store.claimGuide(
+          pathChangeKey({ hostId, path, branch: "scott/zsh" }),
+          100 + index,
+          false,
+          null,
+        ),
+      ).toBe(true);
+    });
+    expect(store.claimGuide(route, 105, false, null)).toBe(true);
+    world.hosts["host-a"]!.hungPaths = paths.slice(0, 2);
+    vi.useFakeTimers();
+    const next = await restart();
+    next.runService("guides");
+    const read = () =>
+      next.inspection.experimental_hostRpcCalls
+        .filter((call) => call.method === "workspace")
+        .map((call) => (call.input as { path?: string }).path);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(read()).toEqual(expect.arrayContaining([paths[0], paths[1], paths[3]]));
+    expect(read()).not.toContain(paths[2]);
+    expect((world.spawned ?? []).map((each: any) => each.pluginMetadata?.changeKey)).toContain(
+      route,
+    );
+    // A hung read gives up at its deadline, and host-a's next checkout takes its turn, once.
+    await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 1_000);
+    expect(read().filter((path) => path === paths[2])).toHaveLength(1);
+    expect(read().filter((path) => paths.includes(path!))).toHaveLength(paths.length);
   });
 
   test("after a restart, runs left on many path Changes of one host read their checkouts a few at a time", async () => {
@@ -5450,10 +5604,12 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     const next = await restart();
     next.runService("guides");
     await vi.advanceTimersByTimeAsync(100);
-    expect(world.maxInFlight).toBe(GUIDE_RECOVERY_READS);
+    // Not all at once: a few at a time.
+    expect(world.maxInFlight).toBeGreaterThan(0);
+    expect(world.maxInFlight).toBeLessThanOrEqual(2);
     // Each is read once, in its turn: none is left waiting.
-    await vi.advanceTimersByTimeAsync((paths.length / GUIDE_RECOVERY_READS) * 5_000 + 1_000);
-    expect(world.maxInFlight).toBe(GUIDE_RECOVERY_READS);
+    await vi.advanceTimersByTimeAsync((paths.length / 2) * 5_000 + 1_000);
+    expect(world.maxInFlight).toBeLessThanOrEqual(2);
     const read = next.inspection.experimental_hostRpcCalls
       .filter((call) => call.method === "workspace")
       .map((call) => (call.input as { path?: string }).path)
@@ -5513,7 +5669,8 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(guides()).toEqual([route, KEY]);
-    expect(pathTold() - before).toBe(2);
+    // Told once, as the row hands over: no second pass settles it again.
+    expect(pathTold() - before).toBe(1);
   });
 
   test("a run left on a path Change whose checkout was read earlier hands over to a run that reads it first", async () => {
@@ -5984,56 +6141,76 @@ describe("guided diff", () => {
     });
   });
 
-  test("a Change no run can start for says why and holds no slot", async () => {
-    const world = changes(1);
-    world.pullRequests["fix/retry"] = [INBOX_PR];
-    world.rest = {
-      "repos/acme/api/pulls/77/files?per_page=100": [
-        [
-          {
-            filename: "src/retry.ts",
-            status: "modified",
-            additions: 1,
-            deletions: 0,
-            sha: blob("e"),
-          },
-        ],
-      ],
-    };
-    const { harness } = await start(world);
-    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
-    const forgeOnly = "gh:acme/api:acme:fix/retry";
-    const stop = harness.behavior.experimental_watchRpc("changeDetail", { key: forgeOnly });
-    await vi.waitFor(async () =>
-      expect(
-        (
-          (await harness.behavior.callRpc("changeDetail", { keys: [forgeOnly] })) as Record<
-            string,
-            { state: string }
-          >
-        )[forgeOnly],
-      ).toMatchObject({ state: "change" }),
-    );
-    stop();
-    await harness.behavior.callRpc("openGuide", { key: forgeOnly });
-    await harness.behavior.callRpc("openGuide", { key: keyOf(1) });
-    await vi.waitFor(async () =>
-      expect(await guideOf(harness, forgeOnly)).toMatchObject({
-        state: "failed",
-        problem: { kind: "unavailable", detail: "Add acme/api as a bb project first." },
-      }),
-    );
-    await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
-    // Viewed marks need no run and no checkout.
-    await harness.behavior.callRpc("setViewed", {
-      key: forgeOnly,
-      path: "src/retry.ts",
-      blob: blob("e"),
-      viewed: true,
+  describe("slots", () => {
+    test("a run given a slot that cannot start hands the slot to the next waiting run at once", async () => {
+      const { world, harness, bb } = await opened(3);
+      // The oldest Change has no files, so its run settles without a thread.
+      world.hosts.h1!.files = [];
+      const store = openStore(bb);
+      for (const n of [1, 2, 3])
+        expect(store.claimGuide(keyOf(n) as ChangeKey, n, false, null)).toBe(true);
+      harness.runService("guides");
+      await vi.waitFor(() =>
+        expect(
+          (world.spawned ?? []).map(
+            (run) => (run.pluginMetadata as { changeKey: string }).changeKey,
+          ),
+        ).toEqual([keyOf(2), keyOf(3)]),
+      );
+      expect(await guideOf(harness, keyOf(1))).toMatchObject({ state: "none" });
     });
-    expect((await guideOf(harness, forgeOnly)).viewed).toEqual([
-      { path: "src/retry.ts", blob: blob("e") },
-    ]);
+
+    test("a Change no run can start for says why and holds no slot", async () => {
+      const world = changes(1);
+      world.pullRequests["fix/retry"] = [INBOX_PR];
+      world.rest = {
+        "repos/acme/api/pulls/77/files?per_page=100": [
+          [
+            {
+              filename: "src/retry.ts",
+              status: "modified",
+              additions: 1,
+              deletions: 0,
+              sha: blob("e"),
+            },
+          ],
+        ],
+      };
+      const { harness } = await start(world);
+      await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
+      const forgeOnly = "gh:acme/api:acme:fix/retry";
+      const stop = harness.behavior.experimental_watchRpc("changeDetail", { key: forgeOnly });
+      await vi.waitFor(async () =>
+        expect(
+          (
+            (await harness.behavior.callRpc("changeDetail", { keys: [forgeOnly] })) as Record<
+              string,
+              { state: string }
+            >
+          )[forgeOnly],
+        ).toMatchObject({ state: "change" }),
+      );
+      stop();
+      await harness.behavior.callRpc("openGuide", { key: forgeOnly });
+      await harness.behavior.callRpc("openGuide", { key: keyOf(1) });
+      await vi.waitFor(async () =>
+        expect(await guideOf(harness, forgeOnly)).toMatchObject({
+          state: "failed",
+          problem: { kind: "unavailable", detail: "Add acme/api as a bb project first." },
+        }),
+      );
+      await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
+      // Viewed marks need no run and no checkout.
+      await harness.behavior.callRpc("setViewed", {
+        key: forgeOnly,
+        path: "src/retry.ts",
+        blob: blob("e"),
+        viewed: true,
+      });
+      expect((await guideOf(harness, forgeOnly)).viewed).toEqual([
+        { path: "src/retry.ts", blob: blob("e") },
+      ]);
+    });
   });
 
   test("a new head starts no run: unchanged files keep their group and viewed mark, changed ones regroup", async () => {
