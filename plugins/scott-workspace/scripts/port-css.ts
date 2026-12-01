@@ -111,6 +111,12 @@ ${ROOT} .tp-subhead{min-height:52px}
  */
 const REWRITES: [string | RegExp, string][] = [
   ["#layer>*{", "#layer>[class]{"],
+  // yoji's sheet has four columns; with the calendar and agent keys cut, Workspace's has two.
+  [".keys-sheet{width:980px;", ".keys-sheet{width:500px;"],
+  [
+    ".ks-grid{display:grid;grid-template-columns:repeat(4,1fr);",
+    ".ks-grid{display:grid;grid-template-columns:repeat(2,1fr);",
+  ],
   // The tick sat half a pixel high; bb's style contract reads any half pixel as a hairline edge.
   [/translateY\(-[.]5px\) rotate/g, "translateY(-1px) rotate"],
   [".toast>*", ".toast>[class^=toast-]"],

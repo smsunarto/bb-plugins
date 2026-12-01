@@ -1063,7 +1063,7 @@
   background: var(--section);
 }
 [data-bb-plugin="scott-workspace"] .keys-sheet {
-  width: 980px;
+  width: 500px;
   padding: 4px 0 10px;
 }
 [data-bb-plugin="scott-workspace"] .ksh {
@@ -1079,7 +1079,7 @@
 }
 [data-bb-plugin="scott-workspace"] .ks-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 0 28px;
   padding: 4px 22px 8px;
 }
