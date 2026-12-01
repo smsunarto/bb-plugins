@@ -1101,6 +1101,66 @@ describe("fail-closed verdict --ship classification", () => {
       expectTasksUntouched(host);
     });
 
+    test("a Review thread a Captain released is ignored by its crew role or its attachment", async () => {
+      const { host, captainId, task } = await prTask("BBPLUGINS-65");
+      // Released by `bb captain archive`: no parent, the old Captain's Review role still on record.
+      host.addThread({ id: "thr_rev", parentThreadId: null });
+      host.attach(task.id, "thr_rev", "Freeform");
+      host.server.store.putCrewRole({
+        threadId: "thr_rev",
+        captainId: "thr_old_captain",
+        role: "review",
+        reportDueSince: null,
+        contractSent: true,
+        baseBranch: "main",
+      });
+      // Off the crew with no role on record, attached as a Review thread.
+      host.addThread({ id: "thr_rev_attached", parentThreadId: null });
+      host.attach(task.id, "thr_rev_attached", "Captain Review · 2");
+      host.tasks.pullRequests.set(task.id, [
+        { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
+      ]);
+      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_rev", "thr_rev_attached"]);
+      const res = await verdict(host, "BBPLUGINS-65", captainId);
+      expect(res.stderr).toBe("");
+      expect(res.exitCode).toBe(0);
+      expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
+    });
+
+    test("a deleted thread bb still returns is ignored like an archived one", async () => {
+      const { host, captainId, task } = await prTask("BBPLUGINS-66");
+      host.addThread({ id: "thr_gone", parentThreadId: null, deletedAt: 4_000 });
+      host.attach(task.id, "thr_gone", "Freeform");
+      host.tasks.pullRequests.set(task.id, [
+        { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
+      ]);
+      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_gone"]);
+      const res = await verdict(host, "BBPLUGINS-66", captainId);
+      expect(res.stderr).toBe("");
+      expect(res.exitCode).toBe(0);
+    });
+
+    test("a thread bb cannot read refuses, with a fix for the bb read", async () => {
+      const { host, captainId, task } = await prTask("BBPLUGINS-67");
+      host.addThread({ id: "thr_unread", parentThreadId: null });
+      host.attach(task.id, "thr_unread", "Freeform");
+      host.tasks.pullRequests.set(task.id, [
+        { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
+      ]);
+      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_unread"]);
+      host.threadFaults.get = Object.assign(new Error("bb answered 500"), { status: 500 });
+      const res = await verdict(host, "BBPLUGINS-67", captainId);
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain(
+        "pull request lookup unavailable for thr_unread, and bb could not read the thread (bb answered 500)",
+      );
+      expect(res.stderr).toContain(
+        "bb could not read thr_unread; if it can't own the change, detach it: bb tasks detach BBPLUGINS-67 --thread thr_unread",
+      );
+      expect(res.stderr).not.toContain("wake");
+      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+    });
+
     test("a live thread outside the crew could own the change, so its failed lookup refuses", async () => {
       const { host, captainId, task } = await prTask("BBPLUGINS-64");
       host.addThread({ id: "thr_outsider", parentThreadId: null });
