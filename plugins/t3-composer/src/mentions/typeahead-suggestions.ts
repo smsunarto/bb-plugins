@@ -35,6 +35,11 @@ export type MentionMenuState =
       kind: "results";
       groups: readonly MenuMentionGroup[];
       refreshing: boolean;
+      /**
+       * The groups are an earlier query's, shown while this one loads: they keep the menu's
+       * size, but the keyboard cannot pick them, and Enter still sends.
+       */
+      held?: true;
     };
 
 export type CommandMenuState =

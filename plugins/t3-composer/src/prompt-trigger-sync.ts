@@ -135,6 +135,7 @@ function buildMentionMenuState(input: {
   attachmentGroup: MenuMentionGroup | null;
   composerMentionGroups: MentionResultsGroups;
   mentionGroups: MentionResultsGroups;
+  heldMentionGroups: MentionResultsGroups | null;
   activeMentionQuery: string;
   mentionLoading: boolean;
   mentionError: boolean;
@@ -148,6 +149,9 @@ function buildMentionMenuState(input: {
     };
   }
   if (input.activeMentionQuery.length === 0) return { kind: "hint" };
+  if (input.mentionLoading && input.heldMentionGroups !== null) {
+    return { kind: "results", groups: input.heldMentionGroups, refreshing: true, held: true };
+  }
   if (input.mentionLoading) return { kind: "loading" };
   if (input.mentionError) return { kind: "error" };
   return { kind: "results", groups: input.mentionGroups, refreshing: input.mentionRefreshing };
@@ -173,6 +177,8 @@ export function deriveTypeaheadDisplay(input: {
   attachmentGroup: MenuMentionGroup | null;
   composerMentionGroups: MentionResultsGroups;
   mentionGroups: MentionResultsGroups;
+  /** The menu session's last results, while the search for the current query loads. */
+  heldMentionGroups: MentionResultsGroups | null;
   mentionStatus: string;
   mentionRefreshing: boolean;
   commandGroups: CommandResultsGroups;
@@ -190,6 +196,7 @@ export function deriveTypeaheadDisplay(input: {
     attachmentGroup: input.attachmentGroup,
     composerMentionGroups: input.composerMentionGroups,
     mentionGroups: input.mentionGroups,
+    heldMentionGroups: input.heldMentionGroups,
     activeMentionQuery,
     mentionLoading,
     mentionError,
