@@ -802,7 +802,9 @@ async function start(
     harness.inspection.experimental_rpcInvalidations.flatMap((tags) => tags ?? []);
   /** Stop this plugin instance and load another on the same database, as a server restart. */
   const restart = async () => {
-    const next = (await current.lifecycle.reload(plugin)).harness;
+    const restarted = await current.lifecycle.reload(plugin);
+    // The restarted instance's database, for reading what it stored.
+    const next = Object.assign(restarted.harness, { store: openStore(restarted.bb) });
     current = next;
     next.runService("activation");
     return next;
@@ -5212,6 +5214,41 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
   });
 });
 
+/** A promise the test settles by hand. */
+function held() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/**
+ * DOTFILES as a bare repository whose `scott/zsh` is checked out in a linked
+ * worktree at the returned path. `leave` stores the runs an earlier version
+ * left waiting on it and on two more checkouts of it, on paths that hang.
+ */
+function bareWithWorktree(world: World) {
+  const bare = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+  const work = "/worktree-copy";
+  world.hosts["host-a"]!.checkouts![work] = {
+    ...structuredClone(bare),
+    path: work,
+    commonDir: DOTFILES,
+    github: null,
+  };
+  Object.assign(bare, { commonDir: DOTFILES, github: null, checkedOut: null, stacks: [] });
+  const leave = (store: ReturnType<typeof openStore>) => {
+    for (const [n, path] of ["/hung/a", "/hung/b", DOTFILES].entries()) {
+      if (n < 2) store.setLocal("host-a", path, store.local("host-a", DOTFILES));
+      const key = pathChangeKey({ hostId: "host-a", path, branch: "scott/zsh" });
+      expect(store.claimGuide(key, 10 + n, false, null)).toBe(true);
+    }
+    world.hosts["host-a"]!.hungPaths = ["/hung/a", "/hung/b"];
+  };
+  return { work, leave };
+}
+
 describe("an arrival's read of a path review's checkout, and the moves around it", () => {
   for (const open of [1, 2])
     test(`a thread arriving at an unchanged checkout with ${open} path review(s) open reads it once, and their guides start from that read`, async () => {
@@ -5603,6 +5640,102 @@ describe("an arrival's read of a path review's checkout, and the moves around it
   });
 
   describe("runs an earlier version left on path Changes", () => {
+    test("a recovery read that returns while a start owns the run leaves the run to that start", async () => {
+      const world = elsewhere();
+      const { work, leave } = bareWithWorktree(world);
+      const { bb, restart } = await namedOnce(world);
+      leave(openStore(bb));
+      const next = await restart();
+      const spawn = held();
+      let spawns = 0;
+      next.sdk.stub("threads.spawn", async (args: any) => {
+        if (args.pluginMetadata.changeKey === PATH_KEY) {
+          spawns += 1;
+          await spawn.promise;
+        }
+        return makeThreadResponse({ id: `spawned-${spawns}`, status: "active" } as never);
+      });
+      next.runService("guides");
+      await vi.advanceTimersByTimeAsync(100);
+      // A thread in the worktree lists the branch; the next scan gives the run a slot.
+      world.threads["thread-d"] = { hostId: "host-a", path: work };
+      const placed = next.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+      await vi.advanceTimersByTimeAsync(100);
+      await placed;
+      await next.behavior.callRpc("openGuide", { key: "gh:acme/api:acme:unrelated" });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(spawns).toBe(1);
+      // The thread leaves while the spawn is pending, and the recovery read returns.
+      await next.behavior.emitThreadEvent("thread.deleted", {
+        thread: makeThreadResponse({ id: "thread-d" }),
+      } as never);
+      await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 1_000);
+      expect(next.store.guide(PATH_KEY)).toMatchObject({ state: "running", threadId: null });
+      spawn.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(next.store.guide(PATH_KEY)).toMatchObject({ state: "running", threadId: "spawned-1" });
+    });
+
+    test("a run a recovery read settled after the scan listed it gets no slot when one frees", async () => {
+      const world = elsewhere();
+      const { work, leave } = bareWithWorktree(world);
+      const other = world.hosts["host-b"]!.workspace;
+      const second = structuredClone(other.stacks[0]!.branches[0]!);
+      other.stacks.push({
+        key: "scott/other",
+        branches: [{ ...second, name: "scott/other", head: "abc111" }],
+        assigned: [],
+      });
+      const { harness, bb, restart, checkout } = await namedOnce(world);
+      vi.useRealTimers();
+      await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+      const busy = (await checkout("thread-b")).key!;
+      const busier = busy.replace(/:[^:]+$/, ":scott/other") as ChangeKey;
+      const store = openStore(bb);
+      leave(store);
+      store.claimGuide(busy, 1, false, null);
+      store.claimGuide(busier, 2, false, null);
+      vi.useFakeTimers();
+      const next = await restart();
+      // Both slots go to starts whose spawns are held, then fail.
+      const spawns = [held(), held()];
+      const starts: string[] = [];
+      next.sdk.stub("threads.spawn", async (args: any) => {
+        const key = args.pluginMetadata.changeKey;
+        starts.push(key);
+        if (key !== busy && key !== busier)
+          return makeThreadResponse({ id: "spawned", status: "active" } as never);
+        await spawns[key === busy ? 0 : 1]!.promise;
+        throw new Error("spawn failed");
+      });
+      next.runService("guides");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(starts.toSorted()).toEqual([busy, busier].toSorted());
+      const place = async (threadId: string) => {
+        world.threads[threadId] = { hostId: "host-a", path: work };
+        const placed = next.behavior.callRpc("refreshThread", { threadId });
+        await vi.advanceTimersByTimeAsync(100);
+        await placed;
+      };
+      // A scan lists the run to wait for a slot; its thread leaves and its recovery read fails it.
+      await place("thread-d");
+      await next.behavior.callRpc("openGuide", { key: "gh:acme/api:acme:unrelated" });
+      await vi.advanceTimersByTimeAsync(100);
+      await next.behavior.emitThreadEvent("thread.deleted", {
+        thread: makeThreadResponse({ id: "thread-d" }),
+      } as never);
+      await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 1_000);
+      expect(next.store.guide(PATH_KEY)?.state).toBe("failed");
+      // Another thread arrives with the review closed, and both slots free.
+      await place("thread-e");
+      spawns[0]!.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      spawns[1]!.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(starts).not.toContain(PATH_KEY);
+      expect(next.store.guide(PATH_KEY)?.state).toBe("failed");
+    });
+
     test("after a restart, runs left on many branches of one checkout settle from one read of it", async () => {
       const { world, restart, bb } = await namedOnce();
       const store = openStore(bb);

@@ -21,11 +21,14 @@
  * - Order: a scan lists the waiting runs that start here, oldest claim
  *   first, and reserves the free slots for them. A slot freed by a start
  *   that took none goes straight to the next run on that list, without a
- *   new scan. The list stays true until the next scan: guide rows are never
- *   deleted, a claim refuses a running row, and only a start, a scan or the
- *   run's own thread writes a waiting row. A run whose Change stopped
- *   starting here since the scan (its thread left) still starts, as one
- *   already starting would.
+ *   new scan, if the store still holds it as the same waiting run. A run
+ *   whose Change stopped starting here since the scan (its thread left)
+ *   still starts, as one already starting would.
+ * - Ownership: a waiting run has one writer at a time. From its reservation
+ *   until its start ends, only that start writes it. Otherwise a scan's or a
+ *   recovery read's settle may, each only after checking that the store
+ *   still holds the same waiting run. A recovery read settles no reserved
+ *   run, and a slot goes to no run something else settled since the scan.
  * - Read reuse: a run starts from the checkout read made just before its
  *   claim only when the scan that follows the claim, with nothing awaited in
  *   between, reserves its slot, and the read was of the checkout its
@@ -34,7 +37,7 @@
  *   starts.
  * - Recovery: a run an earlier version left on a path Change holds no slot.
  *   It is live only while the store holds that same waiting run (running,
- *   no thread, the same claim). Its checkout is read at most once at a time,
+ *   no thread, the same claim) and no start has reserved it. Its checkout is read at most once at a time,
  *   at most GUIDE_RECOVERY_READS per host; a queued checkout with no live run
  *   is dropped unread, and a read settles only the runs still live when it
  *   returns.
@@ -346,8 +349,10 @@ function slotScheduler(deps: {
   /** One start; it settles its row and never fails. */
   start: (key: ChangeKey, row: GuideRow, reuse: boolean) => Effect.Effect<void>;
   fork: (work: Effect.Effect<void>) => void;
+  /** Runs whose start holds their slot and so owns their row; see the header's ownership. */
+  starting: Set<ChangeKey>;
 }) {
-  const starting = new Set<ChangeKey>();
+  const { starting } = deps;
   /** Runs owning a slot: with a thread at the last scan, starting, or spawned since. */
   let owners = new Set<ChangeKey>();
   /** The last scan's waiting runs that start here, oldest claim first. */
@@ -361,8 +366,9 @@ function slotScheduler(deps: {
     while (owners.size < MAX_RUNS) {
       const next = queue.shift();
       if (!next) return;
-      // The last scan listed it waiting, and no one but this start settles a waiting run.
       const { key, row } = next;
+      // A recovery read may have settled it since the scan listed it.
+      if (!waiting(deps.store, key, row)) continue;
       owners.add(key);
       starting.add(key);
       // Marks stand only until the scan that follows their claim ends: see the header.
@@ -424,13 +430,17 @@ function recoveryReads(deps: {
   read: (key: ChangeKey) => Effect.Effect<void>;
   /** Where a run is live: still the same waiting run. One settled meanwhile is dropped. */
   store: Store;
+  /** Runs a start owns; recovery leaves them to that start. */
+  reserved: ReadonlySet<ChangeKey>;
   fork: (work: Effect.Effect<void>) => void;
   settled: (rows: ReadonlyMap<ChangeKey, GuideRow>, checkout: CheckoutRead) => void;
 }) {
   /** Rows waiting on each checkout's read, by `checkoutId`. */
   const queued = new Map<string, Map<ChangeKey, GuideRow>>();
   const liveIn = (id: string) =>
-    [...(queued.get(id) ?? [])].filter(([key, row]) => waiting(deps.store, key, row));
+    [...(queued.get(id) ?? [])].filter(
+      ([key, row]) => waiting(deps.store, key, row) && !deps.reserved.has(key),
+    );
   /** Each host's reads running now, and the checkouts queued behind them. */
   const hosts = new Map<string, { reading: number; queue: { id: string; path: string }[] }>();
   const finished = (hostId: string, id: string, path: string) => {
@@ -630,6 +640,8 @@ export function createGuides(deps: {
     fail(key, { ...row, revision: headIn(deps.detail(key)) }, unavailable(whyNone(now)!));
   };
 
+  /** Runs a start holds a slot for: the slots' and, for recovery, the rows' owners. */
+  const starting = new Set<ChangeKey>();
   /**
    * Runs left on path Changes whose checkout is not read this lifetime, or
    * missing at the last read: each read settles every branch waiting on it.
@@ -637,6 +649,7 @@ export function createGuides(deps: {
   const recover = recoveryReads({
     read: deps.refresh,
     store,
+    reserved: starting,
     fork: deps.fork,
     settled: (rows, checkout) =>
       holdPump(() => {
@@ -703,6 +716,7 @@ export function createGuides(deps: {
     forget: reuse.clear,
     start,
     fork: deps.fork,
+    starting,
   });
   const startPump = slots.scan;
   /** Claims made together, as from one read, all share the scan that follows them. */
