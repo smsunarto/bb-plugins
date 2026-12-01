@@ -57,19 +57,14 @@ function load(): [string, Draft][] {
   }
 }
 
-/** Redraws the fields that read drafts. */
-function notify(): void {
-  for (const l of listeners) l();
-}
-
-/** Redraws and stores the drafts. Keystrokes only notify; the send after the pause stores them. */
+/** Redraws and stores the drafts. */
 function changed(): void {
   try {
     globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(drafts)));
   } catch {
     // Storage full or unavailable: the draft still lives for this session.
   }
-  notify();
+  for (const l of listeners) l();
 }
 
 const subscribe = (l: () => void) => {
@@ -99,7 +94,8 @@ export function edit(id: string, field: Field, value: string, saved: string): vo
   const d = drafts.get(k);
   // Typing over a conflict builds on the draft, so it's kept as typed.
   drafts.set(k, { notes: value, from: d ? noteBases(d.from, saved) : [saved], at: Date.now() });
-  notify();
+  // Stored at once, so a reload or a phone suspending the page inside the pause keeps what was typed.
+  changed();
   clearTimeout(timers.get(k));
   timers.set(
     k,

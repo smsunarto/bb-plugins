@@ -156,6 +156,13 @@ describe("a draft found when the task opens again", () => {
     run.mockResolvedValue({});
   }
 
+  it("keeps text typed just before a reload, inside the pause", async () => {
+    saver.edit("t1", "title", "Typed", "");
+    await load();
+    expect(saver.draftOf("t1", "title")?.notes).toBe("Typed");
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("survives a reload", async () => {
     await leftOver();
     expect(saver.draftOf("t1", "notes")?.notes).toBe("Mine");
