@@ -2810,6 +2810,9 @@
     min-width: 44px;
     justify-content: center;
   }
+  [data-bb-plugin="scott-workspace"] .pj-input {
+    min-height: 44px;
+  }
   [data-bb-plugin="scott-workspace"] .tags-sheet .btn {
     min-height: 44px;
     min-width: 44px;

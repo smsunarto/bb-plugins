@@ -99,9 +99,11 @@ function onKeyDown(e: KeyboardEvent) {
     return;
   }
   const top = topLayer();
-  if (top && top.kind === "modal") return;
+  const undoKey = mod && !e.shiftKey && k.toLowerCase() === "z";
+  // Workspace: the Tags sheet is yoji's Settings page as a modal, and its delete dialog offers ⌘Z, so undo works there.
+  if (top && top.kind === "modal" && !(top.type === "tags" && undoKey)) return;
   if (inField) return;
-  if (mod && !e.shiftKey && k.toLowerCase() === "z") {
+  if (undoKey) {
     e.preventDefault();
     undo();
     return;

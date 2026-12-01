@@ -115,7 +115,7 @@ export const FILES: Ported[] = [
   r(
     "keyboard.ts",
     "adapted",
-    "Task keys only, scoped to the Workspace page; ⇧↵ opens the selected task in the side panel, which yoji opened only from Agents and Inbox.",
+    "Task keys only, scoped to the Workspace page; ⇧↵ opens the selected task in the side panel, which yoji opened only from Agents and Inbox. ⌘Z also works over the Tags sheet.",
   ),
   r("editorModules.ts", "shim", "No lazy chunk: bb builds one app file."),
   r(

@@ -144,6 +144,7 @@ ${ROOT} .toast{min-height:52px}
 ${ROOT} .toast-action{height:44px;min-width:44px}
 ${ROOT} .toast-dismiss{width:44px;height:44px}
 ${ROOT} .pjtab,${ROOT} .pj-more{min-height:44px;min-width:44px;justify-content:center}
+${ROOT} .pj-input{min-height:44px}
 ${ROOT} .tags-sheet .btn{min-height:44px;min-width:44px;justify-content:center}
 ${ROOT} .st-grip{display:none}
 ${ROOT} .st-th,${ROOT} .st-tr{grid-template-columns:44px minmax(0,1fr) 48px 92px}
