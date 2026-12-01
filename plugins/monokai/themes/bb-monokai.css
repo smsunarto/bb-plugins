@@ -2121,8 +2121,11 @@
 
 /* Popovers (Radix gives them role=dialog) float one tier above menus and
  * selects. bb draws them with the shadow-md utility, so swap the shadow it
- * feeds into Tailwind's box-shadow stack and keep any rings beside it. */
-.dark [data-radix-popper-content-wrapper] > [role="dialog"][data-side] {
+ * feeds into Tailwind's box-shadow stack and keep any rings beside it. Only
+ * popovers that paint that shadow take the tier: a shadow-none wrapper, such
+ * as the context-window indicator's around its own shadowed card, stays
+ * clear. */
+.dark [data-radix-popper-content-wrapper] > [role="dialog"][data-side].shadow-md:not(.shadow-none) {
   --tw-shadow: var(--bb-monokai-shadow-popover);
 }
 
@@ -3326,15 +3329,25 @@ diffs-container {
   margin: calc(var(--agent-md-rem) * 0.65) 0;
 }
 
-/* Reading measure: agent paragraphs and headings stop near 73 characters a
- * line, inside the comfortable 50-75 range, at any depth, so a paragraph in
- * a quote or a loose list keeps the measure too. Only text blocks are capped:
- * a paragraph cannot hold a code block or table, so code, tables, images,
- * and plugin cards keep the full column even inside lists and quotes. An
- * average SF Pro or Inter character is about 0.5em; a ch unit measures the
- * wider zero, so 72ch ran to about 90 characters. Phones are narrower than
- * the cap, so it binds on desktop. Tight list items hold their text directly
- * and stay uncapped, since capping the item would also narrow code in it. */
+/* Reading measure: agent text stops near 73 characters a line, inside the
+ * comfortable 50-75 range. An average SF Pro or Inter character is about
+ * 0.5em; a ch unit measures the wider zero, so 72ch ran to about 90.
+ *
+ * - Paragraphs and headings cap at 37em at any depth. Images inside a
+ *   paragraph share its measure.
+ * - List items cap so their text ends where a paragraph's does: 37em less
+ *   the item's indent from the column. Tight items hold their text directly,
+ *   so the item itself carries the cap. Each list and quote publishes that
+ *   indent for the lists inside it.
+ * - Blocks inside an item keep the list's full width: code and table
+ *   wrappers (.my-2), nested lists, and quotes. Each list is an inline-size
+ *   container, so 100cqi is the list's content width; max() keeps a block at
+ *   least as wide as its item. Only lists are containers: bb sizes table
+ *   breakouts from the nearest container, and a stream-wide one would
+ *   narrow every top-level table. A table inside a list therefore spans the
+ *   list rather than breaking out past the column.
+ * - Phones are narrower than the cap, so it binds on desktop. Plugin cards
+ *   inside the stream are left alone. */
 .dark [data-message-column].group\/message [data-markdown-preview] p:not([data-bb-plugin-root] *),
 .dark [data-message-column].group\/message [data-markdown-preview] h1:not([data-bb-plugin-root] *),
 .dark [data-message-column].group\/message [data-markdown-preview] h2:not([data-bb-plugin-root] *),
@@ -3343,6 +3356,66 @@ diffs-container {
 .dark [data-message-column].group\/message [data-markdown-preview] h5:not([data-bb-plugin-root] *),
 .dark [data-message-column].group\/message [data-markdown-preview] h6:not([data-bb-plugin-root] *) {
   max-width: 37em;
+}
+
+.dark [data-message-column].group\/message [data-markdown-preview] ul:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol:not([data-bb-plugin-root] *) {
+  --bb-monokai-md-inset: calc(var(--bb-monokai-md-outer, 0px) + var(--agent-md-rem) * 1.25);
+  container: bb-monokai-list / inline-size;
+}
+
+.dark [data-message-column].group\/message [data-markdown-preview] li:not([data-bb-plugin-root] *) {
+  --bb-monokai-md-outer: var(--bb-monokai-md-inset);
+  max-width: max(0px, calc(37em - var(--bb-monokai-md-inset, 0px)));
+}
+
+.dark [data-message-column].group\/message [data-markdown-preview] blockquote:not([data-bb-plugin-root] *) {
+  --bb-monokai-md-outer: calc(var(--bb-monokai-md-inset, 0px) + var(--agent-md-rem) * 0.8 + 2px);
+}
+
+.dark [data-message-column].group\/message [data-markdown-preview] li > .my-2:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] li > ul:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] li > ol:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] li > blockquote:not([data-bb-plugin-root] *) {
+  width: max(100%, 100cqi);
+}
+
+/* A container is its own formatting context, so its first and last
+ * children's margins no longer collapse out through the list into the
+ * list's own margin. Zero those edge margins: the list's margin already
+ * spaces it, as the collapsed margins did before. */
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:first-child > p:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:first-child > .my-2:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:first-child > ul:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:first-child > ol:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:first-child > blockquote:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:first-child > p:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:first-child > .my-2:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:first-child > ul:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:first-child > ol:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:first-child > blockquote:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:first-child > blockquote:first-child > p:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:first-child > blockquote:first-child > .my-2:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:first-child > blockquote:first-child > p:first-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:first-child > blockquote:first-child > .my-2:first-child:not([data-bb-plugin-root] *) {
+  margin-top: 0;
+}
+
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:last-child > p:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:last-child > .my-2:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:last-child > ul:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:last-child > ol:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:last-child > blockquote:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:last-child > p:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:last-child > .my-2:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:last-child > ul:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:last-child > ol:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:last-child > blockquote:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:last-child > blockquote:last-child > p:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ul > li:last-child > blockquote:last-child > .my-2:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:last-child > blockquote:last-child > p:last-child:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] ol > li:last-child > blockquote:last-child > .my-2:last-child:not([data-bb-plugin-root] *) {
+  margin-bottom: 0;
 }
 
 .dark [data-message-column].group\/message [data-markdown-preview] > :first-child:not([data-bb-plugin-root] *),
