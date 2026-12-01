@@ -25,6 +25,7 @@ import {
   publishAttachmentChanged,
   removeAttachmentBlobs,
   saveAttachmentFromBytes,
+  sizeDescriptionImages,
 } from "../attachments";
 import { deliverCommentToLatestAgent, deliverParentNotification } from "../steer";
 import { displayName } from "../shared/display-name";
@@ -133,6 +134,7 @@ export function updateProject(
 function apiTask(store: TasksApiStore, task: StoredTask): Task {
   return {
     ...task,
+    description: sizeDescriptionImages(store.tasks, task.description),
     labelIds: store.tasks.taskLabelIds([task.id]).get(task.id) ?? [],
   };
 }
@@ -141,6 +143,7 @@ function apiTasks(store: TasksApiStore, tasks: StoredTask[]): Task[] {
   const labelsByTask = store.tasks.taskLabelIds(tasks.map((task) => task.id));
   return tasks.map((task) => ({
     ...task,
+    description: sizeDescriptionImages(store.tasks, task.description),
     labelIds: labelsByTask.get(task.id) ?? [],
   }));
 }
@@ -855,6 +858,7 @@ function labelCommentAndAttachmentHandlers(
       return {
         comments: comments.map((comment) => ({
           ...comment,
+          body: sizeDescriptionImages(store.tasks, comment.body),
           source: displayCommentSource(comment.source, threadInfo, providerBadges),
           attachments:
             comment.source.kind === "system"

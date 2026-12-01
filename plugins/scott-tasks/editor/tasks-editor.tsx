@@ -76,7 +76,7 @@ const EDITOR_CSS = `
 .bb-tasks-editor .tiptap pre code { background: none; padding: 0; font-size: inherit; }
 .bb-tasks-editor .tiptap blockquote { border-left: 2px solid var(--border); padding-left: 0.85em; margin: 0.75em 0 0; color: var(--muted-foreground); }
 .bb-tasks-editor .tiptap hr { border: none; border-top: 1px solid var(--border); margin: 1.5em 0 0; }
-.bb-tasks-editor .tiptap img { display: block; max-width: 100%; max-height: 24rem; margin: 0.9em 0 0; border-radius: var(--radius); border: 1px solid var(--border); }
+.bb-tasks-editor .tiptap img { display: block; max-width: 100%; max-height: 24rem; height: auto; object-fit: contain; margin: 0.9em 0 0; border-radius: var(--radius); border: 1px solid var(--border); }
 .bb-tasks-editor .tiptap .tableWrapper { margin: 0.9em 0 0; overflow-x: auto; }
 .bb-tasks-editor .tiptap table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .bb-tasks-editor .tiptap th,
@@ -357,7 +357,8 @@ export function TasksEditor({
       content: initialValueRef.current,
       autofocus: false,
       editorProps: {
-        attributes: ariaLabelRef.current === undefined ? {} : { "aria-label": ariaLabelRef.current },
+        attributes:
+          ariaLabelRef.current === undefined ? {} : { "aria-label": ariaLabelRef.current },
         handleDOMEvents: {
           click: (_view, event) =>
             handleEditorLinkClick(event, {

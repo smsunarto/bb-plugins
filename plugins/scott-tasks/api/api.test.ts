@@ -63,6 +63,39 @@ describe("Tasks RPC domain API", () => {
     await harness.dispose();
   });
 
+  // An image without a stored size pushed the description down when it loaded (BBP-246).
+  it("gives attachment images their pixel size on upload and in every task read", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
+    const store = createStore(bb);
+    registerAttachments(bb, store.tasks);
+    registerTasksApi(bb, store);
+    const project = store.tasks.createProject({ name: "Images", prefix: "IMG", color: "blue" });
+    const task = store.tasks.createTask({ projectId: project.id, title: "Hero" });
+    const header = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+    header.write("IHDR", 12, "ascii");
+    header.writeUInt32BE(702, 16);
+    header.writeUInt32BE(361, 20);
+    const uploaded = await harness.fetchHttp(
+      "POST",
+      `/attachments/upload?taskId=${task.id}&fileName=hero.png&mime=image%2Fpng`,
+      { body: header, headers: { "content-type": "image/png" } },
+    );
+    const { attachmentId, url } = (await uploaded.json()) as { attachmentId: string; url: string };
+    const size = { width: 702, height: 361 };
+    expect(url).toBe(attachmentDownloadUrl(attachmentId, size));
+
+    // A description written without the size, as an agent or an older client writes it.
+    store.tasks.updateTask(task.id, {
+      description: `![hero](${attachmentDownloadUrl(attachmentId)})`,
+    });
+    const read = tasksRpcContract.getTask.output.parse(
+      await harness.callRpc("getTask", { taskId: task.id }),
+    );
+    expect(read.task?.description).toBe(`![hero](${attachmentDownloadUrl(attachmentId, size)})`);
+    await harness.dispose();
+  });
+
   it("deletes through the typed RPC policy and rejects saved-description references", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
     const store = createStore(bb);

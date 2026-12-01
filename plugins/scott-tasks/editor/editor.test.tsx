@@ -75,6 +75,10 @@ describe("markdown round-trip", () => {
     ["folder link", "Follow [setup](docs/setup.md) first."],
     ["link without a scheme", "See [the repo](github.com/get-bb/bb)."],
     ["image", "![diagram](https://example.com/diagram.png)"],
+    [
+      "sized attachment image",
+      "![hero.png](/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=01M8SWC5ZFMNVT1V5AH1CHXSJK&w=702&h=361)",
+    ],
     ["mention", "Blocked on [TSK-42](bbtask://TSK-42) for review."],
     ["thread mention", "Discussed in [Fix login flow](bbthread://thr_a82u8wp8qq) yesterday."],
     [
@@ -560,6 +564,35 @@ describe("TasksEditor component", () => {
       expect(markdown).toContain("![shot](https://example.com/a.png)");
       expect(markdown).toContain("caption");
     });
+  });
+});
+
+describe("editor images", () => {
+  // An image that loaded at 702×361 pushed the description down by its height (BBP-246).
+  it("reserves a sized image's box before it loads", () => {
+    const editor = new Editor({
+      extensions: createEditorExtensions(),
+      content:
+        "![hero](/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=01M8SWC5ZFMNVT1V5AH1CHXSJK&w=702&h=361)",
+    });
+    const image = editor.view.dom.querySelector("img")!;
+    expect(image.getAttribute("width")).toBe("702");
+    expect(image.getAttribute("height")).toBe("361");
+    expect(image.style.aspectRatio).toBe("auto 702 / 361");
+    // No wider than the column, the file, or the width that keeps it 24rem tall.
+    expect(image.style.width).toMatch(/^min\(100%, 702px, 46\.67\d*rem\)$/);
+    editor.destroy();
+  });
+
+  it("leaves an image without a size to its own dimensions", () => {
+    const editor = new Editor({
+      extensions: createEditorExtensions(),
+      content: "![diagram](https://example.com/diagram.png)",
+    });
+    const image = editor.view.dom.querySelector("img")!;
+    expect(image.hasAttribute("width")).toBe(false);
+    expect(image.getAttribute("style")).toBeNull();
+    editor.destroy();
   });
 });
 

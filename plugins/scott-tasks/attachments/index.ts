@@ -1,10 +1,16 @@
+import { closeSync, openSync, readSync } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Attachment, Task, TasksStore } from "../db";
-import { attachmentDownloadUrl, MAX_ATTACHMENT_SIZE_BYTES } from "../shared/attachments";
+import {
+  attachmentDownloadUrl,
+  MAX_ATTACHMENT_SIZE_BYTES,
+  sizeAttachmentImages,
+} from "../shared/attachments";
 import type { AttachmentOwner } from "../shared/contract";
 import { errorMessage } from "../shared/errors";
+import { IMAGE_SIZE_HEADER_BYTES, readImageSize, type ImageSize } from "./image-size";
 
 const INLINE_RASTER_MIMES = new Set([
   "image/png",
@@ -29,6 +35,8 @@ const DELETE_PATH = "/attachments/delete";
 const MIME_PATTERN =
   /^(application|audio|font|image|message|model|multipart|text|video)\/[!#$&^_.+\-A-Za-z0-9]+$/;
 const storeRoots = new WeakMap<TasksStore, string>();
+/** Each image attachment's pixel size, or null when it has none; blobs never change. */
+const imageSizes = new WeakMap<TasksStore, Map<string, ImageSize | null>>();
 
 interface SaveAttachmentFromBytesOptions {
   owner: AttachmentOwner;
@@ -77,7 +85,7 @@ function escapeRegExp(value: string): string {
 
 function removeAttachmentDescriptionReferences(markdown: string, attachmentId: string): string {
   const url = escapeRegExp(attachmentDownloadUrl(attachmentId));
-  return markdown.replace(new RegExp(`!\\[[^\\]]*\\]\\(${url}\\)`, "g"), "");
+  return markdown.replace(new RegExp(`!\\[[^\\]]*\\]\\(${url}(?:&w=\\d+&h=\\d+)?\\)`, "g"), "");
 }
 
 function pluginDataDirectory(bb: BbPluginApi): string {
@@ -98,6 +106,49 @@ function requireStoreRoot(store: TasksStore): string {
     throw new Error("Tasks attachment helpers require registerAttachments(bb, store) first");
   }
   return root;
+}
+
+function cachedImageSizes(store: TasksStore): Map<string, ImageSize | null> {
+  let sizes = imageSizes.get(store);
+  if (!sizes) {
+    sizes = new Map();
+    imageSizes.set(store, sizes);
+  }
+  return sizes;
+}
+
+/** An image attachment's pixel size, read once from its blob's header. */
+export function attachmentImageSize(
+  store: TasksStore,
+  attachmentId: string,
+): ImageSize | undefined {
+  const sizes = cachedImageSizes(store);
+  const cached = sizes.get(attachmentId);
+  if (cached !== undefined) return cached ?? undefined;
+  const root = storeRoots.get(store);
+  const attachment = store.getAttachment(attachmentId);
+  if (!root || !attachment) return undefined;
+  let size: ImageSize | undefined;
+  if (attachment.isImage) {
+    try {
+      const file = openSync(pathInside(root, attachment.blobPath), "r");
+      try {
+        const header = new Uint8Array(IMAGE_SIZE_HEADER_BYTES);
+        size = readImageSize(header.subarray(0, readSync(file, header, 0, header.length, 0)));
+      } finally {
+        closeSync(file);
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  sizes.set(attachmentId, size ?? null);
+  return size;
+}
+
+/** Markdown whose attachment images carry their pixel size, so the editor reserves their box. */
+export function sizeDescriptionImages(store: TasksStore, markdown: string): string {
+  return sizeAttachmentImages(markdown, (attachmentId) => attachmentImageSize(store, attachmentId));
 }
 
 function pathInside(root: string, blobPath: string): string {
@@ -455,10 +506,12 @@ export function registerAttachments(
           (destinationPath) => writeFile(destinationPath, body),
         );
         publishAttachmentChanged(bb, store, attachment);
+        const size = attachment.isImage ? readImageSize(body) : undefined;
+        cachedImageSizes(store).set(attachment.id, size ?? null);
         return context.json(
           {
             attachmentId: attachment.id,
-            url: attachmentDownloadUrl(attachment.id),
+            url: attachmentDownloadUrl(attachment.id, size),
           },
           201,
         );

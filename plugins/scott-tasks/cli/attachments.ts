@@ -1,5 +1,6 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import {
+  attachmentImageSize,
   publishAttachmentChanged,
   readAttachmentContent,
   saveAttachmentFromBytes,
@@ -84,7 +85,10 @@ export function attachmentCommands({ bb, store, domain }: CliDeps) {
           return input.options.json
             ? JSON.stringify({
                 attachment,
-                url: attachmentDownloadUrl(attachment.id),
+                url: attachmentDownloadUrl(
+                  attachment.id,
+                  attachmentImageSize(store.tasks, attachment.id),
+                ),
               })
             : `Added attachment ${attachment.fileName}  ${attachment.id}`;
         });
