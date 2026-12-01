@@ -23,6 +23,7 @@ afterEach(() => {
 
 const ghost = () => document.querySelector("[data-annotator-ghost]");
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function setUp() {
   const host = document.createElement("div");
@@ -59,6 +60,43 @@ test("the landed copy stays over the stage until the stage's own picture mounts 
   expect(ghost()).not.toBeNull();
 
   decode();
+  await frame();
+  await frame();
+  expect(ghost()).toBeNull();
+});
+
+test("a slow stage keeps the copy for as long as it loads", async () => {
+  const { host, editor, stage, from } = setUp();
+  arrive({ host, src: "blob:picture", from, stage, editor });
+  flights[0]?.land();
+  // Longer than any fixed wait would allow: the copy is the only picture until the stage's arrives.
+  await wait(2000);
+  expect(ghost()).not.toBeNull();
+  stage.append(picture(Promise.resolve()));
+  await frame();
+  await frame();
+  expect(ghost()).toBeNull();
+});
+
+test("a stage that shows an error, or a picture that fails to decode, releases the copy", async () => {
+  const failed = setUp();
+  arrive({ ...failed, src: "blob:picture" });
+  flights[0]?.land();
+  await frame();
+  const alert = document.createElement("div");
+  alert.setAttribute("role", "alert");
+  failed.stage.append(alert);
+  await frame();
+  expect(ghost()).toBeNull();
+
+  document.body.replaceChildren();
+  flights.length = 0;
+  const broken = setUp();
+  arrive({ ...broken, src: "blob:picture" });
+  flights[0]?.land();
+  const unreadable = document.createElement("img");
+  unreadable.decode = () => Promise.reject(new Error("decode failed"));
+  broken.stage.append(unreadable);
   await frame();
   await frame();
   expect(ghost()).toBeNull();

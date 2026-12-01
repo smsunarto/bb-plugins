@@ -77,40 +77,38 @@ function ghost(host: HTMLElement, src: string, at: Rect): HTMLImageElement {
   return image;
 }
 
-/** Longest the copy waits on the stage after landing; past it, an empty stage beats a stuck copy. */
-const STAGE_WAIT_MS = 1500;
-
 /**
- * Removes `copy` on the first frame the stage's own picture can paint. The stage is a lazy
- * component, so its `<img>` may not exist yet when the flight lands: watch `stage` until it does,
- * then wait for it to decode. Returns a stop that removes the copy at once.
+ * Removes `copy` on the first frame the stage's own picture can paint, or when the stage shows an
+ * error instead. The stage is a lazy component, so its `<img>` may not exist yet when the flight
+ * lands, however long its load takes: watch `stage` until it settles. A picture that fails to
+ * decode also releases the copy. Returns a stop that removes the copy at once, for the editor's
+ * cleanup.
  */
 function removeOnceShown(copy: HTMLImageElement, stage: Element): () => void {
   const view = copy.ownerDocument.defaultView;
-  if (!view) {
-    copy.remove();
-    return () => {};
-  }
   let observer: MutationObserver | null = null;
-  const timer = view.setTimeout(() => stop(), STAGE_WAIT_MS);
-  function stop() {
+  const stop = () => {
     observer?.disconnect();
-    view?.clearTimeout(timer);
     copy.remove();
-  }
-  const show = (picture: HTMLImageElement) => {
-    observer?.disconnect();
-    const removeNextFrame = () => view.requestAnimationFrame(stop);
-    if (typeof picture.decode === "function") picture.decode().then(removeNextFrame, stop);
-    else stop();
   };
-  const picture = stage.querySelector("img");
-  if (picture) show(picture);
-  else {
-    observer = new view.MutationObserver(() => {
-      const added = stage.querySelector("img");
-      if (added) show(added);
-    });
+  if (!view) {
+    stop();
+    return stop;
+  }
+  const settle = (): boolean => {
+    if (stage.querySelector('[role="alert"]')) {
+      stop();
+      return true;
+    }
+    const picture = stage.querySelector("img");
+    if (!picture) return false;
+    observer?.disconnect();
+    if (typeof picture.decode !== "function") stop();
+    else picture.decode().then(() => view.requestAnimationFrame(stop), stop);
+    return true;
+  };
+  if (!settle()) {
+    observer = new view.MutationObserver(() => void settle());
     observer.observe(stage, { childList: true, subtree: true });
   }
   return stop;
