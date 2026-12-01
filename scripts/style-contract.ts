@@ -46,7 +46,7 @@ export const rules: readonly Rule[] = [
   },
   {
     id: "hairline-literal",
-    pattern: /\b0?\.5px\b/g,
+    pattern: /(?<![\w.])0?\.5px\b/g,
     extensions: [".tsx", ".ts", ".css"],
     fix: "Use the hairline classes from @bb-plugins/ui/surface instead of writing a 0.5px edge.",
   },
