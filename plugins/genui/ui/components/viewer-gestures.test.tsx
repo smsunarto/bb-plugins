@@ -287,3 +287,60 @@ describe("panning a zoomed picture", () => {
     expect(mediaX()).toBeCloseTo(0, 3);
   });
 });
+
+describe("pictures arriving while one is shown", () => {
+  /** A gallery whose entries finish loading in any order: `entries` is what has loaded so far. */
+  function Gallery({ entries }: { entries: readonly Viewable[] }) {
+    const { open, viewer } = useViewer(entries);
+    return (
+      <>
+        <button type="button" onClick={(event) => open(entries.length - 1, event.currentTarget)}>
+          open
+        </button>
+        {viewer}
+      </>
+    );
+  }
+  const shown = () => [
+    media().style.transform,
+    document.querySelector("dialog")!.getAttribute("aria-label"),
+  ];
+
+  function zoomedThenEarlierLoads(loaded: readonly Viewable[], earlier: Viewable) {
+    render(<Gallery entries={loaded} />);
+    act(() => document.querySelector<HTMLButtonElement>("button")!.click());
+    load();
+    tap({ x: 195, y: 350 }, 0);
+    tap({ x: 195, y: 350 }, 100);
+    const before = shown();
+    expect(before[0]).toContain("scale(0.8125)");
+    act(() =>
+      root.render(
+        <UiRuntimeContext.Provider value={RUNTIME}>
+          <Gallery entries={[earlier, ...loaded]} />
+        </UiRuntimeContext.Provider>,
+      ),
+    );
+    return { before, after: shown() };
+  }
+
+  it("keeps the shown picture zoomed when an earlier one finishes loading", () => {
+    const { before, after } = zoomedThenEarlierLoads(
+      [{ id: 1, url: "b.png", alt: "B", caption: "B" }],
+      { id: 0, url: "x.png", alt: "X", caption: "X" },
+    );
+    expect(after).toEqual(before);
+  });
+
+  it("keeps the shown entry of a repeated picture when an earlier one finishes loading", () => {
+    const { before, after } = zoomedThenEarlierLoads(
+      [
+        { id: 1, url: "a.png", alt: "A", caption: "A1" },
+        { id: 2, url: "a.png", alt: "A", caption: "A2" },
+      ],
+      { id: 0, url: "x.png", alt: "X", caption: "X" },
+    );
+    expect(after).toEqual(before);
+    expect(after[1]).toBe("A2");
+  });
+});

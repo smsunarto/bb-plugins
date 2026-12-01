@@ -68,6 +68,24 @@ export interface Viewable {
   readonly credit?: ReactNode;
   /** A file of the thread, which the viewer offers to open in BB. */
   readonly path?: string;
+  /**
+   * The entry's identity in its component, such as a gallery tile's index,
+   * stable while other entries load or leave. Lists that show pictures as
+   * they arrive need it: the viewer keeps the shown entry and its zoom by it.
+   */
+  readonly id?: string | number;
+}
+
+/** The entry `shown` names in `items`: by its id when it has one, else by URL, preferring the place it was at. */
+function findShown(items: readonly Viewable[], shown: Shown): number {
+  if (shown.id !== undefined) return items.findIndex((item) => item.id === shown.id);
+  return items[shown.at]?.url === shown.url ? shown.at : items.findIndex((item) => item.url === shown.url);
+}
+
+interface Shown {
+  readonly id: string | number | undefined;
+  readonly url: string;
+  readonly at: number;
 }
 
 /** The pane in client coordinates (as laid out, before any zoom) and the content's size at zoom 1. */
@@ -1202,8 +1220,9 @@ export function ImageViewer({
     >
       <div className="relative flex min-h-0 flex-1">
         <ZoomPane
-          // By place as well as picture: paging between two entries of the same picture still mounts a fresh pane.
-          key={`${index} ${item.url}`}
+          // By entry, not picture: paging between two entries of the same picture still mounts a fresh pane, and
+          // an entry keeps its pane (and zoom) while others load in before it.
+          key={item.id === undefined ? `${index} ${item.url}` : `id ${item.id}`}
           content={size}
           tone="photo"
           onBackdropTap={onClose}
@@ -1243,19 +1262,18 @@ export function ImageViewer({
 
 /**
  * A component's pictures in the viewer. `open(index, opener)` shows one;
- * closing gives focus back to the opener, then calls `onClose`. The picture
- * shown is kept by URL and place, so pictures that finish loading meanwhile
- * don't move it, and repeats of one picture are still separate pages.
+ * closing gives focus back to the opener, then calls `onClose`. The entry
+ * shown is kept by its `id` (else by URL and place), so pictures that finish
+ * loading meanwhile don't move it or reset its zoom, and repeats of one
+ * picture are still separate pages.
  */
 export function useViewer(items: readonly Viewable[], onClose?: () => void): { readonly open: (index: number, opener: HTMLElement | null) => void; readonly viewer: ReactNode } {
-  // The picture and where it was: its place decides between entries of the same picture, its URL
-  // finds it again when pictures before it arrive or leave.
-  const [shown, setShown] = useState<{ readonly url: string; readonly at: number } | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const index = shown === null ? -1 : items[shown.at]?.url === shown.url ? shown.at : items.findIndex((item) => item.url === shown.url);
+  const index = shown === null ? -1 : findShown(items, shown);
   const show = (at: number) => {
     const item = items[at];
-    setShown(item === undefined ? null : { url: item.url, at });
+    setShown(item === undefined ? null : { id: item.id, url: item.url, at });
   };
   return {
     open: (at, from) => {
@@ -1281,7 +1299,7 @@ export function useViewer(items: readonly Viewable[], onClose?: () => void): { r
 
 interface Group {
   readonly show: (order: number, picture: Viewable | null) => void;
-  readonly open: (url: string, opener: HTMLElement) => void;
+  readonly open: (order: number, opener: HTMLElement) => void;
 }
 
 const GroupContext = createContext<Group | null>(null);
@@ -1312,7 +1330,7 @@ export function ViewerGroup({ children }: { children: ReactNode }) {
           else next.set(order, picture);
           return next;
         }),
-      open: (url, opener) => latest.current.open(latest.current.items.findIndex((item) => item.url === url), opener),
+      open: (order, opener) => latest.current.open(latest.current.items.findIndex((item) => item.id === order), opener),
     }),
     [],
   );
@@ -1330,11 +1348,11 @@ export function useGroupPicture(order: number, picture: Viewable | null): (opene
   if (group === null) throw new Error("useGroupPicture needs a ViewerGroup around it");
   const { url, alt, caption } = picture ?? {};
   useEffect(() => {
-    group.show(order, url === undefined ? null : { url, alt: alt ?? "", caption: caption ?? null });
+    group.show(order, url === undefined ? null : { id: order, url, alt: alt ?? "", caption: caption ?? null });
     return () => group.show(order, null);
   }, [group, order, url, alt, caption]);
   return (opener) => {
-    if (url !== undefined) group.open(url, opener);
+    if (url !== undefined) group.open(order, opener);
   };
 }
 

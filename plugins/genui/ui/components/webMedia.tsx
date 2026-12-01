@@ -302,7 +302,9 @@ export function Gallery({ props }: { props: Props }) {
     return state?.status === "ready" ? [{ index, view: state.view }] : [];
   });
   const { open, viewer } = useViewer(
-    views.map(({ view: { url, alt, caption, credit } }): Viewable => ({
+    // Keyed by tile, so the shown photo and its zoom stay put while earlier tiles finish loading.
+    views.map(({ index, view: { url, alt, caption, credit } }): Viewable => ({
+      id: index,
       url,
       alt,
       caption,
