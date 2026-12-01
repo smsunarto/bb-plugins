@@ -218,16 +218,18 @@ Syntax rules may never borrow these for non-feedback meaning:
 
 - Floating surfaces rise through one soft shadow ramp on bb's own tokens, each
   a tight 30% black contact shadow plus a wide key shadow that deepens with
-  size: menus and popovers (`--shadow-md`) < toasts and the notification
-  center (`--shadow-lg`) < desktop dialogs and the command palette
-  (`--shadow-xl`) < open sheets (`--shadow-2xl`). `--shadow-sm` and below stay
-  bb's for chips and buttons. Desktop dialogs that paint the page ground take
-  the popover fill, like menus.
+  size: menus and selects (`--shadow-md`) < popovers
+  (`--bb-monokai-shadow-popover`) < toasts and the notification center
+  (`--shadow-lg`) < desktop dialogs, bb's and the plugin kit's, and the
+  command palette (`--shadow-xl`) < open sheets (`--shadow-2xl`).
+  `--shadow-sm` and below stay bb's for chips and buttons. Desktop dialogs that
+  paint the page ground take the popover fill, like menus.
 - The command palette opens and closes without animation; it is a keyboard
   toggle used many times a day.
 - Under reduced motion, menus, popovers, and dialogs fade without zooming or
   sliding. Under reduced transparency, the header scrim and floating pills are
-  solid and drawer scrims have no blur. Under more contrast, every hairline is
+  solid, and modal and drawer scrims are opaque frame ground with no blur.
+  A closing scrim never blocks the next click. Under more contrast, every hairline is
   a full pixel of the 55% readback ink and focus rings use full ink.
 
 ### Notifications

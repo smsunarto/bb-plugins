@@ -216,6 +216,7 @@
   --surface-raised-solid: #1f1f20;
   --surface-scrim: #121213eb;
   --shadow-md: 0 1px 2px #0000004d, 0 4px 12px -2px #00000066;
+  --bb-monokai-shadow-popover: 0 1px 3px #0000004d, 0 6px 18px -3px #00000066;
   --shadow-lg: 0 1px 3px #0000004d, 0 8px 24px -4px #00000073;
   --shadow-xl: 0 2px 6px #0000004d, 0 16px 40px -8px #00000080;
   --shadow-2xl: 0 4px 12px #0000004d, 0 24px 64px -12px #0000008c;
@@ -541,9 +542,11 @@
  *   keyframes read their scale and offset from these variables, which the
  *   zoom-in-95 and slide-in utilities set; resetting them leaves opacity.
  * - Reduced transparency: the header scrim and floating pills turn solid, and
- *   drawer scrims lose their blur, so no content shows through chrome.
- * - More contrast: every hairline takes the 55% readback ink at a full pixel,
- *   and focus rings step up to full ink so they stay distinct from edges. */
+ *   modal and drawer scrims turn opaque on the frame ground with no blur, so
+ *   no content shows through chrome or behind a dialog.
+ * - More contrast: every hairline and inset ring takes the 55% readback ink
+ *   at a full pixel, and focus rings step up to full ink so they stay
+ *   distinct from edges. */
 @media (prefers-reduced-motion: reduce) {
   .dark [data-radix-popper-content-wrapper] > [data-side][data-state],
   .dark [data-bb-portaled-overlay] {
@@ -563,11 +566,23 @@
     --pill-surface: linear-gradient(var(--surface-raised-solid), var(--surface-raised-solid));
   }
 
+  .dark [data-bb-portaled-overlay][data-state].inset-0:not([role]),
   .dark [data-persistent-drawer-backdrop],
   .dark [data-vaul-overlay] {
+    background-color: var(--sidebar);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+}
+
+/* A closing scrim lets clicks through at once. Content leaves on the
+ * close's frame (the command palette has no exit animation), but the scrim
+ * before it keeps fading and would swallow the next click on the page. bb's
+ * and the kit's dialog scrims are the role-less portaled overlays. */
+.dark [data-bb-portaled-overlay][data-state="closed"].inset-0:not([role]),
+.dark [data-persistent-drawer-backdrop][data-state="closed"],
+.dark [data-vaul-overlay][data-state="closed"] {
+  pointer-events: none !important; /* Radix sets pointer-events: auto inline */
 }
 
 /* :root.dark outranks the device-density hairline rules further down. */
@@ -578,6 +593,7 @@
     --sidebar-border: var(--readback-foreground);
     --input: var(--readback-foreground);
     --hairline-width: 1px;
+    --hairline-ring-width: 1px;
     --ring: var(--foreground);
     --sidebar-ring: var(--foreground);
   }
@@ -2103,6 +2119,13 @@
   transform-origin: var(--radix-popper-transform-origin);
 }
 
+/* Popovers (Radix gives them role=dialog) float one tier above menus and
+ * selects. bb draws them with the shadow-md utility, so swap the shadow it
+ * feeds into Tailwind's box-shadow stack and keep any rings beside it. */
+.dark [data-radix-popper-content-wrapper] > [role="dialog"][data-side] {
+  --tw-shadow: var(--bb-monokai-shadow-popover);
+}
+
 /* The model picker's sticky group headings ("Model", "Reasoning") paint
  * bg-background to cover rows scrolling under them, but they sit on a
  * bg-popover surface, so the header strip reads one ramp step lighter than
@@ -2961,13 +2984,21 @@ diffs-container {
 
 /* Desktop dialogs, the command palette among them, are the largest floating
  * surface short of a sheet. bb paints them on the page ground with
- * --shadow-sm, so they read flatter than a menu. Lift them to the popover
- * fill and the dialog tier, --shadow-xl. Only dialogs that paint the page
- * ground take it; the lightbox and other dark or clear dialogs keep theirs. */
+ * --shadow-sm, so they read flatter than a menu; the plugin kit's dialogs
+ * paint the popover fill with no shadow at all. Both take the popover fill
+ * and the dialog tier, --shadow-xl. Only dialogs that paint one of those two
+ * grounds take it, so the lightbox and other dark or clear dialogs keep
+ * theirs. Popovers (data-side) and drawers have their own tiers. */
 @media (min-width: 768px) {
   .dark [role="dialog"][data-bb-portaled-overlay].bg-background:not([data-persistent-drawer-content]),
   .dark [role="alertdialog"][data-bb-portaled-overlay].bg-background:not([data-persistent-drawer-content]) {
     background-color: var(--popover);
+  }
+
+  .dark [role="dialog"][data-bb-portaled-overlay].bg-background:not([data-persistent-drawer-content]),
+  .dark [role="alertdialog"][data-bb-portaled-overlay].bg-background:not([data-persistent-drawer-content]),
+  .dark [role="dialog"][data-bb-portaled-overlay].bg-popover:not([data-side], [data-vaul-drawer], [data-persistent-drawer-content]),
+  .dark [role="alertdialog"][data-bb-portaled-overlay].bg-popover:not([data-side], [data-vaul-drawer], [data-persistent-drawer-content]) {
     box-shadow: var(--shadow-xl);
   }
 
@@ -3295,12 +3326,22 @@ diffs-container {
   margin: calc(var(--agent-md-rem) * 0.65) 0;
 }
 
-/* Reading measure: agent prose stops near 73 characters a line, inside the
- * comfortable 50-75 range, while tables, code, and plugin cards keep the
- * full column. An average SF Pro or Inter character is about 0.5em; a ch
- * unit measures the wider zero, so 72ch ran to about 90 characters. Phones
- * are narrower than the cap, so it binds on desktop. */
-.dark [data-message-column].group\/message [data-markdown-preview] > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6):not([data-bb-plugin-root] *) {
+/* Reading measure: agent paragraphs and headings stop near 73 characters a
+ * line, inside the comfortable 50-75 range, at any depth, so a paragraph in
+ * a quote or a loose list keeps the measure too. Only text blocks are capped:
+ * a paragraph cannot hold a code block or table, so code, tables, images,
+ * and plugin cards keep the full column even inside lists and quotes. An
+ * average SF Pro or Inter character is about 0.5em; a ch unit measures the
+ * wider zero, so 72ch ran to about 90 characters. Phones are narrower than
+ * the cap, so it binds on desktop. Tight list items hold their text directly
+ * and stay uncapped, since capping the item would also narrow code in it. */
+.dark [data-message-column].group\/message [data-markdown-preview] p:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] h1:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] h2:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] h3:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] h4:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] h5:not([data-bb-plugin-root] *),
+.dark [data-message-column].group\/message [data-markdown-preview] h6:not([data-bb-plugin-root] *) {
   max-width: 37em;
 }
 

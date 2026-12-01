@@ -548,11 +548,14 @@ const darkTokenEntries: Record<string, string> = {
   "--surface-raised": roleValues["layer.control"],
   "--surface-raised-solid": roleValues["solid.raised"],
   "--surface-scrim": roleValues["shell.panelScrim"],
-  // bb's elevation ramp, rebuilt soft: menu < toast < dialog and palette <
-  // sheet. Its own dark ramp is a hard 2px line plus a 4px blur at every tier,
-  // which reads as flat on this panel. --shadow-sm and below stay bb's: small
-  // chips and buttons use them.
+  // bb's elevation ramp, rebuilt soft: menu < popover < toast < dialog and
+  // palette < sheet. Its own dark ramp is a hard 2px line plus a 4px blur at
+  // every tier, which reads as flat on this panel. --shadow-sm and below stay
+  // bb's: small chips and buttons use them.
   "--shadow-md": `0 1px 2px ${roleValues["shadow.contact"]}, 0 4px 12px -2px ${roleValues["shadow.key40"]}`,
+  // Popovers sit one step above menus and below toasts. bb has no token
+  // between --shadow-md and --shadow-lg, so the theme names this one.
+  "--bb-monokai-shadow-popover": `0 1px 3px ${roleValues["shadow.contact"]}, 0 6px 18px -3px ${roleValues["shadow.key40"]}`,
   "--shadow-lg": `0 1px 3px ${roleValues["shadow.contact"]}, 0 8px 24px -4px ${roleValues["shadow.key45"]}`,
   "--shadow-xl": `0 2px 6px ${roleValues["shadow.contact"]}, 0 16px 40px -8px ${roleValues["shadow.key50"]}`,
   "--shadow-2xl": `0 4px 12px ${roleValues["shadow.contact"]}, 0 24px 64px -12px ${roleValues["shadow.key55"]}`,
