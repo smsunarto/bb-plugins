@@ -46,7 +46,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-rpc` exposes discoverable `snooze`, `unsnooze`, and `listLifecycle` RPC methods (`"$TB" plugin rpc call gtd-sidebar …`), refusing threads that must stay open. `"$TB" plugin rpc list gtd-sidebar` lists them, and `listLifecycle` with `{}` returns `{"rows": []}` when nothing is snoozed. Snoozing through the RPC is not driven. <!-- unverified -->
 - `gtd-hidden-workers` keeps a thread on `Waiting` with a `background agents` count while its hidden Review or Arena workers run. <!-- unverified: added from a source audit, not driven -->
 - `gtd-pending-row` shows an inert `Waiting` row (`[data-gtd-pending-thread]`, no link or actions) for a thread just sent from Home until bb lists it in its place.
-- `gtd-settle-draw` moves a settled row to `Settled` on the click; quick settles all archive, and an early Un-settle keeps the row active.
+- `gtd-settle-draw` moves a settled row to `Settled` on the click; quick settles all archive, even across a sidebar unmount (Settings), and an early Un-settle keeps the row active.
 - `gtd-boat-glyph` leads a thread on a Boat sandbox machine with a muted bot glyph instead of the globe. Needs a Boat machine. <!-- unverified: added from a source audit, not driven -->
 - `gtd-delete-cleanup` drops a deleted thread's snooze and fold state. <!-- unverified: added from a source audit, not driven -->
 

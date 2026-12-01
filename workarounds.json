@@ -5,7 +5,7 @@
       "id": "gtd-sidebar/archive-plan-abort",
       "defect": "bb's thread actions keep one cascade-lookup AbortController. Starting a second Archive while the first one's cascade lookup is in flight aborts it, and the first archive is silently dropped: two settles 150 ms apart archive only the second thread.",
       "verifiedOn": "0.50.1",
-      "manual": "In plugins/gtd-sidebar, delete isPlanningSettle from lib/optimistic-settles.ts and the `planning` gate in usePendingSettles (components/inbox/pending-archives.tsx), so every queued settle starts its Archive at once. Update the quick-settles tests in test/thread-row-navigation.test.ts, whose fake bb drops a planning archive.",
+      "manual": "In plugins/gtd-sidebar/lib/optimistic-settles.ts, delete holdsQueue and make nextRunnable return every unstarted settle, so the runners in components/inbox/pending-archives.tsx start each queued settle's Archive at once (one runner per settle). Keep SETTLE_PLAN_MS as the masked draw's deadline. Update the quick-settles tests in test/thread-row-navigation.test.ts and test/optimistic-settles.test.ts, whose fake bb drops a planning archive.",
       "probe": {
         "needed": null,
         "fixed": null
@@ -17,7 +17,7 @@
       "id": "gtd-sidebar/archive-page-gap",
       "defect": "bb's optimistic archive drops the thread from experimental_useSidebarThreads' active entries but does not add it to the archived lifecycle page, so the thread is on neither shelf until the archive page refetches (about two round trips).",
       "verifiedOn": "0.50.1",
-      "manual": "In plugins/gtd-sidebar/lib/optimistic-settles.ts, delete the bridging phase and the snapshot rows drawSettles restores for it; keep the mask, which is the plugin's own optimistic draw.",
+      "manual": "In plugins/gtd-sidebar/lib/optimistic-settles.ts, delete the bridging phase, SETTLE_BRIDGE_MS and the snapshot rows drawSettles restores for it (bridgedRows); keep the mask, which is the plugin's own optimistic draw, and the leftAt stamp, which still ends the queue hold and detects bb's Undo.",
       "probe": {
         "needed": null,
         "fixed": null

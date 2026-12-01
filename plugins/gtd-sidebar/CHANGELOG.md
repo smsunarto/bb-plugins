@@ -15,11 +15,17 @@
 
 - Settling moves the row to Settled on the click instead of after bb's archive
   round trips, and it stays there through bb's write. Quick settles run bb's
-  archives one at a time, so none is dropped. Un-settling a row whose archive
-  is still on its way keeps it active. A parent bb will ask about (archive
-  confirmation on) still waits for bb's answer.
+  archives one at a time, so none is dropped, however slow bb's cascade
+  lookup is. Settles outlive the list that took them: one still queued when
+  Settings replaces the sidebar runs when a list or the phone header mounts
+  again. Un-settling a row whose archive is still on its way keeps it active,
+  and settling it again keeps it settled. A thread whose archive takes others
+  with it (children, lifecycle-owned threads) still waits for bb's answer
+  when archive confirmation is on.
 - A thread sent from the New thread composer shows at once as an inert row,
-  until bb lists it in the same place.
+  until bb lists it in the same place. A send of attachments alone shows as
+  "New thread". Each row ends only on its own thread: the one bb opens for
+  the send, or one titled with the prompt, never another client's.
 - Background agents no longer rename threads. Codex's memory-consolidation
   agent renamed threads to "Consolidate agent memories" after their turn
   ended. A thread's agent now renames it only while a turn runs, once per

@@ -3021,7 +3021,10 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
      * plans drops the first. `land` is the write: the planned thread leaves
      * the active list. `settle` is the later archive page refetch.
      */
-    function fakeArchive(initial: readonly PluginSidebarThread[]) {
+    function fakeArchive(
+      initial: readonly PluginSidebarThread[],
+      overrides: Partial<HostState> = {},
+    ) {
       const currentActions = actions();
       let threads = [...initial];
       let planning: string | null = null;
@@ -3030,7 +3033,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         if (planning !== null) dropped.push(planning);
         planning = id;
       });
-      const host = { ...hostState(threads), actions: currentActions };
+      const host = { ...hostState(threads), ...overrides, actions: currentActions };
       const view = mount(host);
       view.setGrouping(false);
       const publish = () =>
@@ -3058,6 +3061,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           threads = [...threads.filter((entry) => entry.id !== id), thread(id)];
           publish();
         },
+        /** The thread is deleted: bb lists it nowhere. */
+        remove(id: string) {
+          threads = threads.filter((entry) => entry.id !== id);
+          publish();
+        },
       };
     }
     /** The folded Settled shelf's count, or 0 when it has no rows. */
@@ -3074,6 +3082,96 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         link.getAttribute("data-sidebar-thread-id")!,
       );
     }
+
+    it("keeps queued settles through an unmount, and runs them when a list mounts again", () => {
+      const bb = fakeArchive([thread("a"), thread("b")]);
+      fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+      fireEvent.pointerDown(rowButton(bb.view.slot, "b", "Settle"));
+      assert.equal(settledCount(bb.view.slot), 2);
+      assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+      // Settings replaces the sidebar while b waits its turn, and a lands.
+      bb.view.slot.lifecycle.unmount();
+      const view = mount({
+        ...hostState([settledThread("a"), thread("b")]),
+        actions: bb.currentActions,
+      });
+      assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"], ["b"]]);
+      assert.equal(settledCount(view.slot), 2);
+    });
+
+    it("honours the last click: Settle after an early Un-settle keeps the row settled", () => {
+      const unarchive = mock(async (_args: { threadId: string }) => ({ ok: true as const }));
+      const bb = fakeArchive([thread("a"), thread("b")], { unarchive });
+      const { slot } = bb.view;
+      fireEvent.pointerDown(rowButton(slot, "a", "Settle"));
+      fireEvent.click(slot.getByRole("button", { name: "Settled (1)" }));
+      fireEvent.click(rowButton(slot, "a", "Un-settle"));
+      assert.deepEqual(shelfIds(slot, "Settled"), []);
+      fireEvent.pointerDown(rowButton(slot, "a", "Settle"));
+      assert.deepEqual(shelfIds(slot, "Settled"), ["a"]);
+      assert.deepEqual(shelfIds(slot, "Next Action"), ["b"]);
+      // The archive already in flight is the one that lands, and stays.
+      bb.land();
+      bb.archived("a");
+      assert.deepEqual(shelfIds(slot, "Settled"), ["a"]);
+      assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+      assert.equal(unarchive.mock.calls.length, 0);
+    });
+
+    it("draws nothing for a settle once its archive showed, even if the thread is then deleted", () => {
+      const bb = fakeArchive([thread("a"), thread("b")]);
+      const { slot } = bb.view;
+      fireEvent.pointerDown(rowButton(slot, "a", "Settle"));
+      bb.land();
+      bb.archived("a");
+      assert.equal(settledCount(slot), 1);
+      bb.remove("a");
+      assert.equal(settledCount(slot), 0);
+      assert.deepEqual(rowIds(slot), ["b"]);
+    });
+
+    it("holds the next archive while a slow lookup outlasts the settled draw", () => {
+      const clock = Date.now();
+      const spy = spyOn(Date, "now").mockReturnValue(clock);
+      try {
+        const bb = fakeArchive([thread("a"), thread("b"), thread("c")]);
+        fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+        fireEvent.pointerDown(rowButton(bb.view.slot, "b", "Settle"));
+        spy.mockReturnValue(clock + 10_025);
+        fireEvent.pointerDown(rowButton(bb.view.slot, "c", "Settle"));
+        assert.deepEqual(bb.dropped, []);
+        assert.equal(bb.planning(), "a");
+        assert.equal(settledCount(bb.view.slot), 3);
+        assert.equal(bb.land(), "a");
+        assert.equal(bb.land(), "b");
+        assert.equal(bb.land(), "c");
+        assert.deepEqual(bb.dropped, []);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("lets the queue run on after bb's Undo restores a settle that already landed", () => {
+      const bb = fakeArchive([thread("a"), thread("b"), thread("c")]);
+      for (const id of ["a", "b", "c"]) {
+        fireEvent.pointerDown(rowButton(bb.view.slot, id, "Settle"));
+      }
+      assert.equal(bb.land(), "a");
+      assert.equal(bb.planning(), "b");
+      bb.archived("a");
+      bb.restore("a");
+      assert.equal(bb.land(), "b");
+      assert.equal(bb.planning(), "c");
+      assert.deepEqual(bb.dropped, []);
+    });
+
+    it("leaves a thread with lifecycle-owned dependents in place until bb's confirmation", () => {
+      const bb = fakeArchive([thread("a"), thread("b", { lifecycleOwnerThreadId: "a" })]);
+      fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+      assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+      assert.deepEqual(rowIds(bb.view.slot).sort(), ["a", "b"]);
+      assert.equal(settledCount(bb.view.slot), 0);
+    });
 
     it("moves a row to Settled on the click and keeps it there until bb lists the archive", () => {
       const bb = fakeArchive([thread("a"), thread("b")]);

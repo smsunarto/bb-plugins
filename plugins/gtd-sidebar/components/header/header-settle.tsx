@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import {
   experimental_Icon as RegistryIcon,
   experimental_useSidebarThreads as useSidebarThreads,
@@ -10,6 +10,8 @@ import { CompactButton as Button } from "@bb-plugins/ui/button";
 import { ARCHIVE_ACTION_KEY, toThreadActionTarget } from "../../lib/thread-action-target";
 import { hasSidebarActions, settleThread } from "../../lib/sidebar-actions-bridge";
 import { isLongLivedThread } from "../../lib/long-lived";
+import type { SettleStore } from "../../lib/settle-store";
+import { useSettleQueue, useSettleStore } from "../inbox/pending-archives";
 
 /** The attribute `header-settle-style.ts` keys the "…" hide on. */
 export const HEADER_SETTLE_ATTRIBUTE = "data-gtd-header-settle";
@@ -77,31 +79,41 @@ function NewThreadButton({ projectId }: { projectId: string }) {
 
 function CompactHeaderSettle({ threadId }: { threadId: string }) {
   const { threads } = useSidebarThreads();
+  const store = useSettleStore();
+  // Settles taken here while no list is mounted run from the header.
+  const { runner } = useSettleQueue(store, threads);
   const row = threads.find((thread) => thread.id === threadId);
   // A settled or unlisted thread keeps bb's menu, where Unarchive lives.
   // A Captain stays open (lib/long-lived), so it offers no Settle at all.
-  if (row === undefined || row.isArchived || isLongLivedThread(row)) return null;
-  return <SettleButton thread={row} />;
+  const button =
+    row === undefined || row.isArchived || isLongLivedThread(row) ? null : (
+      <SettleButton thread={row} threads={threads} store={store} />
+    );
+  return (
+    <>
+      {button}
+      {runner}
+    </>
+  );
 }
 
-function SettleButton({ thread }: { thread: PluginSidebarThread }) {
+function SettleButton({
+  thread,
+  threads,
+  store,
+}: {
+  thread: PluginSidebarThread;
+  threads: readonly PluginSidebarThread[];
+  store: SettleStore;
+}) {
   const target = useMemo(() => toThreadActionTarget(thread), [thread]);
   const [archive] = useThreadActions(target, { keys: ARCHIVE_KEYS });
-  const [running, setRunning] = useState(false);
   const settle = () => {
     // The mounted sidebar settles as its rows do: archive, then open the
-    // next thread on the shelf. Without it, bb's own Archive.
-    if (hasSidebarActions()) {
-      settleThread(thread.id);
-      return;
-    }
-    if (archive === undefined) return;
-    setRunning(true);
-    // bb's action owns the confirmation, the Undo toast and failure toasts.
-    void archive.action
-      .run()
-      .catch(() => {})
-      .finally(() => setRunning(false));
+    // next thread on the shelf. Without it, the header queues the settle
+    // with any others still running, through bb's own Archive.
+    if (hasSidebarActions()) settleThread(thread.id);
+    else store.settle(threads, thread.id, Date.now());
   };
   return (
     <Button
@@ -112,7 +124,7 @@ function SettleButton({ thread }: { thread: PluginSidebarThread }) {
       size="icon-sm"
       aria-label="Settle"
       title="Settle"
-      disabled={running || archive === undefined || archive.action.disabled === true}
+      disabled={archive === undefined || archive.action.disabled === true}
       onClick={settle}
       className={ICON_BUTTON_CLASS}
     >

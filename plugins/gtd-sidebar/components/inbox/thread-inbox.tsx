@@ -55,7 +55,8 @@ import {
 import { usePendingSettles, usePendingThreadActions } from "./pending-archives";
 import { usePendingNewThreads } from "./pending-new-threads";
 import { isPendingThreadId } from "../../lib/pending-new-threads";
-import { archiveAsksFirst, nextThreadIdAfterSettle } from "../../lib/inbox";
+import { nextThreadIdAfterSettle } from "../../lib/inbox";
+import { archiveAsksFirst } from "../../lib/optimistic-settles";
 import {
   buildInboxTree,
   createShelfArrivals,
@@ -440,6 +441,7 @@ function InboxList({
     visibleActiveRows,
     threads: sidebar.threads,
     archive: pendingSettles.settle,
+    archiveConfirms: pendingSettles.confirms,
     runAction: pendingActions.runAction,
     openNewCaptain: onNewCaptain,
   });
@@ -1077,6 +1079,7 @@ function useRowCommands({
   visibleActiveRows,
   threads,
   archive,
+  archiveConfirms,
   runAction,
   openNewCaptain,
 }: {
@@ -1091,6 +1094,8 @@ function useRowCommands({
   threads: readonly PluginSidebarThread[];
   /** Settles one thread: drawn at once, run through bb's own Archive in turn. */
   archive: (threadId: string) => void;
+  /** bb's "confirm before archiving" setting, or null while unknown. */
+  archiveConfirms: boolean | null;
   /** Runs any bb thread-action registry entry (pin, read, archive) for a row. */
   runAction: (thread: PluginThreadActionTarget, actionKey: string) => void;
   openNewCaptain: () => void;
@@ -1167,7 +1172,7 @@ function useRowCommands({
       }
       const nextThreadId = nextThreadIdAfterSettle(section, threadId, activeThreadId);
       if (nextThreadId !== null) {
-        const awaitsArchive = archiveAsksFirst(threads, threadId);
+        const awaitsArchive = archiveAsksFirst(threads, threadId, archiveConfirms);
         pendingAdvanceRef.current = { settledThreadId: threadId, nextThreadId, awaitsArchive };
         // A parent waits on bb's confirmation, so only the effect above
         // advances, once the archive lands. A cancel leaves the user in place.
