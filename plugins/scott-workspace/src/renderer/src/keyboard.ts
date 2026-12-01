@@ -38,7 +38,8 @@ import { PAGE_ROOT } from "./splitBridge";
 const forPage = (target: EventTarget | null): boolean =>
   target === document.body ||
   target === document.documentElement ||
-  (target instanceof Element && !!target.closest(PAGE_ROOT));
+  (typeof (target as Element | null)?.closest === "function" &&
+    !!(target as Element).closest(PAGE_ROOT));
 
 let gPending = 0;
 
