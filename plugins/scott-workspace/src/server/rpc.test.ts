@@ -111,4 +111,33 @@ describe("rpc", () => {
       fake.callRpc("run", { op: { kind: "createTask", task: newTask, id: "../etc" } }),
     ).rejects.toThrow();
   });
+
+  it("takes tag and project colours only from the palette, restores included", async () => {
+    const fake = host();
+    const image = "url(https://example.com/x.png)";
+    await expect(
+      fake.callRpc("tag", { call: { kind: "create", name: "leak", color: image } }),
+    ).rejects.toThrow();
+    await expect(
+      fake.callRpc("project", { call: { kind: "create", name: "Leak", color: image } }),
+    ).rejects.toThrow();
+    const made = (await fake.callRpc("tag", {
+      call: { kind: "create", name: "ok", color: "var(--ansi-1)" },
+    })) as { id: string };
+    await expect(
+      fake.callRpc("tag", { call: { kind: "update", id: made.id, color: image } }),
+    ).rejects.toThrow();
+    await expect(
+      fake.callRpc("restore", {
+        entries: [
+          {
+            table: "tags",
+            id: made.id,
+            before: { name: "ok", color: image, order: 0 },
+            after: { name: "ok", color: "var(--ansi-1)", order: 0 },
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+  });
 });

@@ -4,6 +4,7 @@
 // Tag create, edit and delete. Call each inside Docs.transaction.
 import type { TagFields, TaskFields } from "../shared/types";
 import type { Docs } from "./docs";
+import { isPaletteColor } from "../shared/palette";
 import { WorkspaceError, type UndoBefore } from "./lib";
 
 const MAX_NAME = 32;
@@ -21,7 +22,7 @@ function cleanName(raw: string): string {
 
 function cleanColor(raw: string): string {
   const color = raw.trim();
-  if (!color) throw new WorkspaceError("Pick a color");
+  if (!isPaletteColor(color)) throw new WorkspaceError("Pick one of the offered colors");
   return color;
 }
 

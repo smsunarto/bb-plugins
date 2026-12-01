@@ -8,7 +8,7 @@ import { z } from "zod";
 import type { WorkspaceSnapshot } from "./data";
 import { RESTORE_LIMIT, TASK_LIMIT, withinTaskLimit } from "../shared/limits";
 import type { Op } from "../shared/ops";
-import { batchOp, op, undoEntry } from "./validators";
+import { batchOp, op, paletteColor, undoEntry } from "./validators";
 
 const tooMany = `One change can touch at most ${TASK_LIMIT} tasks`;
 /** Refuses a write naming more than TASK_LIMIT tasks, however its ops are split, or carrying more ops than that. */
@@ -21,12 +21,12 @@ const withinLimit =
 const written = { undo: z.array(undoEntry), revision: z.number() };
 
 const projectCall = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("create"), name: z.string(), color: z.string() }),
+  z.object({ kind: z.literal("create"), name: z.string(), color: paletteColor }),
   z.object({
     kind: z.literal("update"),
     id: z.string(),
     name: z.string().optional(),
-    color: z.string().optional(),
+    color: paletteColor.optional(),
     order: z.number().optional(),
   }),
   z.object({ kind: z.literal("remove"), id: z.string() }),

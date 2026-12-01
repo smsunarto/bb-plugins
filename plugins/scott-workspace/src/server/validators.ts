@@ -4,6 +4,10 @@
 // The shapes the plugin's RPC accepts, as zod schemas in place of Convex validators. Sessions and their calendar
 // mirror are not part of this plugin, so no op may name one.
 import { z } from "zod";
+import { isPaletteColor } from "../shared/palette";
+
+/** A tag or project colour: one of the theme colours the pickers offer (shared/palette.ts). */
+export const paletteColor = z.string().refine(isPaletteColor, "Pick one of the offered colors");
 
 /** A task id as the store makes them (Docs.newId). */
 export const taskId = z.string().regex(/^t_[0-9a-f]{20}$/, "Not a task id");
@@ -56,13 +60,13 @@ export const taskFields = z.object({
 
 export const projectFields = z.object({
   name: z.string(),
-  color: z.string(),
+  color: paletteColor,
   order: z.number(),
   createdAt: z.number(),
   icon: z.string().optional(),
 });
 
-export const tagFields = z.object({ name: z.string(), color: z.string(), order: z.number() });
+export const tagFields = z.object({ name: z.string(), color: paletteColor, order: z.number() });
 
 /**
  * One document as an action found it (`before`) and left it (`after`); null means it didn't exist. Undo reverses only

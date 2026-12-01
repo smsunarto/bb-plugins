@@ -280,7 +280,7 @@ export const ProjectIcon = memo(function ProjectIcon({
 });
 
 export const Dot = ({ c }: { c: string }): ReactElement => (
-  <i className="dot" style={{ background: c }} />
+  <i className="dot" style={{ backgroundColor: c }} />
 );
 
 /**

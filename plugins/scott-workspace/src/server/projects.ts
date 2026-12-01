@@ -6,6 +6,7 @@
 // projects show the default glyph and no icon is accepted.
 import type { ProjectFields, TaskFields } from "../shared/types";
 import type { Docs } from "./docs";
+import { isPaletteColor } from "../shared/palette";
 import { WorkspaceError, type UndoBefore } from "./lib";
 
 export function create(
@@ -14,6 +15,7 @@ export function create(
 ): { id: string; undo: UndoBefore[] } {
   const name = a.name.trim();
   if (!name) throw new WorkspaceError("Name the project");
+  if (!isPaletteColor(a.color)) throw new WorkspaceError("Pick one of the offered colors");
   const last = docs.all<ProjectFields>("projects").reduce((m, p) => Math.max(m, p.order), -1);
   const id = docs.insert("projects", {
     name,
@@ -31,6 +33,8 @@ export function update(
   const cur = docs.get<ProjectFields>("projects", id);
   if (!cur) throw new WorkspaceError("That project no longer exists");
   if (patch.name !== undefined && !patch.name.trim()) throw new WorkspaceError("Name the project");
+  if (patch.color !== undefined && !isPaletteColor(patch.color))
+    throw new WorkspaceError("Pick one of the offered colors");
   const { _id, _creationTime, ...before } = cur;
   void _id;
   void _creationTime;
