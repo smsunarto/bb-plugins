@@ -2886,6 +2886,12 @@
     width: 44px;
     height: 44px;
   }
+  /* Full-row target; drawn like the task page's add row, without the inline edit box a 44px input would clip. */
+  [data-bb-plugin="scott-workspace"] .sub-adding input {
+    min-height: 44px;
+    box-shadow: none;
+    background: none;
+  }
   [data-bb-plugin="scott-workspace"] .tp-head .crumb,
   [data-bb-plugin="scott-workspace"] .tp-prop,
   [data-bb-plugin="scott-workspace"] .tp-ib,
@@ -2901,6 +2907,10 @@
   [data-bb-plugin="scott-workspace"] .subtasks .subtask-field,
   [data-bb-plugin="scott-workspace"] .subtasks .subtask-add {
     min-height: 44px;
+  }
+  /* The 44px field keeps its 20px line in the middle, level with the row's plus. */
+  [data-bb-plugin="scott-workspace"] .subtasks .subtask-field {
+    padding-block: 12px;
   }
   [data-bb-plugin="scott-workspace"] .tp-subhead {
     min-height: 52px;

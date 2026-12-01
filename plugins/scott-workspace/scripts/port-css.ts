@@ -164,9 +164,13 @@ ${ROOT} .row .pk{width:44px}
 ${ROOT} .subck{width:44px;height:44px}
 /* No hover on touch: the row's Add subtask shows, at a full-size target, like the group headers' Add. */
 ${ROOT} .row .sub-add{opacity:1;width:44px;height:44px}
+/* Full-row target; drawn like the task page's add row, without the inline edit box a 44px input would clip. */
+${ROOT} .sub-adding input{min-height:44px;box-shadow:none;background:none}
 ${ROOT} .tp-head .crumb,${ROOT} .tp-prop,${ROOT} .tp-ib,${ROOT} .subtask-plus{min-height:44px;min-width:44px}
 ${ROOT} .tp-check{width:44px;height:44px}
 ${ROOT} .tp-title,${ROOT} .subtasks .subtask-field,${ROOT} .subtasks .subtask-add{min-height:44px}
+/* The 44px field keeps its 20px line in the middle, level with the row's plus. */
+${ROOT} .subtasks .subtask-field{padding-block:12px}
 ${ROOT} .tp-subhead{min-height:52px}
 ${ROOT} .qa .qc,${ROOT} .qa .btn,${ROOT} .qa .tog{min-height:44px;min-width:44px}
 ${ROOT} .qa .qhead .qx{width:44px;height:44px;margin:0}
