@@ -1,10 +1,10 @@
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
 import { createTasksStore } from "../db";
 import { attachmentDownloadUrl, MAX_ATTACHMENT_SIZE_BYTES } from "../shared/attachments";
-import { deleteAttachmentById, registerAttachments } from ".";
+import { deleteAttachmentById, recordStoredImageSizes, registerAttachments } from ".";
 
 function setup(options?: Parameters<typeof registerAttachments>[2]) {
   const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
@@ -424,6 +424,71 @@ describe("task attachments", () => {
       await expect(
         deleteAttachmentById(bb, store, "01JZZZZZZZZZZZZZZZZZZZZZZZ"),
       ).resolves.toBeNull();
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  // BBP-246 review: sizes are recorded once, off the request path, for images uploaded before
+  // uploads recorded them; reads then never open a blob.
+  it("records the sizes of earlier images once and marks unreadable blobs", async () => {
+    const { harness, root, store, task } = setup();
+    try {
+      const header = Buffer.alloc(24);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+      header.write("IHDR", 12, "ascii");
+      header.writeUInt32BE(320, 16);
+      header.writeUInt32BE(200, 20);
+      // The blob is on disk before its row, as an upload leaves it.
+      await mkdir(join(root, "blobs", "legacy"), { recursive: true });
+      await writeFile(join(root, "blobs", "legacy", "old.png"), header);
+      const legacy = store.createAttachment({
+        owner: { kind: "task", taskId: task.id },
+        fileName: "old.png",
+        mime: "image/png",
+        sizeBytes: header.length,
+        blobPath: join("blobs", "legacy", "old.png"),
+        isImage: true,
+      });
+      const missing = store.createAttachment({
+        owner: { kind: "task", taskId: task.id },
+        fileName: "gone.png",
+        mime: "image/png",
+        sizeBytes: 1,
+        blobPath: join("blobs", "gone", "gone.png"),
+        isImage: true,
+      });
+      // The background pass from registerAttachments may already have run.
+      await recordStoredImageSizes(store, root);
+
+      expect(store.attachmentImageSizes([legacy.id, missing.id, legacy.id])).toEqual(
+        new Map([[legacy.id, { width: 320, height: 200 }]]),
+      );
+      expect(store.listUnsizedImageAttachments(10)).toEqual([]);
+      expect(await recordStoredImageSizes(store, root)).toBe(0);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("records an uploaded image's size and returns it in the upload URL", async () => {
+    const { harness, store, task } = setup();
+    try {
+      const header = Buffer.alloc(24);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+      header.write("IHDR", 12, "ascii");
+      header.writeUInt32BE(48, 16);
+      header.writeUInt32BE(30, 20);
+      const response = await upload(harness, task.id, header, "shot.png");
+      const { attachmentId, url } = (await response.json()) as {
+        attachmentId: string;
+        url: string;
+      };
+      expect(url).toBe(attachmentDownloadUrl(attachmentId, { width: 48, height: 30 }));
+      expect(store.attachmentImageSizes([attachmentId]).get(attachmentId)).toEqual({
+        width: 48,
+        height: 30,
+      });
     } finally {
       await harness.dispose();
     }

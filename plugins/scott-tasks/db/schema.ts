@@ -384,6 +384,12 @@ const MIGRATIONS = [
   `
     CREATE INDEX IF NOT EXISTS idx_task_threads_live_status ON task_threads(live_status);
   `,
+  // An image's pixel size, read once from its header so reads never open blobs. NULL until read;
+  // 0 × 0 when the header holds no size the reader knows.
+  `
+    ALTER TABLE attachments ADD COLUMN image_width INTEGER CHECK (image_width >= 0);
+    ALTER TABLE attachments ADD COLUMN image_height INTEGER CHECK (image_height >= 0);
+  `,
 ] as const;
 
 export function initializeTasksSchema(db: PluginDatabase): void {

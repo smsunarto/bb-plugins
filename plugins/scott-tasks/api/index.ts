@@ -25,7 +25,7 @@ import {
   publishAttachmentChanged,
   removeAttachmentBlobs,
   saveAttachmentFromBytes,
-  sizeDescriptionImages,
+  sizeMarkdownImages,
 } from "../attachments";
 import { deliverCommentToLatestAgent, deliverParentNotification } from "../steer";
 import { displayName } from "../shared/display-name";
@@ -132,18 +132,19 @@ export function updateProject(
 }
 
 function apiTask(store: TasksApiStore, task: StoredTask): Task {
-  return {
-    ...task,
-    description: sizeDescriptionImages(store.tasks, task.description),
-    labelIds: store.tasks.taskLabelIds([task.id]).get(task.id) ?? [],
-  };
+  return apiTasks(store, [task])[0]!;
 }
 
+/** Tasks as the API returns them, the same text from every read, list or single. */
 function apiTasks(store: TasksApiStore, tasks: StoredTask[]): Task[] {
   const labelsByTask = store.tasks.taskLabelIds(tasks.map((task) => task.id));
-  return tasks.map((task) => ({
+  const descriptions = sizeMarkdownImages(
+    store.tasks,
+    tasks.map((task) => task.description),
+  );
+  return tasks.map((task, index) => ({
     ...task,
-    description: sizeDescriptionImages(store.tasks, task.description),
+    description: descriptions[index]!,
     labelIds: labelsByTask.get(task.id) ?? [],
   }));
 }
@@ -860,10 +861,14 @@ function labelCommentAndAttachmentHandlers(
       const attachmentsByComment = store.tasks.listCommentAttachmentsForTask(input.taskId);
       const threadInfo = await resolveAgentThreadInfo(bb, comments);
       const providerBadges = await resolveProviderBadges(bb, threadInfo);
+      const bodies = sizeMarkdownImages(
+        store.tasks,
+        comments.map((comment) => comment.body),
+      );
       return {
-        comments: comments.map((comment) => ({
+        comments: comments.map((comment, index) => ({
           ...comment,
-          body: sizeDescriptionImages(store.tasks, comment.body),
+          body: bodies[index]!,
           source: displayCommentSource(comment.source, threadInfo, providerBadges),
           attachments:
             comment.source.kind === "system"

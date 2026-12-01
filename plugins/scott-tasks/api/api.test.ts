@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -96,6 +96,67 @@ describe("Tasks RPC domain API", () => {
     await harness.dispose();
   });
 
+  // BBP-246 review: list rows and a task page share one row per task, so every read must give the
+  // same text, and a list read must not open image blobs.
+  it("sizes images from recorded sizes alike in list, single and comment reads, without blobs", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
+    const store = createStore(bb);
+    registerAttachments(bb, store.tasks);
+    registerTasksApi(bb, store);
+    const project = store.tasks.createProject({ name: "Images", prefix: "IMG", color: "blue" });
+    const task = store.tasks.createTask({ projectId: project.id, title: "Hero" });
+    const header = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+    header.write("IHDR", 12, "ascii");
+    header.writeUInt32BE(640, 16);
+    header.writeUInt32BE(480, 20);
+    const uploaded = await harness.fetchHttp(
+      "POST",
+      `/attachments/upload?taskId=${task.id}&fileName=hero.png&mime=image%2Fpng`,
+      { body: header, headers: { "content-type": "image/png" } },
+    );
+    const { attachmentId } = (await uploaded.json()) as { attachmentId: string };
+    const unsized = `![hero](${attachmentDownloadUrl(attachmentId)})`;
+    const sized = `![hero](${attachmentDownloadUrl(attachmentId, { width: 640, height: 480 })})`;
+    store.tasks.updateTask(task.id, { description: `${unsized} \`${unsized}\`` });
+    await createComment(bb, store, {
+      taskId: task.id,
+      authorName: "You",
+      source: { kind: "user" },
+      body: unsized,
+      notify: false,
+      awaitDelivery: false,
+    });
+
+    // The size is recorded, so the blob is no longer needed to read it.
+    const blobPath = store.tasks.getAttachment(attachmentId)!.blobPath;
+    const database = bb.storage
+      .database()
+      .prepare<[], { name: string; file: string }>("PRAGMA database_list")
+      .all()
+      .find((entry) => entry.name === "main")!;
+    await rm(join(dirname(database.file), blobPath));
+
+    const expected = `${sized} \`${unsized}\``;
+    const single = tasksRpcContract.getTask.output.parse(
+      await harness.callRpc("getTask", { taskId: task.id }),
+    );
+    const byKey = tasksRpcContract.getTaskByKey.output.parse(
+      await harness.callRpc("getTaskByKey", { taskKey: task.key }),
+    );
+    const list = tasksRpcContract.listTasks.output.parse(
+      await harness.callRpc("listTasks", { projectId: project.id }),
+    );
+    const comments = tasksRpcContract.listComments.output.parse(
+      await harness.callRpc("listComments", { taskId: task.id }),
+    );
+    expect(single.task?.description).toBe(expected);
+    expect(byKey.task?.description).toBe(expected);
+    expect(list.tasks.find((entry) => entry.id === task.id)?.description).toBe(expected);
+    expect(comments.comments.find((entry) => entry.source.kind === "user")?.body).toBe(sized);
+    await harness.dispose();
+  });
+
   it("returns a task page's parent and sub-tasks with the task when asked", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
     const store = createStore(bb);
@@ -189,7 +250,9 @@ describe("Tasks RPC domain API", () => {
     });
     await harness.dispose();
   });
+});
 
+describe("Tasks RPC domain API: agent comments", () => {
   it("persists one successful notification to the latest replying agent", async () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
@@ -563,7 +626,9 @@ describe("Tasks RPC domain API", () => {
     expect(harness.sdk.callsTo("providers.list")).toHaveLength(1);
     await harness.dispose();
   });
+});
 
+describe("Tasks RPC domain API: bb lookups and comments", () => {
   it("lists bb workspace projects as id/name options", async () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
@@ -905,7 +970,9 @@ describe("Tasks RPC domain API", () => {
     );
     await harness.dispose();
   });
+});
 
+describe("Tasks RPC domain API: projects and tasks", () => {
   it("removes task and comment attachment blobs when deleting a task", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
     const store = createStore(bb);
@@ -1354,7 +1421,9 @@ describe("Tasks RPC domain API", () => {
 
     await harness.dispose();
   });
+});
 
+describe("Tasks RPC domain API: thread links", () => {
   it("lists a thread's task links and every task's live links in one read each", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
     const store = createStore(bb);
@@ -1838,7 +1907,9 @@ describe("Tasks RPC domain API", () => {
     expect(refreshCalls).toBe(1);
     await harness.dispose();
   });
+});
 
+describe("Tasks RPC domain API: moves", () => {
   it("moves a task and its sub-tasks to another project, keeping old keys resolvable", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
     const store = createStore(bb);
