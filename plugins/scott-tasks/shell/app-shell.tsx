@@ -73,12 +73,10 @@ function resolveRoute(route: TasksRoute): ResolvedTasksRoute {
   return { ...route, view: route.scope ? "list" : (route.view ?? loadViewMode(route.projectId)) };
 }
 
-function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
-  const pageRef = useRef<HTMLDivElement | null>(null);
-  useTasksPageFrame(pageRef);
-  const route = resolveRoute(parseTasksRoute(subPath));
+/** Navigation that also remembers the view (list or board) chosen for each project. */
+function useShellNavigation(): TasksNavigation {
   const tasksNavigation = useTasksNavigation();
-  const navigation = useMemo<TasksNavigation>(
+  return useMemo<TasksNavigation>(
     () => ({
       go: (target, options) => {
         if (target.kind === "project" && target.view !== null && target.scope === undefined) {
@@ -89,13 +87,13 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
     }),
     [tasksNavigation],
   );
-  const newTask = useTasksUi((state) => state.newTask);
-  const openNewTask = useTasksUi((state) => state.openNewTask);
-  const closeNewTask = useTasksUi((state) => state.closeNewTask);
-  const [newProjectOpen, setNewProjectOpen] = useState(false);
+}
 
-  const projects = useProjects();
-
+/**
+ * The list the user last browsed: where Back returns, the rows the task pager steps through,
+ * and the list state a return restores.
+ */
+function useBrowseMemory(subPath: string, route: ResolvedTasksRoute, navigation: TasksNavigation) {
   const lastBrowseRouteRef = useRef<TasksRoute | null>(null);
   const listResume = useRef<ListResume | null>(null);
   const [pagerRows, setPagerRows] = useState<ListResume["orderedRows"] | null>(null);
@@ -136,34 +134,59 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
     }
     // oxlint-disable-next-line react/exhaustive-deps
   }, [subPath]);
-  const backFromTask = () => navigation.go(lastBrowseRouteRef.current ?? { kind: "all" });
-  const onTaskRoute = route.kind === "task";
-  const backRef = useRef(backFromTask);
-  backRef.current = backFromTask;
-  useEffect(() => {
-    if (!onTaskRoute) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isNonImeKey(event, "Escape") || event.defaultPrevented) return;
-      if (isEditableTarget(event.target)) return;
-      if (hasOpenOverlay()) return;
-      backRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onTaskRoute]);
-
-  const noProjects = projects.data !== undefined && projects.data.length === 0;
-  const newTaskProjectId = route.kind === "project" ? route.projectId : null;
-  const newTaskStatus =
-    route.kind === "backlog" || (route.kind === "project" && route.scope === "backlog")
-      ? "backlog"
-      : undefined;
+  const back = useCallback(
+    () => navigation.go(lastBrowseRouteRef.current ?? { kind: "all" }),
+    [navigation],
+  );
   const lastBrowseRoute = lastBrowseRouteRef.current;
   const resume =
     lastBrowseRoute && tasksRouteToSubPath(lastBrowseRoute) === tasksRouteToSubPath(route)
       ? listResume.current
       : null;
+  const pagerScope =
+    lastBrowseRoute === null
+      ? null
+      : { projectId: lastBrowseRoute.kind === "project" ? lastBrowseRoute.projectId : null };
+  return {
+    openListTask,
+    back,
+    resume,
+    pagerRows: listResume.current === null ? null : pagerRows,
+    pagerScope,
+  };
+}
 
+/** Escape on a task page goes back, unless an editor or an open overlay takes the key. */
+function useEscapeBack(active: boolean, back: () => void) {
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isNonImeKey(event, "Escape") || event.defaultPrevented) return;
+      if (isEditableTarget(event.target)) return;
+      if (hasOpenOverlay()) return;
+      back();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, back]);
+}
+
+interface NewTaskDefaults {
+  projectId: string | null;
+  status: "backlog" | undefined;
+}
+
+/** The project and status a new task starts with from the current view. */
+function newTaskDefaults(route: ResolvedTasksRoute): NewTaskDefaults {
+  const projectId = route.kind === "project" ? route.projectId : null;
+  const backlog =
+    route.kind === "backlog" || (route.kind === "project" && route.scope === "backlog");
+  return { projectId, status: backlog ? "backlog" : undefined };
+}
+
+/** C opens New task with the current view's defaults, unless an editor or overlay takes it. */
+function useNewTaskShortcut({ projectId, status }: NewTaskDefaults) {
+  const openNewTask = useTasksUi((state) => state.openNewTask);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "c" || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -171,11 +194,28 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
       if (isEditableTarget(event.target)) return;
       if (hasOpenOverlay()) return;
       event.preventDefault();
-      openNewTask({ projectId: newTaskProjectId, status: newTaskStatus });
+      openNewTask({ projectId, status });
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openNewTask, newTaskProjectId, newTaskStatus]);
+  }, [openNewTask, projectId, status]);
+}
+
+function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  useTasksPageFrame(pageRef);
+  const route = resolveRoute(parseTasksRoute(subPath));
+  const navigation = useShellNavigation();
+  const newTask = useTasksUi((state) => state.newTask);
+  const openNewTask = useTasksUi((state) => state.openNewTask);
+  const closeNewTask = useTasksUi((state) => state.closeNewTask);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const projects = useProjects();
+  const browse = useBrowseMemory(subPath, route, navigation);
+  useEscapeBack(route.kind === "task", browse.back);
+  const defaults = newTaskDefaults(route);
+  useNewTaskShortcut(defaults);
+  const noProjects = projects.data !== undefined && projects.data.length === 0;
 
   return (
     <div
@@ -190,20 +230,11 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
         <TasksTopbar
           route={route}
           projects={projects.data}
-          pagerRows={listResume.current === null ? null : pagerRows}
-          pagerScope={
-            lastBrowseRouteRef.current === null
-              ? null
-              : {
-                  projectId:
-                    lastBrowseRouteRef.current.kind === "project"
-                      ? lastBrowseRouteRef.current.projectId
-                      : null,
-                }
-          }
+          pagerRows={browse.pagerRows}
+          pagerScope={browse.pagerScope}
           onNavigate={navigation.go}
-          onNewTask={() => openNewTask({ projectId: newTaskProjectId, status: newTaskStatus })}
-          onBack={backFromTask}
+          onNewTask={() => openNewTask(defaults)}
+          onBack={browse.back}
         />
         <div
           className={
@@ -227,8 +258,8 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
           ) : (
             <RouteOutlet
               route={route}
-              onOpenTask={openListTask}
-              resume={resume}
+              onOpenTask={browse.openListTask}
+              resume={browse.resume}
               onError={showTaskError}
             />
           )}
