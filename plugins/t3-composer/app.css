@@ -126,11 +126,43 @@
 
 [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
   display: flex;
-  flex: 0 1 auto;
   flex-wrap: wrap;
   align-items: center;
   min-width: 0;
   gap: 4px;
+}
+
+/* One width for the model and effort pills, whatever they hold. On a page load BB's own
+   picker fills this slot until the machine lists its models, then these pickers replace
+   it; sized by its content, the slot moved the permission mode and every action after it
+   with each swap. The width is measured, not matched by eye (BBP-247, bb 0.50.1, Inter
+   13px): the median model name across Claude Code, Codex, Antigravity and Devin (121px
+   pill) plus the 4px gap and the widest effort pill, "Extra High" (80px), is 205px, so
+   13rem. Longer names truncate in the model pill. It may shrink only where its row does
+   not wrap (the Tab hint rules below); a slot with nothing in it takes no room. */
+[data-t3-composer][data-promptbox] [data-t3-composer-controls] {
+  flex: 0 1 13rem;
+  width: 13rem;
+  flex-wrap: nowrap;
+}
+
+[data-t3-composer][data-promptbox] [data-t3-composer-controls]:empty {
+  display: none;
+}
+
+/* A pick's error takes a line of its own below the pills. */
+[data-t3-composer][data-promptbox] [data-t3-composer-controls]:has([role="alert"]) {
+  flex-wrap: wrap;
+}
+
+/* Touch pills have 4px of padding instead of 8px, and a phone's row leaves the slot
+   about 205px beside the + button and the permission mode: the same median name and
+   effort pill come to 189px there, so 12rem. A narrow desktop column uses it too. */
+@container t3-composer (max-width: 520px) {
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
+    flex-basis: 12rem;
+    width: 12rem;
+  }
 }
 
 /* Keep the routing toggle ahead of the other plugin actions, after the permission mode. */
@@ -328,16 +360,7 @@
     font-size: 13px;
   }
 
-  /* In a narrow composer the model and effort stay on one line; an error
-     message takes a line of its own below them rather than shrinking to "…". */
-  [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
-    flex-wrap: nowrap;
-  }
-
-  [data-t3-composer][data-promptbox] [data-t3-composer-controls]:has([role="alert"]) {
-    flex-wrap: wrap;
-  }
-
+  /* The error's line is the slot's full width rather than "…". */
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] [role="alert"] {
     flex-basis: 100%;
     max-width: 100%;
