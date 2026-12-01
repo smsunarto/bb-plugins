@@ -502,7 +502,7 @@ export function pickMenu(kind: PickKind): Picker | undefined {
           cur = ids.map((id) => mm.task(id)).filter((x): x is Task => !!x);
         return mm.tagNames
           .filter((k) => match(k, q))
-          .map((k) => ({
+          .map((k): MenuItem => ({
             label: k,
             icon: <Dot c={mm.tagColor(k)} />,
             checked: cur.length > 0 && cur.every((x) => x.tags.includes(k)),
@@ -527,7 +527,21 @@ export function pickMenu(kind: PickKind): Picker | undefined {
               );
               flashTasks(ids);
             },
-          }));
+          }))
+          .concat(
+            tagPickerExtras(q, (name) => {
+              const live = ids.map((id) => getModel().task(id)).filter((x): x is Task => !!x);
+              void actMany(
+                live
+                  .filter((x) => !x.tags.includes(name))
+                  .map((x) => ({
+                    kind: "updateTask",
+                    id: x._id,
+                    patch: { tags: [...x.tags, name] },
+                  })),
+              );
+            }),
+          );
       },
     });
   }
@@ -805,7 +819,7 @@ function pickBulk(kind: PickKind): Picker | undefined {
           cur = pickedRows().tasks;
         return mm.tagNames
           .filter((k) => match(k, q))
-          .map((k) => ({
+          .map((k): MenuItem => ({
             label: k,
             icon: <Dot c={mm.tagColor(k)} />,
             checked: cur.length > 0 && cur.every((x) => x.tags.includes(k)),
@@ -823,7 +837,21 @@ function pickBulk(kind: PickKind): Picker | undefined {
                 to(tr(all ? "tasks.tags.removed" : "tasks.tags.added", { tag: k })),
               );
             },
-          }));
+          }))
+          .concat(
+            tagPickerExtras(q, (name) =>
+              commit(
+                pickedRows()
+                  .tasks.filter((x) => !x.tags.includes(name))
+                  .map((x) => ({
+                    kind: "updateTask",
+                    id: x._id,
+                    patch: { tags: [...x.tags, name] },
+                  })),
+                to(tr("tasks.tags.added", { tag: name })),
+              ),
+            ),
+          );
       },
     });
 
@@ -1426,6 +1454,12 @@ export function toggleLayout(): void {
   setUI((s) => ({ layout: s.layout === "list" ? "board" : "list" }));
 }
 
+/** The Tags sheet: create, rename, recolour, reorder and delete tags. */
+export function manageTags(): void {
+  closeBlockPop();
+  pushLayer({ kind: "modal", type: "tags" });
+}
+
 export function showKeys(): void {
   closeBlockPop();
   pushLayer({ kind: "modal", type: "keys" });
@@ -1745,6 +1779,32 @@ type TagResult = { id: string | null; error: string | null };
 
 const checkTagName = (name: string, except?: string): string | null =>
   tagNameError(getModel(), name, except);
+
+/**
+ * The end of a tag picker: create the tag typed in the search and `add` it, then a way to the Tags sheet, so tags can be
+ * made and managed from where they're used.
+ */
+function tagPickerExtras(q: string, add: (name: string) => void): MenuItem[] {
+  const name = tagSlug(q);
+  const out: MenuItem[] = [];
+  if (name && !getModel().tagNames.includes(name))
+    out.push({
+      label: tr("tasks.tag.create", { name }),
+      icon: I.plus,
+      run: () =>
+        void createTag(name).then((r) => (r.error ? toast(r.error, false, "error") : add(name))),
+    });
+  out.push({
+    label: tr("tasks.tags.manage"),
+    icon: I.pencil,
+    sec: "",
+    run: () => {
+      closeTop();
+      manageTags();
+    },
+  });
+  return out;
+}
 
 /** Creates a tag in the next unused color. */
 export async function createTag(raw: string): Promise<TagResult> {

@@ -3,8 +3,10 @@
 // Changed for bb; PORTING.md says how.
 // The Tasks view: list or board, with the filter bar, bulk bar, inline rename and drag to reorder.
 import {
+  Fragment,
   memo,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -22,6 +24,7 @@ import { useT } from "../../shared/i18n/react";
 import {
   clearPicks,
   clickTask,
+  createProject,
   DATE_FILTERS,
   delSel,
   openDisplay,
@@ -32,7 +35,9 @@ import {
   pickedRows,
   pickSubtaskDate,
   pickSubtaskOwner,
+  projectMenu,
   rangePick,
+  renameProject,
   reorder,
   toggleDone,
   togglePick,
@@ -795,34 +800,172 @@ function useKept(): (t: Task) => Task {
   };
 }
 
-/** All and each project above the Tasks overview. The pick is remembered across launches. */
+/**
+ * A project's name, typed in place: Enter or leaving the field keeps it, Escape drops it. Workspace: yoji's Sidebar
+ * NameInput, since the sidebar is cut and projects are made and renamed here.
+ */
+function NameInput({
+  initial,
+  onDone,
+}: {
+  initial: string;
+  onDone: (name: string | null) => void;
+}): ReactElement {
+  const t = useT();
+  const ref = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  useEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+  }, []);
+  const finish = (v: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(v);
+  };
+  return (
+    <input
+      ref={ref}
+      className="pj-input"
+      defaultValue={initial}
+      placeholder={t("tasks.project.name")}
+      aria-label={t("tasks.project.name")}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") finish(e.currentTarget.value);
+        if (e.key === "Escape") finish(null);
+      }}
+      onBlur={(e) => finish(e.currentTarget.value)}
+    />
+  );
+}
+
+/** The open project's name in the header, with its actions behind ⋯ (Workspace: yoji had them in its sidebar). */
+function ProjectCrumb({ id }: { id: string }): ReactElement | null {
+  const m = useModel(),
+    t = useT(),
+    p = m.project(id);
+  const [renaming, setRenaming] = useState(false);
+  if (!p) return null;
+  return (
+    <span className="crumb-cur">
+      <ProjectIcon c={p.color} icon={p.icon} size={16} />
+      {renaming ? (
+        <NameInput
+          initial={p.name}
+          onDone={(v) => {
+            setRenaming(false);
+            if (v) renameProject(p._id, v);
+          }}
+        />
+      ) : (
+        <span onDoubleClick={() => setRenaming(true)}>{p.name}</span>
+      )}
+      <button
+        className="pj-more"
+        aria-label={t("tasks.project.actionsFor", { name: p.name })}
+        title={t("tasks.project.actions")}
+        onClick={() => openMenu(projectMenu(p._id, () => setRenaming(true)))}
+      >
+        {I.dots}
+      </button>
+    </span>
+  );
+}
+
+/**
+ * All and each project above the Tasks overview. The pick is remembered across launches. Workspace: yoji managed
+ * projects in its sidebar, which is cut, so they're made, renamed and deleted here: New project at the end, and the
+ * open project's actions behind its ⋯ (or a right-click or double-click on any project).
+ */
 function ProjectTabs() {
   const ui = useUI(),
     m = useModel(),
     t = useT(),
     on = overviewTab(m, ui);
-  if (!m.projects.length) return null;
+  const [adding, setAdding] = useState(false);
+  const [renaming, setRenaming] = useState<string | null>(null);
   return (
     <div className="pjtabs" role="tablist" aria-label={t("tasks.projects")}>
-      {projectTabs(m).map((tab) => {
-        const p = m.project(tab.id);
-        return (
-          <button
-            key={tab.id ?? "all"}
-            role="tab"
-            aria-selected={on === tab.id}
-            className={`pjtab ${on === tab.id ? "on" : ""}`}
-            onClick={() => setUI({ pjTab: tab.id, sel: null, picked: [] })}
-          >
-            {p ? (
-              <ProjectIcon c={p.color} icon={p.icon} />
-            ) : (
-              <span className="pjall">{I.list}</span>
-            )}
-            <span>{tab.name}</span>
-          </button>
-        );
-      })}
+      {m.projects.length
+        ? projectTabs(m).map((tab) => {
+            const p = m.project(tab.id);
+            if (p && renaming === p._id)
+              return (
+                <span key={p._id} className="pjtab on editing">
+                  <ProjectIcon c={p.color} icon={p.icon} />
+                  <NameInput
+                    initial={p.name}
+                    onDone={(v) => {
+                      setRenaming(null);
+                      if (v) renameProject(p._id, v);
+                    }}
+                  />
+                </span>
+              );
+            return (
+              <Fragment key={tab.id ?? "all"}>
+                <button
+                  role="tab"
+                  aria-selected={on === tab.id}
+                  className={`pjtab ${on === tab.id ? "on" : ""}`}
+                  onClick={() => setUI({ pjTab: tab.id, sel: null, picked: [] })}
+                  onDoubleClick={p ? () => setRenaming(p._id) : undefined}
+                  onContextMenu={
+                    p
+                      ? (e) => {
+                          e.preventDefault();
+                          openMenu(projectMenu(p._id, () => setRenaming(p._id)));
+                        }
+                      : undefined
+                  }
+                >
+                  {p ? (
+                    <ProjectIcon c={p.color} icon={p.icon} />
+                  ) : (
+                    <span className="pjall">{I.list}</span>
+                  )}
+                  <span>{tab.name}</span>
+                </button>
+                {p && on === p._id ? (
+                  <button
+                    className="pj-more"
+                    aria-label={t("tasks.project.actionsFor", { name: p.name })}
+                    title={t("tasks.project.actions")}
+                    onClick={() => openMenu(projectMenu(p._id, () => setRenaming(p._id)))}
+                  >
+                    {I.dots}
+                  </button>
+                ) : null}
+              </Fragment>
+            );
+          })
+        : null}
+      {adding ? (
+        <span className="pjtab on editing">
+          <ProjectIcon />
+          <NameInput
+            initial=""
+            onDone={(v) => {
+              setAdding(false);
+              if (v?.trim())
+                void createProject(v.trim()).then(
+                  (id) => id && setUI({ pjTab: id, sel: null, picked: [] }),
+                );
+            }}
+          />
+        </span>
+      ) : (
+        <button
+          className="pjtab pj-new"
+          aria-label={t("tasks.project.new")}
+          title={t("tasks.project.new")}
+          onClick={() => setAdding(true)}
+        >
+          {I.plus}
+          {m.projects.length ? null : <span>{t("tasks.project.new")}</span>}
+        </button>
+      )}
     </div>
   );
 }
@@ -1153,14 +1296,7 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
               {t("tasks.title")}
             </button>
             <span className="crumb-sep">{I.right}</span>
-            <span className="crumb-cur">
-              <ProjectIcon
-                c={m.project(ui.project)!.color}
-                icon={m.project(ui.project)!.icon}
-                size={16}
-              />
-              <span>{m.project(ui.project)!.name}</span>
-            </span>
+            <ProjectCrumb id={ui.project} />
           </span>
         ) : (
           <span className="vt">{t("tasks.title")}</span>

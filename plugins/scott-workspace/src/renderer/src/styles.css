@@ -106,6 +106,47 @@
   flex: 1 1 16rem;
   min-width: 0;
 }
+[data-bb-plugin="scott-workspace"] .tags-sheet {
+  width: 560px;
+  max-height: calc(85dvh - 15vh);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--spacing) * 4);
+  padding: calc(var(--spacing) * 5);
+}
+[data-bb-plugin="scott-workspace"] .tags-sheet .st-head-acts {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 1);
+  flex: none;
+}
+[data-bb-plugin="scott-workspace"] .pj-input {
+  min-width: 0;
+  width: 12rem;
+  font: inherit;
+  color: var(--text);
+}
+[data-bb-plugin="scott-workspace"] .pjtab.editing {
+  background: var(--sec-h);
+  color: var(--text);
+}
+[data-bb-plugin="scott-workspace"] .pj-more {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-md);
+  color: var(--text-3);
+}
+[data-bb-plugin="scott-workspace"] .pj-more:hover {
+  background: var(--sec);
+  color: var(--text);
+}
+[data-bb-plugin="scott-workspace"] .pjtab.pj-new {
+  color: var(--text-3);
+}
 /* until the theme is known, the window's own background shows through, so light never flashes dark */
 [data-bb-plugin="scott-workspace"][data-density="compact"] {
   --row-h: 33px;
@@ -2419,6 +2460,15 @@
 [data-bb-plugin="scott-workspace"] .pjicon {
   flex: none;
 }
+
+[data-bb-plugin="scott-workspace"] .pj-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
 [data-bb-plugin="scott-workspace"] .meta .pj {
   display: inline-flex;
   align-items: center;
@@ -2639,6 +2689,12 @@
   [data-bb-plugin="scott-workspace"] .dpop {
     max-width: calc(100vw - 16px);
   }
+  [data-bb-plugin="scott-workspace"] .st-dialog {
+    width: calc(100% - 16px);
+  }
+  [data-bb-plugin="scott-workspace"] .st-ph {
+    flex-wrap: wrap;
+  }
 }
 @container ws (max-width:600px) {
   [data-bb-plugin="scott-workspace"] .row > .opt-col {
@@ -2717,6 +2773,53 @@
     min-height: 44px;
     min-width: 44px;
     justify-content: center;
+  }
+  [data-bb-plugin="scott-workspace"] .pjtabs {
+    height: auto;
+    min-height: 52px;
+  }
+  [data-bb-plugin="scott-workspace"] .pjtab,
+  [data-bb-plugin="scott-workspace"] .pj-more {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+  [data-bb-plugin="scott-workspace"] .tags-sheet .btn {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+  [data-bb-plugin="scott-workspace"] .st-grip {
+    display: none;
+  }
+  [data-bb-plugin="scott-workspace"] .st-th,
+  [data-bb-plugin="scott-workspace"] .st-tr {
+    grid-template-columns: 44px minmax(0, 1fr) 48px 92px;
+  }
+  [data-bb-plugin="scott-workspace"] .st-th span:first-child {
+    grid-column: 2;
+  }
+  [data-bb-plugin="scott-workspace"] .st-th span:last-child {
+    grid-column: 3;
+  }
+  [data-bb-plugin="scott-workspace"] .st-dot,
+  [data-bb-plugin="scott-workspace"] .st-acts .ib {
+    width: 44px;
+    height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .st-acts {
+    opacity: 1;
+  }
+  [data-bb-plugin="scott-workspace"] .st-in,
+  [data-bb-plugin="scott-workspace"] .st-nf .st-in {
+    min-height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .st-swatch {
+    width: 44px;
+    height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .st-pop {
+    grid-template-columns: repeat(6, 44px);
   }
   [data-bb-plugin="scott-workspace"],
   [data-bb-plugin="scott-workspace"][data-density] {

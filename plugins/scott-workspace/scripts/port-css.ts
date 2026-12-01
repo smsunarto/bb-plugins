@@ -35,6 +35,19 @@ const SOURCES: { file: string; to?: string; keep?: [number, number][] }[] = [
   { file: "subtasks.css" },
   { file: "TaskPage.css" },
   { file: "layers/QuickAdd.css" },
+  // yoji's Settings page is cut; its Tags section is the Tags sheet (layers/Tags.tsx).
+  {
+    file: "layers/Settings.css",
+    to: "layers/Tags.css",
+    keep: [
+      [2, 3],
+      [22, 24],
+      [28, 28],
+      [45, 47],
+      [55, 56],
+      [68, 108],
+    ],
+  },
   // The description's prose: yoji's document typography, without the Docs page chrome (Docs is the next phase).
   {
     file: "Documents.css",
@@ -83,7 +96,14 @@ const TOKENS = `
 const PAGE = `${ROOT}.ws-page{position:relative;height:100%;min-height:0;display:flex;flex-direction:column}
 ${ROOT} .views{flex:1;min-height:0;container:ws/inline-size}
 ${ROOT} .save-state{display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--spacing) * 2);margin-top:calc(var(--spacing) * 2);color:var(--red);font-size:var(--text-sm)}
-${ROOT} .save-state .save-msg{flex:1 1 16rem;min-width:0}`;
+${ROOT} .save-state .save-msg{flex:1 1 16rem;min-width:0}
+${ROOT} .tags-sheet{width:560px;max-height:calc(85dvh - 15vh);overflow-y:auto;display:flex;flex-direction:column;gap:calc(var(--spacing) * 4);padding:calc(var(--spacing) * 5)}
+${ROOT} .tags-sheet .st-head-acts{display:flex;align-items:center;gap:calc(var(--spacing) * 1);flex:none}
+${ROOT} .pj-input{min-width:0;width:12rem;font:inherit;color:var(--text)}
+${ROOT} .pjtab.editing{background:var(--sec-h);color:var(--text)}
+${ROOT} .pj-more{width:24px;height:24px;flex:none;display:grid;place-items:center;border-radius:var(--radius-md);color:var(--text-3)}
+${ROOT} .pj-more:hover{background:var(--sec);color:var(--text)}
+${ROOT} .pjtab.pj-new{color:var(--text-3)}`;
 
 /**
  * Below 600px, and on touch, where yoji never ran: last in the sheet, so it overrides the rules it narrows. Modals and
@@ -95,6 +115,8 @@ ${ROOT} .pop.modal,${ROOT} .pop.modal.ck{width:calc(100vw - 16px)}
 ${ROOT} .keys-sheet{max-height:calc(85dvh - 16px);overflow-y:auto}
 ${ROOT} .keys-sheet .ks-grid{grid-template-columns:1fr}
 ${ROOT} .bpop,${ROOT} .dpop{max-width:calc(100vw - 16px)}
+${ROOT} .st-dialog{width:calc(100% - 16px)}
+${ROOT} .st-ph{flex-wrap:wrap}
 }
 @container ws (max-width:600px){
 ${ROOT} .row>.opt-col{display:none}
@@ -113,6 +135,18 @@ ${ROOT} .gh,${ROOT} .bcol-h{height:auto;min-height:48px}
 ${ROOT} .gh .add,${ROOT} .gh .hide,${ROOT} .bcol-h .hide,${ROOT} .bcol-h .add{opacity:1;width:44px;height:44px;margin-left:0}
 ${ROOT} .gh .hide{margin-left:auto}
 ${ROOT} .bulk button,${ROOT} .save-state .btn{min-height:44px;min-width:44px;justify-content:center}
+${ROOT} .pjtabs{height:auto;min-height:52px}
+${ROOT} .pjtab,${ROOT} .pj-more{min-height:44px;min-width:44px;justify-content:center}
+${ROOT} .tags-sheet .btn{min-height:44px;min-width:44px;justify-content:center}
+${ROOT} .st-grip{display:none}
+${ROOT} .st-th,${ROOT} .st-tr{grid-template-columns:44px minmax(0,1fr) 48px 92px}
+${ROOT} .st-th span:first-child{grid-column:2}
+${ROOT} .st-th span:last-child{grid-column:3}
+${ROOT} .st-dot,${ROOT} .st-acts .ib{width:44px;height:44px}
+${ROOT} .st-acts{opacity:1}
+${ROOT} .st-in,${ROOT} .st-nf .st-in{min-height:44px}
+${ROOT} .st-swatch{width:44px;height:44px}
+${ROOT} .st-pop{grid-template-columns:repeat(6,44px)}
 ${ROOT},${ROOT}[data-density]{--row-h:44px}
 ${ROOT} .vh{height:auto;min-height:60px}
 ${ROOT} .vh .btn,${ROOT} .vh .seg button,${ROOT} .hchip{min-height:44px;min-width:44px}
@@ -208,6 +242,30 @@ const REWRITES: [string | RegExp, string][] = [
   ["color-mix(in oklab,var(--acc) 55%,transparent)", "var(--surface-selected-border)"],
   ["color-mix(in oklab,var(--acc) 60%,transparent)", "var(--surface-selected-border)"],
   ["color-mix(in oklab,var(--acc) 70%,transparent)", "var(--surface-selected-border)"],
+  // The Tags sheet: colours paint as colours only (as Dot does), a delete button in bb's destructive colours that
+  // lightens on hover, and a swatch edge from bb's border.
+  [
+    '.st-dot::after{content:"";width:10px;height:10px;border-radius:50%;background:var(--c)}',
+    '.st-dot::after{content:"";width:10px;height:10px;border-radius:50%;background-color:var(--c)}',
+  ],
+  [
+    ".st-swatch{width:22px;height:22px;border-radius:50%;background:var(--c);",
+    ".st-swatch{width:22px;height:22px;border-radius:50%;background-color:var(--c);",
+  ],
+  ["box-shadow:inset 0 0 0 1px oklch(0% 0 0/.18)", "box-shadow:inset 0 0 0 1px var(--border)"],
+  [
+    ".st .btn.st-danger{background:var(--red);color:#fff}",
+    ".st .btn.st-danger{background:var(--destructive);color:var(--destructive-foreground)}",
+  ],
+  [
+    ".st .btn.st-danger:hover{background:color-mix(in oklab,var(--red) 88%,white)}",
+    ".st .btn.st-danger:hover{background:linear-gradient(var(--state-hover),var(--state-hover)),var(--destructive)}",
+  ],
+  [
+    "background:var(--red);box-shadow:var(--focus-ring-gap)",
+    "background:var(--destructive);box-shadow:var(--focus-ring-gap)",
+  ],
+  ["color-mix(in oklab,var(--orange) 70%,transparent)", "var(--orange)"],
   ["#fff", "var(--on-acc)"],
 ];
 

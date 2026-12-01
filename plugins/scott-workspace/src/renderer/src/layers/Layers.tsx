@@ -10,6 +10,7 @@ import { Keys } from "./Keys";
 import { Menu } from "./Menu";
 import { QuickAdd } from "./QuickAdd";
 import { TaskPanel } from "./TaskPanel";
+import { Tags } from "./Tags";
 
 export function Layers(): ReactElement {
   const { layers } = useUI();
@@ -28,6 +29,7 @@ export function Layers(): ReactElement {
           ) : null}
           {l.type === "menu" ? <Menu spec={l.spec} /> : null}
           {l.type === "keys" ? <Keys /> : null}
+          {l.type === "tags" ? <Tags /> : null}
           {l.type === "task" ? <TaskPanel id={l.id} /> : null}
           {l.type === "quick" ? (
             <QuickAdd status={l.status} draft={l.draft} project={l.project} onClose={closeTop} />

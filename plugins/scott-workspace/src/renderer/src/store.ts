@@ -115,6 +115,7 @@ export type Layer =
       project?: string | null;
     }
   | { kind: "modal"; type: "keys"; key: number }
+  | { kind: "modal"; type: "tags"; key: number }
   | { kind: "modal"; type: "task"; key: number; id: string }
   | { kind: "popover"; type: "bpop"; key: number; id: string; focus?: "title" | "add" }
   | { kind: "popover"; type: "display"; key: number; right: number; top: number }
