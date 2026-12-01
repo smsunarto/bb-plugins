@@ -5,7 +5,7 @@
 // Putting them on the thread would mean a schema change, a wire change, and a
 // HOST_DAEMON_PROTOCOL_VERSION bump for something only this sidebar
 // understands. Here, uninstalling the plugin removes this database with it.
-import { defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 // Relative, not the `@/` alias the frontend uses: bb loads this file directly
 // as a path source, so nothing rewrites tsconfig paths for it.
 import type { ThreadLifecycleRow } from "./lib/lifecycle.ts";
@@ -15,7 +15,10 @@ import { registerThreadNaming } from "./thread-naming-server.ts";
 import { RETIRED_PROJECT_MIGRATIONS } from "./lib/retired-project-migrations.ts";
 import { RETIRED_BOT_MIGRATIONS } from "./lib/retired-bot-migrations.ts";
 import { GTD_TAGS, gtdSidebarRpcContract } from "./lib/rpc-contract.ts";
-import { createExpandedThreadsStore } from "./lib/expanded-threads-store.ts";
+import {
+  createAutomationThreadsStore,
+  createExpandedThreadsStore,
+} from "./lib/expanded-threads-store.ts";
 
 // Append-only: bb applies these by position, so the retired `settled_at` and
 // `archived_thread_ids` columns stay declared and simply go unread.
@@ -155,6 +158,64 @@ export default async function plugin(bb: BbPluginApi) {
       return next;
     });
 
+  // Threads shelved on Automation, kept in plugin KV like the folds and
+  // written one at a time for the same reason.
+  const automationThreads = createAutomationThreadsStore(bb, () => {
+    bb.rpc.experimental_invalidate([GTD_TAGS.automation]);
+  });
+  let automationWrites: Promise<unknown> = Promise.resolve();
+  const setAutomation = (threadId: string, automation: boolean) => {
+    const result = automationWrites.then(async () => {
+      const current = await automationThreads.read();
+      if (current.includes(threadId) === automation) return current;
+      return automationThreads.write(
+        automation ? [...current, threadId] : current.filter((id) => id !== threadId),
+      );
+    });
+    automationWrites = result.catch(() => {});
+    return result;
+  };
+
+  const shelveCommand = cliCommand({
+    summary: "Move a thread onto a shelf: automation, or default to return it.",
+    options: {
+      shelf: {
+        type: "string",
+        description:
+          "automation: the folded Automation shelf, for long-lived threads that work unattended; default: back to the shelf its activity picks (required).",
+      },
+    },
+    positionals: [
+      {
+        name: "threadId",
+        description: "Thread to move (thr_…); defaults to the thread this command runs from.",
+      },
+    ],
+    async run({ options: { shelf }, positionals }, context) {
+      const threadId = positionals.threadId ?? context.threadId;
+      if (threadId === undefined || !threadId.startsWith("thr_")) {
+        throw new PluginCliError("Pass a thread id (thr_…) or run this command from a thread.", {
+          code: "missing_thread",
+          exitCode: 2,
+        });
+      }
+      if (shelf !== "automation" && shelf !== "default") {
+        throw new PluginCliError("Pass --shelf automation or --shelf default.", {
+          code: "invalid_shelf",
+          exitCode: 2,
+          hint: "bb gtd-sidebar shelve <thread id> --shelf automation",
+        });
+      }
+      const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
+      if (thread === null) {
+        throw new PluginCliError(`No thread ${threadId}.`, { code: "unknown_thread" });
+      }
+      await setAutomation(threadId, shelf === "automation");
+      const where = shelf === "automation" ? "the Automation shelf" : "its default shelf";
+      return { exitCode: 0, stdout: `Moved "${thread.title ?? threadId}" to ${where}.\n` };
+    },
+  });
+
   bb.rpc.register(
     gtdSidebarRpcContract,
     {
@@ -164,6 +225,9 @@ export default async function plugin(bb: BbPluginApi) {
       },
       async setThreadCollapsed({ threadId, collapsed }) {
         return { expandedThreadIds: await setExpanded(threadId, !collapsed) };
+      },
+      async listAutomationThreads() {
+        return { threadIds: await automationThreads.read() };
       },
       async listLifecycle() {
         return { rows: readAll() };
@@ -210,6 +274,7 @@ export default async function plugin(bb: BbPluginApi) {
     if ((await expandedThreads.read()).includes(thread.id)) {
       await setExpanded(thread.id, false);
     }
+    await setAutomation(thread.id, false);
   });
 
   bb.cli.register(
@@ -219,6 +284,7 @@ export default async function plugin(bb: BbPluginApi) {
       usageErrorExitCode: 2,
       commands: {
         rename: renameCommand,
+        shelve: shelveCommand,
       },
     }),
   );

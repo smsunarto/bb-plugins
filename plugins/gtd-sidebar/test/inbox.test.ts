@@ -419,6 +419,46 @@ describe("inbox families", () => {
     );
   });
 
+  it("shelves Automation threads after SlopCop, with their subthreads", () => {
+    const tree = buildInboxTree(
+      [
+        thread({ id: "mine" }),
+        thread({ id: "review", originPluginId: "slopcop" }),
+        thread({ id: "converter", latestAttentionAt: 900 }),
+        thread({ id: "converter-helper", parentThreadId: "converter", indicator: "runtime" }),
+        thread({ id: "busy-poller", indicator: "runtime" }),
+        thread({ id: "asking-poller", hasPendingInteraction: true }),
+        thread({ id: "pinned-poller", isPinned: true }),
+        thread({ id: "nested-poller", parentThreadId: "mine" }),
+      ],
+      active,
+      {
+        automationIds: new Set([
+          "converter",
+          "busy-poller",
+          "asking-poller",
+          "pinned-poller",
+          "nested-poller",
+        ]),
+      },
+    );
+    assert.deepEqual(
+      tree.map((node) => [node.thread.id, node.shelf]),
+      [
+        ["pinned-poller", "pinned"],
+        ["asking-poller", "nextAction"],
+        ["mine", "nextAction"],
+        ["review", "slopcop"],
+        ["converter", "automation"],
+        ["busy-poller", "automation"],
+      ],
+    );
+    assert.deepEqual(
+      tree.find((node) => node.thread.id === "converter")?.children.map((node) => node.thread.id),
+      ["converter-helper"],
+    );
+  });
+
   it("leaves a SlopCop thread that needs the user in Next Action", () => {
     const tree = buildInboxTree(
       [

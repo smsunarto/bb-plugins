@@ -1,7 +1,13 @@
 import type { IconName } from "../hugeicon";
 import { snoozeUntilTomorrow } from "../../lib/lifecycle";
 
-export type ActiveThreadShelf = "pinned" | "captains" | "nextAction" | "waiting" | "slopcop";
+export type ActiveThreadShelf =
+  | "pinned"
+  | "captains"
+  | "nextAction"
+  | "waiting"
+  | "slopcop"
+  | "automation";
 
 /** The snooze's name in menus and on the row's button. The toast states the time. */
 export const SNOOZE_TOMORROW_LABEL = "Snooze until tomorrow";

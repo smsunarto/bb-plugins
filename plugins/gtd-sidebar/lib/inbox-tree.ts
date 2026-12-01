@@ -9,12 +9,14 @@ export type InboxShelf =
   | "nextAction"
   | "waiting"
   | "slopcop"
+  | "automation"
   | "snoozed"
   | "settled";
 
 /** The plugin id bb stamps on threads SlopCop dispatches for its GitHub rules. */
 const SLOPCOP_PLUGIN_ID = "slopcop";
 const NO_CAPTAINS: ReadonlySet<string> = new Set();
+const NO_AUTOMATIONS: ReadonlySet<string> = new Set();
 
 export interface InboxThreadNode {
   thread: PluginSidebarThread;
@@ -114,6 +116,8 @@ export interface InboxSort {
   now?: number;
   /** Live Captain thread ids from the Captain plugin; empty when Captain is absent. */
   captainIds?: ReadonlySet<string>;
+  /** Thread ids the user shelved on Automation (`bb gtd-sidebar shelve`). */
+  automationIds?: ReadonlySet<string>;
 }
 
 interface ResolvedSort {
@@ -121,6 +125,7 @@ interface ResolvedSort {
   snoozedAtFor(thread: PluginSidebarThread): number | null;
   now: number;
   captainIds: ReadonlySet<string>;
+  automationIds: ReadonlySet<string>;
 }
 
 /**
@@ -247,18 +252,22 @@ function aggregateFamilies(roots: readonly InboxThreadNode[]): void {
 }
 
 /**
- * SlopCop's automated reviews and triages share one shelf, apart from the
- * user's own work, whether they run or rest. Only the family's root decides:
- * a SlopCop thread nested under the user's work still counts toward that
- * family like any child. A raised hand stays in Next Action, where a folded
- * shelf cannot hide it.
+ * SlopCop's automated reviews and triages share one shelf, and the threads the
+ * user shelved on Automation share another, apart from the user's own work,
+ * whether they run or rest. Only the family's root decides: a SlopCop thread
+ * nested under the user's work still counts toward that family like any
+ * child. A raised hand stays in Next Action, where a folded shelf cannot hide
+ * it.
  */
-function rootShelf(node: InboxThreadNode): InboxShelf {
-  if (node.thread.originPluginId !== SLOPCOP_PLUGIN_ID) return node.shelf;
-  if (node.shelf === "waiting") return "slopcop";
-  return node.shelf === "nextAction" && statusPriority(node.statusThread) < 5
-    ? "slopcop"
-    : node.shelf;
+function rootShelf(node: InboxThreadNode, automationIds: ReadonlySet<string>): InboxShelf {
+  const shelf: InboxShelf | null = automationIds.has(node.thread.id)
+    ? "automation"
+    : node.thread.originPluginId === SLOPCOP_PLUGIN_ID
+      ? "slopcop"
+      : null;
+  if (shelf === null) return node.shelf;
+  if (node.shelf === "waiting") return shelf;
+  return node.shelf === "nextAction" && statusPriority(node.statusThread) < 5 ? shelf : node.shelf;
 }
 
 /** The earlier of two pin sort keys; a null loses to any known key. */
@@ -301,8 +310,9 @@ function familyComparator() {
     nextAction: 2,
     waiting: 3,
     slopcop: 4,
-    snoozed: 5,
-    settled: 6,
+    automation: 5,
+    snoozed: 6,
+    settled: 7,
   };
   // One comparator for every shelf: the family's shelf, then its place on
   // it — Pinned and Captains follow bb's pin order when pinned, the rest take
@@ -339,6 +349,7 @@ export function buildInboxTree(
     snoozedAtFor: sort.snoozedAtFor ?? (() => null),
     now: sort.now ?? Date.now(),
     captainIds: sort.captainIds ?? NO_CAPTAINS,
+    automationIds: sort.automationIds ?? NO_AUTOMATIONS,
   };
   const nodes = new Map(
     threads.map((thread) => [thread.id, createInboxNode(thread, lifecycleFor, resolved)]),
@@ -351,7 +362,7 @@ export function buildInboxTree(
     else roots.push(node);
   }
   aggregateFamilies(roots);
-  for (const root of roots) root.shelf = rootShelf(root);
+  for (const root of roots) root.shelf = rootShelf(root, resolved.automationIds);
   return roots.sort(familyComparator());
 }
 

@@ -99,6 +99,7 @@ import { useMinuteClock } from "../../hooks/use-minute-clock";
 import { NewThreadFab } from "./new-thread-fab";
 import { NewCaptainDialog, type NewCaptainRequest } from "./new-captain-dialog";
 import { useCaptainRoster } from "../../hooks/use-captain";
+import { useAutomationThreadIds } from "../../hooks/use-automation-threads";
 import { repoChoices } from "../../lib/new-captain";
 import { MachineAppearanceProvider } from "./machine-appearance";
 import { RenameProvider } from "./inline-rename";
@@ -239,10 +240,12 @@ function InboxList({
     refetch: refetchCaptain,
   } = useCaptainRoster(threads);
   const captainProjectIds = useCaptainProjectIds(threads);
+  const automationIds = useAutomationThreadIds();
   const { tree, shelves, foldingThreads, toggleThread, revealFamily } = useInboxTree(
     threads,
     lifecycle,
     captainIds,
+    automationIds,
   );
   useSidebarRefresh(refetchCaptain, workerActivity.refresh);
   const captainsAttention = useMemo(
@@ -259,12 +262,9 @@ function InboxList({
     personalProjectIds,
     captainProjectIds,
   );
-  const { pinned, captains, nextAction, waiting, slopcop } = groupedShelves;
-  const { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen } = useShelfWindow(
-    groupedShelves,
-    grouped,
-    isGroupCollapsed,
-  );
+  const { pinned, captains, nextAction, waiting, slopcop, automation } = groupedShelves;
+  const { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen, automationOpen } =
+    useShelfWindow(groupedShelves, grouped, isGroupCollapsed);
   const visibleActiveRows = useMemo(
     () =>
       collectVisibleActiveRows(
@@ -274,6 +274,7 @@ function InboxList({
           ["nextAction", nextAction],
           ["waiting", waitingOpen ? waiting : []],
           ["slopcop", slopcopOpen ? slopcop : []],
+          ["automation", automationOpen ? automation : []],
         ],
         grouped,
         isGroupCollapsed,
@@ -287,6 +288,8 @@ function InboxList({
       waitingOpen,
       slopcop,
       slopcopOpen,
+      automation,
+      automationOpen,
       grouped,
       isGroupCollapsed,
     ],
@@ -768,6 +771,9 @@ function useShelfWindow(
   // in this list, and either can outnumber Next Action several times over.
   const [waitingOpen, setWaitingOpen] = useState(true);
   const [slopcopOpen, setSlopcopOpen] = useState(false);
+  // Automation holds long-lived threads that work unattended, such as an
+  // intake converter, so it starts folded too.
+  const [automationOpen, setAutomationOpen] = useState(false);
   // Every shelf in the order it draws. Captains sit right below Pinned so
   // explicit pins stay first while long-lived Captains stay above Next Action.
   const shelfViews: readonly ShelfView[] = [
@@ -789,6 +795,11 @@ function useShelfWindow(
       fold: { expanded: slopcopOpen, onToggle: () => setSlopcopOpen((open) => !open) },
     },
     {
+      shelf: "automation",
+      label: "Automation",
+      fold: { expanded: automationOpen, onToggle: () => setAutomationOpen((open) => !open) },
+    },
+    {
       shelf: "snoozed",
       label: "Snoozed",
       fold: { expanded: snoozedOpen, onToggle: () => setSnoozedOpen((open) => !open) },
@@ -808,6 +819,7 @@ function useShelfWindow(
           { shelf: "nextAction", expanded: true, groups: groupedShelves.nextAction },
           { shelf: "waiting", expanded: waitingOpen, groups: groupedShelves.waiting },
           { shelf: "slopcop", expanded: slopcopOpen, groups: groupedShelves.slopcop },
+          { shelf: "automation", expanded: automationOpen, groups: groupedShelves.automation },
           { shelf: "snoozed", expanded: snoozedOpen, groups: groupedShelves.snoozed },
           { shelf: "settled", expanded: settledOpen, groups: groupedShelves.settled },
         ],
@@ -819,13 +831,14 @@ function useShelfWindow(
       captainsOpen,
       waitingOpen,
       slopcopOpen,
+      automationOpen,
       snoozedOpen,
       settledOpen,
       grouped,
       isGroupCollapsed,
     ],
   );
-  return { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen };
+  return { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen, automationOpen };
 }
 
 /**
@@ -1028,6 +1041,7 @@ function useGroupedShelves(
       nextAction: groupsFor("nextAction"),
       waiting: groupsFor("waiting"),
       slopcop: groupsFor("slopcop"),
+      automation: groupsFor("automation"),
       snoozed: groupsFor("snoozed"),
       settled: groupsFor("settled"),
     };
@@ -1304,6 +1318,7 @@ function useInboxTree(
   threads: readonly PluginSidebarThread[],
   lifecycle: LifecycleApi,
   captainIds: ReadonlySet<string>,
+  automationIds: ReadonlySet<string>,
 ) {
   // Folded families are the backend's `expandedThreads` preference, kept
   // across reloads and windows. Folded project groups stay session state below.
@@ -1330,9 +1345,10 @@ function useInboxTree(
           arrivals,
           snoozedAtFor: lifecycle.snoozedAtFor,
           captainIds,
+          automationIds,
         },
       ),
-    [lifecycle, threads, arrivals, captainIds],
+    [lifecycle, threads, arrivals, captainIds, automationIds],
   );
   const shelves = useMemo(() => {
     const rows = (shelf: (typeof tree)[number]["shelf"]) =>
@@ -1346,6 +1362,7 @@ function useInboxTree(
       nextAction: rows("nextAction"),
       waiting: rows("waiting"),
       slopcop: rows("slopcop"),
+      automation: rows("automation"),
       snoozed: rows("snoozed"),
       settled: rows("settled"),
     };

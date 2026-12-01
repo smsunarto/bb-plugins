@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 const EXPANDED_THREADS_KV_KEY = "preference:expandedThreads";
+const AUTOMATION_THREADS_KV_KEY = "shelf:automation";
 
 function sanitizeThreadIds(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
@@ -16,21 +17,33 @@ function sanitizeThreadIds(value: unknown): string[] | null {
   return ids;
 }
 
-export function createExpandedThreadsStore(bb: BbPluginApi, onChange: () => void = () => {}) {
+export type ThreadIdListStore = ReturnType<typeof createThreadIdListStore>;
+
+/** A list of thread ids in plugin KV under `key`; an invalid stored value reads as empty. */
+function createThreadIdListStore(bb: BbPluginApi, key: string, onChange: () => void) {
   return {
     async read(): Promise<string[]> {
-      const stored = await bb.storage.kv.get<unknown>(EXPANDED_THREADS_KV_KEY);
+      const stored = await bb.storage.kv.get<unknown>(key);
       if (stored === undefined) return [];
       const parsed = sanitizeThreadIds(stored);
       if (parsed !== null) return parsed;
-      bb.log.warn("stored expandedThreads is invalid; using empty list");
+      bb.log.warn(`stored ${key} is invalid; using empty list`);
       return [];
     },
     async write(threadIds: string[]): Promise<string[]> {
       const next = sanitizeThreadIds(threadIds) ?? [];
-      await bb.storage.kv.set(EXPANDED_THREADS_KV_KEY, next);
+      await bb.storage.kv.set(key, next);
       onChange();
       return next;
     },
   };
+}
+
+export function createExpandedThreadsStore(bb: BbPluginApi, onChange: () => void = () => {}) {
+  return createThreadIdListStore(bb, EXPANDED_THREADS_KV_KEY, onChange);
+}
+
+/** Threads the user shelved on Automation. */
+export function createAutomationThreadsStore(bb: BbPluginApi, onChange: () => void = () => {}) {
+  return createThreadIdListStore(bb, AUTOMATION_THREADS_KV_KEY, onChange);
 }

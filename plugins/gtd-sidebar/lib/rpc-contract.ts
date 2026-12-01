@@ -12,6 +12,7 @@ import { z } from "zod";
 export const GTD_TAGS = {
   lifecycle: "lifecycle",
   collapsed: "collapsed",
+  automation: "automation",
 } as const;
 
 const threadIdSchema = z.object({ threadId: z.string().trim().min(1) });
@@ -47,6 +48,13 @@ export const gtdSidebarRpcContract = defineRpcContract({
     experimental_description: "Fold or unfold one thread family.",
     input: z.object({ threadId: z.string().trim().min(1), collapsed: z.boolean() }),
     output: z.object({ expandedThreadIds: z.array(z.string()) }),
+  },
+  /** Threads the user shelved on Automation, kept in plugin KV. */
+  listAutomationThreads: {
+    experimental_description: "List the threads shelved on Automation.",
+    input: z.object({}),
+    output: z.object({ threadIds: z.array(z.string()) }),
+    tags: () => [GTD_TAGS.automation],
   },
   snooze: {
     experimental_description: "Park a thread and its family until an absolute wake time.",
