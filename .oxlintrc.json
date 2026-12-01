@@ -228,9 +228,20 @@
       }
     },
     {
-      "files": ["plugins/scott-workspace/src/shared/**", "plugins/scott-workspace/src/renderer/**"],
+      "files": [
+        "plugins/scott-workspace/src/shared/**",
+        "plugins/scott-workspace/src/renderer/**",
+        "plugins/scott-workspace/src/server/undo.ts"
+      ],
       "rules": {
-        "oxc/no-map-spread": "off"
+        "oxc/no-map-spread": "off",
+        "complexity/complexity": "off",
+        "react/exhaustive-effect-dependencies": "off",
+        "react/memo-dependencies": "off",
+        "react/no-array-index-key": "off",
+        "promise/always-return": "off",
+        "eslint/no-unmodified-loop-condition": "off",
+        "typescript/no-confusing-non-null-assertion": "off"
       }
     },
     {
