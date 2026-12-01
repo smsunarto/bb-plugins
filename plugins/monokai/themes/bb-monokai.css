@@ -1202,15 +1202,16 @@
    * list to the screen's edge and keep the safe area as space at its end,
    * where the last row scrolls clear. bb names each route body
    * `<route>-sidebar-body`; the thread list's own body runs under it too, with
-   * its footer moved into the rail (below), and pads itself. The strip's height
-   * is published as --sidebar-list-bottom-inset, as for the thread list, so a
-   * plugin sidebar's sticky footer can run through it to the screen's edge. */
+   * its footer moved into the rail (below), and pads itself. This padding is
+   * the one reservation for the strip: a plugin sidebar that scrolls its own
+   * list (Source Control's) fills the column's content box, which already
+   * ends above it, so --sidebar-list-bottom-inset stays 0 here. */
   .dark
     [data-sidebar="panel"]
     [data-testid="nav-rail-sidebar-body"]
     [data-testid$="-sidebar-body"]:not([data-testid="app-sidebar-body"])
     > [data-sidebar="content"] {
-    --sidebar-list-bottom-inset: env(safe-area-inset-bottom);
+    --sidebar-list-bottom-inset: 0px;
     margin-bottom: calc(-1 * env(safe-area-inset-bottom));
     padding-bottom: env(safe-area-inset-bottom);
   }
