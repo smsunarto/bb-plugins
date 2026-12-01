@@ -181,7 +181,9 @@ export function ContextMenu({ x, y }: { x: number; y: number }): ReactElement | 
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
+    // Workspace: the box's own size, since the scale-in animation shrinks what getBoundingClientRect reports and a menu
+    // just under the screen's height would then overflow it.
+    const r = { width: el.offsetWidth, height: el.offsetHeight };
     // Workspace: clear of a phone's safe areas, which styles.css exposes as --ws-sat and --ws-sab.
     const cs = getComputedStyle(el);
     const top = 8 + (parseFloat(cs.getPropertyValue("--ws-sat")) || 0),

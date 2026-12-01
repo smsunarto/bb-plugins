@@ -2742,6 +2742,14 @@
     right: 0;
     z-index: 1;
     background: var(--popover);
+    border-left: 1px solid var(--b2);
+    border-radius: 0;
+  }
+  [data-bb-plugin="scott-workspace"] .bulk {
+    padding-inline: 0;
+  }
+  [data-bb-plugin="scott-workspace"] .bulk .cnt {
+    padding-left: calc(var(--spacing) * 3);
   }
 }
 @keyframes ws-bulk-in-narrow {
@@ -2778,6 +2786,24 @@
     height: auto;
     min-height: 52px;
   }
+  [data-bb-plugin="scott-workspace"] .empty-state .btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] #toasts {
+    height: 60px;
+  }
+  [data-bb-plugin="scott-workspace"] .toast {
+    min-height: 52px;
+  }
+  [data-bb-plugin="scott-workspace"] .toast-action {
+    height: 44px;
+    min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .toast-dismiss {
+    width: 44px;
+    height: 44px;
+  }
   [data-bb-plugin="scott-workspace"] .pjtab,
   [data-bb-plugin="scott-workspace"] .pj-more {
     min-height: 44px;
@@ -2806,6 +2832,11 @@
   [data-bb-plugin="scott-workspace"] .st-acts .ib {
     width: 44px;
     height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .st-name {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
   }
   [data-bb-plugin="scott-workspace"] .st-acts {
     opacity: 1;

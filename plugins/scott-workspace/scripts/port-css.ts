@@ -127,7 +127,9 @@ ${ROOT} .bulk{left:calc(var(--spacing) * 2);right:calc(var(--spacing) * 2);botto
 ${ROOT} .bulk button{flex:none}
 ${ROOT} .bulk kbd{display:none}
 ${ROOT} .bulk .cnt{position:sticky;left:0;z-index:1;align-self:stretch;display:flex;align-items:center;background:var(--popover)}
-${ROOT} .bulk .bx{position:sticky;right:0;z-index:1;background:var(--popover)}
+${ROOT} .bulk .bx{position:sticky;right:0;z-index:1;background:var(--popover);border-left:1px solid var(--b2);border-radius:0}
+${ROOT} .bulk{padding-inline:0}
+${ROOT} .bulk .cnt{padding-left:calc(var(--spacing) * 3)}
 }
 @keyframes ws-bulk-in-narrow{from{opacity:0;transform:translateY(10px)}}
 @media (pointer:coarse){
@@ -136,6 +138,11 @@ ${ROOT} .gh .add,${ROOT} .gh .hide,${ROOT} .bcol-h .hide,${ROOT} .bcol-h .add{op
 ${ROOT} .gh .hide{margin-left:auto}
 ${ROOT} .bulk button,${ROOT} .save-state .btn{min-height:44px;min-width:44px;justify-content:center}
 ${ROOT} .pjtabs{height:auto;min-height:52px}
+${ROOT} .empty-state .btn{min-height:44px;min-width:44px}
+${ROOT} #toasts{height:60px}
+${ROOT} .toast{min-height:52px}
+${ROOT} .toast-action{height:44px;min-width:44px}
+${ROOT} .toast-dismiss{width:44px;height:44px}
 ${ROOT} .pjtab,${ROOT} .pj-more{min-height:44px;min-width:44px;justify-content:center}
 ${ROOT} .tags-sheet .btn{min-height:44px;min-width:44px;justify-content:center}
 ${ROOT} .st-grip{display:none}
@@ -143,6 +150,7 @@ ${ROOT} .st-th,${ROOT} .st-tr{grid-template-columns:44px minmax(0,1fr) 48px 92px
 ${ROOT} .st-th span:first-child{grid-column:2}
 ${ROOT} .st-th span:last-child{grid-column:3}
 ${ROOT} .st-dot,${ROOT} .st-acts .ib{width:44px;height:44px}
+${ROOT} .st-name{min-height:44px;display:flex;align-items:center}
 ${ROOT} .st-acts{opacity:1}
 ${ROOT} .st-in,${ROOT} .st-nf .st-in{min-height:44px}
 ${ROOT} .st-swatch{width:44px;height:44px}
