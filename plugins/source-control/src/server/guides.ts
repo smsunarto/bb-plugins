@@ -21,7 +21,11 @@
  * - Order: a scan lists the waiting runs that start here, oldest claim
  *   first, and reserves the free slots for them. A slot freed by a start
  *   that took none goes straight to the next run on that list, without a
- *   new scan.
+ *   new scan. The list stays true until the next scan: guide rows are never
+ *   deleted, a claim refuses a running row, and only a start, a scan or the
+ *   run's own thread writes a waiting row. A run whose Change stopped
+ *   starting here since the scan (its thread left) still starts, as one
+ *   already starting would.
  * - Read reuse: a run starts from the checkout read made just before its
  *   claim only when the scan that follows the claim, with nothing awaited in
  *   between, reserves its slot, and the read was of the checkout its
