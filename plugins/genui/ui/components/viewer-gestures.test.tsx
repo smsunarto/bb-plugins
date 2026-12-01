@@ -155,6 +155,25 @@ describe("swiping between pictures", () => {
     expect(onIndex).toHaveBeenCalledWith(1);
   });
 
+  it("reads a flick's speed from its moves, not from how late the lift arrives", () => {
+    const onIndex = vi.fn();
+    render(
+      <ImageViewer
+        items={pictures("a.png", "b.png", "c.png")}
+        index={0}
+        onIndex={onIndex}
+        onClose={() => undefined}
+      />,
+    );
+    load();
+    // 15 px every 40 ms (375 px/s), lifted where the last move left the finger 50 ms later.
+    touch("touchstart", { x: 280, y: 400 }, 0);
+    [265, 250, 235, 220].forEach((x, step) => touch("touchmove", { x, y: 400 }, 40 * (step + 1)));
+    touch("touchend", { x: 220, y: 400 }, 210);
+    settle();
+    expect(onIndex).toHaveBeenCalledWith(1);
+  });
+
   it("stops under a finger that lands on a settling picture, and holds it there", () => {
     const onIndex = vi.fn();
     render(

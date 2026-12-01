@@ -141,6 +141,17 @@ interface GestureEvent extends UIEvent {
   readonly clientY: number;
 }
 
+/**
+ * `samples` with the lift's position, when the finger moved after its last
+ * sample. A lift where the last move left it adds nothing: its later time
+ * would read as the finger slowing, though a flick leaves still moving.
+ */
+function withLift(samples: readonly Sample[], end: Sample): Sample[] {
+  const last = samples[samples.length - 1];
+  if (last !== undefined && Math.hypot(end.x - last.x, end.y - last.y) < 0.5) return [...samples];
+  return addSample(samples, end);
+}
+
 /** Overscroll this small is rounding left by the edge clamp, not a pull past the edge. */
 function pastEdge(overscroll: number): boolean {
   return Math.abs(overscroll) >= 0.5;
@@ -392,7 +403,7 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
       const touch = [...event.changedTouches].find((candidate) => current.kind !== "pinch" && candidate.identifier === current.id);
       const end = touch === undefined ? null : { x: touch.clientX, y: touch.clientY, t: event.timeStamp };
       if (current.kind === "pan") {
-        if (lifted && end !== null) current.samples = addSample(current.samples, end);
+        if (lifted && end !== null) current.samples = withLift(current.samples, end);
         coast(current.box, lifted ? releaseVelocity(current.samples, event.timeStamp) : { x: 0, y: 0 });
         return false;
       }
@@ -410,7 +421,7 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
         swallowClick = true;
         lastTap = null;
         if (end !== null) {
-          current.swipe.samples = addSample(current.swipe.samples, end);
+          current.swipe.samples = withLift(current.swipe.samples, end);
           swipe?.move(end.x - current.swipe.from.x, end.y - current.swipe.from.y);
         }
         swipe?.end(end === null ? null : releaseVelocity(current.swipe.samples, at));
