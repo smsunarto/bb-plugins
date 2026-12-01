@@ -4,8 +4,7 @@ import {
   type MarkdownSession,
 } from "@bb-plugins/markdown-editor/engine";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Editor, isNodeSelection, type EditorOptions, type ChainedCommands } from "@tiptap/core";
-import { BubbleMenuPlugin } from "@tiptap/extension-bubble-menu";
+import { Editor, type EditorOptions, type ChainedCommands } from "@tiptap/core";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import BubbleChatIcon from "@hugeicons/core-free-icons/BubbleChatIcon";
@@ -17,20 +16,22 @@ import LeftToRightListBulletIcon from "@hugeicons/core-free-icons/LeftToRightLis
 import SourceCodeIcon from "@hugeicons/core-free-icons/SourceCodeIcon";
 import TextBoldIcon from "@hugeicons/core-free-icons/TextBoldIcon";
 import TextItalicIcon from "@hugeicons/core-free-icons/TextItalicIcon";
-import type { SuggestionProps } from "@tiptap/suggestion";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { Toggle } from "@bb-plugins/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
-import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { cn } from "@/lib/utils";
+import { createEditorExtensions, type MentionItem } from "./extensions.js";
 import {
-  createEditorExtensions,
-  type MentionItem,
-  type MentionSuggestionHandle,
-} from "./extensions.js";
-import { handleEditorLinkClick } from "./links.js";
+  createEditorProps,
+  createMentionHandle,
+  createThreadMentionClick,
+  ensureTrailingParagraph,
+  readMarkdown,
+  registerBubbleMenu,
+  type MentionPopoverState,
+} from "./tasks-editor-handlers.js";
 
 const STYLE_MARKER = "data-bb-tasks-editor-styles";
 const EDITOR_CSS = `
@@ -121,13 +122,6 @@ function ensureEditorStyles(): void {
   document.head.append(style);
 }
 
-interface MentionPopoverState {
-  items: MentionItem[];
-  clientRect: (() => DOMRect | null) | null;
-  command: (item: MentionItem) => void;
-  selectedIndex: number;
-}
-
 interface BubbleAction {
   id: string;
   label: string;
@@ -197,6 +191,223 @@ const BUBBLE_ACTIONS: BubbleAction[] = [
   },
 ];
 
+/** Which formatting actions apply at the selection; empty when no toolbar is drawn. */
+function readActiveActions(editor: Editor, showToolbar: boolean): ReadonlySet<string> {
+  // Only an editable document draws the toolbar; a fresh set still re-renders.
+  return showToolbar
+    ? new Set(BUBBLE_ACTIONS.filter((action) => action.isActive(editor)).map(({ id }) => id))
+    : new Set();
+}
+
+/** The inspected source-mode reason, or null while it describes an older value. */
+function currentReason(inspected: { value: string; reason: string | null }, value: string) {
+  return inspected.value === value ? inspected.reason : null;
+}
+
+function enterKeyHintFor(
+  onSubmit: (() => void) | undefined,
+  isPointerCoarse: boolean,
+): "enter" | "send" | undefined {
+  if (!onSubmit) return undefined;
+  return isPointerCoarse ? "enter" : "send";
+}
+
+interface MentionEntry {
+  item: MentionItem;
+  index: number;
+}
+
+function mentionEntries(items: MentionItem[], type: MentionItem["type"]): MentionEntry[] {
+  return items.map((item, index) => ({ item, index })).filter((entry) => entry.item.type === type);
+}
+
+function MentionRow({
+  entry: { item, index },
+  mention,
+}: {
+  entry: MentionEntry;
+  mention: MentionPopoverState;
+}) {
+  const selected = index === mention.selectedIndex;
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={selected}
+      className={cn(
+        "flex min-h-8 w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm",
+        selected
+          ? "bg-accent text-accent-foreground"
+          : "hover:bg-accent hover:text-accent-foreground",
+      )}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => mention.command(item)}
+    >
+      {item.type === "task" ? (
+        <span className="shrink-0 font-medium text-muted-foreground">{item.key}</span>
+      ) : (
+        <HugeiconsIcon icon={BubbleChatIcon} className="size-3.5 shrink-0 text-muted-foreground" />
+      )}
+      <span className="min-w-0 flex-1 truncate">{item.title}</span>
+    </button>
+  );
+}
+
+function MentionGroup({
+  label,
+  entries,
+  mention,
+}: {
+  label: string;
+  entries: MentionEntry[];
+  mention: MentionPopoverState;
+}) {
+  return (
+    <>
+      {entries.length > 0 ? (
+        <div className="px-2 pb-1 pt-1 text-2xs font-semibold text-muted-foreground">{label}</div>
+      ) : null}
+      {entries.map((entry) => (
+        <MentionRow key={entry.item.id} entry={entry} mention={mention} />
+      ))}
+    </>
+  );
+}
+
+function MentionPopover({ mention }: { mention: MentionPopoverState | null }) {
+  const mentionRect = mention?.clientRect?.() ?? null;
+  if (!mention || mention.items.length === 0) return null;
+  return (
+    <div
+      role="listbox"
+      aria-label="Mention a task or thread"
+      className="fixed z-50 max-h-64 w-72 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
+      style={mentionRect ? { top: mentionRect.bottom + 4, left: mentionRect.left } : undefined}
+    >
+      <MentionGroup
+        label="Tasks"
+        entries={mentionEntries(mention.items, "task")}
+        mention={mention}
+      />
+      <MentionGroup
+        label="Threads"
+        entries={mentionEntries(mention.items, "thread")}
+        mention={mention}
+      />
+    </div>
+  );
+}
+
+interface SourceModeControlsProps {
+  isDocument: boolean;
+  showSource: boolean;
+  reason: string | null;
+  value: string;
+  readOnly: boolean;
+  onSourceChange(source: boolean): void;
+  onShowSource(): void;
+  onEditSource(markdown: string): void;
+}
+
+function SourceModeControls({
+  isDocument,
+  showSource,
+  reason,
+  value,
+  readOnly,
+  onSourceChange,
+  onShowSource,
+  onEditSource,
+}: SourceModeControlsProps) {
+  return (
+    <>
+      {isDocument && (
+        <ToggleGroup
+          type="single"
+          size="sm"
+          aria-label="Description editor"
+          value={showSource ? "source" : "rich"}
+          onValueChange={(next) => {
+            if (next === "rich") onSourceChange(false);
+            if (next === "source") onShowSource();
+          }}
+          className="flex-wrap justify-start gap-2"
+        >
+          <ToggleGroupItem
+            value="rich"
+            disabled={!!reason}
+            className="h-6 px-1 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-3"
+          >
+            Rich text
+          </ToggleGroupItem>
+          <ToggleGroupItem
+            value="source"
+            className="h-6 px-1 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-3"
+          >
+            Markdown source
+          </ToggleGroupItem>
+        </ToggleGroup>
+      )}
+      {reason && <p className="text-xs text-muted-foreground">{reason}</p>}
+      {showSource && (
+        <Textarea
+          aria-label="Description Markdown source"
+          className="min-h-24 p-2 font-mono"
+          readOnly={readOnly}
+          value={value}
+          onChange={(event) =>
+            onEditSource(
+              value.includes("\r\n")
+                ? event.target.value.replace(/\r?\n/g, "\r\n")
+                : event.target.value,
+            )
+          }
+        />
+      )}
+    </>
+  );
+}
+
+function BubbleToolbar({
+  toolbarRef,
+  editorRef,
+  activeActions,
+}: {
+  toolbarRef: React.RefObject<HTMLDivElement | null>;
+  editorRef: React.RefObject<Editor | null>;
+  activeActions: ReadonlySet<string>;
+}) {
+  return (
+    <div className="contents">
+      <div
+        ref={toolbarRef}
+        role="toolbar"
+        aria-label="Formatting"
+        style={{ visibility: "hidden" }}
+        className="flex items-center gap-1 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md"
+      >
+        {BUBBLE_ACTIONS.map((action) => (
+          <Toggle
+            key={action.id}
+            size="sm"
+            aria-label={action.label}
+            pressed={activeActions.has(action.id)}
+            className="size-7 min-w-0 p-0"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              const current = editorRef.current;
+              if (!current) return;
+              action.run(current.chain().focus()).run();
+            }}
+          >
+            <HugeiconsIcon icon={action.icon} className="size-4" />
+          </Toggle>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 interface TasksEditorProps {
   value: string;
   onChange(markdown: string): void;
@@ -238,7 +449,7 @@ export function TasksEditor({
   }));
   if (isDocument && inspected.value !== value)
     setInspected({ value, reason: sourceModeReason(value) });
-  const reason = inspected.value === value ? inspected.reason : null;
+  const reason = currentReason(inspected, value);
   const [source, setSource] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const ariaLabelRef = useRef(ariaLabel);
@@ -280,7 +491,7 @@ export function TasksEditor({
     presentation.current = { source, reason };
     if (source || reason) editorRef.current?.commands.blur();
   }, [source, reason]);
-  const editorEnterKeyHint = onSubmit ? (isPointerCoarse ? "enter" : "send") : undefined;
+  const editorEnterKeyHint = enterKeyHintFor(onSubmit, isPointerCoarse);
 
   // Which formatting actions apply at the selection, re-read on every
   // transaction (each one re-renders, as the mention popover's position needs).
@@ -294,124 +505,32 @@ export function TasksEditor({
 
   useEffect(() => {
     ensureEditorStyles();
-    if (!rootRef.current) return;
+    const root = rootRef.current;
+    if (!root) return;
     let editor: Editor;
-    const upload = async (file: File) => {
-      const handler = uploadRef.current;
-      if (!handler || !file.type.startsWith("image/")) return false;
-      const result = await handler(file);
-      editor.chain().focus().setImage({ src: result.url, alt: file.name }).run();
-      return true;
-    };
-    const mentionHandle: MentionSuggestionHandle = {
-      getItems: (query) => mentionItemsRef.current?.(query) ?? Promise.resolve([]),
-      onChange: (props: SuggestionProps<MentionItem, MentionItem>) => {
-        const previous = mentionRef.current;
-        setMention({
-          items: props.items,
-          clientRect: props.clientRect ?? null,
-          command: props.command,
-          selectedIndex: Math.min(
-            previous?.selectedIndex ?? 0,
-            Math.max(0, props.items.length - 1),
-          ),
-        });
-      },
-      onExit: () => setMention(null),
-      onKeyDown: (event) => {
-        const state = mentionRef.current;
-        if (!state || state.items.length === 0) return false;
-        if (event.key === "ArrowDown") {
-          setMention({
-            ...state,
-            selectedIndex: (state.selectedIndex + 1) % state.items.length,
-          });
-          return true;
-        }
-        if (event.key === "ArrowUp") {
-          setMention({
-            ...state,
-            selectedIndex: (state.selectedIndex - 1 + state.items.length) % state.items.length,
-          });
-          return true;
-        }
-        if (isNonImeKey(event, "Enter") || event.key === "Tab") {
-          const item = state.items[state.selectedIndex];
-          if (item) state.command(item);
-          return true;
-        }
-        if (isNonImeKey(event, "Escape")) {
-          setMention(null);
-          return true;
-        }
-        return false;
-      },
-    };
+    const showToolbar = variant === "doc" && !readOnly;
     const options: Partial<EditorOptions> = {
-      element: rootRef.current,
+      element: root,
       editable: !readOnly,
       extensions: createEditorExtensions({
         placeholder: () => placeholderRef.current ?? "",
-        mentionHandle,
+        mentionHandle: createMentionHandle(mentionItemsRef, mentionRef, setMention),
       }),
       content: initialValueRef.current,
       autofocus: false,
-      editorProps: {
-        attributes:
-          ariaLabelRef.current === undefined ? {} : { "aria-label": ariaLabelRef.current },
-        handleDOMEvents: {
-          click: (_view, event) =>
-            handleEditorLinkClick(event, {
-              url: (href) => navigateRef.current.openUrl(href),
-            }),
+      editorProps: createEditorProps(
+        {
+          ariaLabelRef,
+          navigateRef,
+          onSubmitRef,
+          mentionRef,
+          canSubmitWithEnterRef,
+          attachFilesRef,
+          uploadRef,
         },
-        handleKeyDown(_view, event) {
-          if (!onSubmitRef.current || readOnly) return false;
-          if (!isNonImeKey(event, "Enter")) return false;
-          const openMention = mentionRef.current;
-          if (openMention && openMention.items.length > 0) return false;
-
-          const withPrimaryMod =
-            (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
-          const plainEnter = !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey;
-
-          if (event.shiftKey && !withPrimaryMod) return false;
-          if (!withPrimaryMod && !plainEnter) return false;
-          if (plainEnter && !canSubmitWithEnterRef.current) return false;
-
-          event.preventDefault();
-          onSubmitRef.current();
-          return true;
-        },
-        handlePaste(_view, event) {
-          const files = [...(event.clipboardData?.files ?? [])];
-          if (attachFilesRef.current) {
-            if (files.length === 0) return false;
-            attachFilesRef.current(files);
-            return true;
-          }
-          if (!uploadRef.current) return false;
-          const file = files.find((candidate) => candidate.type.startsWith("image/"));
-          if (!file) return false;
-          void upload(file);
-          return true;
-        },
-        handleDrop(_view, event) {
-          const files = [...(event.dataTransfer?.files ?? [])];
-          if (attachFilesRef.current) {
-            if (files.length === 0) return false;
-            event.preventDefault();
-            attachFilesRef.current(files);
-            return true;
-          }
-          if (!uploadRef.current) return false;
-          const file = files.find((candidate) => candidate.type.startsWith("image/"));
-          if (!file) return false;
-          event.preventDefault();
-          void upload(file);
-          return true;
-        },
-      },
+        readOnly,
+        () => editor,
+      ),
     };
     const created = isDocument
       ? createMarkdownEditor({ ...options, value: initialValueRef.current })
@@ -420,71 +539,19 @@ export function TasksEditor({
     editorRef.current = editor;
     const markdownSession = created.session;
     markdownRef.current = markdownSession;
-    if (!readOnly) {
-      const last = editor.state.doc.lastChild;
-      const paragraph = editor.state.schema.nodes.paragraph;
-      if (paragraph && last && last.type.isLeaf) {
-        editor.view.dispatch(
-          editor.state.tr.insert(editor.state.doc.content.size, paragraph.create()),
-        );
-      }
-    }
-    if (variant === "doc" && !readOnly && bubbleRef.current) {
-      editor.registerPlugin(
-        BubbleMenuPlugin({
-          pluginKey: "tasksBubbleMenu",
-          editor,
-          element: bubbleRef.current,
-          updateDelay: 150,
-          tippyOptions: {
-            duration: 120,
-            placement: "top",
-            maxWidth: "none",
-            zIndex: 40,
-            appendTo: () => rootRef.current?.parentElement ?? document.body,
-          },
-          shouldShow: ({ editor: bubbleEditor, state, from, to }) => {
-            const { selection } = state;
-            if (
-              presentation.current.source ||
-              presentation.current.reason ||
-              !bubbleEditor.isEditable ||
-              selection.empty
-            )
-              return false;
-            if (isNodeSelection(selection)) return false;
-            return state.doc.textBetween(from, to).trim().length > 0;
-          },
-        }),
-      );
+    if (!readOnly) ensureTrailingParagraph(editor);
+    if (showToolbar && bubbleRef.current) {
+      registerBubbleMenu(editor, { element: bubbleRef.current, rootRef, presentation });
     }
     editor.on("update", () => {
-      const markdown = markdownSession
-        ? markdownSession.getMarkdown()
-        : editor.storage.markdown.getMarkdown();
+      const markdown = readMarkdown(editor, markdownSession);
       lastMarkdownRef.current = markdown;
       if (isDocument) setInspected({ value: markdown, reason: null });
       changeRef.current(markdown);
     });
-    editor.on("transaction", () =>
-      setActiveActions(
-        // Only an editable document draws the toolbar; a fresh set still re-renders.
-        variant === "doc" && !readOnly
-          ? new Set(BUBBLE_ACTIONS.filter((action) => action.isActive(editor)).map(({ id }) => id))
-          : new Set(),
-      ),
-    );
+    editor.on("transaction", () => setActiveActions(readActiveActions(editor, showToolbar)));
     readyRef.current?.(editor);
-    const root = rootRef.current;
-    const onClick = (event: MouseEvent) => {
-      if (!(event.target instanceof Element)) return;
-      const pill = event.target.closest("[data-thread-mention]");
-      const threadId = pill?.getAttribute("data-thread-mention");
-      if (threadId && openThreadRef.current) {
-        event.preventDefault();
-        openThreadRef.current(threadId);
-      }
-    };
+    const onClick = createThreadMentionClick(openThreadRef);
     root.addEventListener("click", onClick);
     return () => {
       root.removeEventListener("click", onClick);
@@ -515,38 +582,6 @@ export function TasksEditor({
     }
   }, [editorEnterKeyHint]);
 
-  const mentionRect = mention?.clientRect?.() ?? null;
-  const taskItems = (mention?.items ?? [])
-    .map((item, index) => ({ item, index }))
-    .filter((entry) => entry.item.type === "task");
-  const threadItems = (mention?.items ?? [])
-    .map((item, index) => ({ item, index }))
-    .filter((entry) => entry.item.type === "thread");
-
-  const mentionRow = ({ item, index }: { item: MentionItem; index: number }) => (
-    <button
-      key={item.id}
-      type="button"
-      role="option"
-      aria-selected={index === mention?.selectedIndex}
-      className={cn(
-        "flex min-h-8 w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm",
-        index === mention?.selectedIndex
-          ? "bg-accent text-accent-foreground"
-          : "hover:bg-accent hover:text-accent-foreground",
-      )}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => mention?.command(item)}
-    >
-      {item.type === "task" ? (
-        <span className="shrink-0 font-medium text-muted-foreground">{item.key}</span>
-      ) : (
-        <HugeiconsIcon icon={BubbleChatIcon} className="size-3.5 shrink-0 text-muted-foreground" />
-      )}
-      <span className="min-w-0 flex-1 truncate">{item.title}</span>
-    </button>
-  );
-
   const focusOnEmptyMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
     if (readOnly) return;
     if (event.target === wrapperRef.current || event.target === rootRef.current) {
@@ -555,6 +590,9 @@ export function TasksEditor({
     }
   };
 
+  const showSource = isDocument && (source || !!reason);
+  const showToolbar = variant === "doc" && !readOnly;
+
   return (
     <div
       ref={wrapperRef}
@@ -562,106 +600,27 @@ export function TasksEditor({
       data-variant={variant}
       onMouseDown={variant === "doc" ? focusOnEmptyMouseDown : undefined}
     >
-      {isDocument && (
-        <ToggleGroup
-          type="single"
-          size="sm"
-          aria-label="Description editor"
-          value={source || reason ? "source" : "rich"}
-          onValueChange={(next) => {
-            if (next === "rich") setSource(false);
-            if (next === "source") {
-              setInspected({ value, reason: sourceModeReason(value) });
-              setSource(true);
-            }
-          }}
-          className="flex-wrap justify-start gap-2"
-        >
-          <ToggleGroupItem
-            value="rich"
-            disabled={!!reason}
-            className="h-6 px-1 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-3"
-          >
-            Rich text
-          </ToggleGroupItem>
-          <ToggleGroupItem
-            value="source"
-            className="h-6 px-1 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-3"
-          >
-            Markdown source
-          </ToggleGroupItem>
-        </ToggleGroup>
-      )}
-      {reason && <p className="text-xs text-muted-foreground">{reason}</p>}
-      {isDocument && (source || reason) && (
-        <Textarea
-          aria-label="Description Markdown source"
-          className="min-h-24 p-2 font-mono"
-          readOnly={readOnly}
-          value={value}
-          onChange={(event) => {
-            setSource(true);
-            onChange(
-              value.includes("\r\n")
-                ? event.target.value.replace(/\r?\n/g, "\r\n")
-                : event.target.value,
-            );
-          }}
-        />
-      )}
-      {variant === "doc" && !readOnly ? (
-        <div className="contents">
-          <div
-            ref={bubbleRef}
-            role="toolbar"
-            aria-label="Formatting"
-            style={{ visibility: "hidden" }}
-            className="flex items-center gap-1 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md"
-          >
-            {BUBBLE_ACTIONS.map((action) => (
-              <Toggle
-                key={action.id}
-                size="sm"
-                aria-label={action.label}
-                pressed={activeActions.has(action.id)}
-                className="size-7 min-w-0 p-0"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  const current = editorRef.current;
-                  if (!current) return;
-                  action.run(current.chain().focus()).run();
-                }}
-              >
-                <HugeiconsIcon icon={action.icon} className="size-4" />
-              </Toggle>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      <div
-        ref={rootRef}
-        className="bb-tasks-editor-surface min-w-0"
-        hidden={isDocument && (source || !!reason)}
+      <SourceModeControls
+        isDocument={isDocument}
+        showSource={showSource}
+        reason={reason}
+        value={value}
+        readOnly={readOnly}
+        onSourceChange={setSource}
+        onShowSource={() => {
+          setInspected({ value, reason: sourceModeReason(value) });
+          setSource(true);
+        }}
+        onEditSource={(markdown) => {
+          setSource(true);
+          onChange(markdown);
+        }}
       />
-      {mention && mention.items.length > 0 ? (
-        <div
-          role="listbox"
-          aria-label="Mention a task or thread"
-          className="fixed z-50 max-h-64 w-72 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
-          style={mentionRect ? { top: mentionRect.bottom + 4, left: mentionRect.left } : undefined}
-        >
-          {taskItems.length > 0 ? (
-            <div className="px-2 pb-1 pt-1 text-2xs font-semibold text-muted-foreground">Tasks</div>
-          ) : null}
-          {taskItems.map(mentionRow)}
-          {threadItems.length > 0 ? (
-            <div className="px-2 pb-1 pt-1 text-2xs font-semibold text-muted-foreground">
-              Threads
-            </div>
-          ) : null}
-          {threadItems.map(mentionRow)}
-        </div>
+      {showToolbar ? (
+        <BubbleToolbar toolbarRef={bubbleRef} editorRef={editorRef} activeActions={activeActions} />
       ) : null}
+      <div ref={rootRef} className="bb-tasks-editor-surface min-w-0" hidden={showSource} />
+      <MentionPopover mention={mention} />
     </div>
   );
 }
