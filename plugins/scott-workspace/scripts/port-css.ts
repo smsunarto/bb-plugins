@@ -120,8 +120,8 @@ ${ROOT} .st-ph{flex-wrap:wrap}
 }
 @container ws (max-width:600px){
 ${ROOT} .row>.opt-col{display:none}
-${ROOT} .row{grid-template-columns:16px minmax(0,1fr) auto;column-gap:10px;padding:0 12px}
-${ROOT} .gh,${ROOT} .vh{padding:0 8px 0 12px}
+${ROOT} .row{grid-template-columns:16px minmax(0,1fr) auto;column-gap:calc(var(--spacing) * 2.5);padding:0 calc(var(--spacing) * 3)}
+${ROOT} .gh,${ROOT} .vh{padding:0 calc(var(--spacing) * 2) 0 calc(var(--spacing) * 3)}
 ${ROOT} .row .meta .tag{display:none}
 ${ROOT} .bulk{left:calc(var(--spacing) * 2);right:calc(var(--spacing) * 2);bottom:calc(var(--spacing) * 2 + env(safe-area-inset-bottom));transform:none;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;animation-name:ws-bulk-in-narrow}
 ${ROOT} .bulk button{flex:none}
@@ -266,6 +266,24 @@ const REWRITES: [string | RegExp, string][] = [
     "background:var(--destructive);box-shadow:var(--focus-ring-gap)",
   ],
   ["color-mix(in oklab,var(--orange) 70%,transparent)", "var(--orange)"],
+  // The header and list edges in bb's spacing unit: the header's right edge matches bb's page header (16px), and the
+  // 24px left edge keeps room for the row's select box.
+  [
+    ".vh{height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px 0 24px;",
+    ".vh{height:52px;flex:none;display:flex;align-items:center;gap:calc(var(--spacing) * 2);padding:0 calc(var(--spacing) * 4) 0 calc(var(--spacing) * 6);",
+  ],
+  [
+    "align-items:center;gap:10px;padding:0 14px 0 24px;background:var(--panel)",
+    "align-items:center;gap:calc(var(--spacing) * 2.5);padding:0 calc(var(--spacing) * 4) 0 calc(var(--spacing) * 6);background:var(--panel)",
+  ],
+  [
+    "grid-template-columns:var(--cols);column-gap:12px;align-items:center;padding:0 24px 0 24px;",
+    "grid-template-columns:var(--cols);column-gap:calc(var(--spacing) * 3);align-items:center;padding:0 calc(var(--spacing) * 6);",
+  ],
+  [
+    ".pjtabs{height:44px;flex:none;display:flex;align-items:center;gap:2px;padding:0 18px;",
+    ".pjtabs{height:44px;flex:none;display:flex;align-items:center;gap:calc(var(--spacing) * 0.5);padding:0 calc(var(--spacing) * 4.5);",
+  ],
   ["#fff", "var(--on-acc)"],
 ];
 
