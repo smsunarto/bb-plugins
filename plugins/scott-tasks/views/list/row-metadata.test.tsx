@@ -80,6 +80,7 @@ function label(suffix: string, name: string): Label {
 interface ListFixture {
   tasks: Task[];
   labels?: Label[];
+  labelsRead?: Promise<{ labels: Label[] }>;
   threadsByTask?: Record<string, TaskThread[]>;
 }
 
@@ -94,7 +95,7 @@ function renderList(fixture: ListFixture) {
         listFolders: () => ({ folders: [] }),
         listPresets: () => ({ presets: [] }),
         sidebarSummary: () => ({ projects: [] }),
-        listLabels: () => ({ labels: fixture.labels ?? [] }),
+        listLabels: () => fixture.labelsRead ?? { labels: fixture.labels ?? [] },
         listTasks: () => ({ tasks: fixture.tasks }),
         listTaskThreads: (input: unknown) => ({
           taskThreads: fixture.threadsByTask?.[String(rpcInput(input).taskId)] ?? [],
@@ -175,6 +176,20 @@ describe("list-row metadata rail", () => {
     expect(calls.listAttachments).toBe(0);
     expect(slot.queryByTitle("Comments")).toBeNull();
     expect(slot.queryByTitle("Attachments")).toBeNull();
+  });
+
+  // Chips drew a read after their rows and widened them (BBP-246).
+  it("draws labelled rows with their chips, not before them", async () => {
+    const bug = label("A", "bug");
+    let answerLabels: (read: { labels: Label[] }) => void = () => {};
+    const labelsRead = new Promise<{ labels: Label[] }>((resolve) => (answerLabels = resolve));
+    const { slot } = renderList({ tasks: [task(1), task(2, [bug.id])], labelsRead });
+    // Every other read has answered; the rows still wait for the labels.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(slot.queryByText("TSK-2")).toBeNull();
+    answerLabels({ labels: [bug] });
+    await slot.findByText("TSK-2");
+    expect(slot.getAllByText("bug").length).toBeGreaterThan(0);
   });
 
   it("renders zero, one, and many labels with a bounded chip count", async () => {

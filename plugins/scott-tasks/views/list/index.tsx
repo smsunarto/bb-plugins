@@ -338,6 +338,8 @@ interface ListBodyProps extends Omit<
 > {
   tasksQuery: ListTasksResult;
   emptyWhilePending: boolean;
+  /** Rows wait for labels they show, so chips do not widen rows that are already drawn. */
+  labelsPending: boolean;
   displayCount: number;
   filtered: boolean;
   activeOnly: boolean;
@@ -354,6 +356,7 @@ interface ListBodyProps extends Omit<
 function ListBody({
   tasksQuery,
   emptyWhilePending,
+  labelsPending,
   displayCount,
   filtered,
   activeOnly,
@@ -376,7 +379,7 @@ function ListBody({
       />
     );
   }
-  if (tasksQuery.phase === "loading" || emptyWhilePending) return <LoadingRows />;
+  if (tasksQuery.phase === "loading" || emptyWhilePending || labelsPending) return <LoadingRows />;
   if (displayCount === 0) {
     return (
       <ListEmptyState
@@ -478,7 +481,16 @@ function useListLabelsAndProjects(projectId: string | null, labelNames: readonly
     () => new Map(projectList.map((project) => [project.id, project])),
     [projectList],
   );
-  return { labelOptions, labelIds, labelsById, labelsByProject, projectList, projectsById };
+  const labelsPending = allLabels.data === undefined && allLabels.error === null;
+  return {
+    labelOptions,
+    labelIds,
+    labelsById,
+    labelsByProject,
+    labelsPending,
+    projectList,
+    projectsById,
+  };
 }
 
 function useListTaskGroups(options: {
@@ -820,8 +832,15 @@ export function ListView({ projectId, scope, resume, onOpenTask, onError: push }
   const moveToProject = useMoveToProject(push);
   const activeThreads = useActiveThreads();
   const tasksQuery = useListTasks(projectId, controls.activeOnly);
-  const { labelOptions, labelIds, labelsById, labelsByProject, projectList, projectsById } =
-    useListLabelsAndProjects(projectId, controls.filters.labelNames);
+  const {
+    labelOptions,
+    labelIds,
+    labelsById,
+    labelsByProject,
+    labelsPending,
+    projectList,
+    projectsById,
+  } = useListLabelsAndProjects(projectId, controls.filters.labelNames);
   const {
     matchCriteria,
     childTotals,
@@ -929,6 +948,7 @@ export function ListView({ projectId, scope, resume, onOpenTask, onError: push }
           <ListBody
             tasksQuery={tasksQuery}
             emptyWhilePending={emptyWhilePending}
+            labelsPending={labelsPending && displayTasks.some((task) => task.labelIds.length > 0)}
             displayCount={displayTasks.length}
             filtered={filtered}
             activeOnly={controls.activeOnly}
