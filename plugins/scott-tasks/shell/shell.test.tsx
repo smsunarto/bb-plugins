@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { makeTask, rpcInput } from "../test-fixtures.js";
 import type { Task } from "../shared/contract.js";
@@ -176,6 +176,54 @@ function pagerTask(key: string, status: Task["status"], position: number) {
     position,
   });
 }
+
+describe("phone New task press", () => {
+  it("shows the press from the touch itself, follows the finger off and back, and ends on release", async () => {
+    if (typeof window.PointerEvent === "undefined") {
+      onTestFinished(() => {
+        delete (window as { PointerEvent?: unknown }).PointerEvent;
+      });
+      class TouchPointerEvent extends MouseEvent {
+        pointerId: number;
+        pointerType: string;
+        isPrimary: boolean;
+        constructor(type: string, init: PointerEventInit = {}) {
+          super(type, init);
+          this.pointerId = init.pointerId ?? 0;
+          this.pointerType = init.pointerType ?? "mouse";
+          this.isPrimary = init.isPrimary ?? true;
+        }
+      }
+      window.PointerEvent = TouchPointerEvent as unknown as typeof PointerEvent;
+    }
+    const slot = renderSlot(app.navPanels[0]!, { subPath: "all" }, { rpc: seededRpc({}) });
+    const button = await slot.findByRole("button", { name: "New task" });
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(250, 740, 120, 48));
+    const pointer = (type: string, init: PointerEventInit) =>
+      act(() => {
+        button.dispatchEvent(
+          new window.PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1, ...init }),
+        );
+      });
+
+    pointer("pointerdown", { pointerType: "touch", clientX: 300, clientY: 760 });
+    expect(button.hasAttribute("data-pressed")).toBe(true);
+    pointer("pointermove", { pointerType: "touch", clientX: 300, clientY: 700 });
+    expect(button.hasAttribute("data-pressed")).toBe(false);
+    pointer("pointermove", { pointerType: "touch", clientX: 310, clientY: 765 });
+    expect(button.hasAttribute("data-pressed")).toBe(true);
+    pointer("pointerup", { pointerType: "touch", clientX: 310, clientY: 765 });
+    expect(button.hasAttribute("data-pressed")).toBe(false);
+
+    pointer("pointerdown", { pointerType: "touch", clientX: 300, clientY: 760 });
+    pointer("pointercancel", { pointerType: "touch" });
+    expect(button.hasAttribute("data-pressed")).toBe(false);
+
+    // A mouse keeps the button's own hover and :active.
+    pointer("pointerdown", { pointerType: "mouse", clientX: 300, clientY: 760 });
+    expect(button.hasAttribute("data-pressed")).toBe(false);
+  });
+});
 
 describe("task pager", () => {
   it("pages from loaded list records without rereading them and survives a failed realtime read", async () => {
