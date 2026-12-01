@@ -142,7 +142,8 @@ export default {
   "tasks.toast.doneMany": "{what} done",
   "tasks.toast.reopenedMany": "{what} reopened",
   "tasks.toast.deletedSession": "Deleted session · its tasks are unscheduled",
-  "tasks.toast.offCalendar": "Removed {id} from calendar",
+  // Workspace (bb): no calendar, so taking a task off it clears its day.
+  "tasks.toast.offCalendar": "Cleared the date on {id}",
   "tasks.toast.manualOrder": "Ordering switched to manual",
   "tasks.toast.copied": "Copied {text}",
   "tasks.toast.tagCreated": "Created tag {name}",
@@ -261,7 +262,8 @@ export default {
   "tasks.display.properties": "Display properties",
   "tasks.display.reset": "Reset to default",
 
-  "tasks.session.offCalendar": "Remove from calendar",
+  // Workspace (bb): the same, from the context menu.
+  "tasks.session.offCalendar": "Clear date",
   "tasks.menu.editSession": "Edit session",
   "tasks.menu.addTasks": "Add tasks",
   "tasks.menu.reopenTasks": "Reopen tasks",

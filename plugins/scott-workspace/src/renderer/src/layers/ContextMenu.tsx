@@ -172,17 +172,22 @@ export function ContextMenu({ x, y }: { x: number; y: number }): ReactElement | 
 
   const [tall, setTall] = useState(false);
   useLayoutEffect(() => {
-    const r = box.current?.getBoundingClientRect();
-    if (!r) return;
-    setTall(r.height > window.innerHeight - 16);
+    const el = box.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    // Workspace: clear of a phone's safe areas, which styles.css exposes as --ws-sat and --ws-sab.
+    const cs = getComputedStyle(el);
+    const top = 8 + (parseFloat(cs.getPropertyValue("--ws-sat")) || 0),
+      bottom = window.innerHeight - 8 - (parseFloat(cs.getPropertyValue("--ws-sab")) || 0);
+    setTall(r.height > bottom - top);
     setPos({
       left: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)),
       top:
-        r.height > window.innerHeight - 16
-          ? 8
-          : y + r.height > window.innerHeight - 8 && y - r.height >= 8
+        r.height > bottom - top
+          ? top
+          : y + r.height > bottom && y - r.height >= top
             ? y - r.height
-            : Math.max(8, Math.min(y, window.innerHeight - r.height - 8)),
+            : Math.max(top, Math.min(y, bottom - r.height)),
     });
   }, [x, y]);
 

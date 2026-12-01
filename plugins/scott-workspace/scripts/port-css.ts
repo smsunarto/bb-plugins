@@ -53,6 +53,7 @@ const SOURCES: { file: string; to?: string; keep?: [number, number][] }[] = [
  * hovered control is always lighter than at rest.
  */
 const TOKENS = `
+  --ws-sat:env(safe-area-inset-top,0px);--ws-sab:env(safe-area-inset-bottom,0px);
   --dur-instant:100ms;--dur-fast:150ms;--dur-base:200ms;--dur-slow:250ms;--dur-long:600ms;--dur-highlight:1200ms;
   --ease-standard:cubic-bezier(.35,.67,.04,.98);--ease-enter:cubic-bezier(.23,1,.32,1);--ease-exit:cubic-bezier(.4,0,1,1);
   --bg:var(--background);--panel:var(--background);--card-hover:var(--accent);
@@ -114,6 +115,8 @@ ${ROOT} .qa .qc,${ROOT} .qa .btn,${ROOT} .qa .tog{min-height:44px;min-width:44px
 ${ROOT} .qa .qhead .qx{width:44px;height:44px;margin:0}
 ${ROOT} .qa textarea{min-height:44px}
 ${ROOT} .qhead{min-height:52px}
+${ROOT} .dprop,${ROOT} .dpop .linkbtn,${ROOT} .ctxm .opt,${ROOT} .dpop .dsel{min-height:44px}
+${ROOT} .dprop,${ROOT} .dpop .tog,${ROOT} .dpop .seg button{min-height:44px;min-width:44px;justify-content:center}
 }`;
 
 /**
@@ -122,6 +125,11 @@ ${ROOT} .qhead{min-height:52px}
  */
 const REWRITES: [string | RegExp, string][] = [
   ["#layer>*{", "#layer>[class]{"],
+  // The context menu keeps clear of a phone's safe areas (ContextMenu.tsx reads the same insets).
+  [
+    ".ctxm.tall{max-height:calc(100vh - 16px);",
+    ".ctxm.tall{max-height:calc(100vh - 16px - var(--ws-sat) - var(--ws-sab));",
+  ],
   // yoji's sheet has four columns; with the calendar and agent keys cut, Workspace's has two.
   [".keys-sheet{width:980px;", ".keys-sheet{width:500px;"],
   [
