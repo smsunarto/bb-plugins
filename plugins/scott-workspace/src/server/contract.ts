@@ -64,4 +64,4 @@ export type WorkspaceRpcContract = typeof workspaceRpcContract;
 export type ProjectCall = z.infer<typeof projectCall>;
 export type TagCall = z.infer<typeof tagCall>;
 export type { WorkspaceSnapshot };
-export type { UndoEntry, WorkspaceOp } from "./validators";
+export type { UndoEntry, WorkspaceBatchOp, WorkspaceOp } from "./validators";

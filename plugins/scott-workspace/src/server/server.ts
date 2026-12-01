@@ -7,9 +7,9 @@ import { runOps, WorkspaceError } from "./lib";
 import * as projects from "./projects";
 import * as tags from "./tags";
 import { restoreEntries } from "./undo";
+import { CHANGED_CHANNEL } from "../shared/realtime";
 
 /** The realtime channel every write publishes the new revision on. */
-export const CHANGED_CHANNEL = "changed";
 
 export function createWorkspace(db: Docs["db"]) {
   const docs = new Docs(db);

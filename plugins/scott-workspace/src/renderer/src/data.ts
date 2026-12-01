@@ -1,0 +1,329 @@
+// Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/renderer/src/data.ts.
+// Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
+// Changed for bb; PORTING.md says how.
+// The connection to the plugin's server: the snapshot, ops that apply the shared rules optimistically, and the undo
+// stack. yoji's Convex client held the confirmed snapshot and replayed pending optimistic updates over it; here the
+// same happens by hand. Each write stays pending, applied over the server's snapshot, until a snapshot at or past the
+// revision the write's answer named arrives; an older snapshot never replaces a newer one.
+//
+// The module keeps its state across page visits, so returning to the page draws the last snapshot at once and
+// refreshes behind it. `connect` (called by the page with its RPC client) starts it; nothing runs at import.
+import { useSyncExternalStore, type ReactNode } from "react";
+import type { WorkspaceBatchOp, WorkspaceOp } from "../../server/contract";
+import { t } from "../../shared/i18n";
+import { Model } from "../../shared/model";
+import type { Op } from "../../shared/ops";
+import {
+  errorText,
+  optimisticOps,
+  optimisticProject,
+  optimisticTag,
+  remapEntries,
+  restoreLocal,
+  type BatchOp,
+  type OpReturn,
+  type ProjectCall,
+  type Snap,
+  type TagCall,
+  type UndoEntry,
+} from "../../shared/sync";
+import { getUI, invalidateToastUndo, setUI, toast } from "./store";
+
+export { errorText, type OpReturn };
+
+/** What the page hands over: its RPC client's calls, typed by the server contract. */
+export interface Client {
+  snapshot(): Promise<Snap>;
+  run(op: WorkspaceOp): Promise<OpReturn & { revision: number }>;
+  batch(ops: WorkspaceBatchOp[]): Promise<OpReturn & { revision: number }>;
+  restore(entries: UndoEntry[]): Promise<{ remap: Record<string, string>; revision: number }>;
+  project(call: ProjectCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
+  tag(call: TagCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
+}
+
+/** A write not yet in the confirmed snapshot: how it changes a snapshot, and once answered, the revision it reached. */
+interface Pending {
+  apply: (snap: Snap) => Snap;
+  revision?: number;
+}
+
+let client: Client | null = null;
+let confirmed: Snap | null = null;
+let pending: Pending[] = [];
+let model = Model.empty();
+let conn: { ready: boolean; error: string | null } = { ready: false, error: null };
+const listeners = new Set<() => void>();
+const emit = () => {
+  for (const l of listeners) l();
+};
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
+
+export const getModel = (): Model => model;
+export const useModel = (): Model => useSyncExternalStore(subscribe, getModel);
+export { subscribe as subscribeModel };
+export const getConn = (): { ready: boolean; error: string | null } => conn;
+export const useConn = (): { ready: boolean; error: string | null } =>
+  useSyncExternalStore(subscribe, getConn);
+
+/** Rebuilds the model from the confirmed snapshot and every pending write, dropping writes the snapshot already has. */
+function rebuild(): void {
+  if (!confirmed) return;
+  const at = confirmed.revision;
+  pending = pending.filter((p) => p.revision === undefined || p.revision > at);
+  let snap = confirmed;
+  for (const p of pending) {
+    try {
+      snap = p.apply(snap);
+    } catch {
+      // A write that no longer applies (its task is gone) shows nothing until the server answers.
+    }
+  }
+  model = new Model(snap);
+  emit();
+}
+
+let fetching: Promise<void> | null = null;
+let again = false;
+
+/**
+ * Fetches the snapshot and keeps it if it's newer than the one held. Calls while one fetch runs coalesce into one more
+ * fetch after it, so a burst of change signals costs two reads.
+ */
+export function refresh(): Promise<void> {
+  if (!client) return Promise.resolve();
+  if (fetching) {
+    again = true;
+    return fetching;
+  }
+  fetching = load(client).finally(() => {
+    fetching = null;
+    if (again) {
+      again = false;
+      void refresh();
+    }
+  });
+  return fetching;
+}
+
+/** One snapshot read: kept when it's no older than the one held, and only while `c` is still the page's client. */
+async function load(c: Client): Promise<void> {
+  try {
+    const snap = await c.snapshot();
+    if (c !== client) return;
+    if (!confirmed || snap.revision >= confirmed.revision) confirmed = snap;
+    conn = { ready: true, error: null };
+    rebuild();
+  } catch (e) {
+    conn = { ready: conn.ready, error: errorText(e) };
+    emit();
+  }
+}
+
+/**
+ * Points the store at the page's RPC client and refetches. The page calls it on each mount: realtime signals aren't
+ * heard while the page is away, so the snapshot it kept may be stale; it still draws at once while the read runs.
+ */
+export function connect(next: Client): void {
+  client = next;
+  void refresh();
+}
+
+/** Applies `apply` now and sends `send`; the write stays pending until a snapshot at its revision arrives. */
+function write<R extends { revision: number }>(
+  apply: (snap: Snap) => Snap,
+  send: (c: Client) => Promise<R>,
+): Promise<R> {
+  if (!client) return Promise.reject(new Error(t("shell.notConnected")));
+  const p: Pending = { apply };
+  pending.push(p);
+  rebuild();
+  return send(client).then(
+    (r) => {
+      p.revision = r.revision;
+      void refresh();
+      return r;
+    },
+    (e: unknown) => {
+      pending = pending.filter((x) => x !== p);
+      rebuild();
+      throw e;
+    },
+  );
+}
+
+/** The ops this plugin's server takes: yoji's, without calendar sessions. */
+function serverOp(op: Op): WorkspaceOp {
+  if (op.kind === "createTask") {
+    if (op.sessionId || op.time != null) throw new Error(t("shell.noCalendar"));
+    return { kind: "createTask", task: op.task, ...(op.day ? { day: op.day } : {}) };
+  }
+  if (op.kind === "schedule") {
+    if (op.time != null) throw new Error(t("shell.noCalendar"));
+    return { ...op, time: null };
+  }
+  if (
+    op.kind === "updateTask" ||
+    op.kind === "setStatus" ||
+    op.kind === "setPriority" ||
+    op.kind === "setLength" ||
+    op.kind === "unschedule" ||
+    op.kind === "setDay" ||
+    op.kind === "deleteTask"
+  )
+    return op;
+  throw new Error(t("shell.noCalendar"));
+}
+
+/** Runs an op now (optimistically) without recording it for undo. */
+export function run(op: Op): Promise<OpReturn> {
+  invalidateToastUndo();
+  let sent: WorkspaceOp;
+  try {
+    sent = serverOp(op);
+  } catch (e) {
+    return Promise.reject(e);
+  }
+  return write(optimisticOps([op]), (c) => c.run(sent));
+}
+
+/** yoji uploaded images to Convex storage; this plugin has no file storage yet, so descriptions keep text only. */
+export function uploadImage(_picked: File): Promise<string> {
+  return Promise.reject(new Error(t("shell.noUploads")));
+}
+
+interface UndoItem {
+  entries: UndoEntry[] | null;
+  ready: Promise<void>;
+}
+const UNDO: UndoItem[] = [];
+const UNDO_MAX = 80;
+
+function remember(p: Promise<{ undo: UndoEntry[] }>): void {
+  const item: UndoItem = { entries: null, ready: Promise.resolve() };
+  item.ready = p.then(
+    (r) => void (item.entries = r.undo),
+    () => undefined,
+  );
+  UNDO.push(item);
+  if (UNDO.length > UNDO_MAX) UNDO.shift();
+}
+
+const failed = (e: unknown): null => {
+  invalidateToastUndo();
+  toast(errorText(e), false, "error");
+  return null;
+};
+
+/** Runs an undoable op (the mockup's commit()), optionally with a toast. */
+export function act(op: Op, msg?: ReactNode): Promise<OpReturn | null> {
+  const p = run(op);
+  remember(p);
+  if (msg) toast(msg, true);
+  return p.catch(failed);
+}
+
+/** Runs several ops as one undoable step: one toast, one ⌘Z. */
+export function actMany(ops: Op[], msg?: ReactNode): Promise<(OpReturn | null)[]> {
+  if (ops.length === 1) return act(ops[0]!, msg).then((r) => [r]);
+  const ps = ops.map((op) => run(op));
+  remember(
+    Promise.allSettled(ps).then((rs) => ({
+      undo: rs.flatMap((r) => (r.status === "fulfilled" ? r.value.undo : [])),
+    })),
+  );
+  if (msg) toast(msg, true);
+  return Promise.all(
+    ps.map((p) => p.catch((e: unknown) => (toast(errorText(e), false, "error"), null))),
+  );
+}
+
+/** A bulk action on picked rows: every edit in one batch call, one toast, one ⌘Z. */
+export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | null> {
+  if (!ops.length) return Promise.resolve(null);
+  invalidateToastUndo();
+  let sent: WorkspaceBatchOp[];
+  try {
+    sent = ops.map((op) => serverOp(op) as WorkspaceBatchOp);
+  } catch (e) {
+    return Promise.resolve(failed(e));
+  }
+  const p = write(optimisticOps(ops), (c) => c.batch(sent));
+  remember(p);
+  if (msg) toast(msg, true);
+  return p.catch(failed);
+}
+
+function applyRemap(remap: Record<string, string>) {
+  if (!Object.keys(remap).length) return;
+  const m = (id: string) => remap[id] ?? id;
+  for (const item of UNDO) item.entries = remapEntries(item.entries, remap);
+  const ui = getUI();
+  setUI({
+    sel: ui.sel ? { ...ui.sel, id: m(ui.sel.id) } : null,
+    detail: ui.detail ? m(ui.detail) : null,
+    project: ui.project ? m(ui.project) : null,
+  });
+}
+
+/** ⌘Z: puts back the documents the latest action changed. */
+export async function undo(): Promise<boolean> {
+  invalidateToastUndo();
+  const item = UNDO.pop();
+  if (!item || !client) {
+    toast(t("shell.nothingToUndo"));
+    return false;
+  }
+  await item.ready;
+  const entries = item.entries;
+  if (!entries) {
+    toast(t("shell.nothingToUndo"));
+    return false;
+  }
+  try {
+    applyRemap((await write(restoreLocal(entries), (c) => c.restore(entries))).remap);
+    toast(t("shell.undone"), false, "success");
+  } catch (e) {
+    toast(errorText(e), false, "error");
+    return false;
+  }
+  return true;
+}
+
+/** Project create, edit and delete: applied optimistically and undoable with ⌘Z. */
+export async function projectAct(call: ProjectCall, msg?: ReactNode): Promise<string | null> {
+  invalidateToastUndo();
+  try {
+    const p = write(optimisticProject(call), (c) => c.project(call));
+    remember(p);
+    const r = await p;
+    if (msg) toast(msg, true);
+    return r.id ?? null;
+  } catch (e) {
+    toast(errorText(e), false, "error");
+    return null;
+  }
+}
+
+/** Tag create, edit and delete: applied optimistically and undoable with ⌘Z. Rejections come back as the error text. */
+export async function tagAct(
+  call: TagCall,
+  msg?: ReactNode,
+): Promise<{ id: string | null; error: string | null }> {
+  invalidateToastUndo();
+  const p = write(optimisticTag(call), (c) => c.tag(call));
+  const item = UNDO.length;
+  remember(p);
+  try {
+    const r = await p;
+    if (msg) toast(msg, true);
+    return { id: r.id ?? null, error: null };
+  } catch (e) {
+    UNDO.splice(item, 1);
+    return { id: null, error: errorText(e) };
+  }
+}

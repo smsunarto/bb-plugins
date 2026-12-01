@@ -137,3 +137,4 @@ export const batchOp = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("unschedule"), id: z.string() }),
   z.object({ kind: z.literal("deleteTask"), id: z.string() }),
 ]);
+export type WorkspaceBatchOp = z.infer<typeof batchOp>;

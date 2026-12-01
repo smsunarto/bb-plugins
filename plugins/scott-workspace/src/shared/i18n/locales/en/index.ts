@@ -4,6 +4,7 @@
 import time from "./time";
 import tasks from "./tasks";
 import shell from "./shell";
+import settings from "./settings";
 
 /** English: the source every other catalog translates, and the fallback for a key one lacks. */
-export default { ...time, ...tasks, ...shell };
+export default { ...time, ...tasks, ...shell, ...settings };

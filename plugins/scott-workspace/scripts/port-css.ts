@@ -1,0 +1,331 @@
+// Regenerates the plugin's stylesheets from yoji's: the task rules only, scoped to the plugin's page root, with yoji's
+// palette, fonts, radii and shadows read from bb's theme tokens. Run it again after changing a table below:
+//
+//   bun plugins/scott-workspace/scripts/port-css.ts <yoji checkout>
+//
+// It fails, writing nothing, when a raw colour survives, a selector would match from the universal bucket, or a
+// replacement below no longer finds its text in yoji's source. It then lists the classes the views use that no rule
+// styles, and the rules left for classes no view uses, so a cut feature's CSS can be dropped here.
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse, type ChildNode, type Container, type Declaration, type Rule } from "postcss";
+
+const ROOT = '[data-bb-plugin="scott-workspace"]';
+const plugin = fileURLToPath(new URL("..", import.meta.url));
+const renderer = join(plugin, "src/renderer/src");
+
+/** yoji's stylesheets and, for styles.css, the line ranges that hold task, list, board, page and overlay rules. */
+const SOURCES: { file: string; keep?: [number, number][] }[] = [
+  {
+    file: "styles.css",
+    keep: [
+      [84, 109], // base
+      [147, 148], // icon buttons
+      [217, 285], // view header, list rows, toasts
+      [344, 345], // the overdue mark
+      [357, 368], // round checkboxes
+      [373, 555], // task page, popovers, quick add, toggles, toasts
+      [702, 978], // board, menus, hover card, multi-select, bulk bar, empty states, peek, tooltips, date picker, projects
+      [988, 1015], // project crumbs and press feedback
+      [1026, 1041], // overview
+    ],
+  },
+  { file: "subtasks.css" },
+  { file: "TaskPage.css" },
+  { file: "layers/QuickAdd.css" },
+];
+
+/**
+ * yoji's palette as bb tokens. yoji's names stay so its rules read as they did; `--card`, `--popover`, `--muted` and
+ * `--ink` mean the same in both apps, so bb's own values apply. Hover fills step up through bb's state tokens, so a
+ * hovered control is always lighter than at rest.
+ */
+const TOKENS = `
+  --dur-instant:100ms;--dur-fast:150ms;--dur-base:200ms;--dur-slow:250ms;--dur-long:600ms;--dur-highlight:1200ms;
+  --ease-standard:cubic-bezier(.35,.67,.04,.98);--ease-enter:cubic-bezier(.23,1,.32,1);--ease-exit:cubic-bezier(.4,0,1,1);
+  --bg:var(--background);--panel:var(--background);--card-hover:var(--accent);
+  --text:var(--foreground);--text-2:var(--muted-foreground);--text-3:var(--subtle-foreground);--icon:var(--subtle-foreground);
+  --b1:var(--border);--b2:var(--border);--b3:var(--input);
+  --sec:var(--state-hover);--sec-h:var(--state-active);--section:var(--surface-raised);--tab-h:var(--state-hover);
+  --hl:var(--state-hover);--hover:var(--state-hover);--row-hover:var(--state-hover);--faint:var(--surface-recessed);--well:var(--surface-recessed);
+  --hair:var(--border);--shine:var(--border);--flash:var(--state-active);--thumb:var(--state-active);--dash:var(--input);
+  --sunken:var(--surface-recessed);--scrim:var(--surface-scrim);
+  --focus:var(--ring);--sel:var(--state-active);
+  --focus-ring:inset 0 0 0 1px var(--focus);--focus-ring-round:0 0 0 2px var(--focus);--focus-ring-gap:0 0 0 2px var(--popover),0 0 0 3.5px var(--text-2);
+  --sh-overlay:var(--shadow-md);--sh-pop:var(--shadow-lg);--sh-card:var(--shadow-xs);--sh-lift:var(--shadow-lift);--sh-xlift:var(--shadow-lift);--sh-toast:var(--shadow-lg);
+  --acc:var(--primary);--acc-soft:var(--surface-selected);--acc-ink:var(--primary);--acc-fill:var(--primary);--on-acc:var(--primary-foreground);
+  --red:var(--destructive-text);--orange:var(--warning);--yellow:var(--attention);--green:var(--success);--purple:var(--ansi-5);--blue:var(--ansi-4);
+  --on-warn:var(--attention-foreground);--knob:var(--muted-foreground);--knob-sh:none;
+  --md-bg:var(--popover);--md-line:var(--border);--md-sh:var(--shadow-lg);--md-text:var(--popover-foreground);--md-dim:var(--muted-foreground);
+  --md-task:var(--foreground);--md-done:var(--subtle-foreground);--md-item:var(--foreground);--md-hover:var(--state-hover);
+  --sans:var(--font-sans);--mono:var(--font-mono);
+  --row-h:40px;--inset:8px;--card-r:var(--radius-lg);`;
+
+/** The page root fills bb's nav panel the way yoji's main card filled its window. */
+const PAGE = `${ROOT}.ws-page{position:relative;height:100%;min-height:0;display:flex;flex-direction:column}
+${ROOT} .views{flex:1;min-height:0}`;
+
+/**
+ * Text swapped in yoji's source before parsing: each colour mix read as the bb token for the same role, and each
+ * `>*` child selector narrowed to the children it styles (AGENTS.md, Universal-bucket selectors).
+ */
+const REWRITES: [string | RegExp, string][] = [
+  ["#layer>*{", "#layer>[class]{"],
+  // The tick sat half a pixel high; bb's style contract reads any half pixel as a hairline edge.
+  [/translateY\(-[.]5px\) rotate/g, "translateY(-1px) rotate"],
+  [".toast>*", ".toast>[class^=toast-]"],
+  [
+    ".docs-prose.tp-notes>*+*",
+    ".docs-prose.tp-notes>:is(p,ul,ol,h1,h2,h3,blockquote,pre,hr):not(:first-child)",
+  ],
+  ["color-mix(in oklab,currentColor 25%,transparent)", "var(--border)"],
+  ["color-mix(in oklab,var(--c) 60%,var(--text-3))", "var(--c)"],
+  ["color-mix(in oklab,var(--c) 25%,transparent)", "var(--state-hover)"],
+  ["color-mix(in oklab,var(--popover),white 2.5%)", "var(--popover)"],
+  ["color-mix(in oklab,var(--popover) 86%,transparent)", "var(--popover)"],
+  ["color-mix(in oklab,var(--text) 82%,var(--bg))", "var(--text-2)"],
+  ["color-mix(in oklab,var(--text) 18%,transparent)", "var(--border)"],
+  ["color-mix(in oklab,var(--text) 17%,var(--panel))", "var(--border)"],
+  ["color-mix(in oklab,var(--text-3) 70%,transparent)", "var(--text-3)"],
+  ["color-mix(in oklab,var(--qc) 30%,var(--ink))", "var(--qc)"],
+  ["color-mix(in oklab,var(--qc) 18%,transparent)", "var(--state-hover)"],
+  // A picked row's hover: the hover tint over the picked tint, so hovering lightens it.
+  [
+    ".row.picked:hover{background:color-mix(in oklab,var(--acc) 12%,transparent)}",
+    ".row.picked:hover{background:linear-gradient(var(--state-hover),var(--state-hover)),var(--surface-selected)}",
+  ],
+  ["color-mix(in oklab,var(--acc) 7%,transparent)", "var(--surface-selected)"],
+  ["color-mix(in oklab,var(--acc) 8%,transparent)", "var(--surface-selected)"],
+  ["color-mix(in oklab,var(--acc) 9%,var(--popover))", "var(--surface-selected)"],
+  ["color-mix(in oklab,var(--acc) 14%,transparent)", "var(--surface-selected)"],
+  ["color-mix(in oklab,var(--acc) 30%,var(--b1))", "var(--surface-selected-border)"],
+  ["color-mix(in oklab,var(--acc) 45%,transparent)", "var(--surface-selected-border)"],
+  ["color-mix(in oklab,var(--acc) 55%,transparent)", "var(--surface-selected-border)"],
+  ["color-mix(in oklab,var(--acc) 60%,transparent)", "var(--surface-selected-border)"],
+  ["color-mix(in oklab,var(--acc) 70%,transparent)", "var(--surface-selected-border)"],
+  ["#fff", "var(--on-acc)"],
+];
+
+/** Selectors for features Workspace cuts (calendar blocks, the sidebar, agents, the inbox, yoji's window chrome). */
+const CUT =
+  /\.(?:blk|adc|ni|ni-row|side|side-\w+|panel|win|mac|os-\w+|pointer|ctxm\.acct|ag-[\w-]+|cap-[\w-]+|ibx-[\w-]+|ya-[\w-]+|tabs-[\w-]+|lbx|view-\w+|quickwin|mdrop|md-[\w-]+|fr|fr-[\w-]+|cl|cl-[\w-]+|setup[\w-]*|set-[\w-]+|settings)(?![\w-])|^(?:html|body|:root)\b|\[data-(?:input|theme|density)|::-webkit-scrollbar|::selection|^\*$/;
+
+/**
+ * yoji classes bb's style contract reads as Tailwind utilities (col-*, row-*, ring), renamed here and in the views.
+ * Rename in both places together.
+ */
+const RENAMES: Record<string, string> = {
+  "col-b": "bcol",
+  "col-h": "bcol-h",
+  "col-cards": "bcol-cards",
+  "col-empty": "bcol-empty",
+  "col-hidden": "bcol-hidden",
+  "row-empty": "list-empty",
+  ring: "sring",
+  "ring-track": "sring-track",
+  "ring-arc": "sring-arc",
+};
+
+/** Selectors that become the page root itself. */
+const AS_ROOT = new Set(["body"]);
+
+/** bb's radius tokens for yoji's pixel radii; round shapes and pills keep theirs. */
+function radius(px: number): string | null {
+  if (px <= 3) return "var(--radius-xs)";
+  if (px <= 6) return "var(--radius-md)";
+  if (px <= 12) return "var(--radius-lg)";
+  if (px <= 16) return "var(--radius-2xl)";
+  return null;
+}
+
+/** Splits a selector list or `:is()` body at its top-level commas. */
+function splitTop(s: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth--;
+    else if (ch === "," && depth === 0) {
+      out.push(s.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  out.push(s.slice(start).trim());
+  return out.filter(Boolean);
+}
+
+/** Expands each `:is(a,b)` and `:where(a,b)` into separate selectors, so no rule ends in a pseudo-class list. */
+function expand(selector: string): string[] {
+  const m = /:(?:is|where)\(/.exec(selector);
+  if (!m) return [selector];
+  let depth = 1;
+  let end = m.index + m[0].length;
+  for (; end < selector.length && depth; end++) {
+    if (selector[end] === "(") depth++;
+    else if (selector[end] === ")") depth--;
+  }
+  const inner = selector.slice(m.index + m[0].length, end - 1);
+  const before = selector.slice(0, m.index);
+  const after = selector.slice(end);
+  // `:where(:root:not(.pointer)) x` was yoji's "keyboard in use" guard; :focus-visible already covers it.
+  if (inner.startsWith(":root")) return expand(after.trimStart());
+  return splitTop(inner).flatMap((alt) => expand(`${before}${alt}${after}`));
+}
+
+/** True when the selector's rightmost compound names a class, id, tag or attribute (AGENTS.md, Universal-bucket selectors). */
+function anchored(selector: string): boolean {
+  const last = selector.split(/\s*[\s>+~]\s*/).at(-1) ?? "";
+  const bare = last.replace(/::?[\w-]+(\([^)]*\))?/g, "");
+  return /^[a-z]|[.#[]/i.test(bare);
+}
+
+function scopeSelector(selector: string): string[] {
+  const renamed = selector.replace(/\.([\w-]+)/g, (m, name: string) =>
+    RENAMES[name] ? `.${RENAMES[name]}` : m,
+  );
+  return expand(renamed).flatMap((s) => {
+    if (AS_ROOT.has(s)) return [ROOT];
+    if (CUT.test(s)) return [];
+    if (s === ":focus" || s === ":focus-visible")
+      return ["button", "a", "input", "textarea", "[tabindex]", "[contenteditable]"].map(
+        (t) => `${ROOT} ${t}${s}`,
+      );
+    return [`${ROOT} ${s}`];
+  });
+}
+
+const problems: string[] = [];
+const keyframes = new Set<string>();
+
+function transform(container: Container, source: string): void {
+  container.each((node: ChildNode) => {
+    if (node.type === "atrule") {
+      if (node.name === "keyframes") {
+        keyframes.add(node.params);
+        node.params = `ws-${node.params}`;
+        return;
+      }
+      transform(node, source);
+      if (!node.nodes?.length) node.remove();
+      return;
+    }
+    if (node.type !== "rule") return;
+    const rule = node as Rule;
+    const selectors = splitTop(rule.selector).flatMap(scopeSelector);
+    if (!selectors.length) return void rule.remove();
+    for (const s of selectors)
+      if (!anchored(s)) problems.push(`${source}: universal-bucket selector ${s}`);
+    rule.selector = selectors.join(",");
+    rule.walkDecls((d: Declaration) => {
+      const r = /^border(?:-(?:top|bottom)-(?:left|right))?-radius$/.test(d.prop)
+        ? d.value.replace(
+            /(?<![\w.-])(\d+(?:\.\d+)?)px\b/g,
+            (px, n: string) => radius(Number(n)) ?? px,
+          )
+        : d.value;
+      d.value = r;
+      if (d.prop === "color-scheme") d.remove();
+    });
+  });
+}
+
+function renameAnimations(root: Container): void {
+  root.walkDecls(/^animation(?:-name)?$/, (d) => {
+    d.value = d.value.replace(/[\w-]+/g, (w) => (keyframes.has(w) ? `ws-${w}` : w));
+  });
+}
+
+function header(file: string): string {
+  return `/*\n * Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/renderer/src/${file}.\n * Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.\n * Changed for bb; PORTING.md says how. Generated by scripts/port-css.ts: edit the tables there, not this file.\n */\n`;
+}
+
+const RAW =
+  /(?<![\w&$/-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])|\b(?:rgba?|hsla?|oklch|oklab|lab|lch|color-mix)\(/g;
+
+function port(yoji: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const unused = new Set(REWRITES.map(([from]) => from));
+  for (const { file, keep } of SOURCES) {
+    const lines = readFileSync(join(yoji, "src/renderer/src", file), "utf8").split("\n");
+    let text = keep
+      ? keep.map(([a, b]) => lines.slice(a - 1, b).join("\n")).join("\n")
+      : lines.join("\n");
+    for (const [from, to] of REWRITES) {
+      const next = typeof from === "string" ? text.split(from).join(to) : text.replace(from, to);
+      if (next !== text) unused.delete(from);
+      text = next;
+    }
+    const root = parse(text);
+    transform(root, file);
+    out.set(file, root.toString());
+  }
+  for (const [file, css] of out) {
+    const root = parse(css);
+    renameAnimations(root);
+    let body = root.toString().replace(/\n{3,}/g, "\n\n");
+    if (file === "styles.css") body = `${ROOT}{${TOKENS}\n}\n${PAGE}\n${body}`;
+    for (const m of body.matchAll(RAW)) problems.push(`${file}: raw colour ${m[0]}`);
+    out.set(file, header(file) + body.trim() + "\n");
+  }
+  for (const from of unused) problems.push(`replacement not found in yoji: ${from}`);
+  return out;
+}
+
+/** Every word in the plugin's .ts and .tsx files: a class no file mentions can match nothing. */
+function sourceWords(): Set<string> {
+  const words = new Set<string>();
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [join(dir, e.name)] : [],
+    );
+  for (const f of walk(join(plugin, "src")))
+    for (const m of readFileSync(f, "utf8").matchAll(/[a-zA-Z][\w-]*/g)) words.add(m[0]);
+  return words;
+}
+
+/** Drops selectors naming a class no view uses (the rest of a cut feature), and empty rules after that. */
+function dropUnused(css: Map<string, string>): string[] {
+  const words = sourceWords();
+  const dropped = new Set<string>();
+  for (const [file, text] of css) {
+    const root = parse(text);
+    root.walkRules((rule) => {
+      if (rule.parent?.type === "atrule" && (rule.parent as { name?: string }).name === "keyframes")
+        return;
+      const keep = splitTop(rule.selector).filter((sel) => {
+        const gone = [...sel.matchAll(/\.([a-zA-Z][\w-]*)/g)]
+          .map((m) => m[1]!)
+          .filter((c) => !words.has(c));
+        for (const c of gone) dropped.add(c);
+        return !gone.length;
+      });
+      if (keep.length) rule.selector = keep.join(",");
+      else rule.remove();
+    });
+    root.walkAtRules((at) => {
+      if (!at.nodes?.length) at.remove();
+    });
+    css.set(file, root.toString());
+  }
+  return [...dropped].sort();
+}
+
+if (import.meta.main) {
+  const yoji = process.argv[2];
+  if (!yoji) throw new Error("usage: bun scripts/port-css.ts <yoji checkout>");
+  const css = port(yoji);
+  if (problems.length) {
+    console.error(problems.join("\n"));
+    process.exit(1);
+  }
+  const dropped = dropUnused(css);
+  for (const [file, text] of css) {
+    const to = join(renderer, file);
+    writeFileSync(to, text);
+    console.log(`wrote ${relative(plugin, to)} (${text.length} bytes)`);
+  }
+  if (dropped.length) console.log(`dropped rules for classes no view uses: ${dropped.join(" ")}`);
+}
