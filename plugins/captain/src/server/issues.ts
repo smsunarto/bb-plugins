@@ -378,16 +378,18 @@ function createVerdictMirrors(
 ) {
   const inFlight = new Map<string, Promise<Error | null>>();
 
-  /** Tasks' refusal of this verdict's copy when it refused for good, after abandoning the copy; else rethrows. */
-  function abandon(verdict: IssueVerdict, error: unknown): Error {
+  /**
+   * Tasks' refusal of this verdict's copy when it refused for good and the
+   * copy was abandoned; null when a newer verdict replaced it meanwhile, which
+   * stays owed. Rethrows any other failure.
+   */
+  function abandon(verdict: IssueVerdict, error: unknown): Error | null {
     if (disposed() || !isPermanentTrackerRefusal(error)) throw error;
-    const refusal = error as Error;
-    if (deps.store.markVerdictMirrorAbandoned(verdict, deps.now())) {
-      deps.bb.log.warn(
-        `verdict copy to Tasks abandoned: ${verdict.taskKey} ${verdict.field}: ${refusal.message}`,
-      );
-    }
-    return refusal;
+    if (!deps.store.markVerdictMirrorAbandoned(verdict, deps.now())) return null;
+    deps.bb.log.warn(
+      `verdict copy to Tasks abandoned: ${verdict.taskKey} ${verdict.field}: ${error.message}`,
+    );
+    return error;
   }
 
   async function copyNow(taskId: string, field: string): Promise<Error | null> {

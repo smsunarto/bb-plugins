@@ -141,21 +141,18 @@ const INVALID_CODES = new Set(["invalid", "invalid_input"]);
  * status alone is not enough, as bb also answers 404 for a plugin that is not
  * running. A timeout, any other refusal and a codeless failure may pass.
  */
-export function isPermanentTasksRefusal(error: unknown): boolean {
+export function isPermanentTasksRefusal(error: unknown): error is TasksError {
   if (!(error instanceof TasksError) || error.timedOut) return false;
   const cause: unknown = error.cause;
   if (typeof cause !== "object" || cause === null || !("code" in cause)) return false;
   if (typeof cause.code !== "string") return false;
   if (INVALID_CODES.has(cause.code)) return true;
-  if (cause.code !== "not_found") return false;
-  const body: unknown = "body" in cause ? cause.body : undefined;
-  const texts = [
-    cause instanceof Error ? cause.message : undefined,
-    typeof body === "object" && body !== null && "error" in body
-      ? (body.error as { message?: unknown } | null)?.message
-      : undefined,
-  ];
-  return texts.some((text) => typeof text === "string" && /\btask_not_found\b/u.test(text));
+  // bb's SDK builds the message from the refusal's own: `HTTP 404: task_not_found: …`.
+  return (
+    cause.code === "not_found" &&
+    cause instanceof Error &&
+    /\btask_not_found\b/u.test(cause.message)
+  );
 }
 
 export type TasksClient = ReturnType<typeof createTasksClient>;

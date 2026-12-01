@@ -228,9 +228,7 @@ function prepareIssueStatements(db: Database) {
          mirrored_at = CASE WHEN issue_verdicts.value = excluded.value
            AND issue_verdicts.head IS excluded.head THEN issue_verdicts.mirrored_at
            ELSE excluded.mirrored_at END,
-         mirror_abandoned_at = CASE WHEN issue_verdicts.value = excluded.value
-           AND issue_verdicts.head IS excluded.head THEN issue_verdicts.mirror_abandoned_at
-           ELSE NULL END,
+         mirror_abandoned_at = NULL,
          value = excluded.value, head = excluded.head, recorded_at = excluded.recorded_at`,
     ),
     backfillVerdict: db.prepare(
@@ -356,7 +354,8 @@ export function issuesTables(
     },
     /**
      * Record a task's verdict, owing the tracker a copy. A rerun with the same
-     * value and head keeps the first written time, and its copy state.
+     * value and head keeps the first written time, and a copy the tracker took;
+     * a copy it refused for good is owed again, so the rerun tries once more.
      */
     putVerdict(verdict: IssueVerdict, at: number): void {
       issue.putVerdict.run(...verdictValues(verdict, at, false));

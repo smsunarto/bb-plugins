@@ -1,5 +1,5 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { createIssues } from "./issues.ts";
 import { openStore } from "./store.ts";
 import { createTasksClient, TasksError } from "./tasks-client.ts";
@@ -31,7 +31,10 @@ class BbHttpError extends Error {
 
 type Refusal = { status: number; code: string; message: string };
 
-/** How Tasks answers `setField` for one task; `hang` answers past the deadline, with `after` if set. */
+/**
+ * How Tasks answers `setField`, keyed `<task> <value>` or `<task>`; `hang`
+ * answers past the deadline, with `after` if set.
+ */
 type Answer = { kind: "ok" } | ({ kind: "refuse" } & Refusal) | { kind: "hang"; after?: Refusal };
 
 const GONE: Refusal = {
@@ -40,18 +43,38 @@ const GONE: Refusal = {
   message: "task_not_found: task not found: task_old",
 };
 const TASK_GONE: Answer = { kind: "refuse", ...GONE };
+const INVALID: Answer = {
+  kind: "refuse",
+  status: 400,
+  code: "invalid",
+  message: "field_value_not_allowed: passed",
+};
 
-function mirrorHarness() {
+function mirrorHarness(deadlineMs = DEADLINE_MS) {
   let clock = 1;
   const answers = new Map<string, Answer>();
   const calls: { taskId: string; value: string }[] = [];
   const fields = new Map<string, string>();
   const ensure = { error: null as unknown };
+  /** A held value's `setField` waits until its gate opens. */
+  const gates = new Map<string, Promise<void>>();
+  const hold = (value: string) => {
+    let open = () => {};
+    gates.set(
+      value,
+      new Promise<void>((resolve) => {
+        open = resolve;
+      }),
+    );
+    return open;
+  };
   const callRpc = async (args: { method: string; input?: unknown; signal?: AbortSignal }) => {
     if (args.method !== "setField") throw new Error(`unexpected Tasks method ${args.method}`);
     const input = args.input as { taskId: string; key: string; value: string };
     calls.push({ taskId: input.taskId, value: input.value });
-    const answer = answers.get(input.taskId) ?? { kind: "ok" };
+    await gates.get(input.value);
+    const answer = answers.get(`${input.taskId} ${input.value}`) ??
+      answers.get(input.taskId) ?? { kind: "ok" };
     if (answer.kind === "refuse") {
       throw new BbHttpError(answer.status, answer.code, answer.message);
     }
@@ -73,7 +96,7 @@ function mirrorHarness() {
   const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
   onTestFinished(() => harness.lifecycle.dispose());
   const store = openStore(bb);
-  const client = createTasksClient({ sdk: { plugins: { callRpc } } } as never, DEADLINE_MS);
+  const client = createTasksClient({ sdk: { plugins: { callRpc } } } as never, deadlineMs);
   const issues = createIssues({
     bb,
     store,
@@ -103,7 +126,7 @@ function mirrorHarness() {
   };
   const owed = () => store.unmirroredVerdicts(10).map((verdict) => verdict.taskId);
   const callsFor = (taskId: string) => calls.filter((call) => call.taskId === taskId).length;
-  return { answers, ensure, fields, issues, store, owe, owed, callsFor };
+  return { answers, calls, ensure, fields, hold, issues, store, owe, owed, callsFor };
 }
 
 describe("a verdict copy Tasks refuses for good", () => {
@@ -152,7 +175,7 @@ describe("a verdict copy Tasks refuses for good", () => {
     expect(h.issues.owesMirrors()).toBe(false);
   });
 
-  test("a new verdict on an abandoned task and field is owed again; a rerun of the same one is not", async () => {
+  test("a verdict recorded again on an abandoned task and field is owed again, same value or not", async () => {
     const h = mirrorHarness();
     h.answers.set("task_old", TASK_GONE);
     h.owe("task_old", "passed");
@@ -160,12 +183,47 @@ describe("a verdict copy Tasks refuses for good", () => {
     expect(h.owed()).toEqual([]);
 
     h.owe("task_old", "passed");
+    expect(h.owed()).toEqual(["task_old"]);
+    await h.issues.mirrorPending();
+    expect(h.callsFor("task_old")).toBe(2);
     expect(h.owed()).toEqual([]);
 
     h.owe("task_old", "findings", SHA2);
     expect(h.owed()).toEqual(["task_old"]);
     h.answers.delete("task_old");
     await h.issues.mirrorPending();
+    expect(h.fields.get("task_old review")).toBe("findings");
+    expect(h.owed()).toEqual([]);
+  });
+
+  test("rerunning an abandoned verdict unchanged tries the copy again and warns again", async () => {
+    const h = mirrorHarness();
+    h.answers.set("task_old", INVALID);
+    const task = { id: "task_old", key: "BBP-9" };
+    const first = await h.issues.recordVerdict(task, "review", "passed", SHA1);
+    expect(first).toMatch(/refuses it for good; no retry/u);
+
+    const rerun = await h.issues.recordVerdict(task, "review", "passed", SHA1);
+    expect(rerun).toMatch(/refuses it for good; no retry/u);
+    expect(h.callsFor("task_old")).toBe(2);
+
+    h.answers.delete("task_old");
+    expect(await h.issues.recordVerdict(task, "review", "passed", SHA1)).toBeNull();
+    expect(h.fields.get("task_old review")).toBe("passed");
+  });
+
+  test("a refusal for good of a verdict replaced meanwhile abandons nothing and claims no 'no retry'", async () => {
+    // A held copy must not reach the deadline, which would read as a timeout.
+    const h = mirrorHarness(5_000);
+    h.answers.set("task_old passed", INVALID);
+    const task = { id: "task_old", key: "BBP-9" };
+    const open = h.hold("passed");
+    const older = h.issues.recordVerdict(task, "review", "passed", SHA1);
+    await vi.waitFor(() => expect(h.callsFor("task_old")).toBe(1));
+    const newer = h.issues.recordVerdict(task, "review", "findings", SHA2);
+    open();
+    expect(await older).toBeNull();
+    expect(await newer).toBeNull();
     expect(h.fields.get("task_old review")).toBe("findings");
     expect(h.owed()).toEqual([]);
   });
