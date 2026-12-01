@@ -6,12 +6,12 @@
 // projects show the default glyph and no icon is accepted.
 import type { ProjectFields, TaskFields } from "../shared/types";
 import type { Docs } from "./docs";
-import { WorkspaceError, type UndoEntry } from "./lib";
+import { WorkspaceError, type UndoBefore } from "./lib";
 
 export function create(
   docs: Docs,
   a: { name: string; color: string },
-): { id: string; undo: UndoEntry[] } {
+): { id: string; undo: UndoBefore[] } {
   const name = a.name.trim();
   if (!name) throw new WorkspaceError("Name the project");
   const last = docs.all<ProjectFields>("projects").reduce((m, p) => Math.max(m, p.order), -1);
@@ -27,7 +27,7 @@ export function create(
 export function update(
   docs: Docs,
   { id, ...patch }: { id: string; name?: string; color?: string; order?: number },
-): { undo: UndoEntry[] } {
+): { undo: UndoBefore[] } {
   const cur = docs.get<ProjectFields>("projects", id);
   if (!cur) throw new WorkspaceError("That project no longer exists");
   if (patch.name !== undefined && !patch.name.trim()) throw new WorkspaceError("Name the project");
@@ -41,13 +41,13 @@ export function update(
   return { undo: [{ table: "projects", id, before }] };
 }
 
-export function remove(docs: Docs, { id }: { id: string }): { undo: UndoEntry[] } {
+export function remove(docs: Docs, { id }: { id: string }): { undo: UndoBefore[] } {
   const cur = docs.get<ProjectFields>("projects", id);
   if (!cur) return { undo: [] };
   const { _id, _creationTime, ...before } = cur;
   void _id;
   void _creationTime;
-  const undo: UndoEntry[] = [{ table: "projects", id, before }];
+  const undo: UndoBefore[] = [{ table: "projects", id, before }];
   for (const t of docs.all<TaskFields>("tasks")) {
     if (t.project !== id) continue;
     const { _id: tid, _creationTime: _, ...tb } = t;

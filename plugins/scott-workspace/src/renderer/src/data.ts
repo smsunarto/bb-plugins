@@ -12,13 +12,13 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import type { WorkspaceBatchOp, WorkspaceOp } from "../../server/contract";
 import { t } from "../../shared/i18n";
 import { Model } from "../../shared/model";
-import type { Op } from "../../shared/ops";
+import { TASK_LIMIT, withinTaskLimit } from "../../shared/limits";
+import { opDeps, type Op } from "../../shared/ops";
 import {
   errorText,
   optimisticOps,
   optimisticProject,
   optimisticTag,
-  remapEntries,
   restoreLocal,
   type BatchOp,
   type OpReturn,
@@ -27,7 +27,7 @@ import {
   type TagCall,
   type UndoEntry,
 } from "../../shared/sync";
-import { getUI, invalidateToastUndo, setUI, toast } from "./store";
+import { invalidateToastUndo, toast } from "./store";
 
 export { errorText, type OpReturn };
 
@@ -36,7 +36,7 @@ export interface Client {
   snapshot(): Promise<Snap>;
   run(op: WorkspaceOp): Promise<OpReturn & { revision: number }>;
   batch(ops: WorkspaceBatchOp[]): Promise<OpReturn & { revision: number }>;
-  restore(entries: UndoEntry[]): Promise<{ remap: Record<string, string>; revision: number }>;
+  restore(entries: UndoEntry[]): Promise<{ skipped: number; revision: number }>;
   project(call: ProjectCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
   tag(call: TagCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
 }
@@ -160,7 +160,12 @@ function write<R extends { revision: number }>(
 function serverOp(op: Op): WorkspaceOp {
   if (op.kind === "createTask") {
     if (op.sessionId || op.time != null) throw new Error(t("shell.noCalendar"));
-    return { kind: "createTask", task: op.task, ...(op.day ? { day: op.day } : {}) };
+    return {
+      kind: "createTask",
+      task: op.task,
+      ...(op.day ? { day: op.day } : {}),
+      ...(op.id ? { id: op.id } : {}),
+    };
   }
   if (op.kind === "schedule") {
     if (op.time != null) throw new Error(t("shell.noCalendar"));
@@ -179,16 +184,49 @@ function serverOp(op: Op): WorkspaceOp {
   throw new Error(t("shell.noCalendar"));
 }
 
+/** A new task id in the store's shape (Docs.newId), so a task keeps one id from the moment it's made. */
+export function newTaskId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(10));
+  return "t_" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Creates the server hasn't answered yet, by task id. A write naming one of these tasks waits for its create. */
+const creating = new Map<string, Promise<unknown>>();
+
+/** Sends `send` once every create it depends on has been answered (or failed), and tracks it if it creates. */
+function ordered<R>(ops: readonly Op[], send: () => Promise<R>): Promise<R> {
+  const waits = ops.flatMap((op) => opDeps(op).tasks.flatMap((id) => creating.get(id) ?? []));
+  const sent = (waits.length ? Promise.allSettled(waits).then(send) : send()) as Promise<R>;
+  for (const op of ops) {
+    if (op.kind !== "createTask" || !op.id) continue;
+    const id = op.id;
+    creating.set(id, sent);
+    void sent
+      .catch(() => undefined)
+      .finally(() => {
+        if (creating.get(id) === sent) creating.delete(id);
+      });
+  }
+  return sent;
+}
+
+/** Gives each create an id of its own, so two creates in flight never share one. */
+const withIds = (ops: readonly Op[]): Op[] =>
+  ops.map((op) => (op.kind === "createTask" && !op.id ? { ...op, id: newTaskId() } : op));
+
 /** Runs an op now (optimistically) without recording it for undo. */
-export function run(op: Op): Promise<OpReturn> {
+export function run(raw: Op): Promise<OpReturn> {
   invalidateToastUndo();
+  const [op] = withIds([raw]) as [Op];
+  if (!withinTaskLimit([op]))
+    return Promise.reject(new Error(t("shell.tooManyTasks", { count: TASK_LIMIT })));
   let sent: WorkspaceOp;
   try {
     sent = serverOp(op);
   } catch (e) {
     return Promise.reject(e);
   }
-  return write(optimisticOps([op]), (c) => c.run(sent));
+  return write(optimisticOps([op]), (c) => ordered([op], () => c.run(sent)));
 }
 
 /** yoji uploaded images to Convex storage; this plugin has no file storage yet, so descriptions keep text only. */
@@ -227,8 +265,23 @@ export function act(op: Op, msg?: ReactNode): Promise<OpReturn | null> {
   return p.catch(failed);
 }
 
-/** Runs several ops as one undoable step: one toast, one ⌘Z. */
+const BATCHABLE = new Set<Op["kind"]>([
+  "updateTask",
+  "setStatus",
+  "setPriority",
+  "schedule",
+  "unschedule",
+  "deleteTask",
+]);
+const batchable = (ops: readonly Op[]): ops is BatchOp[] =>
+  ops.every((op) => BATCHABLE.has(op.kind));
+
+/**
+ * Runs several ops as one undoable step: one toast, one ⌘Z. Workspace: ops the batch RPC takes go as one batch, so the
+ * step lands whole or not at all and its undo holds each task once (a drag into another group sets rank and status).
+ */
 export function actMany(ops: Op[], msg?: ReactNode): Promise<(OpReturn | null)[]> {
+  if (ops.length > 1 && batchable(ops)) return actBatch(ops, msg).then((r) => [r]);
   if (ops.length === 1) return act(ops[0]!, msg).then((r) => [r]);
   const ps = ops.map((op) => run(op));
   remember(
@@ -246,28 +299,18 @@ export function actMany(ops: Op[], msg?: ReactNode): Promise<(OpReturn | null)[]
 export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | null> {
   if (!ops.length) return Promise.resolve(null);
   invalidateToastUndo();
+  if (!withinTaskLimit(ops))
+    return Promise.resolve(failed(new Error(t("shell.tooManyTasks", { count: TASK_LIMIT }))));
   let sent: WorkspaceBatchOp[];
   try {
     sent = ops.map((op) => serverOp(op) as WorkspaceBatchOp);
   } catch (e) {
     return Promise.resolve(failed(e));
   }
-  const p = write(optimisticOps(ops), (c) => c.batch(sent));
+  const p = write(optimisticOps(ops), (c) => ordered(ops, () => c.batch(sent)));
   remember(p);
   if (msg) toast(msg, true);
   return p.catch(failed);
-}
-
-function applyRemap(remap: Record<string, string>) {
-  if (!Object.keys(remap).length) return;
-  const m = (id: string) => remap[id] ?? id;
-  for (const item of UNDO) item.entries = remapEntries(item.entries, remap);
-  const ui = getUI();
-  setUI({
-    sel: ui.sel ? { ...ui.sel, id: m(ui.sel.id) } : null,
-    detail: ui.detail ? m(ui.detail) : null,
-    project: ui.project ? m(ui.project) : null,
-  });
 }
 
 /** ⌘Z: puts back the documents the latest action changed. */
@@ -285,8 +328,10 @@ export async function undo(): Promise<boolean> {
     return false;
   }
   try {
-    applyRemap((await write(restoreLocal(entries), (c) => c.restore(entries))).remap);
-    toast(t("shell.undone"), false, "success");
+    const r = await write(restoreLocal(entries), (c) => c.restore(entries));
+    // Fields changed after the action keep their newer value; say so rather than claim a full undo.
+    if (r.skipped) toast(t("shell.undonePartly", { count: r.skipped }), false, "success");
+    else toast(t("shell.undone"), false, "success");
   } catch (e) {
     toast(errorText(e), false, "error");
     return false;

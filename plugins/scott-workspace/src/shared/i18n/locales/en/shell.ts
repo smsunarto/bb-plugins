@@ -61,7 +61,15 @@ export default {
   "shell.toast.dismiss": "Dismiss notification",
   "shell.nothingToUndo": "Nothing to undo",
   "shell.undone": "Undone",
+  // Workspace (bb): undo keeps fields changed after the action, and says how many tasks kept one.
+  "shell.undonePartly": {
+    one: "Undone, except where {count} item changed since",
+    other: "Undone, except where {count} items changed since",
+  },
   "shell.notConnected": "Not connected",
+  // Workspace (bb): the cap one change has (shared/limits.ts).
+  "shell.tooManyTasks":
+    "One change can touch at most {count} tasks. Pick fewer, or filter the list first.",
 
   "shell.submenu.loadFailed": "Couldn’t load this list",
 } satisfies Record<string, import("../../types").Message>;

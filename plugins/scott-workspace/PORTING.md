@@ -65,7 +65,7 @@ Every file below comes from [yoji](https://github.com/firecrawl/yoji) at `62f688
 | `src/server/subtasks.test.ts`                   | `convex/subtasks.test.ts`                       | adapted  | Against the SQLite store.                                                                                                                                                 |
 | `src/shared/types.ts`                           | `src/shared/types.ts`                           | adapted  | Task key prefix is WS; tag colours are theme variables; Sessions stay as types only.                                                                                      |
 | `src/shared/model.ts`                           | `src/shared/model.ts`                           | verbatim |                                                                                                                                                                           |
-| `src/shared/ops.ts`                             | `src/shared/ops.ts`                             | verbatim |                                                                                                                                                                           |
+| `src/shared/ops.ts`                             | `src/shared/ops.ts`                             | adapted  | createTask may name the new task's id, so the page and server agree on it (no temporary ids).                                                                             |
 | `src/shared/ops.test.ts`                        | `src/shared/ops.test.ts`                        | verbatim |                                                                                                                                                                           |
 | `src/shared/tasksModel.ts`                      | `src/shared/tasksModel.ts`                      | verbatim |                                                                                                                                                                           |
 | `src/shared/tasksModel.test.ts`                 | `src/shared/tasksModel.test.ts`                 | adapted  | Fixtures follow the WS prefix.                                                                                                                                            |
@@ -126,7 +126,13 @@ transaction, bumps the revision and signals `changed` over bb realtime. The page
 optimistically and keeps each write pending until a snapshot at or past its revision arrives.
 
 bb's RPC refuses any input or result holding `undefined`, where Convex dropped such fields, so both sides send
-values through a JSON round trip (`src/shared/plain.ts`). A task restored by undo gets a new id, as in Convex.
+values through a JSON round trip (`src/shared/plain.ts`).
+
+Undo differs from yoji's on purpose. Each undo entry holds a document as the action found it and as it left it, and
+undo reverses only the fields that action changed, keeping any field edited since (yoji put whole documents back,
+erasing later edits). A deleted task comes back under its own id. The page picks a new task's id, so a task keeps
+one id from the moment it's made, and a write naming a task still being created waits for that create. A bulk step
+goes out as one batch, and every write is held to the same limit: at most 400 tasks and 400 ops (src/shared/limits.ts).
 
 ## View changes
 

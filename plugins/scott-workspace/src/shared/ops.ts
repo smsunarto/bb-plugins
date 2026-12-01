@@ -1,6 +1,6 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/shared/ops.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
-// Unchanged apart from this header and formatting.
+// Changed for bb; PORTING.md says how.
 // The rules every change goes through. Convex mutations run them against the documents they
 // touch, and the renderer runs the same code against its local snapshot as an optimistic update.
 import type { ChecklistItem, SessionFields, Status, TaskFields, TaskOwner } from "./types";
@@ -105,8 +105,9 @@ export class Draft {
     return ids.map((id) => this.task(id)!);
   }
 
-  newTask(fields: TaskFields): DTask {
-    const t: DTask = { ...copy(fields), _id: `new_task_${++this.seq}` };
+  /** Workspace: a new task takes the id its create named, so the page and the server agree on it from the start. */
+  newTask(fields: TaskFields, id?: string): DTask {
+    const t: DTask = { ...copy(fields), _id: id ?? `new_task_${++this.seq}` };
     this.own.add(t);
     this.tasks.set(t._id, t);
     return t;
@@ -304,7 +305,15 @@ export type TaskPatch = Partial<{
 }>;
 
 export type Op =
-  | { kind: "createTask"; task: NewTask; sessionId?: string; day?: string; time?: number }
+  | {
+      kind: "createTask";
+      task: NewTask;
+      sessionId?: string;
+      day?: string;
+      time?: number;
+      /** Workspace: the new task's id, chosen by the page (newTaskId). */
+      id?: string;
+    }
   | { kind: "updateTask"; id: string; patch: TaskPatch }
   | { kind: "setStatus"; ids: string[]; status: Status }
   | { kind: "setPriority"; ids: string[]; priority: number }
@@ -368,23 +377,26 @@ export function opDeps(op: Op): { tasks: string[]; sessions: string[] } {
 export function applyOp(d: Draft, op: Op, env: OpEnv): OpResult {
   const { now } = env;
   if (op.kind === "createTask") {
-    const t = d.newTask({
-      num: env.num ?? 0,
-      title: op.task.title,
-      notes: op.task.notes,
-      status: op.task.status,
-      priority: op.task.priority,
-      tags: op.task.tags,
-      length: op.task.length,
-      project: op.task.project,
-      owner: op.task.owner,
-      link: op.task.link,
-      aiDraft: op.task.aiDraft,
-      checklist: op.task.checklist ?? [],
-      createdAt: now,
-      updatedAt: now,
-      completedAt: op.task.status === "done" ? now : undefined,
-    });
+    const t = d.newTask(
+      {
+        num: env.num ?? 0,
+        title: op.task.title,
+        notes: op.task.notes,
+        status: op.task.status,
+        priority: op.task.priority,
+        tags: op.task.tags,
+        length: op.task.length,
+        project: op.task.project,
+        owner: op.task.owner,
+        link: op.task.link,
+        aiDraft: op.task.aiDraft,
+        checklist: op.task.checklist ?? [],
+        createdAt: now,
+        updatedAt: now,
+        completedAt: op.task.status === "done" ? now : undefined,
+      },
+      op.id,
+    );
     const s = d.session(op.sessionId);
     if (s) attach(d, t, s);
     else if (op.day && op.time != null) scheduleTask(d, t, op.day, op.time);

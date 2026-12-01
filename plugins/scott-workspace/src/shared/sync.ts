@@ -6,6 +6,7 @@
 // next one, and renderer/src/data.ts layers them over the server's snapshot until the server catches up.
 import type { ProjectCall, TagCall, UndoEntry, WorkspaceSnapshot } from "../server/contract";
 import { applyOp, Draft, type DTask, type Op } from "./ops";
+import { restoreDoc } from "./undo";
 import type { Task } from "./types";
 
 export type Snap = WorkspaceSnapshot;
@@ -45,64 +46,58 @@ export function optimisticOps(ops: readonly Op[]) {
   };
 }
 
-/** Puts the documents in undo entries back into a snapshot. */
+const byId = (docs: readonly { _id: string }[]) =>
+  new Map<string, Record<string, unknown>>(docs.map((d) => [d._id, { ...d }]));
+
+/**
+ * Puts back what undo entries changed, on a snapshot, by the same rule the server's restore follows
+ * (src/shared/undo.ts): only the fields an action changed, and only where nothing changed them since.
+ */
 export function restoreLocal(entries: UndoEntry[]) {
   return (snap: Snap): Snap => {
-    const tasks = new Map(snap.tasks.map((t) => [t._id, t]));
-    const projects = new Map(snap.projects.map((p) => [p._id, p]));
-    const tags = new Map(snap.tags.map((g) => [g._id, g]));
+    const now = Date.now();
+    const tables = {
+      tasks: byId(snap.tasks),
+      projects: byId(snap.projects),
+      tags: byId(snap.tags),
+    };
     let nextNum = snap.nextNum;
     for (const e of entries) {
       if (e.table === "counter") {
         if (nextNum === e.after + 1) nextNum = e.before + 1;
-      } else if (e.table === "tags") {
-        if (!e.before) tags.delete(e.id);
-        else
-          tags.set(e.id, {
-            _id: e.id,
-            _creationTime: tags.get(e.id)?._creationTime ?? Date.now(),
-            ...e.before,
-          });
-      } else if (e.table === "projects") {
-        if (!e.before) projects.delete(e.id);
-        else
-          projects.set(e.id, {
-            _id: e.id,
-            _creationTime: projects.get(e.id)?._creationTime ?? Date.now(),
-            ...e.before,
-          });
-      } else if (!e.before) tasks.delete(e.id);
+        continue;
+      }
+      const docs = tables[e.table];
+      const held = docs.get(e.id);
+      let cur: Record<string, unknown> | null = null;
+      if (held) {
+        const { _id, _creationTime, ...fields } = held;
+        void _id;
+        void _creationTime;
+        cur = fields;
+      }
+      const r = restoreDoc<object>(cur, e.before, e.after, now);
+      if (r.next === "unchanged") continue;
+      if (r.next === null) docs.delete(e.id);
       else
-        tasks.set(e.id, {
+        docs.set(e.id, {
+          ...r.next,
           _id: e.id,
-          _creationTime: tasks.get(e.id)?._creationTime ?? Date.now(),
-          ...e.before,
+          _creationTime: (held?._creationTime as number | undefined) ?? now,
         });
     }
     return {
       ...snap,
-      tasks: [...tasks.values()],
-      projects: [...projects.values()].sort((a, b) => a.order - b.order),
-      tags: [...tags.values()].sort((a, b) => a.order - b.order),
+      tasks: [...tables.tasks.values()] as unknown as Snap["tasks"],
+      projects: ([...tables.projects.values()] as unknown as Snap["projects"]).sort(
+        (a, b) => a.order - b.order,
+      ),
+      tags: ([...tables.tags.values()] as unknown as Snap["tags"]).sort(
+        (a, b) => a.order - b.order,
+      ),
       nextNum,
     };
   };
-}
-
-/** Undo entries with temporary ids swapped for the real ids an undo restored under. */
-export function remapEntries(
-  entries: UndoEntry[] | null,
-  remap: Record<string, string>,
-): UndoEntry[] | null {
-  const m = (id: string) => remap[id] ?? id;
-  return (
-    entries?.map((e) => {
-      if (e.table === "counter") return e;
-      if (e.table === "tasks" && e.before?.project)
-        return { ...e, id: m(e.id), before: { ...e.before, project: m(e.before.project) } };
-      return { ...e, id: m(e.id) };
-    }) ?? null
-  );
 }
 
 /** A project edit on a snapshot. Deleting a project clears it from its tasks. */

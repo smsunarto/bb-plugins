@@ -6,23 +6,34 @@ import { Docs, MIGRATIONS } from "./docs";
 import { runOps, WorkspaceError } from "./lib";
 import * as projects from "./projects";
 import * as tags from "./tags";
-import { restoreEntries } from "./undo";
+import { finishUndo, restoreEntries } from "./undo";
+import type { UndoBefore, UndoEntry } from "./validators";
 import { plain } from "../shared/plain";
 import { CHANGED_CHANNEL } from "../shared/realtime";
 
 export function createWorkspace(db: Docs["db"]) {
   const docs = new Docs(db);
   docs.transaction(() => init(docs));
-  /** Runs a write as one transaction and answers with its result and the revision it left. */
-  const write = <R extends object>(fn: () => R): R & { revision: number } =>
-    plain(docs.transaction(() => ({ ...fn(), revision: docs.revision() })));
+  /** Runs a write as one transaction and answers with its result, its finished undo entries and the revision it left. */
+  const write = <R extends { undo: UndoBefore[] }>(
+    fn: () => R,
+  ): Omit<R, "undo"> & { undo: UndoEntry[]; revision: number } =>
+    plain(
+      docs.transaction(() => {
+        const r = fn();
+        return { ...r, undo: finishUndo(docs, r.undo), revision: docs.revision() };
+      }),
+    );
+  const restoreWrite = (entries: UndoEntry[]) =>
+    plain(
+      docs.transaction(() => ({ ...restoreEntries(docs, entries), revision: docs.revision() })),
+    );
   return {
     docs,
     snapshot: () => plain(snapshot(docs)),
     run: (op: Parameters<typeof runOps>[1][number]) => write(() => runOps(docs, [op])),
     batch: (ops: Parameters<typeof runOps>[1]) => write(() => runOps(docs, ops)),
-    restore: (entries: Parameters<typeof restoreEntries>[1]) =>
-      write(() => restoreEntries(docs, entries)),
+    restore: restoreWrite,
     project: (call: Parameters<typeof callProject>[1]) => write(() => callProject(docs, call)),
     tag: (call: Parameters<typeof callTag>[1]) => write(() => callTag(docs, call)),
   };
@@ -33,19 +44,13 @@ type Call =
   | { kind: "update"; id: string; name?: string; color?: string; order?: number }
   | { kind: "remove"; id: string };
 
-function callProject(
-  docs: Docs,
-  call: Call,
-): { id?: string; undo: ReturnType<typeof projects.remove>["undo"] } {
+function callProject(docs: Docs, call: Call): { id?: string; undo: UndoBefore[] } {
   if (call.kind === "create") return projects.create(docs, call);
   if (call.kind === "update") return projects.update(docs, call);
   return projects.remove(docs, call);
 }
 
-function callTag(
-  docs: Docs,
-  call: Call,
-): { id?: string; undo: ReturnType<typeof tags.remove>["undo"] } {
+function callTag(docs: Docs, call: Call): { id?: string; undo: UndoBefore[] } {
   if (call.kind === "create") return tags.create(docs, call);
   if (call.kind === "update") return tags.update(docs, call);
   return tags.remove(docs, call);

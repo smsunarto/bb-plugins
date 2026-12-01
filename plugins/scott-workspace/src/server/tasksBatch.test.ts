@@ -189,9 +189,10 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
     expect(byNum(after.tasks, 4).checklist).toEqual([
       { text: "Two", done: false, date: "2026-11-18" },
     ]);
-    const { remap } = ws.restore(r.undo);
-    expect(Object.keys(remap).sort()).toEqual([a, c].sort());
+    // Workspace: deleted tasks come back under their own ids, so nothing needs remapping.
+    expect(ws.restore(r.undo).skipped).toBe(0);
     expect(shape(ws)).toEqual(before);
+    expect(state(ws).tasks.map((x) => x._id)).toEqual(expect.arrayContaining([a, c]));
   });
 
   it("refuses a bulk edit over the limit before it writes anything", () => {
@@ -203,6 +204,15 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
     }));
     const parsed = workspaceRpcContract.batch.input["~standard"].validate({ ops });
     expect(parsed).toMatchObject({
+      issues: [expect.objectContaining({ message: expect.stringMatching(/at most 400/) })],
+    });
+    // Workspace: the limit counts tasks too, so one op naming 401 tasks is refused like 401 ops.
+    const many = Array.from({ length: 401 }, (_, i) => `t_${String(i).padStart(20, "0")}`);
+    expect(
+      workspaceRpcContract.batch.input["~standard"].validate({
+        ops: [{ kind: "setPriority", ids: many, priority: 1 }],
+      }),
+    ).toMatchObject({
       issues: [expect.objectContaining({ message: expect.stringMatching(/at most 400/) })],
     });
   });

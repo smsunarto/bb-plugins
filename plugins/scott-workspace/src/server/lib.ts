@@ -7,9 +7,9 @@
 import { applyOp, Draft, opDeps, type DTask, type Op, type OpResult } from "../shared/ops";
 import type { TaskFields } from "../shared/types";
 import type { Docs } from "./docs";
-import type { UndoEntry } from "./validators";
+import type { UndoBefore } from "./validators";
 
-export type { UndoEntry };
+export type { UndoBefore };
 
 /** A refusal the person should read, like Convex's ConvexError: the RPC answers with its message. */
 export class WorkspaceError extends Error {}
@@ -29,12 +29,15 @@ function loadTask(docs: Docs, d: Draft, id: string): void {
 }
 
 /** Writes a draft's changes and records each document's prior state for undo. */
-function commit(docs: Docs, d: Draft, now: number, undo: UndoEntry[]): Map<string, string> {
+function commit(docs: Docs, d: Draft, now: number, undo: UndoBefore[]): Map<string, string> {
   const ids = new Map<string, string>();
   for (const c of d.changes(now)) {
     if (c.table !== "tasks") continue;
     if (!c.before && c.after) {
-      const id = docs.insert("tasks", c.after);
+      // A create that named its id keeps it (runOps checked it is unused); yoji's temporary ids get a new one.
+      const id = docs.normalizeId("tasks", c.id)
+        ? docs.insert("tasks", c.after, c.id)
+        : docs.insert("tasks", c.after);
       ids.set(c.id, id);
       undo.push({ table: "tasks", id, before: null });
     } else if (c.before && c.after) {
@@ -49,7 +52,7 @@ function commit(docs: Docs, d: Draft, now: number, undo: UndoEntry[]): Map<strin
 }
 
 export interface OpReturn {
-  undo: UndoEntry[];
+  undo: UndoBefore[];
   taskId?: string;
 }
 
@@ -61,11 +64,13 @@ export function runOps(docs: Docs, ops: Op[]): OpReturn {
   const d = new Draft();
   for (const op of ops) for (const id of opDeps(op).tasks) loadTask(docs, d, id);
   const now = Date.now(),
-    undo: UndoEntry[] = [];
+    undo: UndoBefore[] = [];
   let res: OpResult = {};
   for (const op of ops) {
     let num: number | undefined;
     if (op.kind === "createTask") {
+      if (op.id !== undefined && docs.get("tasks", op.id))
+        throw new WorkspaceError("A task with that id already exists");
       const c = counter(docs);
       num = c + 1;
       docs.setCounter("tasks", num);

@@ -78,4 +78,37 @@ describe("rpc", () => {
       }),
     ).rejects.toThrow();
   });
+
+  it("holds every write to the same task limit, however its ops are split", async () => {
+    const fake = host();
+    const ids = Array.from({ length: 401 }, (_, i) => `t_${String(i).padStart(20, "0")}`);
+    await expect(
+      fake.callRpc("run", { op: { kind: "setPriority", ids, priority: 1 } }),
+    ).rejects.toThrow();
+    await expect(
+      fake.callRpc("batch", {
+        ops: ids.map((id) => ({ kind: "updateTask", id, patch: { priority: 1 } })),
+      }),
+    ).rejects.toThrow();
+    await expect(
+      fake.callRpc("batch", {
+        ops: ids.slice(0, 400).map((id) => ({ kind: "updateTask", id, patch: { priority: 1 } })),
+      }),
+    ).resolves.toMatchObject({ undo: [] });
+  });
+
+  it("keeps the id the page chose for a new task, and refuses one already used", async () => {
+    const fake = host();
+    const id = "t_0123456789abcdef0123";
+    const made = (await fake.callRpc("run", { op: { kind: "createTask", task: newTask, id } })) as {
+      taskId: string;
+    };
+    expect(made.taskId).toBe(id);
+    await expect(
+      fake.callRpc("run", { op: { kind: "createTask", task: newTask, id } }),
+    ).rejects.toThrow();
+    await expect(
+      fake.callRpc("run", { op: { kind: "createTask", task: newTask, id: "../etc" } }),
+    ).rejects.toThrow();
+  });
 });

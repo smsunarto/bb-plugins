@@ -5,6 +5,9 @@
 // mirror are not part of this plugin, so no op may name one.
 import { z } from "zod";
 
+/** A task id as the store makes them (Docs.newId). */
+export const taskId = z.string().regex(/^t_[0-9a-f]{20}$/, "Not a task id");
+
 export const status = z.enum([
   "backlog",
   "todo",
@@ -61,14 +64,38 @@ export const projectFields = z.object({
 
 export const tagFields = z.object({ name: z.string(), color: z.string(), order: z.number() });
 
-/** The state of one document before an action; `before: null` means the action created it. */
+/**
+ * One document as an action found it (`before`) and left it (`after`); null means it didn't exist. Undo reverses only
+ * what changed between the two (src/shared/undo.ts).
+ */
 export const undoEntry = z.union([
-  z.object({ table: z.literal("tasks"), id: z.string(), before: taskFields.nullable() }),
-  z.object({ table: z.literal("projects"), id: z.string(), before: projectFields.nullable() }),
-  z.object({ table: z.literal("tags"), id: z.string(), before: tagFields.nullable() }),
+  z.object({
+    table: z.literal("tasks"),
+    id: z.string(),
+    before: taskFields.nullable(),
+    after: taskFields.nullable(),
+  }),
+  z.object({
+    table: z.literal("projects"),
+    id: z.string(),
+    before: projectFields.nullable(),
+    after: projectFields.nullable(),
+  }),
+  z.object({
+    table: z.literal("tags"),
+    id: z.string(),
+    before: tagFields.nullable(),
+    after: tagFields.nullable(),
+  }),
   z.object({ table: z.literal("counter"), before: z.number(), after: z.number() }),
 ]);
 export type UndoEntry = z.infer<typeof undoEntry>;
+/** An undo entry as a write records it, before the server adds the document as the write left it (`after`). */
+export type UndoBefore = UndoEntry extends infer E
+  ? E extends { table: "counter" }
+    ? E
+    : Omit<E, "after">
+  : never;
 
 const newTask = z.object({
   title: z.string(),
@@ -107,6 +134,8 @@ export const op = z.discriminatedUnion("kind", [
     kind: z.literal("createTask"),
     task: newTask,
     day: z.string().optional(),
+    /** The new task's id, chosen by the page so it can open and edit the task before the server answers. */
+    id: taskId.optional(),
     /** Workspace has no calendar: a new task with a time is refused rather than quietly given its day. */
     time: z.undefined().optional(),
   }),

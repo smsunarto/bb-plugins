@@ -64,8 +64,13 @@ export class Docs {
       .map((row) => this.read<T>(row));
   }
 
-  insert<T extends object>(table: Table, fields: T): string {
-    const id = PREFIX[table] + randomUUID().replace(/-/g, "").slice(0, 20);
+  /** A new id for `table`, the shape `isId` accepts. */
+  static newId(table: Table): string {
+    return PREFIX[table] + randomUUID().replace(/-/g, "").slice(0, 20);
+  }
+
+  /** Inserts a document under `id` (a new id when omitted). The id must be unused. */
+  insert<T extends object>(table: Table, fields: T, id = Docs.newId(table)): string {
     // Creation times stay unique and rising, so "oldest first" is stable within one millisecond.
     const created = (this.last = Math.max(Date.now(), this.last + 1));
     this.db

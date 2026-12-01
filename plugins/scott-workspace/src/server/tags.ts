@@ -4,7 +4,7 @@
 // Tag create, edit and delete. Call each inside Docs.transaction.
 import type { TagFields, TaskFields } from "../shared/types";
 import type { Docs } from "./docs";
-import { WorkspaceError, type UndoEntry } from "./lib";
+import { WorkspaceError, type UndoBefore } from "./lib";
 
 const MAX_NAME = 32;
 
@@ -31,7 +31,7 @@ function assertFree(docs: Docs, name: string, except?: string): void {
 }
 
 /** Renames a tag on every task that uses it, or removes it when `to` is null. */
-function retag(docs: Docs, from: string, to: string | null, undo: UndoEntry[]): void {
+function retag(docs: Docs, from: string, to: string | null, undo: UndoBefore[]): void {
   for (const t of docs.all<TaskFields>("tasks")) {
     if (!t.tags.includes(from)) continue;
     const { _id, _creationTime, ...before } = t;
@@ -47,7 +47,7 @@ function retag(docs: Docs, from: string, to: string | null, undo: UndoEntry[]): 
 export function create(
   docs: Docs,
   a: { name: string; color: string },
-): { id: string; undo: UndoEntry[] } {
+): { id: string; undo: UndoBefore[] } {
   const name = cleanName(a.name),
     color = cleanColor(a.color);
   assertFree(docs, name);
@@ -60,11 +60,11 @@ export function create(
 export function update(
   docs: Docs,
   a: { id: string; name?: string; color?: string; order?: number },
-): { undo: UndoEntry[] } {
+): { undo: UndoBefore[] } {
   const cur = docs.get<TagFields>("tags", a.id);
   if (!cur) throw new WorkspaceError("That tag no longer exists");
   const patch: Partial<TagFields> = {};
-  const undo: UndoEntry[] = [];
+  const undo: UndoBefore[] = [];
   if (a.name !== undefined) {
     const name = cleanName(a.name);
     if (name !== cur.name) {
@@ -84,13 +84,13 @@ export function update(
 }
 
 /** Deleting a tag removes it from every task; the tasks stay. */
-export function remove(docs: Docs, { id }: { id: string }): { undo: UndoEntry[] } {
+export function remove(docs: Docs, { id }: { id: string }): { undo: UndoBefore[] } {
   const cur = docs.get<TagFields>("tags", id);
   if (!cur) return { undo: [] };
   const { _id, _creationTime, ...before } = cur;
   void _id;
   void _creationTime;
-  const undo: UndoEntry[] = [{ table: "tags", id, before }];
+  const undo: UndoBefore[] = [{ table: "tags", id, before }];
   retag(docs, cur.name, null, undo);
   docs.delete("tags", cur._id);
   return { undo };

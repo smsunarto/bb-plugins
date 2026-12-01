@@ -91,8 +91,9 @@ describe("persisted subtask dates", () => {
     const { ws, id } = setup(checklist);
     const result = ws.run({ kind: "deleteTask", id });
     expect(ws.snapshot().tasks).toEqual([]);
-    const { remap } = ws.restore(result.undo);
-    expect(ws.snapshot().tasks[0]).toMatchObject({ _id: remap[id], num: 12, checklist });
+    // Workspace: a restored task keeps its id (yoji's Convex gave it a new one).
+    ws.restore(result.undo);
+    expect(ws.snapshot().tasks[0]).toMatchObject({ _id: id, num: 12, checklist });
   });
 
   it.each([null, 20261014, "2026-02-30", "10/14/2026"])(
