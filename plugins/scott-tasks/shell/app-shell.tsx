@@ -13,7 +13,7 @@ import {
 import { loadViewMode, storeViewMode } from "./view-preference.js";
 import { TasksTopbar } from "./topbar.js";
 import { ListView, type ListResume } from "../views/list/index.js";
-import { DetailToasts, useDetailToasts } from "../views/detail/toast.js";
+import { showTaskError } from "../views/detail/toast.js";
 import { BoardView } from "../views/board/index.js";
 import { DetailView } from "../views/detail/index.js";
 import { NewTaskDialog } from "../views/manage/new-task-dialog.js";
@@ -101,7 +101,6 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
   const [pagerRows, setPagerRows] = useState<ListResume["orderedRows"] | null>(null);
   const pagerRowsRef = useRef(pagerRows);
   pagerRowsRef.current = pagerRows;
-  const { toasts, push, dismiss } = useDetailToasts();
   const openListTask = useCallback(
     (taskKey: string, resume: ListResume) => {
       // Retain what the user was browsing across detail-to-detail navigation.
@@ -183,7 +182,9 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
       ref={pageRef}
       data-bb-plugin="scott-tasks"
       data-scott-tasks-page=""
-      className="relative flex h-full min-h-0 bg-background text-foreground"
+      // On a phone, bb Monokai publishes the home indicator's strip as --plugin-page-bottom-inset:
+      // the page runs under it and each scroller pads its own end by it.
+      className="relative flex h-[calc(100%+var(--plugin-page-bottom-inset,0px))] min-h-0 mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] bg-background text-foreground"
     >
       <main className="@container flex min-w-0 flex-1 flex-col">
         <TasksTopbar
@@ -224,7 +225,12 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
               }
             />
           ) : (
-            <RouteOutlet route={route} onOpenTask={openListTask} resume={resume} onError={push} />
+            <RouteOutlet
+              route={route}
+              onOpenTask={openListTask}
+              resume={resume}
+              onError={showTaskError}
+            />
           )}
         </div>
       </main>
@@ -237,7 +243,6 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
         defaultStatus={newTask?.status}
       />
       <NewProjectDialog open={newProjectOpen} onOpenChange={setNewProjectOpen} />
-      <DetailToasts toasts={toasts} onDismiss={dismiss} />
     </div>
   );
 }

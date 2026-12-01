@@ -591,7 +591,7 @@ function FoldersSection() {
 
 export function ManagePanel() {
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4">
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))]">
       <header className="flex flex-col gap-1">
         <h2 className="text-base font-semibold">Manage</h2>
         <p className="text-sm text-muted-foreground">Labels, agent presets, and folders.</p>

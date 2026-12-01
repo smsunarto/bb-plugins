@@ -177,7 +177,10 @@ function RefreshTasksButton() {
         disabled={isRefreshing}
         onClick={refreshTasks}
       >
-        <Icon name="RotateCcw" className={cn("size-3.5", isRefreshing && "animate-spin")} />
+        <Icon
+          name="RotateCcw"
+          className={cn("size-3.5", isRefreshing && "animate-spin motion-reduce:animate-none")}
+        />
       </Button>
     </Hint>
   );
@@ -436,7 +439,7 @@ export function TasksTopbar({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 gap-1 px-2 text-xs max-md:pointer-coarse:absolute max-md:pointer-coarse:bottom-[max(1rem,env(safe-area-inset-bottom))] max-md:pointer-coarse:right-4 max-md:pointer-coarse:z-30 max-md:pointer-coarse:h-12 max-md:pointer-coarse:rounded-full max-md:pointer-coarse:bg-primary max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-sm max-md:pointer-coarse:text-primary-foreground max-md:pointer-coarse:shadow-md"
+                className="h-7 gap-1 px-2 text-xs max-md:pointer-coarse:absolute max-md:pointer-coarse:bottom-[calc(1rem+var(--plugin-page-bottom-inset,0px))] max-md:pointer-coarse:right-4 max-md:pointer-coarse:z-30 max-md:pointer-coarse:h-12 max-md:pointer-coarse:rounded-full max-md:pointer-coarse:bg-primary max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-sm max-md:pointer-coarse:text-primary-foreground max-md:pointer-coarse:shadow-md max-md:pointer-coarse:active:brightness-115"
                 aria-label="New task"
                 aria-keyshortcuts="C"
                 onClick={onNewTask}

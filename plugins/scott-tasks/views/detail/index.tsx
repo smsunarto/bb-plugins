@@ -31,7 +31,7 @@ import { STATUS_LABELS } from "../list/lib.js";
 import { sortTasks } from "../../shared/sort.js";
 import { PropertiesRail, type TaskPropertyUpdate } from "./rail.js";
 import { ThreadsSection } from "./threads.js";
-import { DetailToasts, useDetailToasts } from "./toast.js";
+import { showTaskError } from "./toast.js";
 import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -194,16 +194,13 @@ function TaskDetail({ task }: { task: Task }) {
   const queryClient = useQueryClient();
   const delegationRpc = useRpc<DelegationRpcContract>();
   const navigation = useTasksNavigation();
-  const { toasts, push, dismiss } = useDetailToasts();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const subtasksRef = useRef<HTMLElement>(null);
 
   const [draft, setDraft] = useState<{ taskId: string; markdown: string }>();
   const rpcRef = useRef(rpc);
-  const pushRef = useRef(push);
   useLayoutEffect(() => {
     rpcRef.current = rpc;
-    pushRef.current = push;
   });
   const saverRef = useRef<DescriptionSaver | null>(null);
   saverRef.current ??= createDescriptionSaver({
@@ -214,7 +211,7 @@ function TaskDetail({ task }: { task: Task }) {
       });
       return result.ok ? { ok: true } : { ok: false, errorMessage: result.error.message };
     },
-    onError: (message) => pushRef.current(message),
+    onError: (message) => showTaskError(message),
     delayMs: DESCRIPTION_SAVE_DELAY_MS,
   });
 
@@ -253,7 +250,7 @@ function TaskDetail({ task }: { task: Task }) {
   // Title and property edits draw on the click, the same way the list's do,
   // and roll back with a toast when the write fails.
   const updateTask = (input: TaskPropertyUpdate & { title?: string }) => {
-    editTask(task.id, input).catch((error: unknown) => push(errorMessage(error)));
+    editTask(task.id, input).catch((error: unknown) => showTaskError(errorMessage(error)));
   };
 
   // A move gives the task a new key, so the page follows it there.
@@ -262,13 +259,13 @@ function TaskDetail({ task }: { task: Task }) {
     try {
       const result = await rpc.call("moveTaskToProject", { taskId: task.id, projectId });
       if (!result.ok) {
-        push(result.error.message);
+        showTaskError(result.error.message);
         return;
       }
       await writeServerTask(result.task);
       navigation.go({ kind: "task", taskKey: result.task.key }, { replace: true });
     } catch (error) {
-      push(errorMessage(error));
+      showTaskError(errorMessage(error));
     }
   };
 
@@ -292,7 +289,7 @@ function TaskDetail({ task }: { task: Task }) {
       try {
         await uploadAttachment(file, { kind: "task", taskId: task.id });
       } catch (error) {
-        push(errorMessage(error));
+        showTaskError(errorMessage(error));
       }
     }
     void refreshAttachments();
@@ -307,13 +304,13 @@ function TaskDetail({ task }: { task: Task }) {
         status: "todo",
       });
       if (!result.ok) {
-        push(result.error.message);
+        showTaskError(result.error.message);
         return false;
       }
       await writeServerTask(result.task);
       return true;
     } catch (error) {
-      push(errorMessage(error));
+      showTaskError(errorMessage(error));
       return false;
     }
   };
@@ -325,7 +322,7 @@ function TaskDetail({ task }: { task: Task }) {
   const parentTask = parent.data ?? null;
 
   return (
-    <div className="@container min-h-full bg-background">
+    <div className="@container min-h-full bg-background pb-[var(--plugin-page-bottom-inset,0px)]">
       <article className="grid min-h-full grid-cols-[minmax(0,1fr)] @[45rem]:grid-cols-[minmax(0,1fr)_16rem] @[45rem]:grid-rows-[auto_1fr] @[70rem]:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="mx-auto w-full min-w-0 max-w-[49rem] px-4 pb-4 pt-5 @[45rem]:col-start-1 @[45rem]:row-start-1 @[45rem]:px-8 @[45rem]:pb-7 @[45rem]:pt-12 @[70rem]:px-10">
           {parentTask || subtasks.data?.length ? (
@@ -367,7 +364,7 @@ function TaskDetail({ task }: { task: Task }) {
           presets={presets.data}
           onUpdate={updateTask}
           onMoveToProject={(projectId) => void moveToProject(projectId)}
-          onError={(message) => push(message)}
+          onError={showTaskError}
           className="mx-auto w-full max-w-[55rem] px-4 pb-4 @[45rem]:col-start-2 @[45rem]:row-span-2 @[45rem]:row-start-1 @[45rem]:max-w-none @[45rem]:p-0"
         >
           {(threads.data ?? []).length > 0 ? (
@@ -381,7 +378,7 @@ function TaskDetail({ task }: { task: Task }) {
                   });
                   await queryClient.invalidateQueries({ queryKey: ["taskThreads"] });
                 }}
-                onError={(message) => push(message)}
+                onError={showTaskError}
               />
             </div>
           ) : null}
@@ -433,7 +430,7 @@ function TaskDetail({ task }: { task: Task }) {
               if (!result.ok) throw new Error(result.error.message);
               void refreshAttachments();
             }}
-            onError={(message) => push(message)}
+            onError={showTaskError}
           />
 
           <SubTasksSection
@@ -448,7 +445,6 @@ function TaskDetail({ task }: { task: Task }) {
           </div>
         </div>
       </article>
-      <DetailToasts toasts={toasts} onDismiss={dismiss} />
     </div>
   );
 }
