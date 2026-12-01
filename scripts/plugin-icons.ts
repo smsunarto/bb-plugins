@@ -118,6 +118,13 @@ const customIcons = new Map<
     },
   ],
   [
+    "scott-workspace",
+    {
+      name: "Workspace",
+      body: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18m4-13h4m-4 4h4m-4 4h2"/>',
+    },
+  ],
+  [
     "slopcop",
     {
       name: "SlopCop",

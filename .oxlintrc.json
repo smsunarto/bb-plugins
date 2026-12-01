@@ -226,6 +226,12 @@
         "unicorn/no-useless-spread": "off",
         "eslint/no-unused-vars": "off"
       }
+    },
+    {
+      "files": ["plugins/scott-workspace/src/shared/**", "plugins/scott-workspace/src/renderer/**"],
+      "rules": {
+        "oxc/no-map-spread": "off"
+      }
     }
   ]
 }

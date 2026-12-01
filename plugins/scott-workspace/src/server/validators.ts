@@ -1,0 +1,139 @@
+// Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, convex/validators.ts.
+// Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
+// Changed for bb; PORTING.md says how.
+// The shapes the plugin's RPC accepts, as zod schemas in place of Convex validators. Sessions and their calendar
+// mirror are not part of this plugin, so no op may name one.
+import { z } from "zod";
+
+export const status = z.enum([
+  "backlog",
+  "todo",
+  "progress",
+  "review",
+  "blocked",
+  "done",
+  "canceled",
+]);
+
+export const taskOwner = z.object({
+  id: z.string(),
+  name: z.string(),
+  avatar: z.string().optional(),
+});
+export const checklistItem = z.object({
+  text: z.string(),
+  done: z.boolean(),
+  date: z.string().optional(),
+  status: status.optional(),
+  owner: taskOwner.optional(),
+});
+
+export const taskFields = z.object({
+  num: z.number(),
+  title: z.string(),
+  notes: z.string(),
+  status,
+  priority: z.number(),
+  tags: z.array(z.string()),
+  length: z.number(),
+  day: z.string().optional(),
+  due: z.string().optional(),
+  link: z.string(),
+  checklist: z.array(checklistItem),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  completedAt: z.number().optional(),
+  /** Manual order; tasks without one sort by number. */
+  rank: z.number().optional(),
+  /** The project this task belongs to (a projects id). */
+  project: z.string().optional(),
+  aiDraft: z.literal("claude").optional(),
+  owner: taskOwner.optional(),
+});
+
+export const projectFields = z.object({
+  name: z.string(),
+  color: z.string(),
+  order: z.number(),
+  createdAt: z.number(),
+  icon: z.string().optional(),
+});
+
+export const tagFields = z.object({ name: z.string(), color: z.string(), order: z.number() });
+
+/** The state of one document before an action; `before: null` means the action created it. */
+export const undoEntry = z.union([
+  z.object({ table: z.literal("tasks"), id: z.string(), before: taskFields.nullable() }),
+  z.object({ table: z.literal("projects"), id: z.string(), before: projectFields.nullable() }),
+  z.object({ table: z.literal("tags"), id: z.string(), before: tagFields.nullable() }),
+  z.object({ table: z.literal("counter"), before: z.number(), after: z.number() }),
+]);
+export type UndoEntry = z.infer<typeof undoEntry>;
+
+const newTask = z.object({
+  title: z.string(),
+  status,
+  priority: z.number(),
+  tags: z.array(z.string()),
+  length: z.number(),
+  notes: z.string(),
+  link: z.string(),
+  due: z.string().optional(),
+  project: z.string().optional(),
+  owner: taskOwner.optional(),
+  aiDraft: z.literal("claude").optional(),
+  checklist: z.array(checklistItem).optional(),
+});
+
+/** Plain field edits: title, notes, priority, tags, deadline (null clears it), link, checklist, manual rank. */
+const taskPatch = z.object({
+  title: z.string().optional(),
+  notes: z.string().optional(),
+  priority: z.number().optional(),
+  tags: z.array(z.string()).optional(),
+  due: z.string().nullable().optional(),
+  link: z.string().optional(),
+  checklist: z.array(checklistItem).optional(),
+  rank: z.number().optional(),
+  project: z.string().nullable().optional(),
+  owner: taskOwner.nullable().optional(),
+});
+
+/**
+ * Every op yoji's tasks functions take, minus the session ones. `schedule` takes only a day (time null): a time would
+ * make a calendar session, which this plugin doesn't have.
+ */
+export const op = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("createTask"), task: newTask, day: z.string().optional() }),
+  z.object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch }),
+  z.object({ kind: z.literal("setStatus"), ids: z.array(z.string()), status }),
+  z.object({ kind: z.literal("setPriority"), ids: z.array(z.string()), priority: z.number() }),
+  z.object({ kind: z.literal("setLength"), id: z.string(), length: z.number() }),
+  z.object({
+    kind: z.literal("schedule"),
+    id: z.string(),
+    day: z.string(),
+    time: z.null(),
+    length: z.number().optional(),
+  }),
+  z.object({ kind: z.literal("unschedule"), id: z.string() }),
+  z.object({ kind: z.literal("setDay"), id: z.string(), day: z.string() }),
+  z.object({ kind: z.literal("deleteTask"), id: z.string() }),
+]);
+export type WorkspaceOp = z.infer<typeof op>;
+
+/** The edits a bulk action on picked rows is made of; each has the same fields and rules as its own op. */
+export const batchOp = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch }),
+  z.object({ kind: z.literal("setStatus"), ids: z.array(z.string()), status }),
+  z.object({ kind: z.literal("setPriority"), ids: z.array(z.string()), priority: z.number() }),
+  z.object({
+    kind: z.literal("schedule"),
+    id: z.string(),
+    day: z.string(),
+    time: z.null(),
+    length: z.number().optional(),
+  }),
+  z.object({ kind: z.literal("unschedule"), id: z.string() }),
+  z.object({ kind: z.literal("deleteTask"), id: z.string() }),
+]);
