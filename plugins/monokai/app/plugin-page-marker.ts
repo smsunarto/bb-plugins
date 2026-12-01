@@ -13,17 +13,18 @@ import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
  * `--plugin-page-bottom-inset`, so a page that opts in runs to the screen's
  * edge and one that does not keeps clearing the indicator.
  *
+ * The theme's rules apply only at the compact width, so the script observes
+ * only there; crossing the breakpoint starts or stops it with a page open.
+ *
  * Private contracts: `[data-app-content-shell]`, `[data-testid="plugin-panel-body"]`.
  */
 const BODY = '[data-testid="plugin-panel-body"]';
 const SHELL = "[data-app-content-shell]";
 const ATTRIBUTE = "data-monokai-plugin-page";
+/** The theme's phone media query. */
+const COMPACT = "(max-width: 767px)";
 
-export function mountPluginPageMarker({
-  signal,
-  document: doc = document,
-}: Pick<PluginContentScriptContext, "signal"> & { document?: Document }) {
-  if (signal.aborted) return () => {};
+function observePluginPages(doc: Document): () => void {
   const bodies = new Set<Element>();
   const marked = new Set<Element>();
 
@@ -70,17 +71,43 @@ export function mountPluginPageMarker({
     if (changed) reconcile();
   });
 
-  // One initial query; later work reads only mutation records.
+  // One query when observing starts; later work reads only mutation records.
   for (const body of doc.querySelectorAll(BODY)) bodies.add(body);
   reconcile();
   observer.observe(doc.body, { subtree: true, childList: true });
 
-  const dispose = () => {
+  return () => {
     observer.disconnect();
     for (const shell of marked) shell.removeAttribute(ATTRIBUTE);
     marked.clear();
     bodies.clear();
+  };
+}
+
+export function mountPluginPageMarker({
+  signal,
+  document: doc = document,
+}: Pick<PluginContentScriptContext, "signal"> & { document?: Document }) {
+  const view = doc.defaultView;
+  if (signal.aborted || view === null) return () => {};
+  const media = view.matchMedia(COMPACT);
+  let stop: (() => void) | undefined;
+  const syncViewport = () => {
+    if (media.matches) {
+      stop ??= observePluginPages(doc);
+      return;
+    }
+    stop?.();
+    stop = undefined;
+  };
+
+  syncViewport();
+  media.addEventListener("change", syncViewport);
+  const dispose = () => {
+    media.removeEventListener("change", syncViewport);
     signal.removeEventListener("abort", dispose);
+    stop?.();
+    stop = undefined;
   };
   signal.addEventListener("abort", dispose, { once: true });
   return dispose;
