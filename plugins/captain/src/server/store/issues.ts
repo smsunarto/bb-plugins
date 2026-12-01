@@ -228,6 +228,9 @@ function prepareIssueStatements(db: Database) {
          mirrored_at = CASE WHEN issue_verdicts.value = excluded.value
            AND issue_verdicts.head IS excluded.head THEN issue_verdicts.mirrored_at
            ELSE excluded.mirrored_at END,
+         mirror_abandoned_at = CASE WHEN issue_verdicts.value = excluded.value
+           AND issue_verdicts.head IS excluded.head THEN issue_verdicts.mirror_abandoned_at
+           ELSE NULL END,
          value = excluded.value, head = excluded.head, recorded_at = excluded.recorded_at`,
     ),
     backfillVerdict: db.prepare(
@@ -235,10 +238,12 @@ function prepareIssueStatements(db: Database) {
        ON CONFLICT (task_id, field) DO NOTHING`,
     ),
     unmirrored: db.prepare<[number], IssueVerdictRecord>(
-      "SELECT * FROM issue_verdicts WHERE mirrored_at IS NULL ORDER BY recorded_at LIMIT ?",
+      `SELECT * FROM issue_verdicts WHERE mirrored_at IS NULL AND mirror_abandoned_at IS NULL
+       ORDER BY recorded_at LIMIT ?`,
     ),
     owedVerdict: db.prepare<[string, string], IssueVerdictRecord>(
-      "SELECT * FROM issue_verdicts WHERE task_id = ? AND field = ? AND mirrored_at IS NULL",
+      `SELECT * FROM issue_verdicts WHERE task_id = ? AND field = ?
+       AND mirrored_at IS NULL AND mirror_abandoned_at IS NULL`,
     ),
     oweCarry: db.prepare(
       `INSERT INTO issue_verdicts_carried (task_id, task_key) VALUES (?, ?)
@@ -260,6 +265,11 @@ function prepareIssueStatements(db: Database) {
     markMirrored: db.prepare(
       `UPDATE issue_verdicts SET mirrored_at = ?
        WHERE task_id = ? AND field = ? AND value = ? AND head IS ? AND written_at = ?`,
+    ),
+    markAbandoned: db.prepare(
+      `UPDATE issue_verdicts SET mirror_abandoned_at = ?
+       WHERE task_id = ? AND field = ? AND value = ? AND head IS ? AND written_at = ?
+         AND mirrored_at IS NULL`,
     ),
     verdictsOf: db.prepare<[string], IssueVerdictRecord>(
       `SELECT * FROM issue_verdicts WHERE task_id ${IN_IDS} ORDER BY task_id, field`,
@@ -355,11 +365,11 @@ export function issuesTables(
     backfillVerdict(verdict: IssueVerdict, at: number): void {
       issue.backfillVerdict.run(...verdictValues(verdict, at, true));
     },
-    /** Verdicts the tracker has no copy of yet, oldest first. */
+    /** Verdicts the tracker has no copy of yet and has not refused for good, oldest first. */
     unmirroredVerdicts(limit: number): IssueVerdict[] {
       return issue.unmirrored.all(limit).map(toVerdict);
     },
-    /** The verdict of this task and field while the tracker has no copy of it, else null. */
+    /** The verdict of this task and field while the tracker owes a copy of it, else null. */
     owedVerdict(taskId: string, field: string): IssueVerdict | null {
       const row = issue.owedVerdict.get(taskId, field);
       return row === undefined ? null : toVerdict(row);
@@ -380,6 +390,22 @@ export function issuesTables(
     markVerdictMirrored(verdict: IssueVerdict, at: number): boolean {
       return (
         issue.markMirrored.run(
+          at,
+          verdict.taskId,
+          verdict.field,
+          verdict.value,
+          verdict.head,
+          verdict.writtenAt,
+        ).changes > 0
+      );
+    },
+    /**
+     * The tracker refused this verdict's copy for good, so it is no longer
+     * owed; false when a newer one replaced it meanwhile, which stays owed.
+     */
+    markVerdictMirrorAbandoned(verdict: IssueVerdict, at: number): boolean {
+      return (
+        issue.markAbandoned.run(
           at,
           verdict.taskId,
           verdict.field,
