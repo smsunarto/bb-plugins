@@ -146,7 +146,7 @@ export function hasActiveFilters(filters: ListFilterState): boolean {
 
 function SearchInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return (
-    <div className="relative w-56 min-w-24">
+    <div className="relative min-w-24 flex-1 basis-full @lg:max-w-56 @lg:basis-24">
       <Icon
         name="Search"
         className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground"
@@ -222,7 +222,7 @@ export function ListFilterBar({
       onOpenChange={setShowFilters}
       className="shrink-0 border-b border-border-hairline px-3 @md:px-6"
     >
-      <div className="flex min-h-10 items-center gap-1.5 max-md:pointer-coarse:py-1.5">
+      <div className="flex min-h-10 flex-wrap items-center gap-1.5 max-md:pointer-coarse:py-1.5">
         <SearchInput value={search} onChange={onSearchChange} />
         <CollapsibleTrigger asChild>
           <CompactButton variant="ghost" size="sm" className={COMPACT_TRIGGER_CLASS}>
@@ -249,10 +249,10 @@ export function ListFilterBar({
             Clear
           </CompactButton>
         ) : null}
-        <span className="ml-auto hidden whitespace-nowrap text-2xs tabular-nums text-muted-foreground @md:inline">
+        <span className="ml-auto hidden whitespace-nowrap text-2xs tabular-nums text-muted-foreground @lg:inline">
           {taskCount === undefined ? "" : `${taskCount} ${taskCount === 1 ? "task" : "tasks"}`}
         </span>
-        <div className="@max-md:ml-auto">
+        <div className="@max-lg:ml-auto">
           <SortMenu sort={sort} onChange={onSortChange} />
         </div>
       </div>
