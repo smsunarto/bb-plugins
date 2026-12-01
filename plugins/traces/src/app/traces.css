@@ -531,6 +531,22 @@ body.tr-resizing {
   padding: 8px 16px;
   border-bottom: 1px solid var(--tr-line);
 }
+.tr-source-list {
+  container: trace-sources / inline-size;
+}
+/* Keep names and paths readable before the actions crowd them. The dialog is
+   portalled outside .tr-app, so use its own available width, not the traces pane. */
+@container trace-sources (max-width: 440px) {
+  .tr-source {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+  .tr-source-actions {
+    grid-column: 2;
+    justify-content: space-between;
+  }
+}
 .tr-source-add {
   display: flex;
   flex-wrap: wrap;

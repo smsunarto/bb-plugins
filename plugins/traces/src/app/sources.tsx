@@ -131,14 +131,13 @@ function SourcesForm({
             <Item
               variant="outline"
               size="sm"
-              className="my-3"
+              className="tr-source my-3"
               key={`${root.provider}:${root.path}`}
             >
               <ItemMedia>
                 {/* The 16px box gets a 44px hit area on touch screens. */}
                 <Checkbox
                   id={id}
-                  className="relative pointer-coarse:after:absolute pointer-coarse:after:-inset-3.5"
                   checked={root.enabled}
                   onCheckedChange={(checked) =>
                     setRoots(
@@ -158,7 +157,7 @@ function SourcesForm({
                   <small className="text-xs text-muted-foreground">{current.message}</small>
                 )}
               </ItemContent>
-              <ItemActions>
+              <ItemActions className="tr-source-actions">
                 <Badge variant={state === "missing" || state === "error" ? "warning" : "outline"}>
                   {state ?? "New"}
                 </Badge>
