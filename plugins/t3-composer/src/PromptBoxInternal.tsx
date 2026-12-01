@@ -92,7 +92,6 @@ import {
 } from "./editor/prompt-editor-serialization";
 import { removeEmptyBlockquotes } from "./editor/prompt-editor-blockquote";
 import { MentionMenu, typeaheadAnnouncement, typeaheadOptionId } from "./mentions/MentionMenu";
-import { typeaheadSessionKey, useHeldMentionGroups } from "./mentions/held-mention-results";
 import { inlinePromptMentionTarget, useInlinePromptNames } from "./inline-prompts/useInlinePrompts";
 import { useTypeaheadMenuMaxHeight } from "./useTypeaheadMenuMaxHeight";
 import {
@@ -1181,8 +1180,6 @@ export function PromptBoxInternal({
     );
   }, [activeSuggestions, selectedSuggestionKey]);
   const selectedIndex = Math.max(0, selectedSuggestionIndex);
-  const typeaheadSession = typeaheadSessionKey(activeTrigger);
-  const heldMentionGroups = useHeldMentionGroups(typeaheadSession, mentionSearch);
   const { isUnmatchedMultiwordMention, showTypeaheadMenu, typeaheadMenuState } =
     deriveTypeaheadDisplay({
       composerMenu,
@@ -1193,7 +1190,6 @@ export function PromptBoxInternal({
       attachmentGroup,
       composerMentionGroups,
       mentionGroups,
-      heldMentionGroups,
       mentionStatus: mentionSearch.status,
       mentionRefreshing: mentionSearch.refreshing,
       commandGroups,
@@ -2172,7 +2168,6 @@ export function PromptBoxInternal({
               <MentionMenu
                 state={typeaheadMenuState}
                 selectedIndex={selectedIndex}
-                sessionKey={typeaheadSession}
                 listboxId={typeaheadListboxId}
                 onApply={chooseSuggestion}
                 onDismiss={isPointerCoarse ? dismissComposerMenu : undefined}

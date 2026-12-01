@@ -16,7 +16,6 @@ import { Spinner } from "@bb-plugins/ui/spinner";
 import { TruncateStart } from "@bb-plugins/ui/truncate-start";
 import { cn } from "@/lib/utils";
 import { commandMentionTarget } from "../editor/composer-mentions";
-import { useGrowOnlyHeight } from "../useGrowOnlyHeight";
 import {
   typeaheadSuggestionKey,
   type MenuMentionGroup,
@@ -28,8 +27,6 @@ import {
 interface MentionMenuProps {
   state: TypeaheadMenuState;
   selectedIndex: number;
-  /** The open menu session (`typeaheadSessionKey`); the menu keeps its tallest height within one. */
-  sessionKey?: string | null;
   /** The listbox id the editor names in `aria-controls`; rows take ids from it. */
   listboxId: string;
   onApply: (item: TypeaheadSuggestion) => void;
@@ -507,8 +504,7 @@ export function typeaheadAnnouncement(state: TypeaheadMenuState): string {
   const resultsLength = typeaheadResultsLength(state);
   const inner = state.state;
   const noun = state.trigger === "command" ? "command" : "mention";
-  const held = state.trigger === "mention" && state.state.kind === "results" && state.state.held;
-  if (inner.kind === "loading" || held) return `Searching ${noun}s`;
+  if (inner.kind === "loading") return `Searching ${noun}s`;
   if (inner.kind === "error") return `Failed to load ${noun}s`;
   if (inner.kind !== "results") return "";
   if (resultsLength === 0) return `No ${noun}s found`;
@@ -522,7 +518,7 @@ function MenuBody({
   onApply,
   onDismiss,
   registerItem,
-}: Omit<MentionMenuProps, "sessionKey"> & {
+}: MentionMenuProps & {
   registerItem: (index: number, element: HTMLButtonElement | null) => void;
 }) {
   const command = state.trigger === "command";
@@ -566,8 +562,7 @@ function MenuBody({
       listboxId={listboxId}
       groups={state.state.groups}
       refreshing={state.state.refreshing}
-      // Held rows are an earlier query's: the keyboard cannot pick them, so none is highlighted.
-      selectedIndex={state.state.held ? -1 : selectedIndex}
+      selectedIndex={selectedIndex}
       onApply={onApply}
       registerItem={registerItem}
       onDismiss={onDismiss}
@@ -578,13 +573,10 @@ function MenuBody({
 export function MentionMenu({
   state,
   selectedIndex,
-  sessionKey = null,
   listboxId,
   onApply,
   onDismiss,
 }: MentionMenuProps) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  useGrowOnlyHeight(menuRef, sessionKey);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const registerItem = useCallback((index: number, element: HTMLButtonElement | null) => {
     itemRefs.current[index] = element;
@@ -607,13 +599,14 @@ export function MentionMenu({
   }, [resultsLength, selectedIndex]);
 
   return (
-    <div
-      ref={menuRef}
-      className="@container/mention-menu flex max-h-(--promptbox-typeahead-max-height) flex-col overflow-hidden rounded-md border border-border bg-popover text-popover-foreground"
-    >
+    <div className="@container/mention-menu flex max-h-(--promptbox-typeahead-max-height) flex-col overflow-hidden rounded-md border border-border bg-popover text-popover-foreground">
       <div
-        // 44px touch rows need more room than the 192px desktop list; the outer max height still bounds it.
-        className="max-h-48 min-h-0 overflow-y-auto pointer-coarse:max-h-80"
+        data-t3-typeahead-list=""
+        // One size from the first state shown to the last: the menu opens above the composer, so
+        // any change in its height moved its top edge and every row. The list's own maximum,
+        // 192px of rows on desktop and 320px of 44px touch rows, is the size; a short composer
+        // still caps it through the outer max height, and fewer rows leave space below them.
+        className="h-48 min-h-0 overflow-y-auto pointer-coarse:h-80"
         onScroll={(event) => {
           scrolledRef.current = event.currentTarget.scrollTop > 0;
         }}
