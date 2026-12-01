@@ -794,6 +794,34 @@ describe("tasks app shell", () => {
       expect(page.queryByText("No projects yet")).toBeNull();
     });
 
+    // Presets drew a read after the projects above them (BBP-246).
+    it("paints last-known presets with the projects", () => {
+      const preset = {
+        id: "01HZZZZZZZZZZZZZZZZZZZZZP9",
+        name: "Claude fixer",
+        providerId: "claude-code",
+        modelId: "claude-sonnet-5-5",
+        reasoningLevel: "medium",
+        serviceTier: null,
+        permissionMode: "auto",
+        environmentKind: "project-default",
+        baseBranch: null,
+        machineId: null,
+        instructions: "",
+        builtin: false,
+        createdAt: "2026-07-15T00:00:00.000Z",
+      };
+      window.localStorage.setItem(projectsKey, JSON.stringify([project]));
+      window.localStorage.setItem(foldersKey, JSON.stringify([folder]));
+      window.localStorage.setItem(summaryKey, JSON.stringify([summary]));
+      window.localStorage.setItem(querySnapshotStorageKey("presets"), JSON.stringify([preset]));
+      const pending = () => new Promise(() => {});
+      const rpc = seededRpc({ listProjects: pending, listPresets: pending });
+      const panel = renderSlot(navigationRegistration, { subPath: "" }, { rpc });
+      expect(panel.getByText(project.name)).toBeTruthy();
+      expect(panel.getByText(preset.name)).toBeTruthy();
+    });
+
     it("ignores a malformed snapshot and loads normally", async () => {
       window.localStorage.setItem(projectsKey, "{not json");
       window.localStorage.setItem(summaryKey, JSON.stringify([{ projectId: 1 }]));

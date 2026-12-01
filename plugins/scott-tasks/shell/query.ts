@@ -112,6 +112,11 @@ export const sidebarSummaryQuery = queryOptions({
 export const presetsQuery = queryOptions({
   queryKey: tasksKeys.presets,
   queryFn: async () => (await tasksRpc().call("listPresets")).presets,
+  // The sidebar lists presets under the projects; painting both from the last-known value keeps
+  // the presets section from arriving a read later than the projects above it.
+  ...snapshot("presets", () =>
+    readQuerySnapshot("presets", tasksRpcContract.listPresets.output.shape.presets),
+  ),
 });
 
 /** Every project's labels: one read serves the list, board, detail, and dialogs. */
