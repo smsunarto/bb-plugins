@@ -16,7 +16,7 @@
 // made in another window.
 import { useSyncExternalStore } from "react";
 import { noteBases, restoreNote, type NoteDraft } from "../../shared/noteDrafts";
-import { errorText, getConn, getModel, onServerReached, run } from "./data";
+import { errorText, getConn, getModel, onServerReached, refresh, run } from "./data";
 
 export type Field = "title" | "notes";
 
@@ -161,8 +161,12 @@ export function discard(id: string, field: Field): void {
   if (drafts.delete(k)) changed(k);
 }
 
-/** Keeps a conflicting draft over what the task holds now, and sends it. */
-export function keepMine(id: string, field: Field): void {
+/**
+ * Keeps a conflicting draft over what the task holds now, and sends it. Reads first, so "now" is the other window's
+ * save rather than what this page held when the server refused; until a read lands, the server refuses again.
+ */
+export async function keepMine(id: string, field: Field): Promise<void> {
+  await refresh();
   const k = key(id, field);
   const d = drafts.get(k),
     now = held(id, field);
@@ -228,7 +232,9 @@ async function send(k: string): Promise<void> {
     if (now && now.notes === value && !timers.has(k)) drafts.delete(k);
   } catch (e) {
     const now = drafts.get(k);
-    // Another window saved first: keep the draft and ask, as decide() does when this page already knows.
+    // Another window saved first: keep the draft and ask, as decide() does when this page already knows, and read the
+    // other save so Use theirs shows it and Keep mine replaces it.
+    if (isConflict(e)) void refresh();
     if (now)
       drafts.set(
         k,

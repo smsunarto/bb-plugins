@@ -3,14 +3,17 @@
 // asked about.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { run, reached, tasks } = vi.hoisted(() => ({
+const { run, refresh, reached, tasks } = vi.hoisted(() => ({
   run: vi.fn<(op: { id: string; patch: Record<string, string> }) => Promise<unknown>>(),
+  /** A read of the server; a test makes it bring in another window's save. */
+  refresh: vi.fn<() => Promise<void>>(),
   reached: [] as (() => void)[],
   /** What the page's model holds: the task's title and notes, as another window may change them. */
   tasks: new Map<string, { title: string; notes: string }>(),
 }));
 vi.mock("./data", () => ({
   run,
+  refresh,
   errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   onServerReached: (fn: () => void) => reached.push(fn),
   getConn: () => ({ ready: true, error: null }),
@@ -50,6 +53,7 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 beforeEach(async () => {
   vi.useFakeTimers();
   run.mockReset();
+  refresh.mockReset().mockResolvedValue(undefined);
   stored.clear();
   reached.length = 0;
   tasks.clear();
@@ -198,7 +202,7 @@ describe("a draft found when the task opens again", () => {
     saver.retry();
     await settle();
     expect(run.mock.calls.length).toBe(before);
-    saver.keepMine("t1", "notes");
+    await saver.keepMine("t1", "notes");
     await settle();
     expect(sent().at(-1)).toBe("Mine");
     expect(saver.draftOf("t1", "notes")).toBeUndefined();
@@ -269,12 +273,28 @@ describe("a save from another window while this field is focused", () => {
     expect(saver.draftOf("t1", "notes")?.conflict).toBe(true);
   });
 
+  it("reads the other save on a conflict refusal, so Keep mine replaces it", async () => {
+    holds("", "base"); // B's save hasn't reached this page yet
+    run.mockRejectedValueOnce(Object.assign(new Error("changed"), { code: "conflict" }));
+    refresh.mockImplementation(async () => holds("", "B's text"));
+    saver.edit("t1", "notes", "base-local", "base");
+    await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
+    expect(refresh).toHaveBeenCalled();
+    run.mockResolvedValue({});
+    await saver.keepMine("t1", "notes");
+    await settle();
+    expect(run.mock.calls[1]![0]).toMatchObject({
+      patch: { notes: "base-local" },
+      from: { notes: expect.arrayContaining(["B's text"]) },
+    });
+  });
+
   it("Keep mine sends over the other save once asked", async () => {
     holds("", "B's text");
     run.mockResolvedValue({});
     saver.edit("t1", "notes", "base-local", "base");
     await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
-    saver.keepMine("t1", "notes");
+    await saver.keepMine("t1", "notes");
     await settle();
     expect(run.mock.calls[0]![0]).toMatchObject({
       patch: { notes: "base-local" },

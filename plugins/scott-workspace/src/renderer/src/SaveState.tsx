@@ -28,7 +28,7 @@ export function SaveState({
       </span>
       {d.conflict ? (
         <>
-          <button type="button" className="btn" onClick={() => keepMine(id, field)}>
+          <button type="button" className="btn" onClick={() => void keepMine(id, field)}>
             {t("tasks.save.keepMine")}
           </button>
           <button
