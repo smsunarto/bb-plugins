@@ -67,7 +67,7 @@ export const Notes = memo(function Notes({
   // Leaving the task (or the page) sends what's still waiting for a pause; a draft left from before is sent, dropped or
   // asked about.
   useEffect(() => {
-    reopen(id, "notes", current.current);
+    reopen(id, "notes");
     return () => flush(id, "notes");
   }, [id]);
   // A description changed elsewhere shows here, unless this page holds a draft of its own.
@@ -79,7 +79,7 @@ export const Notes = memo(function Notes({
   useEffect(() => {
     if (editor && !editor.isFocused && !hasDraft) show();
   }, [editor, notes, hasDraft, show]);
-  const state = <SaveState id={id} field="notes" current={notes} onTheirs={show} />;
+  const state = <SaveState id={id} field="notes" onTheirs={show} />;
   if (!editor)
     return (
       <div className="docs-prose tp-notes" aria-label={t("tasks.detail.description")}>

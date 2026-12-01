@@ -8,14 +8,11 @@ import { discard, keepMine, retryField, useDraft, type Field } from "./saver";
 export function SaveState({
   id,
   field,
-  current,
   onTheirs,
 }: {
   id: string;
   field: Field;
-  /** What the task holds now, which Keep mine writes over. */
-  current: string;
-  /** Called after Use theirs drops the draft, so the field can show `current`. */
+  /** Called after Use theirs drops the draft, so the field can show what the task holds. */
   onTheirs?: () => void;
 }): ReactElement | null {
   const t = useT();
@@ -31,7 +28,7 @@ export function SaveState({
       </span>
       {d.conflict ? (
         <>
-          <button type="button" className="btn" onClick={() => keepMine(id, field, current)}>
+          <button type="button" className="btn" onClick={() => keepMine(id, field)}>
             {t("tasks.save.keepMine")}
           </button>
           <button

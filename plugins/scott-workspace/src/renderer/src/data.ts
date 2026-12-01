@@ -90,12 +90,15 @@ function rebuild(): void {
   emit();
 }
 
-/** Called when a read succeeds after one failed: the server is reachable again. */
-const reconnected = new Set<() => void>();
-/** Runs `fn` each time the server is reachable again after a failed read; returns a function that stops it. */
-export function onReconnected(fn: () => void): () => void {
-  reconnected.add(fn);
-  return () => void reconnected.delete(fn);
+/** Called after each read that reached the server. */
+const reached = new Set<() => void>();
+/**
+ * Runs `fn` after each read that reaches the server, as the first one after an outage does (a realtime reconnect or the
+ * page coming back reads again); returns a function that stops it.
+ */
+export function onServerReached(fn: () => void): () => void {
+  reached.add(fn);
+  return () => void reached.delete(fn);
 }
 
 let fetching: Promise<void> | null = null;
@@ -138,10 +141,9 @@ async function load(c: Client): Promise<void> {
     snap ??= await c.snapshot();
     if (c !== client) return;
     if (!confirmed || snap.revision >= confirmed.revision) confirmed = snap;
-    const back = conn.error !== null;
     conn = { ready: true, error: null };
     rebuild();
-    if (back) for (const fn of reconnected) fn();
+    for (const fn of reached) fn();
   } catch (e) {
     conn = { ready: conn.ready, error: errorText(e) };
     emit();

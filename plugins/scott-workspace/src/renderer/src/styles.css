@@ -2674,7 +2674,7 @@
   }
   [data-bb-plugin="scott-workspace"] .bulk .cnt {
     position: sticky;
-    left: calc(var(--spacing) * -1.25);
+    left: 0;
     z-index: 1;
     align-self: stretch;
     display: flex;
@@ -2683,7 +2683,7 @@
   }
   [data-bb-plugin="scott-workspace"] .bulk .bx {
     position: sticky;
-    right: calc(var(--spacing) * -1.25);
+    right: 0;
     z-index: 1;
     background: var(--popover);
   }
@@ -2712,7 +2712,8 @@
   [data-bb-plugin="scott-workspace"] .gh .hide {
     margin-left: auto;
   }
-  [data-bb-plugin="scott-workspace"] .bulk button {
+  [data-bb-plugin="scott-workspace"] .bulk button,
+  [data-bb-plugin="scott-workspace"] .save-state .btn {
     min-height: 44px;
     min-width: 44px;
     justify-content: center;

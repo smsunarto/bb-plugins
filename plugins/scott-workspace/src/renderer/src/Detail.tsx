@@ -169,10 +169,8 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
   // The saver keeps what was typed until the server confirms it, so a failed save leaves the text and says so.
   const typed = useDraft(id, "title", (d) => d?.notes);
   const [title, setTitle, titleRef] = useLiveText(id, typed ?? task.title);
-  const current = useRef(task.title);
-  current.current = task.title;
   useEffect(() => {
-    reopen(id, "title", current.current);
+    reopen(id, "title");
     return () => flushDraft(id, "title");
   }, [id]);
   useLayoutEffect(() => {
@@ -200,7 +198,7 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
           else e.currentTarget.blur();
         }}
       />
-      <SaveState id={id} field="title" current={task.title} onTheirs={() => setTitle(task.title)} />
+      <SaveState id={id} field="title" onTheirs={() => setTitle(task.title)} />
     </>
   );
 }
