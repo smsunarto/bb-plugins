@@ -80,9 +80,11 @@ export interface PaneBox {
 
 /** A one-finger drag on the fitted picture, which the viewer turns into paging or closing. */
 export interface SwipeHandlers {
+  /** A finger landed on the fitted picture: stop a settle where it is drawn. True when the picture was moving, so the finger now holds it. */
+  readonly hold: () => boolean;
   /** The finger has moved past the tap slop, mostly along `axis`. */
   readonly start: (axis: "x" | "y") => void;
-  /** Where it is now, from where `start` was called. */
+  /** Where it is now, from the edge of the slop the drag left from. */
   readonly move: (dx: number, dy: number) => void;
   /** Lifted at `velocity` (px/s), or null when the drag was cancelled (a second finger, the browser taking it over). */
   readonly end: (velocity: Point | null) => void;
@@ -120,7 +122,16 @@ const COAST_RESPONSE = 0.5;
 type Gesture =
   | { readonly kind: "pinch"; readonly ids: readonly [number, number]; readonly from: readonly [Point, Point]; readonly start: View; readonly box: PaneBox }
   | { readonly kind: "pan"; readonly id: number; last: Point; samples: Sample[]; readonly box: PaneBox }
-  | { readonly kind: "press"; readonly id: number; readonly start: Point; swipe: { readonly from: Point; samples: Sample[] } | null };
+  | {
+      readonly kind: "press";
+      readonly id: number;
+      readonly start: Point;
+      /** When the finger landed, so a swipe's velocity counts its first stretch. */
+      readonly at: number;
+      /** It landed on a settling picture and holds it. */
+      held: boolean;
+      swipe: { readonly from: Point; samples: Sample[] } | null;
+    };
 type Press = Extract<Gesture, { kind: "press" }>;
 
 /** Safari's trackpad pinch on macOS: no ctrl+wheel, a scale on gesture events instead. */
@@ -128,6 +139,11 @@ interface GestureEvent extends UIEvent {
   readonly scale: number;
   readonly clientX: number;
   readonly clientY: number;
+}
+
+/** Overscroll this small is rounding left by the edge clamp, not a pull past the edge. */
+function pastEdge(overscroll: number): boolean {
+  return Math.abs(overscroll) >= 0.5;
 }
 
 /** A control in the pane, such as the zoom bar's buttons: a press on it is meant for it, not a catch of the picture. */
@@ -140,9 +156,14 @@ function followSwipe(swipe: SwipeHandlers | undefined, current: Press, finger: P
   if (swipe === undefined) return;
   if (current.swipe === null) {
     if (travel < TAP_SLOP_PX) return;
-    // Past the slop the drag commits to an axis and follows from here, so the picture doesn't jump by the slop.
-    current.swipe = { from: finger, samples: [] };
-    swipe.start(Math.abs(finger.x - current.start.x) > Math.abs(finger.y - current.start.y) ? "x" : "y");
+    // Past the slop the drag commits to an axis. It follows from the slop's edge, so the picture
+    // doesn't jump by the slop at the start, and one long move still carries all of its travel
+    // but the slop; the landing counts as the first velocity sample.
+    const dx = finger.x - current.start.x;
+    const dy = finger.y - current.start.y;
+    const reach = Math.min(1, TAP_SLOP_PX / (Math.hypot(dx, dy) || 1));
+    current.swipe = { from: { x: current.start.x + dx * reach, y: current.start.y + dy * reach }, samples: [{ ...current.start, t: current.at }] };
+    swipe.start(Math.abs(dx) > Math.abs(dy) ? "x" : "y");
   }
   if (event.cancelable) event.preventDefault();
   current.swipe.samples = addSample(current.swipe.samples, { x: finger.x, y: finger.y, t: event.timeStamp });
@@ -210,7 +231,7 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
       const placed = placeImage(view.current, pane, content);
       const from = { x: placed.x + over.current.x, y: placed.y + over.current.y };
       // An axis pulled past its edge goes back to it; the other coasts on.
-      const rest = panBy(view.current, over.current.x === 0 ? project(velocity.x) : 0, over.current.y === 0 ? project(velocity.y) : 0, pane, content);
+      const rest = panBy(view.current, pastEdge(over.current.x) ? 0 : project(velocity.x), pastEdge(over.current.y) ? 0 : project(velocity.y), pane, content);
       const to = placeImage(rest, pane, content);
       const still = (axis: "x" | "y") => Math.abs(to[axis] - from[axis]) < 0.5 && Math.abs(velocity[axis]) < 20;
       // Holding still, nothing coasts: the picture stays where it was let go, back inside its edges.
@@ -292,7 +313,7 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
 
     const begin = (list: readonly { id: number; x: number; y: number }[], at: number) => {
       // A second finger ends a swipe where it is: the viewer puts the picture back.
-      if (gesture?.kind === "press" && gesture.swipe !== null) latest.current.swipe?.end(null);
+      if (gesture?.kind === "press" && (gesture.swipe !== null || gesture.held)) latest.current.swipe?.end(null);
       const box = latest.current.measure();
       if (box === null || list.length === 0) {
         gesture = null;
@@ -305,7 +326,8 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
         const finger = list[0]!;
         gesture = { kind: "pan", id: finger.id, last: finger, samples: [{ x: finger.x, y: finger.y, t: at }], box };
       } else {
-        gesture = { kind: "press", id: list[0]!.id, start: list[0]!, swipe: null };
+        const finger = list[0]!;
+        gesture = { kind: "press", id: finger.id, start: { x: finger.x, y: finger.y }, at, held: false, swipe: null };
       }
     };
 
@@ -325,6 +347,12 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
       // Two fingers are ours: no page zoom, no scroll under them.
       if (list.length >= 2 && event.cancelable) event.preventDefault();
       begin(list, event.timeStamp);
+      // A finger on a settling picture stops it under the finger at once, not after the slop.
+      if (gesture?.kind === "press" && !onControl(event.target) && latest.current.swipe?.hold() === true) {
+        gesture.held = true;
+        swallowClick = true;
+        lastTap = null;
+      }
     };
 
     const onTouchMove = (event: TouchEvent) => {
@@ -354,22 +382,48 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
       followSwipe(latest.current.swipe, current, finger, event, travel);
     };
 
-    /** Lets go of a drag: a swipe hands its velocity to the viewer, a pan or pinch coasts. True for a swipe, which is done with. */
+    /**
+     * Lets go of a drag: a swipe hands its velocity to the viewer, a pan or pinch coasts. The
+     * lift's own position counts, so a drag delivered in one move still lands where it ended.
+     * True for a swipe or a held picture, which is done with.
+     */
     const release = (current: Gesture, event: TouchEvent): boolean => {
       const lifted = event.type === "touchend";
-      if (current.kind === "press") {
-        if (current.swipe === null) {
-          // A pinch back to fit ends as a press: anything still pulled past an edge goes back.
-          const box = latest.current.measure();
-          if (box !== null && (over.current.x !== 0 || over.current.y !== 0)) coast(box, { x: 0, y: 0 });
-          return false;
-        }
+      const touch = [...event.changedTouches].find((candidate) => current.kind !== "pinch" && candidate.identifier === current.id);
+      const end = touch === undefined ? null : { x: touch.clientX, y: touch.clientY, t: event.timeStamp };
+      if (current.kind === "pan") {
+        if (lifted && end !== null) current.samples = addSample(current.samples, end);
+        coast(current.box, lifted ? releaseVelocity(current.samples, event.timeStamp) : { x: 0, y: 0 });
+        return false;
+      }
+      if (current.kind === "pinch") {
+        coast(current.box, { x: 0, y: 0 });
+        return false;
+      }
+      return releasePress(current, lifted ? end : null, event.timeStamp);
+    };
+
+    /** A press lifted (at `end`) or cancelled (null). */
+    const releasePress = (current: Press, end: Sample | null, at: number): boolean => {
+      const swipe = latest.current.swipe;
+      if (current.swipe !== null) {
         swallowClick = true;
         lastTap = null;
-        latest.current.swipe?.end(lifted ? releaseVelocity(current.swipe.samples, event.timeStamp) : null);
+        if (end !== null) {
+          current.swipe.samples = addSample(current.swipe.samples, end);
+          swipe?.move(end.x - current.swipe.from.x, end.y - current.swipe.from.y);
+        }
+        swipe?.end(end === null ? null : releaseVelocity(current.swipe.samples, at));
         return true;
       }
-      coast(current.box, current.kind === "pan" && lifted ? releaseVelocity(current.samples, event.timeStamp) : { x: 0, y: 0 });
+      if (current.held) {
+        // Held still and let go: it settles from where the finger stopped it.
+        swipe?.end(end === null ? null : { x: 0, y: 0 });
+        return true;
+      }
+      // A pinch back to fit ends as a press: anything still pulled past an edge goes back.
+      const box = latest.current.measure();
+      if (box !== null && (pastEdge(over.current.x) || pastEdge(over.current.y))) coast(box, { x: 0, y: 0 });
       return false;
     };
 
@@ -927,7 +981,8 @@ function usePictureSwipe({
       );
     };
     const page = (by: 1 | -1) => {
-      // The new picture mounts at rest, in a new track, where its neighbour was drawn: only the state resets.
+      // The next picture mounts in a new track (the pane is keyed by its place), at rest where its
+      // neighbour was drawn. Only the state resets here, so the old track never flashes back.
       at.stop = null;
       at.offset = { x: 0, y: 0 };
       root.current?.style.removeProperty("--genui-dismiss");
@@ -935,6 +990,12 @@ function usePictureSwipe({
     };
 
     const swipe: SwipeHandlers = {
+      hold: () => {
+        if (at.stop === null) return false;
+        // Stopped where it is drawn: a drag carries on from here, a lift settles from here.
+        stopSettle();
+        return true;
+      },
       start: (axis) => {
         const moving = at.stop !== null || at.offset.x !== 0 || at.offset.y !== 0;
         stopSettle();
@@ -1130,7 +1191,8 @@ export function ImageViewer({
     >
       <div className="relative flex min-h-0 flex-1">
         <ZoomPane
-          key={item.url}
+          // By place as well as picture: paging between two entries of the same picture still mounts a fresh pane.
+          key={`${index} ${item.url}`}
           content={size}
           tone="photo"
           onBackdropTap={onClose}
@@ -1171,24 +1233,30 @@ export function ImageViewer({
 /**
  * A component's pictures in the viewer. `open(index, opener)` shows one;
  * closing gives focus back to the opener, then calls `onClose`. The picture
- * shown is kept by URL, so pictures that finish loading meanwhile don't
- * move it.
+ * shown is kept by URL and place, so pictures that finish loading meanwhile
+ * don't move it, and repeats of one picture are still separate pages.
  */
 export function useViewer(items: readonly Viewable[], onClose?: () => void): { readonly open: (index: number, opener: HTMLElement | null) => void; readonly viewer: ReactNode } {
-  const [shown, setShown] = useState<string | null>(null);
+  // The picture and where it was: its place decides between entries of the same picture, its URL
+  // finds it again when pictures before it arrive or leave.
+  const [shown, setShown] = useState<{ readonly url: string; readonly at: number } | null>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const index = shown === null ? -1 : items.findIndex((item) => item.url === shown);
+  const index = shown === null ? -1 : items[shown.at]?.url === shown.url ? shown.at : items.findIndex((item) => item.url === shown.url);
+  const show = (at: number) => {
+    const item = items[at];
+    setShown(item === undefined ? null : { url: item.url, at });
+  };
   return {
     open: (at, from) => {
       opener.current = from;
-      setShown(items[at]?.url ?? null);
+      show(at);
     },
     viewer:
       index === -1 ? null : (
         <ImageViewer
           items={items}
           index={index}
-          onIndex={(next) => setShown(items[next]!.url)}
+          onIndex={show}
           onClose={() => {
             // Gone first: while it is open, the viewer keeps focus inside itself.
             flushSync(() => setShown(null));

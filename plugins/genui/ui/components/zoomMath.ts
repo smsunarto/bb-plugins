@@ -199,9 +199,11 @@ export function dragView(view: View, over: Overscroll, dx: number, dy: number, p
   const before = placeImage(view, pane, image);
   const next = panBy(view, x.rest, y.rest, pane, image);
   const after = placeImage(next, pane, image);
+  // What the edge clamp's rounding leaves (1e-14 px) is no pull past the edge.
+  const tidy = (overscroll: number) => (Math.abs(overscroll) < 1e-6 ? 0 : overscroll);
   return {
     view: next,
-    over: { x: x.overscroll + x.rest - (after.x - before.x), y: y.overscroll + y.rest - (after.y - before.y) },
+    over: { x: tidy(x.overscroll + x.rest - (after.x - before.x)), y: tidy(y.overscroll + y.rest - (after.y - before.y)) },
   };
 }
 

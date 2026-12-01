@@ -191,6 +191,15 @@ describe("dragView", () => {
     expect(drawn.x).toBeLessThan(60);
   });
 
+  it("leaves no overscroll from the clamp's rounding inside the edges", () => {
+    const phone = { width: 390, height: 700 };
+    const wide = { width: 1200, height: 800 };
+    let moved = { view: { zoom: 2.5, cx: 0.5, cy: 0.5 } as View, over: NO_OVERSCROLL };
+    for (let step = 0; step < 5; step++) moved = dragView(moved.view, moved.over, 20, 0, phone, wide);
+    expect(moved.over).toEqual({ x: 0, y: 0 });
+    expect(placeImage(moved.view, phone, wide).x).toBeCloseTo(-192.5, 6);
+  });
+
   it("pays the overscroll off first when the drag comes back", () => {
     const pulled = dragView(zoomed, NO_OVERSCROLL, 260, 0, pane, image);
     const back = dragView(pulled.view, pulled.over, -40, 0, pane, image);
