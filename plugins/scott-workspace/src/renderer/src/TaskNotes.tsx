@@ -13,6 +13,7 @@ import { TaskItem } from "@tiptap/extension-task-item";
 import { notesDocument, storedNotes } from "../../shared/documentContent";
 import { run } from "./data";
 import { useT } from "../../shared/i18n/react";
+import "./Prose.css";
 
 /** The description, saving into the task's notes. It takes only the notes, so an edit to the title doesn't redraw it. */
 export const Notes = memo(function Notes({

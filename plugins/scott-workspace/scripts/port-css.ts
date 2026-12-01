@@ -6,7 +6,8 @@
 // It fails, writing nothing, when a raw colour survives, a selector would match from the universal bucket, or a
 // replacement below no longer finds its text in yoji's source. It then lists the classes the views use that no rule
 // styles, and the rules left for classes no view uses, so a cut feature's CSS can be dropped here.
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse, type ChildNode, type Container, type Declaration, type Rule } from "postcss";
@@ -16,7 +17,7 @@ const plugin = fileURLToPath(new URL("..", import.meta.url));
 const renderer = join(plugin, "src/renderer/src");
 
 /** yoji's stylesheets and, for styles.css, the line ranges that hold task, list, board, page and overlay rules. */
-const SOURCES: { file: string; keep?: [number, number][] }[] = [
+const SOURCES: { file: string; to?: string; keep?: [number, number][] }[] = [
   {
     file: "styles.css",
     keep: [
@@ -34,6 +35,16 @@ const SOURCES: { file: string; keep?: [number, number][] }[] = [
   { file: "subtasks.css" },
   { file: "TaskPage.css" },
   { file: "layers/QuickAdd.css" },
+  // The description's prose: yoji's document typography, without the Docs page chrome (Docs is the next phase).
+  {
+    file: "Documents.css",
+    to: "Prose.css",
+    keep: [
+      [75, 111],
+      [156, 157],
+      [270, 273],
+    ],
+  },
 ];
 
 /**
@@ -107,6 +118,34 @@ const REWRITES: [string | RegExp, string][] = [
     ".docs-prose.tp-notes>*+*",
     ".docs-prose.tp-notes>:is(p,ul,ol,h1,h2,h3,blockquote,pre,hr):not(:first-child)",
   ],
+  [
+    ".docs-prose>*+*{",
+    ".docs-prose>:is(p,ul,ol,h1,h2,h3,h4,h5,h6,blockquote,pre,hr):not(:first-child){",
+  ],
+  [
+    ".docs-prose>:first-child{",
+    ".docs-prose>:is(p,ul,ol,h1,h2,h3,h4,h5,h6,blockquote,pre,hr):first-child{",
+  ],
+  [".docs-prose :is(h1,h2,h3)+*{", ".docs-prose :is(h1,h2,h3)+:is(p,ul,ol,blockquote,pre){"],
+  [".docs-prose li>*+*{", ".docs-prose li>:is(p,ul,ol):not(:first-child){"],
+  [".docs-prose td>*+*,.docs-prose th>*+*{", ".docs-prose td>p+p,.docs-prose th>p+p{"],
+  // yoji's body is unselectable; the description is text to select and edit.
+  [
+    "overflow-wrap:anywhere;letter-spacing:-.005em}",
+    "overflow-wrap:anywhere;letter-spacing:-.005em;user-select:text}",
+  ],
+  // yoji leaves list markers to the browser; bb's Tailwind preflight removes them.
+  [
+    ".docs-prose ul,.docs-prose ol{padding-left:22px}",
+    ".docs-prose ul,.docs-prose ol{padding-left:22px}.docs-prose ul{list-style:disc}.docs-prose ol{list-style:decimal}",
+  ],
+  ["color-mix(in oklab,var(--text) 86%,var(--bg))", "var(--text)"],
+  // A checklist box is the native one in bb's colour: yoji drew a white tick, unreadable on bb's light primary.
+  [
+    "appearance:none;display:inline-block;vertical-align:middle;width:15px;height:15px;margin:0;border:1px solid var(--text-3);border-radius:4px;cursor:pointer}",
+    "display:inline-block;vertical-align:middle;width:15px;height:15px;margin:0;accent-color:var(--acc-fill);cursor:pointer}",
+  ],
+  [/\.docs-prose ul\[data-type=taskList\] li>label input:(?:checked|hover)\{[^}]*\}\n?/g, ""],
   ["color-mix(in oklab,currentColor 25%,transparent)", "var(--border)"],
   ["color-mix(in oklab,var(--c) 60%,var(--text-3))", "var(--c)"],
   ["color-mix(in oklab,var(--c) 25%,transparent)", "var(--state-hover)"],
@@ -288,8 +327,9 @@ const RAW =
 function port(yoji: string): Map<string, string> {
   const out = new Map<string, string>();
   const unused = new Set(REWRITES.map(([from]) => from));
-  for (const { file, keep } of SOURCES) {
+  for (const { file, to, keep } of SOURCES) {
     const lines = readFileSync(join(yoji, "src/renderer/src", file), "utf8").split("\n");
+    const name = to ?? file;
     let text = keep
       ? keep.map(([a, b]) => lines.slice(a - 1, b).join("\n")).join("\n")
       : lines.join("\n");
@@ -300,7 +340,7 @@ function port(yoji: string): Map<string, string> {
     }
     const root = parse(text);
     transform(root, file);
-    out.set(file, root.toString());
+    out.set(name, root.toString());
   }
   for (const [file, css] of out) {
     const root = parse(css);
@@ -363,10 +403,19 @@ if (import.meta.main) {
     process.exit(1);
   }
   const dropped = dropUnused(css);
+  const written: string[] = [];
   for (const [file, text] of css) {
     const to = join(renderer, file);
     writeFileSync(to, text);
+    written.push(to);
     console.log(`wrote ${relative(plugin, to)} (${text.length} bytes)`);
   }
+  // The repo pins its formatter; a worktree without node_modules uses the main checkout's.
+  const oxfmt = [
+    join(plugin, "../../node_modules/.bin/oxfmt"),
+    join(process.env.HOME ?? "", "git/bb-plugins/node_modules/.bin/oxfmt"),
+  ].find(existsSync);
+  if (!oxfmt) throw new Error("pinned oxfmt not found: run bun install at the repo root");
+  execFileSync(oxfmt, written, { stdio: "inherit" });
   if (dropped.length) console.log(`dropped rules for classes no view uses: ${dropped.join(" ")}`);
 }
