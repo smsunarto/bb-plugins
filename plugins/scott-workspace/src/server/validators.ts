@@ -78,7 +78,6 @@ const newTask = z.object({
   length: z.number(),
   notes: z.string(),
   link: z.string(),
-  due: z.string().optional(),
   project: z.string().optional(),
   owner: taskOwner.optional(),
   aiDraft: z.literal("claude").optional(),
@@ -104,7 +103,13 @@ const taskPatch = z.object({
  * make a calendar session, which this plugin doesn't have.
  */
 export const op = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("createTask"), task: newTask, day: z.string().optional() }),
+  z.object({
+    kind: z.literal("createTask"),
+    task: newTask,
+    day: z.string().optional(),
+    /** Workspace has no calendar: a new task with a time is refused rather than quietly given its day. */
+    time: z.undefined().optional(),
+  }),
   z.object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch }),
   z.object({ kind: z.literal("setStatus"), ids: z.array(z.string()), status }),
   z.object({ kind: z.literal("setPriority"), ids: z.array(z.string()), priority: z.number() }),

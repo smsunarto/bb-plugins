@@ -14,7 +14,8 @@ const AREAS = ["tasks.ts", "shell.ts", "settings.ts"];
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const path = join(dir, e.name);
-    if (e.isDirectory()) return path === join(plugin, "src/shared/i18n/locales") ? [] : sources(path);
+    if (e.isDirectory())
+      return path === join(plugin, "src/shared/i18n/locales") ? [] : sources(path);
     return /\.tsx?$/.test(e.name) ? [path] : [];
   });
 }
@@ -48,7 +49,8 @@ function entries(text: string): { key: string | null; lines: string[] }[] {
       pending = [];
       open = depth(line);
     } else if (/^ {2}\/\//.test(line)) pending.push(line);
-    else if (/^ {4}\S/.test(line) && out.at(-1)?.key && !pending.length) out.at(-1)!.lines.push(line);
+    else if (/^ {4}\S/.test(line) && out.at(-1)?.key && !pending.length)
+      out.at(-1)!.lines.push(line);
     else {
       out.push({ key: null, lines: [...pending, line] });
       pending = [];
@@ -70,7 +72,9 @@ let dropped = 0;
 for (const area of AREAS) {
   const path = join(locales, area);
   const parts = entries(readFileSync(path, "utf8"));
-  const kept = parts.filter((p) => p.key === null || whole.has(p.key) || prefixes.some((pre) => p.key!.startsWith(pre)));
+  const kept = parts.filter(
+    (p) => p.key === null || whole.has(p.key) || prefixes.some((pre) => p.key!.startsWith(pre)),
+  );
   const gone = parts.length - kept.length;
   dropped += gone;
   if (gone && !check) writeFileSync(path, kept.flatMap((p) => p.lines).join("\n"));

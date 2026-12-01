@@ -109,7 +109,7 @@ const REWRITES: [string | RegExp, string][] = [
 
 /** Selectors for features Workspace cuts (calendar blocks, the sidebar, agents, the inbox, yoji's window chrome). */
 const CUT =
-  /\.(?:blk|adc|ni|ni-row|side|side-\w+|panel|win|mac|os-\w+|pointer|ctxm\.acct|ag-[\w-]+|cap-[\w-]+|ibx-[\w-]+|ya-[\w-]+|tabs-[\w-]+|lbx|view-\w+|quickwin|mdrop|md-[\w-]+|fr|fr-[\w-]+|cl|cl-[\w-]+|setup[\w-]*|set-[\w-]+|settings)(?![\w-])|^(?:html|body|:root)\b|\[data-(?:input|theme|density)|::-webkit-scrollbar|::selection|^\*$/;
+  /\.(?:blk|adc|ni|ni-row|side|side-\w+|panel|win|mac|os-\w+|pointer|ctxm\.acct|ag-[\w-]+|cap-[\w-]+|ibx-[\w-]+|ya-[\w-]+|tabs-[\w-]+|lbx|view-\w+|quickwin|mdrop|md-[\w-]+|fr|fr-[\w-]+|cl|cl-[\w-]+|setup[\w-]*|set-[\w-]+|settings)(?![\w-])|^(?:html|body|:root)\b|\[data-(?:input|theme)|::-webkit-scrollbar|::selection|^\*$/;
 
 /**
  * yoji classes bb's style contract reads as Tailwind utilities (col-*, row-*, ring), renamed here and in the views.
@@ -188,6 +188,8 @@ function scopeSelector(selector: string): string[] {
   );
   return expand(renamed).flatMap((s) => {
     if (AS_ROOT.has(s)) return [ROOT];
+    // yoji's density switch sat on <body>; the page root carries it here.
+    if (s.startsWith("body[data-density")) return [ROOT + s.slice(4)];
     if (CUT.test(s)) return [];
     if (s === ":focus" || s === ":focus-visible")
       return ["button", "a", "input", "textarea", "[tabindex]", "[contenteditable]"].map(

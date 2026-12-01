@@ -89,7 +89,7 @@ function WorkspacePage({ subPath }: PluginNavPanelProps): ReactElement {
   useRouteSync(subPath);
 
   return (
-    <div data-bb-plugin="scott-workspace" className="ws-page">
+    <div data-bb-plugin="scott-workspace" data-density={ui.density} className="ws-page">
       <div className="views">
         {ui.page === "task" ? (
           conn.ready ? (

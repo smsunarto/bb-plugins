@@ -9,17 +9,21 @@ import * as tags from "./tags";
 import { restoreEntries } from "./undo";
 import { CHANGED_CHANNEL } from "../shared/realtime";
 
-/** The realtime channel every write publishes the new revision on. */
+/**
+ * A result as the RPC sends it: bb refuses an answer holding `undefined` anywhere, and yoji's functions leave optional
+ * fields undefined (no task id for an edit, an unset field in an undo entry's document).
+ */
+const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 export function createWorkspace(db: Docs["db"]) {
   const docs = new Docs(db);
   docs.transaction(() => init(docs));
   /** Runs a write as one transaction and answers with its result and the revision it left. */
   const write = <R extends object>(fn: () => R): R & { revision: number } =>
-    docs.transaction(() => ({ ...fn(), revision: docs.revision() }));
+    plain(docs.transaction(() => ({ ...fn(), revision: docs.revision() })));
   return {
     docs,
-    snapshot: () => snapshot(docs),
+    snapshot: () => plain(snapshot(docs)),
     run: (op: Parameters<typeof runOps>[1][number]) => write(() => runOps(docs, [op])),
     batch: (ops: Parameters<typeof runOps>[1]) => write(() => runOps(docs, ops)),
     restore: (entries: Parameters<typeof restoreEntries>[1]) =>
