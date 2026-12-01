@@ -138,6 +138,7 @@ function SourcesForm({
                 {/* The 16px box gets a 44px hit area on touch screens. */}
                 <Checkbox
                   id={id}
+                  className="tr-source-checkbox"
                   checked={root.enabled}
                   onCheckedChange={(checked) =>
                     setRoots(

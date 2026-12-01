@@ -534,6 +534,18 @@ body.tr-resizing {
 .tr-source-list {
   container: trace-sources / inline-size;
 }
+/* The kit expands checkbox hit areas only on compact screens. Sources also
+   needs a full touch target on coarse-pointer tablets at desktop widths. */
+@media (pointer: coarse) {
+  .tr-source-checkbox {
+    position: relative;
+  }
+  .tr-source-checkbox::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - 2.75rem) / 2));
+  }
+}
 /* Keep names and paths readable before the actions crowd them. The dialog is
    portalled outside .tr-app, so use its own available width, not the traces pane. */
 @container trace-sources (max-width: 440px) {
