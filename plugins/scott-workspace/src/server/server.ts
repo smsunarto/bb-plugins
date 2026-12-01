@@ -7,13 +7,8 @@ import { runOps, WorkspaceError } from "./lib";
 import * as projects from "./projects";
 import * as tags from "./tags";
 import { restoreEntries } from "./undo";
+import { plain } from "../shared/plain";
 import { CHANGED_CHANNEL } from "../shared/realtime";
-
-/**
- * A result as the RPC sends it: bb refuses an answer holding `undefined` anywhere, and yoji's functions leave optional
- * fields undefined (no task id for an edit, an unset field in an undo entry's document).
- */
-const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 export function createWorkspace(db: Docs["db"]) {
   const docs = new Docs(db);

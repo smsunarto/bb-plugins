@@ -20,6 +20,7 @@ import { bindNavigation, showUrl, syncRoute } from "./renderer/src/Tabs";
 import { TasksView } from "./renderer/src/TasksView";
 import { Toasts } from "./renderer/src/Toasts";
 import type { WorkspaceRpcContract } from "./server/contract";
+import { plain } from "./shared/plain";
 import { CHANGED_CHANNEL } from "./shared/realtime";
 import "./renderer/src/styles.css";
 
@@ -37,11 +38,11 @@ function useClient(): Client {
   }, [rpc]);
   const [client] = useState<Client>(() => ({
     snapshot: () => latest.current.call("snapshot", null),
-    run: (op) => latest.current.call("run", { op }),
-    batch: (ops) => latest.current.call("batch", { ops }),
-    restore: (entries) => latest.current.call("restore", { entries }),
-    project: (call) => latest.current.call("project", { call }),
-    tag: (call) => latest.current.call("tag", { call }),
+    run: (op) => latest.current.call("run", plain({ op })),
+    batch: (ops) => latest.current.call("batch", plain({ ops })),
+    restore: (entries) => latest.current.call("restore", plain({ entries })),
+    project: (call) => latest.current.call("project", plain({ call })),
+    tag: (call) => latest.current.call("tag", plain({ call })),
   }));
   return client;
 }
