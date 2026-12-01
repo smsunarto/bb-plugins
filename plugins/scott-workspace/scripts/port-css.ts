@@ -362,13 +362,18 @@ function port(yoji: string): Map<string, string> {
 }
 
 /** Every word in the plugin's .ts and .tsx files: a class no file mentions can match nothing. */
+const sources = (dir = join(plugin, "src")): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory()
+      ? sources(join(dir, e.name))
+      : /\.tsx?$/.test(e.name)
+        ? [join(dir, e.name)]
+        : [],
+  );
+
 function sourceWords(): Set<string> {
   const words = new Set<string>();
-  const walk = (dir: string): string[] =>
-    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-      e.isDirectory() ? walk(join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [join(dir, e.name)] : [],
-    );
-  for (const f of walk(join(plugin, "src")))
+  for (const f of sources())
     for (const m of readFileSync(f, "utf8").matchAll(/[a-zA-Z][\w-]*/g)) words.add(m[0]);
   return words;
 }
@@ -400,6 +405,23 @@ function dropUnused(css: Map<string, string>): string[] {
   return [...dropped].sort();
 }
 
+/**
+ * The other direction: classes a view names in a `className` or `class` string literal that no rule styles. Most are
+ * hooks for script or tests; a name here that should be styled is a rule port-css dropped or never kept.
+ */
+function unstyled(css: Map<string, string>): string[] {
+  const styled = new Set<string>();
+  for (const text of css.values())
+    for (const m of text.matchAll(/\.([a-zA-Z][\w-]*)/g)) styled.add(m[1]!);
+  const used = new Set<string>();
+  for (const f of sources().filter((f) => f.endsWith(".tsx")))
+    for (const m of readFileSync(f, "utf8").matchAll(
+      /\b(?:className|class)[=:]\s*["'`]([^"'`$]*)["'`]/g,
+    ))
+      for (const c of m[1]!.split(/\s+/)) if (c) used.add(c);
+  return [...used].filter((c) => !styled.has(c)).sort();
+}
+
 if (import.meta.main) {
   const yoji = process.argv[2];
   if (!yoji) throw new Error("usage: bun scripts/port-css.ts <yoji checkout>");
@@ -424,4 +446,6 @@ if (import.meta.main) {
   if (!oxfmt) throw new Error("pinned oxfmt not found: run bun install at the repo root");
   execFileSync(oxfmt, written, { stdio: "inherit" });
   if (dropped.length) console.log(`dropped rules for classes no view uses: ${dropped.join(" ")}`);
+  const bare = unstyled(css);
+  if (bare.length) console.log(`classes the views name that no rule styles: ${bare.join(" ")}`);
 }
