@@ -215,6 +215,10 @@
   --surface-raised: #ebebec0f;
   --surface-raised-solid: #1f1f20;
   --surface-scrim: #121213eb;
+  --shadow-md: 0 1px 2px #0000004d, 0 4px 12px -2px #00000066;
+  --shadow-lg: 0 1px 3px #0000004d, 0 8px 24px -4px #00000073;
+  --shadow-xl: 0 2px 6px #0000004d, 0 16px 40px -8px #00000080;
+  --shadow-2xl: 0 4px 12px #0000004d, 0 24px 64px -12px #0000008c;
   --agent-surface-background: #ebebec0f;
   --state-hover: #ebebec14;
   --state-active: #ebebec33;
@@ -527,6 +531,55 @@
     > [data-sidebar="panel"]
     > [data-sidebar="sidebar"] {
     transition: opacity 110ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+}
+
+/* Accessibility preferences for bb's floating layers.
+ *
+ * - Reduced motion: menus, popovers, selects, tooltips, and dialogs keep
+ *   their short fade but drop the zoom and slide. bb's enter and exit
+ *   keyframes read their scale and offset from these variables, which the
+ *   zoom-in-95 and slide-in utilities set; resetting them leaves opacity.
+ * - Reduced transparency: the header scrim and floating pills turn solid, and
+ *   drawer scrims lose their blur, so no content shows through chrome.
+ * - More contrast: every hairline takes the 55% readback ink at a full pixel,
+ *   and focus rings step up to full ink so they stay distinct from edges. */
+@media (prefers-reduced-motion: reduce) {
+  .dark [data-radix-popper-content-wrapper] > [data-side][data-state],
+  .dark [data-bb-portaled-overlay] {
+    --tw-enter-scale: 1;
+    --tw-enter-translate-x: 0;
+    --tw-enter-translate-y: 0;
+    --tw-exit-scale: 1;
+    --tw-exit-translate-x: 0;
+    --tw-exit-translate-y: 0;
+    animation-duration: 150ms;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html.dark {
+    --surface-scrim: var(--background);
+    --pill-surface: linear-gradient(var(--surface-raised-solid), var(--surface-raised-solid));
+  }
+
+  .dark [data-persistent-drawer-backdrop],
+  .dark [data-vaul-overlay] {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* :root.dark outranks the device-density hairline rules further down. */
+@media (prefers-contrast: more) {
+  :root.dark {
+    --border: var(--readback-foreground);
+    --border-hairline: var(--readback-foreground);
+    --sidebar-border: var(--readback-foreground);
+    --input: var(--readback-foreground);
+    --hairline-width: 1px;
+    --ring: var(--foreground);
+    --sidebar-ring: var(--foreground);
   }
 }
 
@@ -2144,7 +2197,9 @@
 /* Markdown line breaking and tracking. Paragraphs and list items avoid a
  * one-word last line. Headings split into lines of even length. bb's 16-18px
  * h1 and h2 take Inter's recommended tracking for that size. The uppercase h5
- * and h6 labels open up so capitals do not crowd. */
+ * and h6 labels open up so capitals do not crowd. The agent stream sets its
+ * own sentence-case heading geometry below and restates the h1 and h2
+ * tracking there. */
 .dark [data-markdown-preview] :is(p, li),
 .dark .bb-markdown-prose :is(p, li) {
   text-wrap-style: pretty;
@@ -2807,11 +2862,10 @@ diffs-container {
   padding-bottom: 8px;
 }
 
-/* Compact drawers follow shadcn's Maia Drawer: a blurred 80% scrim and a
- * popover card floating 8px from the sides and bottom, with one full border,
- * shadcn's --radius-4xl (base radius + 16px), and a 100x6 muted grabber 6px
- * below the card's top edge. bb's persistent drawer and the vaul drawers
- * plugins vendor share it.
+/* Compact drawers follow shadcn's Maia Drawer: a popover card floating 8px
+ * from the sides and bottom, with one full border, shadcn's --radius-4xl
+ * (base radius + 16px), and a 100x6 muted grabber 6px below the card's top
+ * edge. bb's persistent drawer and the vaul drawers plugins vendor share it.
  *
  * The card is painted by ::before inside a transparent panel, as shadcn's
  * vaul-based Maia drawer does, so bb's closed transform (translateY(100%))
@@ -2820,14 +2874,8 @@ diffs-container {
  * inset, which clears the screen's rounded corners: at 8px they would clip the
  * card's lower corners. The keyboard zeroes bb's inset, leaving 8px above it.
  * bb keeps state, drag, transforms, transitions, and height. The persistent
- * handle keeps a 32px-tall drag target. */
-.dark [data-persistent-drawer-backdrop],
-.dark [data-vaul-overlay] {
-  background-color: rgb(0 0 0 / 0.8);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-}
-
+ * handle keeps a 32px-tall drag target. The scrim stays bb's own 40% dim
+ * with no blur, so the page behind recedes without going black. */
 .dark [data-persistent-drawer-content],
 .dark [data-vaul-drawer][data-vaul-drawer-direction="bottom"] {
   border-width: 0;
@@ -2849,6 +2897,15 @@ diffs-container {
   border-radius: calc(var(--radius, 0.5rem) + 16px);
   background: var(--popover);
   pointer-events: none;
+}
+
+/* An open sheet is the deepest floating layer, --shadow-2xl. bb keeps a
+ * closed drawer mounted just below the screen, so the shadow belongs to the
+ * open state only; otherwise it darkens the bottom edge while closed. bb owns
+ * drawer motion, so the shadow takes no transition of its own. */
+.dark [data-persistent-drawer-content][data-state="open"]::before,
+.dark [data-vaul-drawer][data-vaul-drawer-direction="bottom"][data-state="open"]::before {
+  box-shadow: var(--shadow-2xl);
 }
 
 /* The card's ring sits above the content: pickers fill their body with
@@ -2887,11 +2944,12 @@ diffs-container {
 }
 
 /* The command palette (thread search) fills its input band and results with
- * the page ground, a dialog's look on desktop. In the drawer that left the
- * card's popover showing only above and below it, as lighter strips. Let the
- * card show through, as bb's pickers and the composer's model sheet do. */
-.dark [data-persistent-drawer-content] [data-palette-input-band],
-.dark [data-persistent-drawer-content] [data-palette-results-clip] {
+ * the page ground. In the drawer that left the card's popover showing only
+ * above and below it, as lighter strips; on desktop it hid the dialog's
+ * popover fill. Let the surface show through, as bb's pickers and the
+ * composer's model sheet do. */
+.dark [data-testid="command-palette"] [data-palette-input-band],
+.dark [data-testid="command-palette"] [data-palette-results-clip] {
   background: transparent;
 }
 
@@ -2899,6 +2957,25 @@ diffs-container {
  * Light, where bb's shadow tokens are visible. */
 [data-persistent-drawer-content] > [data-testid="command-palette"] {
   box-shadow: none;
+}
+
+/* Desktop dialogs, the command palette among them, are the largest floating
+ * surface short of a sheet. bb paints them on the page ground with
+ * --shadow-sm, so they read flatter than a menu. Lift them to the popover
+ * fill and the dialog tier, --shadow-xl. Only dialogs that paint the page
+ * ground take it; the lightbox and other dark or clear dialogs keep theirs. */
+@media (min-width: 768px) {
+  .dark [role="dialog"][data-bb-portaled-overlay].bg-background:not([data-persistent-drawer-content]),
+  .dark [role="alertdialog"][data-bb-portaled-overlay].bg-background:not([data-persistent-drawer-content]) {
+    background-color: var(--popover);
+    box-shadow: var(--shadow-xl);
+  }
+
+  /* Ctrl+K opens and closes the palette many times a day, so it appears and
+   * leaves at once. Its scrim, a preceding sibling, keeps bb's short fade. */
+  .dark [data-testid="command-palette"][data-bb-portaled-overlay] {
+    animation: none;
+  }
 }
 
 /* bb's notification history is a first-class themed surface, separate from
@@ -2930,16 +3007,15 @@ diffs-container {
   }
 }
 
-/* The host border is the one 1px edge. Elevation is bb's --shadow-md, as on
- * context menus. A shadow in the #181818 chrome ground would be lighter than
- * the #151515 conversation under it. */
+/* The host border is the one 1px edge. Elevation is the toast tier,
+ * --shadow-lg, one step above menus. */
 @media (min-width: 768px) {
   .dark [data-testid="notification-center"] {
     overflow: hidden;
     border-color: var(--border);
     border-radius: 16px;
     background: var(--popover);
-    box-shadow: var(--shadow-md);
+    box-shadow: var(--shadow-lg);
   }
 }
 
@@ -3038,7 +3114,8 @@ diffs-container {
   font-weight: 500;
 }
 
-/* One 1px host edge and bb's --shadow-md, like the notification center. */
+/* One 1px host edge and the toast tier, --shadow-lg, like the notification
+ * center. */
 .dark [data-sonner-toast].bb-app-toast > div {
   position: relative;
   width: 100%;
@@ -3048,7 +3125,7 @@ diffs-container {
   background: var(--popover);
   border-color: var(--border);
   color: var(--popover-foreground);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-lg);
 }
 
 .dark [data-sonner-toast].bb-app-toast > div > div {
@@ -3218,6 +3295,15 @@ diffs-container {
   margin: calc(var(--agent-md-rem) * 0.65) 0;
 }
 
+/* Reading measure: agent prose stops near 73 characters a line, inside the
+ * comfortable 50-75 range, while tables, code, and plugin cards keep the
+ * full column. An average SF Pro or Inter character is about 0.5em; a ch
+ * unit measures the wider zero, so 72ch ran to about 90 characters. Phones
+ * are narrower than the cap, so it binds on desktop. */
+.dark [data-message-column].group\/message [data-markdown-preview] > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6):not([data-bb-plugin-root] *) {
+  max-width: 37em;
+}
+
 .dark [data-message-column].group\/message [data-markdown-preview] > :first-child:not([data-bb-plugin-root] *),
 .dark .bb-markdown-prose > :first-child {
   margin-top: 0;
@@ -3238,14 +3324,19 @@ diffs-container {
   text-transform: none;
 }
 
+/* Tracking is size-specific: the 18-20px h1 and h2 tighten by Inter's
+ * recommended -0.011em for that size; h3 and below sit at body size or under,
+ * in sentence case, and keep the font's own spacing. */
 .dark [data-message-column].group\/message [data-markdown-preview] h1:not([data-bb-plugin-root] *),
 .dark .bb-markdown-prose h1 {
   font-size: calc(var(--agent-md-rem) * 1.25);
+  letter-spacing: -0.011em;
 }
 
 .dark [data-message-column].group\/message [data-markdown-preview] h2:not([data-bb-plugin-root] *),
 .dark .bb-markdown-prose h2 {
   font-size: calc(var(--agent-md-rem) * 1.125);
+  letter-spacing: -0.011em;
 }
 
 .dark [data-message-column].group\/message [data-markdown-preview] h3:not([data-bb-plugin-root] *),
@@ -3405,6 +3496,7 @@ diffs-container {
   text-align: start;
   text-wrap-style: pretty;
   vertical-align: top;
+  font-variant-numeric: tabular-nums;
 }
 
 .dark [data-message-column].group\/message [data-markdown-preview] :is(th, td):first-child:not([data-bb-plugin-root] *),
