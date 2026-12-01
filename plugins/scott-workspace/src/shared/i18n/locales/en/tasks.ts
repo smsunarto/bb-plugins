@@ -285,6 +285,7 @@ export default {
   "tasks.menu.move": "Move",
   "tasks.menu.deleteSession": "Delete session",
   "tasks.menu.open": "Open",
+  "tasks.menu.openPanel": "Open in side panel",
   "tasks.menu.reopen": "Reopen",
   "tasks.menu.reschedule": "Reschedule",
   "tasks.menu.copyId": "Copy ID",

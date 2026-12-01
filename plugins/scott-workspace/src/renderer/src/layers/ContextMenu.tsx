@@ -16,6 +16,7 @@ import {
   delSel,
   openBlockPop,
   openSel,
+  openSelPanel,
   pickMenu,
   removeFromCalendar,
   renameSel,
@@ -85,6 +86,12 @@ function items(t: Translate): Item[][] {
   return [
     [
       { label: t("tasks.menu.open"), icon: I.enter, keys: ["↵"], run: openSel },
+      {
+        label: t("tasks.menu.openPanel"),
+        icon: I.right,
+        keys: ["⇧", "↵"],
+        run: openSelPanel,
+      },
       { label: t("tasks.rename"), icon: I.pencil, keys: ["R"], run: renameSel },
       {
         label: done ? t("tasks.menu.reopen") : t("tasks.cmd.markDone"),

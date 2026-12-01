@@ -12,6 +12,7 @@ import {
   moveSel,
   openQuick,
   openSel,
+  openSelPanel,
   pick,
   renameSel,
   renameSubtask,
@@ -122,6 +123,11 @@ function onKeyDown(e: KeyboardEvent) {
       const at = sub.lastIndexOf(":");
       return renameSubtask(sub.slice(0, at), Number(sub.slice(at + 1)));
     }
+  }
+  if (k === "Enter" && e.shiftKey && !mod) {
+    e.preventDefault();
+    if (!getUI().picked.length) targetHovered();
+    return openSelPanel();
   }
   if (HOVER_KEYS.has(k) && !getUI().picked.length) targetHovered();
   if (k === " " && !mod) {

@@ -108,7 +108,11 @@ export const FILES: Ported[] = [
   r("Toasts.tsx"),
   r("store.ts", "adapted", "Only the Tasks state; preferences keyed by plugin id."),
   r("actions.tsx", "adapted", "Calendar, agents, inbox, tabs and settings actions cut."),
-  r("keyboard.ts", "adapted", "Task keys only, scoped to the Workspace page."),
+  r(
+    "keyboard.ts",
+    "adapted",
+    "Task keys only, scoped to the Workspace page; ⇧↵ opens the selected task in the side panel, which yoji opened only from Agents and Inbox.",
+  ),
   r("editorModules.ts", "shim", "No lazy chunk: bb builds one app file."),
   r(
     "TaskNotes.tsx",

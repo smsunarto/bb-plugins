@@ -67,6 +67,7 @@ export function Keys(): ReactElement {
             [t("shell.keys.markDone"), K("S", "D")],
             [t("settings.rename"), K("R")],
             [t("shell.keys.open"), K("↵")],
+            [t("tasks.menu.openPanel"), K("⇧", "↵")],
             [t("shell.keys.select"), K("X")],
             [t("shell.keys.selectMore"), K("⇧", "↑↓")],
             [t("shell.keys.selectAll"), K("⌘", "A")],

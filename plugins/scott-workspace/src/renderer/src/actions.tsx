@@ -1258,6 +1258,12 @@ export function openSel(): void {
   openBlockPop(ui.sel.id);
 }
 
+/** Opens the selected task in the side panel, over the list or board (Workspace: yoji opened it from Agents and Inbox). */
+export function openSelPanel(): void {
+  const sel = getUI().sel;
+  if (sel?.kind === "task") openTaskPanel(getModel().task(sel.id));
+}
+
 /** A small modal with the whole title to edit; Enter saves, Esc leaves it as it was. */
 export function renameTask(t: Task): void {
   openMenu({
