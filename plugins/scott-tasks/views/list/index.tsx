@@ -265,9 +265,10 @@ function ListStatusSection({
         data-status-group-header={group.status}
         className="group sticky top-0 z-20 isolate flex h-8 items-center justify-between bg-surface-recessed-solid px-3 text-xs @md:px-6 max-md:pointer-coarse:h-11"
       >
+        {/* Plain, not ghost: a ghost fills while aria-expanded, which read as a stuck selection. */}
         <Button
           type="button"
-          variant="ghost"
+          variant="plain"
           size="sm"
           aria-expanded={!isCollapsed}
           aria-controls={listId}

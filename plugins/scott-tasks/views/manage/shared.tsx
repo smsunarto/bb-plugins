@@ -1,21 +1,7 @@
 import { Field as KitField, FieldDescription, FieldLabel } from "@bb-plugins/ui/field";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
+import { ACCENT_COLORS } from "../../shared/colors.js";
 import { errorMessage } from "../../shared/errors.js";
-
-const COLOR_PALETTE = [
-  { value: "slateblue", label: "Indigo" },
-  { value: "steelblue", label: "Blue" },
-  { value: "lightseagreen", label: "Teal" },
-  { value: "mediumseagreen", label: "Green" },
-  { value: "goldenrod", label: "Yellow" },
-  { value: "sandybrown", label: "Orange" },
-  { value: "indianred", label: "Red" },
-  { value: "palevioletred", label: "Pink" },
-  { value: "mediumpurple", label: "Purple" },
-  { value: "slategray", label: "Gray" },
-] as const;
-
-export const DEFAULT_COLOR = COLOR_PALETTE[0].value;
 
 export function derivePrefix(name: string): string {
   const words = name
@@ -53,7 +39,7 @@ export function ColorSwatchPicker({
       }}
       className="flex-wrap justify-start gap-2"
     >
-      {COLOR_PALETTE.map((swatch) => (
+      {ACCENT_COLORS.map((swatch) => (
         <ToggleGroupItem
           key={swatch.value}
           value={swatch.value}

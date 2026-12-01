@@ -1,3 +1,4 @@
+import { accentColor } from "../shared/colors.js";
 import { createUlid, requireNonEmpty, TasksStoreError, type PluginDatabase } from "./shared";
 import type { CreateLabelInput, Label, Project, TaskLabel, UpdateLabelInput } from "./types";
 
@@ -18,7 +19,7 @@ function labelFromRow(row: LabelRow): Label {
     id: row.id,
     projectId: row.project_id,
     name: row.name,
-    color: row.color,
+    color: accentColor(row.color),
   };
 }
 
@@ -65,7 +66,7 @@ export function createLabelStore(
       id,
       input.projectId,
       requireNonEmpty(input.name, "Label name"),
-      requireNonEmpty(input.color, "Label color"),
+      accentColor(requireNonEmpty(input.color, "Label color")),
     );
     return requireLabel(id);
   }
@@ -89,7 +90,9 @@ export function createLabelStore(
     const current = requireLabel(id);
     db.prepare<[string, string, string]>("UPDATE labels SET name = ?, color = ? WHERE id = ?").run(
       input.name === undefined ? current.name : requireNonEmpty(input.name, "Label name"),
-      input.color === undefined ? current.color : requireNonEmpty(input.color, "Label color"),
+      input.color === undefined
+        ? current.color
+        : accentColor(requireNonEmpty(input.color, "Label color")),
       id,
     );
     return requireLabel(id);

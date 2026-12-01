@@ -4,6 +4,7 @@ import type { Folder, Project } from "../shared/contract";
 import { detail, table } from "./format";
 import { allocatePrefix } from "./prefix";
 import {
+  ACCENT_COLOR_HELP,
   CliError,
   DEFAULT_PROJECT_COLOR,
   JSON_OPTION,
@@ -78,7 +79,7 @@ export function projectCommands({ bb, store, domain }: CliDeps) {
         color: {
           type: "string",
           default: DEFAULT_PROJECT_COLOR,
-          description: "Accent color name",
+          description: `Accent color: ${ACCENT_COLOR_HELP}`,
         },
         json: JSON_OPTION,
       },
@@ -157,7 +158,7 @@ export function projectCommands({ bb, store, domain }: CliDeps) {
       ],
       options: {
         name: { type: "string", description: "New project name" },
-        color: { type: "string", description: "New accent color name" },
+        color: { type: "string", description: `New accent color: ${ACCENT_COLOR_HELP}` },
         folder: {
           type: "string",
           placeholder: "id-or-name",

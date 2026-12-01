@@ -1,3 +1,4 @@
+import { accentColor } from "../shared/colors.js";
 import type { SidebarProjectSummary } from "../shared/contract.js";
 import {
   createUlid,
@@ -40,7 +41,7 @@ function projectFromRow(row: ProjectRow): Project {
     name: row.name,
     prefix: row.prefix,
     nextTaskNumber: row.next_task_number,
-    color: row.color,
+    color: accentColor(row.color),
     folderId: row.folder_id,
     linkedBbProjectId: row.linked_bb_project_id,
     createdAt: row.created_at,
@@ -78,7 +79,7 @@ export function createProjectStore(
       id,
       requireNonEmpty(input.name, "Project name"),
       validatePrefix(input.prefix),
-      requireNonEmpty(input.color, "Project color"),
+      accentColor(requireNonEmpty(input.color, "Project color")),
       folderId,
       validateLinkedBbProjectId(input.linkedBbProjectId ?? null),
       nowIso(),
@@ -121,7 +122,9 @@ export function createProjectStore(
     ).run(
       input.name === undefined ? current.name : requireNonEmpty(input.name, "Project name"),
       input.prefix === undefined ? current.prefix : validatePrefix(input.prefix),
-      input.color === undefined ? current.color : requireNonEmpty(input.color, "Project color"),
+      input.color === undefined
+        ? current.color
+        : accentColor(requireNonEmpty(input.color, "Project color")),
       folderId,
       input.linkedBbProjectId === undefined
         ? current.linkedBbProjectId

@@ -26,13 +26,8 @@ import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { FieldError } from "@bb-plugins/ui/field";
 import { Input } from "@bb-plugins/ui/input";
 import { Icon } from "@bb-plugins/ui/icon";
-import {
-  ColorSwatchPicker,
-  DEFAULT_COLOR,
-  describeCreateProjectError,
-  derivePrefix,
-  Field,
-} from "./shared.js";
+import { ColorSwatchPicker, describeCreateProjectError, derivePrefix, Field } from "./shared.js";
+import { DEFAULT_ACCENT_COLOR } from "../../shared/colors.js";
 import { BbProjectLinkPicker } from "./bb-project-link.js";
 import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 
@@ -55,7 +50,7 @@ export function NewProjectDialog({ open, onOpenChange }: NewProjectDialogProps) 
   const [name, setName] = useState("");
   const [prefix, setPrefix] = useState("");
   const [prefixTouched, setPrefixTouched] = useState(false);
-  const [color, setColor] = useState<string>(DEFAULT_COLOR);
+  const [color, setColor] = useState<string>(DEFAULT_ACCENT_COLOR);
   const [folderId, setFolderId] = useState<string | null>(null);
   const [newFolderMode, setNewFolderMode] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
@@ -74,7 +69,7 @@ export function NewProjectDialog({ open, onOpenChange }: NewProjectDialogProps) 
       setName("");
       setPrefix("");
       setPrefixTouched(false);
-      setColor(DEFAULT_COLOR);
+      setColor(DEFAULT_ACCENT_COLOR);
       setFolderId(null);
       setNewFolderMode(false);
       setNewFolderName("");

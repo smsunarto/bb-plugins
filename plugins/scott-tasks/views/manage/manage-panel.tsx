@@ -43,7 +43,8 @@ import {
   savePresetDraft,
   type PresetDraft,
 } from "./preset-dialog.js";
-import { ColorSwatchPicker, DEFAULT_COLOR } from "./shared.js";
+import { DEFAULT_ACCENT_COLOR } from "../../shared/colors.js";
+import { ColorSwatchPicker } from "./shared.js";
 import { isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 
 function useActionError() {
@@ -78,7 +79,7 @@ function LabelEditorRow({
     await onSubmit(name.trim(), color);
     if (!onCancel) {
       setName("");
-      setColor(DEFAULT_COLOR);
+      setColor(DEFAULT_ACCENT_COLOR);
     }
   };
   const submit = () => void submitAndReset();
@@ -223,7 +224,7 @@ function LabelsSection() {
       </ItemGroup>
       <LabelEditorRow
         initialName=""
-        initialColor={DEFAULT_COLOR}
+        initialColor={DEFAULT_ACCENT_COLOR}
         submitLabel="Add label"
         onSubmit={(name, color) =>
           run(async () => {

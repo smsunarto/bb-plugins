@@ -1,6 +1,7 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { table } from "./format";
 import {
+  ACCENT_COLOR_HELP,
   DEFAULT_LABEL_COLOR,
   JSON_OPTION,
   REQUIRED_PROJECT_OPTION,
@@ -27,7 +28,7 @@ export function labelCommands({ domain }: CliDeps) {
         color: {
           type: "string",
           default: DEFAULT_LABEL_COLOR,
-          description: "Label color name",
+          description: `Label color: ${ACCENT_COLOR_HELP}`,
         },
         json: JSON_OPTION,
       },

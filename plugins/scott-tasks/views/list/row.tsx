@@ -25,12 +25,39 @@ import {
   TaskContextMenu,
 } from "./property-menus.js";
 
-/** The row's date column shows the due date, or the last update when there is none; the icon says which. */
-const DATE_KIND_META = {
+/**
+ * The row's date column shows the due date, or the last update when there is none.
+ * A due date carries an icon; a bare date is the last update.
+ */
+const DATE_KIND_META: Record<
+  "due" | "overdue" | "updated",
+  { icon: string | null; prefix: string }
+> = {
   due: { icon: "Clock", prefix: "Due" },
   overdue: { icon: "AlertCircle", prefix: "Overdue, due" },
-  updated: { icon: "Edit", prefix: "Updated" },
-} as const;
+  updated: { icon: null, prefix: "Updated" },
+};
+
+function TaskDate({ task }: { task: Task }) {
+  const date = task.dueDate ?? task.updatedAt;
+  const dateLabel = task.dueDate === null ? formatUpdatedAt(date) : formatDueDate(date);
+  const dateKind = task.dueDate === null ? "updated" : isTaskOverdue(task) ? "overdue" : "due";
+  const dateMeta = DATE_KIND_META[dateKind];
+  return (
+    <time
+      dateTime={date}
+      title={`${dateMeta.prefix} ${dateLabel}`}
+      className={cn(
+        "flex min-h-5 shrink-0 items-center justify-end gap-1 whitespace-nowrap tabular-nums",
+        dateKind === "overdue" && "font-medium text-warning-text",
+      )}
+    >
+      {dateMeta.icon ? <Icon name={dateMeta.icon} className="size-3 shrink-0" aria-hidden /> : null}
+      <span className="sr-only">{dateMeta.prefix} </span>
+      {dateLabel}
+    </time>
+  );
+}
 
 function ActiveChip({ threads }: { threads: readonly TaskThread[] }) {
   if (threads.length === 0) return null;
@@ -185,10 +212,7 @@ export const TaskRow = memo(function TaskRow({
 }: TaskRowProps) {
   const [openMenu, setOpenMenu] = useState<"status" | "priority" | "labels" | null>(null);
   const selectionId = useId();
-  const date = task.dueDate ?? task.updatedAt;
-  const dateLabel = task.dueDate === null ? formatUpdatedAt(date) : formatDueDate(date);
-  const dateKind = task.dueDate === null ? "updated" : isTaskOverdue(task) ? "overdue" : "due";
-  const dateMeta = DATE_KIND_META[dateKind];
+  const hasLabels = task.labelIds.some((id) => labelsById.has(id));
 
   return (
     <TaskContextMenu
@@ -223,7 +247,7 @@ export const TaskRow = memo(function TaskRow({
         }}
         aria-busy={pending || undefined}
         className={cn(
-          "group relative grid min-h-14 w-full grid-cols-[2.75rem_minmax(0,1fr)] grid-rows-[1.75rem_1.75rem] items-center gap-x-2 px-3 text-left hover:bg-state-hover pointer-coarse:grid-rows-[1.5rem_2.75rem]",
+          "group relative grid min-h-14 w-full grid-cols-[2.75rem_minmax(0,1fr)] grid-rows-[1.75rem_1.75rem] items-center gap-x-2 px-3 text-left hover:bg-state-hover pointer-coarse:grid-rows-[2rem_2.25rem]",
           subTasks !== undefined && "pointer-coarse:grid-rows-[2.75rem_2.75rem]",
           "pointer-fine:@md:h-9 pointer-fine:@md:min-h-9 pointer-fine:@md:grid-cols-[1.25rem_var(--task-key-width,3.7rem)_1.25rem_minmax(0,1fr)_minmax(0,9rem)_2.25rem_4.25rem] pointer-fine:@md:grid-rows-1 pointer-fine:@md:pl-7 pointer-fine:@md:pr-6",
           child && "pl-9 pointer-fine:@md:pl-12",
@@ -269,7 +293,7 @@ export const TaskRow = memo(function TaskRow({
           onOpenChange={(next) => setOpenMenu(next ? "priority" : null)}
           className="col-start-1 row-start-1 hidden pointer-fine:@md:inline-flex"
         />
-        <span className="pointer-events-none relative col-start-2 row-start-2 flex min-w-0 items-center gap-1 self-center whitespace-nowrap text-2xs tabular-nums text-muted-foreground pointer-coarse:-translate-y-2 pointer-fine:@md:row-start-1 pointer-fine:@md:text-xs">
+        <span className="pointer-events-none relative col-start-2 row-start-2 flex min-w-0 items-center gap-1 self-center whitespace-nowrap text-2xs tabular-nums text-muted-foreground pointer-fine:@md:row-start-1 pointer-fine:@md:text-xs">
           <PriorityIcon priority={task.priority} className="size-3 pointer-fine:@md:hidden" />
           <span title={task.key} className="truncate">
             {task.key}
@@ -280,7 +304,7 @@ export const TaskRow = memo(function TaskRow({
           onEdit={onEdit}
           open={openMenu === "status"}
           onOpenChange={(next) => setOpenMenu(next ? "status" : null)}
-          className="col-start-1 row-start-1 justify-self-center pointer-coarse:row-span-2 pointer-coarse:size-11 pointer-coarse:self-start pointer-coarse:pb-4 pointer-fine:@md:col-start-3"
+          className="col-start-1 row-start-1 justify-self-center pointer-coarse:row-span-2 pointer-coarse:size-11 pointer-coarse:self-start pointer-fine:@md:col-start-3"
         />
         <span
           className={cn(
@@ -308,7 +332,14 @@ export const TaskRow = memo(function TaskRow({
           ) : null}
         </span>
         <span className="pointer-events-none relative col-start-2 row-start-2 flex max-w-[calc(100%-4.25rem)] min-w-0 items-center gap-1 self-center justify-self-end text-2xs text-muted-foreground pointer-fine:@md:col-span-3 pointer-fine:@md:col-start-5 pointer-fine:@md:row-start-1 pointer-fine:@md:grid pointer-fine:@md:w-full pointer-fine:@md:max-w-none pointer-fine:@md:grid-cols-[minmax(0,1fr)_2.25rem_4.25rem] pointer-fine:@md:self-center">
-          <span className="pointer-events-auto min-w-0 overflow-hidden justify-self-end">
+          {/* On a phone the chips only show labels, and a bare row shows no tag: a tap opens the
+              task and a long press edits labels, so the second line needs no 44px target. */}
+          <span
+            className={cn(
+              "min-w-0 overflow-hidden justify-self-end pointer-fine:pointer-events-auto",
+              !hasLabels && "pointer-coarse:hidden",
+            )}
+          >
             <LabelsEditor
               task={task}
               labels={projectLabels}
@@ -316,12 +347,10 @@ export const TaskRow = memo(function TaskRow({
               open={openMenu === "labels"}
               onOpenChange={(next) => setOpenMenu(next ? "labels" : null)}
             >
-              {task.labelIds.some((id) => labelsById.has(id)) ? (
-                <LabelChips task={task} labelsById={labelsById} />
-              ) : null}
+              {hasLabels ? <LabelChips task={task} labelsById={labelsById} /> : null}
             </LabelsEditor>
           </span>
-          <span className="flex shrink-0 items-center justify-center gap-1 pointer-coarse:-translate-y-2">
+          <span className="flex shrink-0 items-center justify-center gap-1">
             {activeThreads ? <ActiveChip threads={activeThreads} /> : null}
             {showProject && project !== undefined ? (
               <span
@@ -332,18 +361,7 @@ export const TaskRow = memo(function TaskRow({
               />
             ) : null}
           </span>
-          <time
-            dateTime={date}
-            title={`${dateMeta.prefix} ${dateLabel}`}
-            className={cn(
-              "flex min-h-5 shrink-0 items-center justify-end gap-1 whitespace-nowrap tabular-nums pointer-coarse:-translate-y-2",
-              dateKind === "overdue" && "font-medium text-warning-text",
-            )}
-          >
-            <Icon name={dateMeta.icon} className="size-3 shrink-0" aria-hidden />
-            <span className="sr-only">{dateMeta.prefix} </span>
-            {dateLabel}
-          </time>
+          <TaskDate task={task} />
         </span>
       </div>
     </TaskContextMenu>

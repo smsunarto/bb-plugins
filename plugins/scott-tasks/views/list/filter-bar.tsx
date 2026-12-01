@@ -222,7 +222,7 @@ export function ListFilterBar({
       onOpenChange={setShowFilters}
       className="shrink-0 border-b border-border-hairline px-3 @md:px-6"
     >
-      <div className="flex min-h-10 flex-wrap items-center gap-1.5 py-1.5">
+      <div className="flex min-h-10 flex-wrap items-center gap-1.5 max-md:pointer-coarse:py-1.5">
         <SearchInput value={search} onChange={onSearchChange} />
         <CollapsibleTrigger asChild>
           <CompactButton variant="ghost" size="sm" className={COMPACT_TRIGGER_CLASS}>
