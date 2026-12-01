@@ -683,7 +683,12 @@ function taskHandlers(
     },
     getTaskByKey(input) {
       const task = store.tasks.getTaskByKey(input.taskKey);
-      return { task: task ? apiTask(store, task) : null };
+      if (!task) return { task: null };
+      if (!input.withRelated) return { task: apiTask(store, task) };
+      const parent =
+        task.parentTaskId === null ? undefined : store.tasks.getTask(task.parentTaskId);
+      const related = [...(parent ? [parent] : []), ...store.tasks.listSubtasks(task.id)];
+      return { task: apiTask(store, task), related: apiTasks(store, related) };
     },
     updateTask(input) {
       try {

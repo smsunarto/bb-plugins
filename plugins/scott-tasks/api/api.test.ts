@@ -96,6 +96,33 @@ describe("Tasks RPC domain API", () => {
     await harness.dispose();
   });
 
+  it("returns a task page's parent and sub-tasks with the task when asked", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
+    const store = createStore(bb);
+    registerTasksApi(bb, store);
+    const project = store.tasks.createProject({ name: "Pages", prefix: "PG", color: "blue" });
+    const parent = store.tasks.createTask({ projectId: project.id, title: "Parent" });
+    const child = store.tasks.createTask({
+      projectId: project.id,
+      title: "Child",
+      parentTaskId: parent.id,
+    });
+
+    const plain = tasksRpcContract.getTaskByKey.output.parse(
+      await harness.callRpc("getTaskByKey", { taskKey: parent.key }),
+    );
+    expect(plain.related).toBeUndefined();
+    const withChildren = tasksRpcContract.getTaskByKey.output.parse(
+      await harness.callRpc("getTaskByKey", { taskKey: parent.key, withRelated: true }),
+    );
+    expect(withChildren.related?.map((task) => task.id)).toEqual([child.id]);
+    const withParent = tasksRpcContract.getTaskByKey.output.parse(
+      await harness.callRpc("getTaskByKey", { taskKey: child.key, withRelated: true }),
+    );
+    expect(withParent.related?.map((task) => task.id)).toEqual([parent.id]);
+    await harness.dispose();
+  });
+
   it("deletes through the typed RPC policy and rejects saved-description references", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
     const store = createStore(bb);

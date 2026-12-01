@@ -154,8 +154,13 @@ export async function listAllTasks(rpc: TasksRpc, input: TaskListInput = {}): Pr
 async function loadTasks(subset: TaskSubset): Promise<Task[]> {
   const rpc = tasksRpc();
   if (subset.taskKey !== undefined) {
-    const { task } = await rpc.call("getTaskByKey", { taskKey: subset.taskKey });
-    return task === null ? [] : [task];
+    // A task page reads by key; its parent and sub-tasks come in the same read, so their rows
+    // are there when the page first draws instead of arriving a round trip later.
+    const { task, related = [] } = await rpc.call("getTaskByKey", {
+      taskKey: subset.taskKey,
+      withRelated: true,
+    });
+    return task === null ? [] : [task, ...related];
   }
   if (subset.taskId !== undefined) {
     const { task } = await rpc.call("getTask", { taskId: subset.taskId });

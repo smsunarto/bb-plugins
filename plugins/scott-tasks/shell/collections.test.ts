@@ -95,8 +95,47 @@ describe("tasks collection loads only what a live query names", () => {
     const rows = await load((q) =>
       q.from({ task: tasksCollection }).where(({ task }) => eq(task.key, "TSK-1")),
     );
-    expect(calls).toEqual([{ method: "getTaskByKey", input: { taskKey: "TSK-1" } }]);
+    expect(calls).toEqual([
+      { method: "getTaskByKey", input: { taskKey: "TSK-1", withRelated: true } },
+    ]);
     expect(rows.map((task) => task.title)).toEqual([TASK.title]);
+  });
+
+  it("has a task page's sub-tasks before their own read answers", async () => {
+    const parent = makeTask({
+      id: "01HZZZZZZZZZZZZZZZZZZZZZR1",
+      projectId: PROJECT_ID,
+      key: "TSK-9",
+    });
+    const child = makeTask({
+      id: "01HZZZZZZZZZZZZZZZZZZZZZR2",
+      projectId: PROJECT_ID,
+      key: "TSK-10",
+      parentTaskId: parent.id,
+    });
+    let answerChildren: (page: unknown) => void = () => {};
+    const childrenRead = new Promise((resolve) => (answerChildren = resolve));
+    fakeRpc({
+      getTaskByKey: () => ({ task: parent, related: [child] }),
+      listTasks: () => childrenRead,
+    });
+    const page = createLiveQueryCollection({
+      query: (q) => q.from({ task: tasksCollection }).where(({ task }) => eq(task.key, "TSK-9")),
+      startSync: true,
+    });
+    await page.preload();
+    const children = createLiveQueryCollection({
+      query: (q) =>
+        q.from({ task: tasksCollection }).where(({ task }) => eq(task.parentTaskId, parent.id)),
+      startSync: true,
+    });
+    // The sub-task row draws from the task's own read, with the children read still out.
+    expect(children.toArray.map((task) => task.key)).toEqual(["TSK-10"]);
+    answerChildren({ tasks: [child], nextCursor: null });
+    await children.preload();
+    expect(children.toArray.map((task) => task.key)).toEqual(["TSK-10"]);
+    await children.cleanup();
+    await page.cleanup();
   });
 
   it("needs no read for an empty id set", async () => {

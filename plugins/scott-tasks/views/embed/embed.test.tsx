@@ -76,7 +76,7 @@ describe("Task directive card", () => {
     expect(main).toBeTruthy();
     expect(slot.rpcCalls).toContainEqual({
       method: "getTaskByKey",
-      input: { taskKey: "TSK-4" },
+      input: { taskKey: "TSK-4", withRelated: true },
     });
     expect(slot.getByText("TSK-4").closest("[aria-hidden]")).toBeTruthy();
   });

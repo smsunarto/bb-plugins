@@ -486,8 +486,16 @@ export const tasksRpcContract = defineRpcContract({
     output: z.object({ task: taskSchema.nullable() }).strict(),
   },
   getTaskByKey: {
-    input: z.object({ taskKey: nonBlankStringSchema }).strict(),
-    output: z.object({ task: taskSchema.nullable() }).strict(),
+    input: z
+      .object({
+        taskKey: nonBlankStringSchema,
+        // Also return the task's parent and sub-tasks, so a page shows them with the task.
+        withRelated: z.boolean().optional(),
+      })
+      .strict(),
+    output: z
+      .object({ task: taskSchema.nullable(), related: z.array(taskSchema).optional() })
+      .strict(),
   },
   updateTask: {
     input: updateTaskInputSchema,

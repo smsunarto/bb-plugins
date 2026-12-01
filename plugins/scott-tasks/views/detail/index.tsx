@@ -55,7 +55,7 @@ function SubTaskDonut({ subtasks, onClick }: { subtasks: Task[]; onClick: () => 
         variant="outline"
         size="sm"
         onClick={onClick}
-        className="h-6 gap-1 rounded-full px-2 font-normal text-muted-foreground"
+        className="h-6 gap-1 rounded-full px-2 font-normal tabular-nums text-muted-foreground"
       >
         <span
           aria-hidden
