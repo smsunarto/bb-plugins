@@ -1,9 +1,7 @@
 /**
  * The guided diff's runs. Opening a Change's review page claims one hidden
  * guide run for it, once, in a store transaction; any number of clients and
- * tabs claim it once. Free slots, at most `MAX_RUNS` per server, go to
- * waiting runs in the order they were claimed; the runs given slots at once
- * start together, and the rest wait. The server resolves the
+ * tabs claim it once. The server resolves the
  * revision and gives the run the file list; the agent reads the diff itself
  * and reports with `source_control_write_guide`, which accepts only those
  * paths. A run whose thread ends without a guide fails with the run's last
@@ -12,6 +10,30 @@
  * retries: a written guide carries forward until someone asks for a rewrite,
  * and a failed or empty one runs again on Try again, or when a page opens the
  * Change at another head than the one it was tried at.
+ *
+ * Scheduling keeps these invariants:
+ * - Slots: at most `MAX_RUNS` runs own a slot. A run owns one from the
+ *   moment it is reserved for a start until that start ends without a
+ *   thread, or, once it spawned, until its row stops running. A scan, after
+ *   any claim, ended thread or written guide, rebuilds ownership from the
+ *   store and the starts in flight. Each start is forked as it is reserved,
+ *   so no run waits on another's start.
+ * - Order: a scan lists the waiting runs that start here, oldest claim
+ *   first, and reserves the free slots for them. A slot freed by a start
+ *   that took none goes straight to the next run on that list, without a
+ *   new scan.
+ * - Read reuse: a run starts from the checkout read made just before its
+ *   claim only when the scan that follows the claim, with nothing awaited in
+ *   between, reserves its slot, and the read was of the checkout its
+ *   refresh would read. That scan forgets every other mark: a run that
+ *   waits, for a slot or behind any other work, reads its checkout as it
+ *   starts.
+ * - Recovery: a run an earlier version left on a path Change holds no slot.
+ *   It is live only while the store holds that same waiting run (running,
+ *   no thread, the same claim). Its checkout is read at most once at a time,
+ *   at most GUIDE_RECOVERY_READS per host; a queued checkout with no live run
+ *   is dropped unread, and a read settles only the runs still live when it
+ *   returns.
  */
 import type {
   BbPluginApi,
@@ -298,40 +320,82 @@ export function expandDirectories(
 
 // ── Runs ───────────────────────────────────────────────────────────────
 
+/** Whether the store still holds `row` as the same run, waiting for a slot. */
+const waiting = (store: Store, key: ChangeKey, row: GuideRow): boolean => {
+  const now = store.guide(key);
+  return now?.state === "running" && now.threadId === null && now.queuedAt === row.queuedAt;
+};
+
 /**
- * Which runs start from a checkout read made just before their claim,
- * rather than reading the checkout again. Only the runs the pump's next pass
- * gives a slot, which start together and so wait on nothing, may: the pass's
- * end forgets the rest, and a run that waited reads its checkout when it starts.
+ * The slots, as the header's invariants describe them. `scan` lists the
+ * waiting runs and reserves the free slots; `hold` defers any scan its work
+ * asks for until it ends, so claims made together share one scan.
  */
-/**
- * Runs `pass` one at a time: a start asked for during a pass runs one more
- * pass after it. Work under `hold` starts no pass until it ends.
- */
-function serialPump(pass: Effect.Effect<void, unknown>, fork: (work: Effect.Effect<void>) => void) {
-  let pumping = false;
+function slotScheduler(deps: {
+  store: Store;
+  /** Whether the waiting run starts here; a run that does not is handed over or recovered. */
+  startsHere: (key: ChangeKey, row: GuideRow) => boolean;
+  /** Whether the run may start from the read made just before its claim. */
+  reusable: (key: ChangeKey) => boolean;
+  /** Forgets every mark for a read made before a claim. */
+  forget: () => void;
+  /** One start; it settles its row and never fails. */
+  start: (key: ChangeKey, row: GuideRow, reuse: boolean) => Effect.Effect<void>;
+  fork: (work: Effect.Effect<void>) => void;
+}) {
+  const starting = new Set<ChangeKey>();
+  /** Runs owning a slot: with a thread at the last scan, starting, or spawned since. */
+  let owners = new Set<ChangeKey>();
+  /** The last scan's waiting runs that start here, oldest claim first. */
+  let queue: { key: ChangeKey; row: GuideRow }[] = [];
+  const ended = (key: ChangeKey) => {
+    starting.delete(key);
+    if (!deps.store.guide(key)?.threadId) owners.delete(key);
+    fill();
+  };
+  function fill(): void {
+    while (owners.size < MAX_RUNS) {
+      const next = queue.shift();
+      if (!next) return;
+      // The last scan listed it waiting, and no one but this start settles a waiting run.
+      const { key, row } = next;
+      owners.add(key);
+      starting.add(key);
+      // Marks stand only until the scan that follows their claim ends: see the header.
+      deps.fork(
+        deps
+          .start(key, row, deps.reusable(key))
+          .pipe(Effect.ensuring(Effect.sync(() => ended(key)))),
+      );
+    }
+  }
+  const scanOnce = () => {
+    const rows = deps.store.runningGuides();
+    owners = new Set([
+      ...rows.flatMap(({ key, row }) => (row.threadId === null ? [] : [key])),
+      ...starting,
+    ]);
+    queue = rows.filter(
+      ({ key, row }) => row.threadId === null && !starting.has(key) && deps.startsHere(key, row),
+    );
+    fill();
+    deps.forget();
+  };
+  let scanning = false;
   let again = false;
   let holding = false;
-  const start = (): void => {
+  const scan = (): void => {
     again = true;
-    if (pumping || holding) return;
-    pumping = true;
-    fork(
-      Effect.whileLoop({
-        while: () => again,
-        body: () => {
-          again = false;
-          return Effect.ignore(pass);
-        },
-        step: () => {},
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            pumping = false;
-          }),
-        ),
-      ),
-    );
+    if (scanning || holding) return;
+    scanning = true;
+    try {
+      while (again) {
+        again = false;
+        scanOnce();
+      }
+    } finally {
+      scanning = false;
+    }
   };
   const hold = (work: () => void): void => {
     const was = holding;
@@ -341,9 +405,9 @@ function serialPump(pass: Effect.Effect<void, unknown>, fork: (work: Effect.Effe
     } finally {
       holding = was;
     }
-    if (!holding && again && !pumping) start();
+    if (!holding && again) scan();
   };
-  return { start, hold };
+  return { scan, hold };
 }
 
 /**
@@ -354,21 +418,22 @@ function serialPump(pass: Effect.Effect<void, unknown>, fork: (work: Effect.Effe
  */
 function recoveryReads(deps: {
   read: (key: ChangeKey) => Effect.Effect<void>;
+  /** Where a run is live: still the same waiting run. One settled meanwhile is dropped. */
+  store: Store;
   fork: (work: Effect.Effect<void>) => void;
   settled: (rows: ReadonlyMap<ChangeKey, GuideRow>, checkout: CheckoutRead) => void;
 }) {
   /** Rows waiting on each checkout's read, by `checkoutId`. */
-  const waiting = new Map<string, Map<ChangeKey, GuideRow>>();
+  const queued = new Map<string, Map<ChangeKey, GuideRow>>();
+  const liveIn = (id: string) =>
+    [...(queued.get(id) ?? [])].filter(([key, row]) => waiting(deps.store, key, row));
   /** Each host's reads running now, and the checkouts queued behind them. */
-  const hosts = new Map<
-    string,
-    { reading: number; queue: { id: string; key: ChangeKey; path: string }[] }
-  >();
+  const hosts = new Map<string, { reading: number; queue: { id: string; path: string }[] }>();
   const finished = (hostId: string, id: string, path: string) => {
-    const rows = waiting.get(id) ?? new Map<ChangeKey, GuideRow>();
-    waiting.delete(id);
+    const rows = new Map(liveIn(id));
+    queued.delete(id);
     hosts.get(hostId)!.reading -= 1;
-    deps.settled(rows, { hostId, path });
+    if (rows.size > 0) deps.settled(rows, { hostId, path });
     advance(hostId);
   };
   function advance(hostId: string): void {
@@ -377,10 +442,16 @@ function recoveryReads(deps: {
     while (host.reading < GUIDE_RECOVERY_READS) {
       const next = host.queue.shift();
       if (!next) break;
+      // Every run waiting on it settled meanwhile: nothing to read it for.
+      const [first] = liveIn(next.id);
+      if (!first) {
+        queued.delete(next.id);
+        continue;
+      }
       host.reading += 1;
       deps.fork(
         deps
-          .read(next.key)
+          .read(first[0])
           .pipe(Effect.andThen(Effect.sync(() => finished(hostId, next.id, next.path)))),
       );
     }
@@ -391,17 +462,18 @@ function recoveryReads(deps: {
     const target = parsePathChangeKey(key);
     if (!target) return;
     const id = checkoutId(target);
-    const rows = waiting.get(id);
+    const rows = queued.get(id);
     if (rows) return void rows.set(key, row);
-    waiting.set(id, new Map([[key, row]]));
+    queued.set(id, new Map([[key, row]]));
     const host = hosts.get(target.hostId) ?? { reading: 0, queue: [] };
     hosts.set(target.hostId, host);
-    host.queue.push({ id, key, path: target.path });
+    host.queue.push({ id, path: target.path });
     advance(target.hostId);
   };
 }
 
-function readReuse() {
+/** Marks for runs claimed right after a read of a checkout; see the header's read reuse. */
+function readReuse(checkoutOf: (key: ChangeKey) => { hostId: string; path: string } | null) {
   const marks = new Map<ChangeKey, CheckoutRead>();
   return {
     claimed(key: ChangeKey, read: CheckoutRead): void {
@@ -410,11 +482,11 @@ function readReuse() {
     clear(): void {
       marks.clear();
     },
-    /** The run starts now: whether it starts from its claim's read, of the checkout it reads. */
-    starts(key: ChangeKey, at: () => { hostId: string; path: string } | null): boolean {
+    /** Whether the run may start from its claim's read: one of the checkout it reads. */
+    starts(key: ChangeKey): boolean {
       const mark = marks.get(key);
       if (!mark) return false;
-      const where = at();
+      const where = checkoutOf(key);
       return where?.hostId === mark.hostId && where.path === mark.path;
     },
   };
@@ -490,7 +562,7 @@ export function createGuides(deps: {
   /** Threads this server saw running since it started; any other is asked about once. */
   const alive = new Set<string>();
   const asking = new Set<string>();
-  const reuse = readReuse();
+  const reuse = readReuse(deps.checkoutOf);
 
   const changed = (key: ChangeKey) => deps.invalidate([guideTag(key)]);
 
@@ -560,6 +632,7 @@ export function createGuides(deps: {
    */
   const recover = recoveryReads({
     read: deps.refresh,
+    store,
     fork: deps.fork,
     settled: (rows, checkout) =>
       holdPump(() => {
@@ -570,14 +643,14 @@ export function createGuides(deps: {
   /**
    * Starts one waiting run: resolves the revision, lists its files, spawns
    * the hidden thread. Every way it settles records the head it tried, so
-   * opening the page again retries only once the head moves. A run claimed
-   * right after its checkout's read starts from that read.
+   * opening the page again retries only once the head moves. With `reuse`,
+   * the checkout's read made just before the claim stands for its own.
    */
-  const start = (key: ChangeKey, row: GuideRow) =>
+  const start = (key: ChangeKey, row: GuideRow, reuse: boolean) =>
     Effect.gen(function* () {
       const failAt = (problem: Problem, revision = headIn(deps.detail(key))) =>
         fail(key, { ...row, revision }, problem);
-      yield* deps.refresh(key, { checkout: !reuse.starts(key, () => deps.checkoutOf(key)) });
+      yield* deps.refresh(key, { checkout: !reuse });
       const detail = deps.detail(key);
       if (detail.state !== "change" || !detail.revision)
         return failAt(unavailable("This Change has no commits to guide yet."));
@@ -605,46 +678,31 @@ export function createGuides(deps: {
         files: listed.files.map((file) => ({ path: file.path, blob: file.blob ?? null })),
       });
       changed(key);
-    });
+    }).pipe(
+      // A defect fails the run at the head it last had, so it holds no slot and waits on nothing.
+      Effect.catchCause((cause) =>
+        Effect.sync(() =>
+          fail(key, { ...row, revision: headIn(deps.detail(key)) }, failedAt(String(cause))),
+        ),
+      ),
+    );
 
-  /**
-   * Gives the free slots to waiting runs, oldest first, and starts those
-   * runs together: none waits on another's start. Runs left on path Changes
-   * hand over, holding no slot.
-   */
-  const pumpOnce = Effect.gen(function* () {
-    const rows = store.runningGuides();
-    const free = MAX_RUNS - rows.filter((each) => each.row.threadId !== null).length;
-    const batch: { key: ChangeKey; row: GuideRow }[] = [];
-    let more = false;
-    for (const { key, row } of rows) {
-      if (row.threadId !== null) continue;
+  const slots = slotScheduler({
+    store,
+    startsHere: (key, row) => {
       const runs = deps.runsAt(key);
       if (runs.kind === "unread") recover(key, row);
       else if (runs.kind !== "here") settle(key, row, runs);
-      else if (batch.length < free) batch.push({ key, row });
-      else more = true;
-    }
-    yield* Effect.forEach(
-      batch,
-      ({ key, row }) =>
-        start(key, row).pipe(
-          Effect.catchCause((cause) =>
-            Effect.sync(() =>
-              fail(key, { ...row, revision: headIn(deps.detail(key)) }, failedAt(String(cause))),
-            ),
-          ),
-        ),
-      { concurrency: "unbounded", discard: true },
-    );
-    // A run that could not start holds no slot: the next pass gives it to a run that waits.
-    if (more && batch.some(({ key }) => !store.guide(key)?.threadId)) startPump();
-  }).pipe(Effect.ensuring(Effect.sync(reuse.clear)));
-
-  const pump = serialPump(pumpOnce, deps.fork);
-  const startPump = pump.start;
-  /** Claims made together, as from one read, all land before the pump's next pass starts. */
-  const holdPump = pump.hold;
+      return runs.kind === "here";
+    },
+    reusable: reuse.starts,
+    forget: reuse.clear,
+    start,
+    fork: deps.fork,
+  });
+  const startPump = slots.scan;
+  /** Claims made together, as from one read, all share the scan that follows them. */
+  const holdPump = slots.hold;
 
   /**
    * A run's thread stopped: without a guide, the run failed with what it

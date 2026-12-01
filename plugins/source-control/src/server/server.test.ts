@@ -44,6 +44,25 @@ import {
 } from "../core/checkout-work.ts";
 import type { ThreadStatus } from "../core/status.ts";
 
+/** Changes the guides asked where their runs start: each resolves rows and a stack, its cost. */
+const runsAtCalls = vi.hoisted(() => [] as string[]);
+vi.mock("./path-changes.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./path-changes.ts")>();
+  return {
+    ...actual,
+    createPathChanges: (...args: Parameters<typeof actual.createPathChanges>) => {
+      const made = actual.createPathChanges(...args);
+      return {
+        ...made,
+        runsAt(key: Parameters<typeof made.runsAt>[0]) {
+          runsAtCalls.push(key);
+          return made.runsAt(key);
+        },
+      };
+    },
+  };
+});
+
 /** Threads each card lookup scanned for, as `checkoutWork.threadMoved` is asked: its cost. */
 const cardLookups = vi.hoisted(() => [] as string[]);
 vi.mock("./checkout-work.ts", async (importOriginal) => {
@@ -5268,6 +5287,50 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     review();
   });
 
+  test("an arrival that claims runs for several path reviews while both slots are taken resolves the waiting runs once", async () => {
+    const world = elsewhere();
+    const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+    const git = branch({
+      name: "scott/git",
+      head: "abc456",
+      remote: null,
+      status: "unpushed",
+      push: "push",
+      ahead: 1,
+    });
+    checkout.stacks.push({ key: git.name, branches: [git], assigned: [] });
+    const { harness, bb } = await namedOnce(world);
+    const reviews = [
+      PATH_KEY,
+      pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: git.name }),
+    ].map((key) => harness.behavior.experimental_watchRpc("changeDetail", { key }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    vi.useRealTimers();
+    const store = openStore(bb);
+    for (const threadId of ["busy-1", "busy-2"]) {
+      const key = `gh:acme/api:acme:${threadId}` as ChangeKey;
+      expect(store.claimGuide(key, Date.now(), false, null)).toBe(true);
+      store.putGuide(key, { ...store.guide(key)!, threadId });
+    }
+    const waiting = Array.from({ length: 4 }, (_, n) => `gh:acme/api:acme:wait-${n}` as ChangeKey);
+    for (const key of waiting) expect(store.claimGuide(key, Date.now(), false, null)).toBe(true);
+    const asked = runsAtCalls.length;
+    world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    const listed = [KEY, "gh:smsunarto/dotfiles:smsunarto:scott/git"];
+    await vi.waitFor(() =>
+      expect(listed.map((key) => store.guide(key as ChangeKey)?.state)).toEqual([
+        "running",
+        "running",
+      ]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Both claims from the arrival's read are scanned together: each older run is resolved once.
+    const resolved = runsAtCalls.slice(asked).filter((key) => waiting.includes(key as ChangeKey));
+    expect(resolved.toSorted()).toEqual(waiting.toSorted());
+    for (const stop of reviews) stop();
+  });
+
   test("a second thread arriving at a checkout already read as having no branch checked out tells each reader once per move", async () => {
     const { world, harness, invalidations } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
@@ -5384,7 +5447,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     review();
   });
 
-  test("a run claimed on arrival that waits behind another run's start reads its checkout when it starts", async () => {
+  test("a run claimed on arrival takes a free slot at once, from the arrival's read, while another run's start is slow", async () => {
     const { world, harness, bb, checkout } = await namedOnce();
     vi.useRealTimers();
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
@@ -5399,17 +5462,16 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     await new Promise((resolve) => setTimeout(resolve, 70));
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-    await vi.waitFor(() => expect(store.guide(KEY as ChangeKey)?.state).toBe("running"));
-    expect(store.guide(KEY as ChangeKey)?.threadId).toBeNull();
-    // A commit lands while it waits.
-    world.hosts["host-a"]!.checkouts![DOTFILES]!.stacks[0]!.branches[0]!.head = "abc999";
-    await vi.waitFor(
-      () =>
-        expect(
-          (world.spawned ?? []).find((each: any) => each.pluginMetadata?.changeKey === KEY),
-        ).toMatchObject({ pluginMetadata: { revision: "abc999" } }),
-      { timeout: 4_000 },
+    // It waits on nothing: it spawns at the read's head while the earlier start still reads.
+    await vi.waitFor(() =>
+      expect(
+        (world.spawned ?? []).map((each: any) => [
+          each.pluginMetadata?.changeKey,
+          each.pluginMetadata?.revision,
+        ]),
+      ).toEqual([[KEY, "abc123"]]),
     );
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(2), { timeout: 4_000 });
     review();
   });
 
@@ -5522,101 +5584,6 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     for (const stop of reviews) stop();
   });
 
-  test("after a restart, runs left on many branches of one checkout settle from one read of it", async () => {
-    const { world, restart, bb } = await namedOnce();
-    const store = openStore(bb);
-    for (let index = 0; index < 24; index += 1)
-      expect(
-        store.claimGuide(
-          pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: `retired-${index}` }),
-          Date.now(),
-          false,
-          null,
-        ),
-      ).toBe(true);
-    world.hosts["host-a"]!.delayMs = 1_000;
-    const next = await restart();
-    next.runService("guides");
-    await vi.advanceTimersByTimeAsync(30_000);
-    const reads = next.inspection.experimental_hostRpcCalls.filter(
-      (call) => call.method === "workspace" && (call.input as { path?: string }).path === DOTFILES,
-    );
-    expect(reads).toHaveLength(1);
-    // Each branch is gone from the checkout, so each run says so rather than waiting.
-    const views = (await next.behavior.callRpc("guideForChange", {
-      keys: [pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: "retired-0" })],
-    })) as Record<string, GuideView>;
-    expect(Object.values(views)[0]).toMatchObject({ problem: { kind: "unavailable" } });
-  });
-
-  test("after a restart, hung recovery reads on one host hold up neither an ordinary start, another host's recovery, nor the next checkout's turn", async () => {
-    const { world, harness, restart, bb, checkout } = await namedOnce();
-    vi.useRealTimers();
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
-    const store = openStore(bb);
-    const route = (await checkout("thread-b")).key!;
-    const saved = store.local("host-a", DOTFILES);
-    const paths = ["/a/hung1", "/a/hung2", "/a/next", "/b/other"];
-    paths.forEach((path, index) => {
-      const hostId = index < 3 ? "host-a" : "host-b";
-      store.setLocal(hostId, path, saved);
-      expect(
-        store.claimGuide(
-          pathChangeKey({ hostId, path, branch: "scott/zsh" }),
-          100 + index,
-          false,
-          null,
-        ),
-      ).toBe(true);
-    });
-    expect(store.claimGuide(route, 105, false, null)).toBe(true);
-    world.hosts["host-a"]!.hungPaths = paths.slice(0, 2);
-    vi.useFakeTimers();
-    const next = await restart();
-    next.runService("guides");
-    const read = () =>
-      next.inspection.experimental_hostRpcCalls
-        .filter((call) => call.method === "workspace")
-        .map((call) => (call.input as { path?: string }).path);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(read()).toEqual(expect.arrayContaining([paths[0], paths[1], paths[3]]));
-    expect(read()).not.toContain(paths[2]);
-    expect((world.spawned ?? []).map((each: any) => each.pluginMetadata?.changeKey)).toContain(
-      route,
-    );
-    // A hung read gives up at its deadline, and host-a's next checkout takes its turn, once.
-    await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 1_000);
-    expect(read().filter((path) => path === paths[2])).toHaveLength(1);
-    expect(read().filter((path) => paths.includes(path!))).toHaveLength(paths.length);
-  });
-
-  test("after a restart, runs left on many path Changes of one host read their checkouts a few at a time", async () => {
-    const { world, restart, bb } = await namedOnce();
-    const store = openStore(bb);
-    const saved = store.local("host-a", DOTFILES);
-    const paths = Array.from({ length: 24 }, (_, index) => `/Users/scott/git/clone${index}`);
-    for (const path of paths) {
-      store.setLocal("host-a", path, saved);
-      const key = pathChangeKey({ hostId: "host-a", path, branch: "scott/zsh" });
-      expect(store.claimGuide(key, Date.now(), false, null)).toBe(true);
-    }
-    world.hosts["host-a"]!.delayMs = 5_000;
-    const next = await restart();
-    next.runService("guides");
-    await vi.advanceTimersByTimeAsync(100);
-    // Not all at once: a few at a time.
-    expect(world.maxInFlight).toBeGreaterThan(0);
-    expect(world.maxInFlight).toBeLessThanOrEqual(2);
-    // Each is read once, in its turn: none is left waiting.
-    await vi.advanceTimersByTimeAsync((paths.length / 2) * 5_000 + 1_000);
-    expect(world.maxInFlight).toBeLessThanOrEqual(2);
-    const read = next.inspection.experimental_hostRpcCalls
-      .filter((call) => call.method === "workspace")
-      .map((call) => (call.input as { path?: string }).path)
-      .filter((path) => path?.startsWith("/Users/scott/git/clone"));
-    expect(read.toSorted()).toEqual(paths.toSorted());
-  });
-
   test("a host's path reviews hear nothing of a new thread arriving at, or leaving, a second checkout there", async () => {
     const { world, harness, invalidations, detail } = await namedOnce();
     vi.useRealTimers();
@@ -5635,66 +5602,269 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     expect(count()).toEqual(before);
   });
 
-  test("after a restart, a run left on a path Change whose host hangs holds up neither another host's run nor its own hand-over", async () => {
-    const { world, harness, restart, bb, checkout } = await namedOnce();
-    vi.useRealTimers();
-    world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
-    const store = openStore(bb);
-    // The older run, left on the path key; then a run on host-b's Change.
-    expect(store.claimGuide(PATH_KEY, Date.now() - 1_000, false, null)).toBe(true);
-    const route = (await checkout("thread-b")).key!;
-    expect(store.claimGuide(route, Date.now(), false, null)).toBe(true);
-    world.hosts["host-a"]!.hungPaths = [DOTFILES];
-    vi.useFakeTimers();
-    const next = await restart();
-    next.runService("guides");
-    const guides = () =>
-      (world.spawned ?? [])
-        .filter((each: any) => each.pluginMetadata?.kind === "guide")
-        .map((each: any) => each.pluginMetadata.changeKey);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(guides()).toEqual([route]);
-    // More passes of the pump while the path read hangs: the row still settles once.
-    const pathTold = () =>
-      next.inspection.experimental_rpcInvalidations
-        .flatMap((tags) => tags ?? [])
-        .filter((tag) => tag === guideTag(PATH_KEY)).length;
-    const before = pathTold();
-    next.runService("guides");
-    next.runService("guides");
-    await vi.advanceTimersByTimeAsync(1_000);
-    // The path read gives up at its deadline; the listed Change's run starts from it, not after another.
-    await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(guides()).toEqual([route, KEY]);
-    // Told once, as the row hands over: no second pass settles it again.
-    expect(pathTold() - before).toBe(1);
-  });
+  describe("runs an earlier version left on path Changes", () => {
+    test("after a restart, runs left on many branches of one checkout settle from one read of it", async () => {
+      const { world, restart, bb } = await namedOnce();
+      const store = openStore(bb);
+      for (let index = 0; index < 24; index += 1)
+        expect(
+          store.claimGuide(
+            pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: `retired-${index}` }),
+            Date.now(),
+            false,
+            null,
+          ),
+        ).toBe(true);
+      world.hosts["host-a"]!.delayMs = 1_000;
+      const next = await restart();
+      next.runService("guides");
+      await vi.advanceTimersByTimeAsync(30_000);
+      const reads = next.inspection.experimental_hostRpcCalls.filter(
+        (call) =>
+          call.method === "workspace" && (call.input as { path?: string }).path === DOTFILES,
+      );
+      expect(reads).toHaveLength(1);
+      // Each branch is gone from the checkout, so each run says so rather than waiting.
+      const views = (await next.behavior.callRpc("guideForChange", {
+        keys: [pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: "retired-0" })],
+      })) as Record<string, GuideView>;
+      expect(Object.values(views)[0]).toMatchObject({ problem: { kind: "unavailable" } });
+      // Every run settled from that read: another restart finds none waiting, so reads nothing.
+      const after = await restart();
+      after.runService("guides");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(
+        after.inspection.experimental_hostRpcCalls.filter((call) => call.method === "workspace"),
+      ).toEqual([]);
+    });
 
-  test("a run left on a path Change whose checkout was read earlier hands over to a run that reads it first", async () => {
-    const { world, harness, bb } = await namedOnce();
-    vi.useRealTimers();
-    world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-    const store = openStore(bb);
-    const busy = "gh:acme/api:acme:busy" as ChangeKey;
-    expect(store.claimGuide(busy, Date.now(), false, null)).toBe(true);
-    store.putGuide(busy, { ...store.guide(busy)!, threadId: "busy-1" });
-    expect(store.claimGuide(PATH_KEY, Date.now(), false, null)).toBe(true);
-    // A commit lands after the last read; then the pump runs, as when a slot frees.
-    const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
-    checkout.stacks[0]!.branches[0] = { ...checkout.stacks[0]!.branches[0]!, head: "abc999" };
-    await harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: "busy-1" }),
-      lastAssistantText: "Done.",
-    } as never);
-    await vi.waitFor(() =>
-      expect(world.spawned ?? []).toMatchObject([
-        { pluginMetadata: { kind: "guide", changeKey: KEY, revision: "abc999" } },
-      ]),
-    );
+    test("a run that a pass settles while its recovery read is in flight is not settled again when the read returns", async () => {
+      const { world, harness, restart, bb } = await namedOnce();
+      vi.useRealTimers();
+      world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
+      await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+      expect(openStore(bb).claimGuide(PATH_KEY, Date.now(), false, null)).toBe(true);
+      world.hosts["host-a"]!.delayMs = 200;
+      const next = await restart();
+      // The review is open, so the read's landing claims the listed Change's run, and that
+      // claim's scan settles the path run before the recovery read's own end.
+      const review = next.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
+      next.runService("guides");
+      const told = () =>
+        next.inspection.experimental_rpcInvalidations
+          .flatMap((tags) => tags ?? [])
+          .filter((tag) => tag === guideTag(PATH_KEY)).length;
+      await vi.waitFor(() =>
+        expect((world.spawned ?? []).map((each: any) => each.pluginMetadata?.changeKey)).toEqual([
+          KEY,
+        ]),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      // Told twice: once as the read lands on the review, once as the run hands over. Not a third
+      // time when the recovery read ends: the run it was read for is settled already.
+      expect(told()).toBe(2);
+      review();
+    });
+
+    test("a run queued for recovery that another pass settled is dropped: its checkout is not read for it", async () => {
+      const { world, restart, bb } = await namedOnce();
+      const store = openStore(bb);
+      const saved = store.local("host-a", DOTFILES);
+      // Two hung checkouts take both of host-a's recovery reads; DOTFILES queues behind them.
+      for (const [index, path] of ["/before/1", "/before/2", DOTFILES].entries()) {
+        store.setLocal("host-a", path, saved);
+        expect(
+          store.claimGuide(
+            pathChangeKey({ hostId: "host-a", path, branch: "scott/zsh" }),
+            10 + index,
+            false,
+            null,
+          ),
+        ).toBe(true);
+      }
+      world.hosts["host-a"]!.hungPaths = ["/before/1", "/before/2"];
+      const next = await restart();
+      next.runService("guides");
+      await vi.advanceTimersByTimeAsync(100);
+      const reads = () =>
+        next.inspection.experimental_hostRpcCalls.filter(
+          (call) =>
+            call.method === "workspace" && (call.input as { path?: string }).path === DOTFILES,
+        ).length;
+      expect(reads()).toBe(0);
+      // A card reads DOTFILES, and the next pass settles its run: no thread works there.
+      const stop = next.behavior.experimental_watchRpc("workAtCheckout", { key: at(DOTFILES) });
+      await vi.advanceTimersByTimeAsync(200);
+      stop();
+      expect(reads()).toBe(1);
+      await next.behavior.callRpc("openGuide", { key: "gh:acme/api:acme:another" });
+      await vi.advanceTimersByTimeAsync(200);
+      const told = () =>
+        next.inspection.experimental_rpcInvalidations
+          .flatMap((tags) => tags ?? [])
+          .filter((tag) => tag === guideTag(PATH_KEY)).length;
+      const before = told();
+      // The hung reads give up and free their turns: the queued checkout is not read, nor told again.
+      await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 1_000);
+      expect([reads(), told() - before]).toEqual([1, 0]);
+    });
+
+    test("a run queued for recovery that another pass settled starts no guide when a thread arrives before its turn", async () => {
+      const { world, bb, restart } = await namedOnce();
+      const store = openStore(bb);
+      const saved = store.local("host-a", DOTFILES);
+      const pathKey = (path: string) =>
+        pathChangeKey({ hostId: "host-a", path, branch: "scott/zsh" });
+      ["/a/hung1", "/a/hung2", DOTFILES].forEach((path, index) => {
+        store.setLocal("host-a", path, saved);
+        expect(store.claimGuide(pathKey(path), 100 + index, false, null)).toBe(true);
+      });
+      world.hosts["host-a"]!.hungPaths = ["/a/hung1", "/a/hung2"];
+      const next = await restart();
+      next.runService("guides");
+      await vi.advanceTimersByTimeAsync(300);
+      // Read through the review's Try again; the next pass settles the run, as no thread works there.
+      await next.behavior.callRpc("refreshChange", { key: PATH_KEY });
+      await next.behavior.callRpc("openGuide", { key: "gh:acme/api:acme:unrelated" });
+      await vi.advanceTimersByTimeAsync(100);
+      // A thread arrives with the review closed, then the hung reads give up.
+      world.threads["new-arrival"] = { hostId: "host-a", path: DOTFILES };
+      const arrived = next.behavior.callRpc("refreshThread", { threadId: "new-arrival" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await arrived;
+      await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 100);
+      expect(world.spawned ?? []).toEqual([]);
+    });
+
+    test("after a restart, hung recovery reads on one host hold up neither an ordinary start, another host's recovery, nor the next checkout's turn", async () => {
+      const { world, harness, restart, bb, checkout } = await namedOnce();
+      vi.useRealTimers();
+      await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+      const store = openStore(bb);
+      const route = (await checkout("thread-b")).key!;
+      const saved = store.local("host-a", DOTFILES);
+      const paths = ["/a/hung1", "/a/hung2", "/a/next", "/b/other"];
+      paths.forEach((path, index) => {
+        const hostId = index < 3 ? "host-a" : "host-b";
+        store.setLocal(hostId, path, saved);
+        expect(
+          store.claimGuide(
+            pathChangeKey({ hostId, path, branch: "scott/zsh" }),
+            100 + index,
+            false,
+            null,
+          ),
+        ).toBe(true);
+      });
+      expect(store.claimGuide(route, 105, false, null)).toBe(true);
+      world.hosts["host-a"]!.hungPaths = paths.slice(0, 2);
+      vi.useFakeTimers();
+      const next = await restart();
+      next.runService("guides");
+      const read = () =>
+        next.inspection.experimental_hostRpcCalls
+          .filter((call) => call.method === "workspace")
+          .map((call) => (call.input as { path?: string }).path);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(read()).toEqual(expect.arrayContaining([paths[0], paths[1], paths[3]]));
+      expect(read()).not.toContain(paths[2]);
+      expect((world.spawned ?? []).map((each: any) => each.pluginMetadata?.changeKey)).toContain(
+        route,
+      );
+      // A hung read gives up at its deadline, and host-a's next checkout takes its turn, once.
+      await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 1_000);
+      expect(read().filter((path) => path === paths[2])).toHaveLength(1);
+      expect(read().filter((path) => paths.includes(path!))).toHaveLength(paths.length);
+    });
+
+    test("after a restart, runs left on many path Changes of one host read their checkouts a few at a time", async () => {
+      const { world, restart, bb } = await namedOnce();
+      const store = openStore(bb);
+      const saved = store.local("host-a", DOTFILES);
+      const paths = Array.from({ length: 24 }, (_, index) => `/Users/scott/git/clone${index}`);
+      for (const path of paths) {
+        store.setLocal("host-a", path, saved);
+        const key = pathChangeKey({ hostId: "host-a", path, branch: "scott/zsh" });
+        expect(store.claimGuide(key, Date.now(), false, null)).toBe(true);
+      }
+      world.hosts["host-a"]!.delayMs = 5_000;
+      const next = await restart();
+      next.runService("guides");
+      await vi.advanceTimersByTimeAsync(100);
+      // Not all at once: a few at a time.
+      expect(world.maxInFlight).toBeGreaterThan(0);
+      expect(world.maxInFlight).toBeLessThanOrEqual(2);
+      // Each is read once, in its turn: none is left waiting.
+      await vi.advanceTimersByTimeAsync((paths.length / 2) * 5_000 + 1_000);
+      expect(world.maxInFlight).toBeLessThanOrEqual(2);
+      const read = next.inspection.experimental_hostRpcCalls
+        .filter((call) => call.method === "workspace")
+        .map((call) => (call.input as { path?: string }).path)
+        .filter((path) => path?.startsWith("/Users/scott/git/clone"));
+      expect(read.toSorted()).toEqual(paths.toSorted());
+    });
+
+    test("after a restart, a run left on a path Change whose host hangs holds up neither another host's run nor its own hand-over", async () => {
+      const { world, harness, restart, bb, checkout } = await namedOnce();
+      vi.useRealTimers();
+      world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
+      await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+      await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+      const store = openStore(bb);
+      // The older run, left on the path key; then a run on host-b's Change.
+      expect(store.claimGuide(PATH_KEY, Date.now() - 1_000, false, null)).toBe(true);
+      const route = (await checkout("thread-b")).key!;
+      expect(store.claimGuide(route, Date.now(), false, null)).toBe(true);
+      world.hosts["host-a"]!.hungPaths = [DOTFILES];
+      vi.useFakeTimers();
+      const next = await restart();
+      next.runService("guides");
+      const guides = () =>
+        (world.spawned ?? [])
+          .filter((each: any) => each.pluginMetadata?.kind === "guide")
+          .map((each: any) => each.pluginMetadata.changeKey);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(guides()).toEqual([route]);
+      // More passes of the pump while the path read hangs: the row still settles once.
+      const pathTold = () =>
+        next.inspection.experimental_rpcInvalidations
+          .flatMap((tags) => tags ?? [])
+          .filter((tag) => tag === guideTag(PATH_KEY)).length;
+      const before = pathTold();
+      next.runService("guides");
+      next.runService("guides");
+      await vi.advanceTimersByTimeAsync(1_000);
+      // The path read gives up at its deadline; the listed Change's run starts from it, not after another.
+      await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(guides()).toEqual([route, KEY]);
+      // Told once, as the row hands over: no second pass settles it again.
+      expect(pathTold() - before).toBe(1);
+    });
+
+    test("a run left on a path Change whose checkout was read earlier hands over to a run that reads it first", async () => {
+      const { world, harness, bb } = await namedOnce();
+      vi.useRealTimers();
+      world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
+      await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+      const store = openStore(bb);
+      const busy = "gh:acme/api:acme:busy" as ChangeKey;
+      expect(store.claimGuide(busy, Date.now(), false, null)).toBe(true);
+      store.putGuide(busy, { ...store.guide(busy)!, threadId: "busy-1" });
+      expect(store.claimGuide(PATH_KEY, Date.now(), false, null)).toBe(true);
+      // A commit lands after the last read; then the pump runs, as when a slot frees.
+      const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+      checkout.stacks[0]!.branches[0] = { ...checkout.stacks[0]!.branches[0]!, head: "abc999" };
+      await harness.behavior.emitThreadEvent("thread.idle", {
+        thread: makeThreadResponse({ id: "busy-1" }),
+        lastAssistantText: "Done.",
+      } as never);
+      await vi.waitFor(() =>
+        expect(world.spawned ?? []).toMatchObject([
+          { pluginMetadata: { kind: "guide", changeKey: KEY, revision: "abc999" } },
+        ]),
+      );
+    });
   });
 });
 
@@ -6142,6 +6312,56 @@ describe("guided diff", () => {
   });
 
   describe("slots", () => {
+    test("runs that cannot start hand their slots down the list without resolving the rest again", async () => {
+      const { harness, bb } = await opened(1);
+      const store = openStore(bb);
+      // Changes bb has no commits for: each start settles without a thread.
+      const keys = Array.from({ length: 24 }, (_, n) => `gh:acme/api:acme:gone-${n}` as ChangeKey);
+      for (const [n, key] of keys.entries())
+        expect(store.claimGuide(key, n, false, null)).toBe(true);
+      const asked = runsAtCalls.length;
+      harness.runService("guides");
+      await vi.waitFor(() =>
+        expect(keys.map((key) => store.guide(key)?.state)).toEqual(keys.map(() => "failed")),
+      );
+      // One scan resolves each once; freed slots take the next from that scan's list.
+      expect(runsAtCalls.length - asked).toBe(keys.length);
+    });
+
+    test("a slot freed by a start that took none goes to the next run while another start still spawns", async () => {
+      const { world, harness, bb } = await opened(3);
+      // The oldest has no files; the second's spawn is held.
+      world.hosts.h1!.files = [];
+      const store = openStore(bb);
+      for (const n of [1, 2, 3])
+        expect(store.claimGuide(keyOf(n) as ChangeKey, n, false, null)).toBe(true);
+      let open = () => {};
+      let reached = () => {};
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      const held = new Promise<void>((resolve) => (reached = resolve));
+      harness.sdk.stub("threads.spawn", async (args: any) => {
+        const key = args.pluginMetadata.changeKey;
+        if (key === keyOf(2)) {
+          reached();
+          await gate;
+        }
+        (world.spawned ??= []).push({ id: key, ...args });
+        return makeThreadResponse({ id: key, status: "active" } as never);
+      });
+      harness.runService("guides");
+      await held;
+      try {
+        await vi.waitFor(() => expect(store.guide(keyOf(1) as ChangeKey)?.state).toBe("none"));
+        await vi.waitFor(
+          () => expect((world.spawned ?? []).map((run) => run.id)).toEqual([keyOf(3)]),
+          { timeout: 500 },
+        );
+      } finally {
+        open();
+      }
+      await vi.waitFor(() => expect(world.spawned).toHaveLength(2));
+    });
+
     test("a run given a slot that cannot start hands the slot to the next waiting run at once", async () => {
       const { world, harness, bb } = await opened(3);
       // The oldest Change has no files, so its run settles without a thread.
