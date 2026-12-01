@@ -110,6 +110,15 @@
 .tr-topic-buttons::-webkit-scrollbar {
   display: none;
 }
+/* Counts sit in columns and change as sessions index, so their digits share one width. */
+.tr-index-count,
+.tr-row-meta time,
+.tr-event-count,
+.tr-session-counters,
+.tr-usage dd,
+.tr-error-count {
+  font-variant-numeric: tabular-nums;
+}
 .tr-index-count {
   margin-right: auto;
   font-size: 11px;
@@ -175,7 +184,7 @@ body.tr-resizing {
 .tr-column-label {
   color: var(--tr-muted);
   text-transform: uppercase;
-  letter-spacing: 1px;
+  letter-spacing: 0.09em;
   font-size: 11px;
   font-weight: 600;
 }
@@ -301,13 +310,13 @@ body.tr-resizing {
   display: block;
   font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 1.2px;
+  letter-spacing: 0.11em;
   color: var(--tr-accent);
   margin-bottom: 4px;
 }
 .tr-inspector-title h2 {
   font-size: 17px;
-  letter-spacing: -0.3px;
+  letter-spacing: -0.018em;
   overflow-wrap: anywhere;
 }
 .tr-eyebrow[data-tone="danger"],
@@ -355,7 +364,7 @@ body.tr-resizing {
 .tr-evidence-scope {
   font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 1.1px;
+  letter-spacing: 0.1em;
   color: var(--tr-muted);
 }
 .tr-evidence-chips {
@@ -387,7 +396,7 @@ body.tr-resizing {
 .tr-detail-section h3 {
   color: var(--tr-muted);
   text-transform: uppercase;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.064em;
   font-size: 11px;
   margin-bottom: 8px;
 }
@@ -681,7 +690,7 @@ body.tr-resizing {
   margin-right: auto;
   font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.064em;
   border-radius: 999px;
   padding: 0 4px;
   flex: none;

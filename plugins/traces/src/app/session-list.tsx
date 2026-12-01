@@ -136,10 +136,12 @@ export function SessionList({
                   </span>
                   <span className="tr-row-meta">
                     <time>{shortDate(session.updatedAt)}</time>
-                    <span>{session.eventCount.toLocaleString()} events</span>
+                    <span className="tr-event-count">
+                      {session.eventCount.toLocaleString()} events
+                    </span>
                   </span>
                   {session.errorCount > 0 && (
-                    <Badge variant="danger">
+                    <Badge variant="danger" className="tr-error-count">
                       {session.errorCount} {session.errorCount === 1 ? "error" : "errors"}
                     </Badge>
                   )}
