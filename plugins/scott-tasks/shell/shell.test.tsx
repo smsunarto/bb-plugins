@@ -261,6 +261,41 @@ describe("task pager", () => {
     expect(byId).not.toHaveBeenCalled();
   });
 
+  // The pager drew from nothing once the sibling order landed and pushed the bar 100px (BBP-246).
+  it("holds the pager's place on a cold task page while the order loads", async () => {
+    const current = pagerTask("TSK-20", "todo", 1);
+    const child = { ...pagerTask("TSK-21", "todo", 2), parentTaskId: current.id };
+    let answerSiblings: (page: unknown) => void = () => {};
+    const siblings = new Promise((resolve) => (answerSiblings = resolve));
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-20" },
+      {
+        rpc: seededRpc({
+          listTasks: (input: unknown) =>
+            rpcInput(input).parentTaskId === null ? siblings : { tasks: [] },
+          getTaskByKey: (input: unknown) => ({
+            task: rpcInput(input).taskKey === "TSK-21" ? child : current,
+          }),
+          listLabels: () => ({ labels: [] }),
+          listAttachments: () => ({ attachments: [] }),
+          listTaskThreads: () => ({ taskThreads: [] }),
+          listComments: () => ({ comments: [] }),
+        }),
+      },
+    );
+    const previous = slot.getByRole("button", { name: "Previous task" }) as HTMLButtonElement;
+    expect(previous.disabled).toBe(true);
+    expect(slot.queryByText("1 / 1")).toBeNull();
+    answerSiblings({ tasks: [current], nextCursor: null });
+    await slot.findByText("1 / 1");
+
+    // A sub-task has no place among the top-level siblings, so its page has no pager.
+    const Panel = app.navPanels[0]!.component;
+    slot.lifecycle.rerender(<Panel subPath="task/TSK-21" />);
+    await waitFor(() => expect(slot.queryByRole("button", { name: "Previous task" })).toBeNull());
+  });
+
   it("skips a task deleted remotely while detail is open", async () => {
     const current = pagerTask("TSK-10", "todo", 1);
     const removed = pagerTask("TSK-11", "todo", 2);

@@ -70,6 +70,15 @@ function TaskDetailPager({
       ? topLevel
       : topLevel.where(({ task }) => eq(task.projectId, projectId));
   });
+  // The page's own task read, shared with the detail view: a sub-task has no place among the
+  // top-level siblings, so its page shows no pager.
+  const key = taskKey.trim().toUpperCase();
+  const task = useTasksLiveQuery(["task-by-key", key], (q) =>
+    q
+      .from({ task: tasksCollection })
+      .where(({ task }) => eq(task.key, key))
+      .findOne(),
+  );
   const position = useMemo(() => {
     if (rows !== null)
       return orderedPagerPosition(
@@ -78,9 +87,19 @@ function TaskDetailPager({
       );
     return siblings.isReady && siblings.data ? pagerPosition(siblings.data, taskKey) : null;
   }, [siblings.isReady, siblings.data, taskKey, rows]);
+  // Hold the pager's place while the order loads, so it does not push the bar in when it lands.
+  const pending =
+    rows === null &&
+    !siblings.isError &&
+    !task.isError &&
+    (!task.isReady ||
+      (task.data?.parentTaskId === null && (projectId === undefined || !siblings.isReady)));
+  if (pending) return <TaskPager position={null} onNavigate={onNavigate} />;
+  if (!position) return null;
   return <TaskPager position={position} onNavigate={onNavigate} />;
 }
 
+/** The pager; with no position it is the same box with its controls disabled. */
 function TaskPager({
   position,
   onNavigate,
@@ -88,22 +107,21 @@ function TaskPager({
   position: PagerPosition | null;
   onNavigate: (route: TasksRoute) => void;
 }) {
-  if (!position) return null;
   const step = (key: string | null) => {
     if (key !== null) onNavigate({ kind: "task", taskKey: key });
   };
   return (
     <div className="hidden shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground @sm:flex">
-      <span className="hidden px-1 @md:inline">
-        {position.index} / {position.total}
+      <span className={cn("hidden px-1 @md:inline", !position && "invisible")}>
+        {position ? `${position.index} / ${position.total}` : "0 / 0"}
       </span>
       <Button
         variant="ghost"
         size="icon-xs"
         className="max-md:pointer-coarse:size-11"
         aria-label="Previous task"
-        disabled={position.prevKey === null}
-        onClick={() => step(position.prevKey)}
+        disabled={!position || position.prevKey === null}
+        onClick={() => step(position?.prevKey ?? null)}
       >
         <Icon name="ChevronUp" className="size-3.5" />
       </Button>
@@ -112,8 +130,8 @@ function TaskPager({
         size="icon-xs"
         className="max-md:pointer-coarse:size-11"
         aria-label="Next task"
-        disabled={position.nextKey === null}
-        onClick={() => step(position.nextKey)}
+        disabled={!position || position.nextKey === null}
+        onClick={() => step(position?.nextKey ?? null)}
       >
         <Icon name="ChevronDown" className="size-3.5" />
       </Button>
@@ -407,40 +425,44 @@ export function TasksTopbar({
               <Icon name="ChevronLeft" className="size-4" />
             </CompactButton>
             <Breadcrumb className="min-w-0">
-              <BreadcrumbList className="flex-nowrap gap-2 sm:gap-2">
-                {project ? (
-                  <>
-                    <BreadcrumbItem className="hidden min-w-0 @md:inline-flex">
-                      <BreadcrumbLink asChild>
-                        <button
-                          type="button"
-                          className="flex min-w-0 items-center gap-2"
-                          onClick={() =>
-                            onNavigate({
-                              kind: "project",
-                              projectId: project.id,
-                              view: null,
-                            })
-                          }
-                        >
-                          <span
-                            aria-hidden
-                            className="size-3 shrink-0 rounded-sm"
-                            style={{ backgroundColor: project.color }}
-                          />
-                          <span className="truncate font-medium">{project.name}</span>
-                        </button>
-                      </BreadcrumbLink>
-                    </BreadcrumbItem>
-                    <BreadcrumbSeparator className="hidden @md:block" />
-                  </>
-                ) : null}
-                <BreadcrumbItem className="min-w-0">
-                  <BreadcrumbPage className="truncate font-medium text-muted-foreground">
-                    {route.taskKey}
-                  </BreadcrumbPage>
-                </BreadcrumbItem>
-              </BreadcrumbList>
+              {/* The crumbs wait for the projects read and draw together, so the project
+                  crumb does not push the key right when it lands. */}
+              {projects === undefined ? null : (
+                <BreadcrumbList className="flex-nowrap gap-2 sm:gap-2">
+                  {project ? (
+                    <>
+                      <BreadcrumbItem className="hidden min-w-0 @md:inline-flex">
+                        <BreadcrumbLink asChild>
+                          <button
+                            type="button"
+                            className="flex min-w-0 items-center gap-2"
+                            onClick={() =>
+                              onNavigate({
+                                kind: "project",
+                                projectId: project.id,
+                                view: null,
+                              })
+                            }
+                          >
+                            <span
+                              aria-hidden
+                              className="size-3 shrink-0 rounded-sm"
+                              style={{ backgroundColor: project.color }}
+                            />
+                            <span className="truncate font-medium">{project.name}</span>
+                          </button>
+                        </BreadcrumbLink>
+                      </BreadcrumbItem>
+                      <BreadcrumbSeparator className="hidden @md:block" />
+                    </>
+                  ) : null}
+                  <BreadcrumbItem className="min-w-0">
+                    <BreadcrumbPage className="truncate font-medium text-muted-foreground">
+                      {route.taskKey}
+                    </BreadcrumbPage>
+                  </BreadcrumbItem>
+                </BreadcrumbList>
+              )}
             </Breadcrumb>
           </span>
         );
