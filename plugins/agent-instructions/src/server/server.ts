@@ -1,6 +1,13 @@
 import { defineCli, defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { join } from "node:path";
 import { catalogContracts } from "../catalog/contract.ts";
 import { openPublisher, PublishStopped } from "../catalog/publish.ts";
+import {
+  composeDevinAgentsMd,
+  publishDevin,
+  resolveDevinDir,
+  type DevinPublishReport,
+} from "../devin/publish.ts";
 import { settlesWithin } from "../shared/deadline.ts";
 import { catalogHandlers } from "../catalog/rpc.ts";
 import { documentContracts } from "../documents/model.ts";
@@ -39,17 +46,27 @@ export const contract = defineRpcContract({
 const DISPOSE_DEADLINE_MS = 3_000;
 
 /**
- * The server entry, with its dispose deadline as a parameter so tests need not
- * wait out the real one.
+ * The server entry, with its dispose deadline and Devin config directory as
+ * parameters so tests need not wait out the real one or touch a real machine's.
  */
-export function createPlugin(options: { disposeDeadlineMs?: number } = {}) {
+export function createPlugin(
+  options: { disposeDeadlineMs?: number; devinDir?: string | null } = {},
+) {
   const disposeDeadlineMs = options.disposeDeadlineMs ?? DISPOSE_DEADLINE_MS;
-  return (bb: BbPluginApi) => startPlugin(bb, disposeDeadlineMs);
+  return (bb: BbPluginApi) => startPlugin(bb, disposeDeadlineMs, options.devinDir);
 }
 
 export default createPlugin();
 
-async function startPlugin(bb: BbPluginApi, disposeDeadlineMs: number): Promise<void> {
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+async function startPlugin(
+  bb: BbPluginApi,
+  disposeDeadlineMs: number,
+  devinDirOption?: string | null,
+): Promise<void> {
   const store = openSourceStore(bb);
   const host = bb.hosts.experimental_client({
     contract: hostContract,
@@ -57,7 +74,57 @@ async function startPlugin(bb: BbPluginApi, disposeDeadlineMs: number): Promise<
   });
   const publisher = openPublisher(bb, store);
   const sync = openSyncManager({ bb, store, host });
-  const ctx: AgentInstructionsContext = Object.freeze({ bb, store, host, publisher, sync });
+
+  const devinDispose = new AbortController();
+  let cachedPrimaryHostId: string | null = null;
+  async function primaryHostId(): Promise<string | null> {
+    if (cachedPrimaryHostId !== null) return cachedPrimaryHostId;
+    try {
+      const cfg = await bb.sdk.system.config();
+      // A transient null is not cached, so the next publish asks again.
+      if (cfg.primaryHostId) cachedPrimaryHostId = cfg.primaryHostId;
+      return cfg.primaryHostId ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  const devinDir = resolveDevinDir({ devinDir: devinDirOption });
+  async function publishDevinNow(): Promise<DevinPublishReport> {
+    // With no Devin config to write, the catalog is never even read for it.
+    if (
+      devinDir === null ||
+      devinDispose.signal.aborted ||
+      store.migrationBlocked() !== null ||
+      store.restoreBlocked() !== null
+    ) {
+      return { status: "skipped", reason: "disabled", devinDir: null };
+    }
+    const report = await publishDevin({
+      sourceSkillsDir: join(store.sourceDir, "skills"),
+      ownDir: join(store.pluginDir, "devin"),
+      devinDir,
+      agentsMd: composeDevinAgentsMd(store.docs(), store.rulesState().rules, await primaryHostId()),
+      skills: store.publishable().map((s) => s.name),
+      signal: devinDispose.signal,
+    });
+    if (report.status === "synced" && report.conflicts.length > 0) {
+      bb.log.warn(
+        `devin sync: left alone entries this plugin did not make: ${report.conflicts.join(", ")}`,
+      );
+    }
+    return report;
+  }
+
+  const ctx: AgentInstructionsContext = Object.freeze({
+    bb,
+    store,
+    host,
+    publisher,
+    sync,
+    publishDevin: publishDevinNow,
+    primaryHostId,
+  });
 
   const prompts = promptHandlers(bb);
   const catalogRpc = catalogHandlers(ctx);
@@ -108,6 +175,21 @@ async function startPlugin(bb: BbPluginApi, disposeDeadlineMs: number): Promise<
       );
   }
 
+  let activeDevinPublish: Promise<unknown> | null = null;
+  function publishDevinInBackground(): void {
+    const run = publishDevinNow().catch((error: unknown) => {
+      // Dispose stopped it on purpose; the next instance publishes.
+      if (!isAbortError(error)) {
+        bb.log.warn(`devin sync: publishing failed: ${(error as Error).message}`);
+      }
+    });
+    activeDevinPublish = run;
+    void run.then(() => {
+      if (activeDevinPublish === run) activeDevinPublish = null;
+      return undefined;
+    });
+  }
+
   let localSyncTimer: ReturnType<typeof setTimeout> | null = null;
   function scheduleLocalMirrorSync(): void {
     if (localSyncTimer) clearTimeout(localSyncTimer);
@@ -127,6 +209,9 @@ async function startPlugin(bb: BbPluginApi, disposeDeadlineMs: number): Promise<
     }
     // Nothing publishes or mirror-syncs while migration is blocked (enforced in publisher & sync too).
     if (store.migrationBlocked() !== null) return;
+    if (event.catalogChanged || event.rulesChanged) {
+      publishDevinInBackground();
+    }
     // Disk edits and remote sync pulls must republish immediately; local UI/CLI writes
     // already await publishCatalog/publishWithin, though rules/doc edits still notify clients.
     if (event.reason !== "local" && event.catalogChanged) {
@@ -148,6 +233,7 @@ async function startPlugin(bb: BbPluginApi, disposeDeadlineMs: number): Promise<
   // published, so dispose stops it, but never waits longer than `disposeDeadlineMs`.
   bb.onDispose(async () => {
     const deadline = Date.now() + disposeDeadlineMs;
+    devinDispose.abort();
     if (localSyncTimer) {
       clearTimeout(localSyncTimer);
       localSyncTimer = null;
@@ -156,6 +242,11 @@ async function startPlugin(bb: BbPluginApi, disposeDeadlineMs: number): Promise<
     sync.dispose();
     await publisher.stop(Math.max(0, deadline - Date.now()));
     store.dispose();
+    if (
+      activeDevinPublish !== null &&
+      !(await settlesWithin(activeDevinPublish, Math.max(0, deadline - Date.now())))
+    )
+      bb.log.warn("dispose: the Devin publish was still running at the deadline; letting it go");
     // A candidate bb discards mid-load is disposed while `store.load()` still holds the store.
     if (!(await settlesWithin(store.idle(), Math.max(0, deadline - Date.now()))))
       bb.log.warn("dispose: the source store was still busy at the deadline; letting it go");
@@ -167,6 +258,7 @@ async function startPlugin(bb: BbPluginApi, disposeDeadlineMs: number): Promise<
   // Converges whatever an earlier run left, unless a partial migration state was detected.
   if (store.migrationBlocked() === null) {
     publishInBackground();
+    publishDevinInBackground();
   }
 
   // `configure`, unlike `contributeInstructions`, sees the host, provider,

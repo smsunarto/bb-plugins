@@ -4,6 +4,7 @@ import type {
   ExperimentalHostWatchSubscription,
 } from "@get-bb/plugin-sdk/host";
 import { join } from "node:path";
+import { publishDevin, resolveDevinDir } from "../devin/publish.ts";
 import type { syncHostSignals } from "./host-contract.ts";
 import {
   DEFAULT_SYNC_IO_CONCURRENCY,
@@ -178,159 +179,176 @@ export async function disposeSyncHost(): Promise<void> {
 }
 
 /** Host RPC handlers for maintaining and watching the plugin's editable mirror. */
-export const syncHostHandlers = {
-  async mirrorInfo(_input: null, context: Context) {
-    throwIfAborted(context.signal);
-    const { mirrorDir } = pathsFor(context);
-    await ensureSourceFolders(mirrorDir);
-    return { mirrorDir };
-  },
-
-  async mirrorEnsureWatch(_input: null, context: Context) {
-    throwIfAborted(context.signal);
-    const { mirrorDir } = pathsFor(context);
-    await ensureWatch(mirrorDir, context);
-    const state = stateFor(mirrorDir);
-    const walked = await walkSyncTree(mirrorDir, {
-      statCache: state.statCache,
-      signal: context.signal,
-    });
-    state.lastKnownManifest = walked.manifest;
-    return { mirrorDir, ...walked };
-  },
-
-  async mirrorSnapshot(_input: null, context: Context) {
-    throwIfAborted(context.signal);
-    const { mirrorDir } = pathsFor(context);
-    await ensureSourceFolders(mirrorDir);
-    const state = stateFor(mirrorDir);
-    const walked = await walkSyncTree(mirrorDir, {
-      statCache: state.statCache,
-      signal: context.signal,
-    });
-    state.lastKnownManifest = walked.manifest;
-    return { mirrorDir, ...walked };
-  },
-
-  async mirrorReadFiles(input: { paths: string[] }, context: Context) {
-    throwIfAborted(context.signal);
-    const { mirrorDir } = pathsFor(context);
-    const files: { path: string; executable: boolean; sha256: string; base64: string }[] = [];
-    const missing: string[] = [];
-    let totalBytes = 0;
-
-    for (const relPath of input.paths) {
+export function createSyncHostHandlers(options: { devinDir?: string | null } = {}) {
+  return {
+    async devinSync(input: { agentsMd: string | null; skills: string[] }, context: Context) {
       throwIfAborted(context.signal);
-      const read = await readSyncFile(mirrorDir, relPath);
-      if (read === null) {
-        missing.push(relPath);
-        continue;
-      }
-      // Keep each response safely below the 8 MiB daemon output limit.
-      if (files.length > 0 && totalBytes + read.bytes.length > READ_BATCH_BYTES) break;
-      totalBytes += read.bytes.length;
-      files.push({
-        path: relPath,
-        executable: read.executable,
-        sha256: read.sha256,
-        base64: read.bytes.toString("base64"),
+      const { mirrorDir } = pathsFor(context);
+      return publishDevin({
+        sourceSkillsDir: join(mirrorDir, "skills"),
+        ownDir: join(context.experimental_paths.dataDir, "devin"),
+        devinDir: resolveDevinDir({ devinDir: options.devinDir }),
+        agentsMd: input.agentsMd,
+        skills: input.skills,
+        signal: context.signal,
       });
-    }
-    return { files, missing };
-  },
-
-  async mirrorApplyOps(
-    input: {
-      writes: {
-        path: string;
-        executable: boolean;
-        base64: string;
-        expectedSha256: string | null;
-      }[];
-      deletes: { path: string; expectedSha256: string }[];
-      includeManifest?: boolean;
     },
-    context: Context,
-  ) {
-    throwIfAborted(context.signal);
-    const { mirrorDir, tmpDir } = pathsFor(context);
-    await ensureSourceFolders(mirrorDir);
-    const state = stateFor(mirrorDir);
-    state.applying++;
-    const applied: string[] = [];
-    const conflicts: string[] = [];
-    try {
-      // Execute deletes BEFORE writes so file<->directory replacements never hit ENOTDIR/EISDIR.
-      await runWithConcurrency(
-        input.deletes,
-        DEFAULT_SYNC_IO_CONCURRENCY,
-        async (op) => {
-          throwIfAborted(context.signal);
-          const current = await readSyncFile(mirrorDir, op.path);
-          if (current === null) {
-            applied.push(op.path);
-            delete state.lastKnownManifest[op.path];
-            state.statCache.delete(op.path);
-            return;
-          }
-          if (current.sha256 !== op.expectedSha256) {
-            conflicts.push(op.path);
-            return;
-          }
-          await deleteSyncFileAndPrune(mirrorDir, op.path);
-          applied.push(op.path);
-          delete state.lastKnownManifest[op.path];
-          state.statCache.delete(op.path);
-        },
-        context.signal,
-      );
 
-      await runWithConcurrency(
-        input.writes,
-        DEFAULT_SYNC_IO_CONCURRENCY,
-        async (op) => {
-          throwIfAborted(context.signal);
-          const current = await readSyncFile(mirrorDir, op.path);
-          const currentSha = current?.sha256 ?? null;
-          if (currentSha !== op.expectedSha256) {
-            conflicts.push(op.path);
-            return;
-          }
-          const bytes = Buffer.from(op.base64, "base64");
-          const written = await writeSyncFileAtomic(
-            mirrorDir,
-            tmpDir,
-            op.path,
-            bytes,
-            op.executable,
-          );
-          applied.push(op.path);
-          state.lastKnownManifest[op.path] = {
-            sha256: written.sha256,
-            executable: op.executable,
-            size: written.size,
-          };
-          state.statCache.delete(op.path);
-        },
-        context.signal,
-      );
+    async mirrorInfo(_input: null, context: Context) {
+      throwIfAborted(context.signal);
+      const { mirrorDir } = pathsFor(context);
+      await ensureSourceFolders(mirrorDir);
+      return { mirrorDir };
+    },
 
-      if (input.includeManifest === false) {
-        return { applied, conflicts };
-      }
+    async mirrorEnsureWatch(_input: null, context: Context) {
+      throwIfAborted(context.signal);
+      const { mirrorDir } = pathsFor(context);
+      await ensureWatch(mirrorDir, context);
+      const state = stateFor(mirrorDir);
       const walked = await walkSyncTree(mirrorDir, {
         statCache: state.statCache,
         signal: context.signal,
       });
-      // Keep `state.lastKnownManifest` reflecting only what we applied so any concurrent
-      // local edit to an unrelated path still triggers `mirrorChanged` on the watch check.
-      return { applied, conflicts, manifest: walked.manifest };
-    } finally {
-      state.applying--;
-      if (state.applying === 0 && state.pendingAfterApply) {
-        state.pendingAfterApply = false;
-        enqueueWatchCheck(state, context);
+      state.lastKnownManifest = walked.manifest;
+      return { mirrorDir, ...walked };
+    },
+
+    async mirrorSnapshot(_input: null, context: Context) {
+      throwIfAborted(context.signal);
+      const { mirrorDir } = pathsFor(context);
+      await ensureSourceFolders(mirrorDir);
+      const state = stateFor(mirrorDir);
+      const walked = await walkSyncTree(mirrorDir, {
+        statCache: state.statCache,
+        signal: context.signal,
+      });
+      state.lastKnownManifest = walked.manifest;
+      return { mirrorDir, ...walked };
+    },
+
+    async mirrorReadFiles(input: { paths: string[] }, context: Context) {
+      throwIfAborted(context.signal);
+      const { mirrorDir } = pathsFor(context);
+      const files: { path: string; executable: boolean; sha256: string; base64: string }[] = [];
+      const missing: string[] = [];
+      let totalBytes = 0;
+
+      for (const relPath of input.paths) {
+        throwIfAborted(context.signal);
+        const read = await readSyncFile(mirrorDir, relPath);
+        if (read === null) {
+          missing.push(relPath);
+          continue;
+        }
+        // Keep each response safely below the 8 MiB daemon output limit.
+        if (files.length > 0 && totalBytes + read.bytes.length > READ_BATCH_BYTES) break;
+        totalBytes += read.bytes.length;
+        files.push({
+          path: relPath,
+          executable: read.executable,
+          sha256: read.sha256,
+          base64: read.bytes.toString("base64"),
+        });
       }
-    }
-  },
-};
+      return { files, missing };
+    },
+
+    async mirrorApplyOps(
+      input: {
+        writes: {
+          path: string;
+          executable: boolean;
+          base64: string;
+          expectedSha256: string | null;
+        }[];
+        deletes: { path: string; expectedSha256: string }[];
+        includeManifest?: boolean;
+      },
+      context: Context,
+    ) {
+      throwIfAborted(context.signal);
+      const { mirrorDir, tmpDir } = pathsFor(context);
+      await ensureSourceFolders(mirrorDir);
+      const state = stateFor(mirrorDir);
+      state.applying++;
+      const applied: string[] = [];
+      const conflicts: string[] = [];
+      try {
+        // Execute deletes BEFORE writes so file<->directory replacements never hit ENOTDIR/EISDIR.
+        await runWithConcurrency(
+          input.deletes,
+          DEFAULT_SYNC_IO_CONCURRENCY,
+          async (op) => {
+            throwIfAborted(context.signal);
+            const current = await readSyncFile(mirrorDir, op.path);
+            if (current === null) {
+              applied.push(op.path);
+              delete state.lastKnownManifest[op.path];
+              state.statCache.delete(op.path);
+              return;
+            }
+            if (current.sha256 !== op.expectedSha256) {
+              conflicts.push(op.path);
+              return;
+            }
+            await deleteSyncFileAndPrune(mirrorDir, op.path);
+            applied.push(op.path);
+            delete state.lastKnownManifest[op.path];
+            state.statCache.delete(op.path);
+          },
+          context.signal,
+        );
+
+        await runWithConcurrency(
+          input.writes,
+          DEFAULT_SYNC_IO_CONCURRENCY,
+          async (op) => {
+            throwIfAborted(context.signal);
+            const current = await readSyncFile(mirrorDir, op.path);
+            const currentSha = current?.sha256 ?? null;
+            if (currentSha !== op.expectedSha256) {
+              conflicts.push(op.path);
+              return;
+            }
+            const bytes = Buffer.from(op.base64, "base64");
+            const written = await writeSyncFileAtomic(
+              mirrorDir,
+              tmpDir,
+              op.path,
+              bytes,
+              op.executable,
+            );
+            applied.push(op.path);
+            state.lastKnownManifest[op.path] = {
+              sha256: written.sha256,
+              executable: op.executable,
+              size: written.size,
+            };
+            state.statCache.delete(op.path);
+          },
+          context.signal,
+        );
+
+        if (input.includeManifest === false) {
+          return { applied, conflicts };
+        }
+        const walked = await walkSyncTree(mirrorDir, {
+          statCache: state.statCache,
+          signal: context.signal,
+        });
+        // Keep `state.lastKnownManifest` reflecting only what we applied so any concurrent
+        // local edit to an unrelated path still triggers `mirrorChanged` on the watch check.
+        return { applied, conflicts, manifest: walked.manifest };
+      } finally {
+        state.applying--;
+        if (state.applying === 0 && state.pendingAfterApply) {
+          state.pendingAfterApply = false;
+          enqueueWatchCheck(state, context);
+        }
+      }
+    },
+  };
+}
+
+export const syncHostHandlers = createSyncHostHandlers();

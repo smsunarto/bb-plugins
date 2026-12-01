@@ -15,6 +15,12 @@ export function syncCommand(ctx: AgentInstructionsContext) {
     async run({ options }) {
       await ctx.store.reloadFromDisk("disk");
       const hosts = await ctx.sync.syncNowAll(options.host);
+      // The server host's own Devin config syncs here only when this run covered it.
+      if (options.host === undefined || options.host === (await ctx.primaryHostId())) {
+        await ctx.publishDevin().catch((error: unknown) => {
+          ctx.bb.log.warn(`devin sync: publishing failed: ${(error as Error).message}`);
+        });
+      }
       const conflicts = ctx.store.conflicts();
       const failed = hosts.filter((h) => h.lastError !== null);
       const exitCode = failed.length > 0 ? 1 : 0;

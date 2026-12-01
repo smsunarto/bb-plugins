@@ -47,6 +47,10 @@ export function publishCommand(ctx: AgentInstructionsContext) {
     async run({ options }) {
       await ctx.store.reloadFromDisk("disk");
       const report = await ctx.publisher.run();
+      // Devin publishing must never keep bb's own tier from publishing.
+      await ctx.publishDevin().catch((error: unknown) => {
+        ctx.bb.log.warn(`devin sync: publishing failed: ${(error as Error).message}`);
+      });
       const findings = publishFindings(report, ctx.store.rulesState().rules);
       const stdout = options.json
         ? JSON.stringify({ ...report, ...findings }, null, 2)

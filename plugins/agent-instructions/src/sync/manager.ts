@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { composeDevinAgentsMd } from "../devin/publish.ts";
 import type { SourceStore } from "../source/store.ts";
 import {
   conflictTimestamp,
@@ -384,7 +385,35 @@ class MirrorSyncManager {
       return;
     }
 
+    await this.syncDevinForHost(hostId, signal);
     this.recordHostSuccess(hostId);
+  }
+
+  /** Publishes this host's share of the catalog into its Devin config; never fails the mirror sync. */
+  private async syncDevinForHost(hostId: string, signal?: AbortSignal): Promise<void> {
+    try {
+      const agentsMd = composeDevinAgentsMd(
+        this.store.docs(),
+        this.store.rulesState().rules,
+        hostId,
+      );
+      const skills = this.store.publishable().map((s) => s.name);
+      const report = await this.host.call(
+        "devinSync",
+        { agentsMd, skills },
+        hostCallOptions(hostId, signal),
+      );
+      if (report.status === "synced" && report.conflicts.length > 0) {
+        this.bb.log.warn(
+          `devin sync(${hostId}): left alone entries this plugin did not make: ${report.conflicts.join(", ")}`,
+        );
+      }
+    } catch (error) {
+      if (signal?.aborted || this.disposed) throw error;
+      this.bb.log.warn(
+        `devin sync for ${hostId} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private recordHostSuccess(hostId: string): void {

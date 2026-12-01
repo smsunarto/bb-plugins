@@ -83,6 +83,37 @@ export const syncHostMethods = {
       })
       .strict(),
   },
+  devinSync: {
+    input: z
+      .object({
+        agentsMd: z.string().max(1_000_000).nullable(),
+        skills: z.array(z.string().min(1).max(200)).max(2_000),
+      })
+      .strict(),
+    output: z.discriminatedUnion("status", [
+      z
+        .object({
+          status: z.literal("skipped"),
+          reason: z.enum(["disabled", "no-devin-dir"]),
+          devinDir: z.string().nullable(),
+        })
+        .strict(),
+      z
+        .object({
+          status: z.literal("synced"),
+          devinDir: z.string(),
+          agentsMd: z.enum(["linked", "relinked", "unlinked", "unchanged", "none", "conflict"]),
+          linked: z.array(z.string()),
+          relinked: z.array(z.string()),
+          unlinked: z.array(z.string()),
+          unchanged: z.number().int().nonnegative(),
+          skippedMissing: z.array(z.string()),
+          conflicts: z.array(z.string()),
+          removedTexts: z.number().int().nonnegative(),
+        })
+        .strict(),
+    ]),
+  },
   mirrorApplyOps: {
     input: z
       .object({

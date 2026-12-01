@@ -1,11 +1,15 @@
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { documentHostHandlers } from "./documents/host.ts";
 import { hostContract, hostSignals } from "./host-contract.ts";
-import { disposeSyncHost, syncHostHandlers } from "./sync/host.ts";
+import { createSyncHostHandlers, disposeSyncHost } from "./sync/host.ts";
 
-export default experimental_defineHostEntry({
-  contract: hostContract,
-  experimental_signals: hostSignals,
-  handlers: { ...documentHostHandlers, ...syncHostHandlers },
-  dispose: disposeSyncHost,
-});
+export function createHostEntry(options: { devinDir?: string | null } = {}) {
+  return experimental_defineHostEntry({
+    contract: hostContract,
+    experimental_signals: hostSignals,
+    handlers: { ...documentHostHandlers, ...createSyncHostHandlers(options) },
+    dispose: disposeSyncHost,
+  });
+}
+
+export default createHostEntry();
