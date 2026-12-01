@@ -14,13 +14,16 @@ export interface Rect {
   readonly height: number;
 }
 
-/** Strong ease-out for an arrival, ease-in-out for a move across the screen. */
+/** Strong ease-out: both trips start fast, so the image answers the click at once. */
 const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
-const EASE_IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)";
-/** Opening is a deliberate overlay entrance; leaving is faster, as exits are. */
-const ARRIVE_MS = 340;
-const DEPART_MS = 300;
+/** UI motion stays under 300 ms; leaving is a little faster than arriving, as exits are. */
+const ARRIVE_MS = 250;
+const DEPART_MS = 220;
 const FADE_MS = 160;
+/** The editor's chrome starts fading in a third of the way into the arrival. */
+const ARRIVE_FADE_DELAY_MS = ARRIVE_MS / 3;
+/** Share of the departure the flight takes; the copy then fades out on the attachment. */
+const DEPART_FLIGHT = 0.75;
 
 /** The picture inside a box that shows it whole (`object-fit: contain`), centred. */
 export function containRect(box: Rect, picture: Size): Rect {
@@ -74,6 +77,45 @@ function ghost(host: HTMLElement, src: string, at: Rect): HTMLImageElement {
   return image;
 }
 
+/** Longest the copy waits on the stage after landing; past it, an empty stage beats a stuck copy. */
+const STAGE_WAIT_MS = 1500;
+
+/**
+ * Removes `copy` on the first frame the stage's own picture can paint. The stage is a lazy
+ * component, so its `<img>` may not exist yet when the flight lands: watch `stage` until it does,
+ * then wait for it to decode. Returns a stop that removes the copy at once.
+ */
+function removeOnceShown(copy: HTMLImageElement, stage: Element): () => void {
+  const view = copy.ownerDocument.defaultView;
+  if (!view) {
+    copy.remove();
+    return () => {};
+  }
+  let observer: MutationObserver | null = null;
+  const timer = view.setTimeout(() => stop(), STAGE_WAIT_MS);
+  function stop() {
+    observer?.disconnect();
+    view?.clearTimeout(timer);
+    copy.remove();
+  }
+  const show = (picture: HTMLImageElement) => {
+    observer?.disconnect();
+    const removeNextFrame = () => view.requestAnimationFrame(stop);
+    if (typeof picture.decode === "function") picture.decode().then(removeNextFrame, stop);
+    else stop();
+  };
+  const picture = stage.querySelector("img");
+  if (picture) show(picture);
+  else {
+    observer = new view.MutationObserver(() => {
+      const added = stage.querySelector("img");
+      if (added) show(added);
+    });
+    observer.observe(stage, { childList: true, subtree: true });
+  }
+  return stop;
+}
+
 /**
  * Grows the image from `from` (the picture the user clicked) onto `stage`, the editor's image,
  * while `editor` fades in under it. Returns a cancel that ends it at once.
@@ -98,21 +140,24 @@ export function arrive({
     duration: ARRIVE_MS,
     easing: EASE_OUT,
   });
-  // The editor's chrome follows the image in, once the image is under way.
+  // The editor's chrome follows the image in, once the image is under way, and is fully in by
+  // the time the copy lands and is removed, so the editor's own image never shows half faded.
   const fade = editor.animate([{ opacity: 0 }, { opacity: 1 }], {
-    duration: FADE_MS + 60,
-    delay: ARRIVE_MS / 3,
+    duration: ARRIVE_MS - ARRIVE_FADE_DELAY_MS,
+    delay: ARRIVE_FADE_DELAY_MS,
     easing: EASE_OUT,
     fill: "backwards",
   });
-  void flight.finished.then(
-    () => copy.remove(),
-    () => copy.remove(),
-  );
+  // The copy lands exactly over the editor's own picture and stays until that picture can paint;
+  // removing it sooner would flash the empty stage.
+  let stopWaiting = () => copy.remove();
+  flight.onfinish = () => {
+    stopWaiting = removeOnceShown(copy, stage);
+  };
   return () => {
     flight.cancel();
     fade.cancel();
-    copy.remove();
+    stopWaiting();
   };
 }
 
@@ -186,13 +231,15 @@ export async function depart({
       easing: EASE_OUT,
       fill: "forwards",
     });
+    // The easing sits on each segment, not the whole effect, so the flight eases out over its own
+    // share of the time instead of landing in the first fifth and leaving the rest to the fade.
     const flight = copy.animate(
       [
-        { transform: "none", opacity: 1 },
-        { transform: transformOnto(from, to), opacity: 1, offset: 0.75 },
+        { transform: "none", opacity: 1, easing: EASE_OUT },
+        { transform: transformOnto(from, to), opacity: 1, offset: DEPART_FLIGHT, easing: "linear" },
         { transform: transformOnto(from, to), opacity: 0 },
       ],
-      { duration: DEPART_MS, easing: EASE_IN_OUT, fill: "forwards" },
+      { duration: DEPART_MS, fill: "forwards" },
     );
     await flight.finished.catch(() => undefined);
   } finally {
