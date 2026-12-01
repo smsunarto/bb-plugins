@@ -681,8 +681,9 @@ function ProviderRail(props: {
           {indicatorTop !== null ? (
             <div
               aria-hidden
-              className="pointer-events-none absolute right-1 z-10 h-5 w-[3px] rounded-full bg-primary transition-[top] duration-200 ease-out"
-              style={{ top: indicatorTop }}
+              // Moves by transform, which the compositor animates without a layout per frame.
+              className="pointer-events-none absolute right-1 top-0 z-10 h-5 w-[3px] rounded-full bg-primary transition-transform duration-200 ease-out motion-reduce:transition-none"
+              style={{ transform: `translateY(${indicatorTop}px)` }}
             />
           ) : null}
           <RailButton

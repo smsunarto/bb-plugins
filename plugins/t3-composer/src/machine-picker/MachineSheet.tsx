@@ -461,7 +461,11 @@ function SheetRow(props: {
       </span>
       <span className="flex size-5 shrink-0 items-center justify-center">
         {props.pending ? (
-          <Icon name="Spinner" aria-hidden className="size-4 animate-spin" />
+          <Icon
+            name="Spinner"
+            aria-hidden
+            className="size-4 animate-spin motion-reduce:animate-none"
+          />
         ) : (
           (props.trailing ?? (
             <Icon
