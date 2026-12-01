@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { collectLoads, compile, dataKey, evaluate, formatDiagnostics, initialState, probeInteractions, type LoadedData } from "./core";
 import type { UiNode } from "./core/types";
 import { COMPONENTS, TAUGHT_COMPONENTS } from "./core/catalog";
-import { listGallery, loadGalleryFile, readGallerySpec } from "./data-source";
+import { listGallery, loadGalleryFile, readGallery, readGallerySpec } from "./data-source";
 import { examplesOf } from "./examples";
 
 function errorNodes(nodes: readonly UiNode[]): string[] {
@@ -24,6 +24,13 @@ describe("gallery", () => {
     const names = await listGallery();
     const missing = TAUGHT_COMPONENTS.filter((component) => examplesOf(names, component).length === 0);
     expect(missing).toEqual([]);
+  });
+
+  // The gallery page lays every example out from this one read; a second round trip per example moved the page.
+  it("lists every example with its source in one read", async () => {
+    const { names, sources } = await readGallery();
+    expect(names).toEqual(await listGallery());
+    for (const name of names) expect(sources[name], name).toBe(await readGallerySpec(name));
   });
 
   it("names every example after a component", async () => {

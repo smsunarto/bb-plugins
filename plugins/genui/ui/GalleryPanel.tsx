@@ -5,7 +5,11 @@
 // one component, `/gallery/<Component>-<variant>` one example. Picks and
 // Form answers only show what they would put in the user's message; there is
 // no thread composer to stage them in.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+//
+// Nothing on the page moves as it loads: the one listing call brings every
+// example's source, examples on screen render before the first paint after
+// it, and one not yet mounted keeps the height it last settled at.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { compile } from "../core";
 import { COMPONENTS, type ComponentName } from "../core/catalog";
@@ -16,11 +20,69 @@ import { componentsIn, GALLERY_GROUPS } from "./gallery-search";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useMotionScope } from "./components/motion";
+import { persistedStore } from "./reservedHeight";
 
 const PANEL = "gallery";
 const GALLERY_ANSWERS: AnswerTarget = { kind: "gallery" };
 
-type Listing = { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; names: string[] };
+type Listing =
+  | { status: "loading" }
+  | { status: "failed"; message: string }
+  /** `generation` is the reload this listing answers; examples remount when it changes. */
+  | { status: "ready"; names: string[]; sources: Readonly<Record<string, string>>; generation: number };
+
+/** Height an example takes before it has been measured at this width: the old fixed placeholder. */
+export const UNMEASURED_HEIGHT = 160;
+/** Each example's height as it last settled, at the column width it was laid out at. */
+const entryHeights = persistedStore("bb.genui.gallery-heights", 400);
+/** Widths this close lay an example out alike (as in reservedHeight.ts). */
+const WIDTH_TOLERANCE = 4;
+
+/** The height to hold for `file` before it mounts in a column `width` wide. */
+export function reservedEntryHeight(file: string, width: number | null): number {
+  const entry = width === null ? null : entryHeights.store().entry(file);
+  return entry !== null && width !== null && Math.abs(entry[0] - width) <= WIDTH_TOLERANCE ? entry[1] : UNMEASURED_HEIGHT;
+}
+
+/** Examples waiting to mount off screen, in the order they came near. */
+const mountQueue: (() => void)[] = [];
+let pumping = false;
+
+/** Mounts the next queued example in a task of its own after the next frame, until none wait. */
+function pump(): void {
+  pumping = true;
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      mountQueue.shift()?.();
+      if (mountQueue.length > 0) pump();
+      else pumping = false;
+    }, 0),
+  );
+}
+
+/**
+ * Queues `mount` for an example coming near the screen: one runs per task,
+ * after a frame, so the page paints and answers input between them. Returns
+ * a function that takes `mount` out of the queue.
+ */
+export function queueMount(mount: () => void): () => void {
+  mountQueue.push(mount);
+  if (!pumping) pump();
+  return () => {
+    const at = mountQueue.indexOf(mount);
+    if (at !== -1) mountQueue.splice(at, 1);
+  };
+}
+
+function rememberEntryHeight(file: string, width: number, height: number): void {
+  const store = entryHeights.store();
+  const entry = store.entry(file);
+  if (entry !== null && entry[0] === Math.round(width) && entry[1] === Math.round(height)) return;
+  store.set(file, width, height);
+  entryHeights.save();
+}
+
+const NO_NAMES: readonly string[] = [];
 
 function base(file: string): string {
   return file.replace(/\.ui$/, "");
@@ -48,80 +110,74 @@ function examplesByComponent(names: readonly string[]): ReadonlyMap<ComponentNam
   return byComponent;
 }
 
-export function GalleryPanel({ subPath }: { subPath: string }) {
+/** The gallery's examples and their sources; `reload` lists them again. */
+function useGalleryListing(): { listing: Listing; reload: () => void } {
   const rpc = useRpc<typeof rpcContract>();
-  const navigate = useBbNavigate();
   const [listing, setListing] = useState<Listing>({ status: "loading" });
   const [generation, setGeneration] = useState(0);
-  const scroller = useRef<HTMLDivElement>(null);
-  const motion = useMotionScope();
-
   useEffect(() => {
     let live = true;
     rpc.call("gallery_list", {}).then(
-      ({ names }) => live && setListing({ status: "ready", names }),
+      ({ names, sources }) => live && setListing({ status: "ready", names, sources, generation }),
       (cause: unknown) => live && setListing({ status: "failed", message: cause instanceof Error ? cause.message : String(cause) }),
     );
     return () => {
       live = false;
     };
   }, [rpc, generation]);
+  const reload = useCallback(() => setGeneration((value) => value + 1), []);
+  return { listing, reload };
+}
 
-  const names = listing.status === "ready" ? listing.names : [];
+/** The content width of `element`, from its ResizeObserver entries; null until the first. */
+function useContentWidth(element: RefObject<HTMLElement | null>): number | null {
+  const [width, setWidth] = useState<number | null>(null);
+  useEffect(() => {
+    const target = element.current;
+    if (target === null) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const inline = entry?.contentBoxSize?.[0]?.inlineSize ?? entry?.contentRect.width ?? 0;
+      if (inline > 0) setWidth(Math.round(inline));
+    });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [element]);
+  return width;
+}
+
+/** What `/gallery/<subPath>` shows: `<Component>` that component, `<file>` one example, nothing the index. */
+type Route = { selected: string | null; component: ComponentName | null; file: string | undefined; selection: GallerySelection };
+
+function routeOf(subPath: string, names: readonly string[]): Route {
+  const selected = subPath === "" ? null : decodeURIComponent(subPath);
+  if (selected === null) return { selected, component: null, file: undefined, selection: { kind: "index" } };
+  if (isComponent(selected)) return { selected, component: selected, file: undefined, selection: { kind: "component", name: selected } };
+  const file = names.find((name) => base(name) === selected);
+  const component = file === undefined ? null : componentOf(file);
+  if (file === undefined || component === null) return { selected, component: null, file, selection: { kind: "missing", path: selected } };
+  const variant = base(file).slice(component.length + 1) || "default";
+  return { selected, component: null, file, selection: { kind: "example", name: component, variant } };
+}
+
+export function GalleryPanel({ subPath }: { subPath: string }) {
+  const navigate = useBbNavigate();
+  const { listing, reload } = useGalleryListing();
+  const scroller = useRef<HTMLDivElement>(null);
+  // The column's content width, the width every example is laid out at.
+  const column = useRef<HTMLDivElement>(null);
+  const columnWidth = useContentWidth(column);
+  const motion = useMotionScope();
+
+  const ready = listing.status === "ready" ? listing : null;
+  const names = ready?.names ?? NO_NAMES;
   const examples = useMemo(() => examplesByComponent(names), [names]);
   const exampleCount = [...examples.values()].reduce((total, files) => total + files.length, 0);
-
-  // `/gallery/<Component>` shows that component; `/gallery/<file>` one example.
-  const selected = subPath === "" ? null : decodeURIComponent(subPath);
-  const selectedComponent = selected !== null && isComponent(selected) ? selected : null;
-  const selectedFile = selected !== null && selectedComponent === null ? names.find((name) => base(name) === selected) : undefined;
-  const fileComponent = selectedFile === undefined ? null : componentOf(selectedFile);
-  const selection: GallerySelection =
-    selectedComponent !== null
-      ? { kind: "component", name: selectedComponent }
-      : selectedFile !== undefined && fileComponent !== null
-        ? { kind: "example", name: fileComponent, variant: base(selectedFile).slice(fileComponent.length + 1) || "default" }
-        : selected === null
-          ? { kind: "index" }
-          : { kind: "missing", path: selected };
+  const route = routeOf(subPath, names);
 
   const go = (path: string) => {
     navigate.toPluginPanel(PANEL, { subPath: path });
     scroller.current?.scrollTo({ top: 0 });
   };
-
-  let body: ReactNode;
-  if (listing.status === "loading") body = <Notice>Loading examples…</Notice>;
-  else if (listing.status === "failed") body = <Notice>Couldn&apos;t list the examples: {listing.message}</Notice>;
-  else if (selectedFile !== undefined) body = <Example key={`${selectedFile}:${generation}`} file={selectedFile} root={scroller} open={null} eager />;
-  else if (selectedComponent !== null)
-    body = (
-      <ComponentSection
-        name={selectedComponent}
-        files={examples.get(selectedComponent) ?? []}
-        generation={generation}
-        root={scroller}
-        open={(file) => go(base(file))}
-        titled={false}
-      />
-    );
-  else if (selected !== null) body = <Notice>No component or example named {selected}.</Notice>;
-  else
-    body = GALLERY_GROUPS.map((group) => (
-      <section key={group} id={groupAnchor(group)} className="flex flex-col gap-8">
-        <h2 className="m-0 border-b border-border pb-2 text-sm font-semibold text-foreground">{group}</h2>
-        {componentsIn(group).map((name) => (
-          <ComponentSection
-            key={name}
-            name={name}
-            files={examples.get(name) ?? []}
-            generation={generation}
-            root={scroller}
-            open={(file) => go(base(file))}
-          />
-        ))}
-      </section>
-    ));
 
   return (
     // BB's page frame doesn't scroll; the page is its own scroll container.
@@ -131,34 +187,97 @@ export function GalleryPanel({ subPath }: { subPath: string }) {
       ref={scroller}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] pb-[var(--plugin-page-bottom-inset,0px)]"
     >
-      <div className="mx-auto flex w-full max-w-3xl flex-col px-5 pb-12">
+      <div ref={column} className="mx-auto flex w-full max-w-3xl flex-col px-5 pb-12">
         <GalleryHeader
-          selection={selection}
-          exampleCount={listing.status === "ready" ? exampleCount : null}
+          selection={route.selection}
+          exampleCount={listing.status === "ready" ? exampleCount : listing.status}
           examples={examples}
           scroller={scroller}
           onGo={go}
-          onReload={() => setGeneration((value) => value + 1)}
+          onReload={reload}
         />
-        <div className="mt-6 flex flex-col gap-10">{body}</div>
+        <div className="mt-6 flex flex-col gap-10">
+          {listing.status === "loading" ? (
+            <Notice>Loading examples…</Notice>
+          ) : listing.status === "failed" ? (
+            <Notice>Couldn&apos;t list the examples: {listing.message}</Notice>
+          ) : (
+            <GalleryBody
+              route={route}
+              examples={examples}
+              sources={listing.sources}
+              generation={listing.generation}
+              root={scroller}
+              width={columnWidth}
+              open={(file) => go(base(file))}
+            />
+          )}
+        </div>
       </div>
     </div>
   );
+}
+
+/** The listed examples `route` shows. */
+function GalleryBody({
+  route,
+  examples,
+  sources,
+  generation,
+  root,
+  width,
+  open,
+}: {
+  route: Route;
+  examples: ReadonlyMap<ComponentName, string[]>;
+  sources: Readonly<Record<string, string>>;
+  generation: number;
+  root: RefObject<HTMLDivElement | null>;
+  width: number | null;
+  open: (file: string) => void;
+}) {
+  const section = (name: ComponentName, titled: boolean) => (
+    <ComponentSection
+      key={name}
+      name={name}
+      files={examples.get(name) ?? []}
+      sources={sources}
+      generation={generation}
+      root={root}
+      width={width}
+      open={open}
+      titled={titled}
+    />
+  );
+  if (route.file !== undefined)
+    return <Example key={`${route.file}:${generation}`} file={route.file} source={sources[route.file]} root={root} width={width} open={null} eager />;
+  if (route.component !== null) return section(route.component, false);
+  if (route.selected !== null) return <Notice>No component or example named {route.selected}.</Notice>;
+  return GALLERY_GROUPS.map((group) => (
+    <section key={group} id={groupAnchor(group)} className="flex flex-col gap-8">
+      <h2 className="m-0 border-b border-border pb-2 text-sm font-semibold text-foreground">{group}</h2>
+      {componentsIn(group).map((name) => section(name, true))}
+    </section>
+  ));
 }
 
 /** A component's examples; `titled` names it above them (the index), not on its own page, whose header does. */
 function ComponentSection({
   name,
   files,
+  sources,
   generation,
   root,
+  width,
   open,
   titled = true,
 }: {
   name: ComponentName;
   files: readonly string[];
+  sources: Readonly<Record<string, string>>;
   generation: number;
-  root: React.RefObject<HTMLDivElement | null>;
+  root: RefObject<HTMLDivElement | null>;
+  width: number | null;
   open: (file: string) => void;
   titled?: boolean;
 }) {
@@ -168,41 +287,103 @@ function ComponentSection({
       {files.length === 0 ? <Notice>No example yet.</Notice> : null}
       <div className="flex flex-col gap-5">
         {files.map((file) => (
-          <Example key={`${file}:${generation}`} file={file} root={root} open={() => open(file)} />
+          <Example
+            key={`${file}:${generation}`}
+            file={file}
+            source={sources[file]}
+            root={root}
+            width={width}
+            open={() => open(file)}
+          />
         ))}
       </div>
     </section>
   );
 }
 
-type Source = { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; source: string };
-
-/** One example; off-screen ones mount once they come near, so "All" stays light. */
+/**
+ * One example. Off-screen ones mount once they come near, one per frame
+ * (queueMount), so "All" stays light; until then they hold the height they
+ * last settled at in a column this wide. Ones on screen mount at once, and
+ * those on screen when the listing lands before it paints.
+ */
 function Example({
   file,
+  source,
   root,
+  width,
   open,
   eager = false,
 }: {
   file: string;
-  root: React.RefObject<HTMLDivElement | null>;
+  /** The spec's text; undefined when the server couldn't read it. */
+  source: string | undefined;
+  root: RefObject<HTMLDivElement | null>;
+  /** The column's content width, once known. */
+  width: number | null;
   /** Shows this example alone; null where it already is. */
   open: (() => void) | null;
   eager?: boolean;
 }) {
   const [near, setNear] = useState(eager);
-  const placeholder = useRef<HTMLDivElement>(null);
+  const entry = useRef<HTMLDivElement>(null);
+
+  // The observer reports only after a frame has painted, which would show a
+  // placeholder in place of every example on screen. Every Example's layout
+  // effect in this commit reads before any of them writes: one layout.
+  useLayoutEffect(() => {
+    const element = entry.current;
+    const scroller = root.current;
+    if (near || element === null || scroller === null) return;
+    const view = scroller.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    // Half a screen past the bottom too: examples above may settle shorter than they held.
+    if (box.bottom >= view.top && box.top <= view.bottom + view.height / 2) setNear(true);
+  }, [near, root]);
+
+  // On screen: mount now. Coming near: wait for a turn in the mount queue,
+  // so a jump across the page doesn't render every example it passes in one frame.
   useEffect(() => {
-    if (near || placeholder.current === null) return;
-    const observer = new IntersectionObserver(
+    const element = entry.current;
+    if (near || element === null) return;
+    let leave: (() => void) | null = null;
+    const mount = () => setNear(true);
+    const visible = new IntersectionObserver((entries) => entries.some((item) => item.isIntersecting) && mount(), {
+      root: root.current,
+    });
+    const coming = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) setNear(true);
+        const intersecting = entries.at(-1)?.isIntersecting ?? false;
+        if (intersecting && leave === null) leave = queueMount(mount);
+        else if (!intersecting && leave !== null) {
+          leave();
+          leave = null;
+        }
       },
       { root: root.current, rootMargin: "1200px 0px" },
     );
-    observer.observe(placeholder.current);
-    return () => observer.disconnect();
+    visible.observe(element);
+    coming.observe(element);
+    return () => {
+      visible.disconnect();
+      coming.disconnect();
+      leave?.();
+    };
   }, [near, root]);
+
+  // A mounted example's settled height, for the next page that lays it out before mounting it.
+  useEffect(() => {
+    const element = entry.current;
+    if (!near || element === null) return;
+    const observer = new ResizeObserver(([item]) => {
+      const box = item?.borderBoxSize?.[0];
+      const inline = box?.inlineSize ?? item?.contentRect.width ?? 0;
+      const block = box?.blockSize ?? item?.contentRect.height ?? 0;
+      if (inline > 0 && block > 0) rememberEntryHeight(file, inline, block);
+    });
+    observer.observe(element, { box: "border-box" });
+    return () => observer.disconnect();
+  }, [near, file]);
 
   const name = base(file);
   const dash = name.indexOf("-");
@@ -213,36 +394,27 @@ function Example({
     open,
   };
   return (
-    <div data-gallery-entry={name} className="flex flex-col">
-      {near ? <ExampleBody example={example} /> : <div ref={placeholder} className="my-3 h-40" />}
+    <div
+      ref={entry}
+      data-gallery-entry={name}
+      className="flex flex-col"
+      style={near ? undefined : { height: reservedEntryHeight(file, width) }}
+    >
+      {near ? <ExampleBody example={example} source={source} /> : null}
     </div>
   );
 }
 
-function ExampleBody({ example }: { example: GalleryExample }) {
+function ExampleBody({ example, source }: { example: GalleryExample; source: string | undefined }) {
   const { file } = example;
-  const rpc = useRpc<typeof rpcContract>();
-  const [source, setSource] = useState<Source>({ status: "loading" });
-  useEffect(() => {
-    let live = true;
-    rpc.call("gallery_get", { name: file }).then(
-      (result) => live && setSource({ status: "ready", source: result.source }),
-      (cause: unknown) => live && setSource({ status: "failed", message: cause instanceof Error ? cause.message : String(cause) }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [rpc, file]);
-
-  const text = source.status === "ready" ? source.source : "";
+  const text = source ?? "";
   const compiled = useMemo(() => compile(text), [text]);
   const data = useLoadedData("gallery", compiled.program);
   const loadImage = useImageLoader("gallery");
   const readText = useTextLoader("gallery");
   const loadVideo = useVideoLoader("gallery");
 
-  if (source.status === "loading") return <Notice>Loading…</Notice>;
-  if (source.status === "failed") return <Notice>Couldn&apos;t read {file}: {source.message}</Notice>;
+  if (source === undefined) return <Notice>Couldn&apos;t read {file}.</Notice>;
   if (compiled.program === null) return <RenderFailure source={text} diagnostics={compiled.diagnostics} gallery={example} />;
   return (
     <LiveUi

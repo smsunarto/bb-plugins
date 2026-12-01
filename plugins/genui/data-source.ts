@@ -220,6 +220,21 @@ export async function readGallerySpec(name: string): Promise<string> {
   return readFile(path.join(galleryDir(), name), "utf8");
 }
 
+/**
+ * Every example spec with its source, so the gallery page lays each example
+ * out at its real size in one pass. A spec that can't be read is listed
+ * without a source.
+ */
+export async function readGallery(): Promise<{ names: string[]; sources: Record<string, string> }> {
+  const names = await listGallery();
+  const read = await Promise.allSettled(names.map((name) => readGallerySpec(name)));
+  const sources: Record<string, string> = {};
+  read.forEach((result, index) => {
+    if (result.status === "fulfilled") sources[names[index]] = result.value;
+  });
+  return { names, sources };
+}
+
 /** Gallery specs Load and show files relative to gallery/, and nothing outside it. */
 async function readGalleryFile(requested: string, maxBytes: number): Promise<FileContent> {
   const root = galleryDir();

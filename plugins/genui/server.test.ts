@@ -15,6 +15,7 @@ describe("zero-argument calls", () => {
     for (const input of [null, undefined, {}]) {
       expect(await host.harness.behavior.callRpc("gallery_list", input as never)).toMatchObject({
         names: expect.any(Array),
+        sources: expect.any(Object),
       });
       expect(await host.harness.behavior.callRpc("sketch_font", input as never)).toMatchObject({
         dataUrl: expect.stringMatching(/^data:/),
