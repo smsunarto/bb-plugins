@@ -83,10 +83,17 @@ const PAGE = `${ROOT}.ws-page{position:relative;height:100%;min-height:0;display
 ${ROOT} .views{flex:1;min-height:0;container:ws/inline-size}`;
 
 /**
- * Below 600px, and on touch, where yoji never ran: last in the sheet, so it overrides the rules it narrows. Touch gives
+ * Below 600px, and on touch, where yoji never ran: last in the sheet, so it overrides the rules it narrows. Modals and
+ * popovers sit fixed over the viewport, outside the `ws` container, so a viewport query fits them to a phone. Touch gives
  * rows and the controls on them a 44px target (AGENTS.md, Touch targets).
  */
-const NARROW = `@container ws (max-width:600px){
+const NARROW = `@media (max-width:640px){
+${ROOT} .pop.modal,${ROOT} .pop.modal.ck{width:calc(100vw - 16px)}
+${ROOT} .keys-sheet{max-height:calc(85dvh - 16px);overflow-y:auto}
+${ROOT} .keys-sheet .ks-grid{grid-template-columns:1fr}
+${ROOT} .bpop,${ROOT} .dpop{max-width:calc(100vw - 16px)}
+}
+@container ws (max-width:600px){
 ${ROOT} .row>span:nth-child(2),${ROOT} .row>span:nth-child(3){display:none}
 ${ROOT} .row{grid-template-columns:16px minmax(0,1fr) auto;column-gap:10px;padding:0 12px}
 ${ROOT} .gh,${ROOT} .vh{padding:0 8px 0 12px}
@@ -103,6 +110,10 @@ ${ROOT} .tp-head .crumb,${ROOT} .tp-prop,${ROOT} .tp-ib,${ROOT} .subtask-plus{mi
 ${ROOT} .tp-check{width:44px;height:44px}
 ${ROOT} .tp-title,${ROOT} .subtasks .subtask-field,${ROOT} .subtasks .subtask-add{min-height:44px}
 ${ROOT} .tp-subhead{min-height:52px}
+${ROOT} .qa .qc,${ROOT} .qa .btn,${ROOT} .qa .tog{min-height:44px;min-width:44px}
+${ROOT} .qa .qhead .qx{width:44px;height:44px;margin:0}
+${ROOT} .qa textarea{min-height:44px}
+${ROOT} .qhead{min-height:52px}
 }`;
 
 /**

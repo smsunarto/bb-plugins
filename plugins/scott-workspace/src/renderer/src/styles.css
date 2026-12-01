@@ -2608,6 +2608,23 @@
 [data-bb-plugin="scott-workspace"] .psec .row {
   padding-left: 46px;
 }
+@media (max-width: 640px) {
+  [data-bb-plugin="scott-workspace"] .pop.modal,
+  [data-bb-plugin="scott-workspace"] .pop.modal.ck {
+    width: calc(100vw - 16px);
+  }
+  [data-bb-plugin="scott-workspace"] .keys-sheet {
+    max-height: calc(85dvh - 16px);
+    overflow-y: auto;
+  }
+  [data-bb-plugin="scott-workspace"] .keys-sheet .ks-grid {
+    grid-template-columns: 1fr;
+  }
+  [data-bb-plugin="scott-workspace"] .bpop,
+  [data-bb-plugin="scott-workspace"] .dpop {
+    max-width: calc(100vw - 16px);
+  }
+}
 @container ws (max-width:600px) {
   [data-bb-plugin="scott-workspace"] .row > span:nth-child(2),
   [data-bb-plugin="scott-workspace"] .row > span:nth-child(3) {
@@ -2669,6 +2686,23 @@
     min-height: 44px;
   }
   [data-bb-plugin="scott-workspace"] .tp-subhead {
+    min-height: 52px;
+  }
+  [data-bb-plugin="scott-workspace"] .qa .qc,
+  [data-bb-plugin="scott-workspace"] .qa .btn,
+  [data-bb-plugin="scott-workspace"] .qa .tog {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .qa .qhead .qx {
+    width: 44px;
+    height: 44px;
+    margin: 0;
+  }
+  [data-bb-plugin="scott-workspace"] .qa textarea {
+    min-height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .qhead {
     min-height: 52px;
   }
 }
