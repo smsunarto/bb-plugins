@@ -62,6 +62,7 @@ export default {
   "tasks.tags": "Tags",
   "tasks.when": "When",
   "tasks.newTask": "New task",
+  "tasks.newTaskIn": "New task in {name}",
   "tasks.noTasks": "No tasks",
   "tasks.dropHere": "Drop tasks here",
   "tasks.loading": "Loading tasks",

@@ -97,12 +97,22 @@ ${ROOT} .keys-sheet .ks-grid{grid-template-columns:1fr}
 ${ROOT} .bpop,${ROOT} .dpop{max-width:calc(100vw - 16px)}
 }
 @container ws (max-width:600px){
-${ROOT} .row>span:nth-child(2),${ROOT} .row>span:nth-child(3){display:none}
+${ROOT} .row>.opt-col{display:none}
 ${ROOT} .row{grid-template-columns:16px minmax(0,1fr) auto;column-gap:10px;padding:0 12px}
 ${ROOT} .gh,${ROOT} .vh{padding:0 8px 0 12px}
 ${ROOT} .row .meta .tag{display:none}
+${ROOT} .bulk{left:calc(var(--spacing) * 2);right:calc(var(--spacing) * 2);bottom:calc(var(--spacing) * 2 + env(safe-area-inset-bottom));transform:none;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;animation-name:ws-bulk-in-narrow}
+${ROOT} .bulk button{flex:none}
+${ROOT} .bulk kbd{display:none}
+${ROOT} .bulk .cnt{position:sticky;left:calc(var(--spacing) * -1.25);z-index:1;align-self:stretch;display:flex;align-items:center;background:var(--popover)}
+${ROOT} .bulk .bx{position:sticky;right:calc(var(--spacing) * -1.25);z-index:1;background:var(--popover)}
 }
+@keyframes ws-bulk-in-narrow{from{opacity:0;transform:translateY(10px)}}
 @media (pointer:coarse){
+${ROOT} .gh,${ROOT} .bcol-h{height:auto;min-height:48px}
+${ROOT} .gh .add,${ROOT} .gh .hide,${ROOT} .bcol-h .hide,${ROOT} .bcol-h .add{opacity:1;width:44px;height:44px;margin-left:0}
+${ROOT} .gh .hide{margin-left:auto}
+${ROOT} .bulk button{min-height:44px;min-width:44px;justify-content:center}
 ${ROOT},${ROOT}[data-density]{--row-h:44px}
 ${ROOT} .vh{height:auto;min-height:60px}
 ${ROOT} .vh .btn,${ROOT} .vh .seg button,${ROOT} .hchip{min-height:44px;min-width:44px}

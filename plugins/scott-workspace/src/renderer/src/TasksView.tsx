@@ -309,7 +309,7 @@ const Row = memo(function Row({
       <PickBox k={task._id} on={picked} />
       {D.prio ? (
         <span
-          className="pr"
+          className="pr opt-col"
           data-act="prio"
           title={`${t("tasks.priority")}  P`}
           onClick={actOn("prio")}
@@ -317,7 +317,7 @@ const Row = memo(function Row({
           {task.priority ? <PrioIcon p={task.priority} /> : null}
         </span>
       ) : null}
-      {D.id ? <span className="id dim">{idOf(task)}</span> : null}
+      {D.id ? <span className="id dim opt-col">{idOf(task)}</span> : null}
       <span data-act="status" title={`${t("tasks.statusLabel")}  S`} onClick={actOn("status")}>
         <StatusIcon s={task.status} />
       </span>
@@ -440,8 +440,8 @@ function SubAdd({ t: task, D }: { t: Task; D: Display }) {
       className={`row subrow sub-adding ${task.checklist.length ? "" : "first"} last`}
       onClick={(e) => e.stopPropagation()}
     >
-      {D.prio ? <span /> : null}
-      {D.id ? <span /> : null}
+      {D.prio ? <span className="opt-col" /> : null}
+      {D.id ? <span className="opt-col" /> : null}
       <span className="tree" aria-hidden="true" />
       <span className="tcell">
         <span className="subck">{I.plus}</span>
@@ -561,8 +561,8 @@ const SubRow = memo(function SubRow({
       }}
     >
       <PickBox k={key} on={picked} />
-      {D.prio ? <span /> : null}
-      {D.id ? <span /> : null}
+      {D.prio ? <span className="opt-col" /> : null}
+      {D.id ? <span className="opt-col" /> : null}
       <span className="tree" aria-hidden="true" />
       <span className="tcell">
         <button
@@ -642,6 +642,7 @@ function GroupBlock({ g, folded, children }: { g: Group; folded: boolean; childr
         {g.status ? (
           <button
             className="add"
+            aria-label={t("tasks.newTaskIn", { name: g.name })}
             title={`${t("tasks.newTask")}  N`}
             onClick={(e) => {
               e.stopPropagation();

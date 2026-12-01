@@ -166,7 +166,12 @@ function Column({ g, drop, setDrop }: { g: Group; drop: Drop; setDrop: SetDrop }
         <span className="sp" />
         <HideButton g={g} />
         {g.status ? (
-          <button className="add" title={t("tasks.newTask")} onClick={() => openQuick(g.status)}>
+          <button
+            className="add"
+            aria-label={t("tasks.newTaskIn", { name: g.name })}
+            title={t("tasks.newTask")}
+            onClick={() => openQuick(g.status)}
+          >
             {I.plus}
           </button>
         ) : null}

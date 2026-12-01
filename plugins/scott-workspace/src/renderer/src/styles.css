@@ -2641,8 +2641,7 @@
   }
 }
 @container ws (max-width:600px) {
-  [data-bb-plugin="scott-workspace"] .row > span:nth-child(2),
-  [data-bb-plugin="scott-workspace"] .row > span:nth-child(3) {
+  [data-bb-plugin="scott-workspace"] .row > .opt-col {
     display: none;
   }
   [data-bb-plugin="scott-workspace"] .row {
@@ -2657,8 +2656,67 @@
   [data-bb-plugin="scott-workspace"] .row .meta .tag {
     display: none;
   }
+  [data-bb-plugin="scott-workspace"] .bulk {
+    left: calc(var(--spacing) * 2);
+    right: calc(var(--spacing) * 2);
+    bottom: calc(var(--spacing) * 2 + env(safe-area-inset-bottom));
+    transform: none;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    animation-name: ws-bulk-in-narrow;
+  }
+  [data-bb-plugin="scott-workspace"] .bulk button {
+    flex: none;
+  }
+  [data-bb-plugin="scott-workspace"] .bulk kbd {
+    display: none;
+  }
+  [data-bb-plugin="scott-workspace"] .bulk .cnt {
+    position: sticky;
+    left: calc(var(--spacing) * -1.25);
+    z-index: 1;
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    background: var(--popover);
+  }
+  [data-bb-plugin="scott-workspace"] .bulk .bx {
+    position: sticky;
+    right: calc(var(--spacing) * -1.25);
+    z-index: 1;
+    background: var(--popover);
+  }
+}
+@keyframes ws-bulk-in-narrow {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
 }
 @media (pointer: coarse) {
+  [data-bb-plugin="scott-workspace"] .gh,
+  [data-bb-plugin="scott-workspace"] .bcol-h {
+    height: auto;
+    min-height: 48px;
+  }
+  [data-bb-plugin="scott-workspace"] .gh .add,
+  [data-bb-plugin="scott-workspace"] .gh .hide,
+  [data-bb-plugin="scott-workspace"] .bcol-h .hide,
+  [data-bb-plugin="scott-workspace"] .bcol-h .add {
+    opacity: 1;
+    width: 44px;
+    height: 44px;
+    margin-left: 0;
+  }
+  [data-bb-plugin="scott-workspace"] .gh .hide {
+    margin-left: auto;
+  }
+  [data-bb-plugin="scott-workspace"] .bulk button {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
   [data-bb-plugin="scott-workspace"],
   [data-bb-plugin="scott-workspace"][data-density] {
     --row-h: 44px;
