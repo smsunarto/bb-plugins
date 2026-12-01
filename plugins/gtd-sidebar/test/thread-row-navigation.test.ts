@@ -2000,6 +2000,42 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       ]);
     });
 
+    it("settles through the shared queue when no list is mounted", async () => {
+      const currentActions = actions();
+      let planning: string | null = null;
+      currentActions.archive.mockImplementation((id: string) => {
+        planning = id;
+      });
+      let host: HostState = { ...hostState([thread("a"), thread("b")]), actions: currentActions };
+      const inbox = {
+        activeProjectId: null,
+        activeThreadId: null,
+        isCompactViewport: true,
+        onNavigate: () => {},
+        searchQuery: "",
+      };
+      const slot = renderSlot(
+        { component: Header },
+        { host, threadId: "a" },
+        {
+          threadActions: (target, { requestRename }) =>
+            registryEntries(target, requestRename, host, inbox),
+        },
+      );
+      await act(async () => {});
+      fireEvent.click(slot.getByRole("button", { name: "Settle" }));
+      assert.deepEqual(currentActions.archive.mock.calls, [["a"]]);
+      // The next thread's header takes a second settle while a's lookup runs.
+      slot.lifecycle.rerender(createElement(Header, { host, threadId: "b" }));
+      fireEvent.click(slot.getByRole("button", { name: "Settle" }));
+      assert.deepEqual(currentActions.archive.mock.calls, [["a"]]);
+      assert.equal(planning, "a");
+      // bb's write removes a: b's turn.
+      host = { ...host, sidebar: { ...host.sidebar, threads: [thread("b")] } };
+      slot.lifecycle.rerender(createElement(Header, { host, threadId: "b" }));
+      assert.deepEqual(currentActions.archive.mock.calls, [["a"], ["b"]]);
+    });
+
     it("hides Settle for a root Captain and shows it for a Captain-origin crew child", async () => {
       const host = hostState([
         thread("captain", { originPluginId: "captain" }),

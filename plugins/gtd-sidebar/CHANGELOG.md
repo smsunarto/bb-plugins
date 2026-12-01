@@ -21,7 +21,9 @@
   again. Un-settling a row whose archive is still on its way keeps it active,
   and settling it again keeps it settled. A thread whose archive takes others
   with it (children, lifecycle-owned threads) still waits for bb's answer
-  when archive confirmation is on.
+  when archive confirmation is on. A settle bb never archives (its lookup
+  failed or was dropped) returns to its shelf after a minute with a
+  "Couldn't settle" toast.
 - A thread sent from the New thread composer shows at once as an inert row,
   until bb lists it in the same place. A send of attachments alone shows as
   "New thread". Each row ends only on its own thread: the one bb opens for
