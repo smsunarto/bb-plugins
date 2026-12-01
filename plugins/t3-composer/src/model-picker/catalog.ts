@@ -11,7 +11,6 @@ import {
   permissionModeBelow,
   type PermissionMode,
 } from "../permission-modes";
-import { forgetListedModels, lastListedModels, rememberListedModels } from "./listed-models";
 
 type ModelsResult = Awaited<ReturnType<PluginBrowserBbSdk["providers"]["models"]>>;
 export type CatalogModel = ModelsResult["models"][number];
@@ -62,6 +61,8 @@ export interface PermissionInfo {
   provider: { name: string; modes: readonly PermissionMode[] } | null;
 }
 const permissions = new Map<string, PermissionInfo>();
+/** Each provider's most recently listed models, from any routing. */
+const lastListed = new Map<string, readonly CatalogModel[]>();
 const inFlight = new Set<string>();
 /** The limit each refusal's clamp replaced, until a read confirms or undoes the clamp. */
 const clamps = new Map<string, PermissionMode>();
@@ -236,7 +237,7 @@ function load(
         return;
       }
       if (message && result.models.length === 0) return failed(message);
-      rememberListedModels(providerId, result.models);
+      lastListed.set(providerId, result.models);
       return publish(key, { status: "ready", models: result.models, fetchedAt: Date.now() });
     })
     .catch((error: unknown) => {
@@ -610,9 +611,8 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
       const own = routing ? catalogs.get(catalogKey(routing, providerId)) : undefined;
       if ((own && own.status !== "loading") || lookupFailed) return own ?? LOADING;
       // Until this machine's list arrives, show the provider's last list, so a composer that
-      // just opened, such as a thread's after the new-thread page sends or any composer after a
-      // page load, draws its own pickers instead of BB's and keeps the toolbar's width.
-      const models = own?.models.length ? own.models : lastListedModels(providerId);
+      // just opened, such as a thread's after the new-thread page sends, keeps its pickers.
+      const models = own?.models.length ? own.models : lastListed.get(providerId);
       return models ? { status: "loading", models } : LOADING;
     },
     revision: `${routing ? routingKey(routing) : "pending"}|${providers.map((p) => p.id).join(",")}`,
@@ -647,7 +647,7 @@ export function usePermissionInfo(
 
 /** A model's display name from its provider's most recent list, once BB has listed it. */
 export function listedModelName(providerId: string, model: string): string | undefined {
-  return findCatalogModel(lastListedModels(providerId) ?? [], model)?.displayName;
+  return findCatalogModel(lastListed.get(providerId) ?? [], model)?.displayName;
 }
 
 export function findCatalogModel(models: readonly CatalogModel[], model: string | undefined) {
@@ -659,7 +659,7 @@ export function findCatalogModel(models: readonly CatalogModel[], model: string 
 export function forgetCatalogs(): void {
   catalogs.clear();
   permissions.clear();
-  forgetListedModels();
+  lastListed.clear();
   inFlight.clear();
   rerun.clear();
   threadLookups.clear();
