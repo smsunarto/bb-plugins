@@ -314,7 +314,13 @@ export type Op =
       /** Workspace: the new task's id, chosen by the page (newTaskId). */
       id?: string;
     }
-  | { kind: "updateTask"; id: string; patch: TaskPatch }
+  | {
+      kind: "updateTask";
+      id: string;
+      patch: TaskPatch;
+      /** Workspace: the values a typed field may replace; the server refuses the edit when the task holds another. */
+      from?: Partial<Record<"title" | "notes", string[]>>;
+    }
   | { kind: "setStatus"; ids: string[]; status: Status }
   | { kind: "setPriority"; ids: string[]; priority: number }
   | { kind: "setLength"; id: string; length: number }

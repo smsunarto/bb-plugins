@@ -167,7 +167,7 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
       status: "progress",
       owner,
     });
-    expect(new Set(r.undo.map((e) => ("id" in e ? e.id : e.table))).size).toBe(r.undo.length);
+    expect(new Set(r.undo.map((e) => e.id)).size).toBe(r.undo.length);
     ws.restore(r.undo);
     expect(state(ws)).toEqual(before);
   });
@@ -190,7 +190,7 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
       { text: "Two", done: false, date: "2026-11-18" },
     ]);
     // Workspace: deleted tasks come back under their own ids, so nothing needs remapping.
-    expect(ws.restore(r.undo).skipped).toBe(0);
+    ws.restore(r.undo);
     expect(shape(ws)).toEqual(before);
     expect(state(ws).tasks.map((x) => x._id)).toEqual(expect.arrayContaining([a, c]));
   });

@@ -12,7 +12,7 @@ import type {
   WorkspaceSnapshot,
 } from "../server/contract";
 import { applyOp, Draft, type DTask, type Op } from "./ops";
-import { restoreDoc } from "./undo";
+import { byCreation, byOrder } from "./order";
 import type { Task } from "./types";
 
 export type Snap = WorkspaceSnapshot;
@@ -33,9 +33,9 @@ export function applyChanges(snap: Snap, ch: WorkspaceChanges): Snap | null {
   };
   return {
     ...snap,
-    tasks: merge(snap.tasks, ch.tasks),
-    tags: merge(snap.tags, ch.tags).sort((a, b) => a.order - b.order),
-    projects: merge(snap.projects, ch.projects).sort((a, b) => a.order - b.order),
+    tasks: merge(snap.tasks, ch.tasks).sort(byCreation),
+    tags: merge(snap.tags, ch.tags).sort(byOrder),
+    projects: merge(snap.projects, ch.projects).sort(byOrder),
     nextNum: ch.nextNum,
     revision: ch.revision,
   };
@@ -75,56 +75,35 @@ export function optimisticOps(ops: readonly Op[]) {
   };
 }
 
-const byId = (docs: readonly { _id: string }[]) =>
-  new Map<string, Record<string, unknown>>(docs.map((d) => [d._id, { ...d }]));
-
 /**
- * Puts back what undo entries changed, on a snapshot, by the same rule the server's restore follows
- * (src/shared/undo.ts): only the fields an action changed, and only where nothing changed them since.
+ * Undo on a snapshot, as the server does it (src/server/undo.ts): each document goes back to how the action found it.
+ * The server refuses an undo when anything changed since; the page then drops this update with the write.
  */
 export function restoreLocal(entries: UndoEntry[]) {
   return (snap: Snap): Snap => {
-    const now = Date.now();
-    const tables = {
-      tasks: byId(snap.tasks),
-      projects: byId(snap.projects),
-      tags: byId(snap.tags),
+    const put = <T extends { _id: string; _creationTime: number }>(
+      docs: readonly T[],
+      table: UndoEntry["table"],
+    ): T[] => {
+      const byId = new Map(docs.map((d) => [d._id, d]));
+      for (const e of entries) {
+        if (e.table !== table) continue;
+        const held = byId.get(e.id);
+        if (e.before === null) byId.delete(e.id);
+        else
+          byId.set(e.id, {
+            ...(e.before as object),
+            _id: e.id,
+            _creationTime: held?._creationTime ?? Date.now(),
+          } as unknown as T);
+      }
+      return [...byId.values()];
     };
-    let nextNum = snap.nextNum;
-    for (const e of entries) {
-      if (e.table === "counter") {
-        if (nextNum === e.after + 1) nextNum = e.before + 1;
-        continue;
-      }
-      const docs = tables[e.table];
-      const held = docs.get(e.id);
-      let cur: Record<string, unknown> | null = null;
-      if (held) {
-        const { _id, _creationTime, ...fields } = held;
-        void _id;
-        void _creationTime;
-        cur = fields;
-      }
-      const r = restoreDoc<object>(cur, e.before, e.after, now);
-      if (r.next === "unchanged") continue;
-      if (r.next === null) docs.delete(e.id);
-      else
-        docs.set(e.id, {
-          ...r.next,
-          _id: e.id,
-          _creationTime: (held?._creationTime as number | undefined) ?? now,
-        });
-    }
     return {
       ...snap,
-      tasks: [...tables.tasks.values()] as unknown as Snap["tasks"],
-      projects: ([...tables.projects.values()] as unknown as Snap["projects"]).sort(
-        (a, b) => a.order - b.order,
-      ),
-      tags: ([...tables.tags.values()] as unknown as Snap["tags"]).sort(
-        (a, b) => a.order - b.order,
-      ),
-      nextNum,
+      tasks: put(snap.tasks, "tasks").sort(byCreation),
+      projects: put(snap.projects, "projects").sort(byOrder),
+      tags: put(snap.tags, "tags").sort(byOrder),
     };
   };
 }
@@ -137,7 +116,7 @@ export function optimisticProject(call: ProjectCall) {
     if (call.kind === "update")
       projects = projects
         .map((p) => (p._id === call.id ? { ...p, ...call, _id: p._id } : p))
-        .sort((a, b) => a.order - b.order);
+        .sort(byOrder);
     const tasks =
       call.kind === "remove"
         ? snap.tasks.map((t) => (t.project === call.id ? { ...t, project: undefined } : t))
@@ -167,7 +146,7 @@ export function optimisticTag(call: TagCall) {
                 ? { ...g, name: to, color: call.color ?? g.color, order: call.order ?? g.order }
                 : g,
             )
-            .sort((a, b) => a.order - b.order);
+            .sort(byOrder);
     const tasks = snap.tasks.map((t) =>
       t.tags.includes(cur.name) ? { ...t, tags: swap(t.tags) } : t,
     );

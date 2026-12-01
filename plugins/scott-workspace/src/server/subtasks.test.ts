@@ -113,7 +113,8 @@ describe("persisted subtask dates", () => {
 });
 
 describe("creating tasks", () => {
-  it("numbers new tasks from the counter, and undo gives the number back", () => {
+  // Workspace: undo keeps the number used, so no later task can share it (yoji gave it back).
+  it("numbers new tasks from the counter, and undo doesn't give the number back", () => {
     const { ws } = setup();
     const next = ws.snapshot().nextNum;
     const r = ws.run({
@@ -133,7 +134,7 @@ describe("creating tasks", () => {
     expect(snap.nextNum).toBe(next + 1);
     ws.restore(r.undo);
     expect(ws.snapshot()).toMatchObject({
-      nextNum: next,
+      nextNum: next + 1,
       tasks: [expect.objectContaining({ num: 12 })],
     });
   });

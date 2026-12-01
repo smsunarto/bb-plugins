@@ -39,7 +39,7 @@ export interface Client {
   changes(since: number): Promise<WorkspaceChanges>;
   run(op: WorkspaceOp): Promise<OpReturn & { revision: number }>;
   batch(ops: WorkspaceBatchOp[]): Promise<OpReturn & { revision: number }>;
-  restore(entries: UndoEntry[]): Promise<{ skipped: number; revision: number }>;
+  restore(entries: UndoEntry[]): Promise<{ revision: number }>;
   project(call: ProjectCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
   tag(call: TagCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
 }
@@ -354,11 +354,11 @@ export async function undo(): Promise<boolean> {
     return false;
   }
   try {
-    const r = await write(restoreLocal(entries), (c) => c.restore(entries));
-    // Fields changed after the action keep their newer value; say so rather than claim a full undo.
-    if (r.skipped) toast(t("shell.undonePartly", { count: r.skipped }), false, "success");
-    else toast(t("shell.undone"), false, "success");
+    await write(restoreLocal(entries), (c) => c.restore(entries));
+    toast(t("shell.undone"), false, "success");
   } catch (e) {
+    // All or nothing: the server refuses ("Can't undo: changed since") when anything changed after the action, and
+    // the step is dropped, since it can't succeed later either.
     toast(errorText(e), false, "error");
     return false;
   }

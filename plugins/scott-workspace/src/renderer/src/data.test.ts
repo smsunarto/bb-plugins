@@ -12,7 +12,7 @@ vi.mock("./store", () => ({
   invalidateToastUndo: vi.fn(),
 }));
 
-import { actMany, connect, getModel, refresh, run, type Client } from "./data";
+import { act, actMany, connect, getModel, refresh, run, undo, type Client } from "./data";
 
 const newTask = {
   title: "New",
@@ -64,7 +64,7 @@ function fakeClient(): Client & { calls: { kind: string; input: unknown }[] } {
     },
     run: (op) => (calls.push({ kind: "run", input: op }), answer()),
     batch: (ops) => (calls.push({ kind: "batch", input: ops }), answer()),
-    restore: () => Promise.resolve({ skipped: 0, revision: ++revision }),
+    restore: () => Promise.resolve({ revision: ++revision }),
     project: () => answer(),
     tag: () => answer(),
   };
@@ -157,5 +157,25 @@ describe("reads", () => {
     await refresh();
     const reads = c.calls.filter((x) => x.kind === "snapshot" || x.kind === "changes");
     expect(reads.at(-1)?.kind).toBe("changes");
+  });
+});
+
+describe("undo", () => {
+  it("shows the server's refusal and leaves the page as the server has it", async () => {
+    const c = fakeClient();
+    connect(c);
+    await refresh();
+    const id = "t_00000000000000000001";
+    const entry = { table: "tasks" as const, id, before: null, after: null };
+    c.run = (op) => (
+      c.calls.push({ kind: "run", input: op }),
+      Promise.resolve({ undo: [entry], revision: ++revision })
+    );
+    await act({ kind: "createTask", task: newTask, id });
+    c.restore = () => Promise.reject(new Error("Can't undo: changed since"));
+    const shown = getModel().tasks.map((t) => t._id);
+    expect(await undo()).toBe(false);
+    expect(toast).toHaveBeenLastCalledWith("Can't undo: changed since", false, "error");
+    expect(getModel().tasks.map((t) => t._id)).toEqual(shown);
   });
 });

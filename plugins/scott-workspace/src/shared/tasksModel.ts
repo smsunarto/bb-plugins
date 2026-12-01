@@ -1,7 +1,8 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/shared/tasksModel.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
-// Unchanged apart from this header and formatting.
+// Changed for bb; PORTING.md says how.
 // The Tasks view's grouping, ordering and filters, shared by the list and the board on desktop and mobile.
+import { byCreation } from "./order";
 import type { Model } from "./model";
 import { addDays, fromKey, todayKey } from "./time";
 import { t } from "./i18n";
@@ -185,6 +186,12 @@ export function allHidden(
 }
 
 export function orderBy(m: Model, order: Ordering): (a: Task, b: Task) => number {
+  const by = orderWithoutTies(m, order);
+  // Workspace: ties fall back to creation time then id, so every window lists them the same way (shared/order.ts).
+  return (a, b) => by(a, b) || byCreation(a, b);
+}
+
+function orderWithoutTies(m: Model, order: Ordering): (a: Task, b: Task) => number {
   const prio = (t: Task) => t.priority || 9;
   switch (order) {
     case "priority":
@@ -222,7 +229,8 @@ function build(m: Model, ui: View): Group[] {
   const by = orderBy(m, ui.order);
   const recent =
     ui.order === "when"
-      ? (a: Task, b: Task) => (b.completedAt ?? b.updatedAt) - (a.completedAt ?? a.updatedAt)
+      ? (a: Task, b: Task) =>
+          (b.completedAt ?? b.updatedAt) - (a.completedAt ?? a.updatedAt) || byCreation(a, b)
       : by;
   const closed: Group[] = [
     {

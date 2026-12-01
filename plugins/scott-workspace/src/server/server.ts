@@ -3,11 +3,12 @@ import { experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-
 import { workspaceRpcContract } from "./contract";
 import { changes, init, snapshot } from "./data";
 import { Docs, MIGRATIONS } from "./docs";
-import { runOps, WorkspaceError } from "./lib";
+import { EditConflict, runOps, WorkspaceError } from "./lib";
 import * as projects from "./projects";
 import * as tags from "./tags";
 import { finishUndo, restoreEntries } from "./undo";
 import type { UndoBefore, UndoEntry } from "./validators";
+import { RESTORE_LIMIT } from "../shared/limits";
 import { plain } from "../shared/plain";
 import { CHANGED_CHANNEL } from "../shared/realtime";
 
@@ -21,12 +22,21 @@ export function createWorkspace(db: Docs["db"]) {
     plain(
       docs.transaction(() => {
         const r = fn();
-        return { ...r, undo: finishUndo(docs, r.undo), revision: docs.revision() };
+        const undo = finishUndo(docs, r.undo);
+        // An action undo couldn't put back is refused before it lands (the throw rolls the transaction back).
+        if (undo.length > RESTORE_LIMIT)
+          throw new WorkspaceError(
+            `This would change ${undo.length} items at once; one undoable change can touch at most ${RESTORE_LIMIT}`,
+          );
+        return { ...r, undo, revision: docs.revision() };
       }),
     );
   const restoreWrite = (entries: UndoEntry[]) =>
     plain(
-      docs.transaction(() => ({ ...restoreEntries(docs, entries), revision: docs.revision() })),
+      docs.transaction(() => {
+        restoreEntries(docs, entries);
+        return { revision: docs.revision() };
+      }),
     );
   return {
     docs,
@@ -69,7 +79,10 @@ export default function plugin(bb: BbPluginApi): void {
       return r;
     } catch (e) {
       if (e instanceof WorkspaceError)
-        throw new experimental_PluginRpcRefusal({ code: "invalid", message: e.message });
+        throw new experimental_PluginRpcRefusal({
+          code: e instanceof EditConflict ? "conflict" : "invalid",
+          message: e.message,
+        });
       throw e;
     }
   };

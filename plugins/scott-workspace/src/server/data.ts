@@ -6,6 +6,7 @@
 // change signal says moved on (`changes`).
 import { DEFAULT_TAGS, type Project, type Tag, type Task, type TagFields } from "../shared/types";
 import type { Docs } from "./docs";
+import { byOrder } from "../shared/order";
 import { counter } from "./lib";
 
 export interface WorkspaceSnapshot {
@@ -25,8 +26,8 @@ export function snapshot(docs: Docs): WorkspaceSnapshot {
   return {
     tasks,
     sessions: [],
-    tags: docs.all<Tag>("tags").sort((a, b) => a.order - b.order),
-    projects: docs.all<Project>("projects").sort((a, b) => a.order - b.order),
+    tags: docs.all<Tag>("tags").sort(byOrder),
+    projects: docs.all<Project>("projects").sort(byOrder),
     nextNum: last + 1,
     revision: docs.revision(),
   };
@@ -59,8 +60,13 @@ export function changes(docs: Docs, since: number): WorkspaceChanges {
   };
 }
 
-/** Seeds the default tags and the task counter on first start. Safe to call every time. Call it inside Docs.transaction. */
+/**
+ * Seeds the default tags and the task counter on the store's first start. The counter exists from then on, so a store
+ * whose tags were all deleted stays without tags. Safe to call every time. Call it inside Docs.transaction.
+ */
 export function init(docs: Docs): void {
-  if (!docs.all<TagFields>("tags").length) for (const t of DEFAULT_TAGS) docs.insert("tags", t);
+  const first = docs.counter("tasks") === null;
+  if (first && !docs.all<TagFields>("tags").length)
+    for (const t of DEFAULT_TAGS) docs.insert("tags", t);
   counter(docs);
 }

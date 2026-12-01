@@ -62,8 +62,8 @@ export const workspaceRpcContract = defineRpcContract({
         (v) => v.entries.length <= RESTORE_LIMIT,
         `One undo can restore at most ${RESTORE_LIMIT} items`,
       ),
-    /** `skipped`: documents with fields left as they were, because they changed after the action. */
-    output: z.object({ skipped: z.number(), revision: z.number() }),
+    /** All or nothing: refused, writing nothing, when anything the undo would put back changed since. */
+    output: z.object({ revision: z.number() }),
   },
   project: {
     input: z.object({ call: projectCall }),

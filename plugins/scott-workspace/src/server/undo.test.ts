@@ -1,11 +1,15 @@
-// Undo reverses only what its action changed, on the server and in the page's optimistic copy alike.
+// Undo is all or nothing: it runs only while everything it would put back is as the action left it, it never gives a
+// task number back, and it can't leave what a normal write couldn't make.
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
 import { reorderOps } from "../shared/edits";
 import { restoreLocal } from "../shared/sync";
-import type { Task } from "../shared/types";
+import type { TaskFields } from "../shared/types";
+import { RESTORE_LIMIT } from "../shared/limits";
+import { workspaceRpcContract } from "./contract";
 import { MIGRATIONS } from "./docs";
 import { createWorkspace } from "./server";
+import { CHANGED_SINCE } from "./undo";
 
 const newTask = {
   title: "Write the brief",
@@ -22,55 +26,133 @@ function setup() {
   const db = bb.storage.database();
   bb.storage.migrate(db, MIGRATIONS);
   const ws = createWorkspace(db);
-  const make = (title: string) =>
-    ws.run({ kind: "createTask", task: { ...newTask, title } }).taskId!;
+  const make = (title: string, extra: Partial<typeof newTask & { project: string }> = {}) =>
+    ws.run({ kind: "createTask", task: { ...newTask, title, ...extra } }).taskId!;
   const task = (id: string) => ws.snapshot().tasks.find((t) => t._id === id);
-  return { ws, make, task };
+  /** The whole store, to show a refused undo wrote nothing. */
+  const store = () => {
+    const { revision: _r, ...rest } = ws.snapshot();
+    void _r;
+    return rest;
+  };
+  return { ws, db, make, task, store };
 }
 
 describe("undo", () => {
-  it("keeps a description written after the status change it undoes", () => {
+  it("walks back two actions on one task, one undo at a time", () => {
     const { ws, make, task } = setup();
     const id = make("A");
     const done = ws.run({ kind: "setStatus", ids: [id], status: "done" });
-    ws.run({ kind: "updateTask", id, patch: { notes: "Written later" } });
-    expect(ws.restore(done.undo).skipped).toBe(0);
-    expect(task(id)).toMatchObject({ status: "todo", notes: "Written later" });
+    const noted = ws.run({ kind: "updateTask", id, patch: { notes: "Later" } });
+    ws.restore(noted.undo);
+    expect(task(id)).toMatchObject({ status: "done", notes: "" });
+    ws.restore(done.undo);
+    expect(task(id)).toMatchObject({ status: "todo", notes: "" });
     expect(task(id)?.completedAt).toBeUndefined();
   });
 
-  it("leaves a field another window changed since, and says it did", () => {
-    const { ws, make, task } = setup();
+  it("refuses, writing nothing, when the task changed since, here or in another window", () => {
+    const { ws, make, store } = setup();
     const id = make("A");
     const done = ws.run({ kind: "setStatus", ids: [id], status: "done" });
-    ws.run({ kind: "setStatus", ids: [id], status: "review" });
-    expect(ws.restore(done.undo).skipped).toBe(1);
-    expect(task(id)?.status).toBe("review");
+    ws.run({ kind: "updateTask", id, patch: { notes: "Written later" } });
+    const before = store();
+    expect(() => ws.restore(done.undo)).toThrow(CHANGED_SINCE);
+    expect(store()).toEqual(before);
   });
 
-  it("removes a day the undone schedule added", () => {
+  it("refuses the whole bulk undo when one of its tasks changed since", () => {
     const { ws, make, task } = setup();
-    const id = make("A");
-    const s = ws.run({ kind: "schedule", id, day: "2026-12-04", time: null });
-    expect(task(id)?.day).toBe("2026-12-04");
-    ws.restore(s.undo);
-    expect(task(id)).not.toHaveProperty("day");
+    const a = make("A"),
+      b = make("B");
+    const bulk = ws.batch([{ kind: "setStatus", ids: [a, b], status: "done" }]);
+    ws.run({ kind: "updateTask", id: b, patch: { title: "B, renamed" } });
+    expect(() => ws.restore(bulk.undo)).toThrow(CHANGED_SINCE);
+    expect(task(a)?.status).toBe("done");
   });
 
-  it("keeps a new task edited after it was made", () => {
+  it("never gives a task number back", () => {
     const { ws, task } = setup();
     const made = ws.run({ kind: "createTask", task: newTask });
-    ws.run({ kind: "updateTask", id: made.taskId!, patch: { title: "Renamed" } });
-    expect(ws.restore(made.undo).skipped).toBe(1);
-    expect(task(made.taskId!)?.title).toBe("Renamed");
+    ws.restore(made.undo);
+    expect(task(made.taskId!)).toBeUndefined();
+    const next = ws.run({ kind: "createTask", task: newTask }).taskId!;
+    expect(task(next)?.num).toBe(2);
+    expect(ws.snapshot().nextNum).toBe(3);
   });
 
-  it("brings a deleted task back under its own id", () => {
+  it("refuses to undo a create edited in another window, and the next task gets a new number", () => {
+    const { ws, task } = setup();
+    const made = ws.run({ kind: "createTask", task: newTask });
+    ws.run({ kind: "updateTask", id: made.taskId!, patch: { title: "From B" } });
+    expect(() => ws.restore(made.undo)).toThrow(CHANGED_SINCE);
+    const next = ws.run({ kind: "createTask", task: newTask }).taskId!;
+    expect(new Set([task(made.taskId!)?.num, task(next)?.num]).size).toBe(2);
+  });
+
+  it("won't bring back a deleted tag whose name another window has taken", () => {
+    const { ws } = setup();
+    const tag = ws.snapshot().tags[0]!;
+    const gone = ws.tag({ kind: "remove", id: tag._id });
+    ws.tag({ kind: "create", name: tag.name, color: tag.color });
+    expect(() => ws.restore(gone.undo)).toThrow(CHANGED_SINCE);
+    expect(ws.snapshot().tags.filter((g) => g.name === tag.name)).toHaveLength(1);
+  });
+
+  it("won't remove a project a task was added to since", () => {
+    const { ws, make } = setup();
+    const made = ws.project({ kind: "create", name: "Launch", color: "var(--ansi-4)" });
+    const id = make("A", { project: made.id! });
+    expect(() => ws.restore(made.undo)).toThrow(CHANGED_SINCE);
+    expect(ws.snapshot().projects.map((p) => p._id)).toContain(made.id);
+    expect(ws.snapshot().tasks.find((t) => t._id === id)?.project).toBe(made.id);
+  });
+
+  it("won't put a task back into a project deleted since", () => {
     const { ws, make, task } = setup();
+    const p = ws.project({ kind: "create", name: "Launch", color: "var(--ansi-4)" }).id!;
+    const id = make("A", { project: p });
+    const out = ws.run({ kind: "updateTask", id, patch: { project: null } });
+    ws.project({ kind: "remove", id: p });
+    expect(() => ws.restore(out.undo)).toThrow(CHANGED_SINCE);
+    expect(task(id)?.project).toBeUndefined();
+  });
+
+  it("refuses an action too big to undo before it lands", () => {
+    const { ws, store } = setup();
+    const p = ws.project({ kind: "create", name: "Big", color: "var(--ansi-4)" }).id!;
+    ws.docs.transaction(() => {
+      for (let i = 0; i < RESTORE_LIMIT; i++)
+        ws.docs.insert<TaskFields>("tasks", {
+          ...newTask,
+          num: 100 + i,
+          project: p,
+          checklist: [],
+          createdAt: 1,
+          updatedAt: 1,
+        });
+    });
+    const before = store();
+    expect(() => ws.project({ kind: "remove", id: p })).toThrow(/at most 10000/);
+    expect(store()).toEqual(before);
+  });
+
+  it("takes ids only in the shape the store reads", () => {
+    const { ws, make } = setup();
     const id = make("A");
+    const done = ws.run({ kind: "setStatus", ids: [id], status: "done" });
+    const forged = [{ ...done.undo[0]!, id: "x_not-a-task" }];
+    const parsed = workspaceRpcContract.restore.input["~standard"].validate({ entries: forged });
+    expect("issues" in parsed && parsed.issues?.length).toBeTruthy();
+  });
+
+  it("brings a deleted task back under its own id and creation time", () => {
+    const { ws, make } = setup();
+    const id = make("A");
+    const was = ws.snapshot().tasks.find((t) => t._id === id)!;
     const gone = ws.run({ kind: "deleteTask", id });
     ws.restore(gone.undo);
-    expect(task(id)?.title).toBe("A");
+    expect(ws.snapshot().tasks.find((t) => t._id === id)).toEqual(was);
   });
 
   it("undoes a drag into another group as one step: rank and status both", () => {
@@ -84,29 +166,19 @@ describe("undo", () => {
       items: snap.tasks.filter((x) => x.status === "progress"),
       target: { status: "progress" as const },
     };
-    const ops = reorderOps(t, b, group);
-    const moved = ws.batch(ops as Parameters<typeof ws.batch>[0]);
+    const moved = ws.batch(reorderOps(t, b, group) as Parameters<typeof ws.batch>[0]);
     expect(moved.undo.filter((e) => e.table === "tasks")).toHaveLength(1);
-    expect(task(a)?.status).toBe("progress");
     ws.restore(moved.undo);
     expect(task(a)?.status).toBe("todo");
     expect(task(a)?.rank).toBe(t.rank);
   });
 
-  it("gives the page the same result as the server", () => {
+  it("gives the page the same documents as the server", () => {
     const { ws, make } = setup();
     const id = make("A");
     const done = ws.run({ kind: "setStatus", ids: [id], status: "done" });
-    ws.run({ kind: "updateTask", id, patch: { notes: "Written later" } });
     const local = restoreLocal(done.undo)(ws.snapshot());
     ws.restore(done.undo);
-    const pick = (t: Task | undefined) => ({
-      status: t?.status,
-      notes: t?.notes,
-      done: t?.completedAt,
-    });
-    expect(pick(local.tasks.find((t) => t._id === id))).toEqual(
-      pick(ws.snapshot().tasks.find((t) => t._id === id)),
-    );
+    expect(local.tasks).toEqual(ws.snapshot().tasks);
   });
 });

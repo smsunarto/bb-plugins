@@ -11,6 +11,11 @@ export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 export type Table = "tasks" | "projects" | "tags";
 
 const PREFIX: Record<Table, string> = { tasks: "t_", projects: "p_", tags: "g_" };
+const ID_SHAPE: Record<Table, RegExp> = {
+  tasks: /^t_[0-9a-f]{20}$/,
+  projects: /^p_[0-9a-f]{20}$/,
+  tags: /^g_[0-9a-f]{20}$/,
+};
 
 /**
  * Append-only: bb.storage.migrate runs each statement once, by index. yoji's Convex tables become one `documents`
@@ -32,6 +37,8 @@ export const MIGRATIONS = [
    CREATE INDEX documents_by_rev ON documents (rev);
    CREATE TABLE tombstones (id TEXT PRIMARY KEY, tbl TEXT NOT NULL, rev INTEGER NOT NULL);
    CREATE INDEX tombstones_by_rev ON tombstones (rev);`,
+  // A deleted document's creation time, so undo brings it back in the same place in every list.
+  `ALTER TABLE tombstones ADD COLUMN created_at INTEGER;`,
 ];
 
 export interface Stored<T> {
@@ -71,15 +78,28 @@ export class Docs {
       .map((row) => this.read<T>(row));
   }
 
+  /** Whether `id` has the shape Docs.newId makes for `table`. */
+  static isId(table: Table, id: string): boolean {
+    return ID_SHAPE[table].test(id);
+  }
+
   /** A new id for `table`, the shape `isId` accepts. */
   static newId(table: Table): string {
     return PREFIX[table] + randomUUID().replace(/-/g, "").slice(0, 20);
   }
 
-  /** Inserts a document under `id` (a new id when omitted). The id must be unused. */
+  /**
+   * Inserts a document under `id` (a new id when omitted). The id must be unused. A document deleted earlier comes back
+   * with its old creation time, so undoing a delete puts it back where it was.
+   */
   insert<T extends object>(table: Table, fields: T, id = Docs.newId(table)): string {
+    const was = this.db
+      .prepare<[string], { created_at: number | null }>(
+        "SELECT created_at FROM tombstones WHERE id = ?",
+      )
+      .get(id)?.created_at;
     // Creation times stay unique and rising, so "oldest first" is stable within one millisecond.
-    const created = (this.last = Math.max(Date.now(), this.last + 1));
+    const created = was ?? (this.last = Math.max(Date.now(), this.last + 1));
     const rev = this.bump();
     this.db
       .prepare(
@@ -111,12 +131,17 @@ export class Docs {
 
   delete(table: Table, id: string): void {
     const rev = this.bump();
+    const created = this.db
+      .prepare<[string, string], { created_at: number }>(
+        "SELECT created_at FROM documents WHERE tbl = ? AND id = ?",
+      )
+      .get(table, id)?.created_at;
     this.db.prepare("DELETE FROM documents WHERE tbl = ? AND id = ?").run(table, id);
     this.db
       .prepare(
-        "INSERT INTO tombstones (id, tbl, rev) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET rev = excluded.rev",
+        "INSERT INTO tombstones (id, tbl, rev, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET rev = excluded.rev, created_at = excluded.created_at",
       )
-      .run(id, table, rev);
+      .run(id, table, rev, created ?? null);
   }
 
   counter(name: string): number | null {

@@ -225,6 +225,23 @@ function ConfirmDelete({
   );
 }
 
+/**
+ * Where a dragged tag lands: the id it goes before (null: last), or undefined when it stays where it is, as when it's
+ * dropped on itself or next to where it already sits.
+ */
+export function dropBefore(
+  tags: readonly { _id: string }[],
+  drag: string,
+  drop: { id: string; after: boolean },
+): string | null | undefined {
+  // Workspace: a tag dropped on itself stays put (yoji's lookup missed it and sent it to an end).
+  if (drop.id === drag) return undefined;
+  const rest = tags.filter((g) => g._id !== drag);
+  const before = rest[rest.findIndex((g) => g._id === drop.id) + (drop.after ? 1 : 0)]?._id ?? null;
+  const was = tags[tags.findIndex((g) => g._id === drag) + 1]?._id ?? null;
+  return before === was ? undefined : before;
+}
+
 /** The Tags sheet: one row per tag with its colour, name and task count. */
 export function Tags(): ReactElement {
   const m = useModel();
@@ -245,13 +262,9 @@ export function Tags(): ReactElement {
     setDrop(null);
   };
   const dropOn = () => {
-    if (!drag || !drop) return finishDrag();
-    const rest = m.tags.filter((g) => g._id !== drag);
-    const before =
-      rest[rest.findIndex((g) => g._id === drop.id) + (drop.after ? 1 : 0)]?._id ?? null;
-    const was = m.tags[m.tags.findIndex((g) => g._id === drag) + 1]?._id ?? null;
+    const to = drag && drop ? dropBefore(m.tags, drag, drop) : undefined;
     finishDrag();
-    if (before !== was) void moveTag(drag, before);
+    if (to !== undefined) void moveTag(drag!, to);
   };
 
   return (
@@ -288,6 +301,10 @@ export function Tags(): ReactElement {
               }}
               onDragOver={(e) => {
                 if (!drag) return;
+                if (drag === g._id) {
+                  if (drop) setDrop(null);
+                  return;
+                }
                 e.preventDefault();
                 const r = e.currentTarget.getBoundingClientRect(),
                   after = e.clientY > r.top + r.height / 2;

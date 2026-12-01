@@ -6,6 +6,7 @@
 // Convex ran each mutation as a transaction; here the caller wraps runOps in Docs.transaction.
 import { applyOp, Draft, opDeps, type DTask, type Op, type OpResult } from "../shared/ops";
 import type { TaskFields } from "../shared/types";
+import { distinctOps } from "../shared/limits";
 import type { Docs } from "./docs";
 import type { UndoBefore } from "./validators";
 
@@ -13,6 +14,9 @@ export type { UndoBefore };
 
 /** A refusal the person should read, like Convex's ConvexError: the RPC answers with its message. */
 export class WorkspaceError extends Error {}
+
+/** A typed field the task no longer holds as the typist saw it: another window saved over it. Nothing is written. */
+export class EditConflict extends WorkspaceError {}
 
 /** The task number counter, created on first use from the highest existing number. */
 export function counter(docs: Docs): number {
@@ -51,6 +55,21 @@ function commit(docs: Docs, d: Draft, now: number, undo: UndoBefore[]): Map<stri
   return ids;
 }
 
+/** Refuses a save typed over a value the task no longer holds, so it can't write over another window's edit. */
+function checkTypedOver(
+  t: DTask | undefined,
+  from: NonNullable<Extract<Op, { kind: "updateTask" }>["from"]>,
+): void {
+  if (!t) return;
+  for (const field of ["title", "notes"] as const) {
+    const bases = from[field];
+    if (bases && !bases.includes(t[field]))
+      throw new EditConflict(
+        `This ${field === "title" ? "title" : "description"} changed in another window`,
+      );
+  }
+}
+
 export interface OpReturn {
   undo: UndoBefore[];
   taskId?: string;
@@ -60,9 +79,10 @@ export interface OpReturn {
  * Runs several ops on one draft, so a bulk edit is one write per document and one undo step whose entries hold each
  * document as it was before the first op. Returns the last op's new task id. Call it inside Docs.transaction.
  */
-export function runOps(docs: Docs, ops: Op[]): OpReturn {
+export function runOps(docs: Docs, given: Op[]): OpReturn {
+  const ops = distinctOps(given);
   const d = new Draft();
-  for (const op of ops) for (const id of opDeps(op).tasks) loadTask(docs, d, id);
+  for (const id of new Set(ops.flatMap((op) => opDeps(op).tasks))) loadTask(docs, d, id);
   const now = Date.now(),
     undo: UndoBefore[] = [];
   let res: OpResult = {};
@@ -71,11 +91,11 @@ export function runOps(docs: Docs, ops: Op[]): OpReturn {
     if (op.kind === "createTask") {
       if (op.id !== undefined && docs.get("tasks", op.id))
         throw new WorkspaceError("A task with that id already exists");
-      const c = counter(docs);
-      num = c + 1;
+      // Task numbers only rise: undo never gives one back, so no two tasks share a number.
+      num = counter(docs) + 1;
       docs.setCounter("tasks", num);
-      undo.push({ table: "counter", before: c, after: num });
     }
+    if (op.kind === "updateTask" && op.from) checkTypedOver(d.task(op.id), op.from);
     res = applyOp(d, op, { now, num });
   }
   const ids = commit(docs, d, now, undo);

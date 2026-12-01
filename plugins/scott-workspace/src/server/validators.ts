@@ -4,13 +4,19 @@
 // The shapes the plugin's RPC accepts, as zod schemas in place of Convex validators. Sessions and their calendar
 // mirror are not part of this plugin, so no op may name one.
 import { z } from "zod";
+import { TASK_LIMIT } from "../shared/limits";
 import { isPaletteColor } from "../shared/palette";
+import { Docs, type Table } from "./docs";
 
 /** A tag or project colour: one of the theme colours the pickers offer (shared/palette.ts). */
 export const paletteColor = z.string().refine(isPaletteColor, "Pick one of the offered colors");
 
-/** A task id as the store makes them (Docs.newId). */
-export const taskId = z.string().regex(/^t_[0-9a-f]{20}$/, "Not a task id");
+/** Ids as the store makes them (Docs.newId); the reader takes no other shape. */
+const docId = (table: Table, what: string) =>
+  z.string().refine((id) => Docs.isId(table, id), `Not a ${what} id`);
+export const taskId = docId("tasks", "task");
+export const projectId = docId("projects", "project");
+export const tagId = docId("tags", "tag");
 
 export const status = z.enum([
   "backlog",
@@ -69,37 +75,38 @@ export const projectFields = z.object({
 export const tagFields = z.object({ name: z.string(), color: paletteColor, order: z.number() });
 
 /**
- * One document as an action found it (`before`) and left it (`after`); null means it didn't exist. Undo reverses only
- * what changed between the two (src/shared/undo.ts).
+ * One document as an action found it (`before`) and left it (`after`); null means it didn't exist. Undo runs only while
+ * the document is still `after`, and puts back `before` (src/server/undo.ts). Ids and fields pass the same checks a
+ * normal write's do.
  */
 export const undoEntry = z.union([
   z.object({
     table: z.literal("tasks"),
-    id: z.string(),
+    id: taskId,
     before: taskFields.nullable(),
     after: taskFields.nullable(),
   }),
   z.object({
     table: z.literal("projects"),
-    id: z.string(),
+    id: projectId,
     before: projectFields.nullable(),
     after: projectFields.nullable(),
   }),
   z.object({
     table: z.literal("tags"),
-    id: z.string(),
+    id: tagId,
     before: tagFields.nullable(),
     after: tagFields.nullable(),
   }),
-  z.object({ table: z.literal("counter"), before: z.number(), after: z.number() }),
 ]);
 export type UndoEntry = z.infer<typeof undoEntry>;
 /** An undo entry as a write records it, before the server adds the document as the write left it (`after`). */
-export type UndoBefore = UndoEntry extends infer E
-  ? E extends { table: "counter" }
-    ? E
-    : Omit<E, "after">
-  : never;
+export type UndoBefore = UndoEntry extends infer E ? Omit<E, "after"> : never;
+
+/** The tasks one op names: at most TASK_LIMIT, before repeats are dropped, so the list itself is bounded. */
+const taskIds = z
+  .array(z.string())
+  .max(TASK_LIMIT, `One change can touch at most ${TASK_LIMIT} tasks`);
 
 const newTask = z.object({
   title: z.string(),
@@ -116,6 +123,14 @@ const newTask = z.object({
 });
 
 /** Plain field edits: title, notes, priority, tags, deadline (null clears it), link, checklist, manual rank. */
+/** The values a typed title or description may replace (saver.ts keeps at most four). */
+const typedOver = z
+  .object({
+    title: z.array(z.string()).max(4).optional(),
+    notes: z.array(z.string()).max(4).optional(),
+  })
+  .optional();
+
 const taskPatch = z.object({
   title: z.string().optional(),
   notes: z.string().optional(),
@@ -143,9 +158,9 @@ export const op = z.discriminatedUnion("kind", [
     /** Workspace has no calendar: a new task with a time is refused rather than quietly given its day. */
     time: z.undefined().optional(),
   }),
-  z.object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch }),
-  z.object({ kind: z.literal("setStatus"), ids: z.array(z.string()), status }),
-  z.object({ kind: z.literal("setPriority"), ids: z.array(z.string()), priority: z.number() }),
+  z.object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch, from: typedOver }),
+  z.object({ kind: z.literal("setStatus"), ids: taskIds, status }),
+  z.object({ kind: z.literal("setPriority"), ids: taskIds, priority: z.number() }),
   z.object({ kind: z.literal("setLength"), id: z.string(), length: z.number() }),
   z.object({
     kind: z.literal("schedule"),
@@ -163,8 +178,8 @@ export type WorkspaceOp = z.infer<typeof op>;
 /** The edits a bulk action on picked rows is made of; each has the same fields and rules as its own op. */
 export const batchOp = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch }),
-  z.object({ kind: z.literal("setStatus"), ids: z.array(z.string()), status }),
-  z.object({ kind: z.literal("setPriority"), ids: z.array(z.string()), priority: z.number() }),
+  z.object({ kind: z.literal("setStatus"), ids: taskIds, status }),
+  z.object({ kind: z.literal("setPriority"), ids: taskIds, priority: z.number() }),
   z.object({
     kind: z.literal("schedule"),
     id: z.string(),
