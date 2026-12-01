@@ -6,6 +6,7 @@
 // so gaps between cards never jump to the bottom; it clears when any drag ends, wherever it was dropped.
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -191,7 +192,12 @@ function Column({ g, drop, setDrop }: { g: Group; drop: Drop; setDrop: SetDrop }
 export function Board({ groups }: { groups: Group[] }): ReactElement {
   const root = useRef<HTMLDivElement>(null);
   const [drop, setDrop] = useState<Drop>(null);
-  useFlip(root);
+  // Workspace: cards glide only when the columns' contents or order change (motion.ts).
+  const order = useMemo(
+    () => groups.map((g) => `${g.key}:${g.items.map((t) => t._id).join(",")}`).join("|"),
+    [groups],
+  );
+  useFlip(root, order);
   useEffect(() => {
     const end = () => {
       dragId = null;

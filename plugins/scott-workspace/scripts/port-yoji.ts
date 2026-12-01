@@ -82,7 +82,11 @@ export const FILES: Ported[] = [
   r("TitleText.tsx", "adapted", "Plain links; yoji's integrations link handling cut."),
   r("icons.tsx", "adapted", "yoji's logo, brand marks and project glyph set removed."),
   r("DatePicker.tsx"),
-  r("motion.ts"),
+  r(
+    "motion.ts",
+    "adapted",
+    "useFlip takes an arrangement signature and reads positions only when it changes; yoji read every row on every render.",
+  ),
   r("windowRuns.ts", "verbatim"),
   r("keyHints.ts", "verbatim"),
   r("splitBridge.ts", "shim", "liveQuery scoped to the Workspace page; no split view."),

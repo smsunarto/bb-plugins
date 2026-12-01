@@ -1154,10 +1154,29 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
     list.current = n;
     setListEl(n);
   }, []);
-  useFlip(list);
-  const view = useScrollWindow(listEl);
   const adding = useAddingSub(),
     keep = useKept();
+  // Workspace: what the list shows and in what order, so rows glide only when it changes (motion.ts).
+  const order = useMemo(
+    () =>
+      ui.layout !== "list"
+        ? ""
+        : `${ui.density}|` +
+          gs
+            .map((g) =>
+              g.section && ui.collapsed[g.section.key]
+                ? `${g.key}~`
+                : `${g.key}${groupFolded(ui.collapsed, g) ? "-" : "+"}${linesOf(g, ui, adding)
+                    .map((l) => l.key)
+                    .join(",")}`,
+            )
+            .join("|"),
+    // linesOf reads only showSubtasks and folded from ui.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [gs, ui.layout, ui.density, ui.collapsed, ui.folded, ui.showSubtasks, adding],
+  );
+  useFlip(list, order);
+  const view = useScrollWindow(listEl);
   const rowH = ui.density === "compact" ? 33 : 40;
   const sizes = rowSizes.get(ui.density) ?? rowSizes.set(ui.density, new Map()).get(ui.density)!;
   const [, remeasure] = useState(0);

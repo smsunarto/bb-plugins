@@ -15,12 +15,20 @@ const movers = (root: HTMLElement) =>
   root.querySelectorAll<HTMLElement>("[data-task], [data-flip]");
 const keyOf = (n: HTMLElement): string => n.dataset.task ?? n.dataset.flip!;
 
-export function useFlip(root: RefObject<HTMLElement | null>): void {
+/**
+ * Glides the rows and cards under `root` that moved in this render. Workspace: given `order`, a string that changes
+ * whenever the arrangement can (which items, in which groups, folded or not), it reads positions only in a render where
+ * `order` changed, so a render that moves nothing (a keystroke, a sync with the same order, a scroll) reads no layout.
+ * Without it, as in yoji, every render reads every row.
+ */
+export function useFlip(root: RefObject<HTMLElement | null>, order?: string): void {
   const glides = useRef(new WeakMap<HTMLElement, Animation>());
+  const last = useRef<string | undefined>(undefined);
   const before = new Map<string, DOMRect>();
-  if (root.current && !reduced())
+  if ((order === undefined || order !== last.current) && root.current && !reduced())
     for (const n of movers(root.current)) before.set(keyOf(n), n.getBoundingClientRect());
   useLayoutEffect(() => {
+    last.current = order;
     const el = root.current;
     if (!el || !before.size) return;
     // Every position is read before any glide starts: starting one between reads makes the next read lay the list
