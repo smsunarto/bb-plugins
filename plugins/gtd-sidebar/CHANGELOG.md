@@ -13,6 +13,13 @@
 
 ### Patch Changes
 
+- Settling moves the row to Settled on the click instead of after bb's archive
+  round trips, and it stays there through bb's write. Quick settles run bb's
+  archives one at a time, so none is dropped. Un-settling a row whose archive
+  is still on its way keeps it active. A parent bb will ask about (archive
+  confirmation on) still waits for bb's answer.
+- A thread sent from the New thread composer shows at once as an inert row,
+  until bb lists it in the same place.
 - Background agents no longer rename threads. Codex's memory-consolidation
   agent renamed threads to "Consolidate agent memories" after their turn
   ended. A thread's agent now renames it only while a turn runs, once per

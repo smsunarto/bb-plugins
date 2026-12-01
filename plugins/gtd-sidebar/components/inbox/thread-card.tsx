@@ -31,6 +31,8 @@ import { isLongLivedThread } from "../../lib/long-lived";
 import {
   ThreadRowFrame,
   threadRowBaseClass,
+  threadRowStyle,
+  touchRowClass,
   useThreadRowState,
   useThreadSplit,
 } from "./thread-row-frame";
@@ -294,6 +296,53 @@ const ThreadCardBody = memo(function ThreadCardBody({
     <SwipeableThreadRow threadId={thread.id} disabled={swipeDisabled} actions={swipeActions}>
       {row}
     </SwipeableThreadRow>
+  );
+});
+
+/**
+ * A thread bb is still creating (lib/pending-new-threads): the row bb will
+ * list, drawn inert. It has no link, menu, hover fill or actions, because
+ * there is no thread to act on yet; bb's own row takes its place once listed.
+ */
+export const PendingThreadCard = memo(function PendingThreadCard({
+  thread,
+  isCompactViewport,
+}: {
+  thread: PluginSidebarThread;
+  isCompactViewport: boolean;
+}) {
+  return (
+    <div
+      data-gtd-pending-thread=""
+      aria-busy="true"
+      style={threadRowStyle(0, 0, isCompactViewport)}
+      className={cn(
+        "relative rounded-xl px-2",
+        !isCompactViewport && "gtd-thread-row",
+        touchRowClass(isCompactViewport, false),
+      )}
+    >
+      <div
+        className={cn(
+          "pointer-events-none relative flex items-center gap-1",
+          isCompactViewport ? "h-10 pointer-coarse:h-11" : "gtd-summary h-8",
+        )}
+      >
+        <ThreadTitle
+          editor={null}
+          title={thread.displayTitle}
+          isActive={false}
+          isUnread={false}
+          isChild={false}
+          mobile={isCompactViewport}
+        />
+        <span className="gtd-rest-signals flex shrink-0 items-center gap-1">
+          <span className={STATUS_SLOT_CLASS}>
+            <StatusOrTime thread={thread} isCompactViewport={isCompactViewport} />
+          </span>
+        </span>
+      </div>
+    </div>
   );
 });
 

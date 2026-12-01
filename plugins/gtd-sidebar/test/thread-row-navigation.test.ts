@@ -152,6 +152,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
      */
     notificationsKey?: string;
     splitThreads: readonly string[];
+    /** bb's mounted composers, as `useComposers` reports them. */
+    composers?: readonly unknown[];
     focusedSplitThread?: string;
     splitEnabled: boolean;
     onSplitPointerDown: (threadId: string, event: PointerEvent<HTMLElement>) => void;
@@ -177,6 +179,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   mock.module("@get-bb/plugin-sdk/app", () => ({
     ...sdk,
     experimental_useSidebarThreads: () => useHost().sidebar,
+    useComposers: () => useHost().composers ?? [],
     // bb's client is stable for the plugin's lifetime; effects keyed on it
     // must not refire on every render here either.
     useSdk: () => {
@@ -2183,6 +2186,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           thread("pinned", { isPinned: true }),
           thread("a", { latestAttentionAt: 30 }),
           thread("c", { latestAttentionAt: 10 }),
+          thread("e", { latestAttentionAt: 5 }),
           thread("waiting", { indicator: "runtime" }),
         ]),
         actions: currentActions,
@@ -2192,11 +2196,24 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const view = mount(host, { activeThreadId: "c", onNavigate: oldNavigate });
       view.updateInbox({ activeThreadId: "a", onNavigate: navigate });
       view.setGrouping(false);
-      assert.deepEqual(rowIds(view.slot), ["pinned", "a", "c", "waiting"]);
+      assert.deepEqual(rowIds(view.slot), ["pinned", "a", "c", "e", "waiting"]);
       fireEvent.pointerDown(rowButton(view.slot, "c", "Settle"));
       assert.equal(currentActions.open.mock.calls.length, 0);
       fireEvent.pointerDown(rowButton(view.slot, "a", "Settle"));
-      assert.deepEqual(currentActions.open.mock.calls, [["c"]]);
+      // c is already settling, so the advance passes over it.
+      assert.deepEqual(currentActions.open.mock.calls, [["e"]]);
+      // bb drops an archive still planning when the next starts, so a's
+      // Archive waits until bb's write takes c off the active list.
+      assert.deepEqual(currentActions.archive.mock.calls, [["c"]]);
+      view.update({
+        host: {
+          ...host,
+          sidebar: {
+            ...host.sidebar,
+            threads: host.sidebar.threads.filter((entry) => entry.id !== "c"),
+          },
+        },
+      });
       assert.deepEqual(currentActions.archive.mock.calls, [["c"], ["a"]]);
       assert.ok(
         currentActions.open.mock.invocationCallOrder[0]! <
@@ -2205,7 +2222,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(navigate.mock.calls.length, 0);
       assert.equal(oldNavigate.mock.calls.length, 0);
       view.updateInbox({ activeThreadId: null });
-      assert.deepEqual(currentActions.open.mock.calls, [["c"], ["c"]]);
+      assert.deepEqual(currentActions.open.mock.calls, [["e"], ["e"]]);
       assert.equal(navigate.mock.calls.length, 0);
     });
 
@@ -2994,6 +3011,204 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       }
       assert.ok(!mounted.includes(all[12]!));
       assert.deepEqual(navigationOrder(view.slot), all);
+    });
+  });
+
+  describe("settles drawn from the click", () => {
+    /**
+     * bb 0.50's Archive as the sidebar sees it: an archive plans (a cascade
+     * lookup) before its optimistic write, and starting another while one
+     * plans drops the first. `land` is the write: the planned thread leaves
+     * the active list. `settle` is the later archive page refetch.
+     */
+    function fakeArchive(initial: readonly PluginSidebarThread[]) {
+      const currentActions = actions();
+      let threads = [...initial];
+      let planning: string | null = null;
+      const dropped: string[] = [];
+      currentActions.archive.mockImplementation((id: string) => {
+        if (planning !== null) dropped.push(planning);
+        planning = id;
+      });
+      const host = { ...hostState(threads), actions: currentActions };
+      const view = mount(host);
+      view.setGrouping(false);
+      const publish = () =>
+        view.update({ host: { ...host, sidebar: { ...host.sidebar, threads } } });
+      return {
+        view,
+        dropped,
+        currentActions,
+        planning: () => planning,
+        /** bb's optimistic write: the planned thread leaves the active list. */
+        land() {
+          const id = planning;
+          assert.ok(id, "an archive is planning");
+          planning = null;
+          threads = threads.filter((entry) => entry.id !== id);
+          publish();
+          return id;
+        },
+        /** The archive page refetch lists the thread as archived. */
+        archived(id: string) {
+          threads = [...threads, settledThread(id)];
+          publish();
+        },
+        restore(id: string) {
+          threads = [...threads.filter((entry) => entry.id !== id), thread(id)];
+          publish();
+        },
+      };
+    }
+    /** The folded Settled shelf's count, or 0 when it has no rows. */
+    function settledCount(slot: RenderedSlot): number {
+      const header = slot.queryByRole("button", { name: /^Settled/ });
+      if (header === null) return 0;
+      return Number(/\((\d+)\)/.exec(header.textContent ?? "")?.[1] ?? 0);
+    }
+    /** Row ids on a shelf, in order. */
+    function shelfIds(slot: RenderedSlot, shelf: string): string[] {
+      const section = slot.container.querySelector(`section[aria-label="${shelf}"]`);
+      if (section === null) return [];
+      return Array.from(section.querySelectorAll("[data-sidebar-thread-shortcut-target]"), (link) =>
+        link.getAttribute("data-sidebar-thread-id")!,
+      );
+    }
+
+    it("moves a row to Settled on the click and keeps it there until bb lists the archive", () => {
+      const bb = fakeArchive([thread("a"), thread("b")]);
+      const { slot } = bb.view;
+      fireEvent.pointerDown(rowButton(slot, "a", "Settle"));
+      assert.deepEqual(rowIds(slot), ["b"]);
+      assert.equal(settledCount(slot), 1);
+      // bb's write drops the row before the archive page has it: no gap.
+      bb.land();
+      assert.deepEqual(rowIds(slot), ["b"]);
+      assert.equal(settledCount(slot), 1);
+      bb.archived("a");
+      assert.deepEqual(rowIds(slot), ["b"]);
+      assert.equal(settledCount(slot), 1);
+    });
+
+    it("runs quick settles one archive at a time, so bb drops none and no row comes back", () => {
+      const bb = fakeArchive([
+        thread("a", { latestAttentionAt: 40 }),
+        thread("b", { latestAttentionAt: 30 }),
+        thread("c", { latestAttentionAt: 20 }),
+        thread("d", { latestAttentionAt: 10 }),
+      ]);
+      const { slot } = bb.view;
+      fireEvent.pointerDown(rowButton(slot, "a", "Settle"));
+      fireEvent.pointerDown(rowButton(slot, "b", "Settle"));
+      fireEvent.pointerDown(rowButton(slot, "c", "Settle"));
+      assert.deepEqual(rowIds(slot), ["d"]);
+      assert.equal(settledCount(slot), 3);
+      const landed: string[] = [];
+      while (bb.planning() !== null) {
+        landed.push(bb.land());
+        assert.deepEqual(rowIds(slot), ["d"], `after ${landed.join(",")} landed`);
+        assert.equal(settledCount(slot), 3);
+      }
+      assert.deepEqual(landed, ["a", "b", "c"]);
+      assert.deepEqual(bb.dropped, []);
+    });
+
+    it("un-settles a queued settle without ever archiving it", () => {
+      const bb = fakeArchive([thread("a", { latestAttentionAt: 20 }), thread("b")]);
+      const { slot } = bb.view;
+      fireEvent.pointerDown(rowButton(slot, "a", "Settle"));
+      fireEvent.pointerDown(rowButton(slot, "b", "Settle"));
+      fireEvent.click(slot.getByRole("button", { name: "Settled (2)" }));
+      fireEvent.click(rowButton(slot, "b", "Un-settle"));
+      assert.deepEqual(shelfIds(slot, "Next Action"), ["b"]);
+      assert.deepEqual(shelfIds(slot, "Settled"), ["a"]);
+      bb.land();
+      assert.equal(bb.planning(), null);
+      assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+    });
+
+    it("keeps a row un-settled mid-archive active, and unarchives it once bb's archive lands", () => {
+      const unarchive = mock(async (_args: { threadId: string }) => ({ ok: true as const }));
+      const currentActions = actions();
+      let threads = [thread("a"), thread("b")];
+      const host = { ...hostState(threads), actions: currentActions, unarchive };
+      const view = mount(host);
+      const publish = () =>
+        view.update({ host: { ...host, sidebar: { ...host.sidebar, threads } } });
+      fireEvent.pointerDown(rowButton(view.slot, "a", "Settle"));
+      assert.deepEqual(currentActions.archive.mock.calls, [["a"]]);
+      fireEvent.click(view.slot.getByRole("button", { name: "Settled (1)" }));
+      fireEvent.click(rowButton(view.slot, "a", "Un-settle"));
+      assert.deepEqual(shelfIds(view.slot, "Settled"), []);
+      // An unarchive now would race the archive in flight, so it waits.
+      assert.equal(unarchive.mock.calls.length, 0);
+      threads = threads.filter((entry) => entry.id !== "a");
+      publish();
+      assert.ok(rowIds(view.slot).includes("a"));
+      threads = [...threads, settledThread("a")];
+      publish();
+      assert.ok(rowIds(view.slot).includes("a"));
+      assert.deepEqual(unarchive.mock.calls, [[{ threadId: "a" }]]);
+      threads = [...threads.filter((entry) => entry.id !== "a"), thread("a")];
+      publish();
+      assert.ok(rowIds(view.slot).includes("a"));
+      assert.equal(view.slot.queryByRole("button", { name: /^Settled/ }), null);
+    });
+
+    it("brings a row back at once when bb's Undo restores it", () => {
+      const bb = fakeArchive([thread("a"), thread("b")]);
+      const { slot } = bb.view;
+      fireEvent.pointerDown(rowButton(slot, "a", "Settle"));
+      bb.land();
+      bb.restore("a");
+      assert.deepEqual(rowIds(slot).sort(), ["a", "b"]);
+      assert.equal(slot.queryByRole("button", { name: /^Settled/ }), null);
+    });
+  });
+
+  describe("new threads drawn from the send", () => {
+    function composer(text: string, isSubmitting: boolean) {
+      return {
+        key: "home",
+        scope: { kind: "new-thread", projectId: "one" },
+        isSubmitting,
+        text,
+        selection: { projectId: "one", providerId: "codex" },
+      };
+    }
+    function pendingRows(slot: RenderedSlot) {
+      return Array.from(slot.container.querySelectorAll("[data-gtd-pending-thread]"));
+    }
+
+    it("shows the sent thread at once, inert, until bb's own row replaces it", () => {
+      const host = hostState([thread("a")]);
+      const view = mount(host);
+      view.update({ host: { ...host, composers: [composer("Plan the launch", false)] } });
+      assert.equal(pendingRows(view.slot).length, 0);
+      // bb clears the draft as it starts the send.
+      view.update({ host: { ...host, composers: [composer("", true)] } });
+      const [pending] = pendingRows(view.slot);
+      assert.ok(pending);
+      assert.equal(pending.textContent?.includes("Plan the launch"), true);
+      assert.equal(pending.querySelector("a, button"), null);
+      assert.deepEqual(rowIds(view.slot), ["a"]);
+      // bb lists the thread and leaves the composer for it.
+      const listed = thread("new", { title: "Plan the launch", status: "starting" });
+      view.update({
+        host: { ...host, sidebar: { ...host.sidebar, threads: [thread("a"), listed] } },
+      });
+      assert.equal(pendingRows(view.slot).length, 0);
+      assert.deepEqual(rowIds(view.slot).sort(), ["a", "new"]);
+    });
+
+    it("drops the placeholder when the send fails and bb puts the prompt back", () => {
+      const host = hostState([thread("a")]);
+      const view = mount(host);
+      view.update({ host: { ...host, composers: [composer("Plan the launch", false)] } });
+      view.update({ host: { ...host, composers: [composer("", true)] } });
+      assert.equal(pendingRows(view.slot).length, 1);
+      view.update({ host: { ...host, composers: [composer("Plan the launch", false)] } });
+      assert.equal(pendingRows(view.slot).length, 0);
     });
   });
 

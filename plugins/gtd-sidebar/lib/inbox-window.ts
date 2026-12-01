@@ -1,5 +1,6 @@
 import type { InboxShelf, VisibleInboxRow } from "./inbox-tree.ts";
 import { groupCollapseKey, type ProjectGroup } from "./project-groups.ts";
+import { isPendingThreadId } from "./pending-new-threads.ts";
 
 /**
  * The list as the window sees it: every shelf header, project header and row
@@ -154,7 +155,12 @@ export function windowSegments(
  * them: space-separated `threadId:projectId` pairs in list order.
  */
 export function encodeWindowedNav(rows: readonly VisibleInboxRow[]): string {
-  return rows.map(({ node }) => `${node.thread.id}:${node.thread.projectId}`).join(" ");
+  return rows
+    .flatMap(({ node }) =>
+      // A thread bb is still creating has nowhere for the keys to go.
+      isPendingThreadId(node.thread.id) ? [] : [`${node.thread.id}:${node.thread.projectId}`],
+    )
+    .join(" ");
 }
 
 /**
