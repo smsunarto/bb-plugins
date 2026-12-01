@@ -40,6 +40,7 @@ export class SettleStore {
   private snapshot: SettleSnapshot = { settles: [], at: 0 };
   private readonly listeners = new Set<() => void>();
   private readonly sentUndos = new Set<string>();
+  private readonly expired: PendingSettle[] = [];
   private confirmsRequested = false;
   /**
    * bb's "confirm before archiving" setting, or null until it is read. bb
@@ -72,10 +73,14 @@ export class SettleStore {
     );
   }
 
-  private commit(settles: readonly PendingSettle[], at: number): void {
+  /**
+   * Publishes `settles` read at `at`. The clock steps only with a change, or
+   * when `step` asks for it at a deadline, so reading the list never loops.
+   */
+  private commit(settles: readonly PendingSettle[], at: number, step = true): void {
     const current = this.snapshot;
     const clock = Math.max(current.at, at);
-    if (settles === current.settles && clock === current.at) return;
+    if (settles === current.settles && (!step || clock === current.at)) return;
     this.snapshot = { settles, at: clock };
     for (const listener of this.listeners) listener();
   }
@@ -86,7 +91,8 @@ export class SettleStore {
     if (entry === null) return false;
     this.sentUndos.delete(threadId);
     const listing = listThreads(threads);
-    const settles = reconcileSettles(this.snapshot.settles, listing, at);
+    const { settles, expired } = reconcileSettles(this.snapshot.settles, listing, at);
+    this.expired.push(...expired);
     this.commit(addSettle(settles, entry, listing, at), at);
     return true;
   }
@@ -125,9 +131,19 @@ export class SettleStore {
     if (next.length !== settles.length) this.commit(next, at);
   }
 
-  /** Reads the settles against `listing` at `at`, stepping the clock. */
-  reconcile(listing: Listing, at: number): void {
-    this.commit(reconcileSettles(this.snapshot.settles, listing, at), at);
+  /**
+   * Reads the settles against `listing` at `at`. `step` moves the clock even
+   * when nothing changed: a deadline passed.
+   */
+  reconcile(listing: Listing, at: number, step = false): void {
+    const { settles, expired } = reconcileSettles(this.snapshot.settles, listing, at);
+    this.expired.push(...expired);
+    this.commit(settles, at, step);
+  }
+
+  /** Masked settles that ran out their plan deadline without bb's write, each returned once. */
+  takeExpired(): PendingSettle[] {
+    return this.expired.splice(0);
   }
 
   /** Held un-settles whose archive has landed, each returned once to unarchive. */

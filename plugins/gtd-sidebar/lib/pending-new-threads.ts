@@ -135,7 +135,7 @@ function normalizedTitle(text: string): string {
 
 /**
  * Whether `title` is the one bb gives a thread started with `text`: the
- * prompt itself, or its start when bb shortens it.
+ * prompt itself, its first line, or its start when bb shortens it.
  */
 function titledBySend(title: string, text: string): boolean {
   const sent = normalizedTitle(text);
@@ -143,7 +143,9 @@ function titledBySend(title: string, text: string): boolean {
   const shown = normalizedTitle(title)
     .replace(/(…|\.\.\.)$/, "")
     .trimEnd();
-  return shown === sent || (shown.length >= 16 && sent.startsWith(shown));
+  if (shown === "") return false;
+  const firstLine = normalizedTitle(text.trimStart().split("\n", 1)[0] ?? "");
+  return shown === sent || shown === firstLine || (shown.length >= 16 && sent.startsWith(shown));
 }
 
 /** Whether `thread` is new since the send, and where the send would put it. */

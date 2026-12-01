@@ -78,10 +78,10 @@ function NewThreadButton({ projectId }: { projectId: string }) {
 }
 
 function CompactHeaderSettle({ threadId }: { threadId: string }) {
-  const { threads } = useSidebarThreads();
+  const { threads, status } = useSidebarThreads();
   const store = useSettleStore();
   // Settles taken here while no list is mounted run from the header.
-  const { runner } = useSettleQueue(store, threads);
+  const { runner } = useSettleQueue(store, threads, status === "ready");
   const row = threads.find((thread) => thread.id === threadId);
   // A settled or unlisted thread keeps bb's menu, where Unarchive lives.
   // A Captain stays open (lib/long-lived), so it offers no Settle at all.

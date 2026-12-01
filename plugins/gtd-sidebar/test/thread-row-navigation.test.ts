@@ -14,6 +14,8 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PointerEvent } from "react";
+import { toast } from "sonner";
+import { SETTLE_PLAN_MS } from "../lib/optimistic-settles.ts";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 
 if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
@@ -3148,6 +3150,34 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         assert.deepEqual(bb.dropped, []);
       } finally {
         spy.mockRestore();
+      }
+    });
+
+    it("returns a row whose archive never came by the plan deadline, and runs the next", () => {
+      const clock = Date.now();
+      const spy = spyOn(Date, "now").mockReturnValue(clock);
+      const error = spyOn(toast, "error");
+      try {
+        const bb = fakeArchive([
+          thread("a", { latestAttentionAt: 30 }),
+          thread("b", { latestAttentionAt: 20 }),
+          thread("c", { latestAttentionAt: 10 }),
+        ]);
+        const { slot } = bb.view;
+        fireEvent.pointerDown(rowButton(slot, "a", "Settle"));
+        fireEvent.pointerDown(rowButton(slot, "b", "Settle"));
+        assert.equal(bb.planning(), "a");
+        // bb's lookup for a failed or was dropped: no write ever comes.
+        spy.mockReturnValue(clock + SETTLE_PLAN_MS);
+        fireEvent.pointerDown(rowButton(slot, "c", "Settle"));
+        assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"], ["b"]]);
+        assert.deepEqual(rowIds(slot), ["a"]);
+        assert.equal(settledCount(slot), 2);
+        assert.equal(error.mock.calls.length, 1);
+        assert.match(String(error.mock.calls[0]?.[0]), /a/);
+      } finally {
+        spy.mockRestore();
+        error.mockRestore();
       }
     });
 

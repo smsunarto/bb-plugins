@@ -149,7 +149,11 @@ describe("settle queue", () => {
     const a = { ...settleOf(threads, "a"), startedAt: 0 };
     const b = settleOf(threads, "b");
     const c = { ...settleOf(threads, "c"), startedAt: 0 };
-    const left = reconcileSettles([a, b, c], listThreads([archived("b"), thread("c")]), 7);
+    const { settles: left } = reconcileSettles(
+      [a, b, c],
+      listThreads([archived("b"), thread("c")]),
+      7,
+    );
     assert.deepEqual(
       left.map((entry) => [entry.rootId, entry.leftAt]),
       [
@@ -158,13 +162,31 @@ describe("settle queue", () => {
       ],
     );
     // Archived then deleted: the settle ended when the archive showed.
-    const done = reconcileSettles(left, listThreads([archived("a"), thread("c")]), 8);
+    const { settles: done } = reconcileSettles(left, listThreads([archived("a"), thread("c")]), 8);
     assert.deepEqual(
       done.map((entry) => entry.rootId),
       ["c"],
     );
     const same = reconcileSettles(done, listThreads([thread("c")]), 9);
-    assert.equal(same, done);
+    assert.equal(same.settles, done);
+    assert.deepEqual(same.expired, []);
+  });
+
+  it("names a masked settle whose write never came by the plan deadline", () => {
+    const threads = [thread("a"), thread("b", { parentThreadId: "x" }), thread("x")];
+    const listing = listThreads(threads);
+    const a = { ...settleOf(threads, "a"), startedAt: 0 };
+    const x = { ...settleOf(threads, "x"), startedAt: 0 };
+    assert.equal(x.asksFirst, true);
+    const { settles, expired } = reconcileSettles([a, x], listing, SETTLE_PLAN_MS);
+    assert.deepEqual(
+      expired.map((entry) => entry.rootId),
+      ["a"],
+    );
+    assert.deepEqual(
+      settles.map((entry) => entry.rootId),
+      ["x"],
+    );
   });
 
   it("stops bridging a removed thread after the bridge deadline", () => {

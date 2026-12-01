@@ -5,6 +5,7 @@ import {
   type PluginSidebarThread,
   type PluginThreadActionTarget,
 } from "@get-bb/plugin-sdk/app";
+import { toast } from "sonner";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import {
   drawSettles,
@@ -20,6 +21,16 @@ const ARCHIVE_KEYS = [ARCHIVE_ACTION_KEY];
 /** How long a runner waits for bb to register a thread's Archive before giving the settle up. */
 const ARCHIVE_ENTRY_WAIT_MS = 2_000;
 const NO_LISTING: Listing = new Map();
+
+/** One read of bb's list into the settle store. */
+interface SettleRead {
+  listing: Listing;
+  clock: number;
+  /** False while bb's list is loading and may be partial. */
+  ready: boolean;
+  /** Step the store's clock even when nothing changed: a deadline passed. */
+  step: boolean;
+}
 
 interface ActionRequest {
   id: number;
@@ -39,13 +50,19 @@ export function useSettleStore(): SettleStore {
  * The settle store's queue, read against `threads`, and the runner that
  * starts its next Archive. Any surface that accepts settles mounts it: the
  * list, and the phone header when no list is mounted. `listing` is empty
- * while there are no settles, so an idle list builds nothing.
+ * while there are no settles, so an idle list builds nothing. `ready` is
+ * false while bb's list is still loading.
  */
-export function useSettleQueue(store: SettleStore, threads: readonly PluginSidebarThread[]) {
+export function useSettleQueue(
+  store: SettleStore,
+  threads: readonly PluginSidebarThread[],
+  ready: boolean,
+) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const idle = snapshot.settles.length === 0;
   const listing = useMemo(() => (idle ? NO_LISTING : listThreads(threads)), [idle, threads]);
-  const next = idle ? undefined : nextRunnable(snapshot.settles, listing, snapshot.at);
+  // A list still loading may be partial, and must not start an Archive.
+  const next = idle || !ready ? undefined : nextRunnable(snapshot.settles, listing, snapshot.at);
   const root = next === undefined ? undefined : listing.get(next.rootId);
   const runner =
     next === undefined ? null : (
@@ -77,23 +94,37 @@ export function useSettleQueue(store: SettleStore, threads: readonly PluginSideb
  */
 export function usePendingSettles(
   threads: readonly PluginSidebarThread[],
+  ready: boolean,
   unsettle: (threadId: string) => void,
 ) {
   const store = useSettleStore();
-  const { snapshot, listing, runner } = useSettleQueue(store, threads);
+  const { snapshot, listing, runner } = useSettleQueue(store, threads, ready);
   const { settles, at } = snapshot;
   const idle = settles.length === 0;
 
-  // Each list update is read into the store: a root leaving the active list
-  // is stamped, so its return (bb's Undo, a rollback) ends the settle, and
-  // ended settles are dropped at once, so a stale entry never draws again.
-  useEffect(() => {
-    if (!idle) store.reconcile(listing, Date.now());
-  }, [idle, listing, store]);
+  // Each list update and clock step is read into the store: a root leaving
+  // the active list is stamped, so its return (bb's Undo, a rollback) ends
+  // the settle, and ended settles are dropped at once, so a stale entry never
+  // draws again. A list still loading may be partial, so it is not read.
+  const reconcile = useCommittedEvent((read: SettleRead) => {
+    if (read.ready && settles.length > 0) {
+      store.reconcile(read.listing, Math.max(read.clock, Date.now()), read.step);
+    }
+    for (const settle of store.takeExpired()) {
+      const title = settle.snapshots.get(settle.rootId)?.displayTitle ?? "the thread";
+      toast.error(`Couldn’t settle “${title}”`, {
+        description: "bb didn’t archive it, so it’s back on its shelf.",
+      });
+    }
+  });
+  useEffect(
+    () => reconcile({ listing, clock: at, ready, step: false }),
+    [listing, at, ready, reconcile],
+  );
 
   // Phases change on the clock at known deadlines; the store steps its clock
   // then, so every surface redraws on time.
-  const tick = useCommittedEvent(() => store.reconcile(listing, Date.now()));
+  const tick = useCommittedEvent(() => reconcile({ listing, clock: at, ready, step: true }));
   useEffect(() => {
     const deadline = nextSettleDeadline(settles, at);
     if (deadline === null) return;
@@ -103,9 +134,9 @@ export function usePendingSettles(
 
   // An un-settle held for bb's archive is sent once the archive lands, once.
   useEffect(() => {
-    if (settles.length === 0) return;
+    if (!ready || settles.length === 0) return;
     for (const threadId of store.takeLandedUndos(listing)) unsettle(threadId);
-  }, [listing, settles, store, unsettle]);
+  }, [listing, ready, settles, store, unsettle]);
 
   const settle = useCommittedEvent((threadId: string) => {
     // A second settle of a thread already settling, from the palette or the
@@ -168,6 +199,9 @@ function StartArchive({
 }) {
   const [entry] = useThreadActions(target, { keys: ARCHIVE_KEYS });
   const started = useRef(false);
+  // Read at the start, not a dependency: a streaming list must not restart
+  // the wait for bb's Archive entry.
+  const claim = useCommittedEvent(() => store.start(rootId, listing, Date.now()));
   useEffect(() => {
     // Once per settle: a strict-mode remount keeps the ref.
     if (started.current) return;
@@ -180,10 +214,10 @@ function StartArchive({
       store.drop(rootId, Date.now());
       return;
     }
-    if (!store.start(rootId, listing, Date.now())) return;
+    if (!claim()) return;
     // A rejection means bb never took the archive; its own toast says why.
     entry.action.run().catch(() => store.drop(rootId, Date.now()));
-  }, [entry, listing, rootId, store]);
+  }, [claim, entry, rootId, store]);
   return null;
 }
 

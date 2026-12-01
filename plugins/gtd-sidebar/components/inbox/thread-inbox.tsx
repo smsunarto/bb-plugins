@@ -208,7 +208,11 @@ function InboxList({
   // The cut is made against the list's own clock, so a row ages off the shelf
   // while the sidebar sits open rather than on the next unrelated refresh.
   useSettledArchivePaging(sidebar, now);
-  const { pendingSettles, pendingNewThreads, threads } = useDrawnThreads(sidebarThreads, now);
+  const { pendingSettles, pendingNewThreads, threads } = useDrawnThreads(
+    sidebarThreads,
+    status === "ready",
+    now,
+  );
   const unsettle = pendingSettles.unsettle;
   // Optional enhancements stay off until the SDK confirms an explicit opt-in.
   const { values: settingValues, isLoading: settingsLoading } = useSettings();
@@ -588,8 +592,12 @@ function shelvedCount(shelves: Record<InboxShelf, readonly VisibleInboxRow[]>): 
  * Everything that acts on a thread (the advance, the palette's Settle, menus)
  * keeps reading bb's own list.
  */
-function useDrawnThreads(sidebarThreads: readonly PluginSidebarThread[], now: number) {
-  const pendingSettles = usePendingSettles(sidebarThreads, useUnsettle());
+function useDrawnThreads(
+  sidebarThreads: readonly PluginSidebarThread[],
+  ready: boolean,
+  now: number,
+) {
+  const pendingSettles = usePendingSettles(sidebarThreads, ready, useUnsettle());
   const shelvedThreads = useMemo(
     () => pendingSettles.threads.filter((thread) => isShelvedThread(thread, now)),
     [now, pendingSettles.threads],

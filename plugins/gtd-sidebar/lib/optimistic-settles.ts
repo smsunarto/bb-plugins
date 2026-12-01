@@ -235,20 +235,33 @@ export function nextRunnable(
   return settles.find((settle) => settle.startedAt === null);
 }
 
+/** Whether bb's write never came: a masked settle ran out its plan deadline. */
+function planExpired(settle: PendingSettle, listing: Listing, now: number): boolean {
+  return (
+    !settle.asksFirst &&
+    settle.startedAt !== null &&
+    settle.leftAt === null &&
+    isActive(listing.get(settle.rootId)) &&
+    now - settle.startedAt >= SETTLE_PLAN_MS
+  );
+}
+
 /**
  * The settles as `listing` shows them now: each root seen leaving the active
  * list is stamped, ended settles are dropped, and a queued settle whose root
  * is no longer active (archived elsewhere, deleted) is dropped, since there
- * is nothing left for it to archive. Returns `settles` itself when none
- * changed.
+ * is nothing left for it to archive. `expired` names the masked settles that
+ * ended without bb's write, whose rows return to their shelves. Returns
+ * `settles` itself when none changed.
  */
 export function reconcileSettles(
   settles: readonly PendingSettle[],
   listing: Listing,
   now: number,
-): readonly PendingSettle[] {
+): { settles: readonly PendingSettle[]; expired: readonly PendingSettle[] } {
   let changed = false;
   const next: PendingSettle[] = [];
+  const expired: PendingSettle[] = [];
   for (const settle of settles) {
     const rootActive = isActive(listing.get(settle.rootId));
     if (settle.startedAt === null && !rootActive) {
@@ -260,13 +273,14 @@ export function reconcileSettles(
         ? { ...settle, leftAt: now }
         : settle;
     if (settlePhase(stamped, listing, now) === "done") {
+      if (planExpired(stamped, listing, now)) expired.push(stamped);
       changed = true;
       continue;
     }
     if (stamped !== settle) changed = true;
     next.push(stamped);
   }
-  return changed ? next : settles;
+  return { settles: changed ? next : settles, expired };
 }
 
 /**
