@@ -62,9 +62,37 @@ const TOKENS = `
   --sans:var(--font-sans);--mono:var(--font-mono);
   --row-h:40px;--inset:8px;--card-r:var(--radius-lg);`;
 
-/** The page root fills bb's nav panel the way yoji's main card filled its window. */
+/**
+ * The page root fills bb's nav panel the way yoji's main card filled its window. yoji's width breakpoints read the
+ * page's own width (bb's sidebar and side panel take part of the window). The container is \`.views\`, not the root:
+ * a container contains layout, which would pin the fixed overlays in the root's layers to it. Below 600px, where yoji never ran,
+ * list rows drop the priority and id columns and the tag chips so titles keep their room.
+ */
 const PAGE = `${ROOT}.ws-page{position:relative;height:100%;min-height:0;display:flex;flex-direction:column}
-${ROOT} .views{flex:1;min-height:0}`;
+${ROOT} .views{flex:1;min-height:0;container:ws/inline-size}`;
+
+/**
+ * Below 600px, and on touch, where yoji never ran: last in the sheet, so it overrides the rules it narrows. Touch gives
+ * rows and the controls on them a 44px target (AGENTS.md, Touch targets).
+ */
+const NARROW = `@container ws (max-width:600px){
+${ROOT} .row>span:nth-child(2),${ROOT} .row>span:nth-child(3){display:none}
+${ROOT} .row{grid-template-columns:16px minmax(0,1fr) auto;column-gap:10px;padding:0 12px}
+${ROOT} .gh,${ROOT} .vh{padding:0 8px 0 12px}
+${ROOT} .row .meta .tag{display:none}
+}
+@media (pointer:coarse){
+${ROOT},${ROOT}[data-density]{--row-h:44px}
+${ROOT} .vh{height:auto;min-height:60px}
+${ROOT} .vh .btn,${ROOT} .vh .seg button,${ROOT} .hchip{min-height:44px;min-width:44px}
+${ROOT} .row .subc{min-height:44px;border-color:transparent}
+${ROOT} .row .pk{width:44px}
+${ROOT} .subck{width:44px;height:44px}
+${ROOT} .tp-head .crumb,${ROOT} .tp-prop,${ROOT} .tp-ib,${ROOT} .subtask-plus{min-height:44px;min-width:44px}
+${ROOT} .tp-check{width:44px;height:44px}
+${ROOT} .tp-title,${ROOT} .subtasks .subtask-field,${ROOT} .subtasks .subtask-add{min-height:44px}
+${ROOT} .tp-subhead{min-height:52px}
+}`;
 
 /**
  * Text swapped in yoji's source before parsing: each colour mix read as the bb token for the same role, and each
@@ -234,6 +262,16 @@ function transform(container: Container, source: string): void {
   });
 }
 
+/** yoji's window-width breakpoints, read against the page's width instead. */
+function widthQueries(root: Container): void {
+  root.walkAtRules("media", (at) => {
+    if (at.params.replace(/\s+/g, "").startsWith("(max-width:")) {
+      at.name = "container";
+      at.params = `ws ${at.params}`;
+    }
+  });
+}
+
 function renameAnimations(root: Container): void {
   root.walkDecls(/^animation(?:-name)?$/, (d) => {
     d.value = d.value.replace(/[\w-]+/g, (w) => (keyframes.has(w) ? `ws-${w}` : w));
@@ -267,8 +305,9 @@ function port(yoji: string): Map<string, string> {
   for (const [file, css] of out) {
     const root = parse(css);
     renameAnimations(root);
+    widthQueries(root);
     let body = root.toString().replace(/\n{3,}/g, "\n\n");
-    if (file === "styles.css") body = `${ROOT}{${TOKENS}\n}\n${PAGE}\n${body}`;
+    if (file === "styles.css") body = `${ROOT}{${TOKENS}\n}\n${PAGE}\n${body}\n${NARROW}`;
     for (const m of body.matchAll(RAW)) problems.push(`${file}: raw colour ${m[0]}`);
     out.set(file, header(file) + body.trim() + "\n");
   }

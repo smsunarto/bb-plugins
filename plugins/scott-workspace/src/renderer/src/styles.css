@@ -89,6 +89,7 @@
 [data-bb-plugin="scott-workspace"] .views {
   flex: 1;
   min-height: 0;
+  container: ws/inline-size;
 }
 /* until the theme is known, the window's own background shows through, so light never flashes dark */
 [data-bb-plugin="scott-workspace"][data-density="compact"] {
@@ -1741,7 +1742,7 @@
 }
 
 /* responsive: tighter chrome on smaller windows */
-@media (max-width: 980px) {
+@container ws (max-width:980px) {
   [data-bb-plugin="scott-workspace"] .brand {
     font-size: 0;
     gap: 0;
@@ -2606,4 +2607,68 @@
 }
 [data-bb-plugin="scott-workspace"] .psec .row {
   padding-left: 46px;
+}
+@container ws (max-width:600px) {
+  [data-bb-plugin="scott-workspace"] .row > span:nth-child(2),
+  [data-bb-plugin="scott-workspace"] .row > span:nth-child(3) {
+    display: none;
+  }
+  [data-bb-plugin="scott-workspace"] .row {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    column-gap: 10px;
+    padding: 0 12px;
+  }
+  [data-bb-plugin="scott-workspace"] .gh,
+  [data-bb-plugin="scott-workspace"] .vh {
+    padding: 0 8px 0 12px;
+  }
+  [data-bb-plugin="scott-workspace"] .row .meta .tag {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  [data-bb-plugin="scott-workspace"],
+  [data-bb-plugin="scott-workspace"][data-density] {
+    --row-h: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .vh {
+    height: auto;
+    min-height: 60px;
+  }
+  [data-bb-plugin="scott-workspace"] .vh .btn,
+  [data-bb-plugin="scott-workspace"] .vh .seg button,
+  [data-bb-plugin="scott-workspace"] .hchip {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .row .subc {
+    min-height: 44px;
+    border-color: transparent;
+  }
+  [data-bb-plugin="scott-workspace"] .row .pk {
+    width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .subck {
+    width: 44px;
+    height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .tp-head .crumb,
+  [data-bb-plugin="scott-workspace"] .tp-prop,
+  [data-bb-plugin="scott-workspace"] .tp-ib,
+  [data-bb-plugin="scott-workspace"] .subtask-plus {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .tp-check {
+    width: 44px;
+    height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .tp-title,
+  [data-bb-plugin="scott-workspace"] .subtasks .subtask-field,
+  [data-bb-plugin="scott-workspace"] .subtasks .subtask-add {
+    min-height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .tp-subhead {
+    min-height: 52px;
+  }
 }

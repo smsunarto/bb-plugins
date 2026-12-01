@@ -288,7 +288,7 @@
   border: 1px solid var(--b1);
   font-size: 12.5px;
 }
-@media (max-width: 980px) {
+@container ws (max-width:980px) {
   [data-bb-plugin="scott-workspace"] .tp-wrap {
     flex-direction: column;
     gap: 28px;
