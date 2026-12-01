@@ -38,6 +38,7 @@ function useClient(): Client {
   }, [rpc]);
   const [client] = useState<Client>(() => ({
     snapshot: () => latest.current.call("snapshot", null),
+    changes: (since) => latest.current.call("changes", { since }),
     run: (op) => latest.current.call("run", plain({ op })),
     batch: (ops) => latest.current.call("batch", plain({ ops })),
     restore: (entries) => latest.current.call("restore", plain({ entries })),

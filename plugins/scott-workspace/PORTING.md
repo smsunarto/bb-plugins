@@ -121,7 +121,7 @@ Every file below comes from [yoji](https://github.com/firecrawl/yoji) at `62f688
 yoji kept its documents in Convex. Workspace keeps the same documents in the plugin's own SQLite through
 `bb.storage.database()`: one `documents` table holding each task, project and tag as JSON under its
 table-prefixed id, a `counters` table (the task number counter and a revision), and one RPC per write
-(`run`, `batch`, `restore`, `project`, `tag`) plus `snapshot`. Each write runs yoji's shared `applyOp` rules in one
+(`run`, `batch`, `restore`, `project`, `tag`) plus `snapshot` and `changes`. Each write runs yoji's shared `applyOp` rules in one
 transaction, bumps the revision and signals `changed` over bb realtime. The page applies the same rules
 optimistically and keeps each write pending until a snapshot at or past its revision arrives.
 
@@ -153,7 +153,8 @@ goes out as one batch, and every write is held to the same limit: at most 400 ta
   Tiptap JSON, projects, tags with colours, undo entries.
 - Task ids read `WS-n` (yoji: `YJ-n`).
 - Tag colours come from the theme's ANSI palette tokens instead of fixed hex values.
-- One whole snapshot per read; yoji's paged queries are not ported.
+- One whole snapshot on first read, then only what changed since the revision held (`changes`); yoji's paged
+  queries are not ported. Each document and deletion carries the revision that last wrote it.
 - English only: the catalogue keeps yoji's English strings; other languages are not ported.
 
 ## Cut

@@ -1,9 +1,9 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, convex/data.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
 // Changed for bb; PORTING.md says how.
-// Everything the app shows, in one read: a personal task list stays small enough to sync whole. yoji split this into
-// paged Convex queries so an edit resent only its page; here the client refetches the snapshot when the server says
-// it changed, so the paging is gone.
+// Everything the app shows, in one read, and what changed since a revision. yoji split its reads into paged Convex
+// queries so an edit resent only its page; here the page reads the whole store once, then only the documents each
+// change signal says moved on (`changes`).
 import { DEFAULT_TAGS, type Project, type Tag, type Task, type TagFields } from "../shared/types";
 import type { Docs } from "./docs";
 import { counter } from "./lib";
@@ -29,6 +29,33 @@ export function snapshot(docs: Docs): WorkspaceSnapshot {
     projects: docs.all<Project>("projects").sort((a, b) => a.order - b.order),
     nextNum: last + 1,
     revision: docs.revision(),
+  };
+}
+
+/**
+ * What changed after revision `since`: the documents written since, whole, and the ids deleted since. A client holding
+ * the snapshot at `since` applies it to reach `revision`, so a one-field edit costs one document, not the whole store.
+ */
+export interface WorkspaceChanges {
+  since: number;
+  revision: number;
+  tasks: Task[];
+  tags: Tag[];
+  projects: Project[];
+  deleted: { id: string; table: "tasks" | "projects" | "tags" }[];
+  nextNum: number;
+}
+
+export function changes(docs: Docs, since: number): WorkspaceChanges {
+  const c = docs.counter("tasks");
+  return {
+    since,
+    revision: docs.revision(),
+    tasks: docs.since<Task>("tasks", since),
+    tags: docs.since<Tag>("tags", since),
+    projects: docs.since<Project>("projects", since),
+    deleted: docs.deletedSince(since),
+    nextNum: (c ?? docs.topNum()) + 1,
   };
 }
 

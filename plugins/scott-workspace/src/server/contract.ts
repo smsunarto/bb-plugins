@@ -5,7 +5,7 @@
 // The app imports this file for its types only (`import type`), so zod stays out of the app bundle.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import type { WorkspaceSnapshot } from "./data";
+import type { WorkspaceChanges, WorkspaceSnapshot } from "./data";
 import { RESTORE_LIMIT, TASK_LIMIT, withinTaskLimit } from "../shared/limits";
 import type { Op } from "../shared/ops";
 import { batchOp, op, paletteColor, undoEntry } from "./validators";
@@ -37,6 +37,11 @@ export const workspaceRpcContract = defineRpcContract({
   snapshot: {
     input: z.null(),
     output: z.custom<WorkspaceSnapshot>((value) => typeof value === "object" && value !== null),
+  },
+  /** What changed after the revision the page holds; see WorkspaceChanges. */
+  changes: {
+    input: z.object({ since: z.number().int().min(0) }),
+    output: z.custom<WorkspaceChanges>((value) => typeof value === "object" && value !== null),
   },
   /** One op: tasks:create, tasks:update, tasks:setStatus and the rest. */
   run: {
@@ -73,5 +78,5 @@ export const workspaceRpcContract = defineRpcContract({
 export type WorkspaceRpcContract = typeof workspaceRpcContract;
 export type ProjectCall = z.infer<typeof projectCall>;
 export type TagCall = z.infer<typeof tagCall>;
-export type { WorkspaceSnapshot };
+export type { WorkspaceChanges, WorkspaceSnapshot };
 export type { UndoEntry, WorkspaceBatchOp, WorkspaceOp } from "./validators";

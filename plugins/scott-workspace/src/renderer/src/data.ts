@@ -15,6 +15,7 @@ import { Model } from "../../shared/model";
 import { TASK_LIMIT, withinTaskLimit } from "../../shared/limits";
 import { opDeps, type Op } from "../../shared/ops";
 import {
+  applyChanges,
   errorText,
   optimisticOps,
   optimisticProject,
@@ -26,6 +27,7 @@ import {
   type Snap,
   type TagCall,
   type UndoEntry,
+  type WorkspaceChanges,
 } from "../../shared/sync";
 import { invalidateToastUndo, toast } from "./store";
 
@@ -34,6 +36,7 @@ export { errorText, type OpReturn };
 /** What the page hands over: its RPC client's calls, typed by the server contract. */
 export interface Client {
   snapshot(): Promise<Snap>;
+  changes(since: number): Promise<WorkspaceChanges>;
   run(op: WorkspaceOp): Promise<OpReturn & { revision: number }>;
   batch(ops: WorkspaceBatchOp[]): Promise<OpReturn & { revision: number }>;
   restore(entries: UndoEntry[]): Promise<{ skipped: number; revision: number }>;
@@ -110,10 +113,21 @@ export function refresh(): Promise<void> {
   return fetching;
 }
 
-/** One snapshot read: kept when it's no older than the one held, and only while `c` is still the page's client. */
+/**
+ * One read: what changed since the held snapshot, or the whole snapshot when none is held or the changes don't line up.
+ * Kept when it's no older than the one held, and only while `c` is still the page's client.
+ */
 async function load(c: Client): Promise<void> {
   try {
-    const snap = await c.snapshot();
+    let snap: Snap | null = null;
+    if (confirmed) {
+      const held = confirmed;
+      const ch = await c.changes(held.revision);
+      if (c !== client) return;
+      // Another read may have moved the held snapshot on meanwhile; then these changes start from the wrong place.
+      snap = confirmed === held ? applyChanges(held, ch) : null;
+    }
+    snap ??= await c.snapshot();
     if (c !== client) return;
     if (!confirmed || snap.revision >= confirmed.revision) confirmed = snap;
     conn = { ready: true, error: null };

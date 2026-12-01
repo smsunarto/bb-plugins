@@ -2,7 +2,8 @@
 // get, insert, replace, patch, delete and a full read of a table. Each document is its fields as JSON under an id that
 // names its table, so a task id can't be mistaken for a project id (Convex's normalizeId).
 //
-// Every write bumps the revision, which snapshots carry so a client can tell a newer snapshot from an older one.
+// Every write bumps the revision, which snapshots carry so a client can tell a newer snapshot from an older one, and
+// stamps it on the document it wrote (or on a tombstone for a deletion), so `since` can list what changed after it.
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
@@ -25,6 +26,12 @@ export const MIGRATIONS = [
    );
    CREATE INDEX documents_by_table ON documents (tbl, created_at);
    CREATE TABLE counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);`,
+  // Each document and deletion carries the revision that last wrote it, so a client can ask for what changed since the
+  // revision it holds instead of the whole store. Rows from before this migration read as revision 0.
+  `ALTER TABLE documents ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+   CREATE INDEX documents_by_rev ON documents (rev);
+   CREATE TABLE tombstones (id TEXT PRIMARY KEY, tbl TEXT NOT NULL, rev INTEGER NOT NULL);
+   CREATE INDEX tombstones_by_rev ON tombstones (rev);`,
 ];
 
 export interface Stored<T> {
@@ -73,18 +80,21 @@ export class Docs {
   insert<T extends object>(table: Table, fields: T, id = Docs.newId(table)): string {
     // Creation times stay unique and rising, so "oldest first" is stable within one millisecond.
     const created = (this.last = Math.max(Date.now(), this.last + 1));
+    const rev = this.bump();
     this.db
-      .prepare("INSERT INTO documents (id, tbl, doc, created_at, num) VALUES (?, ?, ?, ?, ?)")
-      .run(id, table, JSON.stringify(fields), created, numOf(fields));
-    this.bump();
+      .prepare(
+        "INSERT INTO documents (id, tbl, doc, created_at, num, rev) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(id, table, JSON.stringify(fields), created, numOf(fields), rev);
+    this.db.prepare("DELETE FROM tombstones WHERE id = ?").run(id);
     return id;
   }
 
   replace<T extends object>(table: Table, id: string, fields: T): void {
+    const rev = this.bump();
     this.db
-      .prepare("UPDATE documents SET doc = ?, num = ? WHERE tbl = ? AND id = ?")
-      .run(JSON.stringify(fields), numOf(fields), table, id);
-    this.bump();
+      .prepare("UPDATE documents SET doc = ?, num = ?, rev = ? WHERE tbl = ? AND id = ?")
+      .run(JSON.stringify(fields), numOf(fields), rev, table, id);
   }
 
   /** Sets the given fields; a field set to undefined is removed, as in Convex. */
@@ -100,8 +110,13 @@ export class Docs {
   }
 
   delete(table: Table, id: string): void {
+    const rev = this.bump();
     this.db.prepare("DELETE FROM documents WHERE tbl = ? AND id = ?").run(table, id);
-    this.bump();
+    this.db
+      .prepare(
+        "INSERT INTO tombstones (id, tbl, rev) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET rev = excluded.rev",
+      )
+      .run(id, table, rev);
   }
 
   counter(name: string): number | null {
@@ -141,8 +156,29 @@ export class Docs {
     return this.db.transaction(fn)();
   }
 
-  private bump(): void {
-    this.setCounter("revision", this.revision() + 1);
+  /** The documents of `table` written after revision `since`, oldest first. */
+  since<T>(table: Table, since: number): (T & { _id: string; _creationTime: number })[] {
+    return this.db
+      .prepare<[string, number], Row>(
+        "SELECT id, doc, created_at FROM documents WHERE tbl = ? AND rev > ? ORDER BY created_at, id",
+      )
+      .all(table, since)
+      .map((row) => this.read<T>(row));
+  }
+
+  /** The ids deleted after revision `since`, by table. */
+  deletedSince(since: number): { id: string; table: Table }[] {
+    return this.db
+      .prepare<[number], { id: string; tbl: Table }>("SELECT id, tbl FROM tombstones WHERE rev > ?")
+      .all(since)
+      .map((r) => ({ id: r.id, table: r.tbl }));
+  }
+
+  /** Moves the revision on by one and returns it. */
+  private bump(): number {
+    const rev = this.revision() + 1;
+    this.setCounter("revision", rev);
+    return rev;
   }
 
   private read<T>(row: Row): T & { _id: string; _creationTime: number } {

@@ -1,7 +1,7 @@
 // The plugin's server: yoji's task functions on the plugin's own SQLite database, behind one RPC contract.
 import { experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { workspaceRpcContract } from "./contract";
-import { init, snapshot } from "./data";
+import { changes, init, snapshot } from "./data";
 import { Docs, MIGRATIONS } from "./docs";
 import { runOps, WorkspaceError } from "./lib";
 import * as projects from "./projects";
@@ -31,6 +31,7 @@ export function createWorkspace(db: Docs["db"]) {
   return {
     docs,
     snapshot: () => plain(snapshot(docs)),
+    changes: (since: number) => plain(changes(docs, since)),
     run: (op: Parameters<typeof runOps>[1][number]) => write(() => runOps(docs, [op])),
     batch: (ops: Parameters<typeof runOps>[1]) => write(() => runOps(docs, ops)),
     restore: restoreWrite,
@@ -74,6 +75,7 @@ export default function plugin(bb: BbPluginApi): void {
   };
   bb.rpc.register(workspaceRpcContract, {
     snapshot: () => ws.snapshot(),
+    changes: ({ since }) => ws.changes(since),
     run: ({ op }) => publish(() => ws.run(op)),
     batch: ({ ops }) => publish(() => ws.batch(ops)),
     restore: ({ entries }) => publish(() => ws.restore(entries)),

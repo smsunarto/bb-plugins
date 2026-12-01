@@ -4,13 +4,42 @@
 // The pure half of the connection: the optimistic updates that apply the shared rules to a snapshot, and how undo puts
 // documents back. yoji wrote these into Convex's optimistic local store; here each takes a snapshot and returns the
 // next one, and renderer/src/data.ts layers them over the server's snapshot until the server catches up.
-import type { ProjectCall, TagCall, UndoEntry, WorkspaceSnapshot } from "../server/contract";
+import type {
+  ProjectCall,
+  TagCall,
+  UndoEntry,
+  WorkspaceChanges,
+  WorkspaceSnapshot,
+} from "../server/contract";
 import { applyOp, Draft, type DTask, type Op } from "./ops";
 import { restoreDoc } from "./undo";
 import type { Task } from "./types";
 
 export type Snap = WorkspaceSnapshot;
-export type { ProjectCall, TagCall, UndoEntry };
+export type { ProjectCall, TagCall, UndoEntry, WorkspaceChanges };
+
+/**
+ * The snapshot `changes` leads to from `snap`, or null when they don't line up (the changes start from another
+ * revision), in which case the caller reads a whole snapshot instead.
+ */
+export function applyChanges(snap: Snap, ch: WorkspaceChanges): Snap | null {
+  if (ch.since !== snap.revision) return null;
+  const gone = new Set(ch.deleted.map((d) => d.id));
+  const merge = <T extends { _id: string }>(held: T[], changed: T[]): T[] => {
+    const byId = new Map(held.map((d) => [d._id, d]));
+    for (const id of gone) byId.delete(id);
+    for (const d of changed) byId.set(d._id, d);
+    return [...byId.values()];
+  };
+  return {
+    ...snap,
+    tasks: merge(snap.tasks, ch.tasks),
+    tags: merge(snap.tags, ch.tags).sort((a, b) => a.order - b.order),
+    projects: merge(snap.projects, ch.projects).sort((a, b) => a.order - b.order),
+    nextNum: ch.nextNum,
+    revision: ch.revision,
+  };
+}
 
 export interface OpReturn {
   undo: UndoEntry[];

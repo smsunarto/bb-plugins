@@ -32,13 +32,36 @@ function later<T>() {
 }
 
 let revision = 0;
+const writes = (c: { calls: { kind: string; input: unknown }[] }) =>
+  c.calls.filter((x) => x.kind !== "snapshot" && x.kind !== "changes");
 function fakeClient(): Client & { calls: { kind: string; input: unknown }[] } {
   const calls: { kind: string; input: unknown }[] = [];
   const answer = () => Promise.resolve({ undo: [], revision: ++revision });
   return {
     calls,
-    snapshot: () =>
-      Promise.resolve({ tasks: [], sessions: [], tags: [], projects: [], nextNum: 1, revision: 0 }),
+    snapshot: () => {
+      calls.push({ kind: "snapshot", input: null });
+      return Promise.resolve({
+        tasks: [],
+        sessions: [],
+        tags: [],
+        projects: [],
+        nextNum: 1,
+        revision: 0,
+      });
+    },
+    changes: (since) => {
+      calls.push({ kind: "changes", input: since });
+      return Promise.resolve({
+        since,
+        revision: since,
+        tasks: [],
+        tags: [],
+        projects: [],
+        deleted: [],
+        nextNum: 1,
+      });
+    },
     run: (op) => (calls.push({ kind: "run", input: op }), answer()),
     batch: (ops) => (calls.push({ kind: "batch", input: ops }), answer()),
     restore: () => Promise.resolve({ skipped: 0, revision: ++revision }),
@@ -63,7 +86,7 @@ describe("creates", () => {
     const b = run({ kind: "createTask", task: { ...newTask, title: "Two" } });
     const titles = getModel().tasks.map((t) => t.title);
     expect(titles).toEqual(expect.arrayContaining(["One", "Two"]));
-    const ids = c.calls.map((x) => (x.input as { id?: string }).id);
+    const ids = writes(c).map((x) => (x.input as { id?: string }).id);
     expect(ids[0]).toMatch(/^t_[0-9a-f]{20}$/);
     expect(new Set(ids).size).toBe(2);
     held.resolve({ undo: [], revision: 5 });
@@ -86,14 +109,14 @@ describe("creates", () => {
     connect(c);
     await refresh();
     void run({ kind: "createTask", task: newTask });
-    const id = (c.calls[0]!.input as { id: string }).id;
+    const id = (writes(c)[0]!.input as { id: string }).id;
     const edit = run({ kind: "updateTask", id, patch: { title: "Renamed" } });
     await Promise.resolve();
-    expect(c.calls).toHaveLength(1);
+    expect(writes(c)).toHaveLength(1);
     expect(getModel().task(id)?.title).toBe("Renamed");
     held.resolve({ undo: [], revision: 1 });
     await edit;
-    expect(c.calls.map((x) => (x.input as Op).kind)).toEqual(["createTask", "updateTask"]);
+    expect(writes(c).map((x) => (x.input as Op).kind)).toEqual(["createTask", "updateTask"]);
   });
 });
 
@@ -106,7 +129,7 @@ describe("bulk steps", () => {
       { kind: "updateTask", id: "t_aaaaaaaaaaaaaaaaaaaa", patch: { rank: 5 } },
       { kind: "setStatus", ids: ["t_aaaaaaaaaaaaaaaaaaaa"], status: "progress" },
     ]);
-    expect(c.calls.map((x) => x.kind)).toEqual(["batch"]);
+    expect(writes(c).map((x) => x.kind)).toEqual(["batch"]);
   });
 
   it("refuses a step over the task limit before sending it, whatever its shape", async () => {
@@ -121,7 +144,18 @@ describe("bulk steps", () => {
     await expect(run({ kind: "setPriority", ids, priority: 1 })).rejects.toThrow(
       String(TASK_LIMIT),
     );
-    expect(c.calls).toEqual([]);
+    expect(writes(c)).toEqual([]);
     expect(toast).toHaveBeenCalledWith(expect.stringContaining(String(TASK_LIMIT)), false, "error");
+  });
+});
+
+describe("reads", () => {
+  it("asks only for what changed once it holds a snapshot", async () => {
+    const c = fakeClient();
+    connect(c);
+    await refresh();
+    await refresh();
+    const reads = c.calls.filter((x) => x.kind === "snapshot" || x.kind === "changes");
+    expect(reads.at(-1)?.kind).toBe("changes");
   });
 });
