@@ -9,8 +9,10 @@
  * newly listed in FILES; the hand edits made after copying survive. To record
  * what changed in a file, edit its `note` here and rerun to refresh PORTING.md.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const YOJI_COMMIT = "62f6881";
@@ -194,7 +196,11 @@ export const FILES: Ported[] = [
   s("rowMeta.test.ts"),
   s("selection.ts"),
   s("selection.test.ts"),
-  s("edits.ts"),
+  s(
+    "edits.ts",
+    "adapted",
+    "TAG_COLORS are the theme's terminal hues (bb tokens) instead of fixed OKLCH values.",
+  ),
   s("quickAdd.ts"),
   s("noteDrafts.ts"),
   s(
@@ -309,6 +315,44 @@ const NOTES = [
   "",
 ];
 
+/**
+ * The verbatim files that differ from yoji's: each is compared with yoji's source plus its header, formatted by the
+ * repo's pinned oxfmt and config, as the copy was.
+ */
+function changedVerbatim(root: string, yoji: string): string[] {
+  const repo = join(root, "../..");
+  const oxfmt = [
+    join(repo, "node_modules/.bin/oxfmt"),
+    join(process.env.HOME ?? "", "git/bb-plugins/node_modules/.bin/oxfmt"),
+  ].find(existsSync);
+  if (!oxfmt) throw new Error("pinned oxfmt not found: run bun install at the repo root");
+  const dir = mkdtempSync(
+    join(process.env.BB_THREAD_STORAGE ?? process.env.TMPDIR ?? tmpdir(), "port-yoji-"),
+  );
+  try {
+    const copies = FILES.filter((f) => f.kind === "verbatim" && !f.to.endsWith(".css")).map(
+      (f, i) => {
+        const copy = join(dir, `${i}-${basename(f.to)}`);
+        writeFileSync(
+          copy,
+          header(f.to, f.from, f.kind) + readFileSync(join(yoji, f.from), "utf8"),
+        );
+        return { f, copy };
+      },
+    );
+    execFileSync(oxfmt, ["-c", join(repo, ".oxfmtrc.json"), ...copies.map((c) => c.copy)], {
+      stdio: "ignore",
+    });
+    return copies
+      .filter(
+        ({ f, copy }) => readFileSync(copy, "utf8") !== readFileSync(join(root, f.to), "utf8"),
+      )
+      .map(({ f }) => `${f.to} (marked verbatim, differs from yoji's)`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function main(yoji: string): void {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const stale: string[] = [];
@@ -326,6 +370,7 @@ function main(yoji: string): void {
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, header(f.to, f.from, f.kind) + readFileSync(join(yoji, f.from), "utf8"));
   }
+  stale.push(...changedVerbatim(root, yoji));
   const rows = FILES.map((f) => `| \`${f.to}\` | \`${f.from}\` | ${f.kind} | ${f.note ?? ""} |`);
   writeFileSync(
     join(root, "PORTING.md"),
@@ -344,7 +389,7 @@ function main(yoji: string): void {
   );
   if (stale.length)
     throw new Error(
-      `headers disagree with the table; fix the header or the kind:\n${stale.join("\n")}`,
+      `ported files disagree with the table; fix the file, its header or its kind:\n${stale.join("\n")}`,
     );
 }
 

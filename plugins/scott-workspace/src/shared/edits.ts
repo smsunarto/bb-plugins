@@ -1,6 +1,6 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/shared/edits.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
-// Unchanged apart from this header and formatting.
+// Changed for bb; PORTING.md says how.
 // What common edits change, shared by desktop and mobile: moving tasks between groups, manual
 // reordering, and the tag and project rules. The apps run the ops these return.
 import type { Model } from "./model";
