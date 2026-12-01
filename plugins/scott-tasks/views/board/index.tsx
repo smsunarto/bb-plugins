@@ -107,6 +107,31 @@ function unscaledRect(card: HTMLElement): DOMRect {
   );
 }
 
+/** The scale an element shows on screen now, animations included. */
+function presentedScale(element: Element): number {
+  const transform = getComputedStyle(element).transform;
+  const value = /^matrix\(([^,]+)/.exec(transform)?.[1] ?? /^scale\(([^),]+)/.exec(transform)?.[1];
+  const scale = Number(value);
+  return Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
+/** Lift a ghost's card from the scale it shows to the lifted scale; skipped under reduced motion. */
+function liftGhost(ghost: HTMLElement, from: number): void {
+  const card = ghost.firstElementChild;
+  if (!canAnimate(card) || prefersReducedMotion()) return;
+  card.animate([{ transform: `scale(${from})` }, { transform: `scale(${LIFT_SCALE})` }], {
+    duration: LIFT_MS,
+    easing: EASE_OUT,
+    fill: "forwards",
+  });
+}
+
+/** A press on a settling card's ghost: it is caught where it shows, at the scale it shows. */
+interface CaughtGhost {
+  rect: DOMRect;
+  scale: number;
+}
+
 function canAnimate(element: Element | null | undefined): element is HTMLElement {
   return element instanceof HTMLElement && typeof element.animate === "function";
 }
@@ -781,10 +806,13 @@ function DragGhostOverlay({
   attachmentCounts,
   progress,
   setGhostRef,
+  onSettlingPointerDown,
 }: {
   drag: DragState | null;
   /** After a drop, the same ghost stays mounted while it settles. */
   settle: SettleState | null;
+  /** A press on the ghost while it settles, which takes the press for the card it shows. */
+  onSettlingPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
   labelsById: Map<string, Label>;
   activeThreads: ReadonlyMap<string, TaskThread[]>;
   attachmentCounts: ReadonlyMap<string, number>;
@@ -796,10 +824,17 @@ function DragGhostOverlay({
   const ghostTask = tasksCollection.get(ghost.taskId);
   if (!ghostTask) return null;
   const sub = progress.get(ghostTask.id);
+  // While it settles the ghost is the card the user sees, so a press there must catch it rather
+  // than fall through to whatever card lies under it. A reduced-motion fade already shows the card.
+  const catchable = drag === null && settle !== null && !settle.fade;
   return (
     <div
       ref={setGhostRef}
-      className="pointer-events-none fixed left-0 top-0 z-50"
+      onPointerDown={catchable ? onSettlingPointerDown : undefined}
+      className={cn(
+        "fixed left-0 top-0 z-50",
+        catchable ? "pointer-events-auto cursor-grab touch-none" : "pointer-events-none",
+      )}
       style={{ width: ghost.width }}
     >
       <TaskCard
@@ -854,13 +889,15 @@ function useDropSettle(
       const end = `translate3d(${to.left}px, ${to.top}px, 0)`;
       const timing = { duration: SETTLE_MS, easing: EASE_OUT, fill: "forwards" } as const;
       animations.push(ghost.animate([{ transform: start }, { transform: end }], timing));
-      // Land as the card itself: lift out of the scale and take the card's own surface.
+      // Land as the card itself: leave the scale it shows now, which a release mid-lift leaves
+      // short of the lift, and take the card's own surface.
+      const scale = presentedScale(ghostCard);
       ghostCard.getAnimations().forEach((animation) => animation.cancel());
       animations.push(
         ghostCard.animate(
           [
             {
-              transform: `scale(${LIFT_SCALE})`,
+              transform: `scale(${scale})`,
               backgroundColor: ghostStyle.backgroundColor,
               borderColor: ghostStyle.borderColor,
               boxShadow: ghostStyle.boxShadow,
@@ -909,6 +946,25 @@ function useDropSettle(
   // Hidden until its ghost lands; a reduced-motion fade shows the card under the ghost.
   const settlingTaskId = settle && !settle.fade ? settle.taskId : null;
   return { settle, setSettle, cancelSettle, settlingTaskId };
+}
+
+/** A press on a card while its ghost settles catches the ghost, where it shows. */
+function useCatchSettlingGhost(
+  ghostRef: RefObject<HTMLDivElement | null>,
+  settle: SettleState | null,
+  grab: (event: ReactPointerEvent<HTMLElement>, task: Task, caught: CaughtGhost) => void,
+) {
+  const taskId = settle?.taskId;
+  return useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      const ghost = ghostRef.current;
+      const ghostCard = ghost?.firstElementChild;
+      const task = taskId === undefined ? undefined : tasksCollection.get(taskId);
+      if (!ghost || !ghostCard || !task) return;
+      grab(event, task, { rect: ghost.getBoundingClientRect(), scale: presentedScale(ghostCard) });
+    },
+    [ghostRef, grab, taskId],
+  );
 }
 
 interface BoardViewProps {
@@ -993,13 +1049,7 @@ export function BoardView({ projectId, onError }: BoardViewProps) {
       element.style.transform = `translate3d(${pointer.x - pointer.offsetX}px, ${pointer.y - pointer.offsetY}px, 0)`;
       // Lift from the scale the grabbed card shows. The wrapper's transform follows the pointer
       // every frame, so the scale lives on the card inside it, about its centre like the hold.
-      const card = element.firstElementChild;
-      if (canAnimate(card) && !prefersReducedMotion()) {
-        card.animate(
-          [{ transform: `scale(${pointer.liftFrom})` }, { transform: `scale(${LIFT_SCALE})` }],
-          { duration: LIFT_MS, easing: EASE_OUT, fill: "forwards" },
-        );
-      }
+      liftGhost(element, pointer.liftFrom);
     }
   }, []);
 
@@ -1108,7 +1158,7 @@ export function BoardView({ projectId, onError }: BoardViewProps) {
   );
 
   const handleCardPointerDown = useCallback(
-    (event: ReactPointerEvent<HTMLElement>, task: Task) => {
+    (event: ReactPointerEvent<HTMLElement>, task: Task, caught?: CaughtGhost) => {
       if (event.button !== 0 || !event.isPrimary || dragCleanupRef.current) return;
       // Grabbing during a drop's settle ends it where it is; nothing waits on the animation.
       cancelSettle();
@@ -1134,7 +1184,7 @@ export function BoardView({ projectId, onError }: BoardViewProps) {
         if (!cardRect) return;
         const offsetX = start.x - cardRect.left;
         const offsetY = start.y - cardRect.top;
-        const liftFrom = touch ? HOLD_SCALE : 1;
+        const liftFrom = caught?.scale ?? (touch ? HOLD_SCALE : 1);
         dragPointerRef.current = { x, y, offsetX, offsetY, liftFrom };
         if (ghostRef.current) {
           ghostRef.current.style.transform = `translate3d(${x - offsetX}px, ${y - offsetY}px, 0)`;
@@ -1231,13 +1281,14 @@ export function BoardView({ projectId, onError }: BoardViewProps) {
         // lands nowhere. Escape, blur, and pointercancel end the drag at once.
         let settleTo: SettleState["to"] | null = null;
         if (upEvent) {
+          // Any release of a picked-up card drops it, into a new slot or back home.
+          haptic("selection");
           const home = columnsRef.current?.[task.status].findIndex(({ id }) => id === task.id);
           settleTo = { status: task.status, index: Math.max(0, home ?? 0) };
         }
         if (upEvent && moved) {
           const target = findDropTarget(upEvent.clientX, upEvent.clientY, task.id);
           if (target) {
-            haptic("selection");
             settleTo = target;
             const result = commitDrop(task.id, target.status, target.index, {
               taskKey: task.key,
@@ -1335,8 +1386,17 @@ export function BoardView({ projectId, onError }: BoardViewProps) {
         window.removeEventListener("blur", onBlur);
         window.removeEventListener("keydown", onKeyDown);
       };
-      if (touch) {
-        card.addEventListener("touchmove", onTouchMove, { passive: false });
+      // A caught ghost is already in hand: it picks up at once, where and as large as it shows.
+      const pickUpCaught = ({ rect, scale }: CaughtGhost) => {
+        cardRect = rect;
+        haptic("selection");
+        syncDropState(start.x, start.y, true);
+        if (ghostRef.current) liftGhost(ghostRef.current, scale);
+      };
+      if (touch) card.addEventListener("touchmove", onTouchMove, { passive: false });
+      if (caught) {
+        pickUpCaught(caught);
+      } else if (touch) {
         // Show the hold from the first frame: the card fills and shrinks until pickup.
         card.dataset.boardHold = "";
         hold = setTimeout(() => {
@@ -1350,6 +1410,8 @@ export function BoardView({ projectId, onError }: BoardViewProps) {
     },
     [armClickSuppression, cancelSettle, commitDrop, findDropTarget, setSettle],
   );
+
+  const handleSettlingPointerDown = useCatchSettlingGhost(ghostRef, settle, handleCardPointerDown);
 
   const handleCardKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>, task: Task) => {
@@ -1468,6 +1530,7 @@ export function BoardView({ projectId, onError }: BoardViewProps) {
         attachmentCounts={attachmentCounts}
         progress={progress}
         setGhostRef={setGhostRef}
+        onSettlingPointerDown={handleSettlingPointerDown}
       />
     </div>
   );

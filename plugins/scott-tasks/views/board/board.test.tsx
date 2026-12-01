@@ -46,6 +46,63 @@ function installHapticBridge(): { kinds: string[]; restore: () => void } {
   return { kinds, restore: () => void (host.native = previous) };
 }
 
+/**
+ * Give jsdom's elements a Web Animations API whose animations finish only when the test says,
+ * recording every keyframe list. Restored after the test.
+ */
+function stubAnimations() {
+  let finish: () => void = () => {};
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const keyframes: Keyframe[][] = [];
+  Object.defineProperty(HTMLElement.prototype, "animate", {
+    configurable: true,
+    value: (frames: Keyframe[]) => {
+      keyframes.push(frames);
+      return { finished, cancel: () => {} } as unknown as Animation;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "getAnimations", {
+    configurable: true,
+    value: () => [],
+  });
+  onTestFinished(() => {
+    delete (HTMLElement.prototype as { animate?: unknown }).animate;
+    delete (HTMLElement.prototype as { getAnimations?: unknown }).getAnimations;
+  });
+  return { keyframes, finish: () => act(async () => finish()) };
+}
+
+/** Lay out the board, BRD-1, and the Backlog and Todo columns for pointer drags. */
+function layOutBoard(slot: ReturnType<typeof renderBoard>, card1: HTMLElement) {
+  const boardEl = slot.container.querySelector("[data-board-scroller]") as HTMLElement;
+  const backlogCol = slot.container.querySelector('[data-board-column="backlog"]') as HTMLElement;
+  const todoCol = slot.container.querySelector('[data-board-column="todo"]') as HTMLElement;
+  vi.spyOn(boardEl, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 600));
+  vi.spyOn(backlogCol, "getBoundingClientRect").mockReturnValue(new DOMRect(12, 40, 256, 500));
+  vi.spyOn(todoCol, "getBoundingClientRect").mockReturnValue(new DOMRect(300, 40, 256, 500));
+  vi.spyOn(card1, "getBoundingClientRect").mockReturnValue(new DOMRect(12, 40, 256, 80));
+  return { todoCol };
+}
+
+function dragCard(
+  target: EventTarget,
+  pointerId: number,
+  from: [number, number],
+  to: [number, number],
+) {
+  dispatchPointer(target, "pointerdown", {
+    button: 0,
+    pointerId,
+    pointerType: "mouse",
+    clientX: from[0],
+    clientY: from[1],
+  });
+  dispatchPointer(window, "pointermove", { pointerId, clientX: to[0], clientY: to[1] });
+  dispatchPointer(window, "pointerup", { pointerId, clientX: to[0], clientY: to[1] });
+}
+
 const app = await loadPluginApp(() => import("../../app"));
 
 const PROJECT_ID = "01HZZZZZZZZZZZZZZZZZZZZZP1";
@@ -644,6 +701,101 @@ describe("BoardView", () => {
       delete (HTMLElement.prototype as { animate?: unknown }).animate;
       delete (HTMLElement.prototype as { getAnimations?: unknown }).getAnimations;
     }
+  });
+
+  it("catches a settling card when its ghost is pressed, instead of the card under it", async () => {
+    const haptics = installHapticBridge();
+    onTestFinished(haptics.restore);
+    stubAnimations();
+    const boardMove = vi.fn((raw: unknown) => {
+      const input = rpcInput(raw);
+      return {
+        ok: true,
+        task: {
+          ...taskA,
+          status: input.status as Task["status"],
+          updatedAt: "2026-07-16T00:00:00.000Z",
+        },
+      };
+    });
+    const slot = renderBoard({ boardMove });
+    const card1 = await slot.findByRole("button", { name: "Open BRD-1: First backlog task" });
+    layOutBoard(slot, card1);
+    dragCard(card1, 1, [100, 80], [360, 100]);
+    await waitFor(() => expect(boardMove).toHaveBeenCalledTimes(1));
+    const ghostCard = slot.container.querySelector('[aria-hidden="true"][data-task-key="BRD-1"]');
+    expect(ghostCard).not.toBeNull();
+    haptics.kinds.length = 0;
+
+    // A tap on the flying card catches it and lets it settle; it opens nothing.
+    dispatchPointer(ghostCard!, "pointerdown", {
+      button: 0,
+      pointerId: 2,
+      pointerType: "mouse",
+      clientX: 360,
+      clientY: 100,
+    });
+    dispatchPointer(window, "pointerup", { pointerId: 2, clientX: 360, clientY: 100 });
+    fireEvent.click(ghostCard!);
+    expect(haptics.kinds).toEqual(["selection", "selection"]);
+    expect(slot.navigateCalls).toHaveLength(0);
+
+    // A drag from the flying card carries that card, not one under it.
+    const caught = slot.container.querySelector('[aria-hidden="true"][data-task-key="BRD-1"]');
+    dragCard(caught!, 3, [360, 100], [100, 100]);
+    await waitFor(() =>
+      expect(boardMove).toHaveBeenLastCalledWith(
+        expect.objectContaining({ taskId: taskA.id, status: "backlog" }),
+      ),
+    );
+    expect(slot.navigateCalls).toHaveLength(0);
+  });
+
+  it("fires the drop haptic when a picked-up card is released where it was", async () => {
+    const haptics = installHapticBridge();
+    onTestFinished(haptics.restore);
+    const slot = renderBoard();
+    const card1 = await slot.findByRole("button", { name: "Open BRD-1: First backlog task" });
+    dispatchPointer(card1, "pointerdown", {
+      button: 0,
+      pointerId: 1,
+      pointerType: "touch",
+      clientX: 100,
+      clientY: 80,
+    });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 450)));
+    expect(haptics.kinds).toEqual(["selection"]);
+    dispatchPointer(window, "pointerup", { pointerId: 1, clientX: 100, clientY: 80 });
+    expect(haptics.kinds).toEqual(["selection", "selection"]);
+  });
+
+  it("settles a card released mid-lift from the scale it shows, not the full lift", async () => {
+    const animations = stubAnimations();
+    const slot = renderBoard();
+    const card1 = await slot.findByRole("button", { name: "Open BRD-1: First backlog task" });
+    layOutBoard(slot, card1);
+    dispatchPointer(card1, "pointerdown", {
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 100,
+      clientY: 80,
+    });
+    dispatchPointer(window, "pointermove", { pointerId: 1, clientX: 360, clientY: 100 });
+    // The lift is part way: the ghost's card shows a scale short of the full lift.
+    const ghostCard = slot.container.querySelector(
+      '[aria-hidden="true"][data-task-key="BRD-1"]',
+    ) as HTMLElement;
+    ghostCard.style.transform = "scale(1.004)";
+    dispatchPointer(window, "pointerup", { pointerId: 1, clientX: 360, clientY: 100 });
+    await waitFor(() =>
+      expect(animations.keyframes.some((frames) => frames[0]?.backgroundColor !== undefined)).toBe(
+        true,
+      ),
+    );
+    const landing = animations.keyframes.find((frames) => frames[0]?.backgroundColor !== undefined);
+    expect(landing?.[0]?.transform).toBe("scale(1.004)");
+    expect(landing?.[1]?.transform).toBe("scale(1)");
   });
 
   it("picks up a card and skips boardMove RPC on a no-op drop back into its original slot", async () => {
