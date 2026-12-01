@@ -296,6 +296,35 @@ describe("task pager", () => {
     await waitFor(() => expect(slot.queryByRole("button", { name: "Previous task" })).toBeNull());
   });
 
+  // The rail's label chip drew a read after the rail and pushed its controls along (BBP-246).
+  it("draws a labelled task's page with its label chips", async () => {
+    const labelId = "01HZZZZZZZZZZZZZZZZZZZZZL1";
+    const current = { ...pagerTask("TSK-30", "todo", 1), labelIds: [labelId] };
+    let answerLabels: (read: unknown) => void = () => {};
+    const labelsRead = new Promise((resolve) => (answerLabels = resolve));
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-30" },
+      {
+        rpc: seededRpc({
+          listTasks: () => ({ tasks: [current] }),
+          getTaskByKey: () => ({ task: current }),
+          listLabels: () => labelsRead,
+          listAttachments: () => ({ attachments: [] }),
+          listTaskThreads: () => ({ taskThreads: [] }),
+          listComments: () => ({ comments: [] }),
+        }),
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(slot.queryByRole("textbox", { name: "Task title" })).toBeNull();
+    answerLabels({
+      labels: [{ id: labelId, projectId: PROJECT_ID, name: "bug", color: "red" }],
+    });
+    await slot.findByRole("textbox", { name: "Task title" });
+    expect(slot.getAllByText("bug").length).toBeGreaterThan(0);
+  });
+
   it("skips a task deleted remotely while detail is open", async () => {
     const current = pagerTask("TSK-10", "todo", 1);
     const removed = pagerTask("TSK-11", "todo", 2);

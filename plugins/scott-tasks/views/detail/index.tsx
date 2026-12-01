@@ -489,7 +489,14 @@ export function DetailView({ taskKey }: DetailViewProps) {
       .findOne(),
   );
 
-  if (!query.isReady) {
+  // The rail lists the task's label chips ahead of its other controls. A labelled task waits
+  // for the labels read, which runs beside its own, so the chips draw with the rail instead of
+  // pushing Edit labels and Dispatch target along when they land.
+  const labels = useLabels();
+  const awaitingLabels =
+    (query.data?.labelIds.length ?? 0) > 0 && labels.data === undefined && labels.error === null;
+
+  if (!query.isReady || awaitingLabels) {
     return query.isError ? (
       <div className="flex h-full items-center justify-center p-6 text-sm text-destructive">
         {tasksLoadError()}
