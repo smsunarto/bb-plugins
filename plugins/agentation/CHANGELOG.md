@@ -4,6 +4,7 @@
 
 ### Patch Changes
 
+- With reduced motion on, the toolbar fades in and out in 150 ms instead of spinning in from half size over 0.5 s, its badge, theme icon, menus and layout-mode placements fade instead of scaling or springing, marker and number rolls settle at once, and the MCP status dots stop pulsing.
 - The review panel leads each card with the note's text, names the clicked element as people do (`button "Dismissed"` instead of a React component chain), and heads each group with the source thread's title or the page's label instead of a route id. An assigned card reads `sent to <thread title>`. Selector, React, source and owner fold into a closed **Details** disclosure.
 - Closed cards keep full contrast (muted text instead of 60% opacity), and metadata is 12px instead of 11px.
 - Only assigned annotations show a reply field; while any open note is staged, one line under the filter says where to send it. The header's `N open` now counts what the **Open** filter lists (pending plus acknowledged). An agent's note on an open item reads `Agent note`; `Outcome` is kept for resolved items.

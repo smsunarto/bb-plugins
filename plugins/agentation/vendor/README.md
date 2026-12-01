@@ -25,6 +25,13 @@ An Escape the toolbar handles is marked with `preventDefault` and
 portal mode, so in bb the same Escape that exited feedback mode also closed the
 page underneath (a Tasks detail view, or bb's `app.back` keybinding).
 
+Upstream's reduced-motion rules miss the toolbar's 0.5 s spin-in and 0.4 s hide,
+its badge and theme-icon springs, menu and layout-mode scale-ins, marker and
+number rolls, and the looping MCP status pulses. The patch appends one
+`reducedMotionCss` sheet to `shadowCss`, so it loads last in the toolbar's
+shadow root and wins at equal specificity. It names upstream's hashed CSS-module
+classes: after re-vendoring, check that each one still exists in `dist/`.
+
 Bun applies `patchedDependencies` in this workspace only. bb builds a `git:`
 install itself, after an `npm install` that knows nothing about that field — so
 a registry dependency would ship unpatched, and the toolbar would silently lose
