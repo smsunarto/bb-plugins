@@ -178,3 +178,45 @@ describe("entrances", () => {
     expect(motion.RISE.duration).toBeLessThanOrEqual(250);
   });
 });
+
+describe("springs", () => {
+  it("start where the picture is drawn at the finger's velocity, and land without overshooting", async () => {
+    const { springAt } = await load();
+    const axis = { from: 0, to: 300, velocity: 1200 };
+    const start = springAt(axis, 0.3, 0);
+    expect(start.value).toBeCloseTo(0, 9);
+    expect(start.velocity).toBeCloseTo(1200, 9);
+    let previous = 0;
+    for (let t = 0.01; t < 1; t += 0.01) {
+      const { value } = springAt(axis, 0.3, t);
+      expect(value).toBeGreaterThanOrEqual(previous - 1e-9);
+      expect(value).toBeLessThanOrEqual(300 + 1e-9);
+      previous = value;
+    }
+    expect(springAt(axis, 0.3, 1).value).toBeCloseTo(300, 0);
+  });
+
+  it("run frame by frame to rest, and stop where they are when asked, even from a frame", async () => {
+    const { springTo } = await load();
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    const run = (now: number) => frames.shift()?.(now);
+    const drawn: number[] = [];
+    const done = vi.fn();
+    const begin = performance.now();
+    springTo([{ from: 0, to: 100, velocity: 0 }], 0.3, ([x = 0]) => drawn.push(x), done);
+    for (let step = 1; step <= 120 && frames.length > 0; step++) run(begin + step * 16);
+    expect(drawn.at(-1)).toBe(100);
+    expect(done).toHaveBeenCalledOnce();
+
+    let stop = () => {};
+    const leaving = vi.fn();
+    stop = springTo([{ from: 0, to: 100, velocity: 0 }], 0.3, ([x = 0]) => {
+      if (x > 50) stop();
+    }, leaving);
+    for (let step = 1; step <= 120 && frames.length > 0; step++) run(begin + step * 16);
+    expect(frames).toHaveLength(0);
+    expect(leaving).not.toHaveBeenCalled();
+  });
+});

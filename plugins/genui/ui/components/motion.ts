@@ -262,3 +262,51 @@ export function useSmoothHeight<O extends HTMLElement, I extends HTMLElement>(in
   return { outer, inner };
 }
 
+/** One axis a spring moves: from where it is drawn now, at the finger's velocity (units per second), to `to`. */
+export interface SpringAxis {
+  readonly from: number;
+  readonly to: number;
+  readonly velocity: number;
+}
+
+/**
+ * A critically damped spring (Apple's damping ratio 1: no overshoot) at `t`
+ * seconds. `response` is Apple's: roughly how long it takes to get there, in
+ * seconds. Closed form, so a dropped frame doesn't change the path.
+ */
+export function springAt(axis: SpringAxis, response: number, t: number): { readonly value: number; readonly velocity: number } {
+  const omega = (2 * Math.PI) / response;
+  const c1 = axis.from - axis.to;
+  const c2 = axis.velocity + omega * c1;
+  const decay = Math.exp(-omega * t);
+  return { value: axis.to + (c1 + c2 * t) * decay, velocity: (c2 - omega * (c1 + c2 * t)) * decay };
+}
+
+/** Close enough to rest: half a pixel away and slower than this per second. */
+const REST_DISTANCE = 0.5;
+const REST_SPEED = 20;
+
+/**
+ * Moves every axis on its own spring (X and Y apart, so one fast axis doesn't
+ * drag the other), drawing each frame with `onFrame` until all rest, then
+ * `onDone`. Returns what stops it where it is: a finger catching the motion
+ * starts from what is drawn, never from the target.
+ */
+export function springTo(axes: readonly SpringAxis[], response: number, onFrame: (values: number[]) => void, onDone?: () => void): () => void {
+  const start = performance.now();
+  let stopped = false;
+  let frame = requestAnimationFrame(function tick(now) {
+    const t = Math.max(0, now - start) / 1000;
+    const states = axes.map((axis) => springAt(axis, response, t));
+    const resting = states.every((state, index) => Math.abs(state.value - axes[index]!.to) < REST_DISTANCE && Math.abs(state.velocity) < REST_SPEED);
+    onFrame(resting ? axes.map((axis) => axis.to) : states.map((state) => state.value));
+    // onFrame may have stopped it.
+    if (stopped) return;
+    if (resting) onDone?.();
+    else frame = requestAnimationFrame(tick);
+  });
+  return () => {
+    stopped = true;
+    cancelAnimationFrame(frame);
+  };
+}
