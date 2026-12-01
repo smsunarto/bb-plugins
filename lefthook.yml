@@ -8,7 +8,7 @@ pre-commit:
       glob: "*.{js,jsx,ts,tsx}"
       exclude:
         - ".agents/skills/shadcn/**"
-      run: bun run lint -- {staged_files}
+      run: bun run lint -- --no-error-on-unmatched-pattern {staged_files}
 
     - name: check staged formatting
       glob: "*.{css,html,js,json,jsonc,jsx,md,mdx,toml,ts,tsx,yaml,yml}"
