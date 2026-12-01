@@ -102,6 +102,19 @@ test("a stage that shows an error, or a picture that fails to decode, releases t
   expect(ghost()).toBeNull();
 });
 
+test("a stage replaced before it settles releases the copy, which covers the old stage's place", async () => {
+  const { host, editor, stage, from } = setUp();
+  arrive({ host, src: "blob:picture", from, stage, editor });
+  flights[0]?.land();
+  await frame();
+  expect(ghost()).not.toBeNull();
+  // The editor switches layout while the stage is still loading: a new stage box replaces the old.
+  const replacement = document.createElement("div");
+  stage.replaceWith(replacement);
+  await frame();
+  expect(ghost()).toBeNull();
+});
+
 test("cancelling while the copy waits on the stage removes it at once", async () => {
   const { host, editor, stage, from } = setUp();
   const cancel = arrive({ host, src: "blob:picture", from, stage, editor });

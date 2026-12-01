@@ -80,9 +80,10 @@ function ghost(host: HTMLElement, src: string, at: Rect): HTMLImageElement {
 /**
  * Removes `copy` on the first frame the stage's own picture can paint, or when the stage shows an
  * error instead. The stage is a lazy component, so its `<img>` may not exist yet when the flight
- * lands, however long its load takes: watch `stage` until it settles. A picture that fails to
- * decode also releases the copy. Returns a stop that removes the copy at once, for the editor's
- * cleanup.
+ * lands, however long its load takes: watch the editor until the stage settles. A picture that
+ * fails to decode also releases the copy, and so does the stage leaving the page, as when the
+ * editor switches between its floating and stacked layouts: the copy covers the old stage's place.
+ * Returns a stop that removes the copy at once, for the editor's cleanup.
  */
 function removeOnceShown(copy: HTMLImageElement, stage: Element): () => void {
   const view = copy.ownerDocument.defaultView;
@@ -96,7 +97,7 @@ function removeOnceShown(copy: HTMLImageElement, stage: Element): () => void {
     return stop;
   }
   const settle = (): boolean => {
-    if (stage.querySelector('[role="alert"]')) {
+    if (!stage.isConnected || stage.querySelector('[role="alert"]')) {
       stop();
       return true;
     }
@@ -109,7 +110,8 @@ function removeOnceShown(copy: HTMLImageElement, stage: Element): () => void {
   };
   if (!settle()) {
     observer = new view.MutationObserver(() => void settle());
-    observer.observe(stage, { childList: true, subtree: true });
+    // The copy's host holds the whole editor, so this also sees the stage itself being replaced.
+    observer.observe(copy.parentNode ?? stage, { childList: true, subtree: true });
   }
   return stop;
 }
