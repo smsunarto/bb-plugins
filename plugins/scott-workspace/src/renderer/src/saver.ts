@@ -15,7 +15,7 @@
 // `conflict` when this page hadn't seen the other save yet. So no save, retry, reconnect or reopen writes over an edit
 // made in another window.
 import { useSyncExternalStore } from "react";
-import { noteBases, restoreNote, type NoteDraft } from "../../shared/noteDrafts";
+import { restoreNote, type NoteDraft } from "../../shared/noteDrafts";
 import { errorText, getConn, getModel, onServerReached, refresh, run } from "./data";
 
 export type Field = "title" | "notes";
@@ -171,7 +171,7 @@ export async function keepMine(id: string, field: Field): Promise<void> {
   const d = drafts.get(k),
     now = held(id, field);
   if (!d || now === undefined) return;
-  drafts.set(k, { ...d, conflict: undefined, from: noteBases(d.from, now) });
+  drafts.set(k, { ...d, conflict: undefined, from: addBase(d.from, now) });
   changed(k);
   void send(k);
 }
@@ -179,6 +179,17 @@ export async function keepMine(id: string, field: Field): Promise<void> {
 /** The server refused a save because the field changed elsewhere (EditConflict, refusal code `conflict`). */
 const isConflict = (e: unknown): boolean =>
   typeof e === "object" && e !== null && (e as { code?: unknown }).code === "conflict";
+
+/**
+ * Adds a value the field may have been saved as. The first base, what the field showed when typing began, always stays,
+ * so failed sends while typing on can't push it out and make the task look changed elsewhere; at most four are kept
+ * (validators.ts bounds `from` the same).
+ */
+function addBase(from: readonly string[], value: string): string[] {
+  if (from.includes(value)) return [...from];
+  const [first, ...rest] = from;
+  return first === undefined ? [value] : [first, ...[...rest, value].slice(-3)];
+}
 
 type Decision = "none" | "apply" | "conflict" | "wait";
 
@@ -224,7 +235,7 @@ async function send(k: string): Promise<void> {
   const [id, field] = parse(k);
   const value = d.notes;
   inFlight.add(k);
-  drafts.set(k, { ...d, failed: undefined, from: noteBases(d.from, value) });
+  drafts.set(k, { ...d, failed: undefined, from: addBase(d.from, value) });
   changed(k);
   try {
     await run({ kind: "updateTask", id, patch: { [field]: value }, from: { [field]: d.from } });

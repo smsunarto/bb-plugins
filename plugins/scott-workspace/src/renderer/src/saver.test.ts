@@ -302,3 +302,19 @@ describe("a save from another window while this field is focused", () => {
     });
   });
 });
+
+describe("typing on while saves keep failing", () => {
+  it("sends once the server is back, with no conflict, however many failed sends came first", async () => {
+    holds("", "base");
+    run.mockRejectedValue(new Error("Server unreachable"));
+    for (const text of ["a", "ab", "abc", "abcd", "abcde"]) {
+      saver.edit("t1", "notes", text, "base");
+      await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
+    }
+    run.mockReset().mockResolvedValue({});
+    saver.retry();
+    await settle();
+    expect(sent()).toEqual(["abcde"]);
+    expect(saver.draftOf("t1", "notes")).toBeUndefined();
+  });
+});
