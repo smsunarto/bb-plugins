@@ -21,8 +21,8 @@ export interface Entrance {
   readonly stagger?: boolean;
 }
 
-/** Text and other prose. */
-export const FADE: Entrance = { keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: 700 };
+/** Text and other prose. Entrances stay under 250 ms: UI motion longer than that reads as waiting. */
+export const FADE: Entrance = { keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: 240 };
 
 /** New table rows, grid items and list items. */
 export const RISE: Entrance = {
@@ -30,15 +30,15 @@ export const RISE: Entrance = {
     { opacity: 0, transform: "translateY(6px)" },
     { opacity: 1, transform: "none" },
   ],
-  duration: 420,
+  duration: 240,
   stagger: true,
 };
 
 /** Charts and other drawn data. */
 export const CHART_DRAW_MS = 1800;
 
-const STAGGER_MS = 45;
-/** Items after this many start together, so a long table never trickles in. */
+const STAGGER_MS = 30;
+/** Items after this many start together, so a long table never trickles in (the last lands by 420 ms). */
 const STAGGER_STEPS = 6;
 
 let staggerIndex = 0;
@@ -169,8 +169,11 @@ export const EntranceContext = createContext<{ readonly quietUntil: number; read
  */
 export function useEntrance<T extends Element>(entrance: Entrance): RefObject<T | null> {
   const ref = useRef<T>(null);
-  const { quietUntil, stream } = useContext(EntranceContext);
+  const context = useContext(EntranceContext);
+  // What the element mounted with: a later render must not replay the entrance.
+  const mounted = useRef({ entrance, ...context });
   useLayoutEffect(() => {
+    const { entrance, quietUntil, stream } = mounted.current;
     const element = ref.current;
     if (element === null || reducedMotion() || performance.now() < quietUntil) return;
     const streamed = stream.fadeMs;
@@ -184,7 +187,6 @@ export function useEntrance<T extends Element>(entrance: Entrance): RefObject<T 
           })
         : element.animate(FADE.keyframes, { duration: streamed, easing: EASE_OUT_EXPO, fill: "backwards" });
     return () => animation.cancel();
-    // Mount only: a later render must not replay the entrance.
   }, []);
   return ref;
 }
@@ -259,3 +261,4 @@ export function useSmoothHeight<O extends HTMLElement, I extends HTMLElement>(in
   }, [interactionScope]);
   return { outer, inner };
 }
+

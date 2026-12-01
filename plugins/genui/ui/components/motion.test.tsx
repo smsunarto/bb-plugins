@@ -170,3 +170,11 @@ describe("height changes", () => {
     read.mockRestore();
   });
 });
+
+describe("entrances", () => {
+  it("each stay inside the 250 ms UI budget", async () => {
+    const motion = await load();
+    expect(motion.FADE.duration).toBeLessThanOrEqual(250);
+    expect(motion.RISE.duration).toBeLessThanOrEqual(250);
+  });
+});
