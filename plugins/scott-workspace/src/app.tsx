@@ -93,11 +93,7 @@ function WorkspacePage({ subPath }: PluginNavPanelProps): ReactElement {
     <div data-bb-plugin="scott-workspace" data-density={ui.density} className="ws-page">
       <div className="views">
         {ui.page === "task" ? (
-          conn.ready ? (
-            <Detail />
-          ) : (
-            <section className="view" />
-          )
+          <Detail loading={!conn.ready} />
         ) : (
           <TasksView loading={!conn.ready} />
         )}

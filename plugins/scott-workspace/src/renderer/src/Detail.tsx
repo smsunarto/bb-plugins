@@ -37,6 +37,7 @@ import {
   subtaskStatus,
   toggledSubtask,
 } from "../../shared/tasksModel";
+import { Offline, useLoadState } from "./Connection";
 import { DatePicker } from "./DatePicker";
 import { taskNotesModule } from "./editorModules";
 import type { Editor } from "@tiptap/react";
@@ -558,15 +559,44 @@ export function TaskBody({ t: task }: { t: Task }) {
   );
 }
 
-export function Detail(): ReactElement {
+/** The task page's frame while the first snapshot loads, so a deep link opens on its final layout. */
+function TaskSkeleton() {
+  const t = useT();
+  return (
+    <div className="tp-scroll skel" aria-busy="true" aria-label={t("tasks.loading")}>
+      <div className="tp-wrap">
+        <div className="tp-main">
+          <i style={{ width: "46%", height: 18, margin: "10px 0 24px" }} />
+          {[82, 64, 72].map((w) => (
+            <i key={w} style={{ width: `${w}%`, margin: "0 0 12px" }} />
+          ))}
+        </div>
+        <aside className="tp-side">
+          <i style={{ width: 64, margin: "6px 0 16px" }} />
+          {[72, 56, 48, 80].map((w) => (
+            <i key={w} style={{ width: w, margin: "0 0 22px" }} />
+          ))}
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+/** The task page. `loading` holds its frame until the first snapshot arrives. */
+export function Detail({ loading = false }: { loading?: boolean }): ReactElement {
   const ui = useUI(),
     m = useModel(),
     t = useT();
   const task = m.task(ui.detail);
+  const shown = useLoadState(!loading);
   return (
     <section className="view tp">
       <Crumbs t={task} />
-      {task ? (
+      {shown === "loading" ? (
+        <TaskSkeleton />
+      ) : shown === "offline" ? (
+        <Offline what="tasks" />
+      ) : task ? (
         <TaskBody key={task._id} t={task} />
       ) : (
         <div className="empty-state">

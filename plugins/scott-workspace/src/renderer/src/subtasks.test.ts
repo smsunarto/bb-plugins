@@ -1,6 +1,6 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/renderer/src/subtasks.test.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
-// Unchanged apart from this header and formatting.
+// Changed for bb; PORTING.md says how.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +17,8 @@ vi.mock("./data", () => ({
   run: vi.fn(),
   uploadImage: vi.fn(),
   useModel: vi.fn(),
+  // Workspace: the task page reads the connection for its loading and offline states.
+  useConn: () => ({ ready: true, error: null }),
 }));
 vi.mock("./store", () => ({ setUI: vi.fn(), toast: vi.fn(), useUI: vi.fn() }));
 
