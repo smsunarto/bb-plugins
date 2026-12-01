@@ -8,15 +8,25 @@
  * row stands in for it, drawn the way bb first lists a new thread: starting,
  * with the prompt as its title, on its project's Waiting shelf.
  *
- * A placeholder ends when a thread bb did not list at the send turns up in
- * the same project, as a visible root on the same provider; when the send
- * fails (bb puts the submitted text back in the composer); or a while after
- * the send stopped without bb listing anything.
+ * Each placeholder stands for one thread, and each listed thread ends at most
+ * one placeholder. It ends when:
+ *
+ * - the thread it is bound to is listed. bb opens the new thread once the
+ *   send succeeds, so a thread composer for a thread bb did not list at the
+ *   send binds the oldest placeholder still unbound;
+ * - a thread bb did not list at the send turns up in the same project, as a
+ *   visible root on the same provider, titled with the sent prompt, and no
+ *   other placeholder has claimed it. Another client's new thread has another
+ *   title;
+ * - the send fails (bb puts the submitted draft back in the composer);
+ * - or a while after the send stopped without bb listing anything.
  */
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 
 /** How long after its send stops a placeholder waits for bb's list. */
 export const PENDING_THREAD_TTL_MS = 15_000;
+/** The title of a placeholder sent without a prompt (attachments only). */
+export const UNTITLED_PENDING_THREAD = "New thread";
 
 const PENDING_PREFIX = "gtd-pending:";
 
@@ -27,18 +37,29 @@ export interface PendingNewThread {
   composerKey: string;
   projectId: string;
   providerId: string | null;
-  /** The submitted prompt, as bb titles a new thread until it is named. */
+  /** The submitted prompt, as bb titles a new thread until it is named; may be empty. */
   text: string;
   sentAt: number;
   /** Every thread bb listed at the send, so the new one is the one not among them. */
   listedAtSend: ReadonlySet<string>;
   /** When the composer stopped submitting or left the screen; null while it submits. */
   endedAt: number | null;
+  /** The thread bb opened for this send, once a composer shows it. */
+  threadId: string | null;
 }
+
+/** The placeholders, and the threads that already ended one. */
+export interface PendingThreads {
+  pending: readonly PendingNewThread[];
+  /** Threads that ended a placeholder; none ends a second. Cleared once none wait. */
+  claimed: ReadonlySet<string>;
+}
+
+export const NO_PENDING_THREADS: PendingThreads = { pending: [], claimed: new Set() };
 
 /** What the sidebar keeps of one new-thread composer between renders. */
 export interface ComposerTrack {
-  /** The last non-empty draft: bb clears the draft a render before it reports the send. */
+  /** The draft as last read before a send: what the send submits. */
   text: string;
   projectId: string | null;
   providerId: string | null;
@@ -53,6 +74,8 @@ export interface ComposerReading {
   isSubmitting: boolean;
   projectId: string | null;
   providerId: string | null;
+  /** Uploaded attachments in the draft. */
+  attachmentCount: number;
 }
 
 export type ComposerEvent =
@@ -60,33 +83,38 @@ export type ComposerEvent =
   | { kind: "end"; failed: boolean }
   | null;
 
-/** Folds one reading into a composer's track, naming a send that starts or ends. */
+/**
+ * Folds one reading into a composer's track, naming a send that starts or
+ * ends. A send submits the draft as read just before it, an empty one
+ * included: a send of attachments alone still starts a thread.
+ */
 export function readComposer(
   before: ComposerTrack | undefined,
   reading: ComposerReading,
 ): { track: ComposerTrack; event: ComposerEvent } {
-  const text = reading.text.trim() === "" ? (before?.text ?? "") : reading.text;
+  const wasSubmitting = before?.submitting === true;
   const track: ComposerTrack = {
-    text,
+    text: reading.isSubmitting ? "" : reading.text,
     projectId: reading.projectId,
     providerId: reading.providerId ?? before?.providerId ?? null,
     submitting: reading.isSubmitting,
     sent: before?.sent ?? null,
   };
-  const wasSubmitting = before?.submitting === true;
   if (reading.isSubmitting && !wasSubmitting) {
+    // bb clears the draft as the send starts, so the reading before holds it.
+    const text = before === undefined ? reading.text : before.text;
     track.sent = text;
-    // The prompt belongs to this send; a later send must not reuse it.
-    track.text = "";
     const projectId = track.projectId;
     const event: ComposerEvent =
-      projectId === null || text.trim() === ""
-        ? null
-        : { kind: "send", text, projectId, providerId: track.providerId };
+      projectId === null ? null : { kind: "send", text, projectId, providerId: track.providerId };
     return { track, event };
   }
   if (!reading.isSubmitting && wasSubmitting) {
-    const failed = track.sent !== null && reading.text === track.sent;
+    // bb restores the whole draft when a send fails: the text, or for a send
+    // without one, the attachments.
+    const sent = track.sent;
+    const failed =
+      sent !== null && reading.text === sent && (sent.trim() !== "" || reading.attachmentCount > 0);
     track.sent = null;
     return { track, event: { kind: "end", failed } };
   }
@@ -101,39 +129,91 @@ export function pendingThreadId(composerKey: string, sequence: number): string {
   return `${PENDING_PREFIX}${composerKey}:${sequence}`;
 }
 
-/** The thread bb listed for this send, if it has. */
-export function arrivedThread(
-  pending: PendingNewThread,
-  threads: readonly PluginSidebarThread[],
-): PluginSidebarThread | undefined {
-  return threads.find(
-    (thread) =>
-      !pending.listedAtSend.has(thread.id) &&
-      thread.projectId === pending.projectId &&
-      thread.parentThreadId === null &&
-      !thread.isHidden &&
-      !thread.isArchived &&
-      (pending.providerId === null || thread.providerId === pending.providerId),
+function normalizedTitle(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/**
+ * Whether `title` is the one bb gives a thread started with `text`: the
+ * prompt itself, or its start when bb shortens it.
+ */
+function titledBySend(title: string, text: string): boolean {
+  const sent = normalizedTitle(text);
+  if (sent === "") return false;
+  const shown = normalizedTitle(title)
+    .replace(/(…|\.\.\.)$/, "")
+    .trimEnd();
+  return shown === sent || (shown.length >= 16 && sent.startsWith(shown));
+}
+
+/** Whether `thread` is new since the send, and where the send would put it. */
+function couldBeSend(pending: PendingNewThread, thread: PluginSidebarThread): boolean {
+  return (
+    !pending.listedAtSend.has(thread.id) &&
+    thread.projectId === pending.projectId &&
+    thread.parentThreadId === null &&
+    !thread.isHidden &&
+    !thread.isArchived &&
+    (pending.providerId === null || thread.providerId === pending.providerId)
   );
 }
 
-export function isPendingLive(
+/** The thread that ends this placeholder, among those no other placeholder claimed. */
+function arrivalFor(
   pending: PendingNewThread,
   threads: readonly PluginSidebarThread[],
-  now: number,
-): boolean {
-  if (pending.endedAt !== null && now - pending.endedAt >= PENDING_THREAD_TTL_MS) return false;
-  return arrivedThread(pending, threads) === undefined;
+  listing: ReadonlySet<string>,
+  claimed: ReadonlySet<string>,
+): string | null {
+  if (pending.threadId !== null && listing.has(pending.threadId)) return pending.threadId;
+  const arrived = threads.find(
+    (thread) =>
+      !claimed.has(thread.id) &&
+      couldBeSend(pending, thread) &&
+      titledBySend(thread.displayTitle, pending.text),
+  );
+  return arrived?.id ?? null;
 }
 
-/** The placeholders still waiting; returns `pending` itself when none ended. */
-export function prunePending(
-  pending: readonly PendingNewThread[],
+/**
+ * The placeholders `threads` has not answered yet. Oldest first, each ends on
+ * its own thread, which no later one may take. Returns `state` itself when
+ * none ended.
+ */
+export function reconcilePending(
+  state: PendingThreads,
   threads: readonly PluginSidebarThread[],
   now: number,
-): readonly PendingNewThread[] {
-  const live = pending.filter((entry) => isPendingLive(entry, threads, now));
-  return live.length === pending.length ? pending : live;
+): PendingThreads {
+  if (state.pending.length === 0) {
+    return state.claimed.size === 0 ? state : NO_PENDING_THREADS;
+  }
+  const listing = new Set(threads.map((thread) => thread.id));
+  const claimed = new Set(state.claimed);
+  const pending = state.pending.filter((entry) => {
+    if (entry.endedAt !== null && now - entry.endedAt >= PENDING_THREAD_TTL_MS) return false;
+    const arrived = arrivalFor(entry, threads, listing, claimed);
+    if (arrived === null) return true;
+    claimed.add(arrived);
+    return false;
+  });
+  if (pending.length === state.pending.length) return state;
+  return pending.length === 0 ? NO_PENDING_THREADS : { pending, claimed };
+}
+
+/**
+ * Binds the oldest unbound placeholder to `threadId`, a thread bb opened that
+ * it did not list at that send. Returns `state` itself when none takes it.
+ */
+export function bindPending(state: PendingThreads, threadId: string): PendingThreads {
+  if (state.claimed.has(threadId)) return state;
+  if (state.pending.some((entry) => entry.threadId === threadId)) return state;
+  const index = state.pending.findIndex(
+    (entry) => entry.threadId === null && !entry.listedAtSend.has(threadId),
+  );
+  if (index === -1) return state;
+  const pending = state.pending.map((entry, at) => (at === index ? { ...entry, threadId } : entry));
+  return { ...state, pending };
 }
 
 /** The soonest moment after `now` a placeholder ends on the clock alone, or null. */
@@ -156,7 +236,7 @@ const placeholders = new WeakMap<PendingNewThread, PluginSidebarThread>();
 function placeholderFor(pending: PendingNewThread): PluginSidebarThread {
   const cached = placeholders.get(pending);
   if (cached !== undefined) return cached;
-  const title = pending.text.replace(/\s+/g, " ").trim();
+  const title = pending.text.replace(/\s+/g, " ").trim() || UNTITLED_PENDING_THREAD;
   const thread: PluginSidebarThread = {
     id: pending.id,
     projectId: pending.projectId,
@@ -200,9 +280,9 @@ function placeholderFor(pending: PendingNewThread): PluginSidebarThread {
 /** bb's list with a placeholder for each send it does not list yet. */
 export function drawPendingThreads(
   threads: readonly PluginSidebarThread[],
-  pending: readonly PendingNewThread[],
+  state: PendingThreads,
   now: number,
 ): readonly PluginSidebarThread[] {
-  const live = pending.filter((entry) => isPendingLive(entry, threads, now));
-  return live.length === 0 ? threads : [...threads, ...live.map(placeholderFor)];
+  const { pending } = reconcilePending(state, threads, now);
+  return pending.length === 0 ? threads : [...threads, ...pending.map(placeholderFor)];
 }

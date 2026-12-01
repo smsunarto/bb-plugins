@@ -3278,6 +3278,83 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       return Array.from(slot.container.querySelectorAll("[data-gtd-pending-thread]"));
     }
 
+    it("keeps the placeholder while another client's thread arrives in the project", () => {
+      const host = hostState([thread("a")]);
+      const view = mount(host);
+      view.update({ host: { ...host, composers: [composer("First", false)] } });
+      view.update({ host: { ...host, composers: [composer("", true)] } });
+      assert.equal(pendingRows(view.slot).length, 1);
+      const another = thread("another", { title: "Different prompt" });
+      view.update({
+        host: {
+          ...host,
+          composers: [composer("", true)],
+          sidebar: { ...host.sidebar, threads: [thread("a"), another] },
+        },
+      });
+      assert.equal(pendingRows(view.slot).length, 1);
+    });
+
+    it("ends one placeholder per arriving thread", () => {
+      const host = hostState([thread("a")]);
+      const view = mount(host);
+      const send = () => {
+        view.update({ host: { ...host, composers: [composer("Same prompt", false)] } });
+        view.update({ host: { ...host, composers: [composer("", true)] } });
+        view.update({ host: { ...host, composers: [composer("", false)] } });
+      };
+      send();
+      send();
+      assert.equal(pendingRows(view.slot).length, 2);
+      const first = thread("first", { title: "Same prompt" });
+      const listed = { ...host, sidebar: { ...host.sidebar, threads: [thread("a"), first] } };
+      view.update({ host: listed });
+      assert.equal(pendingRows(view.slot).length, 1);
+      view.update({ host: { ...listed } });
+      assert.equal(pendingRows(view.slot).length, 1);
+    });
+
+    it("ends the placeholder for the thread bb opens, whatever its title", () => {
+      const host = hostState([thread("a")]);
+      const view = mount(host);
+      view.update({ host: { ...host, composers: [composer("Plan the launch", false)] } });
+      view.update({ host: { ...host, composers: [composer("", true)] } });
+      // bb opens the new thread, then lists it under a name of its own.
+      const opened = { key: "thread", scope: { kind: "thread", threadId: "new" }, text: "" };
+      view.update({ host: { ...host, composers: [opened] } });
+      assert.equal(pendingRows(view.slot).length, 1);
+      const listed = thread("new", { title: "Launch plan" });
+      view.update({
+        host: {
+          ...host,
+          composers: [opened],
+          sidebar: { ...host.sidebar, threads: [thread("a"), listed] },
+        },
+      });
+      assert.equal(pendingRows(view.slot).length, 0);
+    });
+
+    it("shows a send of attachments alone, titled as a new thread", () => {
+      const host = hostState([thread("a")]);
+      const view = mount(host);
+      view.update({ host: { ...host, composers: [composer("", false)] } });
+      view.update({ host: { ...host, composers: [composer("", true)] } });
+      const [pending] = pendingRows(view.slot);
+      assert.ok(pending);
+      assert.equal(pending.textContent?.includes("New thread"), true);
+    });
+
+    it("titles a send with the draft it sent, not one erased before it", () => {
+      const host = hostState([thread("a")]);
+      const view = mount(host);
+      view.update({ host: { ...host, composers: [composer("Old idea", false)] } });
+      view.update({ host: { ...host, composers: [composer("", false)] } });
+      view.update({ host: { ...host, composers: [composer("", true)] } });
+      const [pending] = pendingRows(view.slot);
+      assert.ok(pending);
+      assert.equal(pending.textContent?.includes("Old idea"), false);
+    });
+
     it("shows the sent thread at once, inert, until bb's own row replaces it", () => {
       const host = hostState([thread("a")]);
       const view = mount(host);
