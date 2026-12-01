@@ -1196,20 +1196,47 @@
     background-color: var(--sidebar);
   }
 
-  /* The drawer pads its bottom by the home indicator's safe area, so the
-   * Settings list, which has no footer below it, ended in a hard cut above the
-   * home indicator. Run the list to the screen's edge and keep the safe area
-   * as space at its end, where the last row scrolls clear. The thread list
-   * runs under it too, with its footer moved into the rail (below). */
-  .dark [data-sidebar="panel"] [data-testid="settings-sidebar-body"] > [data-sidebar="content"] {
+  /* The drawer pads its bottom by the home indicator's safe area, so a route
+   * sidebar (Settings, Plugins, Skills, a plugin's nav panel), which has no
+   * footer below it, ended in a hard cut above the home indicator. Run its
+   * list to the screen's edge and keep the safe area as space at its end,
+   * where the last row scrolls clear. bb names each route body
+   * `<route>-sidebar-body`; the thread list's own body runs under it too, with
+   * its footer moved into the rail (below), and pads itself. This padding is
+   * the one reservation for the strip: a plugin sidebar that scrolls its own
+   * list (Source Control's) fills the column's content box, which already
+   * ends above it, so --sidebar-list-bottom-inset stays 0 here. */
+  .dark
+    [data-sidebar="panel"]
+    [data-testid="nav-rail-sidebar-body"]
+    [data-testid$="-sidebar-body"]:not([data-testid="app-sidebar-body"])
+    > [data-sidebar="content"] {
+    --sidebar-list-bottom-inset: 0px;
     margin-bottom: calc(-1 * env(safe-area-inset-bottom));
     padding-bottom: env(safe-area-inset-bottom);
   }
 
   /* bb clips the drawer body to its box, 6px wider for the edge shadow; let
-   * the Settings list overhang the bottom. Nothing else reaches past it. */
+   * the route lists overhang the bottom. Nothing else reaches past it. */
   .dark [data-sidebar="panel"] [data-testid="nav-rail-sidebar-body"] {
     clip-path: inset(0 -6px calc(-1 * env(safe-area-inset-bottom)) 0);
+  }
+
+  /* bb pads its content shell by the home indicator's safe area. Its own pages
+   * pull their root into that strip and pad their scroll end, but a plugin
+   * page sits in wrappers that clip it above the strip. On a plugin page
+   * (marked by app/plugin-page-marker.ts) the shell drops its padding and the
+   * page body takes it, publishing the strip's height as
+   * --plugin-page-bottom-inset. A page that pulls its root into that padding
+   * with a matching negative margin runs to the screen's edge and pads its own
+   * scroll end; one that does not still clears the indicator. */
+  .dark [data-app-content-shell][data-monokai-plugin-page] {
+    padding-bottom: 0;
+  }
+
+  .dark [data-monokai-plugin-page] [data-testid="plugin-panel-body"] {
+    --plugin-page-bottom-inset: var(--bb-content-bottom-inset, 0px);
+    padding-bottom: var(--bb-content-bottom-inset, 0px);
   }
 
   /* Phone drawer, Rail navigation: the footer's icons stack in the rail above

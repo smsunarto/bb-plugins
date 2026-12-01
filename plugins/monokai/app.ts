@@ -13,6 +13,7 @@ import { mountDiffHeader } from "./app/diff-header.ts";
 import { mountPanelDepth } from "./app/panel-depth.ts";
 import { mountPanelTabHaptics } from "./app/panel-tab-haptics.ts";
 import { mountPanelTabGlide } from "./app/panel-tab-glide.ts";
+import { mountPluginPageMarker } from "./app/plugin-page-marker.ts";
 
 import { mountTerminalAppearance } from "./app/terminal-appearance.ts";
 import { mountThreadHeaderRows } from "./app/thread-header-rows.ts";
@@ -38,6 +39,9 @@ export default definePluginApp((app) => {
   app.contentScripts.register({ id: "panel-tab-haptics", mount: mountPanelTabHaptics });
   // The tab pager's highlight slides between same-size tabs; see app/panel-tab-glide.ts.
   app.contentScripts.register({ id: "panel-tab-glide", mount: mountPanelTabGlide });
+  // Marks the content shell on a plugin page so the theme can run the page
+  // under the phone home indicator; see app/plugin-page-marker.ts.
+  app.contentScripts.register({ id: "plugin-page-marker", mount: mountPluginPageMarker });
   app.contentScripts.register({
     id: "terminal-appearance",
     mount: mountTerminalAppearance,
