@@ -23,7 +23,12 @@ export type CatalogRouting =
   | { kind: "primary"; projectId?: string };
 
 export type ProviderCatalog =
-  | { status: "loading"; models: readonly CatalogModel[] }
+  | {
+      status: "loading";
+      models: readonly CatalogModel[];
+      /** Another machine's list, shown until this one answers; none of it can be picked. */
+      borrowed?: true;
+    }
   | { status: "ready"; models: readonly CatalogModel[]; fetchedAt: number }
   | {
       status: "error";
@@ -610,10 +615,12 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
     catalogFor: (providerId) => {
       const own = routing ? catalogs.get(catalogKey(routing, providerId)) : undefined;
       if ((own && own.status !== "loading") || lookupFailed) return own ?? LOADING;
-      // Until this machine's list arrives, show the provider's last list, so a composer that
-      // just opened, such as a thread's after the new-thread page sends, keeps its pickers.
-      const models = own?.models.length ? own.models : lastListed.get(providerId);
-      return models ? { status: "loading", models } : LOADING;
+      // Until this machine's list arrives, draw the pickers from the provider's last list, so a
+      // composer that just opened, such as a thread's after the new-thread page sends, keeps
+      // them. That list may be another machine's, so it is only shown: `borrowed` keeps the
+      // pickers from offering its models until this machine answers.
+      const borrowed = lastListed.get(providerId);
+      return borrowed ? { status: "loading", models: borrowed, borrowed: true } : LOADING;
     },
     revision: `${routing ? routingKey(routing) : "pending"}|${providers.map((p) => p.id).join(",")}`,
     loadAll: (options) => {

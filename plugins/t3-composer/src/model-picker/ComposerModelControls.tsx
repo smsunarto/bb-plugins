@@ -14,7 +14,7 @@ import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
-import { findCatalogModel, useModelCatalog, type CatalogModel } from "./catalog";
+import { findCatalogModel, useModelCatalog, type CatalogModel, type ModelCatalog } from "./catalog";
 import { ModelPicker } from "./ModelPicker";
 import { TraitsPicker } from "./TraitsPicker";
 import {
@@ -86,6 +86,12 @@ function HostControl() {
   return useContext(HostControlContext);
 }
 
+/** Drawn from another machine's list until this one answers, so nothing in it can be picked. */
+function isBorrowed(catalog: ModelCatalog, providerId: string | undefined) {
+  const selected = providerId === undefined ? null : catalog.catalogFor(providerId);
+  return selected?.status === "loading" && selected.borrowed === true;
+}
+
 function ModelControls(props: { hasFallback: boolean }) {
   const composer = usePickerComposer();
   const editable = hasEditablePickers(composer);
@@ -100,6 +106,7 @@ function ModelControls(props: { hasFallback: boolean }) {
   const models = providerId ? catalog.catalogFor(providerId).models : [];
   const model = findCatalogModel(models, selection?.model);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
+  const borrowed = isBorrowed(catalog, providerId);
   const keybindings = useKeybindings(ownPickers);
   /** Settles once BB has applied or refused the pick, so the effort slider can let go of it. */
   const apply = (requested: ComposerSelection): Promise<unknown> => {
@@ -123,7 +130,8 @@ function ModelControls(props: { hasFallback: boolean }) {
 
   // BB's own picker handles its cycle shortcuts; where these pickers replace it, they do.
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (!ownPickers || !selection || isImeComposing(event) || event.defaultPrevented) return;
+    if (!ownPickers || borrowed || !selection || isImeComposing(event)) return;
+    if (event.defaultPrevented) return;
     const platform = currentPlatform();
     const command = matchModelShortcut(
       event,
@@ -201,6 +209,7 @@ function ModelControls(props: { hasFallback: boolean }) {
           catalog={catalog}
           providerId={selection.providerId}
           model={selection.model}
+          disabled={borrowed}
           onSelect={(providerId, nextModel) => void apply({ providerId, model: nextModel })}
         />
         <TraitsPicker
@@ -209,6 +218,7 @@ function ModelControls(props: { hasFallback: boolean }) {
           daybreak={traits.daybreak}
           bbPicker={traits.daybreak && !traits.daybreak.fixed ? <HostControl /> : null}
           switchKey={`${composer.key}|${selection.providerId}|${selection.model ?? ""}`}
+          disabled={borrowed}
           onEffortChange={(reasoningLevel) => apply({ reasoningLevel })}
           onSpeedChange={(serviceTier) => void apply({ serviceTier })}
           onError={setError}

@@ -1097,8 +1097,13 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       pickerOptions(OPUS_HIGH, { threads: { get: () => new Promise(() => {}) } }),
     );
     try {
-      expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
+      const model = await slot.findByRole("button", { name: "Opus 5.5" });
       expect(slot.queryByText("Host model picker")).toBeNull();
+      // The list is the new-thread page's machine's, which this thread's may not run, so
+      // neither picker offers it until this machine answers.
+      expect((model as HTMLButtonElement).disabled).toBe(true);
+      const traits = slot.container.querySelector<HTMLButtonElement>("[data-t3-traits-trigger]");
+      expect(traits?.disabled).toBe(true);
     } finally {
       slot.lifecycle.unmount();
     }
