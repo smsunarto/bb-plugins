@@ -219,6 +219,12 @@ export const FILES: Ported[] = [
   s("i18n/locales/en/tasks.ts", "adapted", "yoji's product names removed from the text."),
   s("i18n/locales/en/settings.ts", "adapted", "Only the keys the task views use."),
   s("i18n/locales/en/shell.ts", "adapted", "yoji's product names removed from the text."),
+  {
+    from: "convex/seed.ts",
+    to: "scripts/seed.ts",
+    kind: "adapted",
+    note: "The sample week, loaded through the plugin's RPC; sessions become days. Test instances only.",
+  },
 ];
 
 function header(file: string, from: string, kind: Kind): string {
@@ -269,20 +275,31 @@ const NOTES = [
   "",
   "## Checks",
   "",
-  "- yoji's tests for the model, quick add, sub-tasks, notes, selection, folding and toasts run unchanged.",
+  "- yoji's tests for the model, quick add, sub-tasks, notes, selection, folding and toasts run here; the table marks",
+  "  those adapted to Workspace's names and cuts.",
   "- `.oxlintrc.json` turns off the jsx-a11y interaction rules and the React compiler rules (`refs`, `purity`,",
   "  `set-state-in-effect`, `exhaustive-deps`) for `src/renderer/**`: yoji's views break them by design (rows act on",
-  "  clicks and on the page-wide keyboard map), and rewriting them would change the ported behaviour.",
+  "  clicks and on the page-wide keyboard map), and rewriting them would change the ported behaviour. It also quiets",
+  "  the complexity, effect-dependency, index-key and promise warnings in the ported `src/shared/**`, `src/renderer/**`",
+  "  and `src/server/undo.ts`, which keep yoji's structure.",
   "- `scripts/port-css.ts` regenerates the stylesheets and fails on a raw colour or a universal-bucket selector.",
   "",
 ];
 
 function main(yoji: string): void {
   const root = fileURLToPath(new URL("..", import.meta.url));
+  const stale: string[] = [];
   for (const f of FILES) {
     const target = join(root, f.to);
     // A copy, once made, is edited in place; the stylesheets are scripts/port-css.ts's to write.
-    if (existsSync(target) || f.to.endsWith(".css")) continue;
+    if (f.to.endsWith(".css")) continue;
+    if (existsSync(target)) {
+      // An edited copy must say so: its header has to match the kind the table gives it.
+      // A note may follow on the header's last line.
+      if (!readFileSync(target, "utf8").startsWith(header(f.to, f.from, f.kind).trimEnd()))
+        stale.push(f.to);
+      continue;
+    }
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, header(f.to, f.from, f.kind) + readFileSync(join(yoji, f.from), "utf8"));
   }
@@ -302,6 +319,10 @@ function main(yoji: string): void {
       ...NOTES,
     ].join("\n"),
   );
+  if (stale.length)
+    throw new Error(
+      `headers disagree with the table; fix the header or the kind:\n${stale.join("\n")}`,
+    );
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

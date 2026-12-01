@@ -107,6 +107,7 @@ Every file below comes from [yoji](https://github.com/firecrawl/yoji) at `62f688
 | `src/shared/i18n/locales/en/tasks.ts`           | `src/shared/i18n/locales/en/tasks.ts`           | adapted  | yoji's product names removed from the text.                                                                                                         |
 | `src/shared/i18n/locales/en/settings.ts`        | `src/shared/i18n/locales/en/settings.ts`        | adapted  | Only the keys the task views use.                                                                                                                   |
 | `src/shared/i18n/locales/en/shell.ts`           | `src/shared/i18n/locales/en/shell.ts`           | adapted  | yoji's product names removed from the text.                                                                                                         |
+| `scripts/seed.ts`                               | `convex/seed.ts`                                | adapted  | The sample week, loaded through the plugin's RPC; sessions become days. Test instances only.                                                        |
 
 ## Kinds
 
@@ -142,8 +143,11 @@ optimistically and keeps each write pending until a snapshot at or past its revi
 
 ## Checks
 
-- yoji's tests for the model, quick add, sub-tasks, notes, selection, folding and toasts run unchanged.
+- yoji's tests for the model, quick add, sub-tasks, notes, selection, folding and toasts run here; the table marks
+  those adapted to Workspace's names and cuts.
 - `.oxlintrc.json` turns off the jsx-a11y interaction rules and the React compiler rules (`refs`, `purity`,
   `set-state-in-effect`, `exhaustive-deps`) for `src/renderer/**`: yoji's views break them by design (rows act on
-  clicks and on the page-wide keyboard map), and rewriting them would change the ported behaviour.
+  clicks and on the page-wide keyboard map), and rewriting them would change the ported behaviour. It also quiets
+  the complexity, effect-dependency, index-key and promise warnings in the ported `src/shared/**`, `src/renderer/**`
+  and `src/server/undo.ts`, which keep yoji's structure.
 - `scripts/port-css.ts` regenerates the stylesheets and fails on a raw colour or a universal-bucket selector.

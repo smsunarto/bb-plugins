@@ -1,3 +1,6 @@
+// Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, convex/seed.ts.
+// Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
+// Changed for bb; PORTING.md says how.
 // Loads yoji's sample week (yoji's convex/seed.ts) into a Workspace through its RPC, for side-by-side checks against
 // yoji's own seeded build. Calendar sessions become days, since Workspace has none. Point it at a test instance's
 // bb CLI, never live's:
