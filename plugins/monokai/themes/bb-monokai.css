@@ -2240,10 +2240,16 @@
 
 /* Phone thread header: the agent stream runs under a floating bar. bb keeps
  * the header in flow above the thread window, so the window rises by the row
- * height and its scroll content drops by the same amount. The same spacing
- * applies when bb inserts an empty slot container after the header. A container
- * with visible plugin rows keeps bb's stacked layout. The bar fades from the page
- * ground, which also paints the safe-area strip above it, to clear across a
+ * height and its scroll content drops by the same amount. The rule holds
+ * whether or not bb's header-row slot container sits between them: bb inserts
+ * it late, once the first plugin registers a row, and its contributors' roots
+ * are `display: contents`, so a container of hidden or empty rows is 0px and
+ * its arrival moves nothing. A visible row, such as kitchen-sink's status bar
+ * in a narrow window with a mouse, sits in flow under the header on an opaque
+ * ground, above the window's clearance band, so the stream still starts at
+ * its bottom edge and scrolls under it. The layout needs no script: a marker stamped after mount let the
+ * window drop a row for a frame on every load (BBP-245). The bar fades from the
+ * page ground, which also paints the safe-area strip above it, to clear across a
  * tail that ignores taps. The header's action group floats on a pill, and
  * while a thread is open (app/thread-marker.ts) so does bb's app-wide sidebar
  * toggle, drawn on the header (below); other pages keep bb's plain toggle.
@@ -2280,11 +2286,18 @@
     pointer-events: none;
   }
 
-  .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows][data-monokai-empty-thread-header-rows]) + [data-thread-window] {
+  /* Under the header's fade (z-index 20), over the thread window. */
+  .dark [data-split-pane-id] > header + [data-thread-header-rows] {
+    position: relative;
+    z-index: 19;
+    background: var(--background);
+  }
+
+  .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows]) + [data-thread-window] {
     margin-top: calc(-1 * var(--bb-app-chrome-row-height));
   }
 
-  .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows][data-monokai-empty-thread-header-rows]) + [data-thread-window] .thread-scrollbar {
+  .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows]) + [data-thread-window] .thread-scrollbar {
     scroll-padding-top: calc(var(--bb-app-chrome-row-height) + 1rem);
   }
 
@@ -2292,7 +2305,7 @@
    * the floor's container: bb sizes the floor to that container's full height,
    * so padding there pushed the floor past the end, added a row of scroll
    * below the stream, and lifted the sticky composer at the very bottom. */
-  .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows][data-monokai-empty-thread-header-rows]) + [data-thread-window] .thread-scrollbar > div > [aria-hidden="true"] + div {
+  .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows]) + [data-thread-window] .thread-scrollbar > div > [aria-hidden="true"] + div {
     margin-top: var(--bb-app-chrome-row-height);
   }
 

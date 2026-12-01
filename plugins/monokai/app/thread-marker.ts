@@ -1,8 +1,7 @@
-import { createElement, useLayoutEffect } from "react";
+import { useLayoutEffect } from "react";
 
 import { markPage } from "./home-marker.ts";
 import { usePanelOpensToNewTab } from "./panel-new-tab.ts";
-import { registerThreadHeaderMarker } from "./thread-header-rows.ts";
 
 // bb mounts one header row per thread pane. The theme floats the phone sidebar
 // toggle while at least one pane is mounted.
@@ -16,5 +15,5 @@ const THREAD_ATTRIBUTE = "data-monokai-thread";
 export function ThreadMarker() {
   useLayoutEffect(() => markPage(document.documentElement, THREAD_ATTRIBUTE), []);
   usePanelOpensToNewTab();
-  return createElement("span", { hidden: true, ref: registerThreadHeaderMarker });
+  return null;
 }
