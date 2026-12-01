@@ -142,6 +142,40 @@ interface LoadOptions {
   revalidate?: boolean;
 }
 
+/** The read under way may have started before the change asked about: read again after it. */
+function queueRerun(key: string, options: LoadOptions) {
+  if (!options.force && !options.revalidate) return;
+  const queued = rerun.get(key);
+  rerun.set(key, {
+    force: Boolean(queued?.force || options.force),
+    retryErrors: Boolean(queued?.retryErrors || options.retryErrors),
+    revalidate: Boolean(queued?.revalidate || options.revalidate),
+  });
+}
+
+/** Whether what is cached answers a plain read: one under way, a kept failure, or fresh models. */
+function cacheAnswers(cached: ProviderCatalog, options: LoadOptions) {
+  if (options.force || options.revalidate) return false;
+  switch (cached.status) {
+    case "loading":
+      return true;
+    case "error":
+      return !options.retryErrors;
+    case "ready":
+      return Date.now() - cached.fetchedAt < STALE_AFTER_MS;
+  }
+}
+
+/** The re-read that was to confirm a refusal's clamp failed: take the clamp back. */
+function undoClamp(key: string) {
+  const before = clamps.get(key);
+  const info = permissions.get(key);
+  if (!before || !info || rerun.has(key)) return;
+  clamps.delete(key);
+  permissions.set(key, { ...info, ceiling: before });
+  notify();
+}
+
 function load(
   sdk: PluginBrowserBbSdk,
   routing: CatalogRouting,
@@ -149,18 +183,7 @@ function load(
   options: LoadOptions = {},
 ) {
   const key = catalogKey(routing, providerId);
-  if (inFlight.has(key)) {
-    // The read under way may have started before the change asked about: read again after it.
-    if (options.force || options.revalidate) {
-      const queued = rerun.get(key);
-      rerun.set(key, {
-        force: Boolean(queued?.force || options.force),
-        retryErrors: Boolean(queued?.retryErrors || options.retryErrors),
-        revalidate: Boolean(queued?.revalidate || options.revalidate),
-      });
-    }
-    return;
-  }
+  if (inFlight.has(key)) return queueRerun(key, options);
   const cached = catalogs.get(key);
   // A re-read behind a list already shown: whatever goes wrong, the list stays as it is.
   const background = Boolean(
@@ -169,11 +192,7 @@ function load(
   // A stale model list is due a full read anyway, which reads the limit too.
   const staleModels = cached?.status === "ready" && Date.now() - cached.fetchedAt >= STALE_AFTER_MS;
   const permissionsOnly = background && !staleModels;
-  if (!options.force && !options.revalidate && cached) {
-    if (cached.status === "loading") return;
-    if (cached.status === "error" && !options.retryErrors) return;
-    if (cached.status === "ready" && Date.now() - cached.fetchedAt < STALE_AFTER_MS) return;
-  }
+  if (cached && cacheAnswers(cached, options)) return;
   inFlight.add(key);
   // A refresh keeps the models already shown; only a cold miss shows loading.
   if (!cached) publish(key, LOADING);
@@ -221,18 +240,8 @@ function load(
       return publish(key, { status: "ready", models: result.models, fetchedAt: Date.now() });
     })
     .catch((error: unknown) => {
-      if (!background) {
-        failed(error instanceof Error ? error.message : "Could not load models.");
-        return;
-      }
-      // The re-read that was to confirm a refusal's clamp failed: take the clamp back.
-      const before = clamps.get(key);
-      const info = permissions.get(key);
-      if (before && info && !rerun.has(key)) {
-        clamps.delete(key);
-        permissions.set(key, { ...info, ceiling: before });
-        notify();
-      }
+      if (background) return undoClamp(key);
+      failed(error instanceof Error ? error.message : "Could not load models.");
     })
     .finally(() => {
       inFlight.delete(key);
