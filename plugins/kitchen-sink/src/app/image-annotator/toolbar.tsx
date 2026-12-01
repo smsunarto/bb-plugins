@@ -258,7 +258,8 @@ function Swatches({
             onClick={onTap && (() => onTap(id))}
             onKeyDown={onKeyDown}
             aria-label={COLOR_LABEL[id]}
-            className="peer sr-only"
+            // Invisible, over the whole swatch: the input itself is the 44px target.
+            className="peer absolute inset-0 m-0 cursor-pointer appearance-none rounded-full opacity-0"
           />
           <span
             aria-hidden
