@@ -134,7 +134,7 @@ export function EffortSlider(props: {
           data-dragging={dragIndex !== null ? "" : undefined}
           {...drag.handlers}
           onKeyDown={onKeyDown}
-          className="relative cursor-pointer touch-none select-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          className="@container relative cursor-pointer touch-none select-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           style={{ height: size.thumb } satisfies CSSProperties}
         >
           <EffortTrack options={options} size={size} shown={drag.shown} tracking={drag.tracking} />
@@ -147,9 +147,10 @@ export function EffortSlider(props: {
 type SliderSize = typeof SHEET;
 
 /**
- * The groove, fill, stop dots and thumb. Fill and thumb are full-track layers moved along
- * the stops' span by transform, so a drag repaints on the compositor rather than laying
- * out each frame.
+ * The groove, fill, stop dots and thumb. Fill and thumb move along the stops' span by
+ * transform, so a drag repaints on the compositor rather than laying out each frame. The
+ * thumb measures the span in the track's container units, so nothing wider than the track
+ * moves and no layer reaches past it into a scrolling sheet's overflow.
  */
 function EffortTrack(props: {
   options: readonly TraitOption[];
@@ -162,10 +163,16 @@ function EffortTrack(props: {
   const { options, size, shown } = props;
   const radius = size.thumb / 2;
   const last = options.length - 1;
-  const along = (at: number) => `translateX(calc((100% - ${2 * radius}px) * ${at - 1}))`;
-  const motion = props.tracking
+  // The fill is a full-width layer inside the groove's clip, so % is the track's width.
+  const fillAt = (at: number) => `translateX(calc((100% - ${2 * radius}px) * ${at - 1}))`;
+  // The thumb moves by `translate`, not `transform`: its press scale would multiply a
+  // transform's offset and run the thumb ahead of the finger.
+  const thumbAt = (at: number) => `calc((100cqw - ${2 * radius}px) * ${at} - 50%) -50%`;
+  const fillMotion = props.tracking
     ? "transition-none"
     : "transition-transform duration-150 ease-out motion-reduce:transition-none";
+  // The thumb's press scale always eases; its place does only when the finger lets go.
+  const thumbMotion = props.tracking ? "transition-[scale]" : "transition-[translate,scale]";
   // A dot the fill has reached sits on the fill.
   const reached = (stop: number) => shown !== null && stopFraction(stop, last) <= shown + 1e-6;
 
@@ -184,8 +191,8 @@ function EffortTrack(props: {
         >
           <div
             data-t3-effort-fill=""
-            className={cn("size-full rounded-full bg-foreground", motion)}
-            style={{ transform: along(shown) }}
+            className={cn("size-full rounded-full bg-foreground", fillMotion)}
+            style={{ transform: fillAt(shown) }}
           />
         </div>
       )}
@@ -204,17 +211,20 @@ function EffortTrack(props: {
         />
       ))}
       {shown === null ? null : (
-        <div
+        <span
+          data-t3-effort-thumb=""
           aria-hidden
-          className={cn("pointer-events-none absolute inset-0", motion)}
-          style={{ transform: along(shown + 1) }}
-        >
-          <span
-            data-t3-effort-thumb=""
-            className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground shadow-md ring-1 ring-black/5 transition-[scale] duration-150 ease-out motion-reduce:transition-none in-data-dragging:scale-110"
-            style={{ left: radius, width: size.knob, height: size.knob }}
-          />
-        </div>
+          className={cn(
+            "pointer-events-none absolute top-1/2 rounded-full bg-foreground shadow-md ring-1 ring-black/5 duration-150 ease-out motion-reduce:transition-none in-data-dragging:scale-110",
+            thumbMotion,
+          )}
+          style={{
+            left: radius,
+            width: size.knob,
+            height: size.knob,
+            translate: thumbAt(shown),
+          }}
+        />
       )}
     </>
   );
@@ -285,13 +295,16 @@ function useThumbDrag(args: {
       tracking: false,
       at: 0,
     };
-    // A press on the thumb keeps the finger where it took hold and follows it at once; a
-    // press on the track glides the thumb to the finger.
-    if (shown !== null) {
-      const thumbX = rect.left + radius + state.span * shown;
+    // A press on the thumb takes hold of it where it is on screen, mid-settle included, and
+    // holds it there under the finger; a press on the track glides the thumb to the finger.
+    const thumb = event.currentTarget.querySelector("[data-t3-effort-thumb]");
+    if (thumb) {
+      const box = thumb.getBoundingClientRect();
+      const thumbX = box.left + box.width / 2;
       if (Math.abs(event.clientX - thumbX) <= size.knob / 2) {
         state.grab = event.clientX - thumbX;
         state.tracking = true;
+        setTracking(true);
       }
     }
     drag.current = state;
@@ -311,7 +324,10 @@ function useThumbDrag(args: {
   const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
     const state = drag.current;
     if (state?.pointer !== event.pointerId) return;
-    const at = state.tracking ? fractionAt(state, event.clientX, radius) : state.at;
+    // A flick from the track can end before any move passed the slop: past it, the
+    // release point decides.
+    const moved = state.tracking || Math.abs(event.clientX - state.startX) >= TRACK_SLOP;
+    const at = moved ? fractionAt(state, event.clientX, radius) : state.at;
     end();
     // The thumb settles from where the finger left it to the nearest stop.
     args.onRelease(nearest(at));

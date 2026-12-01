@@ -23,19 +23,39 @@ function mount(current = "low") {
   const slider = screen.getByRole("slider", { name: "Effort" });
   slider.getBoundingClientRect = () => new DOMRect(TRACK.left, 0, TRACK.width, 32);
   slider.setPointerCapture = () => {};
-  const thumbLayer = () =>
-    slider.querySelector<HTMLElement>("[data-t3-effort-thumb]")!.parentElement!;
+  const thumb = () => slider.querySelector<HTMLElement>("[data-t3-effort-thumb]")!;
+  // With no transition running, the thumb shows where its transform puts it.
+  const settled = () => 16 + 200 * along(thumb());
+  let visibleCentre: () => number = settled;
+  thumb().getBoundingClientRect = () => new DOMRect(visibleCentre() - 16, 0, 32, 32);
+  /** Report the thumb mid-transition, at `x`, until the next call. */
+  const showThumbAt = (x: number | null) => {
+    visibleCentre = x === null ? settled : () => x;
+  };
   const fill = () => slider.querySelector<HTMLElement>("[data-t3-effort-fill]")!;
-  return { slider, onChange, thumbLayer, fill };
+  return { slider, onChange, thumb, fill, showThumbAt };
 }
 
-/** Where a layer sits along the stops' span, read back from its transform. */
-function along(layer: HTMLElement) {
-  const match = /^translateX\(calc\(\(100% - 32px\) \* (-?[\d.e-]+)\)\)$/.exec(
-    layer.style.transform,
-  );
-  if (!match) throw new Error(`unexpected transform ${layer.style.transform}`);
+/** Where the thumb (by its translate) or fill (by its transform) sits along the stops' span. */
+function along(element: HTMLElement) {
+  const value = element.hasAttribute("data-t3-effort-thumb")
+    ? element.style.getPropertyValue("translate") ||
+      (element.style as { translate?: string }).translate
+    : element.style.transform;
+  const match =
+    /^calc\(\(100cqw - 32px\) \* (-?[\d.e-]+) - 50%\) -50%$/.exec(value ?? "") ??
+    /^translateX\(calc\(\(100% - 32px\) \* (-?[\d.e-]+)\)\)$/.exec(value ?? "");
+  if (!match) throw new Error(`unexpected position ${value}`);
   return Number(match[1]);
+}
+
+/** Whether the element carries `token` as a class of its own, not as part of another. */
+const hasClass = (element: HTMLElement, token: string) => element.classList.contains(token);
+/** Whether the thumb eases to its place; while the finger holds it, only its scale eases. */
+function glides(thumb: HTMLElement) {
+  const eases = hasClass(thumb, "transition-[translate,scale]");
+  expect(eases || hasClass(thumb, "transition-[scale]")).toBe(true);
+  return eases;
 }
 const pointer = (clientX: number) => ({ button: 0, pointerId: 1, clientX });
 
@@ -44,17 +64,18 @@ afterEach(cleanup);
 
 describe("EffortSlider drag", () => {
   it("follows the finger between stops, keeping where it took hold of the thumb", () => {
-    const { slider, thumbLayer, fill, onChange } = mount("low");
+    const { slider, thumb, fill, onChange } = mount("low");
     // The thumb's centre is at 16; the finger takes hold 4px right of it.
     fireEvent.pointerDown(slider, pointer(20));
-    expect(along(thumbLayer())).toBeCloseTo(0);
+    expect(along(thumb())).toBeCloseTo(0);
     expect(slider.hasAttribute("data-dragging")).toBe(true);
 
     fireEvent.pointerMove(slider, pointer(52));
     // (52 - 4 - 16) / 200 = 0.16: between Low and Medium, nearer Medium.
-    expect(along(thumbLayer())).toBeCloseTo(0.16);
+    expect(along(thumb())).toBeCloseTo(0.16);
     expect(along(fill())).toBeCloseTo(0.16 - 1);
-    expect(thumbLayer().className).toContain("transition-none");
+    expect(hasClass(fill(), "transition-none")).toBe(true);
+    expect(glides(thumb())).toBe(false);
     expect(slider.getAttribute("aria-valuenow")).toBe("1");
     expect(slider.getAttribute("aria-valuetext")).toBe("medium");
     expect(haptic).toHaveBeenCalledTimes(1);
@@ -66,14 +87,14 @@ describe("EffortSlider drag", () => {
   });
 
   it("settles to the nearest stop on release, with the transition back on", () => {
-    const { slider, thumbLayer, onChange } = mount("low");
+    const { slider, thumb, onChange } = mount("low");
     fireEvent.pointerDown(slider, pointer(16));
     fireEvent.pointerMove(slider, pointer(100));
     fireEvent.pointerUp(slider, pointer(100));
     expect(onChange).toHaveBeenCalledWith("high");
     // (100 - 16) / 200 = 0.42 rounds to High at 0.5.
-    expect(along(thumbLayer())).toBeCloseTo(0.5);
-    expect(thumbLayer().className).toContain("transition-transform");
+    expect(along(thumb())).toBeCloseTo(0.5);
+    expect(glides(thumb())).toBe(true);
     expect(slider.hasAttribute("data-dragging")).toBe(false);
   });
 
@@ -88,43 +109,81 @@ describe("EffortSlider drag", () => {
   });
 
   it("follows a press on the thumb from the first pixel", () => {
-    const { slider, thumbLayer } = mount("low");
+    const { slider, thumb } = mount("low");
     fireEvent.pointerDown(slider, pointer(16));
     fireEvent.pointerMove(slider, pointer(17));
-    expect(thumbLayer().className).toContain("transition-none");
-    expect(along(thumbLayer())).toBeCloseTo(1 / 200);
+    expect(glides(thumb())).toBe(false);
+    expect(along(thumb())).toBeCloseTo(1 / 200);
+  });
+
+  it("settles a fast flick from the track where it is released, though no move passed the slop", () => {
+    const { slider, onChange } = mount("low");
+    // Pressed on the track over Medium, nudged 1px, released over Max.
+    fireEvent.pointerDown(slider, pointer(66));
+    fireEvent.pointerMove(slider, pointer(67));
+    fireEvent.pointerUp(slider, pointer(216));
+    expect(onChange).toHaveBeenCalledWith("max");
+  });
+
+  it("takes hold of a settling thumb where it is on screen and holds it there", () => {
+    const { slider, thumb, showThumbAt } = mount("low");
+    // Released past the midpoint, the thumb settles to Medium (66); it is still at 50.
+    fireEvent.pointerDown(slider, pointer(16));
+    fireEvent.pointerMove(slider, pointer(42));
+    fireEvent.pointerUp(slider, pointer(42));
+    expect(along(thumb())).toBeCloseTo(0.25);
+    showThumbAt(50);
+
+    // Grabbed 5px left of its visible centre: it freezes where it is, with no transition.
+    fireEvent.pointerDown(slider, pointer(45));
+    showThumbAt(null);
+    expect(along(thumb())).toBeCloseTo((50 - 16) / 200);
+    expect(glides(thumb())).toBe(false);
+
+    // Reversing keeps the finger 5px left of the centre.
+    fireEvent.pointerMove(slider, pointer(43));
+    expect(16 + 200 * along(thumb())).toBeCloseTo(48);
+  });
+
+  it("moves the thumb by itself in track units, with no wider layer that could overflow", () => {
+    const { slider, thumb } = mount("max");
+    expect(hasClass(slider, "@container")).toBe(true);
+    expect(thumb().parentElement).toBe(slider);
+    expect(along(thumb())).toBeCloseTo(1);
+    // Its offset is a translate, so the press scale cannot multiply it.
+    expect(thumb().style.transform).toBe("");
   });
 
   it("glides to a tapped stop rather than jumping", () => {
-    const { slider, thumbLayer, onChange } = mount("low");
+    const { slider, thumb, onChange } = mount("low");
     fireEvent.pointerDown(slider, pointer(166));
-    expect(along(thumbLayer())).toBeCloseTo(0.75);
-    expect(thumbLayer().className).toContain("transition-transform");
+    expect(along(thumb())).toBeCloseTo(0.75);
+    expect(glides(thumb())).toBe(true);
     // A press's jitter keeps the glide.
     fireEvent.pointerMove(slider, pointer(167));
-    expect(thumbLayer().className).toContain("transition-transform");
+    expect(glides(thumb())).toBe(true);
     fireEvent.pointerUp(slider, pointer(167));
     expect(onChange).toHaveBeenCalledWith("xhigh");
   });
 
   it("stops at the track's ends", () => {
-    const { slider, thumbLayer, onChange } = mount("medium");
+    const { slider, thumb, onChange } = mount("medium");
     fireEvent.pointerDown(slider, pointer(66));
     fireEvent.pointerMove(slider, pointer(900));
-    expect(along(thumbLayer())).toBeCloseTo(1);
+    expect(along(thumb())).toBeCloseTo(1);
     fireEvent.pointerMove(slider, pointer(-300));
-    expect(along(thumbLayer())).toBeCloseTo(0);
+    expect(along(thumb())).toBeCloseTo(0);
     fireEvent.pointerUp(slider, pointer(-300));
     expect(onChange).toHaveBeenCalledWith("low");
   });
 
   it("returns to the applied stop when the drag is cancelled", () => {
-    const { slider, thumbLayer, onChange } = mount("medium");
+    const { slider, thumb, onChange } = mount("medium");
     fireEvent.pointerDown(slider, pointer(66));
     fireEvent.pointerMove(slider, pointer(200));
     fireEvent.pointerCancel(slider, pointer(200));
     expect(onChange).not.toHaveBeenCalled();
-    expect(along(thumbLayer())).toBeCloseTo(0.25);
-    expect(thumbLayer().className).toContain("transition-transform");
+    expect(along(thumb())).toBeCloseTo(0.25);
+    expect(glides(thumb())).toBe(true);
   });
 });
