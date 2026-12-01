@@ -11,7 +11,8 @@ import { Placeholder } from "@tiptap/extension-placeholder";
 import { TaskList } from "@tiptap/extension-task-list";
 import { TaskItem } from "@tiptap/extension-task-item";
 import { notesDocument, storedNotes } from "../../shared/documentContent";
-import { run } from "./data";
+import { SaveState } from "./SaveState";
+import { draftOf, edit, flush, reopen, useDraft } from "./saver";
 import { useT } from "../../shared/i18n/react";
 import "./Prose.css";
 
@@ -26,17 +27,11 @@ export const Notes = memo(function Notes({
   editorRef: { current: Editor | null };
 }): ReactElement {
   const t = useT();
-  const saved = useRef(notes),
-    queued = useRef<string | null>(null),
-    timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const flush = useCallback(() => {
-    clearTimeout(timer.current);
-    const value = queued.current;
-    queued.current = null;
-    if (value === null || value === saved.current) return;
-    saved.current = value;
-    void run({ kind: "updateTask", id, patch: { notes: value } }).catch(() => undefined);
-  }, [id]);
+  // The saver keeps what was typed until the server confirms it; `shown` is the description the editor holds.
+  const hasDraft = useDraft(id, "notes", (d) => d !== undefined);
+  const shown = useRef(draftOf(id, "notes")?.notes ?? notes),
+    current = useRef(notes);
+  current.current = notes;
   const editor = useEditor(
     {
       extensions: [
@@ -45,7 +40,7 @@ export const Notes = memo(function Notes({
         TaskItem.configure({ nested: true }),
         Placeholder.configure({ placeholder: t("tasks.detail.descriptionHint") }),
       ],
-      content: notesDocument(notes),
+      content: notesDocument(shown.current),
       editorProps: {
         attributes: {
           class: "docs-prose tp-notes",
@@ -56,11 +51,10 @@ export const Notes = memo(function Notes({
         },
       },
       onUpdate: ({ editor: e }) => {
-        queued.current = storedNotes(e.getJSON());
-        clearTimeout(timer.current);
-        timer.current = setTimeout(flush, 400);
+        shown.current = storedNotes(e.getJSON());
+        edit(id, "notes", shown.current, current.current);
       },
-      onBlur: () => flush(),
+      onBlur: () => flush(id, "notes"),
     },
     [id],
   );
@@ -70,18 +64,32 @@ export const Notes = memo(function Notes({
       if (editorRef.current === editor) editorRef.current = null;
     };
   }, [editor, editorRef]);
-  // Leaving the task (or the page) saves what the debounce still holds.
-  useEffect(() => flush, [flush]);
+  // Leaving the task (or the page) sends what's still waiting for a pause; a draft left from before is sent, dropped or
+  // asked about.
   useEffect(() => {
-    if (!editor || editor.isFocused || queued.current !== null || notes === saved.current) return;
-    saved.current = notes;
-    editor.commands.setContent(notesDocument(notes), { emitUpdate: false });
-  }, [editor, notes]);
+    reopen(id, "notes", current.current);
+    return () => flush(id, "notes");
+  }, [id]);
+  // A description changed elsewhere shows here, unless this page holds a draft of its own.
+  const show = useCallback(() => {
+    if (!editor || shown.current === current.current) return;
+    shown.current = current.current;
+    editor.commands.setContent(notesDocument(current.current), { emitUpdate: false });
+  }, [editor]);
+  useEffect(() => {
+    if (editor && !editor.isFocused && !hasDraft) show();
+  }, [editor, notes, hasDraft, show]);
+  const state = <SaveState id={id} field="notes" current={notes} onTheirs={show} />;
   if (!editor)
     return (
       <div className="docs-prose tp-notes" aria-label={t("tasks.detail.description")}>
         <p className="is-editor-empty" data-placeholder={t("tasks.detail.descriptionHint")} />
       </div>
     );
-  return <EditorContent editor={editor} />;
+  return (
+    <>
+      <EditorContent editor={editor} />
+      {state}
+    </>
+  );
 });

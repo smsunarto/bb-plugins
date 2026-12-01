@@ -81,7 +81,9 @@ const TOKENS = `
  * list rows drop the priority and id columns and the tag chips so titles keep their room.
  */
 const PAGE = `${ROOT}.ws-page{position:relative;height:100%;min-height:0;display:flex;flex-direction:column}
-${ROOT} .views{flex:1;min-height:0;container:ws/inline-size}`;
+${ROOT} .views{flex:1;min-height:0;container:ws/inline-size}
+${ROOT} .save-state{display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--spacing) * 2);margin-top:calc(var(--spacing) * 2);color:var(--red);font-size:var(--text-sm)}
+${ROOT} .save-state .save-msg{flex:1 1 16rem;min-width:0}`;
 
 /**
  * Below 600px, and on touch, where yoji never ran: last in the sheet, so it overrides the rules it narrows. Modals and

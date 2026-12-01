@@ -113,7 +113,7 @@ export const FILES: Ported[] = [
   r(
     "TaskNotes.tsx",
     "adapted",
-    "Tiptap 3 editor without yoji's slash menu, uploads and task mentions (Docs phase).",
+    "Tiptap 3 editor without yoji's slash menu, uploads and task mentions (Docs phase). Saves through saver.ts, which keeps the draft until the server confirms it.",
   ),
   r(
     "subtasks.css",

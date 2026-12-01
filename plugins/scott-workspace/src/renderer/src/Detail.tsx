@@ -26,7 +26,7 @@ import {
   subtaskStatusMenu,
   type PickKind,
 } from "./actions";
-import { act, run, useModel } from "./data";
+import { act, useModel } from "./data";
 import { openExternal } from "./integrationsData";
 import { Dot, I, OwnerFace, PrioIcon, ProgressRing, ProjectIcon, StatusIcon } from "./icons";
 import { setUI, useUI, type MenuSpec } from "./store";
@@ -40,6 +40,8 @@ import {
 import { Offline, useLoadState } from "./Connection";
 import { DatePicker } from "./DatePicker";
 import { taskNotesModule } from "./editorModules";
+import { SaveState } from "./SaveState";
+import { edit, flush as flushDraft, reopen, useDraft } from "./saver";
 import type { Editor } from "@tiptap/react";
 import "./subtasks.css";
 import "./TaskPage.css";
@@ -163,30 +165,43 @@ function Crumbs({ t: task }: { t?: Task }) {
 /** The title field. Typing redraws only the field; the page redraws when the saved title reaches the snapshot. */
 function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null> }) {
   const t = useT();
-  const [title, setTitle, titleRef] = useLiveText(task._id, task.title);
+  const id = task._id;
+  // The saver keeps what was typed until the server confirms it, so a failed save leaves the text and says so.
+  const typed = useDraft(id, "title", (d) => d?.notes);
+  const [title, setTitle, titleRef] = useLiveText(id, typed ?? task.title);
+  const current = useRef(task.title);
+  current.current = task.title;
+  useEffect(() => {
+    reopen(id, "title", current.current);
+    return () => flushDraft(id, "title");
+  }, [id]);
   useLayoutEffect(() => {
     autosize(titleRef.current);
   }, [title]);
   return (
-    <textarea
-      ref={titleRef}
-      className="tp-title"
-      aria-label={t("tasks.taskTitle")}
-      rows={1}
-      spellCheck={false}
-      value={title}
-      onChange={(e) => {
-        const v = e.target.value.replace(/\n/g, " ");
-        setTitle(v);
-        void run({ kind: "updateTask", id: task._id, patch: { title: v } }).catch(() => undefined);
-      }}
-      onKeyDown={(e) => {
-        if (e.key !== "Enter") return;
-        e.preventDefault();
-        if (notes.current) notes.current.commands.focus("start");
-        else e.currentTarget.blur();
-      }}
-    />
+    <>
+      <textarea
+        ref={titleRef}
+        className="tp-title"
+        aria-label={t("tasks.taskTitle")}
+        rows={1}
+        spellCheck={false}
+        value={title}
+        onChange={(e) => {
+          const v = e.target.value.replace(/\n/g, " ");
+          setTitle(v);
+          edit(id, "title", v, task.title);
+        }}
+        onBlur={() => flushDraft(id, "title")}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          if (notes.current) notes.current.commands.focus("start");
+          else e.currentTarget.blur();
+        }}
+      />
+      <SaveState id={id} field="title" current={task.title} onTheirs={() => setTitle(task.title)} />
+    </>
   );
 }
 

@@ -93,6 +93,19 @@
   min-height: 0;
   container: ws/inline-size;
 }
+[data-bb-plugin="scott-workspace"] .save-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--spacing) * 2);
+  margin-top: calc(var(--spacing) * 2);
+  color: var(--red);
+  font-size: var(--text-sm);
+}
+[data-bb-plugin="scott-workspace"] .save-state .save-msg {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
 /* until the theme is known, the window's own background shows through, so light never flashes dark */
 [data-bb-plugin="scott-workspace"][data-density="compact"] {
   --row-h: 33px;
