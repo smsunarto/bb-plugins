@@ -162,6 +162,8 @@ ${ROOT} .vh .btn,${ROOT} .vh .seg button,${ROOT} .hchip{min-height:44px;min-widt
 ${ROOT} .row .subc{min-height:44px;border-color:transparent}
 ${ROOT} .row .pk{width:44px}
 ${ROOT} .subck{width:44px;height:44px}
+/* No hover on touch: the row's Add subtask shows, at a full-size target, like the group headers' Add. */
+${ROOT} .row .sub-add{opacity:1;width:44px;height:44px}
 ${ROOT} .tp-head .crumb,${ROOT} .tp-prop,${ROOT} .tp-ib,${ROOT} .subtask-plus{min-height:44px;min-width:44px}
 ${ROOT} .tp-check{width:44px;height:44px}
 ${ROOT} .tp-title,${ROOT} .subtasks .subtask-field,${ROOT} .subtasks .subtask-add{min-height:44px}

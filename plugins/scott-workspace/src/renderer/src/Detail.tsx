@@ -187,8 +187,9 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
         value={title}
         onChange={(e) => {
           const v = e.target.value.replace(/\n/g, " ");
+          // `title` is what the field showed before this change: typed over even if another window saved since.
+          edit(id, "title", v, title);
           setTitle(v);
-          edit(id, "title", v, task.title);
         }}
         onBlur={() => flushDraft(id, "title")}
         onKeyDown={(e) => {

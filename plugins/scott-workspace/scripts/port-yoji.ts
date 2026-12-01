@@ -77,7 +77,11 @@ export const FILES: Ported[] = [
   r("layers/QuickAdd.test.ts", "verbatim"),
   r("layers/submenuIntent.test.ts", "verbatim"),
   r("layers/Submenu.test.ts", "adapted", "Without the Inbox context-menu cases."),
-  r("Detail.tsx", "adapted", "Task page without the session, owner and chat strip pieces."),
+  r(
+    "Detail.tsx",
+    "adapted",
+    "Task page without the session, owner and chat strip pieces; the title saves through saver.ts with the text it showed.",
+  ),
   r("Peek.tsx"),
   r("TitleText.tsx", "adapted", "Plain links; yoji's integrations link handling cut."),
   r("icons.tsx", "adapted", "yoji's logo, brand marks and project glyph set removed."),
@@ -121,7 +125,7 @@ export const FILES: Ported[] = [
   r(
     "TaskNotes.tsx",
     "adapted",
-    "Tiptap 3 editor without yoji's slash menu, uploads and task mentions (Docs phase). Saves through saver.ts, which keeps the draft until the server confirms it.",
+    "Tiptap 3 editor without yoji's slash menu, uploads and task mentions (Docs phase). Saves through saver.ts, which keeps the draft until the server confirms it and refuses to save over text the editor didn't show.",
   ),
   r(
     "subtasks.css",
@@ -160,7 +164,7 @@ export const FILES: Ported[] = [
     from: "src/renderer/src/layers/Settings.tsx",
     to: "src/renderer/src/layers/Tags.tsx",
     kind: "adapted",
-    note: "Only the Tags section, as a sheet over the Tasks view; delete counts tasks only (no sessions); the colour picker draws beside the sheet.",
+    note: "Only the Tags section, as a sheet over the Tasks view; delete counts tasks only (no sessions); the colour picker draws beside the sheet; a tag dropped on itself stays.",
   },
   {
     from: "src/renderer/src/layers/Settings.css",
@@ -173,23 +177,35 @@ export const FILES: Ported[] = [
   c(
     "validators.ts",
     "validators.ts",
-    "zod schemas in place of Convex validators; no session tables, and no op may name a session or a time.",
+    "zod schemas in place of Convex validators; no session tables, and no op may name a session or a time. Ids are checked per table; undo entries carry the document as the action left it.",
   ),
   c(
     "lib.ts",
     "lib.ts",
-    "runOps and the counter on SQLite documents (docs.ts); no calendar mirror.",
+    "runOps and the counter on SQLite documents (docs.ts); no calendar mirror. Task numbers never go back, repeated ids run once, and a typed save refuses when the task no longer holds what it was typed over.",
   ),
-  c("undo.ts", "undo.ts", "restoreEntries on SQLite; no sessions."),
+  c(
+    "undo.ts",
+    "undo.ts",
+    "On SQLite; no sessions. All or nothing: refuses when anything it would put back changed since, and checks the result as a normal write would.",
+  ),
   c("tags.ts", "tags.ts", "On SQLite; renames reach tasks only (no sessions)."),
   c("projects.ts", "projects.ts", "On SQLite; no project icons."),
-  c("data.ts", "data.ts", "One snapshot read with a revision instead of paged Convex queries."),
+  c(
+    "data.ts",
+    "data.ts",
+    "One snapshot read with a revision instead of paged Convex queries; default tags only on the store's first start.",
+  ),
   c(
     "tasksBatch.test.ts",
     "tasksBatch.test.ts",
     "Against the SQLite store; session cases rewritten for day-scheduled tasks.",
   ),
-  c("subtasks.test.ts", "subtasks.test.ts", "Against the SQLite store."),
+  c(
+    "subtasks.test.ts",
+    "subtasks.test.ts",
+    "Against the SQLite store; undoing a create keeps its number used.",
+  ),
   s(
     "types.ts",
     "adapted",
@@ -199,10 +215,10 @@ export const FILES: Ported[] = [
   s(
     "ops.ts",
     "adapted",
-    "createTask may name the new task's id, so the page and server agree on it (no temporary ids).",
+    "createTask may name the new task's id, so the page and server agree on it (no temporary ids); updateTask may name the values a typed field replaces.",
   ),
   s("ops.test.ts"),
-  s("tasksModel.ts"),
+  s("tasksModel.ts", "adapted", "Ties end on creation time, then id (order.ts)."),
   s("tasksModel.test.ts", "adapted", "Fixtures follow the WS prefix."),
   s("tasksOverview.test.ts"),
   s("subtasks.test.ts"),
@@ -230,7 +246,7 @@ export const FILES: Ported[] = [
   s(
     "sync.ts",
     "adapted",
-    "Optimistic updates as snapshot-to-snapshot functions instead of Convex's local store.",
+    "Optimistic updates as snapshot-to-snapshot functions instead of Convex's local store; merges sort ties by creation time, then id.",
   ),
   s("noteDrafts.test.ts"),
   s(

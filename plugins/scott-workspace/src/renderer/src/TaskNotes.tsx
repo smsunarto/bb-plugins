@@ -51,8 +51,10 @@ export const Notes = memo(function Notes({
         },
       },
       onUpdate: ({ editor: e }) => {
+        // What the editor showed before this change is what was typed over, even when another window has saved since.
+        const before = shown.current;
         shown.current = storedNotes(e.getJSON());
-        edit(id, "notes", shown.current, current.current);
+        edit(id, "notes", shown.current, before);
       },
       onBlur: () => flush(id, "notes"),
     },

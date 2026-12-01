@@ -24,6 +24,11 @@ const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", {
   getItem: (k: string) => stored.get(k) ?? null,
   setItem: (k: string, v: string) => void stored.set(k, v),
+  removeItem: (k: string) => void stored.delete(k),
+  key: (i: number) => [...stored.keys()][i] ?? null,
+  get length() {
+    return stored.size;
+  },
 });
 
 type Saver = typeof import("./saver");
@@ -207,5 +212,73 @@ describe("a draft found when the task opens again", () => {
     expect(saver.draftOf("t1", "notes")).toBeUndefined();
     await load();
     expect(saver.draftOf("t1", "notes")).toBeUndefined();
+  });
+});
+
+describe("drafts in two tabs", () => {
+  it("keeps each tab's draft when both type offline", async () => {
+    run.mockRejectedValue(new Error("Server unreachable"));
+    tasks.set("t2", { title: "Two", notes: "" });
+    holds("One");
+    // Both tabs open before either types, sharing localStorage.
+    const a = saver;
+    await load();
+    const b = saver;
+    a.edit("t1", "title", "One, from A", "One");
+    b.edit("t2", "title", "Two, from B", "Two");
+    a.edit("t1", "title", "One, from A again", "One");
+    await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
+    await load(); // either tab reloaded
+    expect(saver.draftOf("t1", "title")?.notes).toBe("One, from A again");
+    expect(saver.draftOf("t2", "title")?.notes).toBe("Two, from B");
+  });
+
+  it("moves drafts an earlier version kept under one key", async () => {
+    stored.set(
+      "scott-workspace.drafts",
+      JSON.stringify({ "t1:notes": { notes: "Old draft", from: [""], at: 1 } }),
+    );
+    await load();
+    expect(saver.draftOf("t1", "notes")?.notes).toBe("Old draft");
+    expect(stored.has("scott-workspace.drafts")).toBe(false);
+  });
+});
+
+describe("a save from another window while this field is focused", () => {
+  it("asks instead of sending when the page already holds the other save", async () => {
+    run.mockResolvedValue({});
+    holds("", "B's text"); // saved in window B; this editor still shows "base"
+    saver.edit("t1", "notes", "base-local", "base");
+    await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
+    expect(sent()).toEqual([]);
+    expect(saver.draftOf("t1", "notes")).toMatchObject({ notes: "base-local", conflict: true });
+  });
+
+  it("sends with what the editor showed, and keeps the draft as a conflict when the server refuses", async () => {
+    holds("", "base"); // B's save hasn't reached this page yet
+    run.mockRejectedValueOnce(Object.assign(new Error("changed"), { code: "conflict" }));
+    saver.edit("t1", "notes", "base-local", "base");
+    await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
+    expect(run.mock.calls[0]![0]).toMatchObject({ from: { notes: ["base"] } });
+    expect(saver.draftOf("t1", "notes")).toMatchObject({ notes: "base-local", conflict: true });
+    expect(saver.draftOf("t1", "notes")?.failed).toBeUndefined();
+    saver.edit("t1", "notes", "base-local!", "base-local");
+    saver.retry();
+    await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(saver.draftOf("t1", "notes")?.conflict).toBe(true);
+  });
+
+  it("Keep mine sends over the other save once asked", async () => {
+    holds("", "B's text");
+    run.mockResolvedValue({});
+    saver.edit("t1", "notes", "base-local", "base");
+    await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
+    saver.keepMine("t1", "notes");
+    await settle();
+    expect(run.mock.calls[0]![0]).toMatchObject({
+      patch: { notes: "base-local" },
+      from: { notes: expect.arrayContaining(["B's text"]) },
+    });
   });
 });

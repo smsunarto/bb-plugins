@@ -2880,6 +2880,12 @@
     width: 44px;
     height: 44px;
   }
+  /* No hover on touch: the row's Add subtask shows, at a full-size target, like the group headers' Add. */
+  [data-bb-plugin="scott-workspace"] .row .sub-add {
+    opacity: 1;
+    width: 44px;
+    height: 44px;
+  }
   [data-bb-plugin="scott-workspace"] .tp-head .crumb,
   [data-bb-plugin="scott-workspace"] .tp-prop,
   [data-bb-plugin="scott-workspace"] .tp-ib,
