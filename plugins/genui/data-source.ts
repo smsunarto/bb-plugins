@@ -221,16 +221,21 @@ export async function readGallerySpec(name: string): Promise<string> {
 }
 
 /**
- * Every example spec with its source, so the gallery page lays each example
- * out at its real size in one pass. A spec that can't be read is listed
- * without a source.
+ * Every example spec's name, with the sources of those `scope` shows: ""
+ * for all of them (the index), a component name for its examples, or one
+ * example's name without `.ui`. A spec that can't be read is listed without a
+ * source.
  */
-export async function readGallery(): Promise<{ names: string[]; sources: Record<string, string> }> {
+export async function readGallery(scope = ""): Promise<{ names: string[]; sources: Record<string, string> }> {
   const names = await listGallery();
-  const read = await Promise.allSettled(names.map((name) => readGallerySpec(name)));
+  const wanted = names.filter((name) => {
+    const base = name.replace(/\.ui$/, "");
+    return scope === "" || base === scope || base.split("-")[0] === scope;
+  });
+  const read = await Promise.allSettled(wanted.map((name) => readGallerySpec(name)));
   const sources: Record<string, string> = {};
   read.forEach((result, index) => {
-    if (result.status === "fulfilled") sources[names[index]] = result.value;
+    if (result.status === "fulfilled") sources[wanted[index]] = result.value;
   });
   return { names, sources };
 }

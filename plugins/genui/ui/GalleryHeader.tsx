@@ -13,7 +13,6 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbSeparator } from "@bb-plugins/ui/breadcrumb";
 import { Button } from "@bb-plugins/ui/button";
 import { Kbd } from "@bb-plugins/ui/kbd";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Input } from "@bb-plugins/ui/input";
 import { cn } from "@/lib/utils";
@@ -57,7 +56,7 @@ export function GalleryHeader({
 }: {
   selection: GallerySelection;
   /** Examples in the gallery; null while they are listed. */
-  exampleCount: ExampleTally;
+  exampleCount: number;
   /** Each component's example files; empty while they are listed. */
   examples: ReadonlyMap<ComponentName, readonly string[]>;
   scroller: RefObject<HTMLDivElement | null>;
@@ -334,19 +333,12 @@ export function GalleryHeader({
       </div>
 
       {current === null ? (
-        // The count keeps its place while the examples are listed, so the sentence never reflows.
-        <div className="mt-4 text-xs leading-5 text-muted-foreground">
-          {GALLERY_ORDER.length} components
-          {exampleCount === "failed" ? null : (
-            <>
-              , <ExampleCount count={exampleCount} /> examples
-            </>
-          )}
-          , each drawn as it is in a reply.
+        <p className="m-0 mt-4 text-xs leading-5 text-muted-foreground">
+          {GALLERY_ORDER.length} components, <ExampleCount count={exampleCount} /> examples, each drawn as it is in a reply.
           Buttons only show what they would send.
-        </div>
+        </p>
       ) : (
-        <Signature name={current} count={typeof exampleCount === "number" ? (examples.get(current)?.length ?? 0) : exampleCount} />
+        <Signature name={current} count={examples.get(current)?.length ?? 0} />
       )}
     </>
   );
@@ -590,31 +582,28 @@ function holdInView(scroller: HTMLElement, target: HTMLElement, offset: number) 
 }
 
 /** What the component is for, then its call and how many examples follow. */
-function Signature({ name, count }: { name: ComponentName; count: ExampleTally }) {
+function Signature({ name, count }: { name: ComponentName; count: number }) {
   const spec: CatalogComponentSpec = COMPONENTS[name];
   return (
     <div className="mt-4 flex flex-col gap-1">
       {spec.summary === undefined ? null : <p className="m-0 max-w-[62ch] text-sm leading-6 text-muted-foreground">{summaryOf(name)}</p>}
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <code className="min-w-0 break-words font-mono text-xs leading-5 text-foreground">{withBreaks(callSignature(name, spec))}</code>
-        {count === "failed" ? null : (
-          <span className="text-xs text-subtle-foreground">
-            <ExampleCount count={count} /> {count === 1 ? "example" : "examples"}
-          </span>
-        )}
+        <span className="text-xs text-subtle-foreground">
+          <ExampleCount count={count} /> {count === 1 ? "example" : "examples"}
+        </span>
       </div>
     </div>
   );
 }
 
-/** How many examples there are; "loading" while they are listed, "failed" when they couldn't be. */
-export type ExampleTally = number | "loading" | "failed";
-
-/** A count in tabular digits; while the examples are listed, a placeholder three digits wide. */
-export function ExampleCount({ count }: { count: number | "loading" }) {
-  return count === "loading" ? (
-    <Skeleton data-gallery-count="" aria-hidden className="inline-block h-[1em] w-[3ch] align-[-0.125em]" />
-  ) : (
+/**
+ * A count of examples in tabular digits. It is known from the bundle's
+ * measured examples on the first frame (galleryLayout.ts), so it doesn't
+ * change when the server lists them.
+ */
+export function ExampleCount({ count }: { count: number }) {
+  return (
     <span data-gallery-count="" className="tabular-nums">
       {count}
     </span>

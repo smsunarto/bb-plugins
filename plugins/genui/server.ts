@@ -180,9 +180,10 @@ export const rpcContract = defineRpcContract({
   },
   // The UI gallery page: example specs in gallery/, which load files from gallery/.
   // Zero-argument calls: BB's CLI and older clients send null or nothing.
-  // `sources` holds each listed spec's text (one it couldn't read is missing).
+  // `sources` holds the text of the specs `scope` shows ("" or none: all; a
+  // component; one example's name without .ui). One it couldn't read is missing.
   gallery_list: {
-    input: z.object({}).nullish(),
+    input: z.object({ scope: z.string().max(200).optional() }).nullish(),
     output: z.object({ names: z.array(z.string()), sources: z.record(z.string(), z.string()) }),
   },
   gallery_get: {
@@ -496,7 +497,7 @@ export default async function plugin(bb: BbPluginApi) {
       );
       return { markdown };
     },
-    gallery_list: () => readGallery(),
+    gallery_list: (input) => readGallery(input?.scope ?? ""),
     gallery_get: async ({ name }) => ({ source: await readGallerySpec(name) }),
     gallery_data: ({ path, raw }) => loadGalleryFile(path, { raw }),
     gallery_media: ({ kind, path }) =>

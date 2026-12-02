@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { collectLoads, compile, dataKey, evaluate, formatDiagnostics, initialState, probeInteractions, type LoadedData } from "./core";
 import type { UiNode } from "./core/types";
 import { COMPONENTS, TAUGHT_COMPONENTS } from "./core/catalog";
 import { listGallery, loadGalleryFile, readGallery, readGallerySpec } from "./data-source";
 import { examplesOf } from "./examples";
+import { GALLERY_LAYOUT } from "./ui/galleryLayout.generated";
 
 function errorNodes(nodes: readonly UiNode[]): string[] {
   const found: string[] = [];
@@ -31,6 +35,28 @@ describe("gallery", () => {
     const { names, sources } = await readGallery();
     expect(names).toEqual(await listGallery());
     for (const name of names) expect(sources[name], name).toBe(await readGallerySpec(name));
+  });
+
+  // A component's or one example's page waits only for its own sources.
+  it("reads only the sources a route shows", async () => {
+    const names = await listGallery();
+    expect(Object.keys((await readGallery("Chart")).sources).sort()).toEqual(names.filter((name) => /^Chart(-|\.ui$)/.test(name)));
+    expect(Object.keys((await readGallery("Chart-funnel")).sources)).toEqual(["Chart-funnel.ui"]);
+    expect((await readGallery("Nothing")).sources).toEqual({});
+    expect((await readGallery("Badge")).names).toEqual(names);
+  });
+
+  // The page reserves these sizes before an example renders; a spec changed since it was measured lays out wrong.
+  it("has a size measured from every example's current source", async () => {
+    const stale: string[] = [];
+    for (const name of await listGallery()) {
+      const hash = createHash("sha1").update(await readFile(path.join(import.meta.dirname, "gallery", name))).digest("hex").slice(0, 10);
+      const entry = GALLERY_LAYOUT.entries[name];
+      if (entry?.hash !== hash || entry.sizes.length !== GALLERY_LAYOUT.widths.length * 2 || entry.sizes.some((size, at) => at % 2 === 0 && size <= 0))
+        stale.push(name);
+    }
+    expect(stale, "run node scripts/measure-gallery.mjs against a BB with this build").toEqual([]);
+    expect(Object.keys(GALLERY_LAYOUT.entries).sort()).toEqual(await listGallery());
   });
 
   it("names every example after a component", async () => {

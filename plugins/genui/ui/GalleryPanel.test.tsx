@@ -1,23 +1,38 @@
 // @vitest-environment jsdom
-// The gallery page must lay itself out once: the examples on screen at their
-// real size in the first frame after the listing lands, never a "Loading…"
-// line or a fixed placeholder that the example then replaces, and the
-// examples further down holding the height they last settled at.
+// The gallery page must lay itself out once, a first visit included: every
+// example at its measured size from the first frame (before the server lists
+// anything), the examples on screen rendered in the commit their sources land
+// in, and nothing it shows changing size when the listing answers.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { GalleryPanel, queueMount, UNMEASURED_HEIGHT } from "./GalleryPanel";
-import { GALLERY_ORDER } from "./gallery-search";
+import { GalleryPanel } from "./GalleryPanel";
+import { queueMount, shippedSize, UNMEASURED_HEIGHT, type GalleryLayout } from "./galleryLayout";
+import { storedHeight } from "./reservedHeight";
+
+/** Twelve Metric examples, the order the page shows them in. */
+const FILES = vi.hoisted(() => [
+  "Metric.ui",
+  ...Array.from({ length: 11 }, (_, index) => `Metric-v${String(index).padStart(2, "0")}.ui`),
+]);
+/** The bundle's measurements: at 720px entry i is 200 + i tall with a 150px UI; at 350px, 300 + i and 250. */
+const LAYOUT = vi.hoisted((): GalleryLayout => ({
+  widths: [350, 720],
+  entries: Object.fromEntries(
+    FILES.map((file, index) => [file, { hash: "x", sizes: [300 + index, 250, 200 + index, 150] }]),
+  ),
+}));
+vi.mock("./galleryLayout.generated", () => ({ GALLERY_LAYOUT: LAYOUT }));
 
 const { rpc, listing } = vi.hoisted(() => {
-  // The pending gallery_list call: a test resolves it when the listing lands.
+  // The pending gallery_list call: a test settles it when the listing lands.
   const listing: {
     resolve: ((value: unknown) => void) | null;
     reject: ((cause: unknown) => void) | null;
   } = { resolve: null, reject: null };
   const rpc = {
-    call: vi.fn((method: string) =>
+    call: vi.fn((method: string, _input?: unknown) =>
       method === "gallery_list"
         ? new Promise((resolve, reject) => {
             listing.resolve = resolve;
@@ -39,11 +54,6 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   experimental_Icon: () => <span aria-hidden="true" />,
 }));
 
-/** Twelve Metric examples, the order the index shows them in. */
-const FILES = [
-  "Metric.ui",
-  ...Array.from({ length: 11 }, (_, index) => `Metric-v${String(index).padStart(2, "0")}.ui`),
-];
 const SOURCES = Object.fromEntries(FILES.map((file) => [file, `Metric("Requests", "18.2k")`]));
 /** Where the page puts each example: 200px apart from the scroller's top. */
 const ENTRY_PITCH = 200;
@@ -53,22 +63,19 @@ const COLUMN = 720;
 
 let container: HTMLDivElement;
 let root: Root;
+let entryReads = 0;
 const resizeDeliveries = new Map<Element, (width: number, height: number) => void>();
 
-function deliverColumnWidth(width: number): void {
-  act(() => {
-    for (const [target, deliver] of resizeDeliveries)
-      if (!target.hasAttribute("data-gallery-entry")) deliver(width, 900);
-  });
-}
 async function land(): Promise<void> {
   await act(async () => listing.resolve?.({ names: FILES, sources: SOURCES }));
 }
 const entries = () => [...container.querySelectorAll<HTMLElement>("[data-gallery-entry]")];
-const mounted = (entry: HTMLElement) => entry.querySelector('[role="group"]') !== null;
+const entry = (name: string) => entries().find((item) => item.dataset.galleryEntry === name)!;
+const mounted = (item: HTMLElement) => item.querySelector('[role="group"]') !== null;
+const listCalls = () => rpc.call.mock.calls.filter(([method]) => method === "gallery_list");
 
 beforeAll(() => {
-  // What an earlier visit at this width left behind; the store reads it on first use.
+  // What an earlier visit left behind: Metric-v10 at this width, Metric-v09 only at a phone's.
   localStorage.setItem(
     "bb.genui.gallery-heights",
     JSON.stringify([
@@ -131,17 +138,24 @@ beforeEach(() => {
       }
     },
   );
-  // jsdom lays nothing out and cannot scroll.
+  // jsdom lays nothing out and cannot scroll: the body is COLUMN wide, entries ENTRY_PITCH apart.
   HTMLElement.prototype.scrollTo = () => {};
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.hasAttribute("data-gallery-body") ? COLUMN : 0;
+    },
+  );
+  entryReads = 0;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
       if (!this.hasAttribute("data-gallery-entry")) return VIEW;
-      const index = entries().indexOf(this);
-      return new DOMRect(0, index * ENTRY_PITCH, COLUMN, ENTRY_PITCH);
+      entryReads += 1;
+      return new DOMRect(0, entries().indexOf(this) * ENTRY_PITCH, COLUMN, ENTRY_PITCH);
     },
   );
   rpc.call.mockClear();
   listing.resolve = null;
+  listing.reject = null;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -155,100 +169,126 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("the gallery index", () => {
-  it("reads every example's source in the one listing call", async () => {
+describe("before the listing lands", () => {
+  it("lays every example out at its measured size, with no loading line", () => {
     act(() => root.render(<GalleryPanel subPath="Metric" />));
-    await land();
-    expect(rpc.call.mock.calls.map(([method]) => method)).not.toContain("gallery_get");
-    expect(rpc.call.mock.calls.filter(([method]) => method === "gallery_list")).toHaveLength(1);
-    expect(container.textContent).not.toContain("Loading…");
-  });
-
-  it("renders the examples on screen in the commit the listing lands in, with no observer report", async () => {
-    act(() => root.render(<GalleryPanel subPath="Metric" />));
-    deliverColumnWidth(COLUMN);
-    await land();
-    const shown = entries().map(mounted);
-    // 0–800 on screen, plus half a screen below: entries starting at or above 1200px.
-    expect(shown).toEqual(
-      FILES.map((_, index) => index * ENTRY_PITCH <= VIEW.bottom + VIEW.height / 2),
+    expect(entries().map((item) => item.dataset.galleryEntry)).toEqual(
+      FILES.map((file) => file.replace(/\.ui$/, "")),
     );
+    expect(entry("Metric-v03").style.height).toBe(`${200 + 4}px`);
+    expect(container.textContent).not.toContain("Loading");
   });
 
-  it("holds an example not yet mounted at the height it settled at in a column this wide", async () => {
-    act(() => root.render(<GalleryPanel subPath="Metric" />));
-    deliverColumnWidth(COLUMN);
-    await land();
-    const byName = new Map(entries().map((entry) => [entry.dataset.galleryEntry, entry]));
-    expect(byName.get("Metric-v10")?.style.height).toBe("312px");
-    // Measured only at a phone's width: the fallback height.
-    expect(byName.get("Metric-v09")?.style.height).toBe(`${UNMEASURED_HEIGHT}px`);
-    // A mounted example holds no height of its own.
-    expect(byName.get("Metric")?.style.height).toBe("");
+  it("shows a variant's own header from its address", () => {
+    act(() => root.render(<GalleryPanel subPath="Metric-v01" />));
+    // The index's sentence and group chips are not drawn first.
+    expect(container.textContent).not.toContain("components,");
+    expect(entries().map((item) => item.dataset.galleryEntry)).toEqual(["Metric-v01"]);
   });
 
-  it("remembers a mounted example's settled height for the next visit", async () => {
-    act(() => root.render(<GalleryPanel subPath="Metric" />));
-    deliverColumnWidth(COLUMN);
+  it("counts the examples in tabular digits that the listing leaves unchanged", async () => {
+    act(() => root.render(<GalleryPanel subPath="" />));
+    const before = container.querySelector("[data-gallery-count]")?.outerHTML;
+    expect(before).toContain(`>${FILES.length}<`);
+    expect(before).toContain("tabular-nums");
     await land();
-    vi.useFakeTimers();
-    act(() => resizeDeliveries.get(entries()[0])?.(COLUMN, 236));
-    act(() => vi.runAllTimers());
-    vi.useRealTimers();
-    expect(JSON.parse(localStorage.getItem("bb.genui.gallery-heights") ?? "[]")).toContainEqual([
-      "Metric.ui",
-      [COLUMN, 236],
-    ]);
+    expect(container.querySelector("[data-gallery-count]")?.outerHTML).toBe(before);
   });
 });
 
-describe("the example count", () => {
-  it("keeps a three-digit place while the examples are listed, then shows tabular digits", async () => {
-    act(() => root.render(<GalleryPanel subPath="" />));
-    const placeholder = container.querySelector("[data-gallery-count]");
-    expect(placeholder?.getAttribute("aria-hidden")).toBe("true");
-    expect(placeholder?.className).toContain("w-[3ch]");
-    await land();
-    const count = container.querySelector("[data-gallery-count]");
-    expect(count?.textContent).toBe(String(FILES.length));
-    expect(count?.className).toContain("tabular-nums");
+describe("the listing", () => {
+  it("asks once for the sources the route shows, and never per example", async () => {
+    for (const [subPath, scope] of [
+      ["", ""],
+      ["Metric", "Metric"],
+      ["Metric-v01", "Metric-v01"],
+    ]) {
+      rpc.call.mockClear();
+      act(() => root.render(<GalleryPanel key={subPath} subPath={subPath} />));
+      await land();
+      expect(listCalls().map(([, input]) => input)).toEqual([{ scope }]);
+    }
+    expect(rpc.call.mock.calls.map(([method]) => method)).not.toContain("gallery_get");
   });
 
-  it("drops the count, rather than holding its place for good, when the examples couldn't be listed", async () => {
+  it("renders the examples on screen in the commit it lands in, reading only the visible prefix", async () => {
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    entryReads = 0;
+    await land();
+    // 0–800 on screen, plus half a screen below: entries starting at or above 1200px; the pass stops at the first below.
+    expect(entries().map(mounted)).toEqual(
+      FILES.map((_, index) => index * ENTRY_PITCH <= VIEW.bottom + VIEW.height / 2),
+    );
+    expect(entryReads).toBe(8);
+  });
+
+  it("says so when it fails", async () => {
     act(() => root.render(<GalleryPanel subPath="" />));
     await act(async () => listing.reject?.(new Error("offline")));
-    expect(container.querySelector("[data-gallery-count]")).toBeNull();
-    expect(container.textContent).toContain(
-      `${GALLERY_ORDER.length} components, each drawn as it is in a reply.`,
-    );
+    expect(container.textContent).toContain("Couldn't list the examples: offline");
+  });
+});
+
+describe("reserved sizes", () => {
+  it("holds a height measured in this browser at this width over the shipped one", async () => {
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    await land();
+    expect(entry("Metric-v10").style.height).toBe("312px");
+    // Measured here only at a phone's width: the shipped size at this one.
+    expect(entry("Metric-v09").style.height).toBe(`${200 + 10}px`);
+    // A mounted example holds no height of its own.
+    expect(entry("Metric").style.height).toBe("");
   });
 
-  it("counts a component with no example as 0 once the examples are listed", async () => {
-    act(() => root.render(<GalleryPanel subPath="Card" />));
-    expect(container.querySelector("[data-gallery-count]")?.getAttribute("aria-hidden")).toBe(
-      "true",
-    );
+  it("holds the rendered UI at its shipped size while what it loads arrives", async () => {
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
     await land();
-    expect(container.querySelector("[data-gallery-count]")?.textContent).toBe("0");
+    expect(storedHeight("bb.genui.gallery:Metric.ui", COLUMN)).toBe(150);
+  });
+
+  it("remembers a settled height only until the example is touched", async () => {
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    await land();
+    vi.useFakeTimers();
+    act(() => resizeDeliveries.get(entry("Metric"))?.(COLUMN, 236));
+    // Opening Source (any press inside) makes later sizes the reader's, not the example's.
+    act(() => entry("Metric-v00").dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    act(() => resizeDeliveries.get(entry("Metric-v00"))?.(COLUMN, 480));
+    act(() => vi.runAllTimers());
+    vi.useRealTimers();
+    const saved = JSON.parse(localStorage.getItem("bb.genui.gallery-heights") ?? "[]") as [
+      string,
+      [number, number],
+    ][];
+    expect(saved).toContainEqual(["Metric.ui", [COLUMN, 236]]);
+    expect(saved.find(([file]) => file === "Metric-v00.ui")).toBeUndefined();
+  });
+
+  it("interpolates the shipped size between measured widths and clamps outside them", () => {
+    expect(shippedSize("Metric.ui", 535, LAYOUT)).toEqual({ entry: 250, block: 200 });
+    expect(shippedSize("Metric.ui", 200, LAYOUT)).toEqual({ entry: 300, block: 250 });
+    expect(shippedSize("Metric.ui", 900, LAYOUT)).toEqual({ entry: 200, block: 150 });
+    expect(shippedSize("Nothing.ui", 720, LAYOUT)).toBeNull();
+    expect(UNMEASURED_HEIGHT).toBe(160);
   });
 });
 
 describe("the mount queue", () => {
   it("mounts one waiting example per task, after a frame, in the order they came near", () => {
     vi.useFakeTimers();
-    const mounted: string[] = [];
-    queueMount(() => mounted.push("a"));
-    const leaveB = queueMount(() => mounted.push("b"));
-    queueMount(() => mounted.push("c"));
-    expect(mounted).toEqual([]);
+    const done: string[] = [];
+    queueMount(() => done.push("a"));
+    const leaveB = queueMount(() => done.push("b"));
+    queueMount(() => done.push("c"));
+    expect(done).toEqual([]);
     vi.advanceTimersToNextFrame();
     vi.advanceTimersByTime(1);
-    expect(mounted).toEqual(["a"]);
+    expect(done).toEqual(["a"]);
     // One that scrolled out of range before its turn never mounts.
     leaveB();
     vi.advanceTimersToNextFrame();
     vi.advanceTimersByTime(1);
-    expect(mounted).toEqual(["a", "c"]);
+    expect(done).toEqual(["a", "c"]);
     vi.useRealTimers();
   });
 });
