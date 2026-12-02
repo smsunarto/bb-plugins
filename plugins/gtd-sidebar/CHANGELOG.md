@@ -13,6 +13,14 @@
 
 ### Patch Changes
 
+- On a phone, New thread and Settle move from icon buttons in the open
+  thread's header into the header's "…" menu, as its rows after bb's "Open
+  workspace in …" rows, and the "…" menu shows again. They are bb 0.48's
+  header thread actions (`placement: "header"`) in place of the retired
+  `experimental_threadHeaderAction` slot, which logged a warning on every
+  reload. Settle shows only while the inbox is mounted and the thread can
+  settle; elsewhere bb's own Archive row stays. The desktop header is
+  unchanged.
 - bb 0.51 cleanups: the list no longer reads the host's deprecated
   `searchQuery` (bb always passes `""`; the quick palette owns thread search),
   hidden Review and Arena worker lists are read 500 rows a page instead of

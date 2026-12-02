@@ -9,11 +9,7 @@ import { ThreadInbox } from "./components/inbox/thread-inbox";
 import { mountNewThreadFabStyle } from "./components/inbox/new-thread-fab-style";
 import { CapyNavigation } from "./components/nav/capy-navigation";
 import { archiveThread, canSettleThread } from "./lib/sidebar-actions-bridge";
-import {
-  HeaderSettle,
-  type LegacyThreadHeaderActionSlots,
-} from "./components/header/header-settle";
-import { mountHeaderSettleStyle } from "./components/header/header-settle-style";
+import { newThreadHeaderAction, settleHeaderAction } from "./lib/header-actions";
 import { disposeCaptainAvailability } from "./hooks/use-captain";
 import { cancelComposeKeyboardHandoff } from "./lib/compose-keyboard";
 import { mountPhoneDrawer } from "./lib/phone-drawer";
@@ -45,17 +41,9 @@ export default definePluginApp((app) => {
     component: CapyNavigation,
   });
 
-  // On a phone, New thread and Settle join the header; Settle takes the place
-  // of bb's "…" thread menu.
-  (app.slots as unknown as LegacyThreadHeaderActionSlots).experimental_threadHeaderAction({
-    id: "header-settle",
-    title: "Thread shortcuts",
-    component: HeaderSettle,
-  });
-  app.contentScripts.register({
-    id: "header-settle-style",
-    mount: ({ signal }) => mountHeaderSettleStyle(document, signal),
-  });
+  // On a phone, New thread and Settle are rows of the open thread's "…" menu.
+  app.slots.experimental_threadAction(newThreadHeaderAction);
+  app.slots.experimental_threadAction(settleHeaderAction);
 
   // On a phone the thread list floats a New thread pill in place of bb's
   // New thread navigation row.
