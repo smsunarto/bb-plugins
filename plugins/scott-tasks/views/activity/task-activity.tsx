@@ -16,6 +16,7 @@ import { TasksEditor } from "../../editor/tasks-editor.js";
 import { experimental_saveFile, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useQuery } from "@tanstack/react-query";
 import { useMentionItems, useTasksRpc } from "../../shell/data.js";
+import { isPendingActivity, useActivityWithPending } from "../../shell/pending-activity.js";
 import { commentsQuery } from "../../shell/query.js";
 import { Lightbox } from "../detail/attachments.js";
 import {
@@ -174,7 +175,11 @@ function withOffsets<T extends { text: string }>(segments: readonly T[]) {
 
 function SystemEvent({ comment, nowMs }: { comment: Comment; nowMs: number }) {
   return (
-    <div className="relative z-[1] my-2 flex items-center gap-2 text-xs text-muted-foreground">
+    <div
+      data-activity-line=""
+      data-pending-activity={isPendingActivity(comment.id) || undefined}
+      className="relative z-[1] my-2 flex items-center gap-2 text-xs text-muted-foreground"
+    >
       <span
         aria-hidden
         className="mx-1.5 size-2 shrink-0 rounded-full border border-border bg-background"
@@ -419,7 +424,8 @@ interface TaskActivityProps {
 export function TaskActivity({ taskId }: TaskActivityProps) {
   const feed = useActivityFeed(taskId);
   const nowMs = useNowTick();
-  const comments = useMemo(() => feed.data ?? [], [feed.data]);
+  const loaded = useMemo(() => feed.data ?? [], [feed.data]);
+  const comments = useActivityWithPending(taskId, loaded);
   const notificationTarget = useMemo(() => agentNotificationTarget(comments), [comments]);
 
   return (

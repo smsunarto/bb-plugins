@@ -28,6 +28,7 @@ import {
   sizeMarkdownImages,
 } from "../attachments";
 import { deliverCommentToLatestAgent, deliverParentNotification } from "../steer";
+import { labelChangeBody, labelsChanged, taskChangeBodies } from "../shared/activity";
 import { displayName } from "../shared/display-name";
 import { errorMessage } from "../shared/errors";
 import { isSideChatShapedThread } from "../shared/side-chat";
@@ -162,22 +163,6 @@ function replaceTaskLabels(
   for (const labelId of next) {
     if (!current.has(labelId)) store.tasks.addTaskLabel(taskId, labelId);
   }
-}
-
-function labelsChanged(before: readonly string[], after: readonly string[]): boolean {
-  if (before.length !== after.length) return true;
-  const afterSet = new Set(after);
-  return before.some((labelId) => !afterSet.has(labelId));
-}
-
-function labelChangeBody(store: TasksApiStore, taskId: string, authorName: string): string {
-  const names = store.tasks
-    .listLabelsForTask(taskId)
-    .map((label) => label.name)
-    .sort((left, right) => left.localeCompare(right));
-  return names.length === 0
-    ? `Labels cleared by ${authorName}`
-    : `Labels changed to ${names.join(", ")} by ${authorName}`;
 }
 
 function writeSystemComments(
@@ -621,22 +606,10 @@ function buildUpdateSystemComments(
   nextLabelIds: readonly string[] | undefined,
   authorName: string,
 ): string[] {
-  const bodies: string[] = [];
-  if (updated.status !== current.status) {
-    bodies.push(`Status changed to ${displayName(updated.status)} by ${authorName}`);
-  }
-  if (updated.priority !== current.priority) {
-    bodies.push(`Priority changed to ${displayName(updated.priority)} by ${authorName}`);
-  }
-  if (updated.dueDate !== current.dueDate) {
-    bodies.push(
-      updated.dueDate === null
-        ? `Due date removed by ${authorName}`
-        : `Due date changed to ${updated.dueDate} by ${authorName}`,
-    );
-  }
+  const bodies = taskChangeBodies(current, updated, authorName);
   if (nextLabelIds && labelsChanged(beforeLabelIds, nextLabelIds)) {
-    bodies.push(labelChangeBody(store, current.id, authorName));
+    const names = store.tasks.listLabelsForTask(current.id).map((label) => label.name);
+    bodies.push(labelChangeBody(names, authorName));
   }
   return bodies;
 }

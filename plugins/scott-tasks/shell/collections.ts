@@ -8,6 +8,7 @@ import {
   type TaskThread,
 } from "../shared/contract.js";
 import { TASKS_PAGE_MAX_LIMIT } from "../shared/pagination.js";
+import { trackPendingActivity } from "./pending-activity.js";
 import { tasksQueryClient, tasksRpc, type TasksRpc } from "./query.js";
 
 /**
@@ -342,9 +343,17 @@ export const tasksCollection = createCollection(
     // A property edit draws on the click and rolls back when the server refuses it.
     onUpdate: async ({ transaction }) => {
       await Promise.all(
-        transaction.mutations.map((mutation) =>
-          updateServerTask(mutation.original.id, taskEdit(mutation.changes)),
-        ),
+        transaction.mutations.map(async (mutation) => {
+          // The activity lines the edit writes show now, not a round trip later.
+          const activity = trackPendingActivity(mutation.original, mutation.modified);
+          try {
+            await updateServerTask(mutation.original.id, taskEdit(mutation.changes));
+            activity.confirm();
+          } catch (error) {
+            activity.refuse();
+            throw error;
+          }
+        }),
       );
       return { refetch: false };
     },
