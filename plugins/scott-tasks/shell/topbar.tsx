@@ -4,7 +4,7 @@ import type { Project, Task } from "../shared/contract.js";
 import { sortTasks } from "../shared/sort.js";
 import { groupTasksByStatus } from "../views/list/lib.js";
 import { tasksCollection } from "./collections.js";
-import { useTasksLiveQuery } from "./data.js";
+import { useSidebarSummary, useTasksLiveQuery } from "./data.js";
 import { refreshTasks } from "./sync.js";
 import { useTasksUi } from "./ui-store.js";
 import type { ResolvedTasksRoute, TaskViewMode, TasksRoute } from "./routes.js";
@@ -145,17 +145,40 @@ function TaskDetailPager({
     !task.isError &&
     (!task.isReady ||
       (task.data?.parentTaskId === null && (projectId === undefined || !siblings.isReady)));
-  if (pending) return <TaskPager position={null} onNavigate={onNavigate} />;
+  // The count's slot is sized from the total before the order loads, from the sidebar's count of
+  // the same top-level tasks, so "111 / 113" lands in a slot already as wide as it.
+  const summaries = useSidebarSummary();
+  const expectedTotal =
+    rows?.length ??
+    position?.total ??
+    summaries.data
+      ?.filter((summary) => projectId === null || summary.projectId === projectId)
+      .reduce((sum, summary) => sum + summary.taskCount, 0);
+  if (pending) {
+    return <TaskPager position={null} expectedTotal={expectedTotal} onNavigate={onNavigate} />;
+  }
   if (!position) return null;
-  return <TaskPager position={position} onNavigate={onNavigate} />;
+  return <TaskPager position={position} expectedTotal={expectedTotal} onNavigate={onNavigate} />;
+}
+
+/**
+ * The count's slot width, in `ch`: two counts of the total's digits and " / ", and never under
+ * two digits, so a total of 9 and of 10 share a slot. Tabular digits are 1ch each.
+ */
+export function pagerCountWidth(total: number | undefined): string {
+  const digits = Math.max(2, String(Math.max(0, total ?? 0)).length);
+  return `${digits * 2 + 3}ch`;
 }
 
 /** The pager; with no position it is the same box with its controls disabled. */
 function TaskPager({
   position,
+  expectedTotal,
   onNavigate,
 }: {
   position: PagerPosition | null;
+  /** The total the count will show, when known before the position is. */
+  expectedTotal: number | undefined;
   onNavigate: (route: TasksRoute) => void;
 }) {
   const step = (key: string | null) => {
@@ -163,11 +186,12 @@ function TaskPager({
   };
   return (
     <div className="hidden shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground @sm:flex">
-      {/* A fixed slot as wide as "99 / 99", counted right to left, so a position landing or
+      {/* A slot as wide as the total's count, counted right to left, so a position landing or
           changing does not move the buttons beside it. */}
       <span
         data-pager-count=""
-        className={cn("hidden min-w-[7ch] px-1 text-right @md:inline", !position && "invisible")}
+        className={cn("hidden px-1 text-right @md:inline", !position && "invisible")}
+        style={{ minWidth: pagerCountWidth(expectedTotal) }}
       >
         {position ? `${position.index} / ${position.total}` : "0 / 0"}
       </span>

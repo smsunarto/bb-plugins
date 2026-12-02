@@ -20,7 +20,7 @@ if (!window.matchMedia) {
 
 const app = await loadPluginApp(() => import("../app"));
 const { parseTasksRoute, tasksRouteToSubPath } = await import("./routes.js");
-const { pagerPosition } = await import("./topbar.js");
+const { pagerCountWidth, pagerPosition } = await import("./topbar.js");
 const { loadViewMode } = await import("./view-preference.js");
 const { LIST_PREFERENCE_STORAGE_KEY } = await import("../views/list/list-preference.js");
 const { querySnapshotStorageKey, resetQuerySnapshotStateForTest } =
@@ -325,39 +325,57 @@ describe("task pager", () => {
   });
 
   // BBP-246 review: the counter keeps one slot whatever it says, so "11 / 13" landing over the
-  // placeholder does not move the buttons; a 7ch slot holds any two-digit position.
-  it("keeps the pager's counter in one fixed slot through a two-digit position", async () => {
-    const tasks = Array.from({ length: 13 }, (_, index) =>
-      pagerTask(`TSK-${index + 40}`, "todo", index + 1),
-    );
-    const current = tasks[10]!;
-    let answerSiblings: (page: unknown) => void = () => {};
-    const siblings = new Promise((resolve) => (answerSiblings = resolve));
-    const slot = renderSlot(
-      app.navPanels[0]!,
-      { subPath: `task/${current.key}` },
-      {
-        rpc: seededRpc({
-          listTasks: (input: unknown) =>
-            rpcInput(input).parentTaskId === null ? siblings : { tasks: [] },
-          getTaskByKey: () => ({ task: current }),
-          listLabels: () => ({ labels: [] }),
-          listAttachments: () => ({ attachments: [] }),
-          listTaskThreads: () => ({ taskThreads: [] }),
-          listComments: () => ({ comments: [] }),
-        }),
-      },
-    );
-    await slot.findByRole("button", { name: "Previous task" });
-    const held = slot.container.querySelector("[data-pager-count]")!;
-    expect(held.className).toContain("min-w-[7ch]");
-    expect(held.className).toContain("invisible");
-    answerSiblings({ tasks, nextCursor: null });
-    await slot.findByText("11 / 13");
-    const shown = slot.container.querySelector("[data-pager-count]")!;
-    expect(shown).toBe(held);
-    expect(shown.className).toContain("min-w-[7ch]");
-    expect(shown.className).not.toContain("invisible");
+  // placeholder does not move the buttons. Round 2: a 7ch slot did not hold "111 / 113"; the slot
+  // is sized from the sidebar's count of the same top-level tasks before the order loads.
+  it.each([
+    { total: 13, index: 11, width: "7ch" },
+    { total: 113, index: 111, width: "9ch" },
+  ])(
+    "keeps the pager's counter in one slot through $index / $total",
+    async ({ total, index, width }) => {
+      const tasks = Array.from({ length: total }, (_, position) =>
+        pagerTask(`TSK-${position + 200}`, "todo", position + 1),
+      );
+      const current = tasks[index - 1]!;
+      let answerSiblings: (page: unknown) => void = () => {};
+      const siblings = new Promise((resolve) => (answerSiblings = resolve));
+      const slot = renderSlot(
+        app.navPanels[0]!,
+        { subPath: `task/${current.key}` },
+        {
+          rpc: seededRpc({
+            sidebarSummary: () => ({
+              projects: [{ projectId: PROJECT_ID, taskCount: total, activeAgentCount: 0 }],
+            }),
+            listTasks: (input: unknown) =>
+              rpcInput(input).parentTaskId === null ? siblings : { tasks: [] },
+            getTaskByKey: () => ({ task: current }),
+            listLabels: () => ({ labels: [] }),
+            listAttachments: () => ({ attachments: [] }),
+            listTaskThreads: () => ({ taskThreads: [] }),
+            listComments: () => ({ comments: [] }),
+          }),
+        },
+      );
+      await slot.findByRole("button", { name: "Previous task" });
+      const held = slot.container.querySelector<HTMLElement>("[data-pager-count]")!;
+      await waitFor(() => expect(held.style.minWidth).toBe(width));
+      expect(held.className).toContain("invisible");
+      answerSiblings({ tasks, nextCursor: null });
+      await slot.findByText(`${index} / ${total}`);
+      const shown = slot.container.querySelector<HTMLElement>("[data-pager-count]")!;
+      expect(shown).toBe(held);
+      expect(shown.style.minWidth).toBe(width);
+      expect(shown.className).not.toContain("invisible");
+    },
+  );
+
+  it("sizes the counter's slot from the total's digits, never under two", () => {
+    expect(pagerCountWidth(undefined)).toBe("7ch");
+    expect(pagerCountWidth(9)).toBe(pagerCountWidth(10));
+    expect(pagerCountWidth(99)).toBe("7ch");
+    expect(pagerCountWidth(100)).toBe("9ch");
+    expect(pagerCountWidth(1000)).toBe("11ch");
   });
 
   // BBP-246 review: the key is the route's own and the pager's project is the task's own, so a
