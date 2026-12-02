@@ -34,10 +34,14 @@ const PREPAINT_BELOW = 0.5;
 type Listing =
   | { status: "loading" }
   | { status: "failed"; message: string }
-  /** `generation` is the reload this listing answers; examples remount when it changes. */
-  | { status: "ready"; names: readonly string[]; generation: number };
+  /**
+   * `scope` is the route it read sources for: another route's sources are
+   * still on the way. `generation` is the reload it answers; examples remount
+   * when it changes.
+   */
+  | { status: "ready"; names: readonly string[]; scope: string; generation: number };
 
-/** Sources read so far, by file, kept across routes; a reload overwrites them. */
+/** Sources read so far, by file, kept across routes; each listing replaces those in its scope. */
 const sourceCache = new Map<string, string>();
 
 function base(file: string): string {
@@ -66,6 +70,17 @@ function examplesByComponent(names: readonly string[]): ReadonlyMap<ComponentNam
   return byComponent;
 }
 
+/** Whether a listing for `scope` reads `file`'s source (as readGallery in data-source.ts decides). */
+function inScope(file: string, scope: string): boolean {
+  const name = base(file);
+  return scope === "" || name === scope || name.split("-")[0] === scope;
+}
+
+/** Whether a listing that read sources for `answered` has answered for `scope` too. */
+function covers(answered: string, scope: string): boolean {
+  return answered === "" || answered === scope;
+}
+
 /**
  * The gallery's examples, and the sources of those `scope` shows (a component,
  * one example's base name, or "" for all). `version` changes as sources arrive;
@@ -80,8 +95,14 @@ function useGalleryListing(scope: string): { listing: Listing; version: number; 
     let live = true;
     const land = ({ names, sources }: { names: string[]; sources: Record<string, string> }) => {
       if (!live) return;
-      for (const [file, source] of Object.entries(sources)) sourceCache.set(file, source);
-      setListing({ status: "ready", names, generation });
+      // A file in scope the server listed without a source couldn't be read: its old source is no longer current.
+      for (const file of names) {
+        if (!inScope(file, scope)) continue;
+        const source = sources[file];
+        if (source === undefined) sourceCache.delete(file);
+        else sourceCache.set(file, source);
+      }
+      setListing({ status: "ready", names, scope, generation });
       setVersion((value) => value + 1);
     };
     const fail = (cause: unknown) => {
@@ -151,6 +172,8 @@ export function GalleryPanel({ subPath }: { subPath: string }) {
   // Until the server lists them, the examples the bundle was measured with.
   const names = listing.status === "ready" ? listing.names : GALLERY_FILES;
   const generation = listing.status === "ready" ? listing.generation : 0;
+  // Ready for this route only once its own sources are read; until then an unread one is pending, not missing.
+  const listed = listing.status === "ready" && covers(listing.scope, scopeOf(subPath));
   const examples = useMemo(() => examplesByComponent(names), [names]);
   const exampleCount = [...examples.values()].reduce((total, files) => total + files.length, 0);
   const route = routeOf(subPath, names);
@@ -185,7 +208,7 @@ export function GalleryPanel({ subPath }: { subPath: string }) {
             <GalleryBody
               route={route}
               examples={examples}
-              listed={listing.status === "ready"}
+              listed={listed}
               eager={eager}
               generation={generation}
               root={scroller}
@@ -201,19 +224,28 @@ export function GalleryPanel({ subPath }: { subPath: string }) {
 
 /**
  * The examples on screen when sources arrive (`version`), found before that
- * frame paints: entries are read in page order and the pass stops at the
- * first one below the screen, so it reads only the visible prefix.
+ * frame paints. Entries stack in page order, so a binary search finds the
+ * first one reaching the screen and the pass stops at the first one below it:
+ * it reads a few entries on the way plus those on screen, wherever the page
+ * is scrolled.
  */
 function usePrepaintMount(body: RefObject<HTMLElement | null>, scroller: RefObject<HTMLElement | null>, version: number): ReadonlySet<string> {
   const [eager, setEager] = useState<ReadonlySet<string>>(NO_FILES);
   useLayoutEffect(() => {
     const view = scroller.current?.getBoundingClientRect();
     if (version === 0 || view === undefined || body.current === null) return;
+    const entries = body.current.querySelectorAll<HTMLElement>("[data-gallery-entry]");
+    let low = 0;
+    let high = entries.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (entries[middle].getBoundingClientRect().bottom < view.top) low = middle + 1;
+      else high = middle;
+    }
     const shown = new Set<string>();
-    for (const entry of body.current.querySelectorAll<HTMLElement>("[data-gallery-entry]")) {
-      const box = entry.getBoundingClientRect();
-      if (box.top > view.bottom + view.height * PREPAINT_BELOW) break;
-      if (box.bottom >= view.top) shown.add(entry.dataset.galleryEntry ?? "");
+    for (let at = low; at < entries.length; at += 1) {
+      if (entries[at].getBoundingClientRect().top > view.bottom + view.height * PREPAINT_BELOW) break;
+      shown.add(entries[at].dataset.galleryEntry ?? "");
     }
     // Before paint on purpose: these examples render in the frame their sources land in.
     // oxlint-disable-next-line react/set-state-in-effect
@@ -379,6 +411,7 @@ function Example({
       className="flex flex-col"
       style={shown ? undefined : { height: reservedEntryHeight(file, width) }}
       onPointerDownCapture={touch}
+      onClickCapture={touch}
       onKeyDownCapture={touch}
     >
       {shown ? (

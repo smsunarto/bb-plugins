@@ -70,12 +70,17 @@ const COLUMN = 720;
 
 let container: HTMLDivElement;
 let root: Root;
-let entryReads = 0;
+/** Indexes of the entries whose rects were read, in order. */
+let entryReads: number[] = [];
+/** How far the scroller is scrolled. */
+let scrolled = 0;
 const resizeDeliveries = new Map<Element, (width: number, height: number) => void>();
 
-async function land(): Promise<void> {
-  await act(async () => listing.resolve?.({ names: FILES, sources: SOURCES }));
+async function land(sources: Record<string, string> = SOURCES): Promise<void> {
+  await act(async () => listing.resolve?.({ names: FILES, sources }));
 }
+const without = (...files: string[]) =>
+  Object.fromEntries(Object.entries(SOURCES).filter(([file]) => !files.includes(file)));
 const entries = () => [...container.querySelectorAll<HTMLElement>("[data-gallery-entry]")];
 const entry = (name: string) => entries().find((item) => item.dataset.galleryEntry === name)!;
 const mounted = (item: HTMLElement) => item.querySelector('[role="group"]') !== null;
@@ -157,12 +162,14 @@ beforeEach(() => {
       return this.hasAttribute("data-gallery-body") ? COLUMN : 0;
     },
   );
-  entryReads = 0;
+  entryReads = [];
+  scrolled = 0;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
       if (!this.hasAttribute("data-gallery-entry")) return VIEW;
-      entryReads += 1;
-      return new DOMRect(0, entries().indexOf(this) * ENTRY_PITCH, COLUMN, ENTRY_PITCH);
+      const index = entries().indexOf(this);
+      entryReads.push(index);
+      return new DOMRect(0, index * ENTRY_PITCH - scrolled, COLUMN, ENTRY_PITCH);
     },
   );
   rpc.call.mockClear();
@@ -231,15 +238,69 @@ describe("the listing", () => {
     expect(rpc.call.mock.calls.map(([method]) => method)).not.toContain("gallery_get");
   });
 
-  it("renders the examples on screen in the commit it lands in, reading only the visible prefix", async () => {
+  it("renders the examples on screen in the commit it lands in, reading none past them", async () => {
     act(() => root.render(<GalleryPanel subPath="Metric" />));
-    entryReads = 0;
+    entryReads = [];
     await land();
     // 0–800 on screen, plus half a screen below: entries starting at or above 1200px; the pass stops at the first below.
     expect(entries().map(mounted)).toEqual(
       FILES.map((_, index) => index * ENTRY_PITCH <= VIEW.bottom + VIEW.height / 2),
     );
-    expect(entryReads).toBe(8);
+    expect(Math.max(...entryReads)).toBe(7);
+  });
+
+  it("finds the examples on screen without reading every one above them", async () => {
+    // Scrolled to the bottom: entries 8–11 fill the screen; 7 ends at its top.
+    scrolled = FILES.length * ENTRY_PITCH - VIEW.height;
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    entryReads = [];
+    await land();
+    expect(entries().map(mounted)).toEqual(FILES.map((_, index) => index >= 7));
+    // A binary search: a few reads above the screen, not all seven.
+    expect(entryReads.filter((index) => index < 7).length).toBeLessThanOrEqual(
+      Math.ceil(Math.log2(FILES.length)),
+    );
+    // The same on a reload there.
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Reload the examples"]')!
+        .click(),
+    );
+    entryReads = [];
+    await land();
+    expect(entryReads.filter((index) => index < 7).length).toBeLessThanOrEqual(
+      Math.ceil(Math.log2(FILES.length)),
+    );
+  });
+
+  it("shows an example it couldn't read as unread after a reload, not its old source", async () => {
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    await land();
+    expect(entry("Metric-v02").textContent).not.toContain("Couldn't read");
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Reload the examples"]')!
+        .click(),
+    );
+    // Listed, but its read failed.
+    await land(without("Metric-v02.ui"));
+    expect(entry("Metric-v02").textContent).toContain("Couldn't read Metric-v02.ui");
+    expect(mounted(entry("Metric-v02"))).toBe(false);
+    expect(entry("Metric-v03").textContent).not.toContain("Couldn't read");
+  });
+
+  it("holds another route's unread examples as pending until its own listing lands", async () => {
+    // A listing that read Metric-v05 and failed, so nothing holds its source.
+    act(() => root.render(<GalleryPanel subPath="Metric-v05" />));
+    await land(without("Metric-v05.ui"));
+    act(() => root.render(<GalleryPanel subPath="Metric-v01" />));
+    await land({ "Metric-v01.ui": SOURCES["Metric-v01.ui"] });
+    // On to the component: Metric-v05's source is on the way, not missing.
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    expect(container.textContent).not.toContain("Couldn't read");
+    expect(entry("Metric-v05").querySelector("[data-gallery-placeholder]")).not.toBeNull();
+    await land();
+    expect(mounted(entry("Metric-v05"))).toBe(true);
   });
 
   it("keeps the examples drawn while a reload lists them again", async () => {
@@ -288,6 +349,9 @@ describe("reserved sizes", () => {
     // Opening Source (any press inside) makes later sizes the reader's, not the example's.
     act(() => entry("Metric-v00").dispatchEvent(new Event("pointerdown", { bubbles: true })));
     act(() => resizeDeliveries.get(entry("Metric-v00"))?.(COLUMN, 480));
+    // A click alone (a screen reader's activation) counts too.
+    act(() => entry("Metric-v01").dispatchEvent(new Event("click", { bubbles: true })));
+    act(() => resizeDeliveries.get(entry("Metric-v01"))?.(COLUMN, 480));
     act(() => vi.runAllTimers());
     vi.useRealTimers();
     const saved = JSON.parse(localStorage.getItem(GALLERY_HEIGHTS_KEY) ?? "[]") as [
@@ -296,6 +360,7 @@ describe("reserved sizes", () => {
     ][];
     expect(saved).toContainEqual(["Metric.ui", [COLUMN, 236]]);
     expect(saved.find(([file]) => file === "Metric-v00.ui")).toBeUndefined();
+    expect(saved.find(([file]) => file === "Metric-v01.ui")).toBeUndefined();
   });
 
   it("drops heights saved under the retired key", () => {
