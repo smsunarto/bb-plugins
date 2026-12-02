@@ -390,6 +390,11 @@ const MIGRATIONS = [
     ALTER TABLE attachments ADD COLUMN image_width INTEGER CHECK (image_width >= 0);
     ALTER TABLE attachments ADD COLUMN image_height INTEGER CHECK (image_height >= 0);
   `,
+  // A linked bb project's name, kept with the project so a project read names its dispatch target
+  // without waiting on bb. NULL until looked up; refreshed in the background after reads.
+  `
+    ALTER TABLE projects ADD COLUMN linked_bb_project_name TEXT;
+  `,
 ] as const;
 
 export function initializeTasksSchema(db: PluginDatabase): void {

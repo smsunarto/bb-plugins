@@ -85,8 +85,8 @@ const projectSchema = z
     folderId: idSchema.nullable(),
     linkedBbProjectId: z.string().startsWith("proj_").nullable(),
     /**
-     * The linked bb project's name, which listProjects adds so a task page names its dispatch
-     * target as it draws instead of a read later.
+     * The linked bb project's name as the plugin last looked it up, stored with the project so a
+     * task page names its dispatch target as it draws; null before the first lookup.
      */
     linkedBbProjectName: z.string().nullable().optional(),
     createdAt: z.string(),

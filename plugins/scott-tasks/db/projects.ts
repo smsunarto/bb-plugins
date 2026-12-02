@@ -18,6 +18,7 @@ interface ProjectRow {
   color: string;
   folder_id: string | null;
   linked_bb_project_id: string | null;
+  linked_bb_project_name: string | null;
   created_at: string;
 }
 
@@ -44,6 +45,7 @@ function projectFromRow(row: ProjectRow): Project {
     color: accentColor(row.color),
     folderId: row.folder_id,
     linkedBbProjectId: row.linked_bb_project_id,
+    linkedBbProjectName: row.linked_bb_project_id === null ? null : row.linked_bb_project_name,
     createdAt: row.created_at,
   };
 }
@@ -113,10 +115,15 @@ export function createProjectStore(
     const current = requireProject(id);
     const folderId = input.folderId === undefined ? current.folderId : input.folderId;
     if (folderId !== null) deps.requireFolder(folderId);
-    db.prepare<[string, string, string, string | null, string | null, string]>(
+    const linkedBbProjectId =
+      input.linkedBbProjectId === undefined
+        ? current.linkedBbProjectId
+        : validateLinkedBbProjectId(input.linkedBbProjectId);
+    db.prepare<[string, string, string, string | null, string | null, string | null, string]>(
       `
       UPDATE projects
-      SET name = ?, prefix = ?, color = ?, folder_id = ?, linked_bb_project_id = ?
+      SET name = ?, prefix = ?, color = ?, folder_id = ?, linked_bb_project_id = ?,
+        linked_bb_project_name = ?
       WHERE id = ?
     `,
     ).run(
@@ -126,12 +133,30 @@ export function createProjectStore(
         ? current.color
         : accentColor(requireNonEmpty(input.color, "Project color")),
       folderId,
-      input.linkedBbProjectId === undefined
-        ? current.linkedBbProjectId
-        : validateLinkedBbProjectId(input.linkedBbProjectId),
+      linkedBbProjectId,
+      // A new link's name is looked up again; the old one named another project.
+      linkedBbProjectId === current.linkedBbProjectId ? current.linkedBbProjectName : null,
       id,
     );
     return requireProject(id);
+  }
+
+  /**
+   * Record linked bb projects' names as bb last reported them; returns whether any changed. A
+   * project whose link is not in `names` keeps its last name.
+   */
+  function recordLinkedBbProjectNames(names: ReadonlyMap<string, string>): boolean {
+    const update = db.prepare<[string, string, string]>(
+      `
+      UPDATE projects SET linked_bb_project_name = ?
+      WHERE linked_bb_project_id = ? AND linked_bb_project_name IS NOT ?
+    `,
+    );
+    let changed = false;
+    for (const [bbProjectId, name] of names) {
+      if (update.run(name, bbProjectId, name).changes > 0) changed = true;
+    }
+    return changed;
   }
 
   function deleteProject(id: string): boolean {
@@ -193,6 +218,7 @@ export function createProjectStore(
     requireProject,
     listProjects,
     updateProject,
+    recordLinkedBbProjectNames,
     deleteProject,
     projectTaskCount,
     projectPrefixExists,

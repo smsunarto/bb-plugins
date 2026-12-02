@@ -38,6 +38,8 @@ export interface Project {
   color: string;
   folderId: string | null;
   linkedBbProjectId: string | null;
+  /** The linked bb project's name as last looked up, or null before the first lookup. */
+  linkedBbProjectName: string | null;
   createdAt: string;
 }
 

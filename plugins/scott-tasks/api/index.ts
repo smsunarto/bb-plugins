@@ -581,11 +581,14 @@ function folderAndProjectHandlers(
     createProject(input) {
       const project = store.tasks.createProject(input);
       publishProjectsChanged(bb, project.id);
+      if (project.linkedBbProjectId !== null) refreshLinkedBbProjectNames(bb, store);
       return { project };
     },
     updateProject(input) {
       const { projectId, ...changes } = input;
-      return { project: updateProject(bb, store, projectId, changes) };
+      const project = updateProject(bb, store, projectId, changes);
+      if (changes.linkedBbProjectId) refreshLinkedBbProjectNames(bb, store);
+      return { project };
     },
     renameProjectPrefix(input) {
       try {
@@ -614,19 +617,27 @@ function folderAndProjectHandlers(
       }
       return { ok: true, deleted };
     },
-    async listProjects(input) {
+    listProjects(input) {
       const projects = store.tasks.listProjects(input.folderId);
-      if (!projects.some((project) => project.linkedBbProjectId !== null)) return { projects };
-      const names = await bbProjectNames(bb);
-      return {
-        projects: projects.map((project) =>
-          project.linkedBbProjectId === null
-            ? project
-            : { ...project, linkedBbProjectName: names.get(project.linkedBbProjectId) ?? null },
-        ),
-      };
+      // Local rows answer at once, with the linked names stored last time; bb's current names are
+      // looked up after, and a change is published so readers fetch the projects again.
+      if (projects.some((project) => project.linkedBbProjectId !== null)) {
+        refreshLinkedBbProjectNames(bb, store);
+      }
+      return { projects };
     },
   };
+}
+
+/** Look up bb's names for linked projects in the background and store any that changed. */
+export function refreshLinkedBbProjectNames(bb: BbPluginApi, store: TasksApiStore): void {
+  void bbProjectNames(bb).then(recordNames);
+  function recordNames(names: Map<string, string>): void {
+    if (names.size === 0) return;
+    if (store.transaction(() => store.tasks.recordLinkedBbProjectNames(names))) {
+      publishProjectsChanged(bb, null);
+    }
+  }
 }
 
 function buildUpdateSystemComments(
