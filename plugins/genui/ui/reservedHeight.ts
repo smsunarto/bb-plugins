@@ -108,6 +108,16 @@ export function rememberHeight(key: string, width: number, height: number): void
   blocks.save();
 }
 
+/**
+ * Holds `height` for block `key` at `width` for this page when nothing is
+ * remembered for it there, without writing it out: a size known in advance
+ * (the gallery's measured examples) that the block's own measurement replaces.
+ */
+export function seedHeight(key: string, width: number, height: number): void {
+  const store = heights();
+  if (store.get(key, width) === null && height > 0) store.set(key, width, height);
+}
+
 /** The height block `key` last settled at, laid out at about `width`; at any width when `width` is null. */
 export function storedHeight(key: string, width: number | null = null): number | null {
   return heights().get(key, width);
@@ -129,9 +139,12 @@ export function useReservedHeight(key: string, loading: boolean, provisional = f
     setReservation((previous) => previous.key === key && previous.height === height ? previous : { key, height });
   }, [key]);
   const reserved = useRef(reserve);
-  reserved.current = reserve;
   const unsettled = useRef(loading || provisional);
-  unsettled.current = loading || provisional;
+  // The latest values for the observer's callback, set before it can next run.
+  useLayoutEffect(() => {
+    reserved.current = reserve;
+    unsettled.current = loading || provisional;
+  });
   const [node, setNode] = useState<HTMLDivElement | null>(null);
   const content = useCallback((element: HTMLDivElement | null) => setNode(element), []);
   const measured = useRef<{ node: HTMLDivElement; key: string; width: number; height: number } | null>(null);
