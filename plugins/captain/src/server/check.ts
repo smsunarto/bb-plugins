@@ -295,7 +295,10 @@ function closeHold(deps: Pick<CheckDeps, "store">, threadId: string): void {
  * released and reads as crew again. A released blocked row closes once a
  * later `turn/completed` exists and its Blocked wake was sent. A mark-read,
  * pin or rename moves `updatedAt` but starts no turn, so nothing changes;
- * events are read only after `updatedAt` moved since the last check. A read
+ * events are read only after `updatedAt` moved since the last check. A row
+ * whose later `turn/completed` was read while its Blocked wake was unsent is
+ * not marked checked, so the first pass after the wake reads it again and
+ * closes it, and the next quota turn is judged. A read
  * that fails, runs out its deadline, or falls outside the pass's budget
  * leaves that row as it was until the next pass, and never costs the rest.
  */
@@ -344,10 +347,10 @@ async function releaseFallbackHolds(
         signal.throwIfAborted();
         const later = events.filter((event) => event.seq > heldSeq);
         if (later.length > 0) deps.store.releaseFallbackHold(thread.id);
-        if (later.some((event) => event.type === "turn/completed") && fallback.wokeAt !== null) {
-          closeHold(deps, thread.id);
-        } else {
+        if (!later.some((event) => event.type === "turn/completed")) {
           deps.store.setFallbackHoldChecked(thread.id, thread.updatedAt);
+        } else if (fallback.wokeAt !== null) {
+          closeHold(deps, thread.id);
         }
       } catch (error) {
         if (signal.aborted) throw error;

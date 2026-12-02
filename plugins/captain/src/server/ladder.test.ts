@@ -1714,6 +1714,51 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     ]);
   });
 
+  test("a second quota turn after an unsent Blocked wake gets its own Blocked once sending works", async () => {
+    const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
+    host.sendFails.add(captainId);
+    await host.server.check.pass();
+
+    runAgain(host, failed, "da6422a8c2-t9", AGY_QUOTA_TEXT);
+    await host.server.check.pass();
+    host.sendFails.delete(captainId);
+    await host.server.check.pass();
+    await host.server.check.pass();
+    await host.server.check.pass();
+
+    expect(crewSpawns(host)).toHaveLength(1);
+    expect(host.server.store.fallback(failed)?.heldSeq).not.toBeNull();
+    const blocked = new RegExp(`^\\[captain\\] Blocked: BBPLUGINS-1 Implement ${failed}`, "u");
+    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+      expect.stringMatching(blocked),
+      expect.stringMatching(blocked),
+    ]);
+  });
+
+  test("a turn a closed hold already answered is never judged again, even when read as the newest", async () => {
+    const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
+    await host.server.check.pass();
+    const answered = host.events.get(failed) ?? [];
+    runAgain(host, failed, "da6422a8c2-t9", "Picked the task back up after the reset.");
+    await host.server.check.pass();
+    expect(host.server.store.fallback(failed)).toBeNull();
+
+    // No live flow reads the held turn as newest after a close, since a close needs a later
+    // turn: an events read that has lost the later turn stands in for one, keeping seqs.
+    host.events.set(failed, answered);
+    host.setNow(host.now() + 1_000);
+    host.updateThread(failed, { status: "idle", updatedAt: host.now() });
+    await host.server.check.pass();
+    host.setNow(host.now() + 1_000);
+    host.updateThread(failed, { status: "idle", updatedAt: host.now() });
+    await host.server.check.pass();
+
+    expect(host.server.store.fallback(failed)).toBeNull();
+    expect(
+      toCaptain(host, captainId).filter((message) => message.text.includes("Blocked:")),
+    ).toHaveLength(1);
+  });
+
   test("hold checks that hang stop at their budget, so the pass still sends its stall wakes", async () => {
     const { host, as, captainId } = await agyQuotaIdle(CODEX_OUT, {
       hostOptions: {
