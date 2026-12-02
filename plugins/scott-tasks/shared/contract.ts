@@ -93,6 +93,8 @@ const projectSchema = z
   })
   .strict();
 
+const labelSummarySchema = z.object({ id: idSchema, name: z.string(), color: z.string() }).strict();
+
 const taskSchema = z
   .object({
     id: idSchema,
@@ -109,6 +111,11 @@ const taskSchema = z
     createdAt: z.string(),
     updatedAt: z.string(),
     labelIds: z.array(idSchema),
+    /**
+     * The task's labels with their names and colours, in `labelIds` order, so its chips draw with
+     * the task. Writes send `labelIds`; a local edit leaves this as the server last sent it.
+     */
+    labels: z.array(labelSummarySchema).optional(),
   })
   .strict();
 
@@ -765,6 +772,7 @@ export type Task = z.infer<typeof taskSchema>;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export type Label = z.infer<typeof labelSchema>;
+export type LabelSummary = z.infer<typeof labelSummarySchema>;
 export type Comment = z.infer<typeof commentSchema>;
 export type CommentProvider = z.infer<typeof commentProviderSchema>;
 export type DisplayComment = z.infer<typeof displayCommentSchema>;

@@ -43,6 +43,13 @@ export interface Project {
   createdAt: string;
 }
 
+/** A label as a task's chip draws it: its id, name, and colour. */
+export interface LabelSummary {
+  id: string;
+  name: string;
+  color: string;
+}
+
 export interface Task {
   id: string;
   projectId: string;

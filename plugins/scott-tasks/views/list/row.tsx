@@ -7,11 +7,11 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import type { Label, Project, Task, TaskThread } from "../../shared/contract.js";
+import type { Label, LabelSummary, Project, Task, TaskThread } from "../../shared/contract.js";
+import { taskLabels, type LabelLookup } from "../../shell/task-labels.js";
 import { Badge } from "@bb-plugins/ui/badge";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
 import { observeSharedResize } from "@bb-plugins/ui/lib/shared-resize-observer";
@@ -82,7 +82,7 @@ function ActiveChip({ threads }: { threads: readonly TaskThread[] }) {
   );
 }
 
-function LabelChip({ label }: { label: Label }) {
+function LabelChip({ label }: { label: LabelSummary }) {
   return (
     <Badge variant="outline" size="sm" className="max-w-32 gap-1">
       <StatusDot tone="current" size="sm" style={{ color: label.color }} />
@@ -91,7 +91,13 @@ function LabelChip({ label }: { label: Label }) {
   );
 }
 
-function LabelChipRow({ labels, maxVisible }: { labels: readonly Label[]; maxVisible: number }) {
+function LabelChipRow({
+  labels,
+  maxVisible,
+}: {
+  labels: readonly LabelSummary[];
+  maxVisible: number;
+}) {
   const { visible, hidden } = partitionLabels(labels, maxVisible);
   return (
     <>
@@ -112,51 +118,7 @@ function LabelChipRow({ labels, maxVisible }: { labels: readonly Label[]; maxVis
   );
 }
 
-/**
- * A chip's place while labels load: a real outline chip, so it has a chip's height, with its text
- * hidden under a skeleton. Width is a typical chip's; the name is not known yet.
- */
-function PendingLabelChip() {
-  return (
-    <Badge variant="outline" size="sm" className="relative w-16 gap-1 overflow-hidden">
-      <span className="invisible">Label</span>
-      <Skeleton className="absolute inset-0 rounded-none" />
-    </Badge>
-  );
-}
-
-function PendingLabelChipRow({ count, maxVisible }: { count: number; maxVisible: number }) {
-  const visible = Math.min(count, maxVisible);
-  return (
-    <>
-      {Array.from({ length: visible }, (_, index) => (
-        <PendingLabelChip key={`label-${index + 1}-of-${visible}`} />
-      ))}
-      {count > maxVisible ? (
-        <Badge variant="outline" size="sm" className="invisible tabular-nums">
-          +{count - maxVisible}
-        </Badge>
-      ) : null}
-    </>
-  );
-}
-
-/** The chips' place for a task whose labels have not loaded, laid out as its chips will be. */
-function PendingLabelChips({ count }: { count: number }) {
-  return (
-    <span aria-hidden data-label-chips-pending="" className="contents">
-      <span className="hidden items-center gap-1 @xl:flex">
-        <PendingLabelChipRow count={count} maxVisible={2} />
-      </span>
-      <span className="flex items-center gap-1 @xl:hidden">
-        <PendingLabelChipRow count={count} maxVisible={1} />
-      </span>
-    </span>
-  );
-}
-
-function LabelChips({ task, labelsById }: { task: Task; labelsById: Map<string, Label> }) {
-  const labels = task.labelIds.flatMap((id) => labelsById.get(id) ?? []);
+function LabelChips({ labels }: { labels: readonly LabelSummary[] }) {
   if (labels.length === 0) return null;
   return (
     <>
@@ -182,9 +144,8 @@ interface TaskRowProps {
   activeThreads: readonly TaskThread[] | undefined;
   project: Project | undefined;
   showProject: boolean;
-  labelsById: Map<string, Label>;
-  /** Labels have not loaded: a labelled row holds its chips' place. */
-  labelsPending?: boolean;
+  /** The labels list; a row's chips also draw from the names its task brought. */
+  labelLookup: LabelLookup;
   projectLabels: readonly Label[];
   projects: readonly Project[];
   onEdit: EditFn;
@@ -380,30 +341,27 @@ function RowMarkers({
 
 function RowLabels({
   task,
-  labelsById,
-  labelsPending,
+  labelLookup,
   projectLabels,
   onEdit,
   open,
   onOpenChange,
 }: {
   task: Task;
-  labelsById: Map<string, Label>;
-  labelsPending: boolean;
+  labelLookup: LabelLookup;
   projectLabels: readonly Label[];
   onEdit: EditFn;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const chipsPending = labelsPending && task.labelIds.length > 0;
-  const hasLabels = chipsPending || task.labelIds.some((id) => labelsById.has(id));
+  const labels = taskLabels(task, labelLookup);
   return (
     // On a phone the chips only show labels, and a bare row shows no tag: a tap opens the task
     // and a long press edits labels, so the second line needs no 44px target.
     <span
       className={cn(
         "min-w-0 overflow-hidden justify-self-end pointer-fine:pointer-events-auto",
-        !hasLabels && "pointer-coarse:hidden",
+        labels.length === 0 && "pointer-coarse:hidden",
       )}
     >
       <LabelsEditor
@@ -413,8 +371,7 @@ function RowLabels({
         open={open}
         onOpenChange={onOpenChange}
       >
-        {chipsPending ? <PendingLabelChips count={task.labelIds.length} /> : null}
-        {!chipsPending && hasLabels ? <LabelChips task={task} labelsById={labelsById} /> : null}
+        <LabelChips labels={labels} />
       </LabelsEditor>
     </span>
   );
@@ -431,8 +388,7 @@ export const TaskRow = memo(function TaskRow({
   activeThreads,
   project,
   showProject,
-  labelsById,
-  labelsPending = false,
+  labelLookup,
   projectLabels,
   projects,
   onEdit,
@@ -522,8 +478,7 @@ export const TaskRow = memo(function TaskRow({
         <span className="pointer-events-none relative col-start-2 row-start-2 flex max-w-[calc(100%-4.25rem)] min-w-0 items-center gap-1 self-center justify-self-end text-2xs text-muted-foreground pointer-fine:@md:col-span-3 pointer-fine:@md:col-start-5 pointer-fine:@md:row-start-1 pointer-fine:@md:grid pointer-fine:@md:w-full pointer-fine:@md:max-w-none pointer-fine:@md:grid-cols-[minmax(0,1fr)_2.25rem_4.25rem] pointer-fine:@md:self-center">
           <RowLabels
             task={task}
-            labelsById={labelsById}
-            labelsPending={labelsPending}
+            labelLookup={labelLookup}
             projectLabels={projectLabels}
             onEdit={onEdit}
             {...menu("labels")}

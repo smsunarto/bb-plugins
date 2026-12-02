@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type {
   BbProjectOption,
   Label,
+  LabelSummary,
   Preset,
   Project,
   Task,
@@ -14,6 +15,7 @@ import { errorMessage } from "../../shared/errors.js";
 import { useQuery } from "@tanstack/react-query";
 import { useTasksRpc } from "../../shell/data.js";
 import { bbProjectsQuery } from "../../shell/query.js";
+import { labelLookup, taskLabels } from "../../shell/task-labels.js";
 import { PriorityIcon, StatusIcon, formatDueDate, isActiveThread } from "./meta.js";
 import { activeWorkLabel, isTaskOverdue, PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
 import {
@@ -41,7 +43,6 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
 import { Icon } from "@bb-plugins/ui/icon";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { cn } from "@/lib/utils";
 
@@ -57,8 +58,8 @@ interface TaskPropertiesProps {
   project: Project | undefined;
   projects: Project[] | undefined;
   labels: Label[] | undefined;
-  /** Labels have not loaded: the task's chips hold their place. */
-  labelsPending?: boolean;
+  /** Whether `labels` is the server's answer, not the last-known snapshot. */
+  labelsFresh?: boolean;
   threads: TaskThread[];
   children?: React.ReactNode;
   onUpdate: (update: TaskPropertyUpdate) => void;
@@ -79,7 +80,7 @@ type PropertyMenuState = {
   onOpenChange: (open: boolean) => void;
 };
 
-function LabelChip({ label }: { label: Label }) {
+function LabelChip({ label }: { label: LabelSummary }) {
   return (
     <Badge variant="outline" className="gap-1 font-normal text-muted-foreground">
       <span
@@ -88,21 +89,6 @@ function LabelChip({ label }: { label: Label }) {
         style={{ backgroundColor: label.color }}
       />
       {label.name}
-    </Badge>
-  );
-}
-
-/** A label chip's place while labels load: a real chip, its name hidden under a skeleton. */
-function PendingLabelChip() {
-  return (
-    <Badge
-      variant="outline"
-      aria-hidden
-      data-label-chip-pending=""
-      className="relative w-16 gap-1 overflow-hidden font-normal"
-    >
-      <span className="invisible">Label</span>
-      <Skeleton className="absolute inset-0 rounded-none" />
     </Badge>
   );
 }
@@ -275,7 +261,7 @@ export function PropertiesRail({
   project,
   projects,
   labels,
-  labelsPending = false,
+  labelsFresh = false,
   threads,
   presets,
   onUpdate,
@@ -288,7 +274,7 @@ export function PropertiesRail({
   onError: (message: string) => void;
   className?: string;
 }) {
-  const taskLabels = (labels ?? []).filter((label) => task.labelIds.includes(label.id));
+  const chips = taskLabels(task, labelLookup(labels, labelsFresh));
   const active = threads.filter(isActiveThread);
   const overdue = isTaskOverdue(task);
   const bbProjects = useQuery(bbProjectsQuery);
@@ -392,9 +378,9 @@ export function PropertiesRail({
           />
 
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 @[45rem]:px-2 @[45rem]:py-1">
-            {labelsPending
-              ? task.labelIds.map((id) => <PendingLabelChip key={id} />)
-              : taskLabels.map((label) => <LabelChip key={label.id} label={label} />)}
+            {chips.map((label) => (
+              <LabelChip key={label.id} label={label} />
+            ))}
             <LabelsPicker
               projectId={task.projectId}
               labels={labels}

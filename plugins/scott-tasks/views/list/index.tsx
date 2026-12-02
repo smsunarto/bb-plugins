@@ -63,6 +63,7 @@ import { KeyColumnScope, TaskRow } from "./row.js";
 import { rowWindows, useRowWindowViewport } from "./row-window.js";
 import { BulkSelectionBar, runBulkStatusUpdate } from "./bulk-status.js";
 import { readRow, useListKeyboardNavigation, type PendingFocus } from "./keyboard.js";
+import { labelLookup, labelsAreFresh, type LabelLookup } from "../../shell/task-labels.js";
 
 const NO_LABELS: readonly Label[] = [];
 const NO_TASKS: readonly Task[] = [];
@@ -220,9 +221,7 @@ interface ListStatusSectionProps {
   activeThreads: ReadonlyMap<string, readonly TaskThread[]>;
   projectsById: ReadonlyMap<string, Project>;
   showProject: boolean;
-  labelsById: Map<string, Label>;
-  /** Labels have not loaded: rows hold their chips' place instead of waiting for them. */
-  labelsPending: boolean;
+  labelLookup: LabelLookup;
   labelsByProject: ReadonlyMap<string, readonly Label[]>;
   projectList: readonly Project[];
   onMoveToProject: (task: Task, projectId: string) => void;
@@ -247,8 +246,7 @@ function ListStatusSection({
   activeThreads,
   projectsById,
   showProject,
-  labelsById,
-  labelsPending,
+  labelLookup,
   labelsByProject,
   projectList,
   onMoveToProject,
@@ -315,8 +313,7 @@ function ListStatusSection({
                 activeThreads={activeThreads.get(task.id)}
                 project={projectsById.get(task.projectId)}
                 showProject={showProject}
-                labelsById={labelsById}
-                labelsPending={labelsPending}
+                labelLookup={labelLookup}
                 projectLabels={labelsByProject.get(task.projectId) ?? NO_LABELS}
                 projects={projectList}
                 onMoveToProject={onMoveToProject}
@@ -472,23 +469,19 @@ function useListLabelsAndProjects(projectId: string | null, labelNames: readonly
         : selectedLabelIds(labelOptions, labelNames),
     [labelNames, labelOptions, labels],
   );
-  const labelsById = useMemo(
-    () => new Map((labels ?? []).map((label) => [label.id, label])),
-    [labels],
-  );
+  const labelsFresh = labelsAreFresh(allLabels);
+  const lookup = useMemo(() => labelLookup(labels, labelsFresh), [labels, labelsFresh]);
   const labelsByProject = useMemo(() => groupLabelsByProject(labels), [labels]);
   const projectList = projects.data ?? NO_PROJECTS;
   const projectsById = useMemo(
     () => new Map(projectList.map((project) => [project.id, project])),
     [projectList],
   );
-  const labelsPending = allLabels.data === undefined && allLabels.error === null;
   return {
     labelOptions,
     labelIds,
-    labelsById,
+    labelLookup: lookup,
     labelsByProject,
-    labelsPending,
     projectList,
     projectsById,
   };
@@ -836,9 +829,8 @@ export function ListView({ projectId, scope, resume, onOpenTask, onError: push }
   const {
     labelOptions,
     labelIds,
-    labelsById,
+    labelLookup: rowLabelLookup,
     labelsByProject,
-    labelsPending,
     projectList,
     projectsById,
   } = useListLabelsAndProjects(projectId, controls.filters.labelNames);
@@ -949,7 +941,6 @@ export function ListView({ projectId, scope, resume, onOpenTask, onError: push }
           <ListBody
             tasksQuery={tasksQuery}
             emptyWhilePending={emptyWhilePending}
-            labelsPending={labelsPending}
             displayCount={displayTasks.length}
             filtered={filtered}
             activeOnly={controls.activeOnly}
@@ -969,7 +960,7 @@ export function ListView({ projectId, scope, resume, onOpenTask, onError: push }
             activeThreads={activeThreads}
             projectsById={projectsById}
             showProject={projectId === null}
-            labelsById={labelsById}
+            labelLookup={rowLabelLookup}
             labelsByProject={labelsByProject}
             projectList={projectList}
             onMoveToProject={moveToProject}

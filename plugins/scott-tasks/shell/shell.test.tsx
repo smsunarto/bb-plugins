@@ -396,11 +396,16 @@ describe("task pager", () => {
     expect(slot.getAllByText("TSK-50").length).toBeGreaterThan(0);
   });
 
-  // BBP-246 review: the task's own read has arrived, so its title and description draw at once;
-  // only the rail's chips wait, held by chip-sized placeholders, one per label.
-  it("draws a labelled task's page before labels load, holding its chips' place", async () => {
+  // BBP-246 review: the task's own read has arrived, so its title and description draw at once.
+  // Round 2: its chips draw with it too, from the names the task brought, so nothing waits on the
+  // labels read and no placeholder of a guessed width stands in.
+  it("draws a labelled task's page and its chips before labels load", async () => {
     const labelId = "01HZZZZZZZZZZZZZZZZZZZZZL1";
-    const current = { ...pagerTask("TSK-30", "todo", 1), labelIds: [labelId] };
+    const current = {
+      ...pagerTask("TSK-30", "todo", 1),
+      labelIds: [labelId],
+      labels: [{ id: labelId, name: "bug", color: "red" }],
+    };
     let answerLabels: (read: unknown) => void = () => {};
     const labelsRead = new Promise((resolve) => (answerLabels = resolve));
     const slot = renderSlot(
@@ -419,13 +424,12 @@ describe("task pager", () => {
     );
     await slot.findByRole("textbox", { name: "Task title" });
     const rail = slot.getByRole("button", { name: "Edit labels (L)" }).parentElement!;
-    expect(rail.querySelectorAll("[data-label-chip-pending]")).toHaveLength(1);
-    expect(slot.queryByText("bug")).toBeNull();
+    expect(rail.textContent).toContain("bug");
+    expect(slot.container.querySelector("[data-label-chip-pending]")).toBeNull();
     answerLabels({
       labels: [{ id: labelId, projectId: PROJECT_ID, name: "bug", color: "red" }],
     });
-    await waitFor(() => expect(slot.getAllByText("bug").length).toBeGreaterThan(0));
-    expect(rail.querySelectorAll("[data-label-chip-pending]")).toHaveLength(0);
+    await waitFor(() => expect(rail.textContent).toContain("bug"));
   });
 
   it("skips a task deleted remotely while detail is open", async () => {

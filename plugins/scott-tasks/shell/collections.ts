@@ -468,7 +468,8 @@ export async function settlePendingStatus(
  * a field that matches none of the shown row, its confirmed base, and the
  * edits pending at the time. Those pending edits may confirm or roll back in
  * any combination without counting. The server stamps `updatedAt`,
- * re-derives `position`, and sorts `labelIds`, so those do not count either.
+ * re-derives `position`, and sorts `labelIds`, so those do not count either; `labels`
+ * follows `labelIds`.
  */
 export function changedSinceIntent(intent: TaskIntent, latest: Task): boolean {
   if (localEditCount(latest.id) !== intent.edits) return true;
@@ -510,7 +511,7 @@ const COMPARED_TASK_FIELDS = {
   parentTaskId: true,
   createdAt: true,
   labelIds: true,
-} as const satisfies Record<Exclude<keyof Task, "position" | "updatedAt">, true>;
+} as const satisfies Record<Exclude<keyof Task, "position" | "updatedAt" | "labels">, true>;
 
 type TaskField = keyof typeof COMPARED_TASK_FIELDS;
 

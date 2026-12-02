@@ -138,7 +138,7 @@ function apiTask(store: TasksApiStore, task: StoredTask): Task {
 
 /** Tasks as the API returns them, the same text from every read, list or single. */
 function apiTasks(store: TasksApiStore, tasks: StoredTask[]): Task[] {
-  const labelsByTask = store.tasks.taskLabelIds(tasks.map((task) => task.id));
+  const labelsByTask = store.tasks.taskLabels(tasks.map((task) => task.id));
   const descriptions = sizeMarkdownImages(
     store.tasks,
     tasks.map((task) => task.description),
@@ -146,7 +146,9 @@ function apiTasks(store: TasksApiStore, tasks: StoredTask[]): Task[] {
   return tasks.map((task, index) => ({
     ...task,
     description: descriptions[index]!,
-    labelIds: labelsByTask.get(task.id) ?? [],
+    labelIds: (labelsByTask.get(task.id) ?? []).map((label) => label.id),
+    // The names and colours come with the task, so its chips draw with it, not a labels read later.
+    labels: labelsByTask.get(task.id) ?? [],
   }));
 }
 

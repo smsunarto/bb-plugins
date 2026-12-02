@@ -178,33 +178,26 @@ describe("list-row metadata rail", () => {
     expect(slot.queryByTitle("Attachments")).toBeNull();
   });
 
-  // Chips drew a read after their rows and widened them (BBP-246).
-  // BBP-246 review: rows that have arrived draw at once; only a labelled row's chip area waits,
-  // held by chip-sized placeholders, so neither the rows nor their height wait for labels.
-  it("draws rows before labels load and holds only the labelled row's chip place", async () => {
+  // Chips drew a read after their rows and widened them (BBP-246). Round 2: placeholders held
+  // their place at a guessed width, so chips still moved when names came. A task now brings its
+  // labels' names, so its chips draw with the row and no labels read is waited on.
+  it("draws a row's chips with the row from the names its task brought, before labels load", async () => {
     const bug = label("A", "bug");
     let answerLabels: (read: { labels: Label[] }) => void = () => {};
     const labelsRead = new Promise<{ labels: Label[] }>((resolve) => (answerLabels = resolve));
-    const { slot } = renderList({ tasks: [task(1), task(2, [bug.id])], labelsRead });
-    const plain = (await slot.findByText("TSK-1")).closest("[data-task-key]")!;
-    const labelled = slot.getByText("TSK-2").closest("[data-task-key]")!;
-    expect(plain.querySelector("[data-label-chips-pending]")).toBeNull();
-    expect(labelled.querySelector("[data-label-chips-pending]")).not.toBeNull();
-    expect(slot.queryByText("bug")).toBeNull();
+    const labelled = {
+      ...task(2, [bug.id]),
+      labels: [{ id: bug.id, name: "bug", color: bug.color }],
+    };
+    const { slot } = renderList({ tasks: [task(1), labelled], labelsRead });
+    const row = (await slot.findByText("TSK-2")).closest("[data-task-key]")!;
+    expect(row.textContent).toContain("bug");
+    expect(slot.container.querySelector("[data-label-chips-pending]")).toBeNull();
 
-    answerLabels({ labels: [bug] });
-    await waitFor(() => expect(slot.getAllByText("bug").length).toBeGreaterThan(0));
-    expect(labelled.isConnected).toBe(true);
-    expect(labelled.querySelector("[data-label-chips-pending]")).toBeNull();
-  });
-
-  it("drops the chip placeholders when the labels read fails", async () => {
-    const { slot } = renderList({
-      tasks: [task(2, ["lbl_missing"])],
-      labelsRead: Promise.reject(new Error("labels unavailable")),
-    });
-    const labelled = (await slot.findByText("TSK-2")).closest("[data-task-key]")!;
-    await waitFor(() => expect(labelled.querySelector("[data-label-chips-pending]")).toBeNull());
+    // The server's list, once it answers, names the chip: a rename shows without a task read.
+    answerLabels({ labels: [{ ...bug, name: "defect" }] });
+    await waitFor(() => expect(row.textContent).toContain("defect"));
+    expect(row.isConnected).toBe(true);
   });
 
   it("renders zero, one, and many labels with a bounded chip count", async () => {

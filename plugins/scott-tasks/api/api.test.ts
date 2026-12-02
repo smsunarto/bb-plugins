@@ -1368,6 +1368,13 @@ describe("Tasks RPC domain API: projects and tasks", () => {
       key: task.key,
       labelIds: [label.id],
     });
+    // BBP-246 review: a task brings its labels' names and colours, so its chips draw with it.
+    const chip = { id: label.id, name: "Backend", color: label.color };
+    expect(found.task?.labels).toEqual([chip]);
+    const listed = tasksRpcContract.listTasks.output.parse(
+      await harness.callRpc("listTasks", { projectId: project.id }),
+    );
+    expect(listed.tasks.find(({ id }) => id === task.id)?.labels).toEqual([chip]);
 
     const caseInsensitive = tasksRpcContract.getTaskByKey.output.parse(
       await harness.callRpc("getTaskByKey", {

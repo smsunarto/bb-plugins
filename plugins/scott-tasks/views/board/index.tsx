@@ -13,7 +13,18 @@ import {
   type RefObject,
 } from "react";
 import { eq } from "@tanstack/react-db";
-import { type Label, type Task, type TaskStatus, type TaskThread } from "../../shared/contract.js";
+import {
+  type LabelSummary,
+  type Task,
+  type TaskStatus,
+  type TaskThread,
+} from "../../shared/contract.js";
+import {
+  labelLookup,
+  labelsAreFresh,
+  taskLabels,
+  type LabelLookup,
+} from "../../shell/task-labels.js";
 import { errorMessage } from "../../shared/errors.js";
 import {
   attachmentCountsCollection,
@@ -246,14 +257,14 @@ function useBoardData(projectId: string) {
     tasks.sort(byManualOrder);
     return { columns: groupColumns(tasks), attachmentCounts, progress };
   }, [board.isReady, board.data]);
+  const labelsFresh = labelsAreFresh(labels);
   const labelsById = useMemo(
     () =>
-      new Map(
-        (labels.data ?? [])
-          .filter((label) => label.projectId === projectId)
-          .map((label) => [label.id, label]),
+      labelLookup(
+        labels.data?.filter((label) => label.projectId === projectId),
+        labelsFresh,
       ),
-    [labels.data, projectId],
+    [labels.data, projectId, labelsFresh],
   );
   return { data, activeThreads, labelsById, isError: board.isError, retry: board.retry };
 }
@@ -312,7 +323,7 @@ function WorkingAgentsChip({ threads }: { threads: readonly TaskThread[] }) {
 
 function cardDescription(
   task: Task,
-  labels: readonly Label[],
+  labels: readonly LabelSummary[],
   workingThreads: readonly TaskThread[],
   subDone: number,
   subTotal: number,
@@ -357,7 +368,7 @@ function TaskCardFooter({
   attachmentCount,
 }: {
   task: Task;
-  labels: readonly Label[];
+  labels: readonly LabelSummary[];
   subDone: number;
   subTotal: number;
   attachmentCount: number;
@@ -408,7 +419,7 @@ function TaskCardFooter({
 
 interface TaskCardProps {
   task: Task;
-  labelsById: Map<string, Label>;
+  labelsById: LabelLookup;
   workingThreads: readonly TaskThread[];
   attachmentCount: number;
   subDone: number;
@@ -444,9 +455,7 @@ const TaskCard = memo(function TaskCard({
     },
     [registerCard, task.id],
   );
-  const labels = task.labelIds
-    .map((labelId) => labelsById.get(labelId))
-    .filter((label): label is Label => label !== undefined);
+  const labels = taskLabels(task, labelsById);
   const description = ghost
     ? ""
     : cardDescription(task, labels, workingThreads, subDone, subTotal, attachmentCount);
@@ -663,7 +672,7 @@ interface BoardColumnProps {
   status: TaskStatus;
   headingId: string;
   cards: readonly Task[];
-  labelsById: Map<string, Label>;
+  labelsById: LabelLookup;
   activeThreads: ReadonlyMap<string, TaskThread[]>;
   attachmentCounts: ReadonlyMap<string, number>;
   progress: ReadonlyMap<string, SubtaskProgress>;
@@ -813,7 +822,7 @@ function DragGhostOverlay({
   settle: SettleState | null;
   /** A press on the ghost while it settles, which takes the press for the card it shows. */
   onSettlingPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
-  labelsById: Map<string, Label>;
+  labelsById: LabelLookup;
   activeThreads: ReadonlyMap<string, TaskThread[]>;
   attachmentCounts: ReadonlyMap<string, number>;
   progress: ReadonlyMap<string, SubtaskProgress>;
