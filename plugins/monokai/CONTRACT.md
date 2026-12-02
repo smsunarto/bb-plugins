@@ -480,12 +480,17 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
     popovers and menus, where `--state-active` is the 8% hover layer
     (`--control-ghost-open-active`).
 
-  Every other button, menu item, tab, option, and sidebar row, and every
-  control on a mouse, presses by screening the 8% `--state-hover` layer over
-  its own fill as a background image: about one step up the ladder from
-  whatever it shows, with no transition. Screening only lightens, so a
-  coloured or near-white fill never greys down on press. Disabled controls,
-  switches, checkboxes, radios, and empty hit-area buttons do not press.
+  Every other button, menu item, tab, option, and sidebar or list row, and
+  every control on a mouse, presses by layering `--state-active` over its own
+  fill as a background image, in Dark and Light. Dark screens the 20% layer
+  (8% in popovers and menus), so a coloured or near-white fill only lightens;
+  Light lays bb's own active layer on normally, and Light prompt-stack
+  banners skip it so they never darken. A touch shows the layer from
+  touchdown and drops it when the touch turns into a scroll or slides away.
+  Reduced motion removes any transition on a press fill. Disabled controls
+  (`disabled`, `aria-disabled="true"`, `data-disabled` empty or `"true"`),
+  switches, checkboxes, radios, and the transparent Scroll to top hit area do
+  not press.
 
 - `--input`, `--border`, `--sidebar-border`, and `--border-hairline` are the
   composer's hairline edge: 18% ink flattened opaque on the panel, so edges
