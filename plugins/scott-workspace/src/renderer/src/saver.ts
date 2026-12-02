@@ -28,6 +28,7 @@ import {
   getConn,
   getModel,
   guardUndo,
+  onOwnDelete,
   onServerReached,
   refresh,
   run,
@@ -42,6 +43,8 @@ export interface Draft extends NoteDraft {
   failed?: string;
   /** The field changed elsewhere too: waits for Keep mine or Use theirs instead of sending. */
   conflict?: true;
+  /** Its task was deleted on this page: held in memory only, in case undo brings the task back. */
+  aside?: true;
 }
 
 /** How long typing pauses before the draft is sent. */
@@ -67,6 +70,13 @@ const listeners = new Set<() => void>();
 const hooks = new Map<string, SaveHooks>();
 /** Drafts for tasks the server has deleted that this page already told the person about. */
 const told = new Set<string>();
+/** Tasks this page deleted itself. */
+const deletedHere = new Set<string>();
+/**
+ * Without Web Locks: where each copied draft came from. The original stays (its tab may be alive) until this tab's copy
+ * settles with the same text, which loses nothing.
+ */
+const sources = new Map<string, string>();
 
 export interface SaveHooks {
   /** Called with the write once it's sent, as the list's rename puts it on the undo stack. */
@@ -91,11 +101,11 @@ const storage: Storage | undefined = (() => {
 })();
 const store = (): Storage | undefined => storage;
 
-/** Stores one of this tab's drafts, or removes it once it's gone, and redraws. */
+/** Stores one of this tab's drafts, or removes it once it's gone or set aside, and redraws. */
 function changed(k: string): void {
   try {
     const d = drafts.get(k);
-    if (d) store()?.setItem(storageKey(k), JSON.stringify(d));
+    if (d && !d.aside) store()?.setItem(storageKey(k), JSON.stringify(d));
     else store()?.removeItem(storageKey(k));
   } catch {
     // Storage full or unavailable: the draft still lives for this session.
@@ -130,7 +140,13 @@ export function useDraft(
 export function edit(id: string, field: Field, value: string, shown: string): void {
   startSaver();
   const k = key(id, field);
-  const d = drafts.get(k);
+  let d = drafts.get(k);
+  // Typing builds on a draft only when the field showed it. Otherwise (a rename over a draft the task page holds, or a
+  // draft taken over while the field was focused) that text goes back to storage unowned, for the next page to ask about.
+  if (d && d.notes !== shown) {
+    park(k, d);
+    d = undefined;
+  }
   drafts.set(
     k,
     d ? { ...d, notes: value, at: Date.now() } : { notes: value, from: [shown], at: Date.now() },
@@ -190,7 +206,43 @@ export function discard(id: string, field: Field): void {
   timers.delete(k);
   hooks.delete(k);
   told.delete(k);
-  if (drafts.delete(k)) changed(k);
+  if (drafts.has(k)) settled(k, null);
+}
+
+/**
+ * A draft is done with: drops it. When the server holds its text (`text`), the copy it was taken from with that text
+ * goes too; a discarded copy (null) leaves the original to its tab, which may still want it.
+ */
+function settled(k: string, text: string | null): void {
+  drafts.delete(k);
+  hooks.delete(k);
+  changed(k);
+  const from = sources.get(k);
+  sources.delete(k);
+  if (!from || text === null) return;
+  try {
+    const raw = store()?.getItem(from);
+    if (raw && (JSON.parse(raw) as Draft).notes === text) store()?.removeItem(from);
+  } catch {
+    // Unreadable: leave it.
+  }
+}
+
+/** Puts a draft back in storage under no tab, and lets it go from this one. */
+function park(k: string, d: Draft): void {
+  clearTimeout(timers.get(k));
+  timers.delete(k);
+  hooks.delete(k);
+  try {
+    store()?.setItem(
+      `${PREFIX}parked_${Math.random().toString(36).slice(2, 8)}:${k}`,
+      JSON.stringify({ ...d, conflict: undefined, failed: undefined, aside: undefined }),
+    );
+  } catch {
+    // Storage unavailable: this page keeps no second copy.
+  }
+  drafts.delete(k);
+  sources.delete(k);
 }
 
 /**
@@ -246,15 +298,23 @@ function decide(k: string): Decision {
   const [id, field] = parse(k);
   const now = held(id, field);
   if (now === undefined) {
-    // Gone only on the server's word; an optimistic removal may yet be refused.
-    if (confirmedHas(id) === false) goneElsewhere(k, d, field);
+    // Gone only on the server's word; an optimistic removal may yet be refused. A task this page deleted keeps its
+    // draft in memory only, so undoing the delete brings the text back and a reload lets it go.
+    if (deletedHere.has(id)) {
+      if (!d.aside) {
+        drafts.set(k, { ...d, aside: true });
+        changed(k);
+      }
+    } else if (confirmedHas(id) === false) goneElsewhere(k, d, field);
     return "wait";
+  }
+  if (d.aside) {
+    drafts.set(k, { ...d, aside: undefined });
+    changed(k);
   }
   const r = restoreNote(d, now);
   if (r === "clear") {
-    drafts.delete(k);
-    hooks.delete(k);
-    changed(k);
+    settled(k, d.notes);
     return "none";
   }
   if (r === "conflict") ask(k, d);
@@ -270,16 +330,19 @@ function ask(k: string, d: Draft): void {
   on?.conflict?.();
 }
 
-/** The task was deleted in another window: the text stays until it's copied, and the person hears about it once. */
+/**
+ * The task was deleted in another window: the text stays until the person copies or dismisses it, and hears about it
+ * once per page. Where the clipboard isn't available the action only dismisses.
+ */
 function goneElsewhere(k: string, d: Draft, field: Field): void {
   if (told.has(k)) return;
   told.add(k);
   const text = field === "notes" ? documentText(d.notes) : d.notes;
+  const clipboard = globalThis.navigator?.clipboard;
   toast(tr("tasks.save.gone"), false, "error", {
-    label: tr("tasks.save.copy"),
+    label: tr(clipboard ? "tasks.save.copy" : "tasks.save.dismiss"),
     run: () =>
-      void globalThis.navigator?.clipboard
-        ?.writeText(text)
+      void (clipboard ? clipboard.writeText(text) : Promise.resolve())
         .then(() => discard(...parse(k)))
         .catch(() => undefined),
   });
@@ -307,7 +370,7 @@ async function send(k: string): Promise<void> {
     hooks.delete(k);
     const now = drafts.get(k);
     // Saved: that text is now the only base, so a later save can't replace a revert made elsewhere meanwhile.
-    if (now && now.notes === value && !timers.has(k)) drafts.delete(k);
+    if (now && now.notes === value && !timers.has(k)) settled(k, value);
     else if (now) drafts.set(k, { ...now, from: [value] });
   } catch (e) {
     const now = drafts.get(k);
@@ -337,9 +400,11 @@ function unsavedIn(entries: UndoEntry[]): string | null {
 }
 
 /**
- * Takes over drafts left by tabs that are gone (their lock is released) and drafts stored by earlier versions, then
- * sends or asks about each as a reopen would. Runs one tab at a time. A draft for a field this tab already has one for
- * stays where it is until this tab's is settled.
+ * Takes over drafts left by tabs that are gone (their lock is released), parked drafts and drafts stored by earlier
+ * versions, then sends or asks about each as a reopen would. Runs one tab at a time, when the page starts and again at
+ * its first server read (a reloaded page's old lock may outlive the first pass); a live page never takes drafts later,
+ * so the tab that reopens is the one that gets them back. A draft for a field this tab already has one for stays where
+ * it is until this tab's is settled.
  */
 async function adopt(): Promise<void> {
   const s = store();
@@ -382,11 +447,13 @@ async function adopt(): Promise<void> {
       const mine = drafts.get(k);
       if (mine && mine.notes !== d.notes) continue;
       if (!mine) {
-        drafts.set(k, { ...d, failed: undefined });
+        drafts.set(k, { ...d, failed: undefined, aside: undefined });
         changed(k);
         taken.push(k);
       }
-      s.removeItem(name);
+      // A tab known to be gone hands its draft over; without Web Locks the owner may be alive, so it's only copied.
+      if (live || !owner) s.removeItem(name);
+      else sources.set(k, name);
     }
     return taken;
   };
@@ -407,10 +474,13 @@ let started = false;
 export function startSaver(): void {
   if (started) return;
   started = true;
+  let reached = false;
   onServerReached(() => {
-    void adopt();
+    if (!reached) void adopt();
+    reached = true;
     resume();
   });
   guardUndo(unsavedIn);
+  onOwnDelete((id) => void deletedHere.add(id));
   void adopt();
 }

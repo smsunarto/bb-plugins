@@ -3,6 +3,7 @@
 // asked about. Two or more windows on one task: saverWindows.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeLocks } from "./testing/fakeLocks";
+import { onOwnDelete } from "./data";
 
 const { run, refresh, reached, tasks, toasts } = vi.hoisted(() => ({
   toasts: [] as unknown[][],
@@ -22,6 +23,7 @@ vi.mock("./data", () => ({
   getModel: () => ({ task: (id: string) => tasks.get(id) }),
   confirmedHas: (id: string) => tasks.has(id),
   guardUndo: () => undefined,
+  onOwnDelete: vi.fn(),
 }));
 vi.mock("./store", () => ({ toast: (...a: unknown[]) => toasts.push(a) }));
 /** The task as the model holds it now. */
@@ -29,7 +31,8 @@ const holds = (title: string, notes = "") => void tasks.set("t1", { title, notes
 
 /** One origin's Web Locks; a reload releases the old page's lock, as the browser does. */
 const locks = fakeLocks();
-vi.stubGlobal("navigator", { locks });
+const clipboard = { writeText: vi.fn(async (_text: string) => undefined) };
+vi.stubGlobal("navigator", { locks, clipboard });
 
 /** localStorage for the node test environment. */
 const stored = new Map<string, string>();
@@ -166,12 +169,37 @@ describe("sending a failed draft again", () => {
     await settle();
     expect(sent()).toEqual(["Mine"]);
     expect(saver.draftOf("t1", "title")?.notes).toBe("Mine");
-    expect(toasts.at(-1)).toMatchObject([
-      expect.any(String),
-      false,
-      "error",
-      { label: "Copy text" },
-    ]);
+    const [, , tone, action] = toasts.at(-1) as [
+      string,
+      boolean,
+      string,
+      { label: string; run: () => void },
+    ];
+    expect([tone, action.label]).toEqual(["error", "Copy text"]);
+    action.run();
+    await settle();
+    expect(clipboard.writeText).toHaveBeenCalledWith("Mine");
+    expect(saver.draftOf("t1", "title")).toBeUndefined();
+  });
+
+  it("holds a draft for a task deleted on this page in memory only, and brings it back if the delete is undone", async () => {
+    const own = vi.mocked(onOwnDelete).mock.calls.at(-1)![0] as (id: string) => void;
+    run.mockRejectedValueOnce(new Error("offline"));
+    saver.edit("t1", "notes", "Mine", "");
+    await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
+    own("t1");
+    tasks.clear(); // deleted, and the server says so
+    saver.retry();
+    await settle();
+    expect(saver.draftOf("t1", "notes")?.notes).toBe("Mine");
+    expect([...stored.keys()].filter((k) => k.includes("t1:notes"))).toEqual([]);
+    expect(toasts).toEqual([]);
+    holds("", ""); // undo brings the task back
+    run.mockResolvedValue({});
+    saver.retry();
+    saver.flush("t1", "notes");
+    await settle();
+    expect(sent().at(-1)).toBe("Mine");
   });
 });
 

@@ -17,6 +17,12 @@ type Text = Record<Field, string>;
 
 const locks = fakeLocks();
 vi.stubGlobal("navigator", { locks });
+/** What the property test's oracle hears: each save attempt, each write the server accepts, and each reply. */
+const watch: {
+  send?: (w: Win, field: Field, value: string) => void;
+  apply?: (w: Win, field: Field, was: string, now: string) => void;
+  ack?: (w: Win, field: Field, value: string) => void;
+} = {};
 /** The origin's localStorage, shared by every window. */
 const shared = new Map<string, string>();
 
@@ -48,6 +54,7 @@ class Win {
   held: (() => void)[] = [];
   reached: (() => void)[] = [];
   guard: ((e: UndoEntry[]) => string | null) | null = null;
+  ownDelete: ((id: string) => void) | null = null;
   storage: Storage;
   data: Record<string, unknown>;
 
@@ -72,16 +79,19 @@ class Win {
       getModel: () => ({ task: (id: string) => this.view(id) }),
       confirmedHas: (id: string) => this.confirmed.has(id),
       guardUndo: (fn: (e: UndoEntry[]) => string | null) => void (this.guard = fn),
+      onOwnDelete: (fn: (id: string) => void) => void (this.ownDelete = fn),
     };
     this.sync();
   }
 
-  async open(): Promise<void> {
+  /** Opens the tab; `withLocks: false` is a page where Web Locks isn't available (not a secure context). */
+  async open(withLocks = true): Promise<void> {
     // Each window imports its own saver, bound to this window's data and toasts.
     vi.resetModules();
     vi.doMock("./data", () => this.data);
     vi.doMock("./store", () => ({ toast: (...a: unknown[]) => this.toasts.push(a) }));
     vi.stubGlobal("localStorage", this.storage);
+    vi.stubGlobal("navigator", withLocks ? { locks } : {});
     this.saver = await import("./saver");
     this.saver.startSaver();
     await settle();
@@ -132,6 +142,7 @@ class Win {
     const p = { id: op.id as string, field, value: patch[field]! };
     this.pending.push(p);
     const done = () => (this.pending = this.pending.filter((x) => x !== p));
+    watch.send?.(this, field, p.value);
     if (this.mode === "offline") {
       done();
       return Promise.reject(new Error("Server unreachable"));
@@ -143,6 +154,7 @@ class Win {
       const was = serverText()[field];
       const r = ws.run(op as Parameters<typeof ws.run>[0]);
       accepted.push({ win: this.name, field, was, now: serverText()[field], step: now });
+      watch.apply?.(this, field, was, serverText()[field]);
       result = { ok: r };
     } catch (e) {
       result = {
@@ -153,6 +165,7 @@ class Win {
     const reply = () => {
       done();
       if (!this.closed) this.sync();
+      if ("ok" in result) watch.ack?.(this, field, p.value);
       return "ok" in result ? Promise.resolve(result.ok) : Promise.reject(result.err);
     };
     if (this.mode === "holdReply")
@@ -169,9 +182,9 @@ const pause = async () => {
   await vi.advanceTimersByTimeAsync(SAVE_PAUSE_MS + 1);
 };
 
-async function window(name: string): Promise<Win> {
+async function window(name: string, withLocks = true): Promise<Win> {
   const w = new Win(name);
-  await w.open();
+  await w.open(withLocks);
   return w;
 }
 
@@ -183,6 +196,9 @@ const storedTexts = (): string[] =>
 
 beforeEach(() => {
   vi.useFakeTimers();
+  delete watch.send;
+  delete watch.apply;
+  delete watch.ack;
   shared.clear();
   accepted = [];
   const { bb } = createFakePluginHost({ pluginId: "scott-workspace-test" });
@@ -253,6 +269,71 @@ describe("round 3, finding 1: a peer's save doesn't erase another tab's draft", 
     await settle();
     expect(b.saver.draftOf(task, "title")).toBeUndefined();
     expect(a.saver.draftOf(task, "title")?.notes).toBe("from A");
+  });
+});
+
+describe("adoption: only the tab that opens takes drafts left behind", () => {
+  it("a live tab doesn't take a closed tab's draft, so reopening gets it back", async () => {
+    const a = await window("A"),
+      b = await window("B");
+    b.reconnect(); // B has been running a while
+    await settle();
+    a.mode = "offline";
+    a.saver.edit(task, "title", "from A", "Base");
+    await pause();
+    a.close();
+    b.reconnect(); // B comes back to the front and reads again
+    await pause();
+    expect(b.saver.draftOf(task, "title")).toBeUndefined();
+    expect(serverText().title).toBe("Base");
+    b.saver.edit(task, "title", "Base, typed in B", "Base");
+    await pause();
+    const again = await window("A again");
+    expect(again.saver.draftOf(task, "title")).toMatchObject({ notes: "from A", conflict: true });
+  });
+
+  it("typing in a field that didn't show the draft sets the draft aside instead of replacing it", async () => {
+    const a = await window("A");
+    a.mode = "offline";
+    a.saver.edit(task, "notes", "from A", "base");
+    await pause();
+    a.close();
+    // A' opens still offline and takes A's draft while its focused editor still shows "base".
+    const again = new Win("A again");
+    again.mode = "offline";
+    await again.open();
+    expect(again.saver.draftOf(task, "notes")?.notes).toBe("from A");
+    again.saver.edit(task, "notes", "base!", "base");
+    expect(again.saver.draftOf(task, "notes")?.notes).toBe("base!");
+    expect(storedTexts()).toEqual(expect.arrayContaining(["from A", "base!"]));
+    await pause();
+    // The next page to open takes the set-aside text and saves it; A' then asks about its own.
+    await window("later");
+    expect(serverText().notes).toBe("from A");
+    again.reconnect();
+    await settle();
+    expect(again.saver.draftOf(task, "notes")).toMatchObject({ notes: "base!", conflict: true });
+  });
+
+  it("without Web Locks, tabs copy each other's drafts and never delete one they didn't settle", async () => {
+    const a = await window("A", false),
+      b = await window("B", false);
+    a.mode = "offline";
+    a.saver.edit(task, "title", "from A", "Base");
+    await pause();
+    b.saver.edit(task, "title", "from B", "Base");
+    await pause();
+    b.reconnect();
+    await settle();
+    expect(storedTexts()).toContain("from A");
+    // B copied A's draft and asks about it; B's person picks theirs. A's own draft stays.
+    expect(b.saver.draftOf(task, "title")).toMatchObject({ notes: "from A", conflict: true });
+    b.saver.discard(task, "title");
+    expect(storedTexts()).toContain("from A");
+    a.close();
+    const again = await window("A again", false);
+    expect(again.saver.draftOf(task, "title")).toMatchObject({ notes: "from A", conflict: true });
+    expect(serverText().title).toBe("from B");
   });
 });
 
@@ -345,23 +426,40 @@ function rng(seed: number) {
 }
 
 describe("property: every save path, any interleaving of two or three tabs", () => {
-  const seeds = Array.from({ length: 60 }, (_, i) => 1000 + i * 7919);
+  const seeds = Array.from({ length: 80 }, (_, i) => 1000 + i * 7919);
   it.each(seeds)("seed %i: no typed text lost, no save over unseen text", async (seed) => {
     const r = rng(seed);
     const pick = <T>(xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!;
     const wins: Win[] = [await window("W0"), await window("W1")];
-    // The oracle tracks what each tab lineage (a tab and its reopenings) did, independently of the saver's own state.
+    // The oracle tracks what each tab lineage (a tab and its reopenings) did, independently of the saver's state.
     const lineage = new Map<Win, string>(wins.map((w) => [w, w.name]));
     /** Per lineage and field: the last text typed and not given up (Use theirs), and the step it was typed at. */
     const intent = new Map<string, { text: string; step: number }>();
-    /** Per lineage and field: texts the tab showed when typing began, and texts it chose to replace (Keep mine). */
-    const seen = new Map<string, Set<string>>();
+    /**
+     * Per lineage and field, what a save of its text may replace: what the field showed when typing began, texts it
+     * sent since, and what it read before Keep mine. Once a save is acknowledged, only that text.
+     */
+    const base = new Map<string, Set<string>>();
     /** Which lineages typed each text. */
     const typedBy = new Map<string, Set<string>>();
-    const add = <K, V>(m: Map<K, Set<V>>, k: K, v: V) => {
-      if (!m.has(k)) m.set(k, new Set());
-      m.get(k)!.add(v);
+    const add = (k: string, v: string) => {
+      if (!base.has(k)) base.set(k, new Set());
+      base.get(k)!.add(v);
     };
+    const owners = (text: string) => [...(typedBy.get(text) ?? [])];
+    const blind: string[] = [];
+    // Sends and replies belong to the sending tab's lineage. A tab may also send a text another lineage typed (it took
+    // over that tab's draft), so a write may replace whatever the sender's or the typist's lineage could.
+    watch.send = (w, field, value) => add(`${lineage.get(w)}:${field}`, value);
+    watch.ack = (w, field, value) => base.set(`${lineage.get(w)}:${field}`, new Set([value]));
+    watch.apply = (w, field, was, now) => {
+      if (was === now) return;
+      const who = [lineage.get(w)!, ...owners(now)];
+      if (!who.some((L) => base.get(`${L}:${field}`)?.has(was)))
+        blind.push(`${w.name}: "${now}" replaced unseen ${field} "${was}"`);
+    };
+    /** The server's text after each step, so a text that was already there when typed counts as kept. */
+    const history: { step: number; text: Text }[] = [];
     let n = 0;
     const log: string[] = [];
     for (let step = 0; step < 40; step++) {
@@ -377,40 +475,84 @@ describe("property: every save path, any interleaving of two or three tabs", () 
         "pause",
         "offline",
         "hold",
+        "hold",
+        "release",
         "release",
         "reconnect",
         "reopen",
         "revert",
+        "revert",
         "keepMine",
         "useTheirs",
         "open",
+        "race",
       ] as const);
       log.push(`${w.name} ${action} ${field}`);
       const L = lineage.get(w)!;
       if (action === "type" || action === "rename" || action === "revert") {
         const shown = w.shows(field);
-        if (!w.saver.draftOf(task, field)) add(seen, `${L}:${field}`, shown);
         const text =
           action === "revert"
             ? pick(["Base", "base", ...accepted.map((a) => a.was)])
             : `${L}#${++n}`;
+        if (!typedBy.has(text)) typedBy.set(text, new Set());
+        typedBy.get(text)!.add(L);
+        if (!w.saver.draftOf(task, field)) add(`${L}:${field}`, shown);
         if (action === "rename") w.saver.save(task, field, text, shown);
         else w.saver.edit(task, field, text, shown);
         intent.set(`${L}:${field}`, { text, step });
-        add(typedBy, text, L);
-        if (serverText()[field] === text) intent.delete(`${L}:${field}`);
+        // Typing what the field shows, what the page holds for the task, or what the server holds leaves nothing new.
+        if ([serverText()[field], shown, w.view(task)?.[field]].includes(text))
+          intent.delete(`${L}:${field}`);
+      } else if (action === "race") {
+        // Finding 3's shape: this tab saves with its reply held and types on; another tab, seeing that save, reverts it.
+        const other = wins.find((x) => x !== w && !x.closed);
+        if (other && !w.saver.draftOf(task, field) && !other.saver.draftOf(task, field)) {
+          const shown = w.shows(field),
+            first = `${L}#${++n}`,
+            second = `${L}#${++n}`;
+          for (const t of [first, second]) typedBy.set(t, new Set([L]));
+          add(`${L}:${field}`, shown);
+          w.mode = "holdReply";
+          w.saver.edit(task, field, first, shown);
+          await pause();
+          w.saver.edit(task, field, second, first);
+          intent.set(`${L}:${field}`, { text: second, step });
+          other.sync();
+          const O = lineage.get(other)!;
+          const revert = other.shows(field);
+          if (revert === first) {
+            if (!typedBy.has(shown)) typedBy.set(shown, new Set());
+            typedBy.get(shown)!.add(O);
+            add(`${O}:${field}`, first);
+            other.saver.edit(task, field, shown, first);
+            intent.set(`${O}:${field}`, { text: shown, step });
+            await pause();
+          }
+          w.mode = "online";
+          w.release();
+          await pause();
+        }
       } else if (action === "pause") await pause();
       else if (action === "offline") w.mode = "offline";
       else if (action === "hold") w.mode = "holdReply";
       else if (action === "release") w.release();
       else if (action === "reconnect") w.reconnect();
       else if (action === "keepMine" && w.saver.draftOf(task, field)?.conflict) {
-        add(seen, `${L}:${field}`, w.view(task)?.[field] ?? "");
-        add(seen, `${L}:${field}`, serverText()[field]);
+        const mine = w.saver.draftOf(task, field)!.notes;
+        // Keep mine is the choice to replace what the tab reads now.
+        for (const L2 of owners(mine)) {
+          add(`${L2}:${field}`, w.view(task)?.[field] ?? "");
+          add(`${L2}:${field}`, serverText()[field]);
+        }
+        add(`${L}:${field}`, w.view(task)?.[field] ?? "");
+        add(`${L}:${field}`, serverText()[field]);
         await w.saver.keepMine(task, field);
       } else if (action === "useTheirs" && w.saver.draftOf(task, field)?.conflict) {
+        const mine = w.saver.draftOf(task, field)!.notes;
         w.saver.discard(task, field);
-        intent.delete(`${L}:${field}`);
+        for (const [k, v] of intent)
+          if (v.text === mine && k.endsWith(`:${field}`)) intent.delete(k);
       } else if (action === "reopen") {
         w.close();
         const again = await window(`${w.name}'`);
@@ -422,6 +564,7 @@ describe("property: every save path, any interleaving of two or three tabs", () 
         wins.push(fresh);
       }
       await settle();
+      history.push({ step, text: serverText() });
     }
     // Everyone comes back online and settles.
     now = 1000;
@@ -435,6 +578,7 @@ describe("property: every save path, any interleaving of two or three tabs", () 
       await pause();
     }
     const where = `seed ${seed}: ${log.join(" | ")}`;
+    expect(blind, where).toEqual([]);
     const server = serverText();
     const kept = new Set(storedTexts());
     // No loss: each kept intent is on the server, was saved there after it was typed, or waits in a stored draft.
@@ -443,21 +587,15 @@ describe("property: every save path, any interleaving of two or three tabs", () 
       const ok =
         server[field] === text ||
         kept.has(text) ||
-        accepted.some((a) => a.field === field && a.now === text && a.step >= step);
-      expect(ok, `${where}\nlost ${k} = ${text}`).toBe(true);
-    }
-    // No blind overwrite: whoever typed the new text had shown, saved or chosen to replace the text it replaced.
-    for (const a of accepted) {
-      if (a.was === a.now) continue;
-      const owners = [...(typedBy.get(a.now) ?? [])];
-      const ok = owners.some(
-        (L) =>
-          seen.get(`${L}:${a.field}`)?.has(a.was) ||
-          accepted.some(
-            (b) => b.field === a.field && b.now === a.was && typedBy.get(b.now)?.has(L),
-          ),
-      );
-      expect(ok, `${where}\n"${a.now}" replaced unseen ${a.field} "${a.was}"`).toBe(true);
+        accepted.some((a) => a.field === field && a.now === text && a.step >= step) ||
+        history.some((h) => h.step >= step && h.text[field] === text);
+      expect(
+        ok,
+        `${where}\nlost ${k} = ${text} (typed at ${step}); writes: ${accepted
+          .filter((a) => a.field === field)
+          .map((a) => `${a.step}:${a.win} ${a.was}->${a.now}`)
+          .join(", ")}; drafts: ${[...kept].join(", ")}; server: ${server[field]}`,
+      ).toBe(true);
     }
   });
 });

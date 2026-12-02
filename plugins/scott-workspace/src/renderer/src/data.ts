@@ -264,6 +264,7 @@ export function run(raw: Op): Promise<OpReturn> {
   } catch (e) {
     return Promise.reject(e);
   }
+  deleting([op]);
   return write(optimisticOps([op]), (c) => ordered([op], () => c.run(sent)));
 }
 
@@ -295,12 +296,24 @@ const failed = (e: unknown): null => {
   return null;
 };
 
-/** Puts a write already sent on the undo stack, with a toast offering Undo. */
+/** Puts a write already sent on the undo stack, with a toast offering Undo once the server has taken it. */
 export function undoable(p: Promise<{ undo: UndoEntry[] }>, msg: ReactNode): void {
   invalidateToastUndo();
   remember(p);
-  toast(msg, true);
+  p.then(
+    () => toast(msg, true),
+    () => undefined,
+  );
 }
+
+/** Told of each task this page deletes, before the delete is sent (saver.ts sets its drafts aside). */
+let deleteHook: ((id: string) => void) | null = null;
+export function onOwnDelete(fn: (id: string) => void): void {
+  deleteHook = fn;
+}
+const deleting = (ops: readonly Op[]) => {
+  for (const op of ops) if (op.kind === "deleteTask") deleteHook?.(op.id);
+};
 
 /**
  * Asked before each undo is applied, even optimistically: a reason to refuse it, or null. saver.ts uses it so undo never
@@ -361,6 +374,7 @@ export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | nu
   } catch (e) {
     return Promise.resolve(failed(e));
   }
+  deleting(ops);
   const p = write(optimisticOps(ops), (c) => ordered(ops, () => c.batch(sent)));
   remember(p);
   if (msg) toast(msg, true);

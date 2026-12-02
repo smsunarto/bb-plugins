@@ -18,6 +18,7 @@ import {
   connect,
   getModel,
   guardUndo,
+  onOwnDelete,
   refresh,
   run,
   undo,
@@ -214,5 +215,15 @@ describe("undo", () => {
     guardUndo(() => null);
     expect(await undo()).toBe(true);
     expect(restore).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the saver of each task this page deletes, before the delete is sent", async () => {
+    const c = fakeClient();
+    connect(c);
+    await refresh();
+    const told: string[] = [];
+    onOwnDelete((id) => told.push(`${id} with ${writes(c).length} writes sent`));
+    await run({ kind: "deleteTask", id: "t_00000000000000000003" });
+    expect(told).toEqual(["t_00000000000000000003 with 0 writes sent"]);
   });
 });

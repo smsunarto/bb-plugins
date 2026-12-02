@@ -23,7 +23,7 @@ export function fakeLocks(): FakeLocks {
         try {
           return await Promise.race([Promise.resolve(grant({ name })), gone]);
         } finally {
-          held.delete(name);
+          if (held.get(name) === release) held.delete(name);
         }
       });
       queue.set(
@@ -36,6 +36,11 @@ export function fakeLocks(): FakeLocks {
       return granted;
     },
     query: async () => ({ held: [...held.keys()].map((name) => ({ name })), pending: [] }),
-    release: (name) => held.get(name)?.(),
+    release: (name) => {
+      // Gone at once, as a closed page's locks are by the time any other page runs again.
+      const r = held.get(name);
+      held.delete(name);
+      r?.();
+    },
   };
 }
