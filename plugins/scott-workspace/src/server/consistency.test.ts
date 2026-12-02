@@ -43,17 +43,72 @@ describe("a typed save racing another window", () => {
     expect(ws.snapshot().revision).toBe(rev);
   });
 
-  it("saves when the task holds one of the values it was typed over", () => {
+  it("saves when the field is still at one of the versions it was typed over", () => {
     const { ws, make, task } = setup();
     const id = make("base");
-    ws.run({ kind: "updateTask", id, patch: { notes: "first" }, from: { notes: ["base"] } });
+    const v0 = task(id)._v!.notes;
+    ws.run(
+      { kind: "updateTask", id, patch: { notes: "first" }, from: { notes: [v0] } },
+      "w_first0001",
+    );
+    expect(task(id)._v!.notes).toBe("w_first0001");
     ws.run({
       kind: "updateTask",
       id,
       patch: { notes: "second" },
-      from: { notes: ["base", "first"] },
+      from: { notes: [v0, "w_first0001"] },
     });
     expect(task(id).notes).toBe("second");
+  });
+
+  it("compares versions, not text: the same text written back later is a change", () => {
+    const { ws, make, task } = setup();
+    const id = make("base");
+    const v0 = task(id)._v!.notes;
+    ws.run({ kind: "updateTask", id, patch: { notes: "first" }, from: { notes: [v0] } });
+    const v1 = task(id)._v!.notes;
+    ws.run({ kind: "updateTask", id, patch: { notes: "base" }, from: { notes: [v1] } });
+    expect(task(id)._v!.notes).not.toBe(v0);
+    expect(() =>
+      ws.run({ kind: "updateTask", id, patch: { notes: "mine" }, from: { notes: [v0] } }),
+    ).toThrow(/changed in another window/);
+    expect(task(id).notes).toBe("base");
+  });
+
+  it("moves a field's version only when its text changes", () => {
+    const { ws, make, task } = setup();
+    const id = make("base");
+    const v = task(id)._v!;
+    ws.run({ kind: "setStatus", ids: [id], status: "done" });
+    ws.run({ kind: "updateTask", id, patch: { title: "Renamed" }, from: { title: [v.title] } });
+    expect(task(id)._v!.notes).toBe(v.notes);
+    expect(task(id)._v!.title).not.toBe(v.title);
+  });
+
+  it("refuses a save to a task that's gone instead of answering that it saved (BBP-250 finding 1)", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "scott-workspace-test" });
+    plugin(bb);
+    const { taskId, undo } = (await harness.callRpc("run", {
+      op: { kind: "createTask", task: { ...newTask, title: "base" } },
+    })) as { taskId: string; undo: unknown[] };
+    const snap = (await harness.callRpc("snapshot", null)) as {
+      tasks: { _id: string; _v: { notes: string } }[];
+    };
+    const v = snap.tasks.find((t) => t._id === taskId)!._v.notes;
+    await harness.callRpc("restore", { entries: undo });
+    await expect(
+      harness.callRpc("run", {
+        op: { kind: "updateTask", id: taskId, patch: { notes: "typed" }, from: { notes: [v] } },
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("names the write that deleted a task in what changed", () => {
+    const { ws, make } = setup();
+    const id = make();
+    const at = ws.snapshot().revision;
+    ws.run({ kind: "deleteTask", id }, "w_deleter01");
+    expect(ws.changes(at).deleted).toEqual([{ id, table: "tasks", wid: "w_deleter01" }]);
   });
 
   it("answers the page with a conflict refusal", async () => {
@@ -62,12 +117,16 @@ describe("a typed save racing another window", () => {
     const { taskId } = (await harness.callRpc("run", {
       op: { kind: "createTask", task: { ...newTask, title: "base" } },
     })) as { taskId: string };
+    const snap = (await harness.callRpc("snapshot", null)) as {
+      tasks: { _id: string; _v: { title: string } }[];
+    };
+    const v = snap.tasks.find((t) => t._id === taskId)!._v.title;
     await harness.callRpc("run", {
-      op: { kind: "updateTask", id: taskId, patch: { title: "B" }, from: { title: ["base"] } },
+      op: { kind: "updateTask", id: taskId, patch: { title: "B" }, from: { title: [v] } },
     });
     await expect(
       harness.callRpc("run", {
-        op: { kind: "updateTask", id: taskId, patch: { title: "A" }, from: { title: ["base"] } },
+        op: { kind: "updateTask", id: taskId, patch: { title: "A" }, from: { title: [v] } },
       }),
     ).rejects.toMatchObject({ code: "conflict" });
   });

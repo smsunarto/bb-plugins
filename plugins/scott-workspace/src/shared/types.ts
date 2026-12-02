@@ -110,7 +110,23 @@ export interface TagFields {
 }
 
 type System = { _id: string; _creationTime: number };
-export type Task = TaskFields & System;
+
+/**
+ * Who last changed a task's title and description: a version token per field that changes whenever the field's text
+ * does and is never reused (src/server/docs.ts). A text save names the versions it may replace.
+ */
+export interface FieldVersions {
+  title: string;
+  notes: string;
+}
+
+/** What the server sends with each task besides its fields: its row version and its text fields' versions. */
+export interface TaskVersions {
+  _rev?: number;
+  _v?: FieldVersions;
+}
+
+export type Task = TaskFields & System & TaskVersions;
 export type Session = SessionFields & System;
 export type Tag = TagFields & System;
 export type Project = ProjectFields & System;

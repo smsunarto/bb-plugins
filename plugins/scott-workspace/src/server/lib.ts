@@ -18,6 +18,9 @@ export class WorkspaceError extends Error {}
 /** A typed field the task no longer holds as the typist saw it: another window saved over it. Nothing is written. */
 export class EditConflict extends WorkspaceError {}
 
+/** A typed field's task is gone: deleted (or its creation undone) in another window. Nothing is written. */
+export class TaskGone extends WorkspaceError {}
+
 /** The task number counter, created on first use from the highest existing number. */
 export function counter(docs: Docs): number {
   const value = docs.counter("tasks");
@@ -55,15 +58,21 @@ function commit(docs: Docs, d: Draft, now: number, undo: UndoBefore[]): Map<stri
   return ids;
 }
 
-/** Refuses a save typed over a value the task no longer holds, so it can't write over another window's edit. */
+/**
+ * Refuses a save unless each typed field is still at a version it names (Docs field versions), so it can't write over
+ * another window's edit, even one that put the same text back. A save to a task that's gone is refused too, so the
+ * typist keeps the text instead of hearing it was saved.
+ */
 function checkTypedOver(
-  t: DTask | undefined,
+  docs: Docs,
+  id: string,
   from: NonNullable<Extract<Op, { kind: "updateTask" }>["from"]>,
 ): void {
-  if (!t) return;
+  const v = docs.fieldVersions(id);
+  if (!v) throw new TaskGone("This task was deleted in another window");
   for (const field of ["title", "notes"] as const) {
     const bases = from[field];
-    if (bases && !bases.includes(t[field]))
+    if (bases && !bases.includes(v[field]))
       throw new EditConflict(
         `This ${field === "title" ? "title" : "description"} changed in another window`,
       );
@@ -95,7 +104,7 @@ export function runOps(docs: Docs, given: Op[]): OpReturn {
       num = counter(docs) + 1;
       docs.setCounter("tasks", num);
     }
-    if (op.kind === "updateTask" && op.from) checkTypedOver(d.task(op.id), op.from);
+    if (op.kind === "updateTask" && op.from) checkTypedOver(docs, op.id, op.from);
     res = applyOp(d, op, { now, num });
   }
   const ids = commit(docs, d, now, undo);

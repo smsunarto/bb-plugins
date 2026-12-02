@@ -8,7 +8,7 @@ import { z } from "zod";
 import type { WorkspaceChanges, WorkspaceSnapshot } from "./data";
 import { RESTORE_LIMIT, TASK_LIMIT, withinTaskLimit } from "../shared/limits";
 import type { Op } from "../shared/ops";
-import { batchOp, op, paletteColor, undoEntry } from "./validators";
+import { batchOp, op, paletteColor, undoEntry, writeId } from "./validators";
 
 const tooMany = `One change can touch at most ${TASK_LIMIT} tasks`;
 /** Refuses a write naming more than TASK_LIMIT tasks, however its ops are split, or carrying more ops than that. */
@@ -45,25 +45,29 @@ export const workspaceRpcContract = defineRpcContract({
   },
   /** One op: tasks:create, tasks:update, tasks:setStatus and the rest. */
   run: {
-    input: z.object({ op }).superRefine(withinLimit((v) => [v.op as Op])),
+    /** `wid` names the write: the version a text save leaves, and a deletion's tombstone (validators.ts writeId). */
+    input: z.object({ op, wid: writeId.optional() }).superRefine(withinLimit((v) => [v.op as Op])),
     output: z.object({ ...written, taskId: z.string().optional() }),
   },
   /** Several task edits as one transaction and one undo step, for bulk actions on picked rows. */
   batch: {
-    input: z.object({ ops: z.array(batchOp) }).superRefine(withinLimit((v) => v.ops as Op[])),
+    input: z
+      .object({ ops: z.array(batchOp), wid: writeId.optional() })
+      .superRefine(withinLimit((v) => v.ops as Op[])),
     output: z.object(written),
   },
   /** undo:restore. */
   restore: {
     input: z
-      .object({ entries: z.array(undoEntry) })
+      .object({ entries: z.array(undoEntry), wid: writeId.optional() })
       // Undo replays what one write changed, and a tag rename or project delete may reach more than TASK_LIMIT tasks.
       .refine(
         (v) => v.entries.length <= RESTORE_LIMIT,
         `One undo can restore at most ${RESTORE_LIMIT} items`,
       ),
     /** All or nothing: refused, writing nothing, when anything the undo would put back changed since. */
-    output: z.object({ revision: z.number() }),
+    /** `revs`: each entry's document's row version after the undo, for rebaseUndo. */
+    output: z.object({ revision: z.number(), revs: z.array(z.number()) }),
   },
   project: {
     input: z.object({ call: projectCall }),

@@ -68,6 +68,7 @@ import {
   toggledSubtask,
   type Group,
 } from "../../shared/tasksModel";
+import { useDraft } from "./saver";
 import { TitleText } from "./TitleText";
 import "./subtasks.css";
 import { keyCap, keyText } from "./platform";
@@ -175,6 +176,15 @@ export function SubCount({
       <span className="chev">{I.chev}</span>
     </button>
   );
+}
+
+/**
+ * A row's or card's title: what was typed while its save waits or failed (an offline rename keeps showing, with the
+ * failure's Retry in a toast), else the task's.
+ */
+export function RowTitle({ t: task }: { t: Task }) {
+  const typed = useDraft(task._id, "title", (d) => d?.notes);
+  return <TitleText title={typed ?? task.title} links />;
 }
 
 export function TitleEdit({ t: task }: { t: Task }) {
@@ -340,7 +350,7 @@ const Row = memo(function Row({
               setUI({ editing: task._id });
             }}
           >
-            <TitleText title={task.title} links />
+            <RowTitle t={task} />
           </span>
         )}
         {editing ? null : (

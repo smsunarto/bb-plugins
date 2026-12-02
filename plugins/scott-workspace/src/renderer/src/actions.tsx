@@ -53,7 +53,7 @@ import {
   undo as undoData,
   undoable,
 } from "./data";
-import { save as saveText } from "./saver";
+import { retryField, save as saveText } from "./saver";
 import type { BatchOp } from "../../shared/sync";
 import {
   extend,
@@ -1268,12 +1268,19 @@ export function openSelPanel(): void {
 
 /**
  * Saves a rename typed over `shown`, the title the editor opened with, through the saver like every title edit: it's
- * undoable, and if another window saved a different title meanwhile, both are kept and the task opens to ask.
+ * undoable, and if another window saved a different title meanwhile, both are kept and the task opens to ask. The
+ * editor has closed by the time a save fails (offline), so the failure says so with Retry; the row shows the typed
+ * title meanwhile (RowTitle).
  */
 export function renameTitle(id: string, title: string, shown: string): void {
   saveText(id, "title", title, shown, {
     sent: (p) => undoable(p, tr("tasks.toast.renamed")),
     conflict: () => openTask(id),
+    failed: (error) =>
+      toast(tr("tasks.save.failed", { what: tr("tasks.save.title"), error }), false, "error", {
+        label: tr("tasks.save.retry"),
+        run: () => retryField(id, "title"),
+      }),
   });
 }
 

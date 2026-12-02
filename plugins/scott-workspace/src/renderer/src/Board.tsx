@@ -21,9 +21,8 @@ import { getModel, useModel } from "./data";
 import { Dot, I, OwnerFace, PrioIcon, StatusIcon } from "./icons";
 import { getUI, setUI, useUI } from "./store";
 import type { Group } from "../../shared/tasksModel";
-import { TitleText } from "./TitleText";
 import { useT } from "../../shared/i18n/react";
-import { GroupIconView, HiddenTray, HideButton, SubCount, TitleEdit } from "./TasksView";
+import { GroupIconView, HiddenTray, HideButton, RowTitle, SubCount, TitleEdit } from "./TasksView";
 
 type Drop = { col: string; before: string | null } | null;
 type SetDrop = (d: Drop) => void;
@@ -73,7 +72,7 @@ function Card({ t: task, g, next, drop }: { t: Task; g: Group; next: string | nu
               setUI({ sel: { kind: "task", id: task._id }, picked: [], editing: task._id });
             }}
           >
-            <TitleText title={task.title} links />
+            <RowTitle t={task} />
           </span>
         )}
       </div>

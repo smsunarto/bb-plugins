@@ -186,12 +186,12 @@ export const FILES: Ported[] = [
   c(
     "lib.ts",
     "lib.ts",
-    "runOps and the counter on SQLite documents (docs.ts); no calendar mirror. Task numbers never go back, repeated ids run once, and a typed save refuses when the task no longer holds what it was typed over.",
+    "runOps and the counter on SQLite documents (docs.ts); no calendar mirror. Task numbers never go back, repeated ids run once, and a typed save refuses unless each field is still at a version it names (docs.ts field versions), and refuses one to a deleted task.",
   ),
   c(
     "undo.ts",
     "undo.ts",
-    "On SQLite; no sessions. All or nothing: refuses when anything it would put back changed since, and checks the result as a normal write would.",
+    "On SQLite; no sessions. All or nothing: refuses unless every document is still at the row version the action left it at, and checks the result as a normal write would.",
   ),
   c("tags.ts", "tags.ts", "On SQLite; renames reach tasks only (no sessions)."),
   c("projects.ts", "projects.ts", "On SQLite; no project icons."),
@@ -246,13 +246,11 @@ export const FILES: Ported[] = [
     "TAG_COLORS are the theme's terminal hues (bb tokens) instead of fixed OKLCH values.",
   ),
   s("quickAdd.ts"),
-  s("noteDrafts.ts"),
   s(
     "sync.ts",
     "adapted",
     "Optimistic updates as snapshot-to-snapshot functions instead of Convex's local store; merges sort ties by creation time, then id.",
   ),
-  s("noteDrafts.test.ts"),
   s(
     "documentContent.ts",
     "adapted",

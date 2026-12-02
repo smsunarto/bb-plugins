@@ -3,7 +3,7 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it, vi } from "vitest";
 import { reorderOps } from "../shared/edits";
-import { restoreLocal } from "../shared/sync";
+import { rebaseUndo, restoreLocal } from "../shared/sync";
 import type { TaskFields } from "../shared/types";
 import { RESTORE_LIMIT } from "../shared/limits";
 import { workspaceRpcContract } from "./contract";
@@ -44,7 +44,7 @@ describe("undo", () => {
     const id = make("A");
     const done = ws.run({ kind: "setStatus", ids: [id], status: "done" });
     const noted = ws.run({ kind: "updateTask", id, patch: { notes: "Later" } });
-    ws.restore(noted.undo);
+    rebaseUndo([done.undo], noted.undo, ws.restore(noted.undo).revs);
     expect(task(id)).toMatchObject({ status: "done", notes: "" });
     ws.restore(done.undo);
     expect(task(id)).toMatchObject({ status: "todo", notes: "" });
@@ -165,7 +165,7 @@ describe("undo", () => {
       !(
         "issues" in
         workspaceRpcContract.restore.input["~standard"].validate({
-          entries: [{ table, id, before, after: null }],
+          entries: [{ table, id, before, beforeRev: 0, afterRev: 1 }],
         })
       );
     expect(valid(fields)).toBe(true);
@@ -183,7 +183,9 @@ describe("undo", () => {
     const was = ws.snapshot().tasks.find((t) => t._id === id)!;
     const gone = ws.run({ kind: "deleteTask", id });
     ws.restore(gone.undo);
-    expect(ws.snapshot().tasks.find((t) => t._id === id)).toEqual(was);
+    const back = ws.snapshot().tasks.find((t) => t._id === id)!;
+    expect(fields(back)).toEqual(fields(was));
+    expect(back._creationTime).toBe(was._creationTime);
   });
 
   it("undoes a drag into another group as one step: rank and status both", () => {
@@ -210,6 +212,50 @@ describe("undo", () => {
     const done = ws.run({ kind: "setStatus", ids: [id], status: "done" });
     const local = restoreLocal(done.undo)(ws.snapshot());
     ws.restore(done.undo);
-    expect(local.tasks).toEqual(ws.snapshot().tasks);
+    expect(local.tasks).toEqual(ws.snapshot().tasks.map(fields));
+  });
+
+  it("compares row versions: a change set back by hand since still refuses", () => {
+    const { ws, make } = setup();
+    const id = make("A");
+    const done = ws.run({ kind: "setStatus", ids: [id], status: "done" });
+    ws.run({ kind: "setPriority", ids: [id], priority: 2 });
+    ws.run({ kind: "setPriority", ids: [id], priority: 0 });
+    expect(() => ws.restore(done.undo)).toThrow(CHANGED_SINCE);
+  });
+
+  it("checks an unused tag's undone creation without reading any task (BBP-250 finding 10)", () => {
+    const { ws, make } = setup();
+    for (let i = 0; i < 50; i++) make(`T${i}`);
+    const made = ws.tag({ kind: "create", name: "unused", color: "var(--ansi-4)" });
+    const all = vi.spyOn(ws.docs, "all");
+    ws.restore(made.undo);
+    expect(all.mock.calls.map(([table]) => table)).not.toContain("tasks");
+    all.mockRestore();
+    expect(ws.snapshot().tags.map((g) => g.name)).not.toContain("unused");
+  });
+
+  it("still refuses to remove a tag a task took since, found by the existence query", () => {
+    const { ws, make } = setup();
+    const made = ws.tag({ kind: "create", name: "fresh", color: "var(--ansi-4)" });
+    const id = make("A");
+    ws.run({ kind: "updateTask", id, patch: { tags: ["fresh"] } });
+    make("mentions fresh in text", { notes: '"fresh"' });
+    expect(() => ws.restore(made.undo)).toThrow(CHANGED_SINCE);
+  });
+
+  it("doesn't mistake a title or description quoting a tag for a task using it", () => {
+    const { ws, make } = setup();
+    const made = ws.tag({ kind: "create", name: "quoted", color: "var(--ansi-4)" });
+    make("quoted");
+    expect(() => ws.restore(made.undo)).not.toThrow();
   });
 });
+
+/** A task's stored fields, without its id, creation time and versions. */
+function fields<T extends object>(t: T) {
+  const { _rev, _v, ...rest } = t as T & { _rev?: unknown; _v?: unknown };
+  void _rev;
+  void _v;
+  return rest;
+}

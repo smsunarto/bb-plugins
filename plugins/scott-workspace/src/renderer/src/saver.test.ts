@@ -3,17 +3,22 @@
 // asked about. Two or more windows on one task: saverWindows.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeLocks } from "./testing/fakeLocks";
-import { onOwnDelete } from "./data";
 
-const { run, refresh, reached, tasks, toasts } = vi.hoisted(() => ({
+type Held = { title: string; notes: string; _v: { title: string; notes: string } };
+const { run, refresh, reached, tasks, toasts, ownDeleted } = vi.hoisted(() => ({
   toasts: [] as unknown[][],
-  run: vi.fn<(op: { id: string; patch: Record<string, string> }) => Promise<unknown>>(),
+  run: vi.fn<
+    (op: { id: string; patch: Record<string, string> }, wid?: string) => Promise<unknown>
+  >(),
   /** A read of the server; a test makes it bring in another window's save. */
   refresh: vi.fn<() => Promise<void>>(),
   reached: [] as (() => void)[],
-  /** What the page's model holds: the task's title and notes, as another window may change them. */
-  tasks: new Map<string, { title: string; notes: string }>(),
+  /** What the page's model and the server's confirmed snapshot hold: the task's text and versions. */
+  tasks: new Map<string, Held>(),
+  /** Tasks this page deleted, as data.ts's deletedBy tells them apart. */
+  ownDeleted: new Set<string>(),
 }));
+let wids = 0;
 vi.mock("./data", () => ({
   run,
   refresh,
@@ -21,13 +26,20 @@ vi.mock("./data", () => ({
   onServerReached: (fn: () => void) => reached.push(fn),
   getConn: () => ({ ready: true, error: null }),
   getModel: () => ({ task: (id: string) => tasks.get(id) }),
-  confirmedHas: (id: string) => tasks.has(id),
+  confirmedTask: (id: string) => tasks.get(id),
+  deletedBy: (id: string) => (tasks.has(id) ? null : ownDeleted.has(id) ? "here" : "elsewhere"),
+  newWid: () => `w_${++wids}`,
   guardUndo: () => undefined,
-  onOwnDelete: vi.fn(),
 }));
 vi.mock("./store", () => ({ toast: (...a: unknown[]) => toasts.push(a) }));
-/** The task as the model holds it now. */
-const holds = (title: string, notes = "") => void tasks.set("t1", { title, notes });
+/**
+ * The task as the model holds it now. Each text's version is `v:<text>` unless given (a save's write id, once the server
+ * confirms that save).
+ */
+const holds = (title: string, notes = "", v: Partial<Held["_v"]> = {}) =>
+  void tasks.set("t1", { title, notes, _v: { title: `v:${title}`, notes: `v:${notes}`, ...v } });
+/** The write id of the nth save sent. */
+const widOf = (n: number) => run.mock.calls[n]![1]!;
 
 /** One origin's Web Locks; a reload releases the old page's lock, as the browser does. */
 const locks = fakeLocks();
@@ -74,6 +86,7 @@ beforeEach(async () => {
   toasts.length = 0;
   reached.length = 0;
   tasks.clear();
+  ownDeleted.clear();
   holds("", "");
   await load();
 });
@@ -124,7 +137,7 @@ describe("saving the title and description", () => {
     saver.edit("t1", "title", "AB", "A");
     saver.flush("t1", "title");
     expect(sent()).toEqual(["A"]);
-    holds("A"); // the page shows its own save at once
+    holds("A", "", { title: widOf(0) }); // the server confirms the first save
     first.resolve();
     await settle();
     expect(sent()).toEqual(["A", "AB"]);
@@ -183,12 +196,11 @@ describe("sending a failed draft again", () => {
   });
 
   it("holds a draft for a task deleted on this page in memory only, and brings it back if the delete is undone", async () => {
-    const own = vi.mocked(onOwnDelete).mock.calls.at(-1)![0] as (id: string) => void;
     run.mockRejectedValueOnce(new Error("offline"));
     saver.edit("t1", "notes", "Mine", "");
     await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
-    own("t1");
-    tasks.clear(); // deleted, and the server says so
+    ownDeleted.add("t1");
+    tasks.clear(); // deleted here, and the server says so
     saver.retry();
     await settle();
     expect(saver.draftOf("t1", "notes")?.notes).toBe("Mine");
@@ -270,6 +282,40 @@ describe("a draft found when the task opens again", () => {
 });
 
 describe("drafts an earlier version stored", () => {
+  it("asks about a draft stored before versions instead of sending it", async () => {
+    holds("", "Base");
+    stored.set(
+      "scott-workspace.draft:w_gone0000:t1:notes",
+      JSON.stringify({ notes: "Pre-version draft", from: ["Base"], at: 1 }),
+    );
+    run.mockResolvedValue({});
+    await load();
+    for (const fn of reached) fn();
+    await settle();
+    expect(run).not.toHaveBeenCalled();
+    expect(saver.draftOf("t1", "notes")).toMatchObject({
+      notes: "Pre-version draft",
+      conflict: true,
+    });
+    await saver.keepMine("t1", "notes");
+    await settle();
+    expect(run.mock.calls[0]![0]).toMatchObject({
+      patch: { notes: "Pre-version draft" },
+      from: { notes: ["v:Base"] },
+    });
+  });
+
+  it("drops a draft stored before versions once the task holds its text", async () => {
+    holds("", "Same");
+    stored.set(
+      "scott-workspace.draft:w_gone0000:t1:notes",
+      JSON.stringify({ notes: "Same", from: ["Base"], at: 1 }),
+    );
+    await load();
+    expect(saver.reopen("t1", "notes")).toBe("none");
+    expect(stored.size).toBe(0);
+  });
+
   it("moves drafts an earlier version kept under one key", async () => {
     stored.set(
       "scott-workspace.drafts",
@@ -297,7 +343,7 @@ describe("a save from another window while this field is focused", () => {
     run.mockRejectedValueOnce(Object.assign(new Error("changed"), { code: "conflict" }));
     saver.edit("t1", "notes", "base-local", "base");
     await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
-    expect(run.mock.calls[0]![0]).toMatchObject({ from: { notes: ["base"] } });
+    expect(run.mock.calls[0]![0]).toMatchObject({ from: { notes: ["v:base"] } });
     expect(saver.draftOf("t1", "notes")).toMatchObject({ notes: "base-local", conflict: true });
     expect(saver.draftOf("t1", "notes")?.failed).toBeUndefined();
     saver.edit("t1", "notes", "base-local!", "base-local");
@@ -319,7 +365,7 @@ describe("a save from another window while this field is focused", () => {
     await settle();
     expect(run.mock.calls[1]![0]).toMatchObject({
       patch: { notes: "base-local" },
-      from: { notes: expect.arrayContaining(["B's text"]) },
+      from: { notes: expect.arrayContaining(["v:B's text"]) },
     });
   });
 
@@ -332,7 +378,7 @@ describe("a save from another window while this field is focused", () => {
     await settle();
     expect(run.mock.calls[0]![0]).toMatchObject({
       patch: { notes: "base-local" },
-      from: { notes: expect.arrayContaining(["B's text"]) },
+      from: { notes: expect.arrayContaining(["v:B's text"]) },
     });
   });
 });

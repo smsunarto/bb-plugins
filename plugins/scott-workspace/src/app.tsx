@@ -40,9 +40,9 @@ function useClient(): Client {
   const [client] = useState<Client>(() => ({
     snapshot: () => latest.current.call("snapshot", null),
     changes: (since) => latest.current.call("changes", { since }),
-    run: (op) => latest.current.call("run", plain({ op })),
-    batch: (ops) => latest.current.call("batch", plain({ ops })),
-    restore: (entries) => latest.current.call("restore", plain({ entries })),
+    run: (op, wid) => latest.current.call("run", plain({ op, wid })),
+    batch: (ops, wid) => latest.current.call("batch", plain({ ops, wid })),
+    restore: (entries, wid) => latest.current.call("restore", plain({ entries, wid })),
     project: (call) => latest.current.call("project", plain({ call })),
     tag: (call) => latest.current.call("tag", plain({ call })),
   }));

@@ -17,6 +17,7 @@ import { opDeps, type Op } from "../../shared/ops";
 import {
   applyChanges,
   errorText,
+  rebaseUndo,
   optimisticOps,
   optimisticProject,
   optimisticTag,
@@ -29,6 +30,7 @@ import {
   type UndoEntry,
   type WorkspaceChanges,
 } from "../../shared/sync";
+import type { Task } from "../../shared/types";
 import { invalidateToastUndo, toast } from "./store";
 
 export { errorText, type OpReturn };
@@ -37,9 +39,9 @@ export { errorText, type OpReturn };
 export interface Client {
   snapshot(): Promise<Snap>;
   changes(since: number): Promise<WorkspaceChanges>;
-  run(op: WorkspaceOp): Promise<OpReturn & { revision: number }>;
-  batch(ops: WorkspaceBatchOp[]): Promise<OpReturn & { revision: number }>;
-  restore(entries: UndoEntry[]): Promise<{ revision: number }>;
+  run(op: WorkspaceOp, wid: string): Promise<OpReturn & { revision: number }>;
+  batch(ops: WorkspaceBatchOp[], wid: string): Promise<OpReturn & { revision: number }>;
+  restore(entries: UndoEntry[], wid: string): Promise<{ revision: number; revs: number[] }>;
   project(call: ProjectCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
   tag(call: TagCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
 }
@@ -74,11 +76,42 @@ export const getModel = (): Model => model;
  */
 export function confirmedHas(id: string): boolean | null {
   if (!confirmed) return null;
-  if (confirmedIds?.snap !== confirmed)
-    confirmedIds = { snap: confirmed, ids: new Set(confirmed.tasks.map((x) => x._id)) };
-  return confirmedIds.ids.has(id);
+  return confirmedTask(id) !== undefined;
 }
-let confirmedIds: { snap: Snap; ids: Set<string> } | null = null;
+
+/**
+ * The task as the server's last confirmed snapshot holds it, with its versions; undefined when that snapshot lacks it
+ * or none has been read. saver.ts decides what a draft may replace, and when it's saved, only from this.
+ */
+export function confirmedTask(id: string): Task | undefined {
+  if (!confirmed) return undefined;
+  if (confirmedIds?.snap !== confirmed)
+    confirmedIds = { snap: confirmed, ids: new Map(confirmed.tasks.map((x) => [x._id, x])) };
+  return confirmedIds.ids.get(id);
+}
+let confirmedIds: { snap: Snap; ids: Map<string, Task> } | null = null;
+
+/** A new client write id (validators.ts writeId): the server stamps it on the versions and tombstones a write leaves. */
+export function newWid(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(10));
+  return "w_" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Ids of this page's writes that deleted tasks (a delete, or undoing a create), so it knows its own deletions. */
+const ownDeletes = new Set<string>();
+/** Tasks the confirmed snapshot lost, with the write that deleted each when the server named it. */
+const gone = new Map<string, string | undefined>();
+
+/**
+ * Who deleted a task the server's confirmed snapshot no longer holds: "here" when it was one of this page's writes,
+ * "elsewhere" otherwise (or when a whole snapshot replaced the store, which doesn't say). Null while the confirmed
+ * snapshot still holds it, or before the first read.
+ */
+export function deletedBy(id: string): "here" | "elsewhere" | null {
+  if (confirmedHas(id) !== false) return null;
+  const wid = gone.get(id);
+  return wid !== undefined && ownDeletes.has(wid) ? "here" : "elsewhere";
+}
 export const useModel = (): Model => useSyncExternalStore(subscribe, getModel);
 export { subscribe as subscribeModel };
 export const getConn = (): { ready: boolean; error: string | null } => conn;
@@ -143,16 +176,22 @@ export function refresh(): Promise<void> {
 async function load(c: Client): Promise<void> {
   try {
     let snap: Snap | null = null;
+    let deleted: WorkspaceChanges["deleted"] = [];
     if (confirmed) {
       const held = confirmed;
       const ch = await c.changes(held.revision);
       if (c !== client) return;
       // Another read may have moved the held snapshot on meanwhile; then these changes start from the wrong place.
       snap = confirmed === held ? applyChanges(held, ch) : null;
+      if (snap) deleted = ch.deleted;
     }
     snap ??= await c.snapshot();
     if (c !== client) return;
-    if (!confirmed || snap.revision >= confirmed.revision) confirmed = snap;
+    if (!confirmed || snap.revision >= confirmed.revision) {
+      for (const d of deleted) if (d.table === "tasks") gone.set(d.id, d.wid);
+      for (const t of snap.tasks) gone.delete(t._id);
+      confirmed = snap;
+    }
     conn = { ready: true, error: null };
     rebuild();
     for (const fn of reached) fn();
@@ -252,8 +291,8 @@ function ordered<R>(ops: readonly Op[], send: () => Promise<R>): Promise<R> {
 const withIds = (ops: readonly Op[]): Op[] =>
   ops.map((op) => (op.kind === "createTask" && !op.id ? { ...op, id: newTaskId() } : op));
 
-/** Runs an op now (optimistically) without recording it for undo. */
-export function run(raw: Op): Promise<OpReturn> {
+/** Runs an op now (optimistically) without recording it for undo. `wid` names the write (newWid) when given. */
+export function run(raw: Op, wid = newWid()): Promise<OpReturn> {
   invalidateToastUndo();
   const [op] = withIds([raw]) as [Op];
   if (!withinTaskLimit([op]))
@@ -264,8 +303,8 @@ export function run(raw: Op): Promise<OpReturn> {
   } catch (e) {
     return Promise.reject(e);
   }
-  deleting([op]);
-  return write(optimisticOps([op]), (c) => ordered([op], () => c.run(sent)));
+  deleting([op], wid);
+  return write(optimisticOps([op], wid), (c) => ordered([op], () => c.run(sent, wid)));
 }
 
 /** yoji uploaded images to Convex storage; this plugin has no file storage yet, so descriptions keep text only. */
@@ -306,13 +345,9 @@ export function undoable(p: Promise<{ undo: UndoEntry[] }>, msg: ReactNode): voi
   );
 }
 
-/** Told of each task this page deletes, before the delete is sent (saver.ts sets its drafts aside). */
-let deleteHook: ((id: string) => void) | null = null;
-export function onOwnDelete(fn: (id: string) => void): void {
-  deleteHook = fn;
-}
-const deleting = (ops: readonly Op[]) => {
-  for (const op of ops) if (op.kind === "deleteTask") deleteHook?.(op.id);
+/** Remembers a write that deletes tasks as this page's own, before it's sent. */
+const deleting = (ops: readonly Op[], wid: string) => {
+  if (ops.some((op) => op.kind === "deleteTask")) ownDeletes.add(wid);
 };
 
 /**
@@ -374,8 +409,9 @@ export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | nu
   } catch (e) {
     return Promise.resolve(failed(e));
   }
-  deleting(ops);
-  const p = write(optimisticOps(ops), (c) => ordered(ops, () => c.batch(sent)));
+  const wid = newWid();
+  deleting(ops, wid);
+  const p = write(optimisticOps(ops, wid), (c) => ordered(ops, () => c.batch(sent, wid)));
   remember(p);
   if (msg) toast(msg, true);
   return p.catch(failed);
@@ -402,8 +438,16 @@ export async function undo(): Promise<boolean> {
     toast(refused, false, "error");
     return false;
   }
+  const wid = newWid();
+  if (entries.some((e) => e.table === "tasks" && e.before === null)) ownDeletes.add(wid);
   try {
-    await write(restoreLocal(entries), (c) => c.restore(entries));
+    const r = await write(restoreLocal(entries), (c) => c.restore(entries, wid));
+    // What this undo put back is what older steps left, at a new version: let them accept it.
+    rebaseUndo(
+      UNDO.map((x) => x.entries),
+      entries,
+      r.revs,
+    );
     toast(t("shell.undone"), false, "success");
   } catch (e) {
     // All or nothing: the server refuses ("Can't undo: changed since") when anything changed after the action, and

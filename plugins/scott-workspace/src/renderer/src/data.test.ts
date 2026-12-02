@@ -17,8 +17,8 @@ import {
   actMany,
   connect,
   getModel,
+  deletedBy,
   guardUndo,
-  onOwnDelete,
   refresh,
   run,
   undo,
@@ -75,7 +75,7 @@ function fakeClient(): Client & { calls: { kind: string; input: unknown }[] } {
     },
     run: (op) => (calls.push({ kind: "run", input: op }), answer()),
     batch: (ops) => (calls.push({ kind: "batch", input: ops }), answer()),
-    restore: () => Promise.resolve({ revision: ++revision }),
+    restore: () => Promise.resolve({ revision: ++revision, revs: [revision] }),
     project: () => answer(),
     tag: () => answer(),
   };
@@ -109,13 +109,13 @@ describe("creates", () => {
     const held = later<{ undo: []; revision: number }>();
     let first = true;
     const run0 = c.run;
-    c.run = (op) => {
+    c.run = (op, wid) => {
       if (first) {
         first = false;
         c.calls.push({ kind: "run", input: op });
         return held.promise;
       }
-      return run0(op);
+      return run0(op, wid);
     };
     connect(c);
     await refresh();
@@ -177,7 +177,7 @@ describe("undo", () => {
     connect(c);
     await refresh();
     const id = "t_00000000000000000001";
-    const entry = { table: "tasks" as const, id, before: null, after: null };
+    const entry = { table: "tasks" as const, id, before: null, beforeRev: 0, afterRev: 1 };
     c.run = (op) => (
       c.calls.push({ kind: "run", input: op }),
       Promise.resolve({ undo: [entry], revision: ++revision })
@@ -195,13 +195,13 @@ describe("undo", () => {
     connect(c);
     await refresh();
     const id = "t_00000000000000000002";
-    const entry = { table: "tasks" as const, id, before: null, after: null };
+    const entry = { table: "tasks" as const, id, before: null, beforeRev: 0, afterRev: 1 };
     c.run = (op) => (
       c.calls.push({ kind: "run", input: op }),
       Promise.resolve({ undo: [entry], revision: ++revision })
     );
     await act({ kind: "createTask", task: newTask, id });
-    const restore = vi.fn(() => Promise.resolve({ revision: ++revision }));
+    const restore = vi.fn(() => Promise.resolve({ revision: ++revision, revs: [revision] }));
     c.restore = restore;
     guardUndo(() => "Can't undo: this task has text that isn't saved yet");
     expect(await undo()).toBe(false);
@@ -217,13 +217,57 @@ describe("undo", () => {
     expect(restore).toHaveBeenCalledTimes(1);
   });
 
-  it("tells the saver of each task this page deletes, before the delete is sent", async () => {
+  it("tells this page's deletions from another window's, by the write that made the tombstone", async () => {
     const c = fakeClient();
+    const mine = "t_00000000000000000003",
+      theirs = "t_00000000000000000004";
+    const task = (id: string) => ({ ...newTask, _id: id, _creationTime: 1, num: 1, checklist: [] });
+    // The page may already hold a snapshot from an earlier test: the tasks arrive as changes either way.
+    const arrive = (since: number) =>
+      Promise.resolve({
+        since,
+        revision: since + 1,
+        tasks: [task(mine), task(theirs)],
+        tags: [],
+        projects: [],
+        deleted: [],
+        nextNum: 2,
+      } as never);
+    c.changes = arrive;
+    c.snapshot = () =>
+      Promise.resolve({
+        tasks: [task(mine), task(theirs)],
+        sessions: [],
+        tags: [],
+        projects: [],
+        nextNum: 2,
+        revision: 1,
+      } as never);
+    let sent = "";
+    c.run = (op, wid) => (
+      c.calls.push({ kind: "run", input: op }),
+      (sent = wid),
+      Promise.resolve({ undo: [], revision: ++revision })
+    );
     connect(c);
     await refresh();
-    const told: string[] = [];
-    onOwnDelete((id) => told.push(`${id} with ${writes(c).length} writes sent`));
-    await run({ kind: "deleteTask", id: "t_00000000000000000003" });
-    expect(told).toEqual(["t_00000000000000000003 with 0 writes sent"]);
+    c.changes = (since) =>
+      Promise.resolve({
+        since,
+        revision: since + 2,
+        tasks: [],
+        tags: [],
+        projects: [],
+        deleted: [
+          { id: mine, table: "tasks" as const, wid: sent },
+          { id: theirs, table: "tasks" as const, wid: "w_someoneelse1" },
+        ],
+        nextNum: 2,
+      });
+    expect(deletedBy(mine)).toBeNull();
+    await run({ kind: "deleteTask", id: mine });
+    await refresh();
+    expect(deletedBy(mine)).toBe("here");
+    expect(deletedBy(theirs)).toBe("elsewhere");
   });
 });

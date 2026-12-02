@@ -4,8 +4,16 @@
 //
 // Every write bumps the revision, which snapshots carry so a client can tell a newer snapshot from an older one, and
 // stamps it on the document it wrote (or on a tombstone for a deletion), so `since` can list what changed after it.
+//
+// Versions. A document's `rev` is its row version: it changes on every write and is never reused, so undo compares it
+// (undo.ts) instead of the document's content. A task's title and description each carry a field version too, the
+// token of the write that last changed that field: the client's write id (`writer`) when the write named one, else
+// `r<rev>`. A text save compares the field's version, never its text (lib.ts), so the same text written back later
+// can't pass for the one a window saw. A tombstone keeps the id of the write that deleted the document, so a window
+// can tell its own deletions from another window's.
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { FieldVersions } from "../shared/types";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 export type Table = "tasks" | "projects" | "tags";
@@ -39,7 +47,19 @@ export const MIGRATIONS = [
    CREATE INDEX tombstones_by_rev ON tombstones (rev);`,
   // A deleted document's creation time, so undo brings it back in the same place in every list.
   `ALTER TABLE tombstones ADD COLUMN created_at INTEGER;`,
+  // Field versions for a task's title and description, and the write that made each tombstone (see the header). Rows
+  // from before start at a version named after their row revision.
+  `ALTER TABLE documents ADD COLUMN title_ver TEXT;
+   ALTER TABLE documents ADD COLUMN notes_ver TEXT;
+   ALTER TABLE tombstones ADD COLUMN wid TEXT;
+   UPDATE documents SET title_ver = 'r' || rev, notes_ver = 'r' || rev WHERE tbl = 'tasks';`,
 ];
+
+/** What the client reads of a document besides its fields: its row version, and a task's field versions. */
+export interface Versioned {
+  _rev: number;
+  _v?: FieldVersions;
+}
 
 export interface Stored<T> {
   _id: string;
@@ -48,10 +68,27 @@ export interface Stored<T> {
 }
 
 type Row = { id: string; doc: string; created_at: number };
+type VersionedRow = Row & { rev: number; title_ver: string | null; notes_ver: string | null };
+
+const TEXT_FIELDS = ["title", "notes"] as const;
 
 export class Docs {
   private last = 0;
+  /** The client write id of the write running now, or null; it becomes the version of each text field it changes. */
+  writer: string | null = null;
+  /** Each document's row version before the running transaction first wrote it, by `table:id`. */
+  private prior = new Map<string, number>();
   constructor(readonly db: Database) {}
+
+  /** The row version a document had before the running transaction first wrote it (undo's `beforeRev`). */
+  priorRev(table: Table, id: string): number {
+    return this.prior.get(`${table}:${id}`) ?? this.rowRev(table, id);
+  }
+
+  private touch(table: Table, id: string): void {
+    const k = `${table}:${id}`;
+    if (!this.prior.has(k)) this.prior.set(k, this.rowRev(table, id));
+  }
 
   /** The id when it names a document of `table`, else null; like Convex's normalizeId it doesn't check existence. */
   normalizeId(table: Table, id: string): string | null {
@@ -66,6 +103,64 @@ export class Docs {
       )
       .get(table, id);
     return row ? this.read<T>(row) : null;
+  }
+
+  /** Every document in `table` with its versions, oldest first: what a snapshot sends. */
+  allVersioned<T>(table: Table): (T & { _id: string; _creationTime: number } & Versioned)[] {
+    return this.db
+      .prepare<[string], VersionedRow>(
+        "SELECT id, doc, created_at, rev, title_ver, notes_ver FROM documents WHERE tbl = ? ORDER BY created_at, id",
+      )
+      .all(table)
+      .map((row) => this.readVersioned<T>(table, row));
+  }
+
+  /** A document's row version: the revision that last wrote or deleted it, or 0 when it never existed. */
+  rowRev(table: Table, id: string): number {
+    const row =
+      this.db
+        .prepare<[string, string], { rev: number }>(
+          "SELECT rev FROM documents WHERE tbl = ? AND id = ?",
+        )
+        .get(table, id) ??
+      this.db
+        .prepare<[string, string], { rev: number }>(
+          "SELECT rev FROM tombstones WHERE tbl = ? AND id = ?",
+        )
+        .get(table, id);
+    return row?.rev ?? 0;
+  }
+
+  /** A task's field versions, or null when it doesn't exist. */
+  fieldVersions(id: string): FieldVersions | null {
+    const row = this.db
+      .prepare<[string], { title_ver: string | null; notes_ver: string | null }>(
+        "SELECT title_ver, notes_ver FROM documents WHERE tbl = 'tasks' AND id = ?",
+      )
+      .get(id);
+    return row ? { title: row.title_ver ?? "r0", notes: row.notes_ver ?? "r0" } : null;
+  }
+
+  /**
+   * Whether any task names one of `projects` or `tags`. Matches the quoted id or name in the stored JSON first, so only
+   * the few documents that could hold it are parsed, and no task is read into JavaScript.
+   */
+  anyTaskNames(projects: ReadonlySet<string>, tags: ReadonlySet<string>): boolean {
+    const has = (sql: string, values: Iterable<string>) => {
+      const q = this.db.prepare<[string, string], { x: number }>(sql);
+      for (const v of values) if (q.get(JSON.stringify(v), v)) return true;
+      return false;
+    };
+    return (
+      has(
+        "SELECT 1 AS x FROM documents WHERE tbl = 'tasks' AND instr(doc, ?) > 0 AND json_extract(doc, '$.project') = ? LIMIT 1",
+        projects,
+      ) ||
+      has(
+        "SELECT 1 AS x FROM documents WHERE tbl = 'tasks' AND instr(doc, ?) > 0 AND EXISTS (SELECT 1 FROM json_each(doc, '$.tags') WHERE value = ?) LIMIT 1",
+        tags,
+      )
+    );
   }
 
   /** Every document in `table`, oldest first. */
@@ -100,18 +195,34 @@ export class Docs {
       .get(id)?.created_at;
     // Creation times stay unique and rising, so "oldest first" is stable within one millisecond.
     const created = was ?? (this.last = Math.max(Date.now(), this.last + 1));
+    this.touch(table, id);
     const rev = this.bump();
+    const ver = table === "tasks" ? (this.writer ?? `r${rev}`) : null;
     this.db
       .prepare(
-        "INSERT INTO documents (id, tbl, doc, created_at, num, rev) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO documents (id, tbl, doc, created_at, num, rev, title_ver, notes_ver) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(id, table, JSON.stringify(fields), created, numOf(fields), rev);
+      .run(id, table, JSON.stringify(fields), created, numOf(fields), rev, ver, ver);
     this.db.prepare("DELETE FROM tombstones WHERE id = ?").run(id);
     return id;
   }
 
   replace<T extends object>(table: Table, id: string, fields: T): void {
+    this.touch(table, id);
     const rev = this.bump();
+    if (table === "tasks") {
+      // A text field's version moves only when its text does.
+      const was = this.get<Record<string, unknown>>(table, id);
+      const ver = this.writer ?? `r${rev}`;
+      const next = fields as Record<string, unknown>;
+      const [title, notes] = TEXT_FIELDS.map((f) => (was?.[f] === next[f] ? null : ver));
+      this.db
+        .prepare(
+          "UPDATE documents SET doc = ?, num = ?, rev = ?, title_ver = COALESCE(?, title_ver), notes_ver = COALESCE(?, notes_ver) WHERE tbl = ? AND id = ?",
+        )
+        .run(JSON.stringify(fields), numOf(fields), rev, title, notes, table, id);
+      return;
+    }
     this.db
       .prepare("UPDATE documents SET doc = ?, num = ?, rev = ? WHERE tbl = ? AND id = ?")
       .run(JSON.stringify(fields), numOf(fields), rev, table, id);
@@ -130,6 +241,7 @@ export class Docs {
   }
 
   delete(table: Table, id: string): void {
+    this.touch(table, id);
     const rev = this.bump();
     const created = this.db
       .prepare<[string, string], { created_at: number }>(
@@ -139,9 +251,9 @@ export class Docs {
     this.db.prepare("DELETE FROM documents WHERE tbl = ? AND id = ?").run(table, id);
     this.db
       .prepare(
-        "INSERT INTO tombstones (id, tbl, rev, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET rev = excluded.rev, created_at = excluded.created_at",
+        "INSERT INTO tombstones (id, tbl, rev, created_at, wid) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET rev = excluded.rev, created_at = excluded.created_at, wid = excluded.wid",
       )
-      .run(id, table, rev, created ?? null);
+      .run(id, table, rev, created ?? null, this.writer);
   }
 
   counter(name: string): number | null {
@@ -178,25 +290,39 @@ export class Docs {
 
   /** Runs `fn` as one SQLite transaction: everything it writes lands, or nothing does. */
   transaction<R>(fn: () => R): R {
-    return this.db.transaction(fn)();
+    this.prior.clear();
+    try {
+      return this.db.transaction(fn)();
+    } finally {
+      this.prior.clear();
+    }
   }
 
-  /** The documents of `table` written after revision `since`, oldest first. */
-  since<T>(table: Table, since: number): (T & { _id: string; _creationTime: number })[] {
+  /** The documents of `table` written after revision `since`, with their versions, oldest first. */
+  since<T>(
+    table: Table,
+    since: number,
+  ): (T & { _id: string; _creationTime: number } & Versioned)[] {
     return this.db
-      .prepare<[string, number], Row>(
-        "SELECT id, doc, created_at FROM documents WHERE tbl = ? AND rev > ? ORDER BY created_at, id",
+      .prepare<[string, number], VersionedRow>(
+        "SELECT id, doc, created_at, rev, title_ver, notes_ver FROM documents WHERE tbl = ? AND rev > ? ORDER BY created_at, id",
       )
       .all(table, since)
-      .map((row) => this.read<T>(row));
+      .map((row) => this.readVersioned<T>(table, row));
   }
 
-  /** The ids deleted after revision `since`, by table. */
-  deletedSince(since: number): { id: string; table: Table }[] {
+  /** The ids deleted after revision `since`, by table, each with the client write that deleted it when it named one. */
+  deletedSince(since: number): { id: string; table: Table; wid?: string }[] {
     return this.db
-      .prepare<[number], { id: string; tbl: Table }>("SELECT id, tbl FROM tombstones WHERE rev > ?")
+      .prepare<[number], { id: string; tbl: Table; wid: string | null }>(
+        "SELECT id, tbl, wid FROM tombstones WHERE rev > ?",
+      )
       .all(since)
-      .map((r) => ({ id: r.id, table: r.tbl }));
+      .map((r) => {
+        const out: { id: string; table: Table; wid?: string } = { id: r.id, table: r.tbl };
+        if (r.wid) out.wid = r.wid;
+        return out;
+      });
   }
 
   /** Moves the revision on by one and returns it. */
@@ -208,6 +334,22 @@ export class Docs {
 
   private read<T>(row: Row): T & { _id: string; _creationTime: number } {
     return { ...(JSON.parse(row.doc) as T), _id: row.id, _creationTime: row.created_at };
+  }
+
+  private readVersioned<T>(
+    table: Table,
+    row: VersionedRow,
+  ): T & { _id: string; _creationTime: number } & Versioned {
+    const out = { ...this.read<T>(row), _rev: row.rev } as T & {
+      _id: string;
+      _creationTime: number;
+    } & Versioned;
+    if (table === "tasks")
+      out._v = {
+        title: row.title_ver ?? `r${row.rev}`,
+        notes: row.notes_ver ?? `r${row.rev}`,
+      };
+    return out;
   }
 }
 
