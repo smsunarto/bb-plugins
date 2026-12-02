@@ -758,9 +758,16 @@ test("a collapsed detail shows its first lines again, however the open one was s
   }
 });
 
-/** A link past the shown lines of the collapsed detail, focused by `how`. */
-function focusHiddenLink(card: HTMLElement, how: "keyboard" | "pointer") {
-  const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
+/**
+ * A link past the shown lines of a collapsed detail, focused by `how`. `box`
+ * is the clipped element the browser scrolls to show it: the detail box, or a
+ * collapsed plan's line-clamped text.
+ */
+function focusHiddenLink(
+  card: HTMLElement,
+  how: "keyboard" | "pointer",
+  box = card.querySelector<HTMLElement>("[data-detail-box]")!,
+) {
   const link = document.createElement("a");
   link.href = "#thread";
   link.textContent = "thr_crew";
@@ -769,6 +776,8 @@ function focusHiddenLink(card: HTMLElement, how: "keyboard" | "pointer") {
     value: (selector: string) =>
       selector === ":focus-visible" ? how === "keyboard" : matches(selector),
   });
+  const scrollIntoView = vi.fn();
+  link.scrollIntoView = scrollIntoView;
   box.append(link);
   let scrollTop = 0;
   Object.defineProperty(box, "scrollTop", {
@@ -782,7 +791,7 @@ function focusHiddenLink(card: HTMLElement, how: "keyboard" | "pointer") {
   // The browser scrolls the clipped box to bring the focused link into view.
   scrollTop = 32;
   fireEvent.scroll(box);
-  return { link, scrollTop: () => scrollTop };
+  return { link, scrollTop: () => scrollTop, scrollIntoView };
 }
 
 test("Tab onto a link hidden in the collapsed detail opens it", async () => {
@@ -815,6 +824,76 @@ test("a click on a chip in the collapsed detail acts and leaves the detail as it
   } finally {
     layout.restore();
   }
+});
+
+const planDecision = {
+  ...decision,
+  text: "Approve the plan · Board drag reorder",
+  options: ["Approve", "Revise"],
+};
+
+/** The collapsed plan's line-clamped text, which scrolls apart from its wrapper. */
+function clampedPlan(card: HTMLElement) {
+  const clamp = card.querySelector<HTMLElement>("[data-plan-preview] [class*='line-clamp-']");
+  expect(clamp).not.toBeNull();
+  return clamp!;
+}
+
+test("Tab onto a link hidden in the collapsed plan opens the plan", async () => {
+  const { slot } = render(CAPTAIN, [planDecision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const read = slot.getByRole("button", { name: "Read plan" });
+  expect(read.getAttribute("aria-expanded")).toBe("false");
+  focusHiddenLink(card, "keyboard", clampedPlan(card));
+  expect(read.getAttribute("aria-expanded")).toBe("true");
+});
+
+test("a link Tab reveals far down a long plan is scrolled into view once the plan opens", async () => {
+  const detail = Array.from({ length: 40 }, (_, index) => `Step ${index + 1}.`).join("\n\n");
+  const { slot } = render(CAPTAIN, [{ ...planDecision, detail }]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const read = slot.getByRole("button", { name: "Read plan" });
+  const { link, scrollIntoView } = focusHiddenLink(card, "keyboard", clampedPlan(card));
+  expect(read.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(link);
+  expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+  // The open plan scrolls in its own box, which now holds the link.
+  const box = document.getElementById(read.getAttribute("aria-controls")!)!;
+  expect(box.contains(link)).toBe(true);
+  expect(scrollIntoView.mock.contexts).toEqual([link]);
+});
+
+test("a table scrolling sideways inside the collapsed plan leaves it closed", async () => {
+  const { slot } = render(CAPTAIN, [planDecision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const clamp = clampedPlan(card);
+  const table = document.createElement("div");
+  table.style.overflowX = "auto";
+  const link = document.createElement("a");
+  link.href = "#cell";
+  link.textContent = "cell";
+  const matches = link.matches.bind(link);
+  Object.defineProperty(link, "matches", {
+    value: (selector: string) => (selector === ":focus-visible" ? true : matches(selector)),
+  });
+  table.append(link);
+  clamp.prepend(table);
+  act(() => link.focus());
+  table.scrollLeft = 40;
+  fireEvent.scroll(table);
+  expect(slot.getByRole("button", { name: "Read plan" }).getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+});
+
+test("a pointer focus on a link in the collapsed plan leaves it closed at its first lines", async () => {
+  const { slot } = render(CAPTAIN, [planDecision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const { scrollTop } = focusHiddenLink(card, "pointer", clampedPlan(card));
+  expect(slot.getByRole("button", { name: "Read plan" }).getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  expect(scrollTop()).toBe(0);
 });
 
 test("an item that arrives while the snooze menu is open is not the one snoozed", async () => {

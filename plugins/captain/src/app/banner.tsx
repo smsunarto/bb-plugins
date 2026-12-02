@@ -416,6 +416,9 @@ function useShipAskReview(captainId: string, item: QueueItem | undefined) {
   return { review, caution };
 }
 
+/** The collapsed plan's clamp, on its Markdown text. */
+const PLAN_CLAMP = "line-clamp-5";
+
 function PlanPreview({
   id,
   content,
@@ -427,8 +430,21 @@ function PlanPreview({
   open: boolean;
   onOpen: () => void;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  const revealing = useRef(false);
+  // Opening moves the scroll from the clamped text to this box, which starts
+  // at its top: bring the link Tab revealed back into view once it lays out.
+  useLayoutEffect(() => {
+    if (!open || !revealing.current) return;
+    revealing.current = false;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && box.current?.contains(active)) {
+      active.scrollIntoView({ block: "nearest" });
+    }
+  }, [open]);
   return (
     <div
+      ref={box}
       id={id}
       data-plan-preview=""
       className={cn(
@@ -437,13 +453,24 @@ function PlanPreview({
           ? "max-h-[12lh] overflow-y-auto"
           : "[&_li]:my-0 [&_li+li]:mt-1 [&_ol]:my-0 [&_p]:my-0 [&_ul]:my-0",
       )}
-      onScroll={(event) => {
-        if (!open) revealFocusedDetail(event.currentTarget, onOpen);
+      // The clamp sits on the Markdown text, not this box, and scroll does not
+      // bubble: catch its scroll on the way down. Only the clamp's own scroll
+      // means focus went past the shown lines; a wide table or code block
+      // scrolling sideways inside it does not.
+      onScrollCapture={(event) => {
+        const clamp = event.target;
+        if (open || !(clamp instanceof HTMLElement) || !clamp.classList.contains(PLAN_CLAMP)) {
+          return;
+        }
+        revealFocusedDetail(clamp, () => {
+          revealing.current = true;
+          onOpen();
+        });
       }}
     >
       <Markdown
         content={content}
-        className={cn(DETAIL_TEXT, !open && "line-clamp-5 sm:line-clamp-6")}
+        className={cn(DETAIL_TEXT, !open && `${PLAN_CLAMP} sm:line-clamp-6`)}
       />
     </div>
   );
