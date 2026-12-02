@@ -8,7 +8,10 @@ import { TasksDataRoot } from "../../shell/data-root.js";
 
 vi.mock("../../shell/routes.js", () => ({ useTasksNavigation: () => ({ go() {} }) }));
 vi.mock("../../editor/tasks-editor.js", () => ({ TasksEditor: () => null }));
-vi.mock("../activity/task-activity.js", () => ({ TaskActivity: () => null }));
+vi.mock("../activity/task-activity.js", () => ({
+  TaskActivity: () => null,
+  TaskCommentComposer: () => null,
+}));
 vi.mock("./threads.js", () => ({ ThreadsSection: () => null }));
 vi.mock("./rail.js", () => ({
   PropertiesRail: ({

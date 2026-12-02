@@ -409,16 +409,24 @@ export function PropertiesRail({
             />
           </div>
 
-          {project !== undefined ? (
-            <DispatchTargetMenu
-              project={project}
-              bbProjects={bbProjects.data ?? []}
-              onError={onError}
-              trigger={RAIL_TRIGGER}
-            />
-          ) : (
-            <div className="hidden text-sm text-muted-foreground @[45rem]:block">…</div>
-          )}
+          {/* The dispatch target has its own row in both layouts, drawn as its button from the
+              first render, so its name arriving with the projects moves nothing. */}
+          <div className="flex min-w-0 basis-full">
+            {project !== undefined ? (
+              <DispatchTargetMenu
+                project={project}
+                bbProjects={bbProjects.data ?? []}
+                onError={onError}
+                trigger={RAIL_TRIGGER}
+              />
+            ) : (
+              <Button size="sm" {...RAIL_TRIGGER} disabled>
+                <Icon name="ArrowUpRight" className="size-3.5 shrink-0" />
+                <span className="sr-only">Dispatch target: </span>
+                <span className="truncate text-muted-foreground">…</span>
+              </Button>
+            )}
+          </div>
 
           <div className="mt-1.5 basis-full @[45rem]:mt-3">
             <DispatchControl

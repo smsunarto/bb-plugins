@@ -303,7 +303,7 @@ export function CommentComposer({ taskId, notificationTarget }: ComposerProps) {
   };
 
   return (
-    <div className="mt-6 rounded-md border border-border-hairline bg-card px-3 pb-2 pt-3 transition-colors focus-within:border-input focus-within:ring-1 focus-within:ring-ring">
+    <div className="rounded-md border border-border-hairline bg-card px-3 pb-2 pt-3 transition-colors focus-within:border-input focus-within:ring-1 focus-within:ring-ring">
       <TasksEditor
         value={body}
         onChange={setBody}
@@ -421,13 +421,20 @@ interface TaskActivityProps {
   taskId: string;
 }
 
-export function TaskActivity({ taskId }: TaskActivityProps) {
+/** The task's activity feed with the lines of its edits still on their way. */
+function useTaskActivity(taskId: string) {
   const feed = useActivityFeed(taskId);
-  const nowMs = useNowTick();
   const loaded = useMemo(() => feed.data ?? [], [feed.data]);
   const comments = useActivityWithPending(taskId, loaded);
-  const notificationTarget = useMemo(() => agentNotificationTarget(comments), [comments]);
+  return { feed, comments };
+}
 
+export function TaskActivity({ taskId }: TaskActivityProps) {
+  const { feed, comments } = useTaskActivity(taskId);
+  const nowMs = useNowTick();
+
+  // Nothing is drawn below the feed (the composer is the page's own row, see
+  // `TaskCommentComposer`), so the feed grows as it loads and holds no place for itself.
   return (
     <section aria-label="Activity">
       <Separator className="mt-6" />
@@ -442,15 +449,8 @@ export function TaskActivity({ taskId }: TaskActivityProps) {
         {feed.error ? (
           <div className="text-xs text-destructive">{errorMessage(feed.error)}</div>
         ) : null}
-        {comments.length === 0 && !feed.error ? (
-          // While the feed loads, the empty line holds its place, so the composer below does
-          // not drop when a task with no activity finishes loading.
-          <div
-            aria-hidden={feed.isLoading || undefined}
-            className={cn(feed.isLoading && "invisible")}
-          >
-            <EmptyState message="No activity yet." />
-          </div>
+        {comments.length === 0 && !feed.error && !feed.isLoading ? (
+          <EmptyState message="No activity yet." />
         ) : null}
         {comments.map((comment) =>
           comment.source.kind === "system" ? (
@@ -460,7 +460,16 @@ export function TaskActivity({ taskId }: TaskActivityProps) {
           ),
         )}
       </div>
-      <CommentComposer taskId={taskId} notificationTarget={notificationTarget} />
     </section>
   );
+}
+
+/**
+ * The task's comment composer, which the detail page draws in its own row pinned to the bottom,
+ * apart from the feed, so the feed loading or growing never moves it.
+ */
+export function TaskCommentComposer({ taskId }: TaskActivityProps) {
+  const { comments } = useTaskActivity(taskId);
+  const notificationTarget = useMemo(() => agentNotificationTarget(comments), [comments]);
+  return <CommentComposer taskId={taskId} notificationTarget={notificationTarget} />;
 }

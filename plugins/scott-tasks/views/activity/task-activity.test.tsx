@@ -359,21 +359,20 @@ describe("CommentComposer", () => {
 });
 
 describe("TaskActivity", () => {
-  // The empty line drew after the feed loaded and pushed the composer down (BBP-246).
-  it("holds the empty line's place while the feed loads", async () => {
+  // BBP-246: the empty line drew after the feed loaded and pushed the composer down. Round 4: the
+  // composer is no longer below the feed, so the feed holds no place and says nothing until loaded.
+  it("draws the composer apart from the feed and the empty line once loaded", async () => {
     let answer: (value: unknown) => void = () => {};
     const feed = new Promise((resolve) => (answer = resolve));
     setTasksRpc({ call: () => feed } as unknown as TasksRpc);
-    render(
+    const { container } = render(
       <QueryClientProvider client={tasksQueryClient}>
         <TaskActivity taskId="01HZZZZZZZZZZZZZZZZZZZZZT9" />
       </QueryClientProvider>,
     );
-    const line = screen.getByText("No activity yet.").parentElement!.parentElement!;
-    expect(line.className).toContain("invisible");
-    expect(line.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.queryByText("No activity yet.")).toBeNull();
+    expect(container.querySelector('[aria-label="Comment"]')).toBeNull();
     answer({ comments: [] });
-    await waitFor(() => expect(line.className).not.toContain("invisible"));
-    expect(line.hasAttribute("aria-hidden")).toBe(false);
+    await screen.findByText("No activity yet.");
   });
 });

@@ -665,6 +665,77 @@ describe("task pager", () => {
   });
 });
 
+// BBP-246 review, round 4: a control under content of unknown size is anchored by the page's
+// structure, not by a guess of that content's height.
+describe("anchored controls", () => {
+  it("keeps the comment composer out of the feed, as the page's pinned last row", async () => {
+    const current = pagerTask("TSK-70", "todo", 1);
+    let answerFeed: (read: unknown) => void = () => {};
+    const feedRead = new Promise((resolve) => (answerFeed = resolve));
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-70" },
+      {
+        rpc: seededRpc({
+          getTaskByKey: () => ({ task: current }),
+          listLabels: () => ({ labels: [] }),
+          listAttachments: () => ({ attachments: [] }),
+          listTaskThreads: () => ({ taskThreads: [] }),
+          listComments: () => feedRead,
+        }),
+      },
+    );
+    const composer = await waitFor(() => {
+      const found = slot.container.querySelector<HTMLElement>("[data-comment-composer]");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const article = composer.parentElement!;
+    expect(article.tagName).toBe("ARTICLE");
+    expect(article.lastElementChild).toBe(composer);
+    expect(composer.className).toContain("sticky");
+    expect(composer.closest('section[aria-label="Activity"]')).toBeNull();
+    expect(composer.querySelector('[aria-label="Comment"]')).not.toBeNull();
+
+    await act(async () =>
+      answerFeed({
+        comments: [
+          {
+            id: "01HZZZZZZZZZZZZZZZZZZZZZC1",
+            taskId: current.id,
+            source: { kind: "user", origin: null },
+            authorName: "You",
+            body: "First comment",
+            notifiedCount: 0,
+            createdAt: "2026-07-16T00:00:00.000Z",
+            attachments: [],
+          },
+        ],
+      }),
+    );
+    await slot.findByText("First comment");
+    expect(slot.container.querySelector("[data-comment-composer]")).toBe(composer);
+    expect(article.lastElementChild).toBe(composer);
+  });
+
+  it("holds the project title's swatch slot before projects load", async () => {
+    let answerProjects: (read: unknown) => void = () => {};
+    const projectsRead = new Promise((resolve) => (answerProjects = resolve));
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: tasksRouteToSubPath({ kind: "project", projectId: PROJECT_ID, view: null }) },
+      { rpc: seededRpc({ listProjects: () => projectsRead }) },
+    );
+    const title = await slot.findByText("Project");
+    const swatch = title.previousElementSibling;
+    expect(swatch?.hasAttribute("data-project-swatch")).toBe(true);
+    await act(async () => answerProjects({ projects: [project] }));
+    const named = await slot.findByText(project.name, { selector: ".font-semibold" });
+    expect(named).toBe(title);
+    expect(named.previousElementSibling?.hasAttribute("data-project-swatch")).toBe(true);
+  });
+});
+
 describe("tasks app shell", () => {
   it("does not treat the first connection as a reconnect", async () => {
     let requests = 0;

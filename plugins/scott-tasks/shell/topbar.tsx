@@ -463,13 +463,18 @@ export function TasksTopbar({
       case "project":
         return (
           <span className="flex min-w-0 items-center gap-2">
+            {/* The swatch's slot and gap are there from the first render, so the title does
+                not move when the project's colour arrives. */}
             {project ? (
               <span
                 aria-hidden
+                data-project-swatch=""
                 className="size-3 shrink-0 rounded-sm"
                 style={{ backgroundColor: project.color }}
               />
-            ) : null}
+            ) : (
+              <Skeleton aria-hidden data-project-swatch="" className="size-3 shrink-0 rounded-sm" />
+            )}
             <span className="truncate font-semibold">{project?.name ?? "Project"}</span>
             <Icon
               name="ChevronRight"
