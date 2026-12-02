@@ -175,16 +175,27 @@ afterEach(() => {
   window.sessionStorage.clear();
 });
 
+function effectiveReservedHeight(el: HTMLElement): number {
+  const explicitHeight = Number.parseFloat(el.style.height);
+  if (!Number.isNaN(explicitHeight)) return explicitHeight;
+  const minHeight = Number.parseFloat(el.style.minHeight);
+  return Number.isNaN(minHeight) ? 0 : minHeight;
+}
+
 test("cold visit reserves a non-zero loading row and smoothly transitions into the ask height", async () => {
   const asks = deferred<{ items: QueueItem[] }>();
   const restoreMedia = mockReducedMotion(false);
   const restoreRect = mockElementHeights((el) => {
-    if (el.getAttribute("data-testid") === "captain-banner-loading") return 32;
+    if (el.getAttribute("data-testid") === "captain-banner-loading") {
+      return effectiveReservedHeight(el as HTMLElement);
+    }
     if (el.getAttribute("data-testid") === "captain-needs-you") return 130;
     return 0;
   });
   const restoreObserver = installResizeObserver((el) =>
-    el.getAttribute("data-testid") === "captain-banner-loading" ? 32 : 130,
+    el.getAttribute("data-testid") === "captain-banner-loading"
+      ? effectiveReservedHeight(el as HTMLElement)
+      : 130,
   );
   const anim = mockElementAnimate();
   try {
@@ -196,7 +207,8 @@ test("cold visit reserves a non-zero loading row and smoothly transitions into t
       activeTasks: () => EMPTY_TASKS,
     });
     const placeholder = await slot.findByTestId("captain-banner-loading");
-    expect(placeholder.getBoundingClientRect().height).toBeGreaterThan(0);
+    expect(effectiveReservedHeight(placeholder)).toBeGreaterThanOrEqual(32);
+    expect(placeholder.getBoundingClientRect().height).toBeGreaterThanOrEqual(32);
     expect(placeholder.className).toContain("min-h-8");
     expect(placeholder.className).toContain("pointer-coarse:min-h-11");
 
@@ -301,34 +313,196 @@ test("warm visit with a tall 423px card restores its measured height verbatim wi
   }
 });
 
+test("warm reload holds saved placeholder until activeTasks finishes instead of flashing tasks-loading", async () => {
+  window.localStorage.setItem(
+    `captain:banner-layout:${CAPTAIN}`,
+    JSON.stringify({ askCount: 1, height: 156, hasHeader: true }),
+  );
+  const asks = deferred<{ items: QueueItem[] }>();
+  const crew = deferred<{ items: unknown[] }>();
+  const notes = deferred<{ items: NoteItem[] }>();
+  const activeTasks = deferred<typeof EMPTY_TASKS>();
+  const called = new Set<string>();
+  const restoreMedia = mockReducedMotion(false);
+  const restoreRect = mockElementHeights((el) => {
+    if (el.getAttribute("data-testid") === "captain-banner-loading") {
+      return effectiveReservedHeight(el as HTMLElement);
+    }
+    return 44;
+  });
+  const restoreObserver = installResizeObserver((el) =>
+    el.getAttribute("data-testid") === "captain-banner-loading"
+      ? effectiveReservedHeight(el as HTMLElement)
+      : 44,
+  );
+  const anim = mockElementAnimate();
+  try {
+    const slot = mountBanner(CAPTAIN, {
+      captains: () => ({ ids: [CAPTAIN] }),
+      asks: () => {
+        called.add("asks");
+        return asks.promise;
+      },
+      crew: () => {
+        called.add("crew");
+        return crew.promise;
+      },
+      notes: () => {
+        called.add("notes");
+        return notes.promise;
+      },
+      activeTasks: () => {
+        called.add("activeTasks");
+        return activeTasks.promise;
+      },
+    });
+    await waitFor(() => {
+      expect(called.has("asks")).toBe(true);
+      expect(called.has("crew")).toBe(true);
+      expect(called.has("notes")).toBe(true);
+      expect(called.has("activeTasks")).toBe(true);
+    });
+
+    await act(async () => {
+      asks.resolve({ items: [] });
+      crew.resolve({ items: [] });
+      notes.resolve({ items: [] });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Placeholder holds at 156px while activeTasks is still in flight; no shorter tasks-loading flash.
+    expect(slot.getByTestId("captain-banner-loading").style.minHeight).toBe("156px");
+    expect(slot.queryByTestId("captain-tasks-loading")).toBeNull();
+    expect(slot.queryByText("All clear")).toBeNull();
+    expect(anim.calls).toHaveLength(0);
+
+    await act(async () => {
+      activeTasks.resolve(EMPTY_TASKS);
+    });
+    await slot.findByText("All clear");
+    expect(slot.queryByTestId("captain-banner-loading")).toBeNull();
+    expect(anim.calls).toHaveLength(1);
+    expect(anim.calls[0]?.keyframes).toEqual([{ height: "156px" }, { height: "44px" }]);
+  } finally {
+    anim.restore();
+    restoreObserver();
+    restoreRect();
+    restoreMedia();
+  }
+});
+
+test("leaving a loading Captain and switching to an already-loaded Captain does not animate from the stale height", async () => {
+  const captainA = "thr_captain_a";
+  const captainB = "thr_captain_b";
+  window.localStorage.setItem(
+    `captain:banner-layout:${captainA}`,
+    JSON.stringify({ askCount: 1, height: 156, hasHeader: true }),
+  );
+  const asksA = deferred<{ items: QueueItem[] }>();
+  const restoreMedia = mockReducedMotion(false);
+  const restoreRect = mockElementHeights((el) => {
+    if (el.getAttribute("data-testid") === "captain-banner-loading") {
+      return effectiveReservedHeight(el as HTMLElement);
+    }
+    if (el.getAttribute("data-testid") === "captain-needs-you") return 114;
+    return 0;
+  });
+  const restoreObserver = installResizeObserver((el) =>
+    el.getAttribute("data-testid") === "captain-banner-loading"
+      ? effectiveReservedHeight(el as HTMLElement)
+      : 114,
+  );
+  const anim = mockElementAnimate();
+  try {
+    const slot = mountBanner(captainB, {
+      captains: () => ({ ids: [captainA, captainB] }),
+      asks: ({ captainId }: { captainId: string }) =>
+        captainId === captainA ? asksA.promise : { items: [decision] },
+      crew: () => ({ items: [] }),
+      notes: () => ({ items: [] }),
+      activeTasks: () => EMPTY_TASKS,
+    });
+    // Prime captainB in the query cache first.
+    await slot.findByTestId("captain-needs-you");
+    anim.calls.length = 0;
+
+    // Switch to captainA while its asks stay pending; its 156px placeholder mounts and records height.
+    await slot.setComposerScope({ kind: "thread", threadId: captainA });
+    const loadingA = await slot.findByTestId("captain-banner-loading");
+    expect(loadingA.style.minHeight).toBe("156px");
+
+    // Leave captainA before it loads and return to already-loaded captainB.
+    await slot.setComposerScope({ kind: "thread", threadId: captainB });
+    await slot.findByTestId("captain-needs-you");
+    expect(anim.calls).toEqual([]);
+  } finally {
+    anim.restore();
+    restoreObserver();
+    restoreRect();
+    restoreMedia();
+  }
+});
+
 test("waits for notes to load before showing All clear or persisting an empty layout", async () => {
   window.localStorage.setItem(
     `captain:banner-layout:${CAPTAIN}`,
     JSON.stringify({ askCount: 1, height: 156, hasHeader: true }),
   );
+  const asks = deferred<{ items: QueueItem[] }>();
+  const crew = deferred<{ items: unknown[] }>();
+  const activeTasks = deferred<typeof EMPTY_TASKS>();
   const notes = deferred<{ items: NoteItem[] }>();
-  const slot = mountBanner(CAPTAIN, {
-    captains: () => ({ ids: [CAPTAIN] }),
-    asks: () => ({ items: [] }),
-    crew: () => ({ items: [] }),
-    notes: () => notes.promise,
-    activeTasks: () => EMPTY_TASKS,
-  });
+  const called = new Set<string>();
+  const restoreObserver = installResizeObserver(() => 44);
+  try {
+    const slot = mountBanner(CAPTAIN, {
+      captains: () => ({ ids: [CAPTAIN] }),
+      asks: () => {
+        called.add("asks");
+        return asks.promise;
+      },
+      crew: () => {
+        called.add("crew");
+        return crew.promise;
+      },
+      notes: () => {
+        called.add("notes");
+        return notes.promise;
+      },
+      activeTasks: () => {
+        called.add("activeTasks");
+        return activeTasks.promise;
+      },
+    });
 
-  // Asks, crew, and activeTasks resolve empty immediately while notes stays pending.
-  await waitFor(() => {
-    const placeholder = slot.getByTestId("captain-banner-loading");
-    expect(placeholder.style.minHeight).toBe("156px");
-  });
-  expect(slot.queryByText("All clear")).toBeNull();
-  expect(
-    JSON.parse(window.localStorage.getItem(`captain:banner-layout:${CAPTAIN}`)!),
-  ).toMatchObject({ askCount: 1, height: 156 });
+    await waitFor(() => {
+      expect(called.has("asks")).toBe(true);
+      expect(called.has("crew")).toBe(true);
+      expect(called.has("notes")).toBe(true);
+      expect(called.has("activeTasks")).toBe(true);
+    });
 
-  await act(async () => notes.resolve({ items: [sampleNote] }));
-  await slot.findByText("Only note in queue");
-  expect(slot.queryByTestId("captain-banner-loading")).toBeNull();
-  expect(slot.queryByText("All clear")).toBeNull();
+    // Resolve asks, crew, and activeTasks empty and wait for React/Query to settle while notes stays pending.
+    await act(async () => {
+      asks.resolve({ items: [] });
+      crew.resolve({ items: [] });
+      activeTasks.resolve(EMPTY_TASKS);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(slot.getByTestId("captain-banner-loading").style.minHeight).toBe("156px");
+    expect(slot.queryByText("All clear")).toBeNull();
+    expect(
+      JSON.parse(window.localStorage.getItem(`captain:banner-layout:${CAPTAIN}`)!),
+    ).toMatchObject({ askCount: 1, height: 156 });
+
+    await act(async () => notes.resolve({ items: [sampleNote] }));
+    await slot.findByText("Only note in queue");
+    expect(slot.queryByTestId("captain-banner-loading")).toBeNull();
+    expect(slot.queryByText("All clear")).toBeNull();
+  } finally {
+    restoreObserver();
+  }
 });
 
 test("shows no busy placeholder when the captains RPC fails, and clears cache when archived", async () => {
@@ -399,20 +573,9 @@ test("idle placeholder restores its saved measured height (e.g. 44px on touch)",
   }
 });
 
-test("makes zero localStorage reads on a non-Captain thread and reads banner-in-progress only for pre-confirmation idle placeholders", async () => {
-  const getItem = vi.spyOn(Storage.prototype, "getItem");
-
-  // 1. Fresh non-Captain thread: zero localStorage reads before and after captains resolves.
-  const ordinary = mountBanner("thr_ordinary", {
-    captains: () => ({ ids: [CAPTAIN] }),
-  });
-  await waitFor(() =>
-    expect(ordinary.container.querySelector("[data-captain-overview-anchor]")).toBeNull(),
-  );
-  expect(getItem).not.toHaveBeenCalled();
-  cleanup();
-
-  // 2. Even when another Captain has cached storage entries, a non-Captain thread never reads banner-in-progress.
+test("makes zero localStorage reads on a non-Captain thread even when storage has other keys", async () => {
+  window.localStorage.setItem("bb:theme", "dark");
+  window.localStorage.setItem("other-plugin:pref", "1");
   window.localStorage.setItem(
     `captain:banner-layout:${CAPTAIN}`,
     JSON.stringify({ askCount: 0, height: 44, hasHeader: false }),
@@ -421,20 +584,23 @@ test("makes zero localStorage reads on a non-Captain thread and reads banner-in-
     `captain:banner-in-progress:${CAPTAIN}`,
     JSON.stringify({ open: true, lastCount: 2 }),
   );
-  getItem.mockClear();
-  const ordinaryWithCache = mountBanner("thr_ordinary_2", {
-    captains: () => ({ ids: [CAPTAIN] }),
+  const getItem = vi.spyOn(Storage.prototype, "getItem");
+
+  // 1. Non-Captain thread with non-empty localStorage: zero getItem calls while captains loads and after.
+  const captains = deferred<{ ids: string[] }>();
+  const ordinary = mountBanner("thr_ordinary", {
+    captains: () => captains.promise,
   });
+  expect(getItem).not.toHaveBeenCalled();
+
+  await act(async () => captains.resolve({ ids: [CAPTAIN] }));
   await waitFor(() =>
-    expect(ordinaryWithCache.container.querySelector("[data-captain-overview-anchor]")).toBeNull(),
+    expect(ordinary.container.querySelector("[data-captain-overview-anchor]")).toBeNull(),
   );
-  const inProgressReads = getItem.mock.calls.filter(([key]) =>
-    String(key).includes("banner-in-progress"),
-  );
-  expect(inProgressReads).toEqual([]);
+  expect(getItem).not.toHaveBeenCalled();
   cleanup();
 
-  // 3. Cached ask placeholder on a Captain also skips banner-in-progress while captains is pending.
+  // 2. Cached ask placeholder on a Captain reads its own layout and skips banner-in-progress while pending.
   window.localStorage.setItem(
     `captain:banner-layout:${CAPTAIN}`,
     JSON.stringify({ askCount: 1, height: 130, hasHeader: true }),
@@ -460,6 +626,7 @@ test("rendered Captain loaders opt out of pulse animation under prefers-reduced-
   const askPlaceholder = rtlRender(
     <BannerLoadingPlaceholder
       id="ask-load"
+      threadId={CAPTAIN}
       layout={{ askCount: 1, height: 130, hasHeader: true }}
       inProgress={{ open: true, lastCount: 0 }}
       className="flex flex-col"
@@ -471,6 +638,7 @@ test("rendered Captain loaders opt out of pulse animation under prefers-reduced-
   const idlePlaceholder = rtlRender(
     <BannerLoadingPlaceholder
       id="idle-load"
+      threadId={CAPTAIN}
       layout={{ askCount: 0, height: 120, hasHeader: false }}
       inProgress={{ open: true, lastCount: 3 }}
       className="flex flex-col"

@@ -69,6 +69,7 @@ import {
   useBannerRevealAnimation,
   useRecordBannerLayout,
   type CachedBannerLayout,
+  type PlaceholderHeightRecord,
 } from "./banner-loading.tsx";
 import {
   FOCUS_OUTLINE,
@@ -140,8 +141,16 @@ function CaptainGate({ threadId }: { threadId: string }) {
   const captainsLoading = captains.data === undefined && captains.error === null;
   const isCaptain = captains.data === undefined ? null : captains.data.ids.includes(threadId);
   const { layout, save, clear } = useBannerLayoutCache(threadId, isCaptain !== false);
-  const placeholderHeightRef = useRef<number | null>(null);
+  const placeholderHeightRef = useRef<PlaceholderHeightRecord>(null);
   const loadingId = useId();
+  useEffect(() => {
+    if (
+      placeholderHeightRef.current !== null &&
+      placeholderHeightRef.current.threadId !== threadId
+    ) {
+      placeholderHeightRef.current = null;
+    }
+  }, [threadId]);
   useEffect(() => {
     if (isCaptain === false && layout !== null) clear();
   }, [clear, isCaptain, layout]);
@@ -253,7 +262,7 @@ function Banner({
   captainId: string;
   bannerLayout: CachedBannerLayout | null;
   onSaveBannerLayout: (next: CachedBannerLayout) => void;
-  placeholderHeightRef: RefObject<number | null>;
+  placeholderHeightRef: RefObject<PlaceholderHeightRecord>;
 }) {
   const loadingId = useId();
   const input = useMemo(() => ({ captainId }), [captainId]);
@@ -280,6 +289,7 @@ function Banner({
     return (
       <BannerLoadingPlaceholder
         id={loadingId}
+        threadId={captainId}
         layout={bannerLayout}
         inProgress={inProgress}
         className={FRAME_CLASS_NAME}
@@ -874,7 +884,7 @@ function Queue({
   inProgress: InProgressBannerState;
   bannerLayout: CachedBannerLayout | null;
   onSaveBannerLayout: (next: CachedBannerLayout) => void;
-  placeholderHeightRef: RefObject<number | null>;
+  placeholderHeightRef: RefObject<PlaceholderHeightRecord>;
   laterCount: number;
   now: number;
   crewReady: boolean;
@@ -929,7 +939,10 @@ function Queue({
         }
       : null;
   const hasItem = item !== undefined && model.kind !== undefined;
-  const readsReady = crewReady && notesReady;
+  const emptyReady =
+    asksError !== undefined ||
+    crewError !== undefined ||
+    (crewReady && notesReady && !tasksRead.loading);
   useRecordBannerLayout({
     root,
     hasItem,
@@ -945,23 +958,13 @@ function Queue({
     layout: bannerLayout,
     save: onSaveBannerLayout,
   });
-  useBannerRevealAnimation(
-    root,
-    hasItem ||
-      asksError !== undefined ||
-      crewError !== undefined ||
-      (readsReady && !tasksRead.loading),
-    placeholderHeightRef,
-  );
+  useBannerRevealAnimation(root, captainId, hasItem || emptyReady, placeholderHeightRef);
   if (item === undefined || model.kind === undefined) {
-    const showEmpty =
-      asksError !== undefined ||
-      crewError !== undefined ||
-      (readsReady && (tasksRead.loading || tasksRead.initialError !== null || tasksRead.ready));
-    if (!showEmpty && !root) {
+    if (!emptyReady && !root) {
       return (
         <BannerLoadingPlaceholder
           id={id}
+          threadId={captainId}
           layout={bannerLayout}
           inProgress={inProgress}
           className={FRAME_CLASS_NAME}
@@ -969,7 +972,7 @@ function Queue({
         />
       );
     }
-    const describedBy = showEmpty ? id : undefined;
+    const describedBy = emptyReady ? id : undefined;
     return (
       <div
         ref={setRoot}
