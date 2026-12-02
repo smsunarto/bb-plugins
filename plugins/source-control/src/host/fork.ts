@@ -5,8 +5,28 @@
  * repository is the fork. A checkout is a fork only when the GitHub
  * repository of `origin` has a parent, and that parent is the repository of
  * the remote the default (target) branch tracks. No other remote is ever
- * taken for the fork. When `origin` is missing or not on GitHub, or GitHub
- * cannot say, it is not one.
+ * taken for the fork. When `origin` is missing or not on GitHub, it is not
+ * one. When GitHub cannot say, the host compares the last definite answer
+ * it remembered (`cachedParentOf`) with the tracked repository as usual; a
+ * remembered null or an empty cache yields no fork match.
+ *
+ * That carry-over is deliberate: while `gh` cannot answer, a write still
+ * applies the fork rule as GitHub last answered it, rather than dropping
+ * it. The rule redirects only the branches it matches: the default branch
+ * that answer names, and a GitButler branch with no upstream yet. Such a
+ * redirect can only add `origin`, the user's own repository, under the
+ * branch's own name: never the upstream project, another remote, or another
+ * branch's name. A branch the rule does not match follows ordinary routing,
+ * the upstream it tracks included; so after the parent renames its default
+ * branch, the fork's new default branch publishes as it would on base until
+ * GitHub answers again.
+ *
+ * The cost is a stale "fork": a repository since detached, or a branch
+ * still named as the parent's old default, keeps being redirected to
+ * `origin` while GitHub cannot say, for as long as the host process runs
+ * (the cache is in memory), and the `branch.<b>.pushRemote` or
+ * `branch.<b>.remote` written meanwhile outlives the cache. While GitHub
+ * answers, a stale answer lasts at most `KNOWN_MS`.
  */
 import { execGh } from "../forge/exec-gh.ts";
 import type { Exec } from "../forge/github.ts";
@@ -85,7 +105,9 @@ const keyOf = (repo: Repo) => `${repo.owner}/${repo.name}`.toLowerCase();
  * gives up stops waiting with what is remembered; the question runs on to
  * its own bound, so no caller's cancel is remembered. `known` answers with
  * the last definite answer, whatever its age, and undefined ("GitHub cannot
- * say") when there is none.
+ * say") when there is none. So while GitHub cannot say, a definite answer
+ * older than `KNOWN_MS` is still the answer, for the life of this cache
+ * (see the top of this file for what a stale one can do).
  */
 export function cachedParentOf(
   inner: ParentOf,
@@ -141,8 +163,10 @@ export const hostForge: Forge = cachedParentOf(ghParentOf(execGh));
  * One write's view of `forge`. `ask`, before the write takes the
  * repository's write queue, asks and keeps each answer it gives; `answered`,
  * inside the queue, gives back those same answers without asking again, and
- * for a repository `ask` was not asked about, what `forge` last knew. So
- * the write acts on what its own question found, however long it waited.
+ * undefined ("GitHub cannot say") for a repository `ask` was not asked
+ * about, such as one `origin` was re-pointed to while the write waited. So
+ * the write acts only on what its own question found, however long it
+ * waited, and never on an older answer it did not ask for.
  */
 export function primed(forge: Forge): { ask: ParentOf; answered: ParentOf } {
   const answers = new Map<string, ForgeParent | null | undefined>();
@@ -152,17 +176,15 @@ export function primed(forge: Forge): { ask: ParentOf; answered: ParentOf } {
       answers.set(keyOf(repo), answer);
       return answer;
     },
-    answered: (repo, signal) => {
-      const key = keyOf(repo);
-      return answers.has(key) ? Promise.resolve(answers.get(key)) : forge.known(repo, signal);
-    },
+    answered: (repo) => Promise.resolve(answers.get(keyOf(repo))),
   };
 }
 
 /**
  * Whether `origin` is a fork of `upstream`'s repository, from `remotes`
  * (name to URL); null when it is not, `upstream` is `origin`, either is not
- * on GitHub, or GitHub cannot say.
+ * on GitHub, or `parentOf` cannot say. The host's `parentOf` says what
+ * GitHub last said definitely while GitHub cannot (`cachedParentOf`).
  */
 export async function findFork(
   remotes: ReadonlyMap<string, string>,

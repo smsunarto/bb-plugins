@@ -103,9 +103,10 @@ test("a GitHub that never answers holds no other write on the repository, and th
 
 test("a write waiting in the queue asks GitHub nothing there: its question timed out and expired while a push held the queue", async () => {
   const slow = await forkCheckout("queued", "me/slow-queued");
-  // GitHub cannot say, so main pushes to the upstream it tracks, which takes 13 s. The push
-  // starts once its question times out at LOOKUP_MS, and that answer is asked again RETRY_MS
-  // later: 13 s is longer than RETRY_MS, so the answer is due again while the push runs.
+  // GitHub cannot say and nothing is remembered, so main pushes to the upstream it tracks,
+  // which takes 13 s. The push starts once its question times out at LOOKUP_MS, and that
+  // answer is asked again RETRY_MS later: 13 s is longer than RETRY_MS, so the answer is due
+  // again while the push runs.
   await writeFile(join(slow.up, "hooks", "pre-receive"), "#!/bin/sh\ncat >/dev/null\nsleep 13\n");
   await chmod(join(slow.up, "hooks", "pre-receive"), 0o755);
   let pushed = 0;
