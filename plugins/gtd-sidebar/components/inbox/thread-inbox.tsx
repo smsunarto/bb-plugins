@@ -18,6 +18,7 @@ import {
   useSdk,
   useSettings,
   type PluginSidebarThread,
+  type PluginSidebarThreadsState,
   type PluginThreadActionTarget,
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
@@ -25,7 +26,12 @@ import { toast } from "sonner";
 import { cn } from "@bb-plugins/ui/utils";
 import { NeedsYouCount, ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
-import { rowActionPlan, type ActiveThreadShelf, type RowCommand } from "./thread-actions";
+import {
+  rowActionPlan,
+  type ActiveThreadShelf,
+  type DispatchRowCommand,
+  type RowCommand,
+} from "./thread-actions";
 import { RowMenuArea, type RowMenuTarget } from "./row-menu";
 import { SwipeRowArea, useCloseOpenSwipeRow } from "./swipe-row";
 import { useCollapsedThreads } from "../../hooks/use-collapsed-threads";
@@ -37,17 +43,25 @@ import {
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { useLifecycle, type LifecycleApi } from "../../hooks/use-lifecycle";
 import { useHiddenWorkerActivity } from "../../hooks/use-hidden-worker-activity";
-import { useSettledArchivePaging, useUnsettle } from "../../hooks/use-settled-threads";
+import { useSettledArchivePaging } from "../../hooks/use-settled-threads";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useSidebarRefresh } from "../../hooks/use-sidebar-refresh";
 import { forgetSidebarActions, publishSidebarActions } from "../../lib/sidebar-actions-bridge";
 import {
+  ARCHIVE_ACTION_KEY,
   PIN_ACTION_KEY,
   READ_ACTION_KEY,
   toThreadActionTarget,
 } from "../../lib/thread-action-target";
-import { usePendingThreadActions } from "./pending-archives";
-import { archiveAsksFirst, nextThreadIdAfterSettle } from "../../lib/inbox";
+import {
+  SETTLE_WAIT_REASON,
+  SettleWaitsContext,
+  usePendingThreadActions,
+  useSettles,
+} from "./pending-archives";
+import { nextThreadIdAfterSettle } from "../../lib/inbox";
+import { archiveAsksFirst, archiveCascade, isPlainThread } from "../../lib/optimistic-settles";
+import type { SettleOwner } from "../../lib/settle-owner";
 import {
   buildInboxTree,
   createShelfArrivals,
@@ -199,32 +213,18 @@ function InboxList({
   // The cut is made against the list's own clock, so a row ages off the shelf
   // while the sidebar sits open rather than on the next unrelated refresh.
   useSettledArchivePaging(sidebar, now);
-  const threads = useMemo(
-    () => sidebarThreads.filter((thread) => isShelvedThread(thread, now)),
-    [now, sidebarThreads],
+  const pendingActions = usePendingThreadActions();
+  const { settleOwner, settleWaits, drawnThreads, threads, unsettle } = useDrawnThreads(
+    sidebarThreads,
+    sidebar.threads,
+    now,
+    pendingActions.runAction,
   );
-  const unsettle = useUnsettle();
   // Optional enhancements stay off until the SDK confirms an explicit opt-in.
   const { values: settingValues, isLoading: settingsLoading } = useSettings();
   const repositoryGroupsEnabled = settingValues?.groupThreadsByProject !== false;
 
-  const projectNameById = useMemo(
-    () => new Map(projects.map((project) => [project.id, project.name])),
-    [projects],
-  );
-  // Threads without a project sit in bb's implicit personal project. Their
-  // group trails the real projects in every shelf.
-  const personalProjectIds = useMemo(
-    () => new Set(projects.filter((project) => project.isPersonal).map((project) => project.id)),
-    [projects],
-  );
-  // bb's project order — the same sortKey order `bb project list` reports —
-  // with the personal project left out: it trails every shelf and bb refuses
-  // to reorder it, so it is never a move anchor.
-  const projectOrder = useMemo(
-    () => projects.filter((project) => !project.isPersonal).map((project) => project.id),
-    [projects],
-  );
+  const { projectNameById, personalProjectIds, projectOrder } = useProjectMaps(projects);
   // Captain's shelf depends only on Captain-origin threads (unioned with
   // `captains` RPC ids once answered), independent of plugin availability.
   const {
@@ -233,15 +233,7 @@ function InboxList({
     needsYou,
     refetch: refetchCaptain,
   } = useCaptainRoster(threads);
-  // Any project holding a Captain-origin root thread draws flat on every shelf
-  // (Settled included) and is excluded from New Captain repo choices.
-  const captainProjectIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const thread of threads) {
-      if (isLongLivedThread(thread)) ids.add(thread.projectId);
-    }
-    return ids;
-  }, [threads]);
+  const captainProjectIds = useCaptainProjectIds(threads);
   const { tree, shelves, foldingThreads, toggleThread, revealFamily } = useInboxTree(
     threads,
     lifecycle,
@@ -250,10 +242,10 @@ function InboxList({
   );
   useSidebarRefresh(refetchCaptain, workerActivity.refresh);
   const captainsAttention = useMemo(
-    () => shelves.captains.reduce((sum, row) => sum + (needsYou[row.node.thread.id] ?? 0), 0),
+    () => attentionTotal(shelves.captains, needsYou),
     [shelves.captains, needsYou],
   );
-  const shelvedTotal = Object.values(shelves).reduce((total, rows) => total + rows.length, 0);
+  const shelvedTotal = shelvedCount(shelves);
   const searching = searchQuery.trim().length > 0;
   const grouped = repositoryGroupsEnabled && shouldGroupByProject(shelves, captainProjectIds);
   const { isGroupCollapsed, toggleGroup } = useCollapsedGroups();
@@ -299,32 +291,15 @@ function InboxList({
       isGroupCollapsed,
     ],
   );
-  const navigate = useBbNavigate();
-  const onNewThread = useCommittedEvent((projectId: string | null) => {
-    navigate.toCompose({
-      ...(projectId === null ? {} : { projectId }),
-      focusPrompt: true,
-    });
-    onNavigate();
-  });
-  // The phone pill starts a thread in the project on screen, if any.
-  const onNewThreadFab = useCommittedEvent(() => onNewThread(activeProjectId));
-  const [newCaptain, setNewCaptain] = useState<NewCaptainRequest | null>(null);
-  const newCaptainSeq = useRef(0);
-  const onNewCaptain = useCommittedEvent(() => {
-    newCaptainSeq.current += 1;
-    setNewCaptain({ seq: newCaptainSeq.current, projectId: activeProjectId });
-  });
-  const closeNewCaptain = useCommittedEvent(() => setNewCaptain(null));
-  const onCaptainStarted = useCommittedEvent((threadId: string) => {
-    setNewCaptain(null);
-    navigate.toThread(threadId);
-    onNavigate();
-  });
-  const captainRepos = useMemo(
-    () => (newCaptain === null ? [] : repoChoices(projects, captainProjectIds)),
-    [newCaptain, projects, captainProjectIds],
-  );
+  const {
+    onNewThread,
+    onNewThreadFab,
+    newCaptain,
+    onNewCaptain,
+    closeNewCaptain,
+    onCaptainStarted,
+    captainRepos,
+  } = useNewThreadActions({ activeProjectId, onNavigate, projects, captainProjectIds });
   // One drag context for both payloads (lib/sidebar-drag): a row onto a row
   // nests, a row onto a project header lifts it back out, and a group header
   // onto another group reorders its project. Desktop only: the compact
@@ -335,13 +310,7 @@ function InboxList({
     const thread = threads.find((candidate) => candidate.id === threadId);
     return thread === undefined ? null : thread.displayTitle;
   });
-  // The pointerup that ends a drag still fires click where it lands; the
-  // guard below keeps that trailing click from folding a group or opening a
-  // row the drag was dropped on.
-  const lastDragEndAt = useRef(0);
-  const onAnyDragEnd = useCommittedEvent(() => {
-    lastDragEndAt.current = performance.now();
-  });
+  const { onAnyDragEnd, onClickCapture } = useDragClickGuard();
   const sidebarDrag = useSidebarDrag({
     onNestedUnder: revealFamily,
     onProjectDrop,
@@ -470,38 +439,19 @@ function InboxList({
   // moves itself through the sortable's transform instead.
   const dragSource = sidebarDrag.drag.source;
   const dragGhostTitle = dragSource?.kind === "thread" ? titleFor(dragSource.threadId) : null;
-  const pendingActions = usePendingThreadActions();
   const command = useRowCommands({
     activeThreadId,
     onNavigate,
     lifecycle,
     unsettle,
     visibleActiveRows,
-    threads: sidebar.threads,
-    archive: pendingActions.archive,
+    threads: drawnThreads,
+    settleOwner,
     runAction: pendingActions.runAction,
     openNewCaptain: onNewCaptain,
   });
-  // The shared menu asks for its row as the list has it now, so an open menu
-  // follows the thread's state and closes when the thread leaves the list.
-  const resolveMenuTarget = (threadId: string): RowMenuTarget | null => {
-    for (const shelf of Object.keys(shelves) as InboxShelf[]) {
-      const row = shelves[shelf].find((entry) => entry.node.thread.id === threadId);
-      if (row === undefined) continue;
-      const parked = shelf === "snoozed" || shelf === "settled";
-      return {
-        thread: row.node.thread,
-        plan: rowActionPlan(
-          parked ? shelf : "active",
-          threadId,
-          !parked && canParkFamily(row.node, lifecycle),
-          command,
-          parked ? null : stayOpenReason(row.node.thread),
-        ),
-      };
-    }
-    return null;
-  };
+  const resolveMenuTarget = (threadId: string) =>
+    menuTargetFor(shelves, threadId, lifecycle, command, settleOwner);
   const scrollRef = useRef<HTMLDivElement>(null);
   const isCoarsePointer = usePointerCoarse();
   const closeOpenSwipeRow = useCloseOpenSwipeRow();
@@ -524,89 +474,268 @@ function InboxList({
       knownMachines={sidebar.experimental_hosts}
     >
       {pendingActions.runners}
-      <DndContext {...sidebarDrag.contextProps}>
-        <div
-          data-gtd-sidebar-thread-list=""
-          className="relative flex min-h-0 flex-1 flex-col"
-          onClickCapture={(event) => {
-            // A drag's trailing click must not act on what it lands on.
-            if (performance.now() - lastDragEndAt.current < 200) {
-              event.preventDefault();
-              event.stopPropagation();
-            }
-          }}
-        >
-          <RowMenuArea
-            resolveTarget={resolveMenuTarget}
-            isCompactViewport={isCompactViewport}
-            ref={scrollRef}
-            data-gtd-thread-scroll={isCompactViewport ? "compact" : "desktop"}
-            className={cn(
-              "relative min-h-0 flex-1 px-2",
-              !isCompactViewport && "overflow-y-auto pb-2",
-            )}
-            onFocus={focusedRow.onFocus}
-            onBlur={focusedRow.onBlur}
-            onScroll={isCompactViewport ? closeOpenSwipeRow : undefined}
+      <SettleWaitsContext.Provider value={settleWaits}>
+        <DndContext {...sidebarDrag.contextProps}>
+          <div
+            data-gtd-sidebar-thread-list=""
+            className="relative flex min-h-0 flex-1 flex-col"
+            onClickCapture={onClickCapture}
           >
-            <div data-gtd-thread-content="">
-              <InboxContent
-                status={status}
-                ready={
-                  lifecycle.shelvesReady && sidebar.experimental_archived?.status !== "loading"
-                }
-                count={shelvedTotal}
-                searchQuery={searchQuery}
-                isCompactViewport={isCompactViewport}
-                onRetry={onRetry}
-              >
-                {shelfViews.map(({ shelf, label, fold }) =>
-                  groupedShelves[shelf].length > 0 ? (
-                    <Shelf
-                      key={label}
-                      label={label}
-                      count={shelves[shelf].length}
-                      attention={shelf === "captains" ? captainsAttention : 0}
-                      isCompactViewport={isCompactViewport}
-                      fold={fold}
-                      measureRef={inboxWindow.measureRef}
-                      measureIndex={windowLayout.headerIndex.get(shelfKey(shelf))}
-                    >
-                      {renderGroups(shelf, groupedShelves[shelf])}
-                    </Shelf>
-                  ) : null,
-                )}
-              </InboxContent>
-              {isCompactViewport ? (
-                <div data-gtd-thread-scroll-clearance="" aria-hidden>
-                  <div ref={observeThreadScrollFade} data-gtd-thread-scroll-end="" />
-                </div>
-              ) : null}
-            </div>
-          </RowMenuArea>
-          {isCompactViewport ? <NewThreadFab onPress={onNewThreadFab} /> : null}
-        </div>
-        {captainAvailable ? (
-          <NewCaptainDialog
-            request={newCaptain}
-            repos={captainRepos}
-            onClose={closeNewCaptain}
-            onStarted={onCaptainStarted}
-          />
-        ) : null}
-        {/* The ghost rides the pointer from document.body, clear of the list's
+            <RowMenuArea
+              resolveTarget={resolveMenuTarget}
+              isCompactViewport={isCompactViewport}
+              ref={scrollRef}
+              data-gtd-thread-scroll={isCompactViewport ? "compact" : "desktop"}
+              className={cn(
+                "relative min-h-0 flex-1 px-2",
+                !isCompactViewport && "overflow-y-auto pb-2",
+              )}
+              onFocus={focusedRow.onFocus}
+              onBlur={focusedRow.onBlur}
+              onScroll={isCompactViewport ? closeOpenSwipeRow : undefined}
+            >
+              <div data-gtd-thread-content="">
+                <InboxContent
+                  status={status}
+                  ready={isListReady(lifecycle, sidebar)}
+                  count={shelvedTotal}
+                  searchQuery={searchQuery}
+                  isCompactViewport={isCompactViewport}
+                  onRetry={onRetry}
+                >
+                  {shelfViews.map(({ shelf, label, fold }) =>
+                    groupedShelves[shelf].length > 0 ? (
+                      <Shelf
+                        key={label}
+                        label={label}
+                        count={shelves[shelf].length}
+                        attention={shelf === "captains" ? captainsAttention : 0}
+                        isCompactViewport={isCompactViewport}
+                        fold={fold}
+                        measureRef={inboxWindow.measureRef}
+                        measureIndex={windowLayout.headerIndex.get(shelfKey(shelf))}
+                      >
+                        {renderGroups(shelf, groupedShelves[shelf])}
+                      </Shelf>
+                    ) : null,
+                  )}
+                </InboxContent>
+                {isCompactViewport ? (
+                  <div data-gtd-thread-scroll-clearance="" aria-hidden>
+                    <div ref={observeThreadScrollFade} data-gtd-thread-scroll-end="" />
+                  </div>
+                ) : null}
+              </div>
+            </RowMenuArea>
+            {isCompactViewport ? <NewThreadFab onPress={onNewThreadFab} /> : null}
+          </div>
+          {captainAvailable ? (
+            <NewCaptainDialog
+              request={newCaptain}
+              repos={captainRepos}
+              onClose={closeNewCaptain}
+              onStarted={onCaptainStarted}
+            />
+          ) : null}
+          {/* The ghost rides the pointer from document.body, clear of the list's
           scroll clip, so the rows themselves never shift under the drag. */}
-        {createPortal(
-          <div {...portalScope}>
-            <DragOverlay dropAnimation={null}>
-              {dragGhostTitle === null ? null : <NestDragGhost title={dragGhostTitle} />}
-            </DragOverlay>
-          </div>,
-          document.body,
-        )}
-      </DndContext>
+          {createPortal(
+            <div {...portalScope}>
+              <DragOverlay dropAnimation={null}>
+                {dragGhostTitle === null ? null : <NestDragGhost title={dragGhostTitle} />}
+              </DragOverlay>
+            </div>,
+            document.body,
+          )}
+        </DndContext>
+      </SettleWaitsContext.Provider>
     </MachineAppearanceProvider>
   );
+}
+
+/**
+ * Any project holding a Captain-origin root thread draws flat on every shelf
+ * (Settled included) and is excluded from New Captain repo choices.
+ */
+function useCaptainProjectIds(threads: readonly PluginSidebarThread[]): ReadonlySet<string> {
+  return useMemo(() => {
+    const ids = new Set<string>();
+    for (const thread of threads) {
+      if (isLongLivedThread(thread)) ids.add(thread.projectId);
+    }
+    return ids;
+  }, [threads]);
+}
+
+/** The Captains shelf's Needs you items, summed. */
+function attentionTotal(
+  rows: readonly VisibleInboxRow[],
+  needsYou: Readonly<Record<string, number>>,
+): number {
+  return rows.reduce((sum, row) => sum + (needsYou[row.node.thread.id] ?? 0), 0);
+}
+
+/** The plugin's shelf reads and bb's archive page have both landed. */
+function isListReady(
+  lifecycle: LifecycleApi,
+  sidebar: Pick<PluginSidebarThreadsState, "experimental_archived">,
+): boolean {
+  return lifecycle.shelvesReady && sidebar.experimental_archived?.status !== "loading";
+}
+
+function shelvedCount(shelves: Record<InboxShelf, readonly VisibleInboxRow[]>): number {
+  return Object.values(shelves).reduce((total, rows) => total + rows.length, 0);
+}
+
+/**
+ * bb's list as the inbox draws it, with each instant settle drawn on it
+ * (lib/settle-owner). Everything that acts on a thread (the advance, the
+ * palette's Settle, menus) keeps reading bb's own list.
+ */
+function useDrawnThreads(
+  sidebarThreads: readonly PluginSidebarThread[],
+  bbThreads: readonly PluginSidebarThread[],
+  now: number,
+  runAction: (thread: PluginThreadActionTarget, actionKey: string) => void,
+) {
+  const settles = useSettles(sidebarThreads, bbThreads, (thread) =>
+    runAction(toThreadActionTarget(thread), ARCHIVE_ACTION_KEY),
+  );
+  const threads = useMemo(
+    () => settles.threads.filter((thread) => isShelvedThread(thread, now)),
+    [now, settles.threads],
+  );
+  const settleOwner = settles.owner;
+  const unsettle = useCommittedEvent((threadId: string) => {
+    const thread = sidebarThreads.find((entry) => entry.id === threadId);
+    if (thread !== undefined) settleOwner.unsettle(thread);
+  });
+  return {
+    settleOwner,
+    settleWaits: settles.waits,
+    drawnThreads: settles.threads,
+    threads,
+    unsettle,
+  };
+}
+
+function useProjectMaps(projects: PluginSidebarThreadsState["projects"]) {
+  const projectNameById = useMemo(
+    () => new Map(projects.map((project) => [project.id, project.name])),
+    [projects],
+  );
+  // Threads without a project sit in bb's implicit personal project. Their
+  // group trails the real projects in every shelf.
+  const personalProjectIds = useMemo(
+    () => new Set(projects.filter((project) => project.isPersonal).map((project) => project.id)),
+    [projects],
+  );
+  // bb's project order — the same sortKey order `bb project list` reports —
+  // with the personal project left out: it trails every shelf and bb refuses
+  // to reorder it, so it is never a move anchor.
+  const projectOrder = useMemo(
+    () => projects.filter((project) => !project.isPersonal).map((project) => project.id),
+    [projects],
+  );
+  return { projectNameById, personalProjectIds, projectOrder };
+}
+
+/** New thread (header `+`, phone pill) and New Captain, opened from the list. */
+function useNewThreadActions({
+  activeProjectId,
+  onNavigate,
+  projects,
+  captainProjectIds,
+}: {
+  activeProjectId: PluginThreadListProps["activeProjectId"];
+  onNavigate: PluginThreadListProps["onNavigate"];
+  projects: PluginSidebarThreadsState["projects"];
+  captainProjectIds: ReadonlySet<string>;
+}) {
+  const navigate = useBbNavigate();
+  const onNewThread = useCommittedEvent((projectId: string | null) => {
+    navigate.toCompose({
+      ...(projectId === null ? {} : { projectId }),
+      focusPrompt: true,
+    });
+    onNavigate();
+  });
+  // The phone pill starts a thread in the project on screen, if any.
+  const onNewThreadFab = useCommittedEvent(() => onNewThread(activeProjectId));
+  const [newCaptain, setNewCaptain] = useState<NewCaptainRequest | null>(null);
+  const newCaptainSeq = useRef(0);
+  const onNewCaptain = useCommittedEvent(() => {
+    newCaptainSeq.current += 1;
+    setNewCaptain({ seq: newCaptainSeq.current, projectId: activeProjectId });
+  });
+  const closeNewCaptain = useCommittedEvent(() => setNewCaptain(null));
+  const onCaptainStarted = useCommittedEvent((threadId: string) => {
+    setNewCaptain(null);
+    navigate.toThread(threadId);
+    onNavigate();
+  });
+  const captainRepos = useMemo(
+    () => (newCaptain === null ? [] : repoChoices(projects, captainProjectIds)),
+    [newCaptain, projects, captainProjectIds],
+  );
+  return {
+    onNewThread,
+    onNewThreadFab,
+    newCaptain,
+    onNewCaptain,
+    closeNewCaptain,
+    onCaptainStarted,
+    captainRepos,
+  };
+}
+
+/**
+ * The pointerup that ends a drag still fires click where it lands; the guard
+ * keeps that trailing click from folding a group or opening a row the drag
+ * was dropped on.
+ */
+function useDragClickGuard() {
+  const lastDragEndAt = useRef(0);
+  const onAnyDragEnd = useCommittedEvent(() => {
+    lastDragEndAt.current = performance.now();
+  });
+  const onClickCapture = useCommittedEvent((event: React.MouseEvent) => {
+    if (performance.now() - lastDragEndAt.current < 200) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  });
+  return { onAnyDragEnd, onClickCapture };
+}
+
+/**
+ * The shared menu asks for its row as the list has it now, so an open menu
+ * follows the thread's state and closes when the thread leaves the list.
+ */
+function menuTargetFor(
+  shelves: Record<InboxShelf, readonly VisibleInboxRow[]>,
+  threadId: string,
+  lifecycle: LifecycleApi,
+  command: DispatchRowCommand,
+  settleOwner: SettleOwner,
+): RowMenuTarget | null {
+  for (const shelf of Object.keys(shelves) as InboxShelf[]) {
+    const row = shelves[shelf].find((entry) => entry.node.thread.id === threadId);
+    if (row === undefined) continue;
+    const parked = shelf === "snoozed" || shelf === "settled";
+    return {
+      thread: row.node.thread,
+      plan: rowActionPlan(
+        parked ? shelf : "active",
+        threadId,
+        !parked && canParkFamily(row.node, lifecycle),
+        command,
+        parked ? null : stayOpenReason(row.node.thread),
+        settleOwner.isBusy(threadId) ? SETTLE_WAIT_REASON : null,
+      ),
+    };
+  }
+  return null;
 }
 
 /** A shelf's collapse toggle: its open state and the click that flips it. */
@@ -960,6 +1089,31 @@ function projectMoveProps(
   return props;
 }
 
+/**
+ * The rows a settle may advance to, in list order: none the same archive
+ * removes (its subtree and every thread its archive takes with it, wherever
+ * the list draws them), and none already settling.
+ */
+function advanceCandidates(
+  rows: readonly { row: { parentId: string | null; node: { thread: PluginSidebarThread } } }[],
+  threadId: string,
+  cascade: readonly string[],
+  isSettling: (threadId: string) => boolean,
+): PluginSidebarThread[] {
+  const removed = new Set(cascade);
+  const candidates: PluginSidebarThread[] = [];
+  for (const { row } of rows) {
+    const { id } = row.node.thread;
+    const parentId = row.parentId;
+    if (removed.has(id) || parentId === threadId || (parentId !== null && removed.has(parentId))) {
+      removed.add(id);
+    } else if (!isSettling(id)) {
+      candidates.push(row.node.thread);
+    }
+  }
+  return candidates;
+}
+
 function useRowCommands({
   activeThreadId,
   onNavigate,
@@ -967,7 +1121,7 @@ function useRowCommands({
   unsettle,
   visibleActiveRows,
   threads,
-  archive,
+  settleOwner,
   runAction,
   openNewCaptain,
 }: {
@@ -980,8 +1134,11 @@ function useRowCommands({
     row: VisibleInboxRow;
   }[];
   threads: readonly PluginSidebarThread[];
-  /** bb's own Archive for one thread, confirmation included. */
-  archive: (thread: PluginThreadActionTarget) => void;
+  /**
+   * The window's settles: a plain thread with bb's confirmation off settles
+   * at once, any other runs bb's own Archive (lib/settle-owner).
+   */
+  settleOwner: SettleOwner;
   /** Runs any bb thread-action registry entry (pin, read, archive) for a row. */
   runAction: (thread: PluginThreadActionTarget, actionKey: string) => void;
   openNewCaptain: () => void;
@@ -1034,28 +1191,31 @@ function useRowCommands({
   // still active, and that does not stay open.
   const canSettle = useCommittedEvent((threadId: string) =>
     threads.some(
-      (entry) => entry.id === threadId && !entry.isArchived && !isLongLivedThread(entry),
+      (entry) =>
+        entry.id === threadId &&
+        !entry.isArchived &&
+        !isLongLivedThread(entry) &&
+        !settleOwner.isBusy(threadId),
     ),
   );
 
   const settle = useCommittedEvent((threadId: string) => {
-    if (staysOpen(threadId)) return;
+    // Settle acts on the row as it draws: active, not staying open, and with
+    // no request for it under way. Only then does the list advance.
+    const thread = threads.find((entry) => entry.id === threadId);
+    if (thread === undefined || thread.isArchived) return;
+    if (staysOpen(threadId) || settleOwner.isBusy(threadId)) return;
     const settled = visibleActiveRows.find((entry) => entry.row.node.thread.id === threadId);
     if (settled !== undefined) {
-      // The advance stays inside the settled row's own shelf, and skips its
-      // subtree: bb's archive takes the children with it, so a descendant is
-      // never a neighbour to land on.
-      const cascaded = new Set<string>();
-      const section: PluginSidebarThread[] = [];
-      for (const entry of visibleActiveRows) {
-        if (entry.shelf !== settled.shelf) continue;
-        const parentId = entry.row.parentId;
-        if (parentId !== null && (parentId === threadId || cascaded.has(parentId))) {
-          cascaded.add(entry.row.node.thread.id);
-        } else {
-          section.push(entry.row.node.thread);
-        }
-      }
+      // The advance stays inside the settled row's own shelf, and skips all
+      // the same archive removes: its subtree and every thread its archive
+      // takes with it, wherever the list draws them.
+      const section = advanceCandidates(
+        visibleActiveRows.filter((entry) => entry.shelf === settled.shelf),
+        threadId,
+        archiveCascade(threads, threadId),
+        (id) => settleOwner.isSettling(id),
+      );
       const nextThreadId = nextThreadIdAfterSettle(section, threadId, activeThreadId);
       if (nextThreadId !== null) {
         const awaitsArchive = archiveAsksFirst(threads, threadId);
@@ -1067,7 +1227,10 @@ function useRowCommands({
         if (!awaitsArchive) openThread(nextThreadId);
       }
     }
-    archiveIfActive(threads, threadId, archive);
+    // The open thread and any thread the list already shows a family for
+    // take bb's own Archive: it closes the thread's panes, leaves its route,
+    // and owns the confirmation. bb's data decides the rest.
+    settleOwner.settle(thread, thread.id !== activeThreadId && isPlainThread(threads, thread.id));
   });
 
   // The palette's settle row and navigation's New Captain action run through
@@ -1119,19 +1282,6 @@ function runActionIfPresent(
 ): void {
   const thread = threads.find((entry) => entry.id === threadId);
   if (thread !== undefined) runAction(toThreadActionTarget(thread), actionKey);
-}
-
-/**
- * Settle is bb's archive. An archived thread's Archive entry is Unarchive, so
- * a thread already on the Settled shelf is left where it is.
- */
-function archiveIfActive(
-  threads: readonly PluginSidebarThread[],
-  threadId: string,
-  archive: (thread: PluginThreadActionTarget) => void,
-): void {
-  const thread = threads.find((entry) => entry.id === threadId);
-  if (thread !== undefined && !thread.isArchived) archive(toThreadActionTarget(thread));
 }
 
 function useInboxTree(

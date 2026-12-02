@@ -14,7 +14,9 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PointerEvent } from "react";
+import { toast } from "sonner";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
+import { archiveCascade } from "../lib/optimistic-settles.ts";
 
 if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   it("thread row navigation passes the isolated React suite", () => {
@@ -144,6 +146,19 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     navigate: Partial<BbNavigate>;
     lifecycle: LifecycleApi;
     unarchive: (args: { threadId: string }) => Promise<{ ok: true }>;
+    /** bb's "confirm before archiving" setting; unset, the config omits it. */
+    confirmThreadArchive?: boolean;
+    /**
+     * bb's archive request (`sdk.threads.archive`). Unset, it records the
+     * thread in `actions.archive` and archives it alone.
+     */
+    archiveRequest?: (args: {
+      threadId: string;
+    }) => Promise<{ ok: true; archivedThreadIds: string[] }>;
+    /** bb's threads as its server has them now; unset, the sidebar's first list. */
+    bbThreads?: () => readonly PluginSidebarThread[];
+    /** Hidden children bb has and the sidebar's list never shows, by parent. */
+    hiddenChildren?: Readonly<Record<string, readonly string[]>>;
     /** A plugin's per-thread notification level, offered as a choice list. */
     notifications?: Readonly<Record<string, string>>;
     /**
@@ -162,6 +177,44 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     listPlugins?: () => Promise<{
       plugins: readonly { id: string; enabled: boolean; status: string }[];
     }>;
+  }
+
+  /** bb's own reads of its threads, answered from the host's thread list. */
+  function bbThreadReads(host: HostState) {
+    const current = () => host.bbThreads?.() ?? host.sidebar.threads;
+    return {
+      experimental_listCascade: async ({ threadIds }: { threadIds: readonly string[] }) => ({
+        threads: threadIds.map((threadId) => ({
+          threadId,
+          cascadeThreadIds: [...archiveCascade(current(), threadId)],
+        })),
+      }),
+      experimental_listDescendants: async ({ threadIds }: { threadIds: readonly string[] }) => ({
+        threads: threadIds.map((threadId) => ({
+          threadId,
+          descendantIds: [
+            ...current()
+              .filter((entry) => entry.parentThreadId === threadId)
+              .map((entry) => entry.id),
+            ...(host.hiddenChildren?.[threadId] ?? []),
+          ],
+        })),
+      }),
+      list: async (args?: { sourceThreadId?: string }) =>
+        args?.sourceThreadId === undefined
+          ? []
+          : current().filter((entry) => entry.sourceThreadId === args.sourceThreadId),
+      get: async ({ threadId }: { threadId: string }) => {
+        const entry = current().find((candidate) => candidate.id === threadId);
+        if (entry === undefined) throw new Error("not found");
+        return {
+          id: threadId,
+          archivedAt: entry.isArchived ? (entry.archivedAt ?? 1) : null,
+          parentThreadId: entry.parentThreadId,
+          lifecycleOwnerThreadId: entry.lifecycleOwnerThreadId,
+        };
+      },
+    };
   }
 
   const HostContext = createContext<HostState | null>(null);
@@ -184,9 +237,17 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       let client = fakeSdkByActions.get(host.actions);
       if (client === undefined) {
         const { unarchive, primaryHostId, actions, listHosts, plugins, listPlugins } = host;
+        const archive =
+          host.archiveRequest ??
+          (async ({ threadId }: { threadId: string }) => {
+            actions.archive(threadId);
+            return { ok: true as const, archivedThreadIds: [threadId] };
+          });
         client = {
           threads: {
+            archive,
             unarchive,
+            ...bbThreadReads(host),
             update: ({ threadId, title }: { threadId: string; title: string }) =>
               actions.rename(threadId, title),
             list: async () => [],
@@ -201,9 +262,14 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           },
           system: {
             config: () =>
-              primaryHostId === undefined
+              primaryHostId === undefined && host.confirmThreadArchive === undefined
                 ? new Promise<never>(() => {})
-                : Promise.resolve({ primaryHostId }),
+                : Promise.resolve({
+                    primaryHostId: primaryHostId ?? null,
+                    ...(host.confirmThreadArchive === undefined
+                      ? {}
+                      : { generalSettings: { confirmThreadArchive: host.confirmThreadArchive } }),
+                  }),
           },
         };
         fakeSdkByActions.set(host.actions, client);
@@ -2176,13 +2242,17 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(currentPointer.mock.calls.length, 1);
     });
 
-    it("settles against the current selection and shelf, then repairs the compose route, leaving the sidebar open", () => {
+    it("settles against the current selection and shelf, then repairs the compose route, leaving the sidebar open", async () => {
       const currentActions = actions();
+      const archiveRequest = mock(() => new Promise<never>(() => {}));
       const host = {
+        confirmThreadArchive: false,
+        archiveRequest,
         ...hostState([
           thread("pinned", { isPinned: true }),
           thread("a", { latestAttentionAt: 30 }),
           thread("c", { latestAttentionAt: 10 }),
+          thread("e", { latestAttentionAt: 5 }),
           thread("waiting", { indicator: "runtime" }),
         ]),
         actions: currentActions,
@@ -2192,20 +2262,26 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const view = mount(host, { activeThreadId: "c", onNavigate: oldNavigate });
       view.updateInbox({ activeThreadId: "a", onNavigate: navigate });
       view.setGrouping(false);
-      assert.deepEqual(rowIds(view.slot), ["pinned", "a", "c", "waiting"]);
+      assert.deepEqual(rowIds(view.slot), ["pinned", "a", "c", "e", "waiting"]);
       fireEvent.pointerDown(rowButton(view.slot, "c", "Settle"));
+      // The settle reads bb's confirmation setting before it draws.
+      await act(async () => {});
       assert.equal(currentActions.open.mock.calls.length, 0);
+      // c is plain and not open: bb's archive goes out directly.
+      assert.equal(archiveRequest.mock.calls.length, 1);
       fireEvent.pointerDown(rowButton(view.slot, "a", "Settle"));
-      assert.deepEqual(currentActions.open.mock.calls, [["c"]]);
-      assert.deepEqual(currentActions.archive.mock.calls, [["c"], ["a"]]);
+      // c is already settling, so the advance passes over it.
+      assert.deepEqual(currentActions.open.mock.calls, [["e"]]);
+      // a is the open thread, so it goes through bb's own Archive.
+      assert.deepEqual(currentActions.archive.mock.calls, [["a"]]);
       assert.ok(
         currentActions.open.mock.invocationCallOrder[0]! <
-          currentActions.archive.mock.invocationCallOrder[1]!,
+          currentActions.archive.mock.invocationCallOrder[0]!,
       );
       assert.equal(navigate.mock.calls.length, 0);
       assert.equal(oldNavigate.mock.calls.length, 0);
       view.updateInbox({ activeThreadId: null });
-      assert.deepEqual(currentActions.open.mock.calls, [["c"], ["c"]]);
+      assert.deepEqual(currentActions.open.mock.calls, [["e"], ["e"]]);
       assert.equal(navigate.mock.calls.length, 0);
     });
 
@@ -2994,6 +3070,540 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       }
       assert.ok(!mounted.includes(all[12]!));
       assert.deepEqual(navigationOrder(view.slot), all);
+    });
+  });
+
+  describe("settles drawn from the click", () => {
+    /**
+     * bb's archive request as the sidebar sees it: each call is answered by
+     * `answer` or `fail`, in any order. `publish` moves bb's list.
+     */
+    /** The fake bb client a mount with `actions` reads. */
+    function fakeSdk(actions: HostActions) {
+      return fakeSdkByActions.get(actions) as { system: { config: () => Promise<unknown> } };
+    }
+    function fakeArchive(
+      initial: readonly PluginSidebarThread[],
+      overrides: Partial<HostState> = {},
+    ) {
+      const currentActions = actions();
+      let threads = [...initial];
+      // What bb's server has archived: its list may not show it yet.
+      const serverArchived = new Set<string>();
+      const requests = new Map<
+        string,
+        {
+          resolve: (value: { ok: true; archivedThreadIds: string[] }) => void;
+          reject: (error: Error) => void;
+        }
+      >();
+      const archiveRequest = mock(
+        ({ threadId }: { threadId: string }) =>
+          new Promise<{ ok: true; archivedThreadIds: string[] }>((resolve, reject) => {
+            requests.set(threadId, { resolve, reject });
+          }),
+      );
+      const unarchive = mock(async ({ threadId }: { threadId: string }) => {
+        serverArchived.delete(threadId);
+        return { ok: true as const };
+      });
+      const host: HostState = {
+        ...hostState(threads),
+        unarchive,
+        archiveRequest,
+        confirmThreadArchive: false,
+        bbThreads: () =>
+          threads.map((entry) =>
+            serverArchived.has(entry.id) && !entry.isArchived ? settledThread(entry.id) : entry,
+          ),
+        ...overrides,
+        actions: currentActions,
+      };
+      const view = mount(host);
+      view.setGrouping(false);
+      const publish = () =>
+        view.update({ host: { ...host, sidebar: { ...host.sidebar, threads } } });
+      return {
+        view,
+        host,
+        currentActions,
+        unarchive,
+        /** The threads bb was asked to archive, in order. */
+        requested: () => archiveRequest.mock.calls.map(([args]) => args.threadId),
+        /** bb answers the request for `id`. */
+        async answer(id: string, archivedThreadIds: string[] = [id]) {
+          for (const archivedId of archivedThreadIds) serverArchived.add(archivedId);
+          await act(async () => requests.get(id)!.resolve({ ok: true, archivedThreadIds }));
+        },
+        async fail(id: string) {
+          await act(async () => requests.get(id)!.reject(new Error("Host offline")));
+        },
+        /** bb's list shows the thread archived. */
+        archived(id: string) {
+          threads = [...threads.filter((entry) => entry.id !== id), settledThread(id)];
+          publish();
+        },
+        restore(id: string) {
+          serverArchived.delete(id);
+          threads = [...threads.filter((entry) => entry.id !== id), thread(id)];
+          publish();
+        },
+        /** The thread is deleted: bb lists it nowhere. */
+        remove(id: string) {
+          threads = threads.filter((entry) => entry.id !== id);
+          publish();
+        },
+      };
+    }
+    /** The folded Settled shelf's count, or 0 when it has no rows. */
+    function settledCount(slot: RenderedSlot): number {
+      const header = slot.queryByRole("button", { name: /^Settled/ });
+      if (header === null) return 0;
+      return Number(/\((\d+)\)/.exec(header.textContent ?? "")?.[1] ?? 0);
+    }
+    /** Row ids on a shelf, in order. */
+    function shelfIds(slot: RenderedSlot, shelf: string): string[] {
+      const section = slot.container.querySelector(`section[aria-label="${shelf}"]`);
+      if (section === null) return [];
+      return Array.from(section.querySelectorAll("[data-sidebar-thread-shortcut-target]"), (link) =>
+        link.getAttribute("data-sidebar-thread-id")!,
+      );
+    }
+
+    /** Presses a row's Settle and lets bb's fresh settings read answer. */
+    async function settleRow(slot: RenderedSlot, id: string) {
+      fireEvent.pointerDown(rowButton(slot, id, "Settle"));
+      await act(async () => {});
+    }
+    /** Un-settles a row from the expanded Settled shelf. */
+    async function unsettleRow(slot: RenderedSlot, id: string) {
+      const folded = slot.queryByRole("button", { name: /^Settled \(\d+\)$/ });
+      if (folded !== null) fireEvent.click(folded);
+      fireEvent.click(rowButton(slot, id, "Un-settle"));
+      await act(async () => {});
+    }
+
+    it("moves each plain row to Settled on its click and sends every archive at once", async () => {
+      const bb = fakeArchive([
+        thread("a", { latestAttentionAt: 40 }),
+        thread("b", { latestAttentionAt: 30 }),
+        thread("c", { latestAttentionAt: 20 }),
+        thread("d", { latestAttentionAt: 10 }),
+      ]);
+      const { slot } = bb.view;
+      for (const id of ["a", "b", "c"]) await settleRow(slot, id);
+      assert.deepEqual(bb.requested(), ["a", "b", "c"]);
+      assert.equal(bb.currentActions.archive.mock.calls.length, 0);
+      assert.deepEqual(rowIds(slot), ["d"]);
+      assert.equal(settledCount(slot), 3);
+      // Answers in any order; bb's list then takes over without a flicker.
+      await bb.answer("b");
+      await bb.answer("a");
+      await bb.answer("c");
+      for (const id of ["a", "b", "c"]) {
+        bb.archived(id);
+        assert.deepEqual(rowIds(slot), ["d"]);
+        assert.equal(settledCount(slot), 3);
+      }
+    });
+
+    it("puts the row back with a message when bb's archive fails", async () => {
+      const error = spyOn(toast, "error");
+      try {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        const { slot } = bb.view;
+        await settleRow(slot, "a");
+        assert.equal(settledCount(slot), 1);
+        await bb.fail("a");
+        assert.deepEqual(rowIds(slot).sort(), ["a", "b"]);
+        assert.equal(settledCount(slot), 0);
+        assert.equal(error.mock.calls.length, 1);
+        assert.match(String(error.mock.calls[0]?.[0]), /Couldn’t settle “a”/);
+      } finally {
+        error.mockRestore();
+      }
+    });
+
+    it("loses no settle to a reload mid-request: it was sent once, and bb's list shows it", async () => {
+      const bb = fakeArchive([thread("a"), thread("b")]);
+      await settleRow(bb.view.slot, "a");
+      // The page reloads before bb answers.
+      bb.view.slot.lifecycle.unmount();
+      await bb.answer("a");
+      const view = mount({ ...bb.host, ...hostState([settledThread("a"), thread("b")]) });
+      assert.deepEqual(bb.requested(), ["a"]);
+      assert.deepEqual(rowIds(view.slot), ["b"]);
+      assert.equal(settledCount(view.slot), 1);
+    });
+
+    describe("goes to bb's own Archive, with nothing drawn ahead of it", () => {
+      async function assertNative(
+        bb: ReturnType<typeof fakeArchive>,
+        id: string,
+        drawnActive: readonly string[],
+      ) {
+        await settleRow(bb.view.slot, id);
+        assert.deepEqual(bb.currentActions.archive.mock.calls, [[id]]);
+        assert.deepEqual(bb.requested(), []);
+        assert.deepEqual(rowIds(bb.view.slot).sort(), [...drawnActive].sort());
+        assert.equal(settledCount(bb.view.slot), 0);
+      }
+
+      it("for a parent, even with confirmation off", async () => {
+        const bb = fakeArchive([thread("a"), thread("a-child", { parentThreadId: "a" })]);
+        await assertNative(bb, "a", ["a", "a-child"]);
+      });
+
+      it("for a child", async () => {
+        const bb = fakeArchive([thread("a"), thread("a-child", { parentThreadId: "a" })]);
+        await assertNative(bb, "a-child", ["a", "a-child"]);
+      });
+
+      it("for a thread with lifecycle-owned dependents", async () => {
+        const bb = fakeArchive([thread("a"), thread("b", { lifecycleOwnerThreadId: "a" })]);
+        await assertNative(bb, "a", ["a", "b"]);
+      });
+
+      it("for a plain thread when confirmation is on", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")], { confirmThreadArchive: true });
+        await assertNative(bb, "a", ["a", "b"]);
+      });
+
+      it("for a plain thread when the setting cannot be read", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")], {
+          confirmThreadArchive: undefined,
+          primaryHostId: "host-1",
+        });
+        await assertNative(bb, "a", ["a", "b"]);
+      });
+
+      it("when another window turned confirmation on after this list read it", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        await settleRow(bb.view.slot, "b");
+        assert.deepEqual(bb.requested(), ["b"]);
+        bb.host.confirmThreadArchive = true;
+        await settleRow(bb.view.slot, "a");
+        assert.deepEqual(bb.requested(), ["b"]);
+        assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+      });
+
+      it("for the open thread, which bb's Archive closes and leaves", async () => {
+        const bb = fakeArchive([thread("a", { latestAttentionAt: 20 }), thread("b")]);
+        bb.view.updateInbox({ activeThreadId: "a" });
+        await settleRow(bb.view.slot, "a");
+        assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+        assert.deepEqual(bb.requested(), []);
+      });
+    });
+
+    it("keeps independent leaves instant beside an unrelated orphan", async () => {
+      const bb = fakeArchive([
+        thread("a"),
+        thread("b"),
+        thread("remote", { projectId: "elsewhere", parentThreadId: "missing" }),
+      ]);
+      for (const id of ["a", "b"]) await settleRow(bb.view.slot, id);
+      assert.deepEqual(bb.requested(), ["a", "b"]);
+    });
+
+    it("advances past every thread the same archive removes", async () => {
+      const bb = fakeArchive([
+        thread("a", { latestAttentionAt: 40 }),
+        thread("owned", { lifecycleOwnerThreadId: "a", latestAttentionAt: 30 }),
+        thread("other", { latestAttentionAt: 20 }),
+      ]);
+      bb.view.updateInbox({ activeThreadId: "a" });
+      await settleRow(bb.view.slot, "a");
+      assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+      // bb may ask first, so the advance waits for the archive to land.
+      assert.equal(bb.currentActions.open.mock.calls.length, 0);
+      bb.archived("a");
+      bb.archived("owned");
+      bb.view.updateInbox({ activeThreadId: null });
+      assert.deepEqual(bb.currentActions.open.mock.calls, [["other"]]);
+    });
+
+    /** The row's control, which waits while a request for the thread is under way. */
+    function waits(slot: RenderedSlot, id: string, name: string): boolean {
+      return rowButton(slot, id, name).getAttribute("aria-disabled") === "true";
+    }
+
+    describe("waits for bb, and draws what bb reports", () => {
+      it("goes to bb's own Archive for a thread with a hidden child the list never shows", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")], { hiddenChildren: { a: ["helper"] } });
+        await settleRow(bb.view.slot, "a");
+        assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+        assert.deepEqual(bb.requested(), []);
+        assert.equal(settledCount(bb.view.slot), 0);
+      });
+
+      it("draws nothing and waits on Settle until the setting and bb's data are read", async () => {
+        let reply: (value: unknown) => void = () => {};
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        const sdk = fakeSdk(bb.currentActions);
+        sdk.system.config = () =>
+          new Promise((resolve) => {
+            reply = resolve;
+          });
+        fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+        await act(async () => {});
+        assert.equal(settledCount(bb.view.slot), 0);
+        assert.equal(waits(bb.view.slot, "a", "Settle"), true);
+        assert.deepEqual(bb.requested(), []);
+        await act(async () => reply({ generalSettings: { confirmThreadArchive: false } }));
+        assert.deepEqual(bb.requested(), ["a"]);
+        assert.equal(settledCount(bb.view.slot), 1);
+      });
+
+      it("waits on Un-settle while the archive is on its way, even once bb's list shows it", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        const { slot } = bb.view;
+        await settleRow(slot, "a");
+        bb.archived("a");
+        await unsettleRow(slot, "a");
+        assert.equal(waits(slot, "a", "Un-settle"), true);
+        assert.equal(bb.unarchive.mock.calls.length, 0);
+        await bb.answer("a");
+        assert.equal(waits(slot, "a", "Un-settle"), false);
+        assert.deepEqual(shelfIds(slot, "Settled"), ["a"]);
+        assert.equal(bb.unarchive.mock.calls.length, 0);
+      });
+
+      it("waits on Settle while an un-settle is on its way, then reads the setting afresh", async () => {
+        let finish: () => void = () => {};
+        const bb = fakeArchive([thread("a"), thread("b")], {
+          unarchive: mock(
+            () =>
+              new Promise<{ ok: true }>((resolve) => {
+                finish = () => resolve({ ok: true });
+              }),
+          ),
+        });
+        const { slot } = bb.view;
+        await settleRow(slot, "a");
+        await bb.answer("a");
+        await unsettleRow(slot, "a");
+        assert.deepEqual(shelfIds(slot, "Next Action").sort(), ["a", "b"]);
+        assert.equal(waits(slot, "a", "Settle"), true);
+        bb.host.confirmThreadArchive = true;
+        await settleRow(slot, "a");
+        assert.deepEqual(bb.requested(), ["a"]);
+        await act(async () => finish());
+        assert.equal(waits(slot, "a", "Settle"), false);
+        // Confirmation is on now, so this settle is bb's own Archive.
+        await settleRow(slot, "a");
+        assert.deepEqual(bb.requested(), ["a"]);
+        assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+      });
+
+      it("shares one settle between two mounts of the sidebar", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        await settleRow(bb.view.slot, "a");
+        bb.view.slot.lifecycle.unmount();
+        const next = mount(bb.host);
+        next.setGrouping(false);
+        await act(async () => {});
+        assert.deepEqual(rowIds(next.slot), ["b"]);
+        await unsettleRow(next.slot, "a");
+        assert.equal(waits(next.slot, "a", "Un-settle"), true);
+        await bb.answer("a");
+        assert.deepEqual(bb.requested(), ["a"]);
+        assert.equal(bb.unarchive.mock.calls.length, 0);
+      });
+
+      it("says a settle never started when the list closed before bb's Archive could run", async () => {
+        const error = spyOn(toast, "error");
+        try {
+          let reply: (value: unknown) => void = () => {};
+          const bb = fakeArchive([thread("a"), thread("b")]);
+          fakeSdk(bb.currentActions).system.config = () =>
+            new Promise((resolve) => {
+              reply = resolve;
+            });
+          fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+          bb.view.slot.lifecycle.unmount();
+          await act(async () => reply({ generalSettings: { confirmThreadArchive: true } }));
+          assert.deepEqual(bb.requested(), []);
+          assert.deepEqual(bb.currentActions.archive.mock.calls, []);
+          assert.match(String(error.mock.calls[0]?.[0]), /Couldn’t settle “a”/);
+        } finally {
+          error.mockRestore();
+        }
+      });
+
+      it("sends a plain settle even when the list closes before the setting is read", async () => {
+        let reply: (value: unknown) => void = () => {};
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        fakeSdk(bb.currentActions).system.config = () =>
+          new Promise((resolve) => {
+            reply = resolve;
+          });
+        fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+        bb.view.slot.lifecycle.unmount();
+        await act(async () => reply({ generalSettings: { confirmThreadArchive: false } }));
+        assert.deepEqual(bb.requested(), ["a"]);
+      });
+
+      it("draws what bb reports when the archive's answer is lost", async () => {
+        const error = spyOn(toast, "error");
+        try {
+          const bb = fakeArchive([thread("a"), thread("b")]);
+          const { slot } = bb.view;
+          await settleRow(slot, "a");
+          // The archive reached bb; its answer never reached the window.
+          bb.archived("a");
+          await bb.fail("a");
+          assert.deepEqual(shelfIds(slot, "Settled"), []);
+          assert.equal(settledCount(slot), 1);
+          assert.equal(error.mock.calls.length, 0);
+          assert.equal(bb.unarchive.mock.calls.length, 0);
+        } finally {
+          error.mockRestore();
+        }
+      });
+
+      it("shows another client's restore once bb answered, before its list showed the archive", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        await settleRow(bb.view.slot, "a");
+        await bb.answer("a");
+        assert.equal(settledCount(bb.view.slot), 1);
+        bb.restore("a");
+        // bb's list disagrees with bb's answer, so bb's archived state decides.
+        await act(async () => {});
+        assert.deepEqual(rowIds(bb.view.slot).sort(), ["a", "b"]);
+        assert.equal(settledCount(bb.view.slot), 0);
+      });
+
+      it("settles again from a row bb restored before its list caught up", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        const { slot } = bb.view;
+        await settleRow(slot, "a");
+        bb.archived("a");
+        await bb.answer("a");
+        await unsettleRow(slot, "a");
+        // bb answered the unarchive; its list still has the thread archived.
+        assert.deepEqual(bb.unarchive.mock.calls, [[{ threadId: "a" }]]);
+        assert.deepEqual(shelfIds(slot, "Next Action").sort(), ["a", "b"]);
+        assert.equal(waits(slot, "a", "Settle"), false);
+        await settleRow(slot, "a");
+        assert.deepEqual(bb.requested(), ["a", "a"]);
+      });
+
+      it("keeps a row settled through a rename that lands before the archive answers", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        await settleRow(bb.view.slot, "a");
+        bb.view.update({
+          host: {
+            ...bb.host,
+            sidebar: {
+              ...bb.host.sidebar,
+              threads: [thread("a", { title: "Renamed" }), thread("b")],
+            },
+          },
+        });
+        assert.equal(settledCount(bb.view.slot), 1);
+        await bb.answer("a");
+        await act(async () => {});
+        assert.equal(settledCount(bb.view.slot), 1);
+      });
+
+      it("goes to bb's own Archive for a thread bb has moved under a parent since the list loaded", async () => {
+        const bb = fakeArchive([thread("a"), thread("p")], {
+          bbThreads: () => [thread("a", { parentThreadId: "p" }), thread("p")],
+        });
+        await settleRow(bb.view.slot, "a");
+        assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+        assert.deepEqual(bb.requested(), []);
+      });
+
+      it("restores every thread bb archived from the toast's Undo", async () => {
+        const message = spyOn(toast, "message");
+        try {
+          const bb = fakeArchive([thread("a"), thread("b")]);
+          await settleRow(bb.view.slot, "a");
+          await bb.answer("a", ["helper", "a"]);
+          const options = message.mock.calls[0]?.[1] as
+            | { action?: { onClick: () => void } }
+            | undefined;
+          assert.ok(options?.action);
+          await act(async () => options.action!.onClick());
+          assert.deepEqual(bb.unarchive.mock.calls, [
+            [{ threadId: "a" }],
+            [{ threadId: "helper" }],
+          ]);
+        } finally {
+          message.mockRestore();
+        }
+      });
+    });
+
+    it("restores the row at once from the toast's Undo", async () => {
+      const message = spyOn(toast, "message");
+      try {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        const { slot } = bb.view;
+        await settleRow(slot, "a");
+        await bb.answer("a");
+        bb.archived("a");
+        const [title, options] = message.mock.calls[0] ?? [];
+        assert.equal(title, "Thread archived");
+        const action = (options as { action?: { onClick: () => void } } | undefined)?.action;
+        assert.ok(action);
+        await act(async () => action.onClick());
+        assert.deepEqual(shelfIds(slot, "Next Action").sort(), ["a", "b"]);
+        assert.deepEqual(bb.unarchive.mock.calls, [[{ threadId: "a" }]]);
+        bb.restore("a");
+        assert.deepEqual(shelfIds(slot, "Next Action").sort(), ["a", "b"]);
+      } finally {
+        message.mockRestore();
+      }
+    });
+
+    it("keeps the toast's Undo working after the sidebar is reopened", async () => {
+      const message = spyOn(toast, "message");
+      try {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        await settleRow(bb.view.slot, "a");
+        await bb.answer("a");
+        bb.archived("a");
+        const options = message.mock.calls[0]?.[1] as
+          | { action?: { onClick: () => void } }
+          | undefined;
+        const action = options?.action;
+        assert.ok(action);
+        bb.view.slot.lifecycle.unmount();
+        mount({ ...bb.host, ...hostState([settledThread("a"), thread("b")]) });
+        await act(async () => action.onClick());
+        assert.deepEqual(bb.unarchive.mock.calls, [[{ threadId: "a" }]]);
+      } finally {
+        message.mockRestore();
+      }
+    });
+
+    it("offers no Undo when bb reports another client had already archived it", async () => {
+      const message = spyOn(toast, "message");
+      try {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        await settleRow(bb.view.slot, "a");
+        await bb.answer("a", []);
+        bb.archived("a");
+        assert.equal(message.mock.calls.length, 0);
+        assert.equal(settledCount(bb.view.slot), 1);
+      } finally {
+        message.mockRestore();
+      }
+    });
+
+    it("draws nothing for a settle once its archive showed, even if the thread is then deleted", async () => {
+      const bb = fakeArchive([thread("a"), thread("b")]);
+      const { slot } = bb.view;
+      await settleRow(slot, "a");
+      await bb.answer("a");
+      bb.archived("a");
+      assert.equal(settledCount(slot), 1);
+      bb.remove("a");
+      assert.equal(settledCount(slot), 0);
+      assert.deepEqual(rowIds(slot), ["b"]);
     });
   });
 

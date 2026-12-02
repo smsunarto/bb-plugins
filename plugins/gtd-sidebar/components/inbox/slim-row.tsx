@@ -20,6 +20,7 @@ import {
   useThreadRowState,
   useThreadSplit,
 } from "./thread-row-frame";
+import { useSettleWait } from "./pending-archives";
 
 interface SlimRowProps {
   thread: PluginSidebarThread;
@@ -67,6 +68,7 @@ const SlimRowBody = memo(function SlimRowBody({
   onSplitPointerDown?: (event: PointerEvent<HTMLElement>) => void;
 }) {
   const baseRowState = useThreadRowState(thread, thread, isUnread);
+  const settleWait = useSettleWait(thread.id);
   const { title, rename, menuState, shortcut, statusId, unreadId } = baseRowState;
   // A snoozed row keeps its wake time in the slot even while unread, so the
   // title carries the unread signal and the link names both.
@@ -76,7 +78,7 @@ const SlimRowBody = memo(function SlimRowBody({
       ? { ...baseRowState, describedBy: `${statusId} ${unreadId}` }
       : baseRowState;
   const restoreAction = findThreadAction(
-    rowActionPlan(shelf, thread.id, false, command),
+    rowActionPlan(shelf, thread.id, false, command, null, settleWait),
     shelf === "snoozed" ? "wake-now" : "unsettle",
   );
   const rowClassName = cn(
@@ -228,21 +230,27 @@ function RestoreButton({
   isCompactViewport: boolean;
 }) {
   const isCoarsePointer = usePointerCoarse();
+  const waiting = action.disabledReason !== undefined;
+  // aria-disabled, not `disabled`: the button keeps its focus and tooltip,
+  // which says why it waits.
   const button = (
     <button
       type="button"
       aria-label={action.label}
+      aria-disabled={waiting || undefined}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        action.execute();
+        if (!waiting) action.execute();
       }}
       className={cn(
-        "pointer-events-auto rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "pointer-events-auto rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-default aria-disabled:hover:text-muted-foreground",
+        // A waiting button dims where it shows: always on a phone, on hover
+        // or focus on a desktop row, where it otherwise stays hidden.
         isCompactViewport
-          ? "relative z-[1] flex size-11 shrink-0 items-center justify-center hover:bg-sidebar-accent"
-          : "gtd-restore-button absolute -right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center opacity-0 focus-visible:opacity-100 group-hover/slim:opacity-100",
+          ? "relative z-[1] flex size-11 shrink-0 items-center justify-center hover:bg-sidebar-accent aria-disabled:opacity-35"
+          : "gtd-restore-button absolute -right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center opacity-0 focus-visible:opacity-100 group-hover/slim:opacity-100 focus-visible:aria-disabled:opacity-35 group-hover/slim:aria-disabled:opacity-35",
       )}
     >
       <Icon name={action.icon} className={isCompactViewport ? "size-4" : "size-3.5"} />
@@ -253,7 +261,7 @@ function RestoreButton({
   return (
     <Tooltip>
       <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent>{action.label}</TooltipContent>
+      <TooltipContent>{action.disabledReason ?? action.label}</TooltipContent>
     </Tooltip>
   );
 }

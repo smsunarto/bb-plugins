@@ -433,6 +433,8 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       const host = makeHost([
         makeThread("t1", { isUnread: true, projectId: "proj-1" }),
         makeThread("t2", { pinnedAt: null, projectId: "proj-2" }),
+        // Keeps Beta's group on Next Action once t2's settle draws at once.
+        makeThread("t3", { projectId: "proj-2" }),
         makeThread("cap-1", { originPluginId: "captain", projectId: "proj-captain" }),
       ]);
       const view = mountInbox(host, true);
@@ -577,9 +579,10 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       assert.deepEqual(swipeParts(row).labels(), ["1", "1", "1"]);
     });
 
-    it("keeps the archive colour while a full-swipe release slides the row home", async () => {
+    it("keeps the archive colour while a full-swipe release slides a parent home for bb's confirmation", async () => {
       reducedMotion = false;
-      const host = makeHost([makeThread("t1")]);
+      // A childless row leaves for Settled at once; a parent stays while bb may ask.
+      const host = makeHost([makeThread("t1"), makeThread("t1-child", { parentThreadId: "t1" })]);
       const view = mountInbox(host, true);
       const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
       act(() => {
