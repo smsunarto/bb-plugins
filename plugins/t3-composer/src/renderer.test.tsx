@@ -1109,14 +1109,14 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     }
   });
 
-  it("offers no other provider's model until this machine lists that provider", async () => {
-    // The new-thread page's machine lists Codex, with a default model.
+  /**
+   * A thread whose machine lists Claude Code but has not answered for Codex, after the
+   * new-thread page's machine listed Codex with a default model.
+   */
+  async function mountWithCodexPending(threadId: string) {
+    type Models = { models(args: { providerId?: string }): Promise<{ models: object[] }> };
     const draftOptions = pickerOptions(OPUS_HIGH);
-    const draftProviders = (
-      draftOptions.sdk as {
-        providers: { models(args: { providerId?: string }): Promise<{ models: object[] }> };
-      }
-    ).providers;
+    const draftProviders = (draftOptions.sdk as { providers: Models }).providers;
     const draftModels = draftProviders.models;
     draftProviders.models = async (args) => {
       const listed = await draftModels(args);
@@ -1130,22 +1130,24 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     expect(await draft.slot.findByText("GPT-6-Luna")).toBeTruthy();
     draft.slot.lifecycle.unmount();
 
-    // This thread's machine lists Claude Code but has not answered for Codex yet.
     const options = pickerOptions(OPUS_HIGH, {
-      threads: { get: async () => ({ id: "t-codex-pending", environmentId: "env-codex-pending" }) },
+      threads: { get: async () => ({ id: threadId, environmentId: `env-${threadId}` }) },
     });
-    const listed = (options.sdk as { providers: { models(args: object): Promise<unknown> } })
-      .providers;
+    const listed = (options.sdk as { providers: Models }).providers;
     const models = listed.models;
+    let answerCodex = () => {};
     listed.models = (args) =>
-      (args as { providerId?: string }).providerId === "codex"
-        ? new Promise(() => {})
+      args.providerId === "codex"
+        ? new Promise((resolve) => {
+            answerCodex = () => resolve(models(args));
+          })
         : models(args);
-    const { slot } = await mountComposer(
-      {},
-      { kind: "thread", threadId: "t-codex-pending" },
-      options,
-    );
+    const { slot } = await mountComposer({}, { kind: "thread", threadId }, options);
+    return { slot, answerCodex: () => answerCodex() };
+  }
+
+  it("shows another machine's models for a provider disabled until this machine lists it", async () => {
+    const { slot, answerCodex } = await mountWithCodexPending("t-codex-pending-rows");
     try {
       const search = await openModelPicker(slot);
       fireEvent.change(search, { target: { value: "luna" } });
@@ -1157,19 +1159,38 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(slot.composer.selections).toHaveLength(0);
 
-      // Its own provider's rows still pick.
-      fireEvent.change(search, { target: { value: "sonnet" } });
-      fireEvent.click(await slot.findByText("Sonnet 5.5"));
+      // Once this machine answers, the open list takes picks.
+      answerCodex();
       await waitFor(() =>
-        expect(slot.composer.selections.at(-1)).toMatchObject({ model: "claude-sonnet-5-5" }),
+        expect(
+          slot.getByText("GPT-6-Luna").closest('[role="option"]')!.hasAttribute("aria-disabled"),
+        ).toBe(false),
       );
+      fireEvent.click(slot.getByText("GPT-6-Luna"));
+      await waitFor(() =>
+        expect(slot.composer.selections.at(-1)).toMatchObject({
+          providerId: "codex",
+          model: "gpt-6-luna",
+        }),
+      );
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
 
-      // Cycling to Codex leaves the model to BB rather than naming one from another machine.
-      const editor = slot.container.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  it("cycles to a provider this machine has not listed without naming another machine's model", async () => {
+    const { slot } = await mountWithCodexPending("t-codex-pending-cycle");
+    try {
+      await slot.findByRole("button", { name: "Effort: High" });
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
+      );
+      const editor = document.activeElement as HTMLElement;
       await waitFor(() => {
         fireEvent.keyDown(editor, { key: "ArrowRight", ctrlKey: true, altKey: true });
         expect(slot.composer.selections.at(-1)).toMatchObject({ providerId: "codex" });
       });
+      // BB picks the provider's default on this machine.
       expect(slot.composer.selections.at(-1)).not.toHaveProperty("model");
     } finally {
       slot.lifecycle.unmount();
