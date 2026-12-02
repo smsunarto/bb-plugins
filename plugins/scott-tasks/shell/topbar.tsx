@@ -527,8 +527,10 @@ export function TasksTopbar({
       className={cn(
         "shrink-0 bg-background px-3 @md:px-6",
         phone.header,
+        // The title's column is as wide as its cap, not its text, so the view tabs beside it
+        // keep their place as the title loads and from one page to the next.
         browsing &&
-          "@3xl:grid @3xl:min-h-12 @3xl:grid-cols-[auto_minmax(0,1fr)_auto] @3xl:items-center @3xl:gap-4",
+          "@3xl:grid @3xl:min-h-12 @3xl:grid-cols-[16rem_minmax(0,1fr)_auto] @3xl:items-center @3xl:gap-4",
       )}
     >
       <div

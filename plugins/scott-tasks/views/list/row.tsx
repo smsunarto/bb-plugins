@@ -316,23 +316,29 @@ function RowTitle({
   );
 }
 
-/** The row's live-agent chip and, in a view across projects, its project swatch. */
+/**
+ * The row's live-agent chip and, in a view across projects, its project swatch. The swatch's slot
+ * is there before projects load, empty, so its colour arriving moves nothing in the row.
+ */
 function RowMarkers({
   activeThreads,
+  showProject,
   project,
 }: {
   activeThreads: readonly TaskThread[] | undefined;
+  showProject: boolean;
   project: Project | undefined;
 }) {
   return (
     <span className="flex shrink-0 items-center justify-center gap-1">
       {activeThreads ? <ActiveChip threads={activeThreads} /> : null}
-      {project !== undefined ? (
+      {showProject ? (
         <span
           aria-hidden
-          title={project.name}
+          data-row-project-swatch=""
+          title={project?.name}
           className="size-2.5 shrink-0 rounded-sm"
-          style={{ backgroundColor: project.color }}
+          style={project ? { backgroundColor: project.color } : undefined}
         />
       ) : null}
     </span>
@@ -483,7 +489,7 @@ export const TaskRow = memo(function TaskRow({
             onEdit={onEdit}
             {...menu("labels")}
           />
-          <RowMarkers activeThreads={activeThreads} project={showProject ? project : undefined} />
+          <RowMarkers activeThreads={activeThreads} showProject={showProject} project={project} />
           <TaskDate task={task} />
         </span>
       </div>

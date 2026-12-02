@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Label, Task, TaskThread } from "../../shared/contract.js";
@@ -82,16 +82,18 @@ interface ListFixture {
   labels?: Label[];
   labelsRead?: Promise<{ labels: Label[] }>;
   threadsByTask?: Record<string, TaskThread[]>;
+  subPath?: string;
+  projectsRead?: Promise<{ projects: (typeof project)[] }>;
 }
 
 function renderList(fixture: ListFixture) {
   const calls = { listComments: 0, listAttachments: 0 };
   const slot = renderSlot(
     app.navPanels[0]!,
-    { subPath: PROJECT_ID },
+    { subPath: fixture.subPath ?? PROJECT_ID },
     {
       rpc: {
-        listProjects: () => ({ projects: [project] }),
+        listProjects: () => fixture.projectsRead ?? { projects: [project] },
         listFolders: () => ({ folders: [] }),
         listPresets: () => ({ presets: [] }),
         sidebarSummary: () => ({ projects: [] }),
@@ -200,6 +202,23 @@ describe("list-row metadata rail", () => {
     expect(row.textContent).toContain("bug");
     expect(row.textContent).not.toContain("older name");
     expect(row.isConnected).toBe(true);
+  });
+
+  // BBP-246 review, round 4: across projects, each row's swatch was inserted when projects
+  // loaded and moved the row's chips and date left. Its slot is there from the first render.
+  it("holds a row's project swatch slot across projects before projects load", async () => {
+    let answerProjects: (read: { projects: (typeof project)[] }) => void = () => {};
+    const projectsRead = new Promise<{ projects: (typeof project)[] }>(
+      (resolve) => (answerProjects = resolve),
+    );
+    const { slot } = renderList({ tasks: [task(1)], subPath: "all", projectsRead });
+    const row = (await slot.findByText("TSK-1")).closest("[data-task-key]")!;
+    const swatch = row.querySelector<HTMLElement>("[data-row-project-swatch]")!;
+    expect(swatch).not.toBeNull();
+    expect(swatch.style.backgroundColor).toBe("");
+    await act(async () => answerProjects({ projects: [project] }));
+    await waitFor(() => expect(swatch.style.backgroundColor).not.toBe(""));
+    expect(row.querySelector("[data-row-project-swatch]")).toBe(swatch);
   });
 
   it("renders zero, one, and many labels with a bounded chip count", async () => {
