@@ -758,9 +758,16 @@ test("a collapsed detail shows its first lines again, however the open one was s
   }
 });
 
-/** A link past the shown lines of the collapsed detail, focused by `how`. */
-function focusHiddenLink(card: HTMLElement, how: "keyboard" | "pointer") {
-  const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
+/**
+ * A link past the shown lines of a collapsed detail, focused by `how`. `box`
+ * is the clipped element the browser scrolls to show it: the detail box, or a
+ * collapsed plan's line-clamped text.
+ */
+function focusHiddenLink(
+  card: HTMLElement,
+  how: "keyboard" | "pointer",
+  box = card.querySelector<HTMLElement>("[data-detail-box]")!,
+) {
   const link = document.createElement("a");
   link.href = "#thread";
   link.textContent = "thr_crew";
@@ -815,6 +822,38 @@ test("a click on a chip in the collapsed detail acts and leaves the detail as it
   } finally {
     layout.restore();
   }
+});
+
+const planDecision = {
+  ...decision,
+  text: "Approve the plan · Board drag reorder",
+  options: ["Approve", "Revise"],
+};
+
+/** The collapsed plan's line-clamped text, which scrolls apart from its wrapper. */
+function clampedPlan(card: HTMLElement) {
+  const clamp = card.querySelector<HTMLElement>("[data-plan-preview] [class*='line-clamp-']");
+  expect(clamp).not.toBeNull();
+  return clamp!;
+}
+
+test("Tab onto a link hidden in the collapsed plan opens the plan", async () => {
+  const { slot } = render(CAPTAIN, [planDecision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const read = slot.getByRole("button", { name: "Read plan" });
+  expect(read.getAttribute("aria-expanded")).toBe("false");
+  focusHiddenLink(card, "keyboard", clampedPlan(card));
+  expect(read.getAttribute("aria-expanded")).toBe("true");
+});
+
+test("a pointer focus on a link in the collapsed plan leaves it closed at its first lines", async () => {
+  const { slot } = render(CAPTAIN, [planDecision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const { scrollTop } = focusHiddenLink(card, "pointer", clampedPlan(card));
+  expect(slot.getByRole("button", { name: "Read plan" }).getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  expect(scrollTop()).toBe(0);
 });
 
 test("an item that arrives while the snooze menu is open is not the one snoozed", async () => {

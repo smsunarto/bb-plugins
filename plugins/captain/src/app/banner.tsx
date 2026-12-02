@@ -437,8 +437,10 @@ function PlanPreview({
           ? "max-h-[12lh] overflow-y-auto"
           : "[&_li]:my-0 [&_li+li]:mt-1 [&_ol]:my-0 [&_p]:my-0 [&_ul]:my-0",
       )}
-      onScroll={(event) => {
-        if (!open) revealFocusedDetail(event.currentTarget, onOpen);
+      // The clamp sits on the Markdown text, not this box, and scroll does not
+      // bubble: catch the clamped text's scroll on its way down instead.
+      onScrollCapture={(event) => {
+        if (!open && event.target instanceof HTMLElement) revealFocusedDetail(event.target, onOpen);
       }}
     >
       <Markdown
