@@ -31,11 +31,12 @@ import {
   type ShipSummary,
 } from "../contract/ship.ts";
 import { activeTasksTag } from "../contract/rpc.ts";
+import { isNotFound } from "./audience.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { crewOnTask, readCrew, taskPrefix, type CrewThread } from "./crew.ts";
 import type { Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import type { ShipVerdict } from "./roles.ts";
+import { ROLE_SPECS, roleOfPreset, type ShipVerdict } from "./roles.ts";
 import { visibleMessageSeq, type Ask } from "./store.ts";
 import type { TrackerTask, TrackerTaskPullRequests } from "./tracker.ts";
 
@@ -872,7 +873,7 @@ function createByteBoundedPatchCache(maxBytes: number) {
 
 type ShipDeps = Pick<
   CommandDeps,
-  "bb" | "drive" | "registry" | "store" | "tracker" | "issues" | "now"
+  "bb" | "drive" | "registry" | "store" | "tracker" | "issues" | "tasks" | "now"
 >;
 
 async function readDriveRepoLines(
@@ -890,17 +891,21 @@ async function readDriveRepoLines(
   return { repoPath, lines: parseRepoLinesFromDrive(repoDoc) };
 }
 
-/** Reads the task's Implement branch and Review thread ids via `crew.ts` (`threads.list`). Propagates errors. */
+/**
+ * Reads the task's Implement branch and Review thread ids via `crew.ts` (`threads.list`), or from
+ * `crew` when the caller already read it. Propagates errors.
+ */
 async function readTaskCrewInfo(
   deps: Pick<CommandDeps, "bb" | "store" | "issues">,
   captainId: string,
   taskKey: string,
+  crew?: readonly CrewThread[],
 ): Promise<{
   crewBranch: string | null;
   implementBaseBranch: string | null;
   reviewThreadIds: Set<string>;
 }> {
-  const crew: CrewThread[] = await readCrew(deps, captainId);
+  crew ??= await readCrew(deps, captainId);
   const liveImpl = crewOnTask(crew, taskKey, "implement", { includeErrored: true })[0];
   const anyImpl =
     liveImpl ??
@@ -919,6 +924,118 @@ async function readTaskCrewInfo(
     crewBranch,
     implementBaseBranch: anyImpl?.crewRole?.baseBranch ?? null,
     reviewThreadIds,
+  };
+}
+
+/** A task thread whose pull request Tasks could not read, and that could own the change. */
+type UnreadOwner = { threadId: string; reason: string; fix: string };
+
+/**
+ * Review threads among `threadIds` that the live crew does not show: a Review
+ * crew role on record, as a thread a Captain released keeps, or a "Captain
+ * Review" attachment on the task. An unreadable attachment list adds none.
+ */
+async function offCrewReviewThreads(
+  deps: Pick<CommandDeps, "store" | "tasks">,
+  taskId: string,
+  threadIds: readonly string[],
+): Promise<Set<string>> {
+  const review = new Set(
+    threadIds.filter((threadId) => deps.store.crewRole(threadId)?.role === "review"),
+  );
+  if (review.size === threadIds.length) return review;
+  const attached = await deps.tasks.taskThreads(taskId).catch(() => []);
+  for (const { threadId, presetName } of attached) {
+    if (threadIds.includes(threadId) && presetName !== undefined) {
+      if (roleOfPreset(presetName) === "review") review.add(threadId);
+    }
+  }
+  return review;
+}
+
+/**
+ * Which of the threads Tasks could not read a pull request for could own the
+ * change. A Review thread never pushes the change, and an archived or deleted
+ * thread can no longer report its pull request, so retrying never clears those;
+ * the PR still reaches the ship path through another thread or the head lookup.
+ * Any other thread, or one bb cannot read now, could own it and keeps the refusal.
+ */
+async function unreadOwners(
+  deps: Pick<CommandDeps, "bb" | "store" | "tasks">,
+  crew: readonly CrewThread[],
+  task: Pick<TrackerTask, "id" | "key">,
+  threadIds: readonly string[],
+  signal: AbortSignal,
+): Promise<UnreadOwner[]> {
+  const detach = (threadId: string) => `bb tasks detach ${task.key} --thread ${threadId}`;
+  const owned = (threadId: string, who: string): UnreadOwner => ({
+    threadId,
+    reason: `pull request lookup unavailable for ${threadId}, ${who}`,
+    fix: `wake ${threadId}'s host so Tasks can read its PR, then rerun verdict --ship; if ${threadId} no longer owns the change, detach it: ${detach(threadId)}`,
+  });
+  const offCrew = threadIds.filter(
+    (threadId) => !crew.some((entry) => entry.thread.id === threadId),
+  );
+  const review =
+    offCrew.length === 0 ? new Set<string>() : await offCrewReviewThreads(deps, task.id, offCrew);
+  const owners = await Promise.all(
+    threadIds.map(async (threadId): Promise<UnreadOwner | null> => {
+      const member = crew.find((entry) => entry.thread.id === threadId);
+      if (member !== undefined) {
+        if (member.role === "review") return null;
+        const label = member.role === null ? "crew" : ROLE_SPECS[member.role].label;
+        return owned(threadId, `${task.key}'s ${label} thread`);
+      }
+      if (review.has(threadId)) return null;
+      try {
+        const thread = await deps.bb.sdk.threads.get({ threadId, signal });
+        if (thread.archivedAt !== null || (thread.deletedAt ?? null) !== null) return null;
+        return owned(threadId, `a live thread outside the crew on ${task.key}`);
+      } catch (error) {
+        if (isNotFound(error)) return null;
+        return {
+          threadId,
+          reason: `pull request lookup unavailable for ${threadId}, and bb could not read the thread (${(error as Error).message})`,
+          fix: `bb could not read ${threadId}; if it can't own the change, detach it: ${detach(threadId)}`,
+        };
+      }
+    }),
+  );
+  return owners.filter((owner) => owner !== null);
+}
+
+/**
+ * Refuse when Tasks could not read the pull request of a thread that could own
+ * the change. Reads the crew only when Tasks missed a thread, and hands it back
+ * so the caller's crew read reuses it.
+ */
+async function refuseUnreadOwners(
+  deps: Pick<CommandDeps, "bb" | "store" | "issues" | "tasks">,
+  captainId: string,
+  task: Pick<TrackerTask, "id" | "key">,
+  unavailableThreadIds: readonly string[],
+  signal: AbortSignal,
+): Promise<
+  { ok: true; crew: CrewThread[] | undefined } | Extract<ShipClassification, { ok: false }>
+> {
+  if (unavailableThreadIds.length === 0) return { ok: true, crew: undefined };
+  let crew: CrewThread[];
+  try {
+    crew = await readCrew(deps, captainId, signal);
+  } catch (error) {
+    return failBlockers(
+      `cannot classify ship path: could not read crew threads for ${task.key} (${(error as Error).message})`,
+      "retry once Tasks and bb threads are reachable",
+    );
+  }
+  const owners = await unreadOwners(deps, crew, task, unavailableThreadIds, signal);
+  if (owners.length === 0) return { ok: true, crew };
+  return {
+    ok: false,
+    blockers: owners.map(({ reason, fix }) => ({
+      reason: `cannot classify ship path: ${reason}`,
+      fix,
+    })),
   };
 }
 
@@ -1147,12 +1264,15 @@ export function createShipService(provider: ShipDataProvider) {
         "retry once Tasks is reachable",
       );
     }
-    if (prResult.unavailableThreadIds.length > 0) {
-      return failBlockers(
-        `cannot classify ship path: pull request lookup unavailable for ${prResult.unavailableThreadIds.join(", ")}`,
-        "retry once the crew host is reachable",
-      );
-    }
+    const unread = await refuseUnreadOwners(
+      deps,
+      captain.threadId,
+      input.task,
+      prResult.unavailableThreadIds,
+      signal,
+    );
+    if (!unread.ok) return unread;
+    const { crew } = unread;
     const attached = await resolveAttachedOpenPrs(
       provider,
       prResult.pullRequests,
@@ -1180,7 +1300,7 @@ export function createShipService(provider: ShipDataProvider) {
 
     let crewInfo: Awaited<ReturnType<typeof readTaskCrewInfo>>;
     try {
-      crewInfo = await readTaskCrewInfo(deps, captain.threadId, input.task.key);
+      crewInfo = await readTaskCrewInfo(deps, captain.threadId, input.task.key, crew);
     } catch (error) {
       return failBlockers(
         `cannot classify ship path: could not read crew threads for ${input.task.key} (${(error as Error).message})`,

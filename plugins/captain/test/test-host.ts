@@ -627,7 +627,11 @@ function createFakeHostState(options: FakeOptions, root: string) {
     list: null,
   };
   /** While set, `threads.list` and `threads.send` throw it, as bb does for a stale plugin context or a refusal. */
-  const threadFaults: { list: unknown; send: unknown } = { list: null, send: null };
+  const threadFaults: { list: unknown; send: unknown; get: unknown } = {
+    list: null,
+    send: null,
+    get: null,
+  };
   const automations = fakeAutomations(() => clock);
   /** Each send-now, with whether the thread was marked and registered by then. */
   const released: { threadId: string; marked: boolean; registered: boolean }[] = [];
@@ -1226,6 +1230,7 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
           }),
         ]);
       } else await state.threadHolds.get;
+      if (state.threadFaults.get !== null) throw state.threadFaults.get;
       const thread = state.threads.get(threadId);
       // As bb answers a thread it no longer has: HTTP 404.
       if (thread === undefined)
