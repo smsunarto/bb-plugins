@@ -824,29 +824,19 @@
   background: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
+/* The composer's menus keep the kit's card (bg-popover, rounded-md, shadow-md and its
+   edge) and its row corner and highlight, so they read as the same surface as bb's own
+   menus beside them. Only the row geometry is the plugin's. */
 [data-t3-composer-menu][role="menu"] {
   max-width: calc(100vw - 24px);
-  border-radius: 12px;
   padding: 4px;
-  background: color-mix(in srgb, var(--foreground) 9%, var(--background));
-  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 12%, transparent);
-}
-
-.dark [data-t3-composer-menu][role="menu"] {
-  box-shadow: none;
 }
 
 [data-t3-composer-menu] [role="menuitem"] {
   min-height: 28px;
-  border-radius: 9999px;
   padding: 4px 8px;
   gap: 8px;
   font-size: 14px;
-}
-
-[data-t3-composer-menu] [role="menuitem"][data-highlighted] {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
 /* The theme also styles BB's native composer. This renderer owns its editor
@@ -1210,22 +1200,13 @@
   }
 }
 
-/* BB's project and machine menus, styled like ChatGPT's: a rounded sheet with
-   quiet headings and rounded rows. They portal out of the composer, so this
-   applies wherever BB shows them. src/branch-picker-style.ts gives the branch
-   popover the same card. */
+/* BB's project and machine menus, styled like ChatGPT's: quiet headings and compact
+   rows. They portal out of the composer, so this applies wherever BB shows them. The
+   card itself stays bb's own (bg-popover, border, rounded-md, shadow-md).
+   src/branch-picker-style.ts gives the branch popover the same rows. */
 [data-bb-portaled-overlay][role="dialog"]:is([aria-label="Project"], [aria-label="Environment"]) {
   overflow: hidden;
-  border: 0.5px solid color-mix(in srgb, var(--foreground) 12%, transparent);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--foreground) 9%, var(--background));
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 10%, transparent);
   font-size: 13px;
-}
-
-.dark
-  [data-bb-portaled-overlay][role="dialog"]:is([aria-label="Project"], [aria-label="Environment"]) {
-  box-shadow: none;
 }
 
 :is([aria-label="Project"], [aria-label="Environment"])[data-bb-portaled-overlay] [cmdk-root] {
@@ -1255,7 +1236,7 @@
 :is([aria-label="Project"], [aria-label="Environment"])[data-bb-portaled-overlay]
   [cmdk-group-heading] {
   padding: 4px 8px;
-  color: color-mix(in srgb, var(--foreground) 50%, transparent);
+  color: var(--muted-foreground);
   font-size: 12px;
   font-weight: 400;
 }
@@ -1264,18 +1245,18 @@
   min-height: 28px;
   gap: 8px;
   padding: 4px 8px;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) - 4px); /* bb's rounded-sm */
   font-size: 13px;
 }
 
 :is([aria-label="Project"], [aria-label="Environment"])[data-bb-portaled-overlay]
   [cmdk-item][data-selected="true"] {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  background: var(--state-hover);
 }
 
 :is([aria-label="Project"], [aria-label="Environment"])[data-bb-portaled-overlay] [cmdk-separator] {
   margin: 0 8px;
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  background: var(--border);
 }
 
 @media (pointer: coarse) {
@@ -1315,23 +1296,15 @@
   }
 }
 
-/* T3 Code's model picker, in the same sheet as the other composer menus. */
+/* T3 Code's model picker, on the kit popover's card like the other composer menus. */
 [data-t3-model-picker-popover] {
   padding: 0;
   overflow: hidden;
-  border: 0.5px solid color-mix(in srgb, var(--foreground) 12%, transparent);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--foreground) 9%, var(--background));
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 10%, transparent);
   font-size: 13px;
 }
 
-.dark [data-t3-model-picker-popover] {
-  box-shadow: none;
-}
-
 [data-t3-model-picker-popover] [data-t3-model-picker-rail] {
-  border-right: 0.5px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+  border-right: var(--hairline-width, 1px) solid var(--border);
   background: transparent;
 }
 
@@ -1345,13 +1318,13 @@
 
 [data-t3-model-picker-popover] .border-b,
 [data-t3-model-picker-popover] .border-t {
-  border-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+  border-color: var(--border);
 }
 
 [data-t3-model-picker-popover] [role="option"] {
   min-height: 28px;
   padding: 4px 8px;
-  border-radius: 8px;
+  border-radius: calc(var(--radius) - 4px); /* bb's rounded-sm */
   font-size: 13px;
 }
 
@@ -1364,7 +1337,7 @@
 }
 
 [data-t3-model-picker-popover] [role="option"][data-highlighted] {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  background: var(--state-hover);
   color: var(--foreground);
 }
 

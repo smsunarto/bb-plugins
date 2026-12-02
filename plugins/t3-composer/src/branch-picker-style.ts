@@ -4,7 +4,8 @@
  * picker belongs to BB's environment plugins and writes their provider inputs, which a
  * plugin cannot set, so this restyles BB's DOM rather than replacing the picker.
  *
- * The popover's card repeats app.css's machine-menu card, with the theme's hairline width.
+ * The popover keeps BB's own card (bg-popover, border, rounded-md, shadow-md), as app.css
+ * leaves the machine menu's; only its rows take the machine menu's geometry.
  *
  * One marked `<style>`, plus a tag on the chosen row: BB shows which row is chosen only by its
  * check icon's opacity, which CSS cannot select without naming a Tailwind class. A
@@ -27,20 +28,12 @@ const MENU = `[data-radix-popper-content-wrapper] > ${PICKER}`;
 const SHEET = `${PICKER}[data-persistent-drawer-content]`;
 /** The scrolling list that holds the headings, rows, divider and note. */
 const LIST = "div:has(> [data-branch-picker-row])";
-const SURFACE = "color-mix(in srgb, var(--foreground) 9%, var(--background))";
 const HAIRLINE = "color-mix(in srgb, var(--foreground) 8%, transparent)";
 
 export const BRANCH_PICKER_CSS = `
 ${MENU} {
   overflow: hidden;
-  border: var(--hairline-width, 1px) solid color-mix(in srgb, var(--foreground) 12%, transparent);
-  border-radius: 12px;
-  background: ${SURFACE};
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 10%, transparent);
   font-size: 13px;
-}
-.dark ${MENU} {
-  box-shadow: none;
 }
 ${MENU} ${LIST} {
   padding: 4px;
@@ -49,8 +42,8 @@ ${MENU} ${LIST} > div {
   height: auto;
   margin-inline: 0;
   padding: 4px 8px;
-  background: ${SURFACE};
-  color: color-mix(in srgb, var(--foreground) 50%, transparent);
+  background: var(--popover);
+  color: var(--muted-foreground);
   font-size: 12px;
   font-weight: 400;
 }
@@ -58,7 +51,7 @@ ${MENU} [data-branch-picker-row] {
   min-height: 28px;
   gap: 8px;
   padding: 4px 8px;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) - 4px);
   font-size: 13px;
 }
 ${MENU} [data-branch-picker-row] > svg {
@@ -70,13 +63,13 @@ ${MENU} ${LIST} > p {
   font-size: 12px;
 }
 ${MENU} [data-branch-picker-row][data-highlighted] {
-  background: ${HAIRLINE};
+  background: var(--state-hover);
 }
 ${MENU} ${LIST} > div:empty {
   height: 1px;
   margin: 4px 8px;
   padding: 0;
-  background: ${HAIRLINE};
+  background: var(--border);
 }
 ${MENU} input {
   font-size: 13px;

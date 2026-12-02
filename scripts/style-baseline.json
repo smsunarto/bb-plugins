@@ -1326,21 +1326,6 @@
   },
   {
     "file": "plugins/t3-composer/app.css",
-    "rule": "hairline-literal",
-    "source": "border-right: 0.5px solid color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "hairline-literal",
-    "source": "border: 0.5px solid color-mix(in srgb, var(--foreground) 12%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "hairline-literal",
-    "source": "border: 0.5px solid color-mix(in srgb, var(--foreground) 12%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
     "rule": "raw-color",
     "source": "--t3-composer-hairline: color-mix(in srgb, var(--foreground) 18%, var(--background));"
   },
@@ -1387,87 +1372,7 @@
   {
     "file": "plugins/t3-composer/app.css",
     "rule": "raw-color",
-    "source": "background: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
     "source": "background: color-mix(in srgb, var(--foreground) 8%, var(--background));"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background: color-mix(in srgb, var(--foreground) 9%, var(--background));"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background: color-mix(in srgb, var(--foreground) 9%, var(--background));"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background: color-mix(in srgb, var(--foreground) 9%, var(--background));"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "border-color: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "border-right: 0.5px solid color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "border: 0.5px solid color-mix(in srgb, var(--foreground) 12%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "border: 0.5px solid color-mix(in srgb, var(--foreground) 12%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 10%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 10%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 12%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "color: color-mix(in srgb, var(--foreground) 50%, transparent);"
   },
   {
     "file": "plugins/t3-composer/app.css",
@@ -1528,11 +1433,6 @@
     "file": "plugins/t3-composer/src/AttachmentPreview.tsx",
     "rule": "raw-color",
     "source": "className=\"relative inline-flex h-8 shrink-0 items-center rounded-[10px] border border-[color-mix(in_srgb,var(--foreground)_10%,transparent)] bg-background text-[13px] text-foreground\""
-  },
-  {
-    "file": "plugins/t3-composer/src/model-picker/EffortSlider.tsx",
-    "rule": "arbitrary-edge",
-    "source": "className=\"absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground shadow-[0_1px_6px_rgb(0_0_0/0.35)] ring-1 ring-black/5 transition-[left,scale] duration-150 ease-out motion-reduce:transition-none in-data-dragging:scale-110\""
   },
   {
     "file": "plugins/t3-composer/src/model-picker/ModelPicker.tsx",
