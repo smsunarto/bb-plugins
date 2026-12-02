@@ -33,6 +33,18 @@ describe("sized attachment image URLs", () => {
     expect(imageUrlSize("https://example.com/c.png")).toBeUndefined();
   });
 
+  // BBP-246 review: the old marker grew with every "Zq…" run in the text and was written once per
+  // candidate, so a crafted body made the parsed copy quadratic. The marker is now fixed-length.
+  it("sizes many images in a body full of marker-like text in linear time", () => {
+    const decoy = `Z${"q".repeat(5000)}`;
+    const image = `![x](${attachmentDownloadUrl(ID)})`;
+    const markdown = Array.from({ length: 2000 }, () => `${decoy} ${image}`).join("\n\n");
+    const started = performance.now();
+    const sized = sizeAttachmentImages(markdown, () => ({ width: 4, height: 3 }));
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(sized.split(attachmentDownloadUrl(ID, { width: 4, height: 3 })).length - 1).toBe(2000);
+  });
+
   // BBP-246 review: a URL quoted in code is text the user wrote, and a save would keep the size.
   describe("only image destinations in prose", () => {
     const url = attachmentDownloadUrl(ID);

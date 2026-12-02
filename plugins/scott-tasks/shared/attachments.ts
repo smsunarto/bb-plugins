@@ -57,6 +57,21 @@ export interface UnsizedImage {
   attachmentId: string;
 }
 
+const MARKER_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const MARKER_TAG_LENGTH = 16;
+const MARKER_TAG_TRIES = 4;
+
+function markerTag(markdown: string): string | null {
+  for (let attempt = 0; attempt < MARKER_TAG_TRIES; attempt += 1) {
+    const bytes = crypto.getRandomValues(new Uint8Array(MARKER_TAG_LENGTH));
+    const tag = Array.from(bytes, (byte) => MARKER_ALPHABET[byte % MARKER_ALPHABET.length]).join(
+      "",
+    );
+    if (!markdown.includes(tag)) return tag;
+  }
+  return null;
+}
+
 export function unsizedImages(markdown: string): UnsizedImage[] {
   if (!markdown.includes(DOWNLOAD_PATH)) return [];
   const candidates = [...markdown.matchAll(UNSIZED_IMAGE)].map((match) => ({
@@ -66,16 +81,19 @@ export function unsizedImages(markdown: string): UnsizedImage[] {
   }));
   if (candidates.length === 0) return [];
 
-  let tag = "Zq";
-  while (markdown.includes(tag)) tag += "q";
-  const marker = (index: number) => `${tag}${index}x${tag}`;
-  let marked = "";
+  // A fixed-length random tag the text does not hold, so each marker's length is bounded and the
+  // marked copy stays as long as the text. A text holding every tag tried stays unsized.
+  const tag = markerTag(markdown);
+  if (tag === null) return [];
+  const marker = (index: number) => `${tag}${index}x`;
+  const parts: string[] = [];
   let from = 0;
   candidates.forEach((candidate, index) => {
-    marked += markdown.slice(from, candidate.idAt) + marker(index);
+    parts.push(markdown.slice(from, candidate.idAt), marker(index));
     from = candidate.idAt + candidate.attachmentId.length;
   });
-  marked += markdown.slice(from);
+  parts.push(markdown.slice(from));
+  const marked = parts.join("");
 
   const sources = new Set<string>();
   collectImageSources(markdownParser().parse(marked, {}), sources);
