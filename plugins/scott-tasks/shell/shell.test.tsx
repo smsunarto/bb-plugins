@@ -988,7 +988,7 @@ describe("tasks app shell", () => {
     it("paints the last-known empty state before listProjects resolves", () => {
       window.localStorage.setItem(projectsKey, JSON.stringify([]));
       window.localStorage.setItem(foldersKey, JSON.stringify([]));
-      window.localStorage.setItem(summaryKey, JSON.stringify([]));
+      window.localStorage.setItem(summaryKey, JSON.stringify({ projects: [] }));
       const projects = deferred<{ projects: never[] }>();
       const slot = renderSlot(
         app.navPanels[0]!,
@@ -1006,7 +1006,7 @@ describe("tasks app shell", () => {
     it("paints last-known projects before listProjects resolves and never flashes empty", async () => {
       window.localStorage.setItem(projectsKey, JSON.stringify([project]));
       window.localStorage.setItem(foldersKey, JSON.stringify([folder]));
-      window.localStorage.setItem(summaryKey, JSON.stringify([summary]));
+      window.localStorage.setItem(summaryKey, JSON.stringify({ projects: [summary] }));
       const projects = deferred<{ projects: (typeof project)[] }>();
       const rpc = seededRpc({ listProjects: () => projects.promise });
       const panel = renderSlot(navigationRegistration, { subPath: "" }, { rpc });
@@ -1037,7 +1037,7 @@ describe("tasks app shell", () => {
       };
       window.localStorage.setItem(projectsKey, JSON.stringify([project]));
       window.localStorage.setItem(foldersKey, JSON.stringify([folder]));
-      window.localStorage.setItem(summaryKey, JSON.stringify([summary]));
+      window.localStorage.setItem(summaryKey, JSON.stringify({ projects: [summary] }));
       window.localStorage.setItem(querySnapshotStorageKey("presets"), JSON.stringify([preset]));
       const pending = () => new Promise(() => {});
       const rpc = seededRpc({ listProjects: pending, listPresets: pending });
@@ -1047,34 +1047,48 @@ describe("tasks app shell", () => {
     });
 
     // BBP-246 review: on a first visit, with no last-known presets, the section's heading and
-    // New preset row draw with the projects, and only the presets themselves are held.
-    it("holds the presets section's place on a first visit until presets load", async () => {
-      const preset = {
-        id: "01HZZZZZZZZZZZZZZZZZZZZZP8",
-        name: "Codex reviewer",
-        providerId: "codex",
-        modelId: "gpt-5",
-        reasoningLevel: "medium",
-        serviceTier: null,
-        permissionMode: "auto",
-        environmentKind: "project-default",
-        baseBranch: null,
-        machineId: null,
-        instructions: "",
-        builtin: false,
-        createdAt: "2026-07-15T00:00:00.000Z",
-      };
-      const presets = deferred<{ presets: (typeof preset)[] }>();
-      const rpc = seededRpc({ listPresets: () => presets.promise });
-      const panel = renderSlot(navigationRegistration, { subPath: "" }, { rpc });
-      await panel.findByText(project.name);
-      expect(panel.getByText("Agent presets")).toBeTruthy();
-      expect(panel.getByRole("button", { name: "New preset" })).toBeTruthy();
-      expect(panel.container.querySelectorAll("[data-sidebar-row-pending]")).toHaveLength(1);
-      presets.resolve({ presets: [preset] });
-      await panel.findByText(preset.name);
-      expect(panel.container.querySelectorAll("[data-sidebar-row-pending]")).toHaveLength(0);
-    });
+    // New preset row draw with the projects, and only the presets themselves are held. Round 2:
+    // one held row was a third of three presets; the summary's count holds them all.
+    it.each([0, 1, 3])(
+      "holds the presets section at %i presets on a first visit until they load",
+      async (count) => {
+        const presetList = Array.from({ length: count }, (_, index) => ({
+          id: `01HZZZZZZZZZZZZZZZZZZZZZP${index}`,
+          name: `Preset ${index + 1}`,
+          providerId: "codex",
+          modelId: "gpt-5",
+          reasoningLevel: "medium",
+          serviceTier: null,
+          permissionMode: "auto",
+          environmentKind: "project-default",
+          baseBranch: null,
+          machineId: null,
+          instructions: "",
+          builtin: false,
+          createdAt: "2026-07-15T00:00:00.000Z",
+        }));
+        const presets = deferred<{ presets: typeof presetList }>();
+        const rpc = seededRpc({
+          listPresets: () => presets.promise,
+          sidebarSummary: () => ({
+            projects: [{ projectId: PROJECT_ID, taskCount: 3, activeAgentCount: 1 }],
+            presetCount: count,
+          }),
+        });
+        const panel = renderSlot(navigationRegistration, { subPath: "" }, { rpc });
+        await panel.findByText(project.name);
+        expect(panel.getByText("Agent presets")).toBeTruthy();
+        expect(panel.getByRole("button", { name: "New preset" })).toBeTruthy();
+        expect(panel.container.querySelectorAll("[data-sidebar-row-pending]")).toHaveLength(count);
+        expect(panel.queryByText("No presets yet.") !== null).toBe(count === 0);
+        presets.resolve({ presets: presetList });
+        if (count > 0) await panel.findByText(`Preset ${count}`);
+        await waitFor(() =>
+          expect(panel.container.querySelectorAll("[data-sidebar-row-pending]")).toHaveLength(0),
+        );
+        expect(panel.queryByText("No presets yet.") !== null).toBe(count === 0);
+      },
+    );
 
     it("ignores a malformed snapshot and loads normally", async () => {
       window.localStorage.setItem(projectsKey, "{not json");
@@ -1099,7 +1113,9 @@ describe("tasks app shell", () => {
       await waitFor(() => {
         expect(JSON.parse(window.localStorage.getItem(projectsKey) ?? "null")).toEqual([project]);
         expect(JSON.parse(window.localStorage.getItem(foldersKey) ?? "null")).toEqual([folder]);
-        expect(JSON.parse(window.localStorage.getItem(summaryKey) ?? "null")).toEqual([summary]);
+        expect(JSON.parse(window.localStorage.getItem(summaryKey) ?? "null")).toEqual({
+          projects: [summary],
+        });
       });
     });
 

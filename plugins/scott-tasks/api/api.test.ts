@@ -1266,6 +1266,8 @@ describe("Tasks RPC domain API: projects and tasks", () => {
           activeAgentCount: 1,
         },
       ],
+      // BBP-246 review: the sidebar holds a row per preset before the presets load.
+      presetCount: store.tasks.listPresets().length,
     });
     await expect(harness.callRpc("deleteProject", { projectId: project.id })).resolves.toEqual({
       ok: false,

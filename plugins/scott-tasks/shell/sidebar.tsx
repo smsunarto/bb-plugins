@@ -120,21 +120,27 @@ function PendingSidebarRow() {
 
 /**
  * The agent presets, or on a first visit, before they load, the section's heading and New
- * preset row with one row's place for the presets: the section is there when projects draw.
+ * preset row with a row's place for each preset the sidebar summary counted: the section is
+ * there, at its final height, when projects draw.
  */
 function PresetsSection({
   presets,
   onOpen,
 }: {
-  presets: Preset[] | "pending";
+  presets: Preset[] | { pending: number };
   onOpen: (editing: Preset | null) => void;
 }) {
-  if (presets === "pending") {
+  if (!Array.isArray(presets)) {
     return (
       <>
         <SectionHeader label="Agent presets" />
         <div className="flex flex-col">
-          <PendingSidebarRow />
+          {Array.from({ length: presets.pending }, (_, index) => (
+            <PendingSidebarRow key={`preset-${index + 1}-of-${presets.pending}`} />
+          ))}
+          {presets.pending === 0 ? (
+            <EmptyState className="mx-2 my-1" message="No presets yet." />
+          ) : null}
           <NewPresetRow onOpen={onOpen} />
         </div>
       </>
@@ -182,10 +188,13 @@ interface TasksSidebarProps {
   route: TasksRoute;
   folders: Folder[] | undefined;
   projects: Project[] | undefined;
-  summaries: SidebarProjectSummary[] | undefined;
+  summaries: readonly SidebarProjectSummary[] | undefined;
   presets: Preset[] | undefined;
-  /** Presets have not loaded yet, as on a first visit with no last-known list. */
-  presetsPending?: boolean;
+  /**
+   * How many presets the sidebar summary counted while the presets themselves have not loaded,
+   * as on a first visit with no last-known list; null once they have.
+   */
+  presetsPendingCount?: number | null;
   activeTasks: Task[] | undefined;
   isLoading: boolean;
   onNavigate: (route: TasksRoute) => void;
@@ -316,7 +325,7 @@ export function TasksSidebar({
   projects,
   summaries,
   presets,
-  presetsPending = false,
+  presetsPendingCount = null,
   activeTasks,
   isLoading,
   onNavigate,
@@ -361,9 +370,9 @@ export function TasksSidebar({
               onNavigate={onNavigate}
               onNewProject={onNewProject}
             />
-            {presets || presetsPending ? (
+            {presets || presetsPendingCount !== null ? (
               <PresetsSection
-                presets={presets ?? "pending"}
+                presets={presets ?? { pending: presetsPendingCount ?? 0 }}
                 onOpen={(editing) => setPresetDialog({ key: Date.now(), editing })}
               />
             ) : null}

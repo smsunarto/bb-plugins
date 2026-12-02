@@ -1026,7 +1026,10 @@ function threadPresetAndSummaryHandlers(
       return { openTaskCount: store.tasks.openTaskCount() };
     },
     sidebarSummary() {
-      return { projects: store.tasks.sidebarSummary() };
+      return {
+        projects: store.tasks.sidebarSummary(),
+        presetCount: store.tasks.listPresets().length,
+      };
     },
   };
 }
