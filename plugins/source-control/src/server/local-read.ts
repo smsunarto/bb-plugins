@@ -144,7 +144,7 @@ export function createLocalReads(deps: {
 
   /**
    * Read one checkout for every thread on it, unless its host is known to be
-   * away; whether the read moved anything, and so told the checkout's readers.
+   * away. A read that moves anything tells the checkout's readers.
    * A `retry` joins no read already running, here or on the host, so it asks
    * the checkout afresh; Retries pressed while it runs join it.
    */
@@ -170,7 +170,7 @@ export function createLocalReads(deps: {
               ),
             ).pipe(Effect.result)
           : null;
-        if ((landed.get(id) ?? 0) > order) return false;
+        if ((landed.get(id) ?? 0) > order) return;
         landed.set(id, order);
         const previous = store.local(hostId, path);
         if (answer === null) {
@@ -189,16 +189,14 @@ export function createLocalReads(deps: {
             ? "This thread's checkout is not a git repository."
             : "This thread's checkout has no branch checked out.";
           announce(placements.clear(threads, reason));
-          const moved = see(id, notGit ? "not-git" : "detached");
-          if (moved) deps.checkoutRead?.(hostId, path);
-          return moved;
+          if (see(id, notGit ? "not-git" : "detached")) deps.checkoutRead?.(hostId, path);
+          return;
         }
         trackSlow(id, next.problem, retry);
         const foundMoved = see(id, found);
         const changed = store.setLocal(hostId, path, next);
         if (changed) announce(threads);
         if (changed || foundMoved) deps.checkoutRead?.(hostId, path);
-        return changed || foundMoved;
       }),
     );
   };
@@ -259,7 +257,7 @@ export function createLocalReads(deps: {
     due,
     /** A background read: the checkout's read, unless it is slow and backing off. */
     readWhenDue: (placement: Placement) =>
-      Effect.suspend(() => (due(placement) ? readCheckout(placement) : Effect.succeed(false))),
+      Effect.suspend(() => (due(placement) ? readCheckout(placement) : Effect.void)),
     callHost,
     /** What this lifetime's last read of the checkout found; null before its first read. */
     seen: (placement: Placement): CheckoutSeen | null => seen.get(checkoutId(placement)) ?? null,

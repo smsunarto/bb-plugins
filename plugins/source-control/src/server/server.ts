@@ -50,6 +50,7 @@ import { createCheckoutReads, type CheckoutReads } from "./checkout-reads.ts";
 import { createPlacements } from "./placement.ts";
 import { fromAnotherSite, imageResponse } from "./pr-images.ts";
 import { PR_IMAGE_PATH } from "../core/pr-images.ts";
+import { localMatch } from "./review-change.ts";
 
 export type SourceControlDeps = {
   serverExec: Exec;
@@ -627,9 +628,7 @@ export function createSourceControl(deps: SourceControlDeps) {
         : { workspaceDeadlineMs: deps.workspaceDeadlineMs }),
       // Bound below: the guides are built from these Changes.
       // A first run only: the server never retries a guide on its own.
-      pathReviewsMoved: (keys) => {
-        for (const key of keys) guides.open(key, { firstOnly: true });
-      },
+      pathReviewsMoved: (keys, checkout) => guides.checkoutRead(keys, checkout),
       // A branch a background recheck changed reaches the thread's watchers.
       branches: createThreadBranches(bb, (threadId) =>
         runtime.fork(changes.branchMayHaveChanged(threadId)),
@@ -664,6 +663,7 @@ export function createSourceControl(deps: SourceControlDeps) {
       model: guideSettings(bb),
       worktreeHost,
       runsAt: changes.paths.runsAt,
+      checkoutOf: (key) => localMatch(store, key)?.placement ?? null,
     });
     // Once active: waiting runs start, and running ones a restart left are asked about.
     bb.background.service("guides", {

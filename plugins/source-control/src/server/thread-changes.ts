@@ -36,7 +36,7 @@ import { createForgePublisher, createForgeReads } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import { HOST_DEADLINE_MS, WORKSPACE_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
 import { createLocalReads, type LocalReads, type ThreadBranchLookup } from "./local-read.ts";
-import { createPlacements, type ThreadMove } from "./placement.ts";
+import { checkoutId, createPlacements, type ThreadMove } from "./placement.ts";
 import { createRemembered } from "./remembered.ts";
 import { rowsOf } from "./review-sources.ts";
 import { createReview } from "./review.ts";
@@ -69,7 +69,10 @@ export type ThreadChangesDeps = {
   /** Where a new worktree goes when no checkout has the Change. */
   worktreeHost: WorktreeHost;
   /** A read of the checkout of these open path reviews, or a thread arriving there. */
-  pathReviewsMoved?: (keys: readonly ChangeKey[]) => void;
+  pathReviewsMoved?: (
+    keys: readonly ChangeKey[],
+    checkout: { hostId: string; path: string },
+  ) => void;
 };
 
 /**
@@ -138,8 +141,11 @@ function tellThreadsMoved(readers: {
   /** The trays offering the threads that work at the checkout. */
   trayTags: (hostId: string, path: string) => string[];
   /** The host's path Changes, but the checkout's own, which `listingMoved` tells. */
-  hostPathTags: (hostId: string, except: string | null) => string[];
-  /** Reads the checkout, then tells its readers unless the read did; false when nothing waits on it. */
+  hostPathTags: (hostId: string, except: string) => string[];
+  /**
+   * Reads the checkout, then tells its readers unless something told them
+   * meanwhile; false when nothing waits on it.
+   */
   readThenTell: (placement: Placement) => boolean;
 }) {
   return ({ threadId, placement, arrived, listing, hostListing }: ThreadMove) => {
@@ -147,7 +153,8 @@ function tellThreadsMoved(readers: {
     readers.invalidate([
       ...readers.trayTags(hostId, path),
       ...(listing ? [PAGE_SOURCES_TAG, hostTag(hostId)] : []),
-      ...(hostListing ? readers.hostPathTags(hostId, listing ? path : null) : []),
+      // `hostListing` implies `listing`, so the checkout's own path Changes hear from `listingMoved`.
+      ...(hostListing ? readers.hostPathTags(hostId, path) : []),
     ]);
     readers.checkoutWork.threadMoved(threadId);
     if (!listing) return;
@@ -178,21 +185,31 @@ function bindCheckoutNews(deps: {
   invalidate: (tags: readonly string[]) => void;
   fork: (work: Effect.Effect<void>) => void;
   /** The path reviews open on a checkout that was read or a thread arrived at. */
-  pathReviewsMoved: ((keys: readonly ChangeKey[]) => void) | undefined;
+  pathReviewsMoved: ThreadChangesDeps["pathReviewsMoved"];
   checkoutRead: ReturnType<typeof relay<[hostId: string, path: string]>>;
   threadsMoved: ReturnType<typeof relay<[move: ThreadMove]>>;
 }) {
   const { store, paths, review, checkoutWork } = deps;
+  /**
+   * The arrivals whose read of the checkout has not ended share one token,
+   * by `checkoutId`. Any tell of the checkout's readers meanwhile (a
+   * departure, a read that moved it, another arrival's read ending) drops
+   * it, so each read's end tells only if its arrival's token still stands.
+   */
+  const arriving = new Map<string, symbol>();
+  const told = (hostId: string, path: string) => arriving.delete(checkoutId({ hostId, path }));
   // A path review a thread works in now starts the listed Change's guide, if it has none.
   const openPathReviews = (hostId: string, path: string) => {
     const open = paths.openAt(hostId, path);
-    if (open.length > 0) deps.pathReviewsMoved?.(open);
+    if (open.length > 0) deps.pathReviewsMoved?.(open, { hostId, path });
   };
   const listingMoved = (hostId: string, path: string) => {
+    told(hostId, path);
     review.listingMoved(hostId, path);
     checkoutWork.checkoutRead(hostId, path);
   };
   deps.checkoutRead.bind((hostId, path) => {
+    told(hostId, path);
     review.checkoutRead(hostId, path);
     checkoutWork.checkoutRead(hostId, path);
     openPathReviews(hostId, path);
@@ -215,12 +232,15 @@ function bindCheckoutNews(deps: {
       readThenTell: (placement) => {
         const { hostId, path } = placement;
         if (paths.openAt(hostId, path).length === 0) return false;
+        const id = checkoutId(placement);
+        const mine = arriving.get(id) ?? Symbol(id);
+        arriving.set(id, mine);
         deps.fork(
           deps.local.readCheckout(placement).pipe(
-            // A read that moved anything told every reader already.
-            Effect.andThen((told) =>
+            Effect.andThen(
               Effect.sync(() => {
-                if (told) return;
+                // Answered already when a tell came meanwhile: a departure, or a read that moved it.
+                if (arriving.get(id) !== mine) return;
                 listingMoved(hostId, path);
                 openPathReviews(hostId, path);
               }),
@@ -512,7 +532,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       const where = store.placement(threadId);
       if (where === null) return;
       announce(placements.clear([threadId], "This thread was deleted."));
-      // Its cards say so, though it worked in no checkout to leave: leaving one tells them.
+      // Its cards say so, though it worked in no checkout to leave: leaving one found them.
       if (where.state !== "checkout") checkoutWork.threadMoved(threadId);
     },
     branchChange: branchChange.bind(null, store),

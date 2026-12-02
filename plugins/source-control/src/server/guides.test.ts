@@ -122,6 +122,7 @@ describe("runs on their own", () => {
       model: async () => ({}),
       worktreeHost: {} as never,
       runsAt: () => ({ kind: "here" }),
+      checkoutOf: () => null,
     });
     return { store, guides, harness };
   }

@@ -111,10 +111,11 @@ export function createReview(deps: {
     pullRequest: (key) => deps.store.forge(key).read?.value ?? null,
     now: deps.now,
   });
-  const refresh = (key: ChangeKey) =>
+  const refresh = (key: ChangeKey, { checkout = true }: { checkout?: boolean } = {}) =>
     Effect.all(
       [
         Effect.suspend(() => {
+          if (!checkout) return Effect.void;
           const placement = localMatch(deps.store, key)?.placement;
           return placement ? deps.local.readCheckout(placement) : deps.paths.refresh(key);
         }),
@@ -164,7 +165,9 @@ export function createReview(deps: {
     forgeDue: change.forgeDue,
     /**
      * Read the Change's checkout and pull request now, so a run starts at the
-     * head they have rather than the last one stored. Failures keep the stored read.
+     * head they have rather than the last one stored; with `checkout: false`,
+     * as for a run claimed right after its checkout's read, only the pull
+     * request. Failures keep the stored read.
      */
     refresh,
     /**
