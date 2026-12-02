@@ -55,3 +55,26 @@ test("a rename of another branch leaves the thread's own alone", async () => {
   await branches.renamed("thread-a", place, "scott/other", "scott/else");
   expect(await branches.branchOf("thread-a", place)).toBe("scott/one");
 });
+
+test("a thread with no branch of its own takes its subthread's, read with one bounded thread list", async () => {
+  const bb = fakeBb();
+  const events = bb.sdk.threads.events.list;
+  const listed: unknown[] = [];
+  bb.sdk.threads.events.list = async (input: {
+    order: string;
+    afterSeq?: string;
+    threadId?: string;
+  }) => (input.threadId === "child" ? events(input) : []);
+  Object.assign(bb.sdk.threads, {
+    experimental_listDescendants: async () => ({
+      threads: [{ threadId: "parent", descendantIds: ["child"] }],
+    }),
+    list: async (input: unknown) => {
+      listed.push(input);
+      return [{ id: "child", environmentId: "env-a" }];
+    },
+  });
+  const branches = createThreadBranches(bb as never, () => undefined);
+  expect(await branches.branchOf("parent", place)).toBe("scott/one");
+  expect(listed).toEqual([{ threadIds: ["child"], includeHidden: true, limit: 1 }]);
+});

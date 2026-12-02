@@ -244,7 +244,9 @@ export function createThreadBranches(
     const ids = (entry?.descendantIds ?? []).slice(0, 200);
     if (ids.length === 0) return { branch: null, more: mineMore };
     // A subthread in another checkout works on another repository's branch.
-    const sameCheckout = (await bb.sdk.threads.list({ threadIds: ids, includeHidden: true }))
+    const sameCheckout = (
+      await bb.sdk.threads.list({ threadIds: ids, includeHidden: true, limit: ids.length })
+    )
       .filter((thread) => thread.environmentId === place.environmentId)
       .map((thread) => thread.id);
     const reads = (
