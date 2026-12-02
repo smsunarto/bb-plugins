@@ -46,6 +46,12 @@ function settleBb(sdk: Sdk): SettleBb {
     },
     // Every link bb's archive follows from the thread, hidden and archived
     // threads included: its cascade, its children and threads sourced from it.
+    //
+    // Known gap: a hidden thread linked only by `lifecycleOwnerThreadId`
+    // (Workflows' workers) shows in none of these reads, and bb's archive
+    // takes it along. bb's own Archive has the same blind spot: it plans from
+    // the same visible-only cascade, so it archives such a thread without
+    // asking too. Undo restores every id bb reports archived, as bb's does.
     isPlain: async (threadId) => {
       try {
         const [cascade, descendants, sourced] = await Promise.all([
