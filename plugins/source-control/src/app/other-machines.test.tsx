@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from "vitest";
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ExperimentalPanelController } from "@get-bb/plugin-sdk/app";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { changeKeySchema } from "../core/ids.ts";
@@ -38,6 +38,7 @@ function render(
   hostChanges: (keys: string[]) => unknown,
   checkoutChat?: (input: unknown) => unknown,
   panel?: Partial<ExperimentalPanelController>,
+  retryHost?: (input: unknown) => unknown,
 ) {
   const calls: string[][] = [];
   const slot = renderSlot(
@@ -63,6 +64,7 @@ function render(
           ],
         }),
         ...(checkoutChat ? { checkoutChat } : {}),
+        ...(retryHost ? { retryHost } : {}),
         hostChanges: ({ keys }: { keys: string[] }) => {
           calls.push(keys);
           // No checkout in trouble unless the test says so.
@@ -174,6 +176,55 @@ test("a slow checkout's problem stays on it: other repositories on the host read
   await waitFor(() => expect(others[0]!.textContent).toContain("other"));
   expect(others[0]!.textContent).not.toContain("took longer");
   expect(others[0]!.textContent).not.toContain("not answering");
+});
+
+test("a host in trouble has a Retry that reads it again and says so until the read ends", async () => {
+  const slow = {
+    path: "/home/scott/api",
+    problem: { kind: "host-slow", host: "build-linux", path: "/home/scott/api", seconds: 30 },
+    at: 1_000_000 - 180_000,
+  };
+  const asked: unknown[] = [];
+  let finish = () => {};
+  const { slot, calls } = render(
+    (keys) =>
+      Object.fromEntries(
+        keys.map((key) => [
+          key,
+          key === "host-b"
+            ? {
+                read: { rows: [row("other")], at: 1_000_000 - 180_000 },
+                problem: null,
+                checkouts: [slow],
+              }
+            : { read: { rows: [], at: 1_000_000 }, problem: null },
+        ]),
+      ),
+    undefined,
+    undefined,
+    (input) => {
+      asked.push(input);
+      return new Promise((resolve) => {
+        finish = () => resolve({ ok: true });
+      });
+    },
+  );
+  await act(async () => slot.getByRole("button", { name: "Other machines" }).click());
+  const hosts = await slot.findAllByTestId("sc-other-host");
+  const retry = await within(hosts[0]!).findByRole("button", { name: "Retry build-linux" });
+  // A host with nothing wrong has none.
+  expect(within(hosts[1]!).queryByRole("button", { name: /^Retry/ })).toBeNull();
+  const before = calls.length;
+  fireEvent.click(retry);
+  await waitFor(() => expect(asked).toEqual([{ hostId: "host-b" }]));
+  const busy = await within(hosts[0]!).findByRole("button", { name: "Retrying…" });
+  expect(busy.hasAttribute("disabled")).toBe(true);
+  expect(busy.getAttribute("aria-busy")).toBe("true");
+  // The word stays in place under the spinner, so the button keeps its width.
+  expect(busy.textContent).toBe("Retry");
+  finish();
+  await within(hosts[0]!).findByRole("button", { name: "Retry build-linux" });
+  await waitFor(() => expect(calls.slice(before).flat()).toContain("host-b"));
 });
 
 test("a host none of whose checkouts has read says why, not just its name", async () => {
