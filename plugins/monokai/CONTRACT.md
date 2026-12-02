@@ -214,21 +214,40 @@ Syntax rules may never borrow these for non-feedback meaning:
   picker behavior. Folder icons outside this trigger, other provider glyphs,
   loading indicators and the dropdown chevron retain their artwork.
 
+### Elevation and accessibility
+
+- Floating surfaces rise through one soft shadow ramp on bb's own tokens, each
+  a tight 30% black contact shadow plus a wide key shadow that deepens with
+  size: menus and selects (`--shadow-md`) < popovers
+  (`--bb-monokai-shadow-popover`) < toasts and the notification center
+  (`--shadow-lg`) < desktop dialogs, bb's and the plugin kit's, and the
+  command palette (`--shadow-xl`) < open sheets (`--shadow-2xl`).
+  `--shadow-sm` and below stay bb's for chips and buttons. Desktop dialogs that
+  paint the page ground take the popover fill, like menus.
+- The command palette opens and closes without animation; it is a keyboard
+  toggle used many times a day.
+- Under reduced motion, menus, popovers, and dialogs fade without zooming or
+  sliding. Under reduced transparency, the header scrim and floating pills are
+  solid, and modal and drawer scrims are opaque frame ground with no blur.
+  A closing scrim never blocks the next click. Under more contrast, every hairline is
+  a full pixel of the 55% readback ink and focus rings use full ink.
+
 ### Notifications
 
 - The in-app notification center follows the Monokai surface contract at every
   width: standard seams, ladder-based focus and hover fills, muted controls,
   and the UI font. On desktop its popover is rounded to 16 px with the standard
-  border and layered shadow. On compact layouts it opens in the shared drawer.
-- Compact drawers use shadcn's Maia Drawer: a blurred 80% black scrim and a
+  border and the toast elevation tier. On compact layouts it opens in the shared drawer.
+- Compact drawers use shadcn's Maia Drawer with bb's own 40% black scrim (no
+  blur), so the page recedes rather than going black, and a
   popover card floating 8 px from the sides and bottom (or above the
   home-indicator inset, so the screen's rounded corners never clip it), with the standard
   border on every side, shadcn's 4xl radius, and a 100 x 6 px muted grabber
   6 px below the card's top. This covers bb's persistent drawer and the vaul
-  drawers plugins vendor. bb keeps drawer state, drag, motion, height, and
-  safe-area padding.
+  drawers plugins vendor. The open card takes the sheet elevation tier. bb
+  keeps drawer state, drag, motion, height, and safe-area padding.
 - Transient toasts use a compact shadcn-style card on mobile and desktop,
-  with the shared Card and Button radii, standard border and shadow, muted description, filled
+  with the shared Card and Button radii, standard border, the toast elevation tier, muted description, filled
   actions, and inline dismissal. Under a coarse pointer the actions and dismissal
   keep their compact look with a 44 px hit area. Desktop placement is top-centered over the
   focused conversation; compact layouts keep bb's native placement and stacking.

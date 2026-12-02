@@ -48,9 +48,14 @@ const TARGET = "data-monokai-tab-glide-target";
 const HOST = "data-monokai-tab-glide-host";
 const STYLE = "data-monokai-tab-glide-style";
 
-/** On-screen movement, fired tens of times a day: fast, strong ease-in-out. */
+/**
+ * A response to a tap, fired tens of times a day: fast, strong ease-out. It
+ * leaves at full speed on the tap's frame, as a critically damped spring would,
+ * and a retarget mid-flight sets off fast instead of stalling at rest. An
+ * ease-in-out started slow and read as lag after the tap.
+ */
 const DURATION_MS = 200;
-const EASING = "cubic-bezier(0.77, 0, 0.175, 1)";
+const EASING = "cubic-bezier(0.23, 1, 0.32, 1)";
 /** Clears a flight whose `finished` never settles, as when bb removes the pager. */
 const FALLBACK_MS = DURATION_MS + 120;
 /** A switch this soon after a pointer event in its pager came from that pointer. */

@@ -69,6 +69,9 @@ const palette = {
     ink: "#ebebec", // Capy --fg
     secondary: "#99999a", // Capy --muted-foreground-1
     halftone: "#566a9e", // Capy --shader-ink: the New thread dither
+    // Elevation falls in black: a shadow in any ground of this ramp would read
+    // lighter than the panel it lands on.
+    shadow: "#000000",
   },
 } as const satisfies Record<string, unknown>;
 
@@ -103,6 +106,13 @@ export const roleValues = {
   "shell.halftone": palette.shell.halftone,
   "shell.halftone40": withAlpha(palette.shell.halftone, 0x66),
   "shell.halftone70": withAlpha(palette.shell.halftone, 0xb3),
+  // Floating surfaces cast a tight 30% contact shadow plus a wide, soft key
+  // shadow that deepens with the surface's size.
+  "shadow.contact": withAlpha(palette.shell.shadow, 0x4d),
+  "shadow.key40": withAlpha(palette.shell.shadow, 0x66),
+  "shadow.key45": withAlpha(palette.shell.shadow, 0x73),
+  "shadow.key50": withAlpha(palette.shell.shadow, 0x80),
+  "shadow.key55": withAlpha(palette.shell.shadow, 0x8c),
   "solid.recessed": flatten(layers.subtle, palette.shell.panel),
   "solid.raised": flatten(layers.control, palette.shell.panel),
   // The composer's edge: 18% ink flattened on the page, drawn 0.5px wide. Every
@@ -538,6 +548,17 @@ const darkTokenEntries: Record<string, string> = {
   "--surface-raised": roleValues["layer.control"],
   "--surface-raised-solid": roleValues["solid.raised"],
   "--surface-scrim": roleValues["shell.panelScrim"],
+  // bb's elevation ramp, rebuilt soft: menu < popover < toast < dialog and
+  // palette < sheet. Its own dark ramp is a hard 2px line plus a 4px blur at
+  // every tier, which reads as flat on this panel. --shadow-sm and below stay
+  // bb's: small chips and buttons use them.
+  "--shadow-md": `0 1px 2px ${roleValues["shadow.contact"]}, 0 4px 12px -2px ${roleValues["shadow.key40"]}`,
+  // Popovers sit one step above menus and below toasts. bb has no token
+  // between --shadow-md and --shadow-lg, so the theme names this one.
+  "--bb-monokai-shadow-popover": `0 1px 3px ${roleValues["shadow.contact"]}, 0 6px 18px -3px ${roleValues["shadow.key40"]}`,
+  "--shadow-lg": `0 1px 3px ${roleValues["shadow.contact"]}, 0 8px 24px -4px ${roleValues["shadow.key45"]}`,
+  "--shadow-xl": `0 2px 6px ${roleValues["shadow.contact"]}, 0 16px 40px -8px ${roleValues["shadow.key50"]}`,
+  "--shadow-2xl": `0 4px 12px ${roleValues["shadow.contact"]}, 0 24px 64px -12px ${roleValues["shadow.key55"]}`,
   "--agent-surface-background": roleValues["layer.control"],
   "--state-hover": roleValues["layer.hover"],
   "--state-active": roleValues["layer.active"],
