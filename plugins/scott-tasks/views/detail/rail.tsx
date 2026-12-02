@@ -58,8 +58,6 @@ interface TaskPropertiesProps {
   project: Project | undefined;
   projects: Project[] | undefined;
   labels: Label[] | undefined;
-  /** Whether `labels` is the server's answer, not the last-known snapshot. */
-  labelsFresh?: boolean;
   threads: TaskThread[];
   children?: React.ReactNode;
   onUpdate: (update: TaskPropertyUpdate) => void;
@@ -269,7 +267,6 @@ export function PropertiesRail({
   project,
   projects,
   labels,
-  labelsFresh = false,
   threads,
   presets,
   onUpdate,
@@ -283,7 +280,7 @@ export function PropertiesRail({
   className?: string;
 }) {
   // The rail lists a task's labels by name, as the labels list orders them.
-  const chips = taskLabels(task, labelLookup(labels, labelsFresh)).sort(byLabelName);
+  const chips = taskLabels(task, labelLookup(labels)).sort(byLabelName);
   const active = threads.filter(isActiveThread);
   const overdue = isTaskOverdue(task);
   const bbProjects = useQuery(bbProjectsQuery);

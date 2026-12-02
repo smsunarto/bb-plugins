@@ -20,7 +20,6 @@ import {
   useTasksLiveQuery,
   useTasksRpc,
 } from "../../shell/data.js";
-import { labelsAreFresh } from "../../shell/task-labels.js";
 import { attachmentsQuery, tasksKeys } from "../../shell/query.js";
 import { useTasksNavigation } from "../../shell/routes.js";
 import { TasksEditor } from "../../editor/tasks-editor.js";
@@ -257,7 +256,6 @@ function useTaskRelations(task: Task) {
     parentTask: parent.data ?? null,
     subtasks,
     labels,
-    labelsFresh: labelsAreFresh(allLabels),
     threads: threads.data ?? NO_THREADS,
   };
 }
@@ -340,7 +338,7 @@ function TaskDetail({ task }: { task: Task }) {
   const description = useDescriptionDraft(task, rpc);
   const projects = useProjects();
   const project = projects.data?.find((entry) => entry.id === task.projectId);
-  const { parentTask, subtasks, labels, labelsFresh, threads } = useTaskRelations(task);
+  const { parentTask, subtasks, labels, threads } = useTaskRelations(task);
   const attachments = useTaskAttachments(task.id);
   const { moveToProject, createSubtask } = useTaskWrites(task, description.flush);
   const presets = usePresets();
@@ -392,7 +390,6 @@ function TaskDetail({ task }: { task: Task }) {
           project={project}
           projects={projects.data}
           labels={labels}
-          labelsFresh={labelsFresh}
           threads={threads}
           presets={presets.data}
           onUpdate={updateTask}

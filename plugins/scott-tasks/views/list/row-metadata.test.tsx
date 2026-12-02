@@ -194,9 +194,11 @@ describe("list-row metadata rail", () => {
     expect(row.textContent).toContain("bug");
     expect(slot.container.querySelector("[data-label-chips-pending]")).toBeNull();
 
-    // The server's list, once it answers, names the chip: a rename shows without a task read.
-    answerLabels({ labels: [{ ...bug, name: "defect" }] });
-    await waitFor(() => expect(row.textContent).toContain("defect"));
+    // A list read older than the task does not rename its chip (BBP-246 round 3).
+    answerLabels({ labels: [{ ...bug, name: "older name" }] });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(row.textContent).toContain("bug");
+    expect(row.textContent).not.toContain("older name");
     expect(row.isConnected).toBe(true);
   });
 

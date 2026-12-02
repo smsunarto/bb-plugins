@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Label } from "../shared/contract.js";
-import { labelLookup, labelsAreFresh, taskLabels } from "./task-labels.js";
+import { labelLookup, taskLabels } from "./task-labels.js";
 
 const PROJECT = "01HZZZZZZZZZZZZZZZZZZZZZP1";
 const BUG = "01HZZZZZZZZZZZZZZZZZZZZZL1";
@@ -16,28 +16,26 @@ const task = {
 };
 
 describe("a task's chip labels", () => {
-  it("draws from the names the task brought while the list is only a snapshot", () => {
-    const snapshot = labelLookup([listed(BUG, "old name"), listed(UI, "ui")], false);
-    // The task's own name wins over the older snapshot; a label it lacks comes from the list.
-    expect(taskLabels(task, snapshot).map(({ name }) => name)).toEqual(["bug", "ui"]);
+  // BBP-246 review: a labels list read before another client renamed or created a label is
+  // older than the task that carries the new name; the task's own names win.
+  it("draws the names the task brought over an older list", () => {
+    const older = labelLookup([listed(BUG, "old name"), listed(UI, "ui")]);
+    expect(taskLabels(task, older).map(({ name }) => name)).toEqual(["bug", "ui"]);
   });
 
-  it("takes the server's list once it has answered, so a rename or delete shows at once", () => {
-    const fresh = labelLookup([listed(BUG, "defect"), listed(UI, "ui")], true);
-    expect(taskLabels(task, fresh).map(({ name }) => name)).toEqual(["defect", "ui"]);
-    const deleted = labelLookup([listed(UI, "ui")], true);
-    expect(taskLabels(task, deleted).map(({ name }) => name)).toEqual(["ui"]);
+  it("draws a label the task carries that the list does not know yet", () => {
+    const beforeCreate = labelLookup([listed(UI, "ui")]);
+    expect(taskLabels(task, beforeCreate).map(({ name }) => name)).toEqual(["bug", "ui"]);
   });
 
-  it("draws the task's names with no list at all, and skips a label neither knows", () => {
-    expect(taskLabels(task, labelLookup(undefined, false)).map(({ name }) => name)).toEqual([
-      "bug",
+  it("takes a label the task does not carry yet, as after a local edit, from the list", () => {
+    const lookup = labelLookup([listed(UI, "ui")]);
+    expect(taskLabels({ labelIds: [UI], labels: [] }, lookup).map(({ name }) => name)).toEqual([
+      "ui",
     ]);
   });
 
-  it("calls a list fresh only once the server has answered it", () => {
-    expect(labelsAreFresh({ data: undefined, dataUpdatedAt: 0 })).toBe(false);
-    expect(labelsAreFresh({ data: [], dataUpdatedAt: 0 })).toBe(false);
-    expect(labelsAreFresh({ data: [], dataUpdatedAt: 1 })).toBe(true);
+  it("draws the task's names with no list at all, and skips a label neither knows", () => {
+    expect(taskLabels(task, labelLookup(undefined)).map(({ name }) => name)).toEqual(["bug"]);
   });
 });

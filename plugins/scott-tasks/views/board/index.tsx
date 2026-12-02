@@ -19,12 +19,7 @@ import {
   type TaskStatus,
   type TaskThread,
 } from "../../shared/contract.js";
-import {
-  labelLookup,
-  labelsAreFresh,
-  taskLabels,
-  type LabelLookup,
-} from "../../shell/task-labels.js";
+import { labelLookup, taskLabels, type LabelLookup } from "../../shell/task-labels.js";
 import { errorMessage } from "../../shared/errors.js";
 import {
   attachmentCountsCollection,
@@ -257,14 +252,9 @@ function useBoardData(projectId: string) {
     tasks.sort(byManualOrder);
     return { columns: groupColumns(tasks), attachmentCounts, progress };
   }, [board.isReady, board.data]);
-  const labelsFresh = labelsAreFresh(labels);
   const labelsById = useMemo(
-    () =>
-      labelLookup(
-        labels.data?.filter((label) => label.projectId === projectId),
-        labelsFresh,
-      ),
-    [labels.data, projectId, labelsFresh],
+    () => labelLookup(labels.data?.filter((label) => label.projectId === projectId)),
+    [labels.data, projectId],
   );
   return { data, activeThreads, labelsById, isError: board.isError, retry: board.retry };
 }

@@ -63,7 +63,7 @@ import { KeyColumnScope, TaskRow } from "./row.js";
 import { rowWindows, useRowWindowViewport } from "./row-window.js";
 import { BulkSelectionBar, runBulkStatusUpdate } from "./bulk-status.js";
 import { readRow, useListKeyboardNavigation, type PendingFocus } from "./keyboard.js";
-import { labelLookup, labelsAreFresh, type LabelLookup } from "../../shell/task-labels.js";
+import { labelLookup, type LabelLookup } from "../../shell/task-labels.js";
 
 const NO_LABELS: readonly Label[] = [];
 const NO_TASKS: readonly Task[] = [];
@@ -469,8 +469,7 @@ function useListLabelsAndProjects(projectId: string | null, labelNames: readonly
         : selectedLabelIds(labelOptions, labelNames),
     [labelNames, labelOptions, labels],
   );
-  const labelsFresh = labelsAreFresh(allLabels);
-  const lookup = useMemo(() => labelLookup(labels, labelsFresh), [labels, labelsFresh]);
+  const lookup = useMemo(() => labelLookup(labels), [labels]);
   const labelsByProject = useMemo(() => groupLabelsByProject(labels), [labels]);
   const projectList = projects.data ?? NO_PROJECTS;
   const projectsById = useMemo(
