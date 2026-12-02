@@ -63,7 +63,7 @@ function rows(
   shelf = "nextAction",
   captainIds?: ReadonlySet<string>,
 ) {
-  const tree = buildInboxTree(threads, () => "active", "", { captainIds }).filter(
+  const tree = buildInboxTree(threads, () => "active", { captainIds }).filter(
     (node) => node.shelf === shelf,
   );
   return visibleInboxRows(tree, new Set());

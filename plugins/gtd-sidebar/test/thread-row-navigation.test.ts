@@ -1984,7 +1984,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       act(() => rowButton(view.slot, "snoozed", "Wake now").blur());
     });
 
-    it("reveals a matching descendant through a collapsed family without changing collapse state", () => {
+    it("ignores the host's deprecated searchQuery and keeps families folded", () => {
       const view = mount(
         hostState([
           thread("root"),
@@ -1995,10 +1995,12 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       );
       fireEvent.click(rowButton(view.slot, "root", "Collapse children of root"));
       assert.deepEqual(rowIds(view.slot), ["root", "unrelated"]);
+      // bb 0.51 always passes "" (the quick palette owns thread search); a
+      // stray value must neither filter rows nor unfold a family.
       view.updateInbox({ searchQuery: "needle" });
-      assert.deepEqual(rowIds(view.slot), ["root", "child", "needle"]);
-      view.updateInbox({ searchQuery: "" });
       assert.deepEqual(rowIds(view.slot), ["root", "unrelated"]);
+      fireEvent.click(rowButton(view.slot, "root", "Expand children of root"));
+      assert.deepEqual(rowIds(view.slot), ["root", "child", "needle", "unrelated"]);
     });
 
     it("keeps a family with a working child in Waiting and settles through visible rows", () => {
