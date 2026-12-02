@@ -22,7 +22,7 @@ function fakeBb(options: { confirms?: boolean | null; plain?: boolean } = {}) {
     });
   const events: string[] = [];
   const native: string[] = [];
-  let archivedNow: boolean | null = false;
+  let archivedNow: boolean | null | ((id: string) => boolean | null) = false;
   const owner = new SettleOwner(
     {
       archiveConfirms: async () => (options.confirms === undefined ? false : options.confirms),
@@ -31,11 +31,13 @@ function fakeBb(options: { confirms?: boolean | null; plain?: boolean } = {}) {
       unarchive: async (id) => {
         await pending(`unarchive ${id}`);
       },
-      isArchived: async () => archivedNow,
+      isArchived: async (id) => (typeof archivedNow === "function" ? archivedNow(id) : archivedNow),
     },
     {
       archived: (id, ids) => events.push(`archived ${id} [${ids.join(",")}]`),
-      failed: (request, title) => events.push(`failed ${request} ${title}`),
+      failed: (title) => events.push(`failed archive ${title}`),
+      notRestored: (title, stayed) =>
+        events.push(`not restored ${title} thread=${stayed.thread} others=${stayed.others}`),
       notStarted: (title) => events.push(`not started ${title}`),
     },
     () => 7,
@@ -63,7 +65,7 @@ function fakeBb(options: { confirms?: boolean | null; plain?: boolean } = {}) {
     detach,
     flush,
     calls,
-    setArchivedNow: (value: boolean | null) => {
+    setArchivedNow: (value: boolean | null | ((id: string) => boolean | null)) => {
       archivedNow = value;
     },
     answer: (value?: unknown) => next((call) => call.resolve(value)),
@@ -135,6 +137,32 @@ describe("SettleOwner", () => {
     assert.equal(await bb.answer(), "unarchive helper");
   });
 
+  it("tries every thread an Undo restores, and names what stayed archived", async () => {
+    const bb = fakeBb();
+    bb.owner.settle(thread("a"), true);
+    await bb.answer(["second", "first", "a"]);
+    bb.owner.undo("a", ["second", "first", "a"], "a");
+    assert.equal(await bb.answer(), "unarchive a");
+    bb.setArchivedNow((id) => id === "first");
+    assert.equal(await bb.refuse(), "unarchive first");
+    // The failure does not stop the rest.
+    assert.equal(await bb.answer(), "unarchive second");
+    assert.deepEqual(bb.events.slice(1), ["not restored a thread=false others=1"]);
+    assert.equal(bb.owner.snapshot().get("a")?.draw, "active");
+  });
+
+  it("keeps the thread settled when its own restore fails and bb still has it archived", async () => {
+    const bb = fakeBb();
+    bb.owner.settle(thread("a"), true);
+    await bb.answer(["helper", "a"]);
+    bb.owner.undo("a", ["helper", "a"], "a");
+    bb.setArchivedNow(true);
+    assert.equal(await bb.refuse(), "unarchive a");
+    assert.equal(await bb.refuse(), "unarchive helper");
+    assert.deepEqual(bb.events.slice(1), ["not restored a thread=true others=1"]);
+    assert.equal(bb.owner.snapshot().get("a")?.draw, "archived");
+  });
+
   it("offers no Undo when another client archived the thread first", async () => {
     const bb = fakeBb();
     bb.owner.settle(thread("a"), true);
@@ -168,6 +196,26 @@ describe("SettleOwner", () => {
     await bb.refuse();
     assert.equal(bb.owner.snapshot().has("a"), false);
     assert.deepEqual(bb.events, ["failed archive a"]);
+  });
+
+  it("asks bb when its list sends a newer entry that disagrees with bb's answer", async () => {
+    const bb = fakeBb();
+    const a = thread("a");
+    bb.listed.set("a", a);
+    bb.owner.settle(a, true);
+    await bb.answer();
+    // A rename that landed before the archive: still active in the list.
+    bb.listed.set("a", { ...a, displayTitle: "Renamed" });
+    bb.setArchivedNow(true);
+    bb.owner.prune((id) => bb.listed.get(id));
+    await bb.flush();
+    assert.equal(bb.owner.snapshot().get("a")?.draw, "archived");
+    // Another client restored it: bb says active, and the row draws the list.
+    bb.listed.set("a", { ...a, displayTitle: "Restored" });
+    bb.setArchivedNow(false);
+    bb.owner.prune((id) => bb.listed.get(id));
+    await bb.flush();
+    assert.equal(bb.owner.snapshot().has("a"), false);
   });
 
   it("ends a settle once bb's list sends a newer entry for the thread", async () => {

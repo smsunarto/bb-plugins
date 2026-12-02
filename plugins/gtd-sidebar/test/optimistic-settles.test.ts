@@ -137,6 +137,7 @@ describe("archiveAsksFirst", () => {
 
 describe("bbSaysPlain", () => {
   const plain = {
+    thread: { parentThreadId: null, lifecycleOwnerThreadId: null },
     cascade: [{ threadId: "a", cascadeThreadIds: [] }],
     descendants: [{ threadId: "a", descendantIds: [] }],
     sourced: [],
@@ -154,6 +155,13 @@ describe("bbSaysPlain", () => {
       false,
     );
     assert.equal(bbSaysPlain("a", { ...plain, sourced: [{ id: "review" }] }), false);
+  });
+
+  it("is not plain when bb has given the thread a parent or lifecycle owner", () => {
+    const moved = { parentThreadId: "p", lifecycleOwnerThreadId: null };
+    assert.equal(bbSaysPlain("a", { ...plain, thread: moved }), false);
+    const owned = { parentThreadId: null, lifecycleOwnerThreadId: "o" };
+    assert.equal(bbSaysPlain("a", { ...plain, thread: owned }), false);
   });
 
   it("is not plain when bb leaves the thread out of an answer", () => {

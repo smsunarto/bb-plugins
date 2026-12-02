@@ -207,7 +207,12 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       get: async ({ threadId }: { threadId: string }) => {
         const entry = current().find((candidate) => candidate.id === threadId);
         if (entry === undefined) throw new Error("not found");
-        return { id: threadId, archivedAt: entry.isArchived ? (entry.archivedAt ?? 1) : null };
+        return {
+          id: threadId,
+          archivedAt: entry.isArchived ? (entry.archivedAt ?? 1) : null,
+          parentThreadId: entry.parentThreadId,
+          lifecycleOwnerThreadId: entry.lifecycleOwnerThreadId,
+        };
       },
     };
   }
@@ -3083,6 +3088,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     ) {
       const currentActions = actions();
       let threads = [...initial];
+      // What bb's server has archived: its list may not show it yet.
+      const serverArchived = new Set<string>();
       const requests = new Map<
         string,
         {
@@ -3096,13 +3103,19 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
             requests.set(threadId, { resolve, reject });
           }),
       );
-      const unarchive = mock(async (_args: { threadId: string }) => ({ ok: true as const }));
+      const unarchive = mock(async ({ threadId }: { threadId: string }) => {
+        serverArchived.delete(threadId);
+        return { ok: true as const };
+      });
       const host: HostState = {
         ...hostState(threads),
         unarchive,
         archiveRequest,
         confirmThreadArchive: false,
-        bbThreads: () => threads,
+        bbThreads: () =>
+          threads.map((entry) =>
+            serverArchived.has(entry.id) && !entry.isArchived ? settledThread(entry.id) : entry,
+          ),
         ...overrides,
         actions: currentActions,
       };
@@ -3119,6 +3132,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         requested: () => archiveRequest.mock.calls.map(([args]) => args.threadId),
         /** bb answers the request for `id`. */
         async answer(id: string, archivedThreadIds: string[] = [id]) {
+          for (const archivedId of archivedThreadIds) serverArchived.add(archivedId);
           await act(async () => requests.get(id)!.resolve({ ok: true, archivedThreadIds }));
         },
         async fail(id: string) {
@@ -3130,6 +3144,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           publish();
         },
         restore(id: string) {
+          serverArchived.delete(id);
           threads = [...threads.filter((entry) => entry.id !== id), thread(id)];
           publish();
         },
@@ -3453,6 +3468,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         await bb.answer("a");
         assert.equal(settledCount(bb.view.slot), 1);
         bb.restore("a");
+        // bb's list disagrees with bb's answer, so bb's archived state decides.
+        await act(async () => {});
         assert.deepEqual(rowIds(bb.view.slot).sort(), ["a", "b"]);
         assert.equal(settledCount(bb.view.slot), 0);
       });
@@ -3470,6 +3487,33 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         assert.equal(waits(slot, "a", "Settle"), false);
         await settleRow(slot, "a");
         assert.deepEqual(bb.requested(), ["a", "a"]);
+      });
+
+      it("keeps a row settled through a rename that lands before the archive answers", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        await settleRow(bb.view.slot, "a");
+        bb.view.update({
+          host: {
+            ...bb.host,
+            sidebar: {
+              ...bb.host.sidebar,
+              threads: [thread("a", { title: "Renamed" }), thread("b")],
+            },
+          },
+        });
+        assert.equal(settledCount(bb.view.slot), 1);
+        await bb.answer("a");
+        await act(async () => {});
+        assert.equal(settledCount(bb.view.slot), 1);
+      });
+
+      it("goes to bb's own Archive for a thread bb has moved under a parent since the list loaded", async () => {
+        const bb = fakeArchive([thread("a"), thread("p")], {
+          bbThreads: () => [thread("a", { parentThreadId: "p" }), thread("p")],
+        });
+        await settleRow(bb.view.slot, "a");
+        assert.deepEqual(bb.currentActions.archive.mock.calls, [["a"]]);
+        assert.deepEqual(bb.requested(), []);
       });
 
       it("restores every thread bb archived from the toast's Undo", async () => {

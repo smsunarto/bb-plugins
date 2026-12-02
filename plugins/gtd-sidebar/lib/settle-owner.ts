@@ -26,8 +26,13 @@ export interface SettleBb {
 export interface SettleNotices {
   /** This window's archive changed bb: Undo restores exactly `archivedIds`. */
   archived(threadId: string, archivedIds: readonly string[], title: string): void;
-  /** bb still has the thread where it was before the request. */
-  failed(request: "archive" | "unarchive", title: string, error: unknown): void;
+  /** bb still has the thread active after its archive failed. */
+  failed(title: string, error: unknown): void;
+  /**
+   * Some threads stayed archived after an un-settle or Undo: the thread
+   * itself (`thread`) and/or `others` archived with it.
+   */
+  notRestored(title: string, stayed: { thread: boolean; others: number }, error: unknown): void;
   /** The settle went to bb's Archive after every list unmounted, so it never started. */
   notStarted(title: string): void;
 }
@@ -102,24 +107,38 @@ export class SettleOwner {
   /** Un-settles a thread bb has archived. */
   unsettle(thread: PluginSidebarThread): void {
     if (this.isBusy(thread.id)) return;
-    void this.send(thread.id, "unarchive", thread.displayTitle, [thread.id]);
+    void this.restore(thread.id, thread.displayTitle, [thread.id]);
   }
 
   /** Undo of this window's archive: restores every thread it archived. */
   undo(threadId: string, archivedIds: readonly string[], title: string): void {
     if (this.isBusy(threadId)) return;
-    void this.send(threadId, "unarchive", title, archivedIds);
+    void this.restore(threadId, title, archivedIds);
   }
 
-  /** Ends the settles bb's list has sent a newer entry for. */
+  /**
+   * Ends the settles bb's list now agrees with. A newer entry that still
+   * disagrees with bb's answer may be news (another client's restore) or a
+   * change that landed before the archive (a rename): bb's archived state
+   * for the thread decides, and the row draws it.
+   */
   prune(listed: (threadId: string) => PluginSidebarThread | undefined): void {
-    const ended = [...this.entries.values()].filter(
-      (entry) => entry.phase === "answered" && listed(entry.threadId) !== entry.baseline,
-    );
-    if (ended.length === 0) return;
     const next = new Map(this.entries);
-    for (const entry of ended) next.delete(entry.threadId);
+    const recheck: string[] = [];
+    for (const entry of this.entries.values()) {
+      if (entry.phase !== "answered" || entry.rechecking === true) continue;
+      const current = listed(entry.threadId);
+      if (current === entry.baseline) continue;
+      if (current === undefined || current.isArchived === (entry.draw === "archived")) {
+        next.delete(entry.threadId);
+      } else {
+        next.set(entry.threadId, { ...entry, baseline: current, rechecking: true });
+        recheck.push(entry.threadId);
+      }
+    }
+    if (next.size === this.entries.size && recheck.length === 0) return;
     this.publish(next);
+    for (const threadId of recheck) void this.recheck(threadId);
   }
 
   private async check(thread: PluginSidebarThread): Promise<void> {
@@ -132,7 +151,7 @@ export class SettleOwner {
       this.runNative(thread);
       return;
     }
-    await this.send(thread.id, "archive", thread.displayTitle, [thread.id]);
+    await this.send(thread.id, thread.displayTitle);
   }
 
   private runNative(thread: PluginSidebarThread): void {
@@ -141,62 +160,113 @@ export class SettleOwner {
     else view.native(thread);
   }
 
-  private async send(
-    threadId: string,
-    request: "archive" | "unarchive",
-    title: string,
-    threadIds: readonly string[],
-  ): Promise<void> {
-    const draw: SettleState = request === "archive" ? "archived" : "active";
+  private async recheck(threadId: string): Promise<void> {
+    const archived = await this.bb.isArchived(threadId);
+    const entry = this.entries.get(threadId);
+    if (entry === undefined || entry.rechecking !== true) return;
+    // Unreadable, or bb agrees with its list: the row draws from the list.
+    if (archived === null || archived === entry.baseline?.isArchived) {
+      this.remove(threadId);
+      return;
+    }
+    this.write({ ...entry, draw: archived ? "archived" : "active", rechecking: false });
+  }
+
+  private async send(threadId: string, title: string): Promise<void> {
     this.write({
       threadId,
       phase: "sending",
-      draw,
+      draw: "archived",
       settledAt: this.entries.get(threadId)?.settledAt ?? this.now(),
       baseline: this.listed(threadId),
     });
-    let archivedIds: readonly string[] = [];
+    let archivedIds: readonly string[];
     try {
-      if (request === "archive") archivedIds = await this.bb.archive(threadId);
-      // bb's own Undo restores in reverse, children before their parent.
-      else for (const id of [...threadIds].reverse()) await this.bb.unarchive(id);
+      archivedIds = await this.bb.archive(threadId);
     } catch (error) {
-      await this.reread(threadId, request, title, error);
+      await this.reread(threadId, title, error);
       return;
     }
-    this.answer(threadId, draw);
+    this.answer(threadId, "archived");
     // Empty when another client archived it first: not this window's to undo.
     if (archivedIds.includes(threadId)) this.notices.archived(threadId, archivedIds, title);
   }
 
-  /** A failed or lost answer: draw what bb reports now, and say so when it is unchanged. */
-  private async reread(
+  /**
+   * Unarchives `threadIds` in bb's own Undo order, children before their
+   * parent, trying each even after one fails. Each failure is checked
+   * against bb, and one message names what stayed archived.
+   */
+  private async restore(
     threadId: string,
-    request: "archive" | "unarchive",
     title: string,
-    error: unknown,
+    threadIds: readonly string[],
   ): Promise<void> {
+    this.write({
+      threadId,
+      phase: "sending",
+      draw: "active",
+      settledAt: this.entries.get(threadId)?.settledAt ?? this.now(),
+      baseline: this.listed(threadId),
+    });
+    const failed: string[] = [];
+    let firstError: unknown;
+    for (const id of [...threadIds].reverse()) {
+      try {
+        await this.bb.unarchive(id);
+      } catch (error) {
+        failed.push(id);
+        firstError ??= error;
+      }
+    }
+    if (failed.length === 0) {
+      this.answer(threadId, "active");
+      return;
+    }
+    const states = await Promise.all(failed.map((id) => this.bb.isArchived(id)));
+    // Unreadable counts as still archived: the message must not claim more.
+    const stayed = failed.filter((_, index) => states[index] !== false);
+    const root = states[failed.indexOf(threadId)];
+    if (root === null) this.remove(threadId);
+    else if (root === true) this.drawReported(threadId, true);
+    else this.answer(threadId, "active");
+    if (stayed.length > 0) {
+      const thread = stayed.includes(threadId);
+      this.notices.notRestored(
+        title,
+        { thread, others: stayed.length - (thread ? 1 : 0) },
+        firstError,
+      );
+    }
+  }
+
+  /** A failed or lost answer: draw what bb reports now, and say so when it is unchanged. */
+  private async reread(threadId: string, title: string, error: unknown): Promise<void> {
     const archived = await this.bb.isArchived(threadId);
     if (archived === null) {
       this.remove(threadId);
-      this.notices.failed(request, title, error);
+      this.notices.failed(title, error);
       return;
     }
-    const entry = this.entries.get(threadId);
-    if (entry !== undefined) {
-      this.write({
-        ...entry,
-        phase: "answered",
-        draw: archived ? "archived" : "active",
-        baseline: this.listed(threadId),
-      });
-    }
-    if (archived !== (request === "archive")) this.notices.failed(request, title, error);
+    this.drawReported(threadId, archived);
+    if (!archived) this.notices.failed(title, error);
   }
 
   private answer(threadId: string, draw: SettleState): void {
     const entry = this.entries.get(threadId);
     if (entry !== undefined) this.write({ ...entry, phase: "answered", draw });
+  }
+
+  /** Draws what bb reported for the thread, held against bb's list as it is now. */
+  private drawReported(threadId: string, archived: boolean): void {
+    const entry = this.entries.get(threadId);
+    if (entry === undefined) return;
+    this.write({
+      ...entry,
+      phase: "answered",
+      draw: archived ? "archived" : "active",
+      baseline: this.listed(threadId),
+    });
   }
 
   private listed(threadId: string): PluginSidebarThread | undefined {

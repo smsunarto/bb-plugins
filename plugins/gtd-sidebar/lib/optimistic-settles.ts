@@ -66,18 +66,24 @@ export function isPlainThread(threads: readonly PluginSidebarThread[], threadId:
 }
 
 /**
- * Whether bb's own data says archiving `threadId` touches it alone: nothing
- * in its archive cascade, no child of any state or visibility, and no thread
- * sourced from it. Anything else, or an unreadable answer, is not plain.
+ * Whether bb's own data says archiving `threadId` touches it alone: no parent
+ * or lifecycle owner of its own (bb's word, which a stale list may predate),
+ * nothing in its archive cascade, no child of any state or visibility, and no
+ * thread sourced from it. Anything else, or an unreadable answer, is not plain.
  */
 export function bbSaysPlain(
   threadId: string,
   answers: {
+    /** The thread as bb has it now: a parent or lifecycle owner makes it family. */
+    thread: { parentThreadId: string | null; lifecycleOwnerThreadId: string | null };
     cascade: readonly { threadId: string; cascadeThreadIds: readonly string[] }[];
     descendants: readonly { threadId: string; descendantIds: readonly string[] }[];
     sourced: readonly { id: string }[];
   },
 ): boolean {
+  if (answers.thread.parentThreadId !== null || answers.thread.lifecycleOwnerThreadId !== null) {
+    return false;
+  }
   const cascade = answers.cascade.find((entry) => entry.threadId === threadId);
   const descendants = answers.descendants.find((entry) => entry.threadId === threadId);
   if (cascade === undefined || descendants === undefined) return false;
@@ -103,11 +109,14 @@ export interface SettleEntry {
   /** The click, standing in for bb's `archivedAt` until bb's own lands. */
   settledAt: number;
   /**
-   * bb's list entry for the thread when the request went out. bb keeps an
-   * entry's object until the thread changes, so another object is bb's newer
-   * word on the thread, and the row draws from bb again.
+   * bb's list entry for the thread when the request went out, or when bb was
+   * last asked. bb keeps an entry's object until the thread changes, so
+   * another object is news from bb's list, which bb's archived state then
+   * confirms (lib/settle-owner `prune`).
    */
   baseline: PluginSidebarThread | undefined;
+  /** bb's list sent an entry that disagrees with bb's answer; bb is being asked. */
+  rechecking?: boolean;
 }
 
 /** Whether the row still draws `entry` rather than bb's list entry `listed`. */

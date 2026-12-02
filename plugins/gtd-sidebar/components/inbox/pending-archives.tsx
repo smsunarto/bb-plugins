@@ -44,8 +44,10 @@ function settleBb(sdk: Sdk): SettleBb {
         return null;
       }
     },
-    // Every link bb's archive follows from the thread, hidden and archived
-    // threads included: its cascade, its children and threads sourced from it.
+    // The thread's own links as bb has them now (it may have been moved since
+    // the list loaded), and every link bb's archive follows from it, hidden
+    // and archived threads included: its cascade, its children and threads
+    // sourced from it.
     //
     // Known gap: a hidden thread linked only by `lifecycleOwnerThreadId`
     // (Workflows' workers) shows in none of these reads, and bb's archive
@@ -54,7 +56,8 @@ function settleBb(sdk: Sdk): SettleBb {
     // asking too. Undo restores every id bb reports archived, as bb's does.
     isPlain: async (threadId) => {
       try {
-        const [cascade, descendants, sourced] = await Promise.all([
+        const [thread, cascade, descendants, sourced] = await Promise.all([
+          sdk.threads.get({ threadId }),
           sdk.threads.experimental_listCascade({ threadIds: [threadId], action: "archive" }),
           sdk.threads.experimental_listDescendants({
             threadIds: [threadId],
@@ -64,6 +67,7 @@ function settleBb(sdk: Sdk): SettleBb {
           sdk.threads.list({ sourceThreadId: threadId, includeHidden: true, limit: 1 }),
         ]);
         return bbSaysPlain(threadId, {
+          thread,
           cascade: cascade.threads,
           descendants: descendants.threads,
           sourced,
@@ -87,6 +91,17 @@ function settleBb(sdk: Sdk): SettleBb {
   };
 }
 
+/** One line naming what an un-settle or Undo left archived. */
+export function notRestoredMessage(
+  title: string,
+  stayed: { thread: boolean; others: number },
+): string {
+  const others = stayed.others === 1 ? "1 thread" : `${stayed.others} threads`;
+  if (stayed.others === 0) return `Couldn’t restore “${title}”`;
+  if (!stayed.thread) return `Couldn’t restore ${others} archived with “${title}”`;
+  return `Couldn’t restore “${title}” or ${others} archived with it`;
+}
+
 // One owner per bb client: every mount in the window shares its settles.
 const owners = new WeakMap<Sdk, SettleOwner>();
 
@@ -100,11 +115,11 @@ function settleOwnerFor(sdk: Sdk): SettleOwner {
           action: { label: "Undo", onClick: () => created.undo(threadId, archivedIds, title) },
         });
       },
-      failed: (request, title, error) => {
-        toast.error(
-          request === "archive" ? `Couldn’t settle “${title}”` : `Couldn’t restore “${title}”`,
-          { description: errorMessage(error) },
-        );
+      failed: (title, error) => {
+        toast.error(`Couldn’t settle “${title}”`, { description: errorMessage(error) });
+      },
+      notRestored: (title, stayed, error) => {
+        toast.error(notRestoredMessage(title, stayed), { description: errorMessage(error) });
       },
       notStarted: (title) => {
         toast.error(`Couldn’t settle “${title}”`, {
