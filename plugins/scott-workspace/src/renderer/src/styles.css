@@ -345,9 +345,9 @@
     color: var(--text);
   }
 }
-/* A row's failed title save (RowTitle): Retry in the save-state red, after .btn so it wins. */
+/* A row's failed title save (TitleRetry): Retry in the save-state red, after .btn so it wins; beside the title, never truncated with it. */
 [data-bb-plugin="scott-workspace"] .ti-retry {
-  margin-left: calc(var(--spacing) * 2);
+  flex: none;
   background: none;
   color: var(--red);
 }

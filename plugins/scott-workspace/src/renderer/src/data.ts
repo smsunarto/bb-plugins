@@ -176,20 +176,23 @@ export function refresh(): Promise<void> {
 async function load(c: Client): Promise<void> {
   try {
     let snap: Snap | null = null;
-    let deleted: WorkspaceChanges["deleted"] = [];
+    let delta: WorkspaceChanges | null = null;
     if (confirmed) {
       const held = confirmed;
       const ch = await c.changes(held.revision);
       if (c !== client) return;
       // Another read may have moved the held snapshot on meanwhile; then these changes start from the wrong place.
       snap = confirmed === held ? applyChanges(held, ch) : null;
-      if (snap) deleted = ch.deleted;
+      if (snap) delta = ch;
     }
     snap ??= await c.snapshot();
     if (c !== client) return;
     if (!confirmed || snap.revision >= confirmed.revision) {
-      for (const d of deleted) if (d.table === "tasks") gone.set(d.id, d.wid);
-      for (const t of snap.tasks) gone.delete(t._id);
+      // Changes reconcile only the tasks they name; a whole snapshot reconciles every task it holds.
+      if (delta) {
+        for (const d of delta.deleted) if (d.table === "tasks") gone.set(d.id, d.wid);
+        for (const t of delta.tasks) gone.delete(t._id);
+      } else if (gone.size) for (const t of snap.tasks) gone.delete(t._id);
       confirmed = snap;
     }
     conn = { ready: true, error: null };
@@ -292,7 +295,7 @@ const withIds = (ops: readonly Op[]): Op[] =>
   ops.map((op) => (op.kind === "createTask" && !op.id ? { ...op, id: newTaskId() } : op));
 
 /** Runs an op now (optimistically) without recording it for undo. `wid` names the write (newWid) when given. */
-export function run(raw: Op, wid = newWid()): Promise<OpReturn> {
+export function run(raw: Op, wid = newWid()): Promise<OpReturn & { revision: number }> {
   invalidateToastUndo();
   const [op] = withIds([raw]) as [Op];
   if (!withinTaskLimit([op]))
@@ -335,13 +338,20 @@ const failed = (e: unknown): null => {
   return null;
 };
 
-/** Puts a write already sent on the undo stack, with a toast offering Undo once the server has taken it. */
+/**
+ * Puts a write already sent on the undo stack, with a toast offering Undo once the server has taken it. A write the
+ * server didn't take leaves the stack again, so a failed attempt (one the saver retries) leaves nothing to undo.
+ */
 export function undoable(p: Promise<{ undo: UndoEntry[] }>, msg: ReactNode): void {
   invalidateToastUndo();
   remember(p);
+  const item = UNDO[UNDO.length - 1];
   p.then(
     () => toast(msg, true),
-    () => undefined,
+    () => {
+      const at = UNDO.indexOf(item!);
+      if (at >= 0) UNDO.splice(at, 1);
+    },
   );
 }
 

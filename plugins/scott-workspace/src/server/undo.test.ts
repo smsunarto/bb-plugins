@@ -254,8 +254,9 @@ describe("undo", () => {
 
 /** A task's stored fields, without its id, creation time and versions. */
 function fields<T extends object>(t: T) {
-  const { _rev, _v, ...rest } = t as T & { _rev?: unknown; _v?: unknown };
+  const { _rev, _v, _w, ...rest } = t as T & { _rev?: unknown; _v?: unknown; _w?: unknown };
   void _rev;
   void _v;
+  void _w;
   return rest;
 }

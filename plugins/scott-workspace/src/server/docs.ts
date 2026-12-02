@@ -6,11 +6,13 @@
 // stamps it on the document it wrote (or on a tombstone for a deletion), so `since` can list what changed after it.
 //
 // Versions. A document's `rev` is its row version: it changes on every write and is never reused, so undo compares it
-// (undo.ts) instead of the document's content. A task's title and description each carry a field version too, the
-// token of the write that last changed that field: the client's write id (`writer`) when the write named one, else
-// `r<rev>`. A text save compares the field's version, never its text (lib.ts), so the same text written back later
-// can't pass for the one a window saw. A tombstone keeps the id of the write that deleted the document, so a window
-// can tell its own deletions from another window's.
+// (undo.ts) instead of the document's content. A task's title and description each carry a field version too: the
+// revision of the write that last changed that field's text (`title_rev`, `notes_rev`), assigned here, so it only
+// rises and two writes can't share one. Beside it the field keeps the client write id (`writer`) of that write, so a
+// window whose reply never came can still recognise its own write. A text save compares these, never the text
+// (lib.ts), so the same text written back later can't pass for the one a window saw. Each client write id is used once
+// (`writes`): a write naming one already applied writes nothing again. A tombstone keeps the id of the write that
+// deleted the document, so a window can tell its own deletions from another window's.
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { FieldVersions } from "../shared/types";
@@ -63,12 +65,35 @@ export const MIGRATIONS = [
    INSERT OR IGNORE INTO task_refs (task, kind, name)
      SELECT documents.id, 'tag', tags.value FROM documents, json_each(documents.doc, '$.tags') AS tags
      WHERE documents.tbl = 'tasks' AND tags.type = 'text';`,
+  // Field versions the server assigns (the revision that last changed each text), beside the client write that made
+  // them; and the client write ids already applied, so none is applied twice. Replaces migration 3's title_ver and
+  // notes_ver, which named a field's version after the client's id; a write id there carries over as the field's.
+  `ALTER TABLE documents ADD COLUMN title_rev INTEGER;
+   ALTER TABLE documents ADD COLUMN notes_rev INTEGER;
+   ALTER TABLE documents ADD COLUMN title_wid TEXT;
+   ALTER TABLE documents ADD COLUMN notes_wid TEXT;
+   UPDATE documents SET title_rev = rev, notes_rev = rev,
+     title_wid = CASE WHEN substr(title_ver, 1, 2) = 'w_' THEN title_ver END,
+     notes_wid = CASE WHEN substr(notes_ver, 1, 2) = 'w_' THEN notes_ver END
+   WHERE tbl = 'tasks';
+   CREATE TABLE writes (wid TEXT PRIMARY KEY, rev INTEGER NOT NULL);
+   CREATE INDEX writes_by_rev ON writes (rev);`,
 ];
 
-/** What the client reads of a document besides its fields: its row version, and a task's field versions. */
+/** How many revisions a used client write id is remembered for. */
+const WRITES_KEPT = 50_000;
+
+/** What the client reads of a document besides its fields: its row version, and a task's field versions and writers. */
 export interface Versioned {
   _rev: number;
   _v?: FieldVersions;
+  _w?: Partial<FieldVersions>;
+}
+
+/** One text field's version: the revision that last changed it, and the client write id of that write if it named one. */
+export interface FieldVersion {
+  rev: number;
+  wid: string | null;
 }
 
 export interface Stored<T> {
@@ -78,7 +103,15 @@ export interface Stored<T> {
 }
 
 type Row = { id: string; doc: string; created_at: number };
-type VersionedRow = Row & { rev: number; title_ver: string | null; notes_ver: string | null };
+type VersionRow = {
+  rev: number;
+  title_rev: number | null;
+  notes_rev: number | null;
+  title_wid: string | null;
+  notes_wid: string | null;
+};
+type VersionedRow = Row & VersionRow;
+const VERSION_COLUMNS = "rev, title_rev, notes_rev, title_wid, notes_wid";
 
 const TEXT_FIELDS = ["title", "notes"] as const;
 
@@ -91,7 +124,7 @@ type Stmt<P extends unknown[], R> = {
 
 export class Docs {
   private last = 0;
-  /** The client write id of the write running now, or null; it becomes the version of each text field it changes. */
+  /** The client write id of the write running now, or null; each text field it changes records it (see the header). */
   writer: string | null = null;
   /** Each document's row version before the running transaction first wrote it, by `table:id`. */
   private prior = new Map<string, number>();
@@ -131,7 +164,7 @@ export class Docs {
   /** Every document in `table` with its versions, oldest first: what a snapshot sends. */
   allVersioned<T>(table: Table): (T & { _id: string; _creationTime: number } & Versioned)[] {
     return this.sql<[string], VersionedRow>(
-      "SELECT id, doc, created_at, rev, title_ver, notes_ver FROM documents WHERE tbl = ? ORDER BY created_at, id",
+      `SELECT id, doc, created_at, ${VERSION_COLUMNS} FROM documents WHERE tbl = ? ORDER BY created_at, id`,
     )
       .all(table)
       .map((row) => this.readVersioned<T>(table, row));
@@ -149,13 +182,29 @@ export class Docs {
     return row?.rev ?? 0;
   }
 
-  /** A task's field versions, or null when it doesn't exist. */
-  fieldVersions(id: string): FieldVersions | null {
-    const row = this.sql<
-      [string],
-      { rev: number; title_ver: string | null; notes_ver: string | null }
-    >("SELECT rev, title_ver, notes_ver FROM documents WHERE tbl = 'tasks' AND id = ?").get(id);
-    return row ? versionsOf(row) : null;
+  /** A task's text field versions, or null when it doesn't exist. */
+  fieldVersions(id: string): Record<"title" | "notes", FieldVersion> | null {
+    const row = this.sql<[string], VersionRow>(
+      `SELECT ${VERSION_COLUMNS} FROM documents WHERE tbl = 'tasks' AND id = ?`,
+    ).get(id);
+    if (!row) return null;
+    return {
+      title: { rev: row.title_rev ?? row.rev, wid: row.title_wid },
+      notes: { rev: row.notes_rev ?? row.rev, wid: row.notes_wid },
+    };
+  }
+
+  /**
+   * Claims the client write id of the write about to run: false when a write already used it (a resent request), which
+   * then writes nothing again. Forgets ids older than WRITES_KEPT revisions.
+   */
+  claimWrite(wid: string): boolean {
+    if (this.sql<[string], { rev: number }>("SELECT rev FROM writes WHERE wid = ?").get(wid))
+      return false;
+    const rev = this.revision();
+    this.sql("INSERT INTO writes (wid, rev) VALUES (?, ?)").run(wid, rev);
+    if (rev % 1000 === 0) this.sql("DELETE FROM writes WHERE rev < ?").run(rev - WRITES_KEPT);
+    return true;
   }
 
   /** Whether any task names one of `projects` or `tags`: an indexed lookup that reads no task (task_refs). */
@@ -168,8 +217,12 @@ export class Docs {
     return false;
   }
 
-  /** Records which project and tags a task names (task_refs), or forgets them when it's gone (`fields` null). */
-  private index(id: string, fields: object | null): void {
+  /**
+   * Records which project and tags a task names (task_refs), or forgets them when it's gone (`fields` null). `was` is the
+   * task before this write: when it named the same project and tags, nothing is rewritten.
+   */
+  private index(id: string, fields: object | null, was?: object | null): void {
+    if (fields && was && sameRefs(fields, was)) return;
     this.sql("DELETE FROM task_refs WHERE task = ?").run(id);
     if (!fields) return;
     const { project, tags } = fields as { project?: unknown; tags?: unknown };
@@ -209,10 +262,21 @@ export class Docs {
     const created = was ?? (this.last = Math.max(Date.now(), this.last + 1));
     this.touch(table, id);
     const rev = this.bump();
-    const ver = table === "tasks" ? (this.writer ?? `r${rev}`) : null;
+    const task = table === "tasks";
     this.sql(
-      "INSERT INTO documents (id, tbl, doc, created_at, num, rev, title_ver, notes_ver) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(id, table, JSON.stringify(fields), created, numOf(fields), rev, ver, ver);
+      "INSERT INTO documents (id, tbl, doc, created_at, num, rev, title_rev, notes_rev, title_wid, notes_wid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      id,
+      table,
+      JSON.stringify(fields),
+      created,
+      numOf(fields),
+      rev,
+      task ? rev : null,
+      task ? rev : null,
+      task ? this.writer : null,
+      task ? this.writer : null,
+    );
     if (table === "tasks") this.index(id, fields);
     this.sql("DELETE FROM tombstones WHERE id = ?").run(id);
     return id;
@@ -224,13 +288,29 @@ export class Docs {
     if (table === "tasks") {
       // A text field's version moves only when its text does.
       const was = this.get<Record<string, unknown>>(table, id);
-      const ver = this.writer ?? `r${rev}`;
       const next = fields as Record<string, unknown>;
-      const [title, notes] = TEXT_FIELDS.map((f) => (was?.[f] === next[f] ? null : ver));
+      const [title, notes] = TEXT_FIELDS.map((f) => was?.[f] !== next[f]);
       this.sql(
-        "UPDATE documents SET doc = ?, num = ?, rev = ?, title_ver = COALESCE(?, title_ver), notes_ver = COALESCE(?, notes_ver) WHERE tbl = ? AND id = ?",
-      ).run(JSON.stringify(fields), numOf(fields), rev, title, notes, table, id);
-      this.index(id, fields);
+        `UPDATE documents SET doc = ?, num = ?, rev = ?,
+           title_rev = CASE WHEN ? THEN ? ELSE title_rev END, title_wid = CASE WHEN ? THEN ? ELSE title_wid END,
+           notes_rev = CASE WHEN ? THEN ? ELSE notes_rev END, notes_wid = CASE WHEN ? THEN ? ELSE notes_wid END
+         WHERE tbl = ? AND id = ?`,
+      ).run(
+        JSON.stringify(fields),
+        numOf(fields),
+        rev,
+        +title!,
+        rev,
+        +title!,
+        this.writer,
+        +notes!,
+        rev,
+        +notes!,
+        this.writer,
+        table,
+        id,
+      );
+      this.index(id, fields, was);
       return;
     }
     this.sql("UPDATE documents SET doc = ?, num = ?, rev = ? WHERE tbl = ? AND id = ?").run(
@@ -310,7 +390,7 @@ export class Docs {
     since: number,
   ): (T & { _id: string; _creationTime: number } & Versioned)[] {
     return this.sql<[string, number], VersionedRow>(
-      "SELECT id, doc, created_at, rev, title_ver, notes_ver FROM documents WHERE tbl = ? AND rev > ? ORDER BY created_at, id",
+      `SELECT id, doc, created_at, ${VERSION_COLUMNS} FROM documents WHERE tbl = ? AND rev > ? ORDER BY created_at, id`,
     )
       .all(table, since)
       .map((row) => this.readVersioned<T>(table, row));
@@ -348,20 +428,34 @@ export class Docs {
       _id: string;
       _creationTime: number;
     } & Versioned;
-    if (table === "tasks") out._v = versionsOf(row);
+    if (table === "tasks") Object.assign(out, versionsOf(row));
     return out;
   }
 }
 
-/** A task row's field versions; a row no write has versioned yet goes by its row revision, as the migration does. */
-const versionsOf = (row: {
-  rev: number;
-  title_ver: string | null;
-  notes_ver: string | null;
-}): FieldVersions => ({
-  title: row.title_ver ?? `r${row.rev}`,
-  notes: row.notes_ver ?? `r${row.rev}`,
-});
+/**
+ * A task row's field versions as the client compares them (`r<rev>`), and the client writes that made them. A row no
+ * write has versioned yet goes by its row revision, as the migration does.
+ */
+function versionsOf(row: VersionRow): Pick<Versioned, "_v" | "_w"> {
+  const w: Partial<FieldVersions> = {};
+  if (row.title_wid) w.title = row.title_wid;
+  if (row.notes_wid) w.notes = row.notes_wid;
+  return {
+    _v: { title: `r${row.title_rev ?? row.rev}`, notes: `r${row.notes_rev ?? row.rev}` },
+    _w: w,
+  };
+}
+
+/** Whether two task documents name the same project and the same tags. */
+function sameRefs(a: object, b: object): boolean {
+  const x = a as { project?: unknown; tags?: unknown },
+    y = b as { project?: unknown; tags?: unknown };
+  if (x.project !== y.project) return false;
+  const xt = Array.isArray(x.tags) ? x.tags : [],
+    yt = Array.isArray(y.tags) ? y.tags : [];
+  return xt.length === yt.length && xt.every((g, i) => g === yt[i]);
+}
 
 const numOf = (fields: object): number | null => {
   const num = (fields as { num?: unknown }).num;

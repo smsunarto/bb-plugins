@@ -41,7 +41,7 @@ describe("BBP-250 finding 1: undoing a create in A while B types", () => {
     const id = made!.taskId!;
     await b.sync();
     b.mode = "holdRequest"; // B's save is on its way, not yet in SQLite
-    b.saver.edit(id, "notes", "typed in B", b.shows(id, "notes"));
+    b.type(id, "notes", "typed in B");
     await pause();
     await a.data.undo();
     expect(serverHas(id)).toBe(false);
@@ -60,15 +60,17 @@ describe("BBP-250 finding 2: Retry while a refused rename undo is pending", () =
   it("sends the failed title instead of taking the optimistic undo for its save", async () => {
     const a = await window("A"),
       b = await window("B");
-    a.saver.save(task, "title", "Renamed", "Base", { sent: (p) => a.data.undoable(p, "Renamed") });
+    a.saver.save(task, "title", "Renamed", a.seen(task, "title"), {
+      sent: (p) => a.data.undoable(p, "Renamed"),
+    });
     await pause();
     await b.sync();
-    b.saver.edit(task, "title", "Remote", b.shows(task, "title"));
+    b.type(task, "title", "Remote");
     await pause();
     await a.sync();
     expect(a.view(task)?.title).toBe("Remote");
     a.mode = "offline";
-    a.saver.edit(task, "title", "Base", "Remote"); // the title from before the rename, typed back
+    a.type(task, "title", "Base"); // the title from before the rename, typed back
     await pause();
     expect(a.saver.draftOf(task, "title")?.failed).toBeTruthy();
     a.mode = "holdReply"; // the undo's refusal waits
@@ -91,12 +93,12 @@ describe("BBP-250 finding 3: closing before a save's reply", () => {
     const a = await window("A"),
       b = await window("B");
     a.mode = "holdReply";
-    a.saver.edit(task, "title", "First", "Base");
+    const first = a.type(task, "title", "First");
     await pause(); // First is in SQLite; its reply waits
     expect(serverText(task).title).toBe("First");
-    a.saver.edit(task, "title", "Second", "First");
+    a.type(task, "title", "Second", first);
     await b.sync();
-    b.saver.edit(task, "title", "Base", b.shows(task, "title")); // B reverts First
+    b.type(task, "title", "Base"); // B reverts First
     await pause();
     expect(serverText(task).title).toBe("Base");
     a.close();
@@ -115,11 +117,11 @@ describe("BBP-250 finding 4: an earlier save's reply and a separate rename", () 
       b = await window("B");
     void b;
     a.mode = "offline";
-    a.saver.edit(task, "title", "First", "Base"); // the task page's save fails
+    a.type(task, "title", "First"); // the task page's save fails
     await pause();
     a.mode = "online";
-    const shown = a.view(task)!.title; // the row's Rename editor opens on Base
-    expect(shown).toBe("Base");
+    const shown = a.seenTask(task, "title"); // a Rename editor opened on Base before the task page's edit
+    expect(shown.text).toBe("Base");
     a.mode = "holdReply";
     a.saver.retryField(task, "title"); // First lands; its reply waits
     await settle();
@@ -147,7 +149,7 @@ describe("BBP-250 finding 5: an old deletion of this tab's", () => {
     await a.sync();
     expect(serverHas(task)).toBe(true);
     a.mode = "offline";
-    a.saver.edit(task, "notes", "noted in A", a.shows(task, "notes"));
+    a.type(task, "notes", "noted in A");
     await pause();
     expect(a.saver.draftOf(task, "notes")?.failed).toBeTruthy();
     await b.sync();
@@ -164,9 +166,10 @@ describe("BBP-250 finding 6: a deletion elsewhere while a conflict waits", () =>
   it("still offers the conflicting text", async () => {
     const a = await window("A"),
       b = await window("B");
-    b.saver.edit(task, "notes", "from B", "base");
+    const seen = a.seen(task, "notes");
+    b.type(task, "notes", "from B");
     await pause();
-    a.saver.edit(task, "notes", "from A", "base"); // A's editor still showed "base"
+    a.type(task, "notes", "from A", seen); // A's editor still showed "base"
     await pause();
     expect(a.saver.draftOf(task, "notes")?.conflict).toBe(true);
     await b.sync();
@@ -182,7 +185,7 @@ describe("BBP-250 finding 7: without Web Locks", () => {
   it("a new tab asks about a live peer's draft instead of sending it", async () => {
     const a = await window("A", false);
     a.mode = "offline";
-    a.saver.edit(task, "title", "from A", "Base");
+    a.type(task, "title", "from A");
     await pause();
     expect(a.saver.draftOf(task, "title")?.failed).toBeTruthy();
     const b = await window("B", false);
@@ -201,9 +204,9 @@ describe("BBP-250 finding 8: a draft that can't be copied", () => {
     const a = await window("A"),
       b = await window("B");
     a.mode = "offline";
-    a.saver.edit(task, "title", long, "Base");
+    a.type(task, "title", long);
     await pause();
-    b.saver.edit(task, "title", "from B", "Base");
+    b.type(task, "title", "from B");
     await pause();
     a.close();
     quota.max = 100; // no room for a second copy of the draft
@@ -224,7 +227,7 @@ describe("BBP-250 finding 9: a rename submitted offline", () => {
     const a = await window("A");
     a.mode = "offline";
     const failed = vi.fn();
-    a.saver.save(task, "title", "Renamed offline", "Base", { failed });
+    a.saver.save(task, "title", "Renamed offline", a.seen(task, "title"), { failed });
     await settle();
     expect(failed).toHaveBeenCalledWith("Server unreachable");
     expect(a.saver.draftOf(task, "title")).toMatchObject({ notes: "Renamed offline" });

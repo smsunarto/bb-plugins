@@ -57,10 +57,10 @@ describe("round 3, finding 1: a peer's save doesn't erase another tab's draft", 
       const a = await window("A"),
         b = await window("B");
       a.mode = "offline";
-      a.saver.edit(task, field, "from A", a.shows(task, field));
+      a.type(task, field, "from A");
       await pause();
       expect(a.saver.draftOf(task, field)?.failed).toBeTruthy();
-      b.saver.edit(task, field, "from B", b.shows(task, field));
+      b.type(task, field, "from B");
       await pause();
       expect(serverText()[field]).toBe("from B");
       await b.reconnect(); // B's reconnect resumes only B's drafts
@@ -76,9 +76,10 @@ describe("round 3, finding 1: a peer's save doesn't erase another tab's draft", 
   it("keeps a description already waiting for Keep mine through closing and reopening", async () => {
     const a = await window("A"),
       b = await window("B");
-    b.saver.edit(task, "notes", "from B", "base");
+    const seen = a.seen(task, "notes"); // A's editor opens on "base"
+    b.type(task, "notes", "from B");
     await pause();
-    a.saver.edit(task, "notes", "from A", "base"); // A's editor still showed "base"
+    a.type(task, "notes", "from A", seen); // A's editor still showed "base"
     await pause();
     expect(a.saver.draftOf(task, "notes")?.conflict).toBe(true);
     a.close();
@@ -93,7 +94,7 @@ describe("round 3, finding 1: a peer's save doesn't erase another tab's draft", 
     const a = await window("A"),
       b = await window("B");
     a.mode = "offline";
-    a.saver.edit(task, "title", "from A", "Base");
+    a.type(task, "title", "from A");
     await pause();
     await b.reconnect();
     await settle();
@@ -109,14 +110,14 @@ describe("adoption: only the tab that opens takes drafts left behind", () => {
     await b.reconnect(); // B has been running a while
     await settle();
     a.mode = "offline";
-    a.saver.edit(task, "title", "from A", "Base");
+    a.type(task, "title", "from A");
     await pause();
     a.close();
     await b.reconnect(); // B comes back to the front and reads again
     await pause();
     expect(b.saver.draftOf(task, "title")).toBeUndefined();
     expect(serverText().title).toBe("Base");
-    b.saver.edit(task, "title", "Base, typed in B", "Base");
+    b.type(task, "title", "Base, typed in B");
     await pause();
     const again = await window("A again");
     expect(again.saver.draftOf(task, "title")).toMatchObject({ notes: "from A", conflict: true });
@@ -125,7 +126,7 @@ describe("adoption: only the tab that opens takes drafts left behind", () => {
   it("typing in a field that didn't show the draft sets the draft aside instead of replacing it", async () => {
     const a = await window("A");
     a.mode = "offline";
-    a.saver.edit(task, "notes", "from A", "base");
+    a.type(task, "notes", "from A");
     await pause();
     a.close();
     // A' opens still offline and takes A's draft while its focused editor still shows "base".
@@ -133,7 +134,7 @@ describe("adoption: only the tab that opens takes drafts left behind", () => {
     again.mode = "offline";
     await again.open();
     expect(again.saver.draftOf(task, "notes")?.notes).toBe("from A");
-    again.saver.edit(task, "notes", "base!", "base");
+    again.type(task, "notes", "base!", again.seenTask(task, "notes"));
     expect(again.saver.draftOf(task, "notes")?.notes).toBe("base!");
     expect(storedTexts()).toEqual(expect.arrayContaining(["from A", "base!"]));
     await pause();
@@ -148,7 +149,7 @@ describe("adoption: only the tab that opens takes drafts left behind", () => {
   it("without Web Locks, tabs copy each other's drafts, ask about them, and never delete one they didn't settle", async () => {
     const a = await window("A", false);
     a.mode = "offline";
-    a.saver.edit(task, "title", "from A", "Base");
+    a.type(task, "title", "from A");
     await pause();
     const b = await window("B", false);
     await pause();
@@ -184,7 +185,7 @@ describe("round 3, finding 2: undo never removes a task with unsaved text", () =
     });
     const id = made!.taskId!;
     a.mode = "offline";
-    a.saver.edit(id, "notes", "unsaved notes", "");
+    a.type(id, "notes", "unsaved notes");
     await pause();
     expect(a.saver.draftOf(id, "notes")?.failed).toBeTruthy();
     expect(await a.data.undo()).toBe(false);
@@ -207,12 +208,12 @@ describe("round 3, finding 3: a queued save can't overwrite a revert made meanwh
     const a = await window("A"),
       b = await window("B");
     a.mode = "holdReply";
-    a.saver.edit(task, "title", "First", "Base");
+    const first = a.type(task, "title", "First");
     await pause(); // First lands on the server; the reply waits
     expect(serverText().title).toBe("First");
-    a.saver.edit(task, "title", "Second", "First");
+    a.type(task, "title", "Second", first);
     await b.sync();
-    b.saver.edit(task, "title", "Base", b.shows(task, "title")); // B reverts First to Base
+    b.type(task, "title", "Base"); // B reverts First to Base
     await pause();
     expect(serverText().title).toBe("Base");
     a.mode = "online";
@@ -227,8 +228,8 @@ describe("round 3, finding 4: renames from the list compare against what they sh
   it("keeps a rename typed over a title another window just saved, and opens the task to ask", async () => {
     const a = await window("A"),
       b = await window("B");
-    const shown = a.shows(task, "title"); // the Rename field opens with "Base"
-    b.saver.edit(task, "title", "Saved in B", "Base");
+    const shown = a.saver.shownOf(task, "title", false); // the Rename field opens with "Base"
+    b.type(task, "title", "Saved in B");
     await pause();
     const ask = vi.fn();
     a.saver.save(task, "title", "Renamed in A", shown, { conflict: ask });
@@ -330,16 +331,18 @@ describe("property: every save path, any interleaving of two or three tabs", () 
       log.push(`${w.name} ${action} ${field}`);
       const L = lineage.get(w)!;
       if (action === "type" || action === "rename" || action === "revert") {
-        const shown = w.shows(task, field);
+        const seen = w.saver.shownOf(task, field, action !== "rename"),
+          shown = seen.text;
         const text =
           action === "revert"
             ? pick(["Base", "base", ...accepted.map((a) => a.was)])
             : `${L}#${++n}`;
         if (!typedBy.has(text)) typedBy.set(text, new Set());
         typedBy.get(text)!.add(L);
-        if (!w.saver.draftOf(task, field)) add(`${L}:${field}`, shown);
-        if (action === "rename") w.saver.save(task, field, text, shown);
-        else w.saver.edit(task, field, text, shown);
+        // An editor that opened on the task's text (not on a draft) may replace that text.
+        if (seen.gen === undefined) add(`${L}:${field}`, shown);
+        if (action === "rename") w.saver.save(task, field, text, seen);
+        else w.type(task, field, text, seen);
         intent.set(`${L}:${field}`, { text, step });
         // Typing what the field shows, what the page holds for the task, or what the server holds leaves nothing new.
         if ([serverText()[field], shown, w.view(task)?.[field]].includes(text))
@@ -348,24 +351,25 @@ describe("property: every save path, any interleaving of two or three tabs", () 
         // Finding 3's shape: this tab saves with its reply held and types on; another tab, seeing that save, reverts it.
         const other = wins.find((x) => x !== w && !x.closed);
         if (other && !w.saver.draftOf(task, field) && !other.saver.draftOf(task, field)) {
-          const shown = w.shows(task, field),
+          const seen = w.seen(task, field),
+            shown = seen.text,
             first = `${L}#${++n}`,
             second = `${L}#${++n}`;
           for (const t of [first, second]) typedBy.set(t, new Set([L]));
           add(`${L}:${field}`, shown);
           w.mode = "holdReply";
-          w.saver.edit(task, field, first, shown);
+          const typed = w.type(task, field, first, seen);
           await pause();
-          w.saver.edit(task, field, second, first);
+          w.type(task, field, second, typed);
           intent.set(`${L}:${field}`, { text: second, step });
           await other.sync();
           const O = lineage.get(other)!;
-          const revert = other.shows(task, field);
-          if (revert === first) {
+          const revert = other.seen(task, field);
+          if (revert.text === first) {
             if (!typedBy.has(shown)) typedBy.set(shown, new Set());
             typedBy.get(shown)!.add(O);
             add(`${O}:${field}`, first);
-            other.saver.edit(task, field, shown, first);
+            other.type(task, field, shown, revert);
             intent.set(`${O}:${field}`, { text: shown, step });
             await pause();
           }

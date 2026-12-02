@@ -71,8 +71,10 @@ function checkTypedOver(
   const v = docs.fieldVersions(id);
   if (!v) throw new TaskGone("This task was deleted in another window");
   for (const field of ["title", "notes"] as const) {
-    const bases = from[field];
-    if (bases && !bases.includes(v[field]))
+    const bases = from[field],
+      at = v[field];
+    // A base is a version the window read (`r<rev>`) or the write id of its own save whose reply it hasn't had.
+    if (bases && !bases.includes(`r${at.rev}`) && !(at.wid !== null && bases.includes(at.wid)))
       throw new EditConflict(
         `This ${field === "title" ? "title" : "description"} changed in another window`,
       );

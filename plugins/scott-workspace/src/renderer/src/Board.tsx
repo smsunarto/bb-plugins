@@ -22,7 +22,15 @@ import { Dot, I, OwnerFace, PrioIcon, StatusIcon } from "./icons";
 import { getUI, setUI, useUI } from "./store";
 import type { Group } from "../../shared/tasksModel";
 import { useT } from "../../shared/i18n/react";
-import { GroupIconView, HiddenTray, HideButton, RowTitle, SubCount, TitleEdit } from "./TasksView";
+import {
+  GroupIconView,
+  HiddenTray,
+  HideButton,
+  RowTitle,
+  SubCount,
+  TitleEdit,
+  TitleRetry,
+} from "./TasksView";
 
 type Drop = { col: string; before: string | null } | null;
 type SetDrop = (d: Drop) => void;
@@ -75,6 +83,7 @@ function Card({ t: task, g, next, drop }: { t: Task; g: Group; next: string | nu
             <RowTitle t={task} />
           </span>
         )}
+        {editing ? null : <TitleRetry t={task} />}
       </div>
       <div className="card-meta">
         {D.prio && task.priority ? (

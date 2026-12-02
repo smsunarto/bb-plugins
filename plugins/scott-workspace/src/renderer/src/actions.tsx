@@ -53,7 +53,7 @@ import {
   undo as undoData,
   undoable,
 } from "./data";
-import { draftOf, pendingText, retryField, save as saveText } from "./saver";
+import { retryField, save as saveText, shownOf, type Shown } from "./saver";
 import type { BatchOp } from "../../shared/sync";
 import {
   extend,
@@ -1267,12 +1267,12 @@ export function openSelPanel(): void {
 }
 
 /**
- * Saves a rename typed over `shown`, the title the editor opened with, through the saver like every title edit: it's
- * undoable, and if another window saved a different title meanwhile, both are kept and the task opens to ask. The
- * editor has closed by the time a save fails (offline), so the failure says so with Retry; the row shows the typed
- * title meanwhile (RowTitle).
+ * Saves a rename typed over `shown`, the title and version the editor opened on, through the saver like every title
+ * edit: it's undoable, and if another window saved since, both are kept and the task opens to ask. The callbacks stay
+ * with the save through retries. The editor has closed by the time a save fails (offline), so the failure says so with
+ * Retry; the row shows the typed title meanwhile (RowTitle).
  */
-export function renameTitle(id: string, title: string, shown: string): void {
+export function renameTitle(id: string, title: string, shown: Shown): void {
   saveText(id, "title", title, shown, {
     sent: (p) => undoable(p, tr("tasks.toast.renamed")),
     conflict: () => openTask(id),
@@ -1286,14 +1286,14 @@ export function renameTitle(id: string, title: string, shown: string): void {
 
 /** A small modal with the whole title to edit; Enter saves, Esc leaves it as it was. */
 export function renameTask(t: Task): void {
-  // Opens on what the row shows: this tab's unsaved title, if any, so the rename builds on it.
-  const shown = pendingText(draftOf(t._id, "title")) ?? t.title;
+  // Opens on what the row shows: this tab's unsaved title, if any, so the rename builds on it, and replaces only that.
+  const shown = shownOf(t._id, "title", false);
   openMenu({
     ctx: <Id t={t} />,
     placeholder: tr("tasks.taskTitle"),
-    text: { initial: shown },
+    text: { initial: shown.text },
     items: (q) =>
-      q && q !== shown
+      q && q !== shown.text
         ? [
             {
               label: tr("tasks.rename"),

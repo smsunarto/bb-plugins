@@ -41,7 +41,7 @@ import { Offline, useLoadState } from "./Connection";
 import { DatePicker } from "./DatePicker";
 import { taskNotesModule } from "./editorModules";
 import { SaveState } from "./SaveState";
-import { edit, flush as flushDraft, reopen, useDraft } from "./saver";
+import { edit, flush as flushDraft, reopen, shownOf, useDraft, type Shown } from "./saver";
 import type { Editor } from "@tiptap/react";
 import "./subtasks.css";
 import "./TaskPage.css";
@@ -52,16 +52,25 @@ const autosize = (el: HTMLTextAreaElement | null) => {
   el.style.height = el.scrollHeight + "px";
 };
 
-/** A text field that edits live but doesn't fight the user while focused. */
+/**
+ * A text field that edits live but doesn't fight the user while focused. `sync` runs whenever it takes the value (and
+ * whenever `version` moves), so the caller can capture what the field now shows.
+ */
 function useLiveText(
   id: string,
   value: string,
+  version: string | undefined,
+  sync: () => void,
 ): [string, (v: string) => void, React.RefObject<HTMLTextAreaElement | null>] {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(value);
+  const synced = useRef(sync);
+  synced.current = sync;
   useEffect(() => {
-    if (document.activeElement !== ref.current) setText(value);
-  }, [id, value]);
+    if (document.activeElement === ref.current) return;
+    setText(value);
+    synced.current();
+  }, [id, value, version]);
   return [text, setText, ref];
 }
 
@@ -168,7 +177,14 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
   const id = task._id;
   // The saver keeps what was typed until the server confirms it, so a failed save leaves the text and says so.
   const typed = useDraft(id, "title", (d) => d?.notes);
-  const [title, setTitle, titleRef] = useLiveText(id, typed ?? task.title);
+  // What the field shows, with its version or the draft it holds: what the next keystroke is typed over.
+  const base = useRef<Shown>(shownOf(id, "title"));
+  const [title, setTitle, titleRef] = useLiveText(
+    id,
+    typed ?? task.title,
+    task._v?.title,
+    () => (base.current = shownOf(id, "title")),
+  );
   useEffect(() => {
     reopen(id, "title");
     return () => flushDraft(id, "title");
@@ -187,8 +203,8 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
         value={title}
         onChange={(e) => {
           const v = e.target.value.replace(/\n/g, " ");
-          // `title` is what the field showed before this change: typed over even if another window saved since.
-          edit(id, "title", v, title);
+          // Typed over what the field showed, even if another window saved since: the server decides by its version.
+          base.current = edit(id, "title", v, base.current) ?? base.current;
           setTitle(v);
         }}
         onBlur={() => flushDraft(id, "title")}
@@ -199,7 +215,14 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
           else e.currentTarget.blur();
         }}
       />
-      <SaveState id={id} field="title" onTheirs={() => setTitle(task.title)} />
+      <SaveState
+        id={id}
+        field="title"
+        onTheirs={() => {
+          setTitle(task.title);
+          base.current = shownOf(id, "title");
+        }}
+      />
     </>
   );
 }
@@ -277,7 +300,13 @@ export function TaskBody({ t: task }: { t: Task }) {
         <div className="tp-main">
           <TaskTitle task={task} notes={notes} />
           {Notes ? (
-            <Notes key={task._id} id={task._id} notes={task.notes} editorRef={notes} />
+            <Notes
+              key={task._id}
+              id={task._id}
+              notes={task.notes}
+              version={task._v?.notes}
+              editorRef={notes}
+            />
           ) : (
             <div className="docs-prose tp-notes" aria-label={t("tasks.detail.description")}>
               <p className="is-editor-empty" data-placeholder={t("tasks.detail.descriptionHint")} />

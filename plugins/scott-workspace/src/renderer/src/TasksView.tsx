@@ -68,7 +68,16 @@ import {
   toggledSubtask,
   type Group,
 } from "../../shared/tasksModel";
-import { draftOf, pendingText, retryField, useDraft } from "./saver";
+import {
+  cancel,
+  edit,
+  pendingText,
+  release,
+  retryField,
+  shownOf,
+  useDraft,
+  type Shown,
+} from "./saver";
 import { TitleText } from "./TitleText";
 import "./subtasks.css";
 import { keyCap, keyText } from "./platform";
@@ -178,53 +187,69 @@ export function SubCount({
   );
 }
 
-/**
- * A row's or card's title: what this tab typed while its save waits or failed (an offline rename keeps showing), else
- * the task's. A failed save says so with Retry here, since the rename editor that sent it has closed.
- */
+/** A row's or card's title: what this tab typed while its save waits or failed (an offline rename keeps showing), else the task's. */
 export function RowTitle({ t: task }: { t: Task }) {
-  const t = useT();
   const typed = useDraft(task._id, "title", pendingText);
+  return <TitleText title={typed ?? task.title} links />;
+}
+
+/**
+ * Retry for a row's or card's failed title save, since the rename editor that sent it has closed. It sits beside the
+ * title, not inside it, so a long title truncates before it and it stays in reach.
+ */
+export function TitleRetry({ t: task }: { t: Task }) {
+  const t = useT();
   const failed = useDraft(task._id, "title", (d) =>
     pendingText(d) === undefined ? undefined : d?.failed,
   );
+  if (failed === undefined) return null;
+  const label = t("tasks.save.failed", { what: t("tasks.save.title"), error: failed });
   return (
-    <>
-      <TitleText title={typed ?? task.title} links />
-      {failed !== undefined ? (
-        <button
-          type="button"
-          className="btn ti-retry"
-          title={t("tasks.save.failed", { what: t("tasks.save.title"), error: failed })}
-          aria-label={`${t("tasks.save.failed", { what: t("tasks.save.title"), error: failed })} ${t("tasks.save.retry")}`}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            retryField(task._id, "title");
-          }}
-        >
-          {t("tasks.save.retry")}
-        </button>
-      ) : null}
-    </>
+    <button
+      type="button"
+      className="btn ti-retry"
+      title={label}
+      aria-label={`${label} ${t("tasks.save.retry")}`}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        retryField(task._id, "title");
+      }}
+    >
+      {t("tasks.save.retry")}
+    </button>
   );
 }
 
+/**
+ * The inline rename. Every keystroke is stored as a draft (saver.ts `edit`, unsent while editing), so a row removed under
+ * it (an undo in another window, a filter) still keeps the text; submitting saves it over the version the editor opened
+ * on, and Esc puts back what it opened with.
+ */
 export function TitleEdit({ t: task }: { t: Task }) {
   const t = useT();
-  // Opens on what the row shows: this tab's unsaved title, if any, so typing builds on it (saver.ts edit).
-  const [initial] = useState(() => pendingText(draftOf(task._id, "title")) ?? task.title);
-  const [v, setV] = useState(initial);
-  // The title as the field opened with it: the save may replace only that (saver.ts).
-  const shown = useRef(initial);
+  const id = task._id;
+  // Opens on what the row shows: this tab's unsaved title, if any, so typing builds on it.
+  const [opened] = useState(() => shownOf(id, "title", false));
+  const [v, setV] = useState(opened.text);
+  // What the editor shows, with its version or the draft it holds: what the save may replace.
+  const base = useRef<Shown>(opened);
   const done = useRef(false);
   const finish = (save: boolean) => {
     if (done.current) return;
     done.current = true;
     const title = v.trim();
-    if (save && title && title !== shown.current) renameTitle(task._id, title, shown.current);
+    if (save && title && title !== opened.text) renameTitle(id, title, base.current);
+    else cancel(id, "title", opened);
     setUI({ editing: null });
   };
+  // Removed without Enter, Esc or blur: what was typed is sent like a blur would, or offered for Copy if the task is gone.
+  useEffect(
+    () => () => {
+      if (!done.current) release(id, "title", base.current.gen);
+    },
+    [id],
+  );
   return (
     <input
       className="ti-edit"
@@ -233,7 +258,11 @@ export function TitleEdit({ t: task }: { t: Task }) {
       aria-label={t("tasks.taskTitle")}
       onFocus={(e) => e.currentTarget.select()}
       onClick={(e) => e.stopPropagation()}
-      onChange={(e) => setV(e.target.value)}
+      onChange={(e) => {
+        setV(e.target.value);
+        base.current =
+          edit(id, "title", e.target.value, base.current, { editing: true }) ?? base.current;
+      }}
       onBlur={() => finish(true)}
       onKeyDown={(e) => {
         e.stopPropagation();
@@ -378,6 +407,7 @@ const Row = memo(function Row({
             <RowTitle t={task} />
           </span>
         )}
+        {editing ? null : <TitleRetry t={task} />}
         {editing ? null : (
           <SubCount
             t={task}

@@ -218,6 +218,8 @@ export default {
   "tasks.save.copy": "Copy text",
   "tasks.save.dismiss": "Dismiss",
   "tasks.save.undoUnsaved": "Can't undo: this task has text that isn't saved yet",
+  "tasks.save.noRoom":
+    "Browser storage is full, so this {what} can't be kept beside your unsaved one. Copy it before you leave.",
   "tasks.detail.properties": "Properties",
   "tasks.detail.setPriority": "Set priority",
   "tasks.detail.ofSession": "of a {length} session",

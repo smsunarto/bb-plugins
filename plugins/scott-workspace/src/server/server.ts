@@ -32,6 +32,12 @@ export function createWorkspace(db: Docs["db"]) {
     as(wid, () =>
       plain(
         docs.transaction(() => {
+          // A resent request (its write id already applied) writes nothing again.
+          if (wid !== undefined && !docs.claimWrite(wid))
+            return { undo: [], revision: docs.revision() } as unknown as Omit<R, "undo"> & {
+              undo: UndoEntry[];
+              revision: number;
+            };
           const r = fn();
           const undo = finishUndo(docs, r.undo);
           // An action undo couldn't put back is refused before it lands (the throw rolls the transaction back).
@@ -47,6 +53,11 @@ export function createWorkspace(db: Docs["db"]) {
     as(wid, () =>
       plain(
         docs.transaction(() => {
+          if (wid !== undefined && !docs.claimWrite(wid))
+            return {
+              revision: docs.revision(),
+              revs: entries.map((e) => docs.rowRev(e.table, e.id)),
+            };
           const revs = restoreEntries(docs, entries);
           return { revision: docs.revision(), revs };
         }),

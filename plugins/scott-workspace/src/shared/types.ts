@@ -112,8 +112,9 @@ export interface TagFields {
 type System = { _id: string; _creationTime: number };
 
 /**
- * Who last changed a task's title and description: a version token per field that changes whenever the field's text
- * does and is never reused (src/server/docs.ts). A text save names the versions it may replace.
+ * A task's title and description versions: `r<rev>`, the revision that last changed each field's text, which the
+ * server assigns and never reuses (src/server/docs.ts); an unanswered save of this page's shows its write id instead.
+ * A text save names the versions it may replace.
  */
 export interface FieldVersions {
   title: string;
@@ -124,6 +125,8 @@ export interface FieldVersions {
 export interface TaskVersions {
   _rev?: number;
   _v?: FieldVersions;
+  /** The client write id that set each text field, when that write named one. */
+  _w?: Partial<FieldVersions>;
 }
 
 export type Task = TaskFields & System & TaskVersions;

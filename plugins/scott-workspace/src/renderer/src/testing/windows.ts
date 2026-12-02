@@ -22,6 +22,8 @@ export type Mode = "online" | "offline" | "holdRequest" | "holdReply";
 export const locks = fakeLocks();
 /** The origin's localStorage, shared by every tab. */
 export const shared = new Map<string, string>();
+/** The browser's clipboard: what each Copy wrote. */
+const copied: string[] = [];
 /** Fails a storage write whose value is longer than this, as a full origin does (Infinity: never). */
 export const quota = { max: Infinity };
 
@@ -38,6 +40,7 @@ export const server = (): Ws => ws;
 /** A fresh store, with the windows' shared state cleared. Call it in beforeEach. */
 export function resetServer(): Ws {
   shared.clear();
+  copied.length = 0;
   quota.max = Infinity;
   delete watch.send;
   delete watch.apply;
@@ -86,6 +89,11 @@ export class Win {
   mode: Mode = "online";
   closed = false;
   toasts: unknown[][] = [];
+  /** What Copy put on the browser's clipboard, from any tab. */
+  get copied(): string[] {
+    return copied;
+  }
+  clipboard = { writeText: async (text: string) => void copied.push(text) };
   /** Writes waiting on `release`. */
   held: (() => void)[] = [];
   storage: Storage;
@@ -110,12 +118,14 @@ export class Win {
   /** Opens the tab and reads the store; `withLocks: false` is a page without Web Locks (not a secure context). */
   async open(withLocks = true): Promise<void> {
     vi.resetModules();
-    vi.doMock("../store", () => ({
-      toast: (...a: unknown[]) => this.toasts.push(a),
+    // The real store (a test may draw the tab's components), with the toasts kept for the test.
+    vi.doMock("../store", async (real: () => Promise<typeof import("../store")>) => ({
+      ...(await real()),
+      toast: (...a: unknown[]) => void this.toasts.push(a),
       invalidateToastUndo: () => undefined,
     }));
     vi.stubGlobal("localStorage", this.storage);
-    vi.stubGlobal("navigator", withLocks ? { locks } : {});
+    vi.stubGlobal("navigator", withLocks ? { locks, clipboard: this.clipboard } : {});
     this.data = await import("../data");
     this.saver = await import("../saver");
     this.saver.startSaver();
@@ -157,6 +167,27 @@ export class Win {
   /** What a field shows: this page's draft, or the task as the page shows it. */
   shows(id: string, field: Field): string {
     return this.saver.draftOf(id, field)?.notes ?? this.view(id)?.[field] ?? "";
+  }
+
+  /** What an editor captures on opening now (saver.ts shownOf): this page's draft, or the task's text and version. */
+  seen(id: string, field: Field): import("../saver").Shown {
+    return this.saver.shownOf(id, field);
+  }
+
+  /** The task's text and version alone, as an editor that opened before a draft arrived still shows. */
+  seenTask(id: string, field: Field): import("../saver").Shown {
+    const t = this.data.getModel().task(id);
+    return { text: t?.[field] ?? "", versions: t?._v ? [t._v[field]] : [] };
+  }
+
+  /** Types `value` into a field over what it shows now (or `over`, what its editor showed), answering what it shows next. */
+  type(
+    id: string,
+    field: Field,
+    value: string,
+    over = this.seen(id, field),
+  ): import("../saver").Shown {
+    return this.saver.edit(id, field, value, over) ?? over;
   }
 
   /** The toasts' messages, as text. */

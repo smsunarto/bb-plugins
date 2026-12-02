@@ -61,6 +61,27 @@ it("upgrades a store written before versions", () => {
   );
 });
 
+it("doesn't rewrite a task's project and tag index when a write leaves them as they were (round 1, finding 10)", () => {
+  const { bb } = createFakePluginHost({ pluginId: "scott-workspace-test" });
+  const db = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS);
+  const ws = createWorkspace(db);
+  const id = ws.run({
+    kind: "createTask",
+    task: { title: "T", status: "todo", priority: 0, tags: ["a"], length: 60, notes: "", link: "" },
+  }).taskId!;
+  const v = ws.snapshot().tasks[0]!._v!.notes;
+  db.exec(`CREATE TEMP TABLE ref_writes (n INTEGER);
+    CREATE TEMP TRIGGER ref_deleted AFTER DELETE ON task_refs BEGIN INSERT INTO ref_writes VALUES (1); END;
+    CREATE TEMP TRIGGER ref_added AFTER INSERT ON task_refs BEGIN INSERT INTO ref_writes VALUES (1); END;`);
+  const writes = () =>
+    (db.prepare("SELECT count(*) AS n FROM ref_writes").get() as { n: number }).n;
+  ws.run({ kind: "updateTask", id, patch: { notes: "only notes" }, from: { notes: [v] } });
+  expect(writes()).toBe(0);
+  ws.run({ kind: "updateTask", id, patch: { tags: [] } });
+  expect(writes()).toBeGreaterThan(0);
+});
+
 it("keeps the project and tag index in step with every task write", () => {
   const { bb } = createFakePluginHost({ pluginId: "scott-workspace-test" });
   const db = bb.storage.database();

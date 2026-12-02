@@ -17,6 +17,8 @@ vi.mock("./data", () => ({
   run: vi.fn(),
   uploadImage: vi.fn(),
   useModel: vi.fn(),
+  // The title and description capture what they show (saver.ts shownOf) from the page's model.
+  getModel: () => ({ task: () => undefined }),
   // Workspace: the task page reads the connection for its loading and offline states.
   useConn: () => ({ ready: true, error: null }),
 }));

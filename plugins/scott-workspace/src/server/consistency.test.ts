@@ -51,7 +51,8 @@ describe("a typed save racing another window", () => {
       { kind: "updateTask", id, patch: { notes: "first" }, from: { notes: [v0] } },
       "w_first0001",
     );
-    expect(task(id)._v!.notes).toBe("w_first0001");
+    expect(task(id)._w!.notes).toBe("w_first0001");
+    expect(task(id)._v!.notes).toBe(`r${ws.snapshot().revision}`);
     ws.run({
       kind: "updateTask",
       id,
@@ -59,6 +60,55 @@ describe("a typed save racing another window", () => {
       from: { notes: [v0, "w_first0001"] },
     });
     expect(task(id).notes).toBe("second");
+  });
+
+  it("accepts a save typed over its own unanswered write, named by write id", () => {
+    const { ws, make, task } = setup();
+    const id = make("base");
+    const v0 = task(id)._v!.notes;
+    ws.run(
+      { kind: "updateTask", id, patch: { notes: "first" }, from: { notes: [v0] } },
+      "w_unanswer1",
+    );
+    ws.run({
+      kind: "updateTask",
+      id,
+      patch: { notes: "second" },
+      from: { notes: [v0, "w_unanswer1"] },
+    });
+    expect(task(id).notes).toBe("second");
+  });
+
+  it("assigns field versions itself, so a write id used twice can't make two versions equal (round 1, finding 8)", () => {
+    const { ws, make, task } = setup();
+    const id = make("base");
+    const v0 = task(id)._v!.notes;
+    ws.run(
+      { kind: "updateTask", id, patch: { notes: "first" }, from: { notes: [v0] } },
+      "w_reusedid1",
+    );
+    const v1 = task(id)._v!.notes;
+    // The same write id again, for a different write: applied once already, so nothing is written.
+    const replay = ws.run(
+      { kind: "updateTask", id, patch: { notes: "other" }, from: { notes: [v1] } },
+      "w_reusedid1",
+    );
+    expect(replay.undo).toEqual([]);
+    expect(task(id).notes).toBe("first");
+    // A peer's later write gets a new, higher version; the old write id names no version of it.
+    ws.run(
+      { kind: "updateTask", id, patch: { notes: "peer" }, from: { notes: [v1] } },
+      "w_peerwrite",
+    );
+    expect(Number(task(id)._v!.notes.slice(1))).toBeGreaterThan(Number(v1.slice(1)));
+    expect(() =>
+      ws.run({
+        kind: "updateTask",
+        id,
+        patch: { notes: "stale" },
+        from: { notes: [v1, "w_reusedid1"] },
+      }),
+    ).toThrow(/changed in another window/);
   });
 
   it("compares versions, not text: the same text written back later is a change", () => {

@@ -134,8 +134,11 @@ const newTask = z.object({
 });
 
 /** Plain field edits: title, notes, priority, tags, deadline (null clears it), link, checklist, manual rank. */
-/** The field versions a typed title or description may replace (saver.ts keeps at most eight; see FieldVersions). */
-const versions = z.array(z.string().max(64)).max(8);
+/**
+ * The field versions a typed title or description may replace (FieldVersions): saver.ts sends at most twelve, four it was
+ * shown or confirmed and eight write ids of its own saves not yet answered.
+ */
+const versions = z.array(z.string().max(64)).max(12);
 const typedOver = z.object({ title: versions.optional(), notes: versions.optional() }).optional();
 
 /**

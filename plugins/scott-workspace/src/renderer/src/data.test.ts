@@ -271,3 +271,43 @@ describe("undo", () => {
     expect(deletedBy(theirs)).toBe("elsewhere");
   });
 });
+
+describe("reads, reconciling deletions", () => {
+  it("round 1, finding 11: an incremental read reconciles only the tasks it names", async () => {
+    const c = fakeClient();
+    const many = Array.from({ length: 2000 }, (_, i) => ({
+      ...newTask,
+      _id: `t_${String(i).padStart(20, "0")}`,
+      _creationTime: 1,
+      num: i,
+      checklist: [],
+    }));
+    c.snapshot = () =>
+      Promise.resolve({
+        tasks: many,
+        sessions: [],
+        tags: [],
+        projects: [],
+        nextNum: many.length,
+        revision: 1,
+      } as never);
+    c.changes = (since) =>
+      Promise.resolve({
+        since,
+        revision: since,
+        tasks: [],
+        tags: [],
+        projects: [],
+        deleted: [{ id: "t_gone0000000000000000", table: "tasks" as const, wid: "w_someone01" }],
+        nextNum: many.length,
+      });
+    connect(c);
+    await refresh();
+    await refresh(); // a task is gone: reconciling now has something to do
+    const deletes = vi.spyOn(Map.prototype, "delete");
+    await refresh();
+    const calls = deletes.mock.calls.length;
+    deletes.mockRestore();
+    expect(calls).toBeLessThan(100);
+  });
+});
