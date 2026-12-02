@@ -296,6 +296,34 @@ describe("task pager", () => {
     await waitFor(() => expect(slot.queryByRole("button", { name: "Previous task" })).toBeNull());
   });
 
+  // BBP-246 review: the dispatch target drew as a raw id until the bb-projects read landed.
+  it("names the dispatch target from the project before the bb-projects read answers", async () => {
+    const linked = {
+      ...project,
+      linkedBbProjectId: "proj_web",
+      linkedBbProjectName: "webapp",
+    };
+    const current = pagerTask("TSK-60", "todo", 1);
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-60" },
+      {
+        rpc: seededRpc({
+          listProjects: () => ({ projects: [linked] }),
+          listBbProjects: () => new Promise(() => {}),
+          getTaskByKey: () => ({ task: current }),
+          listLabels: () => ({ labels: [] }),
+          listAttachments: () => ({ attachments: [] }),
+          listTaskThreads: () => ({ taskThreads: [] }),
+          listComments: () => ({ comments: [] }),
+        }),
+      },
+    );
+    await slot.findByRole("textbox", { name: "Task title" });
+    await slot.findByText("webapp");
+    expect(slot.queryByText("proj_web")).toBeNull();
+  });
+
   // BBP-246 review: the counter keeps one slot whatever it says, so "11 / 13" landing over the
   // placeholder does not move the buttons; a 7ch slot holds any two-digit position.
   it("keeps the pager's counter in one fixed slot through a two-digit position", async () => {

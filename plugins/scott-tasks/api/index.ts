@@ -518,6 +518,28 @@ async function listTaskPullRequests(
 
 type TasksRpcHandlers = PluginRpcHandlers<typeof tasksRpcContract>;
 
+/**
+ * bb's project names by id, read in-process and kept for a few seconds so a burst of reads
+ * shares one. A failed read names nothing, and the app falls back to its own bb-projects read.
+ */
+const bbProjectNamesCache = new WeakMap<
+  BbPluginApi,
+  { at: number; names: Promise<Map<string, string>> }
+>();
+const BB_PROJECT_NAMES_TTL_MS = 5_000;
+
+function bbProjectNames(bb: BbPluginApi): Promise<Map<string, string>> {
+  const now = Date.now();
+  const cached = bbProjectNamesCache.get(bb);
+  if (cached && now - cached.at < BB_PROJECT_NAMES_TTL_MS) return cached.names;
+  const names = Promise.resolve()
+    .then(() => bb.sdk.projects.list({ includePersonal: true }))
+    .then((projects) => new Map(projects.map((project) => [project.id, project.name])))
+    .catch(() => new Map<string, string>());
+  bbProjectNamesCache.set(bb, { at: now, names });
+  return names;
+}
+
 function folderAndProjectHandlers(
   bb: BbPluginApi,
   store: TasksApiStore,
@@ -592,8 +614,17 @@ function folderAndProjectHandlers(
       }
       return { ok: true, deleted };
     },
-    listProjects(input) {
-      return { projects: store.tasks.listProjects(input.folderId) };
+    async listProjects(input) {
+      const projects = store.tasks.listProjects(input.folderId);
+      if (!projects.some((project) => project.linkedBbProjectId !== null)) return { projects };
+      const names = await bbProjectNames(bb);
+      return {
+        projects: projects.map((project) =>
+          project.linkedBbProjectId === null
+            ? project
+            : { ...project, linkedBbProjectName: names.get(project.linkedBbProjectId) ?? null },
+        ),
+      };
     },
   };
 }

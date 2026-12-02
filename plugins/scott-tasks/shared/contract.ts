@@ -84,6 +84,11 @@ const projectSchema = z
     color: z.string(),
     folderId: idSchema.nullable(),
     linkedBbProjectId: z.string().startsWith("proj_").nullable(),
+    /**
+     * The linked bb project's name, which listProjects adds so a task page names its dispatch
+     * target as it draws instead of a read later.
+     */
+    linkedBbProjectName: z.string().nullable().optional(),
     createdAt: z.string(),
   })
   .strict();

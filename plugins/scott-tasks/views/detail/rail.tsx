@@ -189,7 +189,10 @@ function DispatchTargetMenu({
   const [selection, setSelection] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const linkedBbProjectId = project.linkedBbProjectId;
-  const linkedName = bbProjects.find((candidate) => candidate.id === linkedBbProjectId)?.name;
+  const linkedName =
+    bbProjects.find((candidate) => candidate.id === linkedBbProjectId)?.name ??
+    project.linkedBbProjectName ??
+    undefined;
 
   const save = async (linkedId: string | null) => {
     if (saving) return;

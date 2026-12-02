@@ -654,6 +654,32 @@ describe("Tasks RPC domain API: bb lookups and comments", () => {
     await harness.dispose();
   });
 
+  // BBP-246 review: the task page named its dispatch target by raw id until the bb-projects read
+  // landed, then the shorter name let the rail's row un-wrap and the page jumped 50px.
+  it("names each project's linked bb project in listProjects, with one SDK read per burst", async () => {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "tasks",
+      sdk: { projects: { list: async () => [{ id: "proj_web", name: "webapp" }] } },
+    });
+    const store = createStore(bb);
+    registerTasksApi(bb, store);
+    const linked = store.tasks.createProject({ name: "Webapp", prefix: "WEB", color: "teal" });
+    store.tasks.updateProject(linked.id, { linkedBbProjectId: "proj_web" });
+    store.tasks.createProject({ name: "API", prefix: "API", color: "orange" });
+
+    const read = () =>
+      harness
+        .callRpc("listProjects", {})
+        .then((result) => tasksRpcContract.listProjects.output.parse(result));
+    const [first, second] = await Promise.all([read(), read()]);
+    const byPrefix = new Map(first.projects.map((project) => [project.prefix, project]));
+    expect(byPrefix.get("WEB")?.linkedBbProjectName).toBe("webapp");
+    expect(byPrefix.get("API")?.linkedBbProjectName).toBeUndefined();
+    expect(second).toEqual(first);
+    expect(harness.sdk.callsTo("projects.list")).toHaveLength(1);
+    await harness.dispose();
+  });
+
   it("lists machines as id/name options from the BB SDK", async () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
