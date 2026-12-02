@@ -200,7 +200,7 @@ export function InProgressLoadingRow({
   const rows = open ? Math.min(lastCount, MAX_LOADING_ROWS) : 0;
   return (
     <div aria-busy="true" data-testid="captain-tasks-loading" className="flex min-w-0 flex-col">
-      <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5">
+      <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:min-h-11 pointer-coarse:py-0 max-sm:px-2.5">
         <Icon name={DEFAULT_ICON_GLYPH} aria-hidden className="size-3.5 shrink-0 text-foreground" />
         <span id={id} className="sr-only">
           Loading active tasks
@@ -211,10 +211,9 @@ export function InProgressLoadingRow({
         {showOverview ? (
           <OverviewButton className="-mr-1.5" />
         ) : (
-          <span
-            aria-hidden
-            className="h-5 w-14 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none"
-          />
+          <span aria-hidden className="flex h-5 items-center pointer-coarse:min-h-11">
+            <span className="h-3.5 w-14 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+          </span>
         )}
       </div>
       {rows > 0 ? (

@@ -64,7 +64,9 @@ import {
 import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
 import {
   BannerLoadingPlaceholder,
+  PreConfirmationPlaceholder,
   useBannerLayoutCache,
+  useBannerRevealAnimation,
   useRecordBannerLayout,
   type CachedBannerLayout,
 } from "./banner-loading.tsx";
@@ -93,7 +95,6 @@ import {
   InProgressToggle,
   OverviewButton,
   useInProgressBannerState,
-  useInProgressStoredSnapshot,
   type ActiveTasksDegradedCue,
   type ActiveTasksNotices,
   type InProgressBannerState,
@@ -136,9 +137,10 @@ export function NeedsYouBanner() {
 
 function CaptainGate({ threadId }: { threadId: string }) {
   const captains = useRpcQuery({ contract: captainContract, method: "captains", input: NO_INPUT });
+  const captainsLoading = captains.data === undefined && captains.error === null;
   const isCaptain = captains.data === undefined ? null : captains.data.ids.includes(threadId);
-  const { layout, save, clear } = useBannerLayoutCache(threadId);
-  const inProgress = useInProgressStoredSnapshot(threadId);
+  const { layout, save, clear } = useBannerLayoutCache(threadId, isCaptain !== false);
+  const placeholderHeightRef = useRef<number | null>(null);
   const loadingId = useId();
   useEffect(() => {
     if (isCaptain === false && layout !== null) clear();
@@ -152,13 +154,15 @@ function CaptainGate({ threadId }: { threadId: string }) {
           captainId={threadId}
           bannerLayout={layout}
           onSaveBannerLayout={save}
+          placeholderHeightRef={placeholderHeightRef}
         />
-      ) : isCaptain === null && layout !== null ? (
-        <BannerLoadingPlaceholder
+      ) : captainsLoading && layout !== null ? (
+        <PreConfirmationPlaceholder
+          threadId={threadId}
           id={loadingId}
           layout={layout}
-          inProgress={inProgress}
           className={FRAME_CLASS_NAME}
+          heightRef={placeholderHeightRef}
         />
       ) : null}
     </>
@@ -244,10 +248,12 @@ function Banner({
   captainId,
   bannerLayout,
   onSaveBannerLayout,
+  placeholderHeightRef,
 }: {
   captainId: string;
   bannerLayout: CachedBannerLayout | null;
   onSaveBannerLayout: (next: CachedBannerLayout) => void;
+  placeholderHeightRef: RefObject<number | null>;
 }) {
   const loadingId = useId();
   const input = useMemo(() => ({ captainId }), [captainId]);
@@ -277,10 +283,16 @@ function Banner({
         layout={bannerLayout}
         inProgress={inProgress}
         className={FRAME_CLASS_NAME}
+        heightRef={placeholderHeightRef}
       />
     );
   }
   const tasksRead = buildActiveTasksRead(tasks, activeTasks);
+  const notesUnmocked =
+    notes.error?.code === "unknown_method" &&
+    notes.error.message.includes("renderSlot options.rpc");
+  const notesError = notesUnmocked ? undefined : notes.error?.message;
+  const notesReady = notes.data !== undefined || notesUnmocked || notesError !== undefined;
   const laterCount = allItems.filter(
     (item) => item.snoozedUntil !== null && item.snoozedUntil > now,
   ).length;
@@ -292,11 +304,14 @@ function Banner({
       inProgress={inProgress}
       bannerLayout={bannerLayout}
       onSaveBannerLayout={onSaveBannerLayout}
+      placeholderHeightRef={placeholderHeightRef}
       laterCount={laterCount}
       now={now}
       crewReady={crew.data !== undefined}
+      notesReady={notesReady}
       asksError={asks.error?.message}
       crewError={crew.error?.message}
+      notesError={notesError}
     />
   );
 }
@@ -550,6 +565,7 @@ function QueueEmptyContent({
   tasksRead,
   inProgress,
   crewReady,
+  notesReady,
   asksError,
   crewError,
   focusReturnRef,
@@ -559,6 +575,7 @@ function QueueEmptyContent({
   tasksRead: ActiveTasksRead;
   inProgress: InProgressBannerState;
   crewReady: boolean;
+  notesReady: boolean;
   asksError: string | undefined;
   crewError: string | undefined;
   focusReturnRef: RefCallback<HTMLElement>;
@@ -569,7 +586,7 @@ function QueueEmptyContent({
   if (crewError !== undefined) {
     return <QueueStatus id={id} label="Crew status unavailable" degraded extra={later} />;
   }
-  if (!crewReady) return null;
+  if (!crewReady || !notesReady) return null;
   if (tasksRead.loading) {
     return <InProgressLoadingRow id={id} open={inProgress.open} lastCount={inProgress.lastCount} />;
   }
@@ -842,11 +859,14 @@ function Queue({
   inProgress,
   bannerLayout,
   onSaveBannerLayout,
+  placeholderHeightRef,
   laterCount,
   now,
   crewReady,
+  notesReady,
   asksError,
   crewError,
+  notesError,
 }: {
   captainId: string;
   items: readonly QueueItem[];
@@ -854,11 +874,14 @@ function Queue({
   inProgress: InProgressBannerState;
   bannerLayout: CachedBannerLayout | null;
   onSaveBannerLayout: (next: CachedBannerLayout) => void;
+  placeholderHeightRef: RefObject<number | null>;
   laterCount: number;
   now: number;
   crewReady: boolean;
+  notesReady: boolean;
   asksError: string | undefined;
   crewError: string | undefined;
+  notesError: string | undefined;
 }) {
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
@@ -905,23 +928,36 @@ function Queue({
           for (const note of informing) dismissNote(note.id);
         }
       : null;
+  const hasItem = item !== undefined && model.kind !== undefined;
+  const readsReady = crewReady && notesReady;
   useRecordBannerLayout({
     root,
-    hasItem: item !== undefined && model.kind !== undefined,
+    hasItem,
     waitingCount: waiting.length,
     showHeader: model.showHeader,
+    inProgressOpen: inProgress.open,
     asksError,
     crewError,
+    notesError,
     crewReady,
+    notesReady,
     tasksReady: tasksRead.ready,
     layout: bannerLayout,
     save: onSaveBannerLayout,
   });
+  useBannerRevealAnimation(
+    root,
+    hasItem ||
+      asksError !== undefined ||
+      crewError !== undefined ||
+      (readsReady && !tasksRead.loading),
+    placeholderHeightRef,
+  );
   if (item === undefined || model.kind === undefined) {
     const showEmpty =
       asksError !== undefined ||
       crewError !== undefined ||
-      (crewReady && (tasksRead.loading || tasksRead.initialError !== null || tasksRead.ready));
+      (readsReady && (tasksRead.loading || tasksRead.initialError !== null || tasksRead.ready));
     if (!showEmpty && !root) {
       return (
         <BannerLoadingPlaceholder
@@ -929,6 +965,7 @@ function Queue({
           layout={bannerLayout}
           inProgress={inProgress}
           className={FRAME_CLASS_NAME}
+          heightRef={placeholderHeightRef}
         />
       );
     }
@@ -946,6 +983,7 @@ function Queue({
           tasksRead={tasksRead}
           inProgress={inProgress}
           crewReady={crewReady}
+          notesReady={notesReady}
           asksError={asksError}
           crewError={crewError}
           focusReturnRef={focusReturnRef}
