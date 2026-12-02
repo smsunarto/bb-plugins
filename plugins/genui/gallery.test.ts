@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,7 +8,7 @@ import { COMPONENTS, TAUGHT_COMPONENTS } from "./core/catalog";
 import { listGallery, loadGalleryFile, readGallery, readGallerySpec } from "./data-source";
 import { examplesOf } from "./examples";
 import { GALLERY_LAYOUT } from "./ui/galleryLayout.generated";
-import { galleryFingerprint, galleryInputs } from "./scripts/gallery-fingerprint.mjs";
+import { galleryFingerprint, galleryInputs } from "./scripts/gallery-fingerprint";
 
 function errorNodes(nodes: readonly UiNode[]): string[] {
   const found: string[] = [];
@@ -72,9 +72,17 @@ describe("gallery", () => {
       const shorter = galleryFingerprint(dir, "Logs.ui");
       await writeFile(path.join(dir, "data/logs/vitest-run.log"), "one line\ntwo lines\n");
       expect(galleryFingerprint(dir, "Logs.ui")).not.toBe(shorter);
+      // The parser's paths, however they are quoted.
+      await writeFile(path.join(dir, "Quoted.ui"), `Logs(Load('data/logs/vitest-run.log'), "test", 1)`);
+      expect(galleryInputs(dir, await readFile(path.join(dir, "Quoted.ui"), "utf8"))).toEqual(["data/logs/vitest-run.log"]);
+      const before = galleryFingerprint(dir, "Quoted.ui");
+      await writeFile(path.join(dir, "data/logs/vitest-run.log"), "one line\n");
+      expect(galleryFingerprint(dir, "Quoted.ui")).not.toBe(before);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+    // An image it shows is an input too.
+    expect(galleryInputs(path.join(import.meta.dirname, "gallery"), await readGallerySpec("Image.ui"))).toContain("images/golden-hour.webp");
   });
 
   it("names every example after a component", async () => {

@@ -12,11 +12,11 @@
 // `get cdp-url`); otherwise Playwright launches Chromium. Widths up to 400 are
 // measured as a phone (touch, a viewport 40 px wider than the column), wider
 // ones in a 1440×900 desktop window with the column narrowed to the width.
+import { execFileSync } from "node:child_process";
 import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
-import { galleryFingerprint } from "./gallery-fingerprint.mjs";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
@@ -35,7 +35,11 @@ const PADDING = 40;
 const specs = readdirSync(path.join(root, "gallery"))
   .filter((name) => name.endsWith(".ui"))
   .sort((a, b) => a.localeCompare(b));
-const hashOf = (name) => galleryFingerprint(path.join(root, "gallery"), name);
+// The fingerprints come from the DSL's parser (gallery-fingerprint.ts), which bun runs.
+const fingerprints = JSON.parse(
+  execFileSync("bun", [path.join(root, "scripts", "gallery-fingerprint.ts")], { encoding: "utf8" }),
+);
+const hashOf = (name) => fingerprints[name];
 
 // Runs in the page: mounts every example by scrolling through the gallery,
 // waits until no size changes for a while, then reads each entry's height and
