@@ -133,6 +133,8 @@ describe("Captain storage migration histories", () => {
       "crew_reports_by_task",
       // A verdict copy Tasks refuses for good is abandoned (BBP-196); the owed index skips it.
       "issue_verdicts",
+      // Marker: re-read released blocked holds an earlier check stamped (BBP-231).
+      "fallback_hold_recheck_owed",
     ]);
     expect(MIGRATIONS.slice(firstIssueSlot - 6, firstIssueSlot)).toEqual([
       askHead,

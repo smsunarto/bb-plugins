@@ -4,6 +4,7 @@ import { addActionColumns } from "./action.ts";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
+const FALLBACK_RECHECK_MIGRATION = "CREATE TABLE fallback_hold_recheck_owed (owed INTEGER)";
 const ASK_ANSWERER_MIGRATION =
   "ALTER TABLE asks ADD COLUMN answered_by TEXT CHECK (answered_by IN ('user', 'captain'))";
 const ROUTINE_RUN_MIGRATIONS = [
@@ -323,6 +324,11 @@ export const MIGRATIONS: readonly string[] = [
    DROP INDEX issue_verdicts_unmirrored;
    CREATE INDEX issue_verdicts_unmirrored ON issue_verdicts (recorded_at)
    WHERE mirrored_at IS NULL AND mirror_abandoned_at IS NULL`,
+  // BBP-231: before it, a hold check stamped `held_checked_at` on a released
+  // blocked hold whose Blocked wake was unsent, so that hold was never read
+  // again. This marker asks `ensureUnnumberedTables`, which owns the
+  // `held_*` columns, to clear those stamps once and drop it.
+  FALLBACK_RECHECK_MIGRATION,
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);
@@ -388,6 +394,20 @@ export function ensureUnnumberedTables(db: Database): void {
     if (fallbackColumns.length > 0 && !fallbackColumns.some(({ name }) => name === column)) {
       db.exec(`ALTER TABLE fallbacks ADD COLUMN ${column} ${type}`);
     }
+  }
+  // Once, after the BBP-231 marker: a released blocked hold, its wake sent or
+  // not, is read again on the next pass, at one events read per hold.
+  const recheckOwed = db
+    .prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fallback_hold_recheck_owed'",
+    )
+    .get();
+  if (recheckOwed !== undefined) {
+    db.transaction(() => {
+      db.exec(`UPDATE fallbacks SET held_checked_at = NULL
+        WHERE held_seq IS NOT NULL AND hold_released = 1 AND to_rung IS NULL`);
+      db.exec("DROP TABLE fallback_hold_recheck_owed");
+    })();
   }
   // One row per idle agy crew thread: the `updatedAt` it was last judged not a
   // quota turn at, so a pass reads it again only after a change, and the
