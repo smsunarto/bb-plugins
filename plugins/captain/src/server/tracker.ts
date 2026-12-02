@@ -36,6 +36,7 @@ export type TrackerTask = {
   title: string;
   description?: string;
   status: string;
+  priority?: string;
   updatedAt: string;
 };
 

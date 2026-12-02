@@ -746,6 +746,7 @@ function snapshotFakeTask(state: FakeHostState, task: FakeTask) {
     title: task.title,
     description: task.description,
     status: task.status,
+    priority: task.priority ?? "none",
     statusChangedAt: task.updatedAt,
     updatedAt: task.updatedAt,
   };

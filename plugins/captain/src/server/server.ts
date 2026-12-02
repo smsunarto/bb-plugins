@@ -14,6 +14,7 @@ import { createIssues } from "./issues.ts";
 import { createRegistry } from "./registry.ts";
 import { createRoutines } from "./routines.ts";
 import { registerRpc } from "./rpc.ts";
+import { createOwnerBackfill } from "./owners.ts";
 import { createShipDataProvider, createShipService, type ShipDataProvider } from "./ship-data.ts";
 import { createTaskGuard } from "./spawn.ts";
 import { openNotes } from "./notes.ts";
@@ -132,13 +133,11 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
       return { tools: [], skills: [] };
     }
   });
-  bb.cli.register(captainCli(deps));
-  const { ownersReady } = registerRpc(
-    deps,
-    options.crewPollMs,
-    options.driveScanMs,
-    options.tasksPollMs,
-  );
+  const owners = createOwnerBackfill(deps);
+  // Started now so the first Overview or `task list` read rarely waits; each read awaits it too.
+  const ownersReady = owners.ensure();
+  bb.cli.register(captainCli(deps, owners));
+  registerRpc(deps, owners, options.crewPollMs, options.driveScanMs, options.tasksPollMs);
   check.register(bb);
   routines.register(bb);
 

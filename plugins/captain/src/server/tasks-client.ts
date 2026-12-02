@@ -54,6 +54,8 @@ const taskSchema = z.object({
   title: z.string(),
   description: z.string().optional(),
   status: z.string(),
+  /** Tasks' `urgent`, `high`, `medium`, `low` or `none`; absent from an older Tasks. */
+  priority: z.string().optional(),
   updatedAt: z.string(),
 });
 export type TasksTask = z.infer<typeof taskSchema>;
@@ -94,9 +96,9 @@ const crewRowSchema = z.object({
 export type CrewRow = z.infer<typeof crewRowSchema>;
 
 /** The statuses of a task still open to work: not done or canceled. */
-const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review"];
+export const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review"] as const;
 /** The statuses of a task currently under way, as the Captain banner lists them. */
-export const ACTIVE_STATUSES = ["in_progress", "in_review"];
+export const ACTIVE_STATUSES = ["in_progress", "in_review"] as const;
 
 /** Tasks' own cap on `crewSnapshot` thread ids and `taskFields` task ids per call. */
 const SNAPSHOT_MAX_THREADS = 500;

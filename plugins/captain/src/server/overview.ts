@@ -16,7 +16,7 @@ import type { OwnerBackfill, OwnersState } from "./owners.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipLinkSource } from "./ship-data.ts";
-import { ACTIVE_STATUSES } from "./tasks-client.ts";
+import { ACTIVE_STATUSES, OPEN_STATUSES } from "./tasks-client.ts";
 import { isStaleTrackerCursor, type TrackerFieldValue, type TrackerTask } from "./tracker.ts";
 
 /**
@@ -45,6 +45,11 @@ function activeRankOf(task: CaptainTaskItem): number {
 }
 
 type TaskScope = "open" | "active";
+/** The statuses each scope reads from Tasks. */
+const SCOPE_STATUSES: Record<TaskScope, readonly string[]> = {
+  open: OPEN_STATUSES,
+  active: ACTIVE_STATUSES,
+};
 
 export type CaptainTasks = {
   tasks: CaptainTaskItem[];
@@ -60,7 +65,7 @@ export type CaptainTasks = {
 export const OWNERS_WAIT_MS = 5_000;
 
 /** The backfill as a tasks read sees it; with none, every owner is already recorded. */
-type Owners = Pick<OwnerBackfill, "ensure" | "state">;
+export type Owners = Pick<OwnerBackfill, "ensure" | "state">;
 const NO_BACKFILL: Owners = { ensure: () => Promise.resolve(), state: () => "ready" };
 
 /**
@@ -113,7 +118,7 @@ async function readCaptainTasks(
     (error: unknown) => ({ crew: [] as CrewThread[], error: (error as Error).message }),
   );
   const [read] = await Promise.all([
-    readScopedTasks(deps, captainId, scope),
+    readScopedTasks(deps, captainId, SCOPE_STATUSES[scope]),
     scope === "open"
       ? settledWithin(owners.ensure(), OWNERS_WAIT_MS)
       : (void owners.ensure().catch(() => undefined), Promise.resolve()),
@@ -185,6 +190,31 @@ function withSourceControl(
   });
 }
 
+export type OwnedTasks = OpenTasksRead & {
+  /** Whether older tasks have been placed with their Captains yet (`owners.ts`). */
+  owners: OwnersState;
+};
+
+/**
+ * The Captain's own tasks in `statuses` (open statuses only), as Tasks reads
+ * them, priority included, in Tasks' board order. The same owned set the
+ * Overview lists, with no crew or verdict reads and no row cap past
+ * `TASKS_READ_MAX` per repo. Waits up to `OWNERS_WAIT_MS` on the owner
+ * backfill, as the Overview does, and says in `owners` whether it finished.
+ */
+export async function ownedTasks(
+  deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
+  captainId: string,
+  statuses: readonly string[],
+  owners: Owners = NO_BACKFILL,
+): Promise<OwnedTasks> {
+  const [read] = await Promise.all([
+    readScopedTasks(deps, captainId, statuses),
+    settledWithin(owners.ensure(), OWNERS_WAIT_MS),
+  ]);
+  return { ...read, tasks: ownedOf(deps, captainId, read.tasks), owners: owners.state() };
+}
+
 /** The tasks of a read the Captain owns, in the read's order. */
 function ownedOf(
   deps: Pick<CommandDeps, "store">,
@@ -210,7 +240,7 @@ async function settledWithin(promise: Promise<unknown>, ms: number): Promise<voi
 type OpenTasksRead = { tasks: TrackerTask[]; truncated: boolean; unavailable: string[] };
 
 /**
- * Every open task in the Captain's repos, each repo paged to `TASKS_READ_MAX`;
+ * Every task in `statuses` in the Captain's repos, each repo paged to `TASKS_READ_MAX`;
  * a repo with no Tasks project reads none. Repos are read side by side, and
  * one that fails is named in `unavailable`. When every repo with a project
  * fails, or Tasks cannot list its projects, the read rejects.
@@ -218,7 +248,7 @@ type OpenTasksRead = { tasks: TrackerTask[]; truncated: boolean; unavailable: st
 async function readScopedTasks(
   deps: Pick<CommandDeps, "registry" | "tracker">,
   captainId: string,
-  scope: TaskScope,
+  statuses: readonly string[],
 ): Promise<OpenTasksRead> {
   const captain = deps.registry.get(captainId);
   const byPrefix = new Map(
@@ -229,7 +259,7 @@ async function readScopedTasks(
     return project === undefined ? [] : [project];
   });
   const settled = await Promise.allSettled(
-    projects.map((project) => readProjectTasks(deps, project.id, scope)),
+    projects.map((project) => readProjectTasks(deps, project.id, statuses)),
   );
   const read: OpenTasksRead = { tasks: [], truncated: false, unavailable: [] };
   let failure: unknown = null;
@@ -246,25 +276,25 @@ async function readScopedTasks(
   return read;
 }
 
-/** One project's open or active tasks, following the tracker cursor up to `TASKS_READ_MAX`. */
+/** One project's tasks in `statuses`, following the tracker cursor up to `TASKS_READ_MAX`. */
 export async function readProjectTasks(
   deps: Pick<CommandDeps, "tracker">,
   projectId: string,
-  scope: TaskScope = "open",
+  statuses: readonly string[] = OPEN_STATUSES,
 ): Promise<{ tasks: TrackerTask[]; truncated: boolean }> {
   try {
-    return await readProjectPages(deps, projectId, scope);
+    return await readProjectPages(deps, projectId, statuses);
   } catch (error) {
     if (!isStaleTrackerCursor(error)) throw error;
     // The earlier pages belong to an old Tasks revision. Start a fresh read once.
-    return readProjectPages(deps, projectId, scope);
+    return readProjectPages(deps, projectId, statuses);
   }
 }
 
 async function readProjectPages(
   deps: Pick<CommandDeps, "tracker">,
   projectId: string,
-  scope: TaskScope,
+  statuses: readonly string[],
 ): Promise<{ tasks: TrackerTask[]; truncated: boolean }> {
   const tasks: TrackerTask[] = [];
   let cursor: string | undefined;
@@ -274,7 +304,7 @@ async function readProjectPages(
       projectId,
       limit,
       ...(cursor === undefined ? {} : { cursor }),
-      ...(scope === "active" ? { statuses: ACTIVE_STATUSES } : {}),
+      statuses,
     });
     tasks.push(...page.tasks);
     if (page.nextCursor === null || page.tasks.length === 0) return { tasks, truncated: false };
@@ -310,7 +340,7 @@ async function scopedTasksSignature(
   captainId: string,
   scope: TaskScope,
 ): Promise<string> {
-  const read = await readScopedTasks(deps, captainId, scope);
+  const read = await readScopedTasks(deps, captainId, SCOPE_STATUSES[scope]);
   return [
     read.truncated ? "+" : "",
     ...read.unavailable.map((name) => `!${name}`),

@@ -3,8 +3,10 @@ import { crewTag, sinceTag } from "../../contract/rpc.ts";
 import { captainCommentOnce, supersedeShipAsksOnClose } from "../asks.ts";
 import { actingFor } from "../caller.ts";
 import { resolveTask, tasksOrRefuse } from "../crew.ts";
+import { type Owners, ownedTasks } from "../overview.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { firstLine } from "../owners.ts";
+import { OPEN_STATUSES } from "../tasks-client.ts";
 import type { CrewReport } from "../store.ts";
 import { TrackerError, type TrackerComment, type TrackerTaskPullRequests } from "../tracker.ts";
 import { oneLine } from "./create.ts";
@@ -55,6 +57,108 @@ function withFirstLines(
     const line = firstLine(body);
     deps.store.setReportFirstLine(report.id, line);
     return { ...report, firstLine: line };
+  });
+}
+
+/** The order `task list` prints: work nearest done first, as the Overview ranks it. */
+const LIST_ORDER: readonly string[] = [...OPEN_STATUSES].reverse();
+/** Tasks' priorities, most urgent first; a task without one sorts as `none`. */
+const PRIORITIES = ["urgent", "high", "medium", "low", "none"];
+const rankOf = (order: readonly string[], value: string) => {
+  const index = order.indexOf(value);
+  return index === -1 ? order.length : index;
+};
+
+/** `--status` as a list of open statuses, every one when absent; an unknown status refuses. */
+function parseStatuses(option: string | undefined): string[] {
+  if (option === undefined) return [...OPEN_STATUSES];
+  const asked = [
+    ...new Set(
+      option
+        .split(",")
+        .map((status) => status.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ];
+  const unknown = asked.filter((status) => !(OPEN_STATUSES as readonly string[]).includes(status));
+  if (asked.length > 0 && unknown.length === 0) return asked;
+  throw new Refusal([
+    {
+      reason:
+        asked.length === 0
+          ? "--status names no status"
+          : `${unknown.map((status) => JSON.stringify(status)).join(", ")} is not an open status`,
+      fix: `pass any of ${OPEN_STATUSES.join(",")}, comma-separated`,
+    },
+  ]);
+}
+
+export function taskListCommand(deps: CommandDeps, owners: Owners) {
+  return cliCommand({
+    summary: "List this Captain's own open tasks: key, status, priority and title",
+    description:
+      "The tasks on this Captain's Overview, never another Captain's. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title and updatedAt, plus truncated, unavailable (repos Tasks could not list) and owners (pending until older tasks are placed with their Captains).",
+    options: {
+      status: {
+        type: "string",
+        placeholder: "backlog,todo",
+        description: `Only these statuses, comma-separated; default every open one (${OPEN_STATUSES.join(", ")})`,
+      },
+      captain: CAPTAIN_OPTION,
+      json: JSON_OPTION,
+    },
+    run(input, ctx) {
+      const json = input.options.json;
+      return guard("captain task list", json, async () => {
+        const statuses = parseStatuses(input.options.status);
+        const { captain } = await actingFor(deps, ctx, { captain: input.options.captain });
+        const read = await tasksOrRefuse(() =>
+          ownedTasks(deps, captain.threadId, statuses, owners),
+        );
+        const tasks = read.tasks
+          .map((task) => ({
+            key: task.key,
+            status: task.status,
+            priority: task.priority ?? "none",
+            title: oneLine(task.title),
+            updatedAt: task.updatedAt,
+          }))
+          .sort(
+            (a, b) =>
+              rankOf(LIST_ORDER, a.status) - rankOf(LIST_ORDER, b.status) ||
+              rankOf(PRIORITIES, a.priority) - rankOf(PRIORITIES, b.priority) ||
+              (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
+          );
+        const notes = [
+          ...(read.unavailable.length === 0
+            ? []
+            : [`warning: tasks not read from ${read.unavailable.join(", ")}`]),
+          ...(read.truncated ? ["warning: a repo has more open tasks than one read lists"] : []),
+          ...(read.owners === "ready"
+            ? []
+            : [`warning: older tasks not yet placed with their Captains (${read.owners})`]),
+        ];
+        const stderr = notes.length === 0 ? {} : { stderr: `${notes.join("\n")}\n` };
+        if (json) {
+          return {
+            exitCode: 0,
+            stdout: `${JSON.stringify({
+              ok: true,
+              tasks,
+              truncated: read.truncated,
+              unavailable: read.unavailable,
+              owners: read.owners,
+            })}\n`,
+            ...stderr,
+          };
+        }
+        const lines =
+          tasks.length === 0
+            ? [`no ${statuses.join(" or ")} tasks`]
+            : tasks.map((task) => `${task.key}  ${task.status}  ${task.priority}  ${task.title}`);
+        return { exitCode: 0, stdout: `${lines.join("\n")}\n`, ...stderr };
+      });
+    },
   });
 }
 
