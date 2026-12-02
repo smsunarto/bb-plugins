@@ -73,6 +73,12 @@ export type WorkspaceEntry = CheckoutRead;
 /** Most threads of the project read for the list. */
 export const MAX_PROJECT_THREADS = 1000;
 
+/** Most environments read for the list: past any real project, so the read always ends. */
+const MAX_PROJECT_ENVIRONMENTS = 10_000;
+
+/** Rows per BB list read; BB plans to refuse a larger `limit` (bb#7932). */
+const LIST_PAGE_SIZE = 500;
+
 /** Most environments of live threads that BB no longer lists (destroyed) looked up one by one. */
 const MAX_MISSING_ENVIRONMENTS = 20;
 
@@ -248,9 +254,37 @@ export function checkoutStatus(workspace: WorkspaceEntry, base: string): Checkou
   };
 }
 
+/**
+ * Reads the first `max` rows of a BB list, LIST_PAGE_SIZE at a time. The offset
+ * advances by the rows each page returned; a short page ends the list, and the
+ * page count is capped so a server that ignored `offset` still stops. `more`
+ * is the server's word that the list reached `max` rows: the last page came
+ * back full. A row a concurrent insert repeats across pages is kept once.
+ */
+async function readPages<T extends { readonly id: string }>(
+  max: number,
+  page: (window: { limit: number; offset: number }) => Promise<readonly T[]>,
+): Promise<{ rows: T[]; more: boolean }> {
+  const read: T[] = [];
+  let full = false;
+  const pages = Math.ceil(max / LIST_PAGE_SIZE) + 2;
+  for (let count = 0; count < pages && read.length < max; count += 1) {
+    const limit = Math.min(LIST_PAGE_SIZE, max - read.length);
+    const rows = await page({ limit, offset: read.length });
+    read.push(...rows);
+    full = rows.length === limit;
+    if (!full) break;
+  }
+  return { rows: [...new Map(read.map((row) => [row.id, row])).values()], more: full };
+}
+
+function withDetail(info: EnvironmentInfo, detail: EnvironmentDetail | null): EnvironmentInfo {
+  return { ...info, detail };
+}
+
 /** Runs `work` on each item, at most `limit` at a time, keeping the order. */
 export async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(items.length);
+  const results = Array.from<R>({ length: items.length });
   let next = 0;
   const worker = async () => {
     while (next < items.length) {
@@ -329,16 +363,34 @@ export function createEnvironmentsSource(sdk: Sdk): EnvironmentsSource {
     return { ok: true, id, checkout: read.checkout, pull, threadIds: read.branch === null ? [] : threadIds, fetchedAt: Date.now() };
   }
 
+  /** The project's environments and its first threads, through BB's paged list reads. */
+  function listProject(projectId: string) {
+    return Promise.all([
+      readPages(MAX_PROJECT_ENVIRONMENTS, (window) => sdk.environments.list({ projectId, ...window })),
+      // One past the cap: a full last page then proves the project has more.
+      readPages(MAX_PROJECT_THREADS + 1, (window) => sdk.threads.list({ projectId, ...window })),
+    ]);
+  }
+
+  /** The list with the detail of the environments the default view shows (markdown). */
+  async function withDetails(infos: readonly EnvironmentInfo[], environments: ReadonlyMap<string, EnvironmentEntry>): Promise<EnvironmentInfo[]> {
+    const wanted = defaultEnvironments(infos).shown.slice(0, MARKDOWN_DETAILS);
+    const reads = await mapLimit(wanted, DETAIL_CONCURRENCY, (info) => checkoutOf(environments.get(info.id) as EnvironmentEntry));
+    const idsOf = (info: EnvironmentInfo) => info.threads.map((thread) => thread.id);
+    // One Source Control read for every environment with a branch of its own.
+    const asked = wanted.flatMap((info, index) => (reads[index]?.branch === null ? [] : idsOf(info)));
+    const statuses = asked.length === 0 ? {} : await statusesOf(asked);
+    const details = new Map(wanted.map((info, index) => [info.id, detailOf(info.id, reads[index] as CheckoutDetail, idsOf(info), statuses)]));
+    return infos.map((info) => withDetail(info, details.get(info.id) ?? null));
+  }
+
   return {
-    async environments(threadId, withDetails) {
+    async environments(threadId, detailed) {
       try {
         const own = await ownThread(threadId);
         if (!own.ok) return own;
         const { projectId } = own;
-        const [listed, threads] = await Promise.all([
-          sdk.environments.list({ projectId }),
-          sdk.threads.list({ projectId, limit: MAX_PROJECT_THREADS + 1 }),
-        ]);
+        const [{ rows: listed }, { rows: threads, more: threadsTruncated }] = await listProject(projectId);
         const environments = new Map<string, EnvironmentEntry>(
           listed.filter((environment) => environment.projectId === projectId).map((environment) => [environment.id, environment]),
         );
@@ -371,16 +423,9 @@ export function createEnvironmentsSource(sdk: Sdk): EnvironmentsSource {
         const infos = [...environments.values()]
           .map((environment) => environmentInfo(environment, byEnvironment.get(environment.id) ?? [], own.environmentId))
           .sort(byActivity);
-        const view = { ok: true as const, environments: infos, threadsTruncated: kept.length > MAX_PROJECT_THREADS, fetchedAt: Date.now() };
-        if (!withDetails) return view;
-        const wanted = defaultEnvironments(infos).shown.slice(0, MARKDOWN_DETAILS);
-        const reads = await mapLimit(wanted, DETAIL_CONCURRENCY, (info) => checkoutOf(environments.get(info.id) as EnvironmentEntry));
-        const idsOf = (info: EnvironmentInfo) => info.threads.map((thread) => thread.id);
-        // One Source Control read for every environment with a branch of its own.
-        const asked = wanted.flatMap((info, index) => (reads[index]?.branch === null ? [] : idsOf(info)));
-        const statuses = asked.length === 0 ? {} : await statusesOf(asked);
-        const details = new Map(wanted.map((info, index) => [info.id, detailOf(info.id, reads[index] as CheckoutDetail, idsOf(info), statuses)]));
-        return { ...view, environments: infos.map((info) => ({ ...info, detail: details.get(info.id) ?? null })) };
+        const view = { ok: true as const, environments: infos, threadsTruncated, fetchedAt: Date.now() };
+        if (!detailed) return view;
+        return { ...view, environments: await withDetails(infos, environments) };
       } catch (cause) {
         return failure("unavailable", `BB couldn't list the environments: ${errorMessage(cause)}`);
       }

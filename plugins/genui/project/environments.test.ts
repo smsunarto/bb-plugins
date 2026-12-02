@@ -113,10 +113,24 @@ function fakeBb(
   options: {
     status?: (environmentId: string, base: string | null) => unknown;
     statuses?: (threadId: string) => unknown;
+    /** More threads of the project's main checkout, listed before the fixture's. */
+    moreThreads?: number;
+    /** More worktrees of the project, listed before the fixture's. */
+    moreEnvironments?: number;
+    /** A thread started after this many thread pages are read, listed first from then on. */
+    startAfterPages?: number;
+    /** A BB that answers every page from the start. */
+    ignoreOffset?: boolean;
   } = {},
 ) {
   const calls: { method: string; args: unknown }[] = [];
   const environments: Record<string, EnvironmentEntry> = {
+    ...Object.fromEntries(
+      Array.from({ length: options.moreEnvironments ?? 0 }, (_, index) => {
+        const id = `env_more${String(index).padStart(4, "0")}`;
+        return [id, environment(id)];
+      }),
+    ),
     env_main: environment("env_main", { isWorktree: false, branchName: "main", path: "/work/app" }),
     env_wt01: environment("env_wt01"),
     env_wt02: environment("env_wt02", { updatedAt: 300 }),
@@ -124,6 +138,7 @@ function fakeBb(
     env_other: environment("env_other", { projectId: "proj_b" }),
   };
   const threads: ThreadEntry[] = [
+    ...Array.from({ length: options.moreThreads ?? 0 }, (_, index) => thread(`thr_more${String(index).padStart(4, "0")}`, "env_main")),
     thread("thr_mine00", "env_main", { runtime: { displayStatus: "active" }, latestAttentionAt: 50 }),
     thread("thr_main01", "env_main", { latestAttentionAt: 70 }),
     thread("thr_main02", "env_main", { archivedAt: 5, latestAttentionAt: 90 }),
@@ -134,6 +149,12 @@ function fakeBb(
     thread("thr_dead00", "env_wt02", { deletedAt: 9, latestAttentionAt: 999 }),
     thread("thr_other0", "env_other", { projectId: "proj_b" }),
   ];
+  /** BB's paging: `offset` rows skipped, then at most `limit`. */
+  const page = <T,>(rows: readonly T[], args: unknown) => {
+    const { limit = Infinity, offset = 0 } = args as { limit?: number; offset?: number };
+    const start = options.ignoreOffset ? 0 : offset;
+    return rows.slice(start, start + limit);
+  };
   const sdk = {
     threads: {
       get: async ({ threadId }: { threadId: string }) => {
@@ -144,7 +165,11 @@ function fakeBb(
       },
       list: async (args: unknown) => {
         calls.push({ method: "threads.list", args });
-        return threads;
+        const read = page(threads, args);
+        if (calls.filter((call) => call.method === "threads.list").length === options.startAfterPages) {
+          threads.unshift(thread("thr_newest", "env_main"));
+        }
+        return read;
       },
       // The running thread's latest event is newer than its latestAttentionAt.
       events: { list: async () => [{ createdAt: 80 }] },
@@ -153,7 +178,10 @@ function fakeBb(
       list: async (args: unknown) => {
         calls.push({ method: "environments.list", args });
         // BB leaves destroyed environments out of the default list, and a broken projectId filter would leak proj_b's.
-        return Object.values(environments).filter((entry) => entry.status !== "destroyed");
+        return page(
+          Object.values(environments).filter((entry) => entry.status !== "destroyed"),
+          args,
+        );
       },
       get: async ({ environmentId }: { environmentId: string }) => {
         calls.push({ method: "environments.get", args: environmentId });
@@ -185,12 +213,83 @@ describe("environments: the list", () => {
     const answer = await source.environments("thr_mine00", false);
     if (!answer.ok) throw new Error(answer.message);
     expect(calls.filter((call) => call.method.endsWith(".list"))).toEqual([
-      { method: "environments.list", args: { projectId: "proj_a" } },
-      { method: "threads.list", args: { projectId: "proj_a", limit: 1001 } },
+      { method: "environments.list", args: { projectId: "proj_a", limit: 500, offset: 0 } },
+      { method: "threads.list", args: { projectId: "proj_a", limit: 500, offset: 0 } },
     ]);
     expect(answer.environments.map((entry) => entry.id)).toEqual(["env_main", "env_wt01", "env_gone", "env_wt02"]);
     expect(answer.environments.every((entry) => entry.detail === null)).toBe(true);
     expect(answer.threadsTruncated).toBe(false);
+  });
+
+  it("reads a large project 500 threads at a time, up to one past the cap, and says it was cut", async () => {
+    const { source, calls } = fakeBb({ moreThreads: 1200 });
+    const answer = await source.environments("thr_mine00", false);
+    if (!answer.ok) throw new Error(answer.message);
+    expect(calls.filter((call) => call.method === "threads.list").map((call) => call.args)).toEqual([
+      { projectId: "proj_a", limit: 500, offset: 0 },
+      { projectId: "proj_a", limit: 500, offset: 500 },
+      { projectId: "proj_a", limit: 1, offset: 1000 },
+    ]);
+    expect(answer.threadsTruncated).toBe(true);
+  });
+
+  it("still says a large project was cut when a thread starts mid-read and repeats a row across pages", async () => {
+    const { source, calls } = fakeBb({ moreThreads: 1200, startAfterPages: 1 });
+    const answer = await source.environments("thr_mine00", false);
+    if (!answer.ok) throw new Error(answer.message);
+    expect(calls.filter((call) => call.method === "threads.list").map((call) => call.args)).toEqual([
+      { projectId: "proj_a", limit: 500, offset: 0 },
+      { projectId: "proj_a", limit: 500, offset: 500 },
+      { projectId: "proj_a", limit: 1, offset: 1000 },
+    ]);
+    expect(answer.threadsTruncated).toBe(true);
+  });
+
+  it("still says a large project was cut when a thread starts just before the last one-row read", async () => {
+    const { source, calls } = fakeBb({ moreThreads: 1200, startAfterPages: 2 });
+    const answer = await source.environments("thr_mine00", false);
+    if (!answer.ok) throw new Error(answer.message);
+    // The one-row read returns a thread already read; the full page still says more remain.
+    expect(calls.filter((call) => call.method === "threads.list").map((call) => call.args)).toEqual([
+      { projectId: "proj_a", limit: 500, offset: 0 },
+      { projectId: "proj_a", limit: 500, offset: 500 },
+      { projectId: "proj_a", limit: 1, offset: 1000 },
+    ]);
+    expect(answer.threadsTruncated).toBe(true);
+  });
+
+  it("does not call a project of exactly 1000 threads cut", async () => {
+    const { source, calls } = fakeBb({ moreThreads: 1000 - 8 });
+    const answer = await source.environments("thr_mine00", false);
+    if (!answer.ok) throw new Error(answer.message);
+    expect(calls.filter((call) => call.method === "threads.list").map((call) => call.args)).toEqual([
+      { projectId: "proj_a", limit: 500, offset: 0 },
+      { projectId: "proj_a", limit: 500, offset: 500 },
+      { projectId: "proj_a", limit: 1, offset: 1000 },
+    ]);
+    expect(answer.threadsTruncated).toBe(false);
+  });
+
+  it("stops at its page cap when the server ignores offset", async () => {
+    const { source, calls } = fakeBb({ moreEnvironments: 600, ignoreOffset: true });
+    const answer = await source.environments("thr_mine00", false);
+    if (!answer.ok) throw new Error(answer.message);
+    // Every page is the same 500 rows; the read ends at its 10,000-row bound, within its page cap.
+    expect(calls.filter((call) => call.method === "environments.list")).toHaveLength(20);
+    expect(answer.environments.filter((entry) => entry.id.startsWith("env_more"))).toHaveLength(500);
+  });
+
+  it("reads every environment of the project, past 1000", async () => {
+    const { source, calls } = fakeBb({ moreEnvironments: 1001 });
+    const answer = await source.environments("thr_mine00", false);
+    if (!answer.ok) throw new Error(answer.message);
+    expect(calls.filter((call) => call.method === "environments.list").map((call) => call.args)).toEqual([
+      { projectId: "proj_a", limit: 500, offset: 0 },
+      { projectId: "proj_a", limit: 500, offset: 500 },
+      { projectId: "proj_a", limit: 500, offset: 1000 },
+    ]);
+    expect(answer.environments.some((entry) => entry.id === "env_main")).toBe(true);
+    expect(answer.environments).toHaveLength(1001 + 4);
   });
 
   it("puts the running thread first, archived ones last, and counts them", async () => {
