@@ -68,6 +68,10 @@ export const DEFAULT_ROUTINES: readonly DefaultRoutineSpec[] = [
         version: "BBP-171",
         sha256: "a2f9ab964a9c8e4ecdf41826c87ff7af8fbbd122f1ba4bfa5408aa6e8c2f3e15",
       },
+      {
+        version: "BBP-228",
+        sha256: "4e707d4540b6b904390e9c11bdf52783509f7beaab3a147f87fea3dcae23e4a4",
+      },
     ],
   },
   {

@@ -9,8 +9,8 @@ import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** Statuses a new task may start in; dispatch moves it on from either. */
 const START_STATUSES = ["backlog", "todo"] as const;
-/** Tasks' priorities, as `bb tasks create` takes them. */
-const PRIORITIES = ["urgent", "high", "medium", "low", "none"] as const;
+/** Tasks' priorities, as `bb tasks create` takes them, most urgent first. */
+export const PRIORITIES = ["urgent", "high", "medium", "low", "none"] as const;
 
 /** A task title on one line of text output, so it cannot add lines shaped like result rows. */
 export function oneLine(text: string): string {

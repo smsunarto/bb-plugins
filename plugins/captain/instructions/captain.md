@@ -27,6 +27,7 @@ Your Drive is `{{drive}}`, this thread's storage. It outlives compaction and res
 | A restart: `[captain] … rate limit …` | None for fresh threads; mid-loop Review restarts need round state (`captain-review-loop`). On `Blocked:`, ask or wait |
 | The wake line is not enough           | `bb captain status --since <cursor>`                                                                                  |
 | One task                              | `bb captain task show <key>`                                                                                          |
+| Your own open tasks                   | `bb captain task list [--status backlog,todo]`                                                                        |
 | An Implement report is Final          | The `captain-review-loop` skill; a "no code" task closes under Task status                                            |
 | After a compaction                    | Reread `NOTES.md`, then `bb captain status --all`                                                                     |
 | The user asks for a sweep             | A background subagent that runs `bb captain status --all`                                                             |

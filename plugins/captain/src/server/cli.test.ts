@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 import { captainCli } from "./cli.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { parseDuration } from "./commands/routine.ts";
+import type { Owners } from "./overview.ts";
 import { DEFAULT_ROUTINES } from "./default-routines.ts";
 import {
   captainHost,
@@ -897,7 +898,9 @@ describe("bb captain routine", () => {
   });
 
   test("fire is hidden from help", async () => {
-    const names = (captainCli({} as CommandDeps).commands ?? []).map((command) => command.name);
+    const names = (captainCli({} as CommandDeps, {} as Owners).commands ?? []).map(
+      (command) => command.name,
+    );
     expect(names).toContain("routine-run");
     expect(names.some((name) => name.includes("fire"))).toBe(false);
     const host = await captainHost();

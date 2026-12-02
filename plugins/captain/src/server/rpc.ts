@@ -28,7 +28,7 @@ import { isActive, listChildren } from "./crew.ts";
 import { askToReopen } from "./links.ts";
 import { withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
-import { createOwnerBackfill, type OwnerBackfill } from "./owners.ts";
+import type { OwnerBackfill } from "./owners.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { Refusal } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
@@ -122,10 +122,11 @@ function noteHandlers(deps: CommandDeps) {
  */
 export function registerRpc(
   deps: CommandDeps,
+  owners: OwnerBackfill,
   crewPollMs: number = CREW_POLL_MS,
   driveScanMs?: number,
   tasksPollMs: number = TASKS_POLL_MS,
-): { ownersReady: Promise<void> } {
+): void {
   const { bb } = deps;
   const live = (captainId: string) => {
     if (deps.registry.get(captainId) === null)
@@ -138,9 +139,6 @@ export function registerRpc(
     if (crewUnavailable.delete(captainId)) bb.rpc.experimental_invalidate([crewTag(captainId)]);
   };
   const primaryHost = createPrimaryHost(deps);
-  const owners = createOwnerBackfill(deps);
-  // Started now so the first Overview read rarely waits; that read awaits it too.
-  const ownersReady = owners.ensure();
   const ladderOf = (role: LadderRole) => ({
     role,
     label: ROLE_SPECS[role].label,
@@ -285,7 +283,6 @@ export function registerRpc(
   registerDriveScan(deps, captainOf, within, driveScanMs);
 
   registerEvents(deps, crewReads.changed, lifetime.signal);
-  return { ownersReady };
 }
 
 function taskHandlers(
