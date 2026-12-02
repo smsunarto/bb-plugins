@@ -747,7 +747,6 @@
         "zod": "^4.3.6",
       },
       "devDependencies": {
-        "@bb-plugins/ui": "workspace:*",
         "@get-bb/plugin-sdk": "0.6.157",
         "@types/better-sqlite3": "^7.6.12",
         "@types/node": "^22.0.0",
