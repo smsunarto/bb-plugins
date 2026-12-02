@@ -378,13 +378,17 @@ export function PropertiesRail({
             }
           />
 
-          <ProjectMenu
-            task={task}
-            project={project}
-            projects={projects}
-            onMoveToProject={onMoveToProject}
-            trigger={RAIL_TRIGGER}
-          />
+          {/* The project has its own row in both layouts: its name lands with the projects read,
+              and on a phone a chip of that new width would rewrap the labels after it. */}
+          <div className="flex min-w-0 basis-full">
+            <ProjectMenu
+              task={task}
+              project={project}
+              projects={projects}
+              onMoveToProject={onMoveToProject}
+              trigger={RAIL_TRIGGER}
+            />
+          </div>
 
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 @[45rem]:px-2 @[45rem]:py-1">
             {chips.map((label) => (
@@ -418,7 +422,8 @@ export function PropertiesRail({
             {project !== undefined ? (
               <DispatchTargetMenu
                 project={project}
-                bbProjects={bbProjects.data}
+                // Undefined only while bb's projects load; a failed read names the target by id.
+                bbProjects={bbProjects.isPending ? undefined : (bbProjects.data ?? [])}
                 onError={onError}
                 trigger={RAIL_TRIGGER}
               />

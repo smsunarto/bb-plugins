@@ -195,9 +195,26 @@ const probes = (): Probe[] => [
       targets: {
         comment: COMMENT,
         subTask: `button:has-text("Add sub-task")`,
+        activity: `section[aria-label="Activity"] h2`,
       },
     },
   ]),
+  {
+    name: "project-chip-phone",
+    about:
+      "A task with no labels; listProjects held: the project chip's name lands in the rail's wrapping row.",
+    device: "phone",
+    path: `${TASKS}/task/WEB-5`,
+    hold: { method: "listProjects" },
+    heldReady: `[aria-label="Task title"]`,
+    settled: `aside button:has-text("Webapp")`,
+    targets: {
+      labels: `button[aria-label="Edit labels (L)"]`,
+      target: `aside button:has-text("Dispatch target:")`,
+      description: `[aria-label="Description"]`,
+    },
+    textTargets: ["target"],
+  },
   {
     name: "dispatch-target-desktop",
     about:

@@ -721,6 +721,29 @@ describe("anchored controls", () => {
     expect(target.parentElement).toBe(row);
   });
 
+  it("names the dispatch target by its id when bb's projects fail to load", async () => {
+    const linked = { ...project, linkedBbProjectId: "proj_web" };
+    const current = pagerTask("TSK-81", "todo", 1);
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-81" },
+      {
+        rpc: seededRpc({
+          listProjects: () => ({ projects: [linked] }),
+          listBbProjects: () => Promise.reject(new Error("bb unavailable")),
+          getTaskByKey: () => ({ task: current }),
+          listLabels: () => ({ labels: [] }),
+          listAttachments: () => ({ attachments: [] }),
+          listTaskThreads: () => ({ taskThreads: [] }),
+          listComments: () => ({ comments: [] }),
+        }),
+      },
+    );
+    expect(
+      await slot.findByRole("button", { name: "Dispatch target: proj_web" }, { timeout: 5000 }),
+    ).not.toBeNull();
+  });
+
   it("holds the project title's swatch slot before projects load", async () => {
     let answerProjects: (read: unknown) => void = () => {};
     const projectsRead = new Promise((resolve) => (answerProjects = resolve));
