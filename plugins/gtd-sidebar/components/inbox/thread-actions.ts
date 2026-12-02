@@ -25,11 +25,13 @@ export type RowLifecycleState =
        * Snooze then stay listed, disabled with the reason.
        */
       stayOpenReason: string | null;
+      /** Why Settle waits for bb's answer to a request already under way, or null. */
+      settleWaitReason?: string | null;
       snoozeUntilTomorrow: () => void;
       settle: () => void;
     }
   | { kind: "snoozed"; wakeNow: () => void }
-  | { kind: "settled"; unsettle: () => void };
+  | { kind: "settled"; unsettle: () => void; settleWaitReason?: string | null };
 
 export type ThreadActionId = "settle" | "snooze-tomorrow" | "wake-now" | "unsettle";
 
@@ -70,7 +72,10 @@ export function buildThreadActionPlan(lifecycle: RowLifecycleState): ThreadActio
       // Settle is bb's archive, which bb offers on every thread, so it is not
       // gated on `canPark` the way a snooze is.
       const actions: ThreadAction[] = [
-        { id: "settle", label: "Settle", icon: "Check", execute: lifecycle.settle },
+        withWait(
+          { id: "settle", label: "Settle", icon: "Check", execute: lifecycle.settle },
+          lifecycle.settleWaitReason,
+        ),
       ];
       if (lifecycle.canPark) {
         actions.push({
@@ -88,14 +93,23 @@ export function buildThreadActionPlan(lifecycle: RowLifecycleState): ThreadActio
       ];
     case "settled":
       return [
-        {
-          id: "unsettle",
-          label: "Un-settle",
-          icon: "ArrowTurnBackward",
-          execute: lifecycle.unsettle,
-        },
+        withWait(
+          {
+            id: "unsettle",
+            label: "Un-settle",
+            icon: "ArrowTurnBackward",
+            execute: lifecycle.unsettle,
+          },
+          lifecycle.settleWaitReason,
+        ),
       ];
   }
+}
+
+function withWait(action: ThreadAction, reason: string | null | undefined): ThreadAction {
+  return reason === null || reason === undefined
+    ? action
+    : { ...action, disabledReason: reason, execute: () => {} };
 }
 
 /**
@@ -110,12 +124,14 @@ export function rowActionPlan(
   canPark: boolean,
   command: DispatchRowCommand,
   stayOpenReason: string | null = null,
+  settleWaitReason: string | null = null,
 ): ThreadActionPlan {
   if (shelf === "active") {
     return buildThreadActionPlan({
       kind: "active",
       canPark,
       stayOpenReason,
+      settleWaitReason,
       snoozeUntilTomorrow: () =>
         command({ kind: "snooze", threadId, until: snoozeUntilTomorrow(new Date()) }),
       settle: () => command({ kind: "settle", threadId }),
@@ -125,7 +141,7 @@ export function rowActionPlan(
   return buildThreadActionPlan(
     shelf === "snoozed"
       ? { kind: "snoozed", wakeNow: restore }
-      : { kind: "settled", unsettle: restore },
+      : { kind: "settled", unsettle: restore, settleWaitReason },
   );
 }
 

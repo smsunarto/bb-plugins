@@ -4,12 +4,10 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import {
   archiveAsksFirst,
   archiveCascade,
+  bbSaysPlain,
   drawSettles,
   isPlainThread,
-  isSettled,
-  listThreads,
-  nextRequest,
-  type PendingSettle,
+  type SettleEntry,
 } from "../lib/optimistic-settles.ts";
 
 function thread(id: string, overrides: Partial<PluginSidebarThread> = {}): PluginSidebarThread {
@@ -137,50 +135,70 @@ describe("archiveAsksFirst", () => {
   });
 });
 
-function settle(overrides: Partial<PendingSettle> = {}): PendingSettle {
+describe("bbSaysPlain", () => {
+  const plain = {
+    cascade: [{ threadId: "a", cascadeThreadIds: [] }],
+    descendants: [{ threadId: "a", descendantIds: [] }],
+    sourced: [],
+  };
+
+  it("is plain only when bb's cascade, children and sourced threads are all empty", () => {
+    assert.equal(bbSaysPlain("a", plain), true);
+    assert.equal(
+      bbSaysPlain("a", { ...plain, cascade: [{ threadId: "a", cascadeThreadIds: ["crew"] }] }),
+      false,
+    );
+    // A hidden or archived child the sidebar's list never shows.
+    assert.equal(
+      bbSaysPlain("a", { ...plain, descendants: [{ threadId: "a", descendantIds: ["helper"] }] }),
+      false,
+    );
+    assert.equal(bbSaysPlain("a", { ...plain, sourced: [{ id: "review" }] }), false);
+  });
+
+  it("is not plain when bb leaves the thread out of an answer", () => {
+    assert.equal(bbSaysPlain("a", { ...plain, cascade: [] }), false);
+    assert.equal(bbSaysPlain("a", { ...plain, descendants: [] }), false);
+  });
+});
+
+function entry(overrides: Partial<SettleEntry> = {}): SettleEntry {
   return {
     threadId: "a",
+    phase: "sending",
+    draw: "archived",
     settledAt: 7,
-    intent: "archived",
-    reported: "active",
-    sending: false,
+    baseline: undefined,
     ...overrides,
   };
 }
 
-describe("pending settles", () => {
-  it("asks bb for the last choice, one request at a time", () => {
-    assert.equal(nextRequest(settle()), "archive");
-    assert.equal(nextRequest(settle({ sending: true })), null);
-    assert.equal(nextRequest(settle({ reported: "archived" })), null);
-    assert.equal(nextRequest(settle({ intent: "active", reported: "archived" })), "unarchive");
-  });
-
-  it("ends only once bb answered for the last choice and its list shows it", () => {
-    const archivedList = listThreads([archived("a")]);
-    assert.equal(isSettled(settle({ sending: true, reported: "archived" }), archivedList), false);
-    assert.equal(isSettled(settle({ reported: "archived" }), listThreads([thread("a")])), false);
-    // The gap between leaving the active list and reaching the archive page
-    // is not the end of a settle.
-    assert.equal(isSettled(settle({ reported: "archived" }), listThreads([])), false);
-    assert.equal(isSettled(settle({ reported: "archived" }), archivedList), true);
-    const restore = settle({ intent: "active", reported: "active" });
-    assert.equal(isSettled(restore, archivedList), false);
-    assert.equal(isSettled(restore, listThreads([thread("a")])), true);
-  });
-
-  it("draws the last choice over bb's list", () => {
+describe("drawSettles", () => {
+  it("draws the request on its way, and nothing while bb's data is read", () => {
     const threads = [thread("a"), thread("b")];
-    const drawn = drawSettles(threads, new Map([["a", settle()]]));
+    const drawn = drawSettles(threads, new Map([["a", entry()]]));
     assert.deepEqual(
-      drawn.map((entry) => [entry.id, entry.isArchived, entry.archivedAt]),
+      drawn.map((row) => [row.id, row.isArchived, row.archivedAt]),
       [
         ["a", true, 7],
         ["b", false, null],
       ],
     );
-    const restoring = new Map([["a", settle({ intent: "active", reported: "archived" })]]);
-    assert.equal(drawSettles([archived("a")], restoring)[0]!.isArchived, false);
+    assert.equal(drawSettles(threads, new Map([["a", entry({ phase: "checking" })]])), threads);
     assert.equal(drawSettles(threads, new Map()), threads);
+  });
+
+  it("draws bb's answer until bb's list sends a newer entry for the thread", () => {
+    const listed = thread("a");
+    const answered = entry({ phase: "answered", baseline: listed });
+    assert.equal(drawSettles([listed], new Map([["a", answered]]))[0]!.isArchived, true);
+    // Another client restored it: bb's newer entry wins.
+    const restored = thread("a");
+    assert.equal(drawSettles([restored], new Map([["a", answered]]))[0], restored);
+  });
+
+  it("draws an un-settle active over bb's archived entry", () => {
+    const restoring = new Map([["a", entry({ draw: "active" })]]);
+    assert.equal(drawSettles([archived("a")], restoring)[0]!.isArchived, false);
   });
 });

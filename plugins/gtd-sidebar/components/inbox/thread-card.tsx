@@ -34,6 +34,7 @@ import {
   useThreadRowState,
   useThreadSplit,
 } from "./thread-row-frame";
+import { useSettleWait } from "./pending-archives";
 
 export {
   ThreadHierarchy,
@@ -146,6 +147,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
   setNestRef: (node: HTMLDivElement | null) => void;
 }) {
   const rowState = useThreadRowState(thread, statusThread, isUnread);
+  const settleWait = useSettleWait(thread.id);
   const { title: titleText, rename, menuState, shortcut, statusId } = rowState;
   // A Captain stays open (lib/long-lived), so its row offers no Snooze or
   // Settle at all; the right-click menu still lists them, disabled with why.
@@ -276,7 +278,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
             thread={statusThread}
             isUnread={isUnread}
             shortcut={shortcut}
-            plan={rowActionPlan("active", thread.id, canPark, command)}
+            plan={rowActionPlan("active", thread.id, canPark, command, null, settleWait)}
             showActions={showActions}
             canPark={canPark}
             activity={thread.activity}
@@ -450,6 +452,8 @@ function DesktopThreadSummary({
             <ParkButton
               label={settleAction.label}
               icon={settleAction.icon}
+              disabled={settleAction.disabledReason !== undefined}
+              disabledHint={settleAction.disabledReason}
               onActivate={settleAction.execute}
             />
           ) : null}

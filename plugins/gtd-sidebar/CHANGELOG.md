@@ -13,14 +13,17 @@
 
 ### Patch Changes
 
-- Settling a plain thread (no parent, children or lifecycle-owned threads,
-  and not the open thread) moves its row to Settled on the click when bb's
-  "confirm before archiving" setting is off, and sends bb's archive request
-  at once. The setting is read fresh on every settle. If bb reports a
-  failure, the row goes back with a "Couldn't settle" message. "Thread
+- Settling a plain thread moves its row to Settled as soon as bb's archive
+  request goes out. Before anything is drawn, the sidebar reads bb's
+  "confirm before archiving" setting and asks bb whether anything follows
+  the thread into the archive: children (hidden ones included), threads
+  sourced from it, or its archive cascade. Only with confirmation off and
+  nothing following does it settle the thread itself; every other settle,
+  and the open thread, runs bb's own Archive as before. While a request for
+  a thread is on its way, its Settle and Un-settle wait. A failed or lost
+  answer is checked against bb, and the row shows what bb reports. "Thread
   archived" offers Undo only when this window's request archived the
-  thread. Un-settle and Settle while a request is on its way end on the
-  last click. Every other settle runs bb's own Archive as before.
+  thread, and Undo restores every thread bb archived with it.
 - Background agents no longer rename threads. Codex's memory-consolidation
   agent renamed threads to "Consolidate agent memories" after their turn
   ended. A thread's agent now renames it only while a turn runs, once per
