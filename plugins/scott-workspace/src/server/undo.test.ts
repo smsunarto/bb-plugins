@@ -1,7 +1,7 @@
 // Undo is all or nothing: it runs only while everything it would put back is as the action left it, it never gives a
 // task number back, and it can't leave what a normal write couldn't make.
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { reorderOps } from "../shared/edits";
 import { restoreLocal } from "../shared/sync";
 import type { TaskFields } from "../shared/types";
@@ -135,6 +135,16 @@ describe("undo", () => {
     const before = store();
     expect(() => ws.project({ kind: "remove", id: p })).toThrow(/at most 10000/);
     expect(store()).toEqual(before);
+  });
+
+  it("reads only the tasks it puts back when undoing a change to one task", () => {
+    const { ws, make } = setup();
+    const ids = Array.from({ length: 50 }, (_, i) => make(`T${i}`));
+    const r = ws.run({ kind: "setPriority", ids: [ids[7]!], priority: 2 });
+    const all = vi.spyOn(ws.docs, "all");
+    ws.restore(r.undo);
+    expect(all.mock.calls.map(([table]) => table)).not.toContain("tasks");
+    all.mockRestore();
   });
 
   it("takes ids only in the shape the store reads", () => {

@@ -61,25 +61,33 @@ export function restoreEntries(docs: Docs, entries: UndoEntry[]): void {
 /**
  * Throws (so the transaction writes nothing) when the restore left what no normal write could: two tags with one name,
  * a project or tag name the restore took away that a task still names, or a restored task naming one that's gone.
+ * Reads only what the restore could have broken: the tags table (small) when it touched a tag or a task's tags, the
+ * restored tasks by id, and every task only when it removed or renamed a project or tag.
  */
 function checkRestored(docs: Docs, entries: UndoEntry[]): void {
-  const tags = docs.all<TagFields>("tags");
+  const touched = (table: UndoEntry["table"]) => entries.some((e) => e.table === table);
+  const restoredTasks = entries.flatMap((e) =>
+    e.table === "tasks" && e.before ? [docs.get<TaskFields>("tasks", e.id)!] : [],
+  );
+  const needTags = touched("tags") || restoredTasks.some((t) => t.tags.length > 0);
+  const tags = needTags ? docs.all<TagFields>("tags") : [];
   const names = new Set(tags.map((g) => g.name));
   if (names.size !== tags.length) throw new WorkspaceError(CHANGED_SINCE);
-  const projects = new Set(docs.all("projects").map((p) => p._id));
   const goneProjects = new Set<string>(),
     goneTags = new Set<string>();
   for (const e of entries) {
-    if (e.table === "projects" && e.after && !projects.has(e.id)) goneProjects.add(e.id);
+    if (e.table === "projects" && e.after && !docs.get("projects", e.id)) goneProjects.add(e.id);
     if (e.table === "tags" && e.after && !names.has(e.after.name)) goneTags.add(e.after.name);
   }
-  const restored = new Set(entries.filter((e) => e.table === "tasks" && e.before).map((e) => e.id));
-  for (const t of docs.all<TaskFields>("tasks")) {
-    const named = t.project !== undefined;
-    if (named && goneProjects.has(t.project!)) throw new WorkspaceError(CHANGED_SINCE);
-    if (t.tags.some((g) => goneTags.has(g))) throw new WorkspaceError(CHANGED_SINCE);
-    if (!restored.has(t._id)) continue;
-    if (named && !projects.has(t.project!)) throw new WorkspaceError(CHANGED_SINCE);
+  for (const t of restoredTasks) {
+    if (t.project !== undefined && !docs.get("projects", t.project))
+      throw new WorkspaceError(CHANGED_SINCE);
     if (t.tags.some((g) => !names.has(g))) throw new WorkspaceError(CHANGED_SINCE);
+  }
+  if (!goneProjects.size && !goneTags.size) return;
+  for (const t of docs.all<TaskFields>("tasks")) {
+    if (t.project !== undefined && goneProjects.has(t.project))
+      throw new WorkspaceError(CHANGED_SINCE);
+    if (t.tags.some((g) => goneTags.has(g))) throw new WorkspaceError(CHANGED_SINCE);
   }
 }
