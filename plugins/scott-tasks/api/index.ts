@@ -637,7 +637,12 @@ function folderAndProjectHandlers(
 
 /** Look up bb's names for linked projects in the background and store any that changed. */
 export function refreshLinkedBbProjectNames(bb: BbPluginApi, store: TasksApiStore): void {
-  void bbProjectNames(bb).then(recordNames);
+  // Off the read path; a failure, as when the plugin stops mid-lookup, keeps the stored names.
+  bbProjectNames(bb)
+    .then(recordNames)
+    .catch((error: unknown) => {
+      bb.log.warn(`failed to store linked bb project names: ${errorMessage(error)}`);
+    });
   function recordNames(names: Map<string, string>): void {
     if (names.size === 0) return;
     if (store.transaction(() => store.tasks.recordLinkedBbProjectNames(names))) {
