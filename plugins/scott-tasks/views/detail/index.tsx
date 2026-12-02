@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { eq } from "@tanstack/react-db";
-import type { Task } from "../../shared/contract.js";
+import type { Task, TaskThread } from "../../shared/contract.js";
 import { errorMessage } from "../../shared/errors.js";
 import type { DelegationRpcContract } from "../../delegate/contract.js";
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
@@ -31,7 +31,7 @@ import { STATUS_LABELS } from "../list/lib.js";
 import { sortTasks } from "../../shared/sort.js";
 import { PropertiesRail, type TaskPropertyUpdate } from "./rail.js";
 import { ThreadsSection } from "./threads.js";
-import { DetailToasts, useDetailToasts } from "./toast.js";
+import { showTaskError } from "./toast.js";
 import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -189,21 +189,14 @@ function DetailSkeleton() {
   );
 }
 
-function TaskDetail({ task }: { task: Task }) {
-  const rpc = useTasksRpc();
-  const queryClient = useQueryClient();
-  const delegationRpc = useRpc<DelegationRpcContract>();
-  const navigation = useTasksNavigation();
-  const { toasts, push, dismiss } = useDetailToasts();
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const subtasksRef = useRef<HTMLElement>(null);
+type TasksRpc = ReturnType<typeof useTasksRpc>;
 
+/** The description as typed: saved on a debounce, and flushed when the page leaves the task. */
+function useDescriptionDraft(task: Task, rpc: TasksRpc) {
   const [draft, setDraft] = useState<{ taskId: string; markdown: string }>();
   const rpcRef = useRef(rpc);
-  const pushRef = useRef(push);
   useLayoutEffect(() => {
     rpcRef.current = rpc;
-    pushRef.current = push;
   });
   const saverRef = useRef<DescriptionSaver | null>(null);
   saverRef.current ??= createDescriptionSaver({
@@ -214,13 +207,27 @@ function TaskDetail({ task }: { task: Task }) {
       });
       return result.ok ? { ok: true } : { ok: false, errorMessage: result.error.message };
     },
-    onError: (message) => pushRef.current(message),
+    onError: (message) => showTaskError(message),
     delayMs: DESCRIPTION_SAVE_DELAY_MS,
   });
+  useEffect(() => {
+    return () => saverRef.current?.flush(task.id);
+  }, [task.id]);
+  return {
+    value: draft && draft.taskId === task.id ? draft.markdown : task.description,
+    onChange: (markdown: string) => {
+      setDraft({ taskId: task.id, markdown });
+      saverRef.current?.onChange(task.id, markdown);
+    },
+    flush: () => saverRef.current?.flush(task.id),
+  };
+}
 
-  const projects = useProjects();
-  const project = projects.data?.find((entry) => entry.id === task.projectId);
+const NO_SUBTASKS: Task[] = [];
+const NO_THREADS: TaskThread[] = [];
 
+/** The task's parent, its sub-tasks in manual order, its project's labels, and its threads. */
+function useTaskRelations(task: Task) {
   const { parentTaskId } = task;
   const parent = useTasksLiveQuery(["task-by-id", parentTaskId], (q) =>
     parentTaskId === null
@@ -234,7 +241,7 @@ function TaskDetail({ task }: { task: Task }) {
     q.from({ subtask: tasksCollection }).where(({ subtask }) => eq(subtask.parentTaskId, task.id)),
   );
   const subtasks = useMemo(
-    () => ({ data: subtaskRows.data && sortTasks(subtaskRows.data, "manual") }),
+    () => (subtaskRows.data ? sortTasks(subtaskRows.data, "manual") : NO_SUBTASKS),
     [subtaskRows.data],
   );
   const allLabels = useLabels();
@@ -242,62 +249,62 @@ function TaskDetail({ task }: { task: Task }) {
     () => allLabels.data?.filter((label) => label.projectId === task.projectId),
     [allLabels.data, task.projectId],
   );
-  const attachments = useQuery(attachmentsQuery(task.id));
   const threads = useTasksLiveQuery(["task-threads", task.id], (q) =>
     q.from({ link: taskThreadsCollection }).where(({ link }) => eq(link.taskId, task.id)),
   );
-  const presets = usePresets();
-  const refreshAttachments = () =>
-    queryClient.invalidateQueries({ queryKey: tasksKeys.attachments(task.id) });
-
-  // Title and property edits draw on the click, the same way the list's do,
-  // and roll back with a toast when the write fails.
-  const updateTask = (input: TaskPropertyUpdate & { title?: string }) => {
-    editTask(task.id, input).catch((error: unknown) => push(errorMessage(error)));
+  return {
+    parentTask: parent.data ?? null,
+    subtasks,
+    labels,
+    threads: threads.data ?? NO_THREADS,
   };
+}
 
+/** The task's attachments, and uploads to it from the editor or the file picker. */
+function useTaskAttachments(taskId: string) {
+  const queryClient = useQueryClient();
+  const attachments = useQuery(attachmentsQuery(taskId));
+  const refresh = () => queryClient.invalidateQueries({ queryKey: tasksKeys.attachments(taskId) });
+  return {
+    data: attachments.data ?? [],
+    refresh,
+    uploadFromEditor: async (file: File) => {
+      const result = await uploadAttachment(file, { kind: "task", taskId });
+      void refresh();
+      return result;
+    },
+    uploadFiles: async (files: FileList | null) => {
+      for (const file of files ?? []) {
+        try {
+          await uploadAttachment(file, { kind: "task", taskId });
+        } catch (error) {
+          showTaskError(errorMessage(error));
+        }
+      }
+      void refresh();
+    },
+  };
+}
+
+/** Writes that move the task or add a sub-task; a failure shows the task error toast. */
+function useTaskWrites(task: Task, flushDescription: () => void) {
+  const rpc = useTasksRpc();
+  const navigation = useTasksNavigation();
   // A move gives the task a new key, so the page follows it there.
   const moveToProject = async (projectId: string) => {
-    saverRef.current?.flush(task.id);
+    flushDescription();
     try {
       const result = await rpc.call("moveTaskToProject", { taskId: task.id, projectId });
       if (!result.ok) {
-        push(result.error.message);
+        showTaskError(result.error.message);
         return;
       }
       await writeServerTask(result.task);
       navigation.go({ kind: "task", taskKey: result.task.key }, { replace: true });
     } catch (error) {
-      push(errorMessage(error));
+      showTaskError(errorMessage(error));
     }
   };
-
-  const onDescriptionChange = (markdown: string) => {
-    setDraft({ taskId: task.id, markdown });
-    saverRef.current?.onChange(task.id, markdown);
-  };
-
-  useEffect(() => {
-    return () => saverRef.current?.flush(task.id);
-  }, [task.id]);
-
-  const uploadForTask = async (file: File) => {
-    const result = await uploadAttachment(file, { kind: "task", taskId: task.id });
-    void refreshAttachments();
-    return result;
-  };
-
-  const onPickFiles = async (files: FileList | null) => {
-    for (const file of files ?? []) {
-      try {
-        await uploadAttachment(file, { kind: "task", taskId: task.id });
-      } catch (error) {
-        push(errorMessage(error));
-      }
-    }
-    void refreshAttachments();
-  };
-
   const createSubtask = async (title: string): Promise<boolean> => {
     try {
       const result = await rpc.call("createTask", {
@@ -307,28 +314,48 @@ function TaskDetail({ task }: { task: Task }) {
         status: "todo",
       });
       if (!result.ok) {
-        push(result.error.message);
+        showTaskError(result.error.message);
         return false;
       }
       await writeServerTask(result.task);
       return true;
     } catch (error) {
-      push(errorMessage(error));
+      showTaskError(errorMessage(error));
       return false;
     }
   };
+  return { moveToProject, createSubtask };
+}
 
+function TaskDetail({ task }: { task: Task }) {
+  const rpc = useTasksRpc();
+  const queryClient = useQueryClient();
+  const delegationRpc = useRpc<DelegationRpcContract>();
+  const navigation = useTasksNavigation();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const subtasksRef = useRef<HTMLElement>(null);
+
+  const description = useDescriptionDraft(task, rpc);
+  const projects = useProjects();
+  const project = projects.data?.find((entry) => entry.id === task.projectId);
+  const { parentTask, subtasks, labels, threads } = useTaskRelations(task);
+  const attachments = useTaskAttachments(task.id);
+  const { moveToProject, createSubtask } = useTaskWrites(task, description.flush);
+  const presets = usePresets();
   const mentionItems = useMentionItems();
   const navigate = useBbNavigate();
 
-  const descriptionValue = draft && draft.taskId === task.id ? draft.markdown : task.description;
-  const parentTask = parent.data ?? null;
+  // Title and property edits draw on the click, the same way the list's do,
+  // and roll back with a toast when the write fails.
+  const updateTask = (input: TaskPropertyUpdate & { title?: string }) => {
+    editTask(task.id, input).catch((error: unknown) => showTaskError(errorMessage(error)));
+  };
 
   return (
-    <div className="@container min-h-full bg-background">
+    <div className="@container min-h-full bg-background pb-[var(--plugin-page-bottom-inset,0px)]">
       <article className="grid min-h-full grid-cols-[minmax(0,1fr)] @[45rem]:grid-cols-[minmax(0,1fr)_16rem] @[45rem]:grid-rows-[auto_1fr] @[70rem]:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="mx-auto w-full min-w-0 max-w-[49rem] px-4 pb-4 pt-5 @[45rem]:col-start-1 @[45rem]:row-start-1 @[45rem]:px-8 @[45rem]:pb-7 @[45rem]:pt-12 @[70rem]:px-10">
-          {parentTask || subtasks.data?.length ? (
+          {parentTask || subtasks.length ? (
             <div className="mb-4 flex flex-wrap items-center gap-2">
               {parentTask ? (
                 <Button
@@ -344,7 +371,7 @@ function TaskDetail({ task }: { task: Task }) {
                 </Button>
               ) : null}
               <SubTaskDonut
-                subtasks={subtasks.data ?? []}
+                subtasks={subtasks}
                 onClick={() =>
                   subtasksRef.current?.scrollIntoView({
                     behavior: "smooth",
@@ -363,17 +390,17 @@ function TaskDetail({ task }: { task: Task }) {
           project={project}
           projects={projects.data}
           labels={labels}
-          threads={threads.data ?? []}
+          threads={threads}
           presets={presets.data}
           onUpdate={updateTask}
           onMoveToProject={(projectId) => void moveToProject(projectId)}
-          onError={(message) => push(message)}
+          onError={showTaskError}
           className="mx-auto w-full max-w-[55rem] px-4 pb-4 @[45rem]:col-start-2 @[45rem]:row-span-2 @[45rem]:row-start-1 @[45rem]:max-w-none @[45rem]:p-0"
         >
-          {(threads.data ?? []).length > 0 ? (
+          {threads.length > 0 ? (
             <div className="w-full @[45rem]:mt-4">
               <ThreadsSection
-                threads={threads.data ?? []}
+                threads={threads}
                 onDetach={async (thread) => {
                   await delegationRpc.call("taskThreadsDetach", {
                     taskId: task.id,
@@ -381,20 +408,20 @@ function TaskDetail({ task }: { task: Task }) {
                   });
                   await queryClient.invalidateQueries({ queryKey: ["taskThreads"] });
                 }}
-                onError={(message) => push(message)}
+                onError={showTaskError}
               />
             </div>
           ) : null}
         </PropertiesRail>
         <div className="mx-auto w-full min-w-0 max-w-[49rem] px-4 pb-14 @[45rem]:col-start-1 @[45rem]:row-start-2 @[45rem]:px-8 @[70rem]:px-10">
           <TasksEditor
-            value={descriptionValue}
-            onChange={onDescriptionChange}
+            value={description.value}
+            onChange={description.onChange}
             variant="doc"
             className="min-h-20 @[45rem]:[--tasks-editor-font-size:15px]"
             placeholder="Add a description…"
             ariaLabel="Description"
-            onUploadImage={uploadForTask}
+            onUploadImage={attachments.uploadFromEditor}
             mentionItems={mentionItems}
             onOpenThread={(threadId) => navigate.toThread(threadId)}
           />
@@ -417,29 +444,29 @@ function TaskDetail({ task }: { task: Task }) {
               multiple
               className="hidden"
               onChange={(event) => {
-                void onPickFiles(event.target.files);
+                void attachments.uploadFiles(event.target.files);
                 event.target.value = "";
               }}
             />
           </div>
 
           <AttachmentsGrid
-            attachments={attachments.data ?? []}
+            attachments={attachments.data}
             onRemove={async (attachment) => {
               const result = await rpc.call("deleteAttachment", {
                 attachmentId: attachment.id,
                 removeDescriptionReferences: true,
               });
               if (!result.ok) throw new Error(result.error.message);
-              void refreshAttachments();
+              void attachments.refresh();
             }}
-            onError={(message) => push(message)}
+            onError={showTaskError}
           />
 
           <SubTasksSection
             ref={subtasksRef}
             task={task}
-            subtasks={subtasks.data ?? []}
+            subtasks={subtasks}
             onCreate={createSubtask}
           />
 
@@ -448,7 +475,6 @@ function TaskDetail({ task }: { task: Task }) {
           </div>
         </div>
       </article>
-      <DetailToasts toasts={toasts} onDismiss={dismiss} />
     </div>
   );
 }

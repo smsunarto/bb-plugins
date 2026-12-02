@@ -924,7 +924,7 @@ export function ListView({ projectId, scope, resume, onOpenTask, onError: push }
       >
         <KeyColumnScope
           keys={widestKeys}
-          className="@container flex min-h-full flex-col max-md:pointer-coarse:pb-22"
+          className="@container flex min-h-full flex-col pb-[var(--plugin-page-bottom-inset,0px)] max-md:pointer-coarse:pb-[calc(5.5rem+var(--plugin-page-bottom-inset,0px))]"
         >
           <ListBody
             tasksQuery={tasksQuery}
