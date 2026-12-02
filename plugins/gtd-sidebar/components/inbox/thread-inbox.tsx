@@ -24,7 +24,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { cn } from "@bb-plugins/ui/utils";
-import { NeedsYouCount, PendingThreadCard, ThreadCard } from "./thread-card";
+import { NeedsYouCount, ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
 import {
   rowActionPlan,
@@ -43,7 +43,7 @@ import {
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { useLifecycle, type LifecycleApi } from "../../hooks/use-lifecycle";
 import { useHiddenWorkerActivity } from "../../hooks/use-hidden-worker-activity";
-import { useSettledArchivePaging } from "../../hooks/use-settled-threads";
+import { useSettledArchivePaging, useUnsettle } from "../../hooks/use-settled-threads";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useSidebarRefresh } from "../../hooks/use-sidebar-refresh";
 import { forgetSidebarActions, publishSidebarActions } from "../../lib/sidebar-actions-bridge";
@@ -54,10 +54,8 @@ import {
   toThreadActionTarget,
 } from "../../lib/thread-action-target";
 import { usePendingSettles, usePendingThreadActions } from "./pending-archives";
-import { usePendingNewThreads } from "./pending-new-threads";
-import { isPendingThreadId } from "../../lib/pending-new-threads";
 import { nextThreadIdAfterSettle } from "../../lib/inbox";
-import { archiveAsksFirst } from "../../lib/optimistic-settles";
+import { archiveAsksFirst, archiveCascade, isPlainThread } from "../../lib/optimistic-settles";
 import {
   buildInboxTree,
   createShelfArrivals,
@@ -209,12 +207,7 @@ function InboxList({
   // The cut is made against the list's own clock, so a row ages off the shelf
   // while the sidebar sits open rather than on the next unrelated refresh.
   useSettledArchivePaging(sidebar, now);
-  const { pendingSettles, pendingNewThreads, threads } = useDrawnThreads(
-    sidebarThreads,
-    activeThreadId,
-    now,
-  );
-  const unsettle = pendingSettles.unsettle;
+  const { pendingSettles, threads, unsettle } = useDrawnThreads(sidebarThreads, now);
   // Optional enhancements stay off until the SDK confirms an explicit opt-in.
   const { values: settingValues, isLoading: settingsLoading } = useSettings();
   const repositoryGroupsEnabled = settingValues?.groupThreadsByProject !== false;
@@ -315,9 +308,6 @@ function InboxList({
   const portalScope = usePortalScopeProps();
   const renderRow = (shelf: InboxShelf, row: VisibleInboxRow) => {
     const thread = row.node.thread;
-    if (isPendingThreadId(thread.id)) {
-      return <PendingThreadCard thread={thread} isCompactViewport={isCompactViewport} />;
-    }
     if (shelf === "snoozed" || shelf === "settled") {
       return (
         <SlimRow
@@ -445,8 +435,8 @@ function InboxList({
     unsettle,
     visibleActiveRows,
     threads: sidebar.threads,
-    archive: pendingSettles.settle,
-    archiveConfirms: pendingSettles.confirms,
+    instantSettle: pendingSettles.settle,
+    isSettling: pendingSettles.isSettling,
     runAction: pendingActions.runAction,
     openNewCaptain: onNewCaptain,
   });
@@ -474,7 +464,6 @@ function InboxList({
       knownMachines={sidebar.experimental_hosts}
     >
       {pendingActions.runners}
-      {pendingNewThreads.watcher}
       <DndContext {...sidebarDrag.contextProps}>
         <div
           data-gtd-sidebar-thread-list=""
@@ -592,18 +581,20 @@ function shelvedCount(shelves: Record<InboxShelf, readonly VisibleInboxRow[]>): 
  * Everything that acts on a thread (the advance, the palette's Settle, menus)
  * keeps reading bb's own list.
  */
-function useDrawnThreads(
-  sidebarThreads: readonly PluginSidebarThread[],
-  activeThreadId: string | null | undefined,
-  now: number,
-) {
+function useDrawnThreads(sidebarThreads: readonly PluginSidebarThread[], now: number) {
   const pendingSettles = usePendingSettles(sidebarThreads);
-  const shelvedThreads = useMemo(
+  const threads = useMemo(
     () => pendingSettles.threads.filter((thread) => isShelvedThread(thread, now)),
     [now, pendingSettles.threads],
   );
-  const pendingNewThreads = usePendingNewThreads(shelvedThreads, activeThreadId ?? null);
-  return { pendingSettles, pendingNewThreads, threads: pendingNewThreads.threads };
+  const unarchive = useUnsettle();
+  const takeBack = pendingSettles.unsettle;
+  // A pending instant settle is taken back where it is; any other settled
+  // thread goes through bb's unarchive.
+  const unsettle = useCommittedEvent((threadId: string) => {
+    if (!takeBack(threadId)) unarchive(threadId);
+  });
+  return { pendingSettles, threads, unsettle };
 }
 
 function useProjectMaps(projects: PluginSidebarThreadsState["projects"]) {
@@ -697,8 +688,7 @@ function useDragClickGuard() {
 
 /**
  * The shared menu asks for its row as the list has it now, so an open menu
- * follows the thread's state and closes when the thread leaves the list. A
- * thread bb is still creating has no menu.
+ * follows the thread's state and closes when the thread leaves the list.
  */
 function menuTargetFor(
   shelves: Record<InboxShelf, readonly VisibleInboxRow[]>,
@@ -706,7 +696,6 @@ function menuTargetFor(
   lifecycle: LifecycleApi,
   command: DispatchRowCommand,
 ): RowMenuTarget | null {
-  if (isPendingThreadId(threadId)) return null;
   for (const shelf of Object.keys(shelves) as InboxShelf[]) {
     const row = shelves[shelf].find((entry) => entry.node.thread.id === threadId);
     if (row === undefined) continue;
@@ -1048,10 +1037,7 @@ function collectVisibleActiveRows(
       !searching &&
       isGroupCollapsed(groupCollapseKey(shelf, group.projectId))
         ? []
-        : group.rows.flatMap((row) =>
-            // A thread bb is still creating is never a row to move to.
-            isPendingThreadId(row.node.thread.id) ? [] : [{ shelf, row }],
-          ),
+        : group.rows.map((row) => ({ shelf, row })),
     ),
   );
 }
@@ -1079,6 +1065,31 @@ function projectMoveProps(
   return props;
 }
 
+/**
+ * The rows a settle may advance to, in list order: none the same archive
+ * removes (its subtree and every thread its archive takes with it, wherever
+ * the list draws them), and none already settling.
+ */
+function advanceCandidates(
+  rows: readonly { row: { parentId: string | null; node: { thread: PluginSidebarThread } } }[],
+  threadId: string,
+  cascade: readonly string[],
+  isSettling: (threadId: string) => boolean,
+): PluginSidebarThread[] {
+  const removed = new Set(cascade);
+  const candidates: PluginSidebarThread[] = [];
+  for (const { row } of rows) {
+    const { id } = row.node.thread;
+    const parentId = row.parentId;
+    if (removed.has(id) || parentId === threadId || (parentId !== null && removed.has(parentId))) {
+      removed.add(id);
+    } else if (!isSettling(id)) {
+      candidates.push(row.node.thread);
+    }
+  }
+  return candidates;
+}
+
 function useRowCommands({
   activeThreadId,
   onNavigate,
@@ -1086,8 +1097,8 @@ function useRowCommands({
   unsettle,
   visibleActiveRows,
   threads,
-  archive,
-  archiveConfirms,
+  instantSettle,
+  isSettling,
   runAction,
   openNewCaptain,
 }: {
@@ -1100,10 +1111,13 @@ function useRowCommands({
     row: VisibleInboxRow;
   }[];
   threads: readonly PluginSidebarThread[];
-  /** Settles one thread: drawn at once, run through bb's own Archive in turn. */
-  archive: (threadId: string) => void;
-  /** bb's "confirm before archiving" setting, or null while unknown. */
-  archiveConfirms: boolean | null;
+  /**
+   * Settles a plain thread at once when bb's confirmation is off, and
+   * otherwise runs `native`, bb's own Archive.
+   */
+  instantSettle: (threadId: string, native: () => void) => void;
+  /** A settle of the thread is under way, so it is no neighbour to land on. */
+  isSettling: (threadId: string) => boolean;
   /** Runs any bb thread-action registry entry (pin, read, archive) for a row. */
   runAction: (thread: PluginThreadActionTarget, actionKey: string) => void;
   openNewCaptain: () => void;
@@ -1164,23 +1178,18 @@ function useRowCommands({
     if (staysOpen(threadId)) return;
     const settled = visibleActiveRows.find((entry) => entry.row.node.thread.id === threadId);
     if (settled !== undefined) {
-      // The advance stays inside the settled row's own shelf, and skips its
-      // subtree: bb's archive takes the children with it, so a descendant is
-      // never a neighbour to land on.
-      const cascaded = new Set<string>();
-      const section: PluginSidebarThread[] = [];
-      for (const entry of visibleActiveRows) {
-        if (entry.shelf !== settled.shelf) continue;
-        const parentId = entry.row.parentId;
-        if (parentId !== null && (parentId === threadId || cascaded.has(parentId))) {
-          cascaded.add(entry.row.node.thread.id);
-        } else {
-          section.push(entry.row.node.thread);
-        }
-      }
+      // The advance stays inside the settled row's own shelf, and skips all
+      // the same archive removes: its subtree and every thread its archive
+      // takes with it, wherever the list draws them.
+      const section = advanceCandidates(
+        visibleActiveRows.filter((entry) => entry.shelf === settled.shelf),
+        threadId,
+        archiveCascade(threads, threadId),
+        isSettling,
+      );
       const nextThreadId = nextThreadIdAfterSettle(section, threadId, activeThreadId);
       if (nextThreadId !== null) {
-        const awaitsArchive = archiveAsksFirst(threads, threadId, archiveConfirms);
+        const awaitsArchive = archiveAsksFirst(threads, threadId);
         pendingAdvanceRef.current = { settledThreadId: threadId, nextThreadId, awaitsArchive };
         // A parent waits on bb's confirmation, so only the effect above
         // advances, once the archive lands. A cancel leaves the user in place.
@@ -1190,10 +1199,12 @@ function useRowCommands({
       }
     }
     archiveIfActive(threads, threadId, (thread) => {
-      // A settle bb asks about runs bb's own Archive, which owns the dialog.
-      if (archiveAsksFirst(threads, thread.id, archiveConfirms)) {
-        runAction(toThreadActionTarget(thread), ARCHIVE_ACTION_KEY);
-      } else archive(thread.id);
+      const native = () => runAction(toThreadActionTarget(thread), ARCHIVE_ACTION_KEY);
+      // The open thread and any thread whose archive reaches others take
+      // bb's own Archive: it closes the thread's panes, leaves its route, and
+      // owns the confirmation.
+      if (thread.id === activeThreadId || !isPlainThread(threads, thread.id)) native();
+      else instantSettle(thread.id, native);
     });
   });
 
@@ -1207,8 +1218,6 @@ function useRowCommands({
   }, [settle, canSettle, openNewCaptain]);
 
   const command = useCommittedEvent((command: RowCommand) => {
-    // A placeholder for a thread bb is still creating has nothing to act on.
-    if (isPendingThreadId(command.threadId)) return;
     switch (command.kind) {
       case "open":
         openThread(command.threadId, command.split);

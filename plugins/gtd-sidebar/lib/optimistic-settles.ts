@@ -1,19 +1,18 @@
 /**
- * Settles drawn from the click.
+ * Settles drawn from the click, for plain threads only.
  *
- * A settle sends bb's archive request at once, one request per click, and
- * draws its threads as settled while it is on its way. bb answers with the
- * threads it archived; the draw then holds until bb's list stops showing the
- * root as active, which is when bb's own Settled row takes over. A failed
- * request ends the settle, so the row draws as bb lists it again.
+ * A plain thread has no parent, no lifecycle owner, and nothing in bb's list
+ * whose archive follows it (children, lifecycle-owned threads, hidden helper
+ * threads). Its archive touches it alone, so the sidebar can send bb's
+ * archive request itself and draw the row settled while it is on its way.
+ * Every other settle runs bb's own Archive at bb's speed, with nothing drawn
+ * ahead of it.
  *
- * An un-settle of a drawn row (or the toast's Undo) restores it the same way:
- * drawn active from the click, its unarchive sent once bb's list shows the
- * archive (an unarchive sent earlier would race it), and held until bb lists
- * the root as active again.
- *
- * Every state change is an answer from bb or a change to its list; nothing
- * here waits on a clock.
+ * Each settle keeps the user's last choice (`intent`) and what bb last
+ * reported for the thread (`reported`). One request is in flight at a time;
+ * when its answer leaves the two apart, the next request goes out, so
+ * Un-settle and Settle in any order end where the last click asked. The draw
+ * ends once bb has answered for the last choice and its list shows it.
  */
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 
@@ -27,200 +26,79 @@ function isActive(thread: PluginSidebarThread | undefined): boolean {
   return thread !== undefined && !thread.isArchived;
 }
 
-/** The ids a thread's archive reaches from it, as bb's server walks them. */
-function dependentLinks(thread: PluginSidebarThread): (string | null)[] {
-  return [
-    thread.parentThreadId,
-    thread.lifecycleOwnerThreadId,
-    thread.isHidden ? thread.sourceThreadId : null,
-  ];
-}
-
-export interface ArchiveCascade {
-  /** Listed, visible, active threads bb's archive of the root takes with it. */
-  ids: readonly string[];
-  /**
-   * An active thread links to one the list does not hold (an archive page not
-   * loaded yet), so the cascade may reach further than the list shows.
-   */
-  unsure: boolean;
+/** Whether `thread`'s archive follows `ownerId`'s, as bb's server walks it. */
+function followsArchiveOf(thread: PluginSidebarThread, ownerId: string): boolean {
+  return (
+    thread.parentThreadId === ownerId ||
+    thread.lifecycleOwnerThreadId === ownerId ||
+    (thread.isHidden && thread.sourceThreadId === ownerId)
+  );
 }
 
 /**
- * The threads bb's archive of `rootId` cascades to, walked as bb's server
- * does: children, lifecycle-owned dependents and hidden threads sourced from
- * it, through archived and hidden intermediates; only visible, unarchived
- * ones count.
+ * Listed, visible, active threads bb's archive of `rootId` takes with it:
+ * children, lifecycle-owned dependents and hidden threads sourced from it,
+ * walked through archived and hidden intermediates.
  */
 export function archiveCascade(
   threads: readonly PluginSidebarThread[],
   rootId: string,
-): ArchiveCascade {
-  const { dependents, unsure } = indexDependents(threads);
+): readonly string[] {
   const seen = new Set<string>([rootId]);
   const ids: string[] = [];
   // A Set visits entries added while it is iterated, so this walks the graph.
-  for (const id of seen) {
-    for (const dependent of dependents.get(id) ?? []) {
-      if (seen.has(dependent.id)) continue;
-      seen.add(dependent.id);
-      if (isActive(dependent) && !dependent.isHidden) ids.push(dependent.id);
+  for (const ownerId of seen) {
+    for (const thread of threads) {
+      if (seen.has(thread.id) || !followsArchiveOf(thread, ownerId)) continue;
+      seen.add(thread.id);
+      if (isActive(thread) && !thread.isHidden) ids.push(thread.id);
     }
   }
-  return { ids, unsure };
-}
-
-/** Each listed thread's dependents, and whether an active one links past the list. */
-function indexDependents(threads: readonly PluginSidebarThread[]): {
-  dependents: Map<string, PluginSidebarThread[]>;
-  unsure: boolean;
-} {
-  const listed = new Set(threads.map((thread) => thread.id));
-  const dependents = new Map<string, PluginSidebarThread[]>();
-  let unsure = false;
-  for (const thread of threads) {
-    const counts = isActive(thread) && !thread.isHidden;
-    for (const link of dependentLinks(thread)) {
-      if (link === null || link === thread.id) continue;
-      if (!listed.has(link)) {
-        unsure ||= counts;
-        continue;
-      }
-      const list = dependents.get(link) ?? [];
-      list.push(thread);
-      dependents.set(link, list);
-    }
-  }
-  return { dependents, unsure };
+  return ids;
 }
 
 /**
  * Whether bb's Archive may ask before archiving `rootId`: it asks about a
- * cascade when "confirm before archiving" (`confirms`) is on, and the plugin
- * treats an unknown setting or an unsure cascade as on.
+ * thread whose archive takes others with it, when confirmation is on. The
+ * sidebar does not keep that setting, so it assumes bb may ask.
  */
-export function archiveAsksFirst(
-  threads: readonly PluginSidebarThread[],
-  rootId: string,
-  confirms: boolean | null,
-): boolean {
-  if (confirms === false) return false;
-  const cascade = archiveCascade(threads, rootId);
-  return cascade.ids.length > 0 || cascade.unsure;
+export function archiveAsksFirst(threads: readonly PluginSidebarThread[], rootId: string): boolean {
+  return archiveCascade(threads, rootId).length > 0;
 }
 
-/**
- * - **archiving:** bb's archive request is on its way, or answered while bb's
- *   list still shows the root active. Drawn settled.
- * - **restoring:** un-settled; its unarchive waits for bb's list to show the
- *   archive, then for the list to show the root active. Drawn active.
- */
-export type SettleStage = "archiving" | "restoring";
+/** Whether `threadId` is a plain thread whose archive the sidebar may draw ahead of bb. */
+export function isPlainThread(threads: readonly PluginSidebarThread[], threadId: string): boolean {
+  const thread = threads.find((entry) => entry.id === threadId);
+  if (thread === undefined || thread.isArchived || thread.isHidden) return false;
+  if (thread.parentThreadId !== null || thread.lifecycleOwnerThreadId !== null) return false;
+  return !threads.some((entry) => entry.id !== threadId && followsArchiveOf(entry, threadId));
+}
+
+export type SettleState = "archived" | "active";
 
 export interface PendingSettle {
-  rootId: string;
-  /** The root and the cascade drawn with it: bb's answer once it has one. */
-  threadIds: readonly string[];
+  threadId: string;
   /** The click, standing in for bb's `archivedAt` until bb's own lands. */
   settledAt: number;
-  stage: SettleStage;
-  /** bb answered the archive request. */
-  archived: boolean;
-  /** The unarchive request was sent (restoring only). */
-  unarchiveSent: boolean;
-  /** bb answered the unarchive request (restoring only). */
-  restored: boolean;
+  /** The user's last choice. */
+  intent: SettleState;
+  /** What bb last reported: active until it answers an archive. */
+  reported: SettleState;
+  /** A request is on its way; its answer sets `reported`. */
+  sending: boolean;
 }
 
-/** A settle of `rootId` and the cascade the list shows for it, or null when nothing is active to settle. */
-export function beginSettle(
-  threads: readonly PluginSidebarThread[],
-  rootId: string,
-  now: number,
-): PendingSettle | null {
-  const root = threads.find((thread) => thread.id === rootId);
-  if (root === undefined || root.isArchived) return null;
-  return {
-    rootId,
-    threadIds: [rootId, ...archiveCascade(threads, rootId).ids],
-    settledAt: now,
-    stage: "archiving",
-    archived: false,
-    unarchiveSent: false,
-    restored: false,
-  };
+/** The request that brings bb to the user's last choice, if one is due. */
+export function nextRequest(settle: PendingSettle): "archive" | "unarchive" | null {
+  if (settle.sending || settle.reported === settle.intent) return null;
+  return settle.intent === "archived" ? "archive" : "unarchive";
 }
 
-/** A restore drawn from the click, of threads bb has archived. */
-export function beginRestore(
-  rootId: string,
-  threadIds: readonly string[],
-  now: number,
-): PendingSettle {
-  return {
-    rootId,
-    threadIds,
-    settledAt: now,
-    stage: "restoring",
-    archived: true,
-    unarchiveSent: false,
-    restored: false,
-  };
-}
-
-/** Whether bb's list has caught up with the settle, so it draws nothing more. */
+/** Whether bb has answered for the last choice and its list shows it, so the draw can end. */
 export function isSettled(settle: PendingSettle, listing: Listing): boolean {
-  const root = listing.get(settle.rootId);
-  if (settle.stage === "archiving") return settle.archived && !isActive(root);
-  // Archived and then deleted: nothing is left to restore.
-  if (settle.archived && root === undefined) return true;
-  return settle.restored && isActive(root);
-}
-
-/** Restores whose unarchive is due: bb's list shows the archive it would undo. */
-export function dueUnarchives(
-  settles: readonly PendingSettle[],
-  listing: Listing,
-): readonly PendingSettle[] {
-  return settles.filter(
-    (settle) =>
-      settle.stage === "restoring" &&
-      settle.archived &&
-      !settle.unarchiveSent &&
-      listing.get(settle.rootId)?.isArchived === true,
-  );
-}
-
-/** The settles bb's list has not caught up with; returns `settles` itself when none ended. */
-export function pruneSettles(
-  settles: readonly PendingSettle[],
-  listing: Listing,
-): readonly PendingSettle[] {
-  const live = settles.filter((settle) => !isSettled(settle, listing));
-  return live.length === settles.length ? settles : live;
-}
-
-/** Applies `change` to the settle for `rootId`; returns `settles` itself when there is none. */
-export function updateSettle(
-  settles: readonly PendingSettle[],
-  rootId: string,
-  change: (settle: PendingSettle) => PendingSettle | null,
-): readonly PendingSettle[] {
-  const index = settles.findIndex((settle) => settle.rootId === rootId);
-  if (index === -1) return settles;
-  const next = change(settles[index]!);
-  if (next === settles[index]) return settles;
-  return next === null
-    ? settles.filter((_, at) => at !== index)
-    : settles.map((settle, at) => (at === index ? next : settle));
-}
-
-/** The settle that draws `threadId`, if any. */
-export function settleDrawing(
-  settles: readonly PendingSettle[],
-  threadId: string,
-): PendingSettle | undefined {
-  return settles.find((settle) => settle.threadIds.includes(threadId));
+  if (settle.sending || settle.reported !== settle.intent) return false;
+  const thread = listing.get(settle.threadId);
+  return settle.intent === "archived" ? thread?.isArchived === true : isActive(thread);
 }
 
 // One drawn copy per source object, so `useStableThreads` and memoized rows
@@ -245,26 +123,28 @@ function activeCopy(thread: PluginSidebarThread): PluginSidebarThread {
   return copy;
 }
 
-function drawThread(
-  thread: PluginSidebarThread,
-  settles: readonly PendingSettle[],
-): PluginSidebarThread {
-  const settle = settleDrawing(settles, thread.id);
-  if (settle === undefined) return thread;
-  if (settle.stage === "restoring") return thread.isArchived ? activeCopy(thread) : thread;
-  return thread.isArchived ? thread : settledCopy(thread, settle.settledAt);
-}
-
 /**
- * bb's list with each pending settle drawn: an archiving thread as settled,
- * a restoring one as active. Returns `threads` itself when no settle changes
- * it.
+ * bb's list with each pending settle drawn as the user last chose: settled or
+ * active. Returns `threads` itself when no settle changes it.
  */
 export function drawSettles(
   threads: readonly PluginSidebarThread[],
-  settles: readonly PendingSettle[],
+  settles: ReadonlyMap<string, PendingSettle>,
 ): readonly PluginSidebarThread[] {
-  if (settles.length === 0) return threads;
-  const drawn = threads.map((thread) => drawThread(thread, settles));
-  return drawn.some((thread, index) => thread !== threads[index]) ? drawn : threads;
+  if (settles.size === 0) return threads;
+  let changed = false;
+  const drawn = threads.map((thread) => {
+    const settle = settles.get(thread.id);
+    if (settle === undefined) return thread;
+    if (settle.intent === "archived" && !thread.isArchived) {
+      changed = true;
+      return settledCopy(thread, settle.settledAt);
+    }
+    if (settle.intent === "active" && thread.isArchived) {
+      changed = true;
+      return activeCopy(thread);
+    }
+    return thread;
+  });
+  return changed ? drawn : threads;
 }

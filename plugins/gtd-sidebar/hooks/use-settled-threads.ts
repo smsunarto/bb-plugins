@@ -1,5 +1,6 @@
-import { useEffect } from "react";
-import type { PluginSidebarThreadsState } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect } from "react";
+import { useSdk, type PluginSidebarThreadsState } from "@get-bb/plugin-sdk/app";
+import { toast } from "sonner";
 import { needsOlderArchivePage } from "../lib/settled-threads";
 
 /**
@@ -20,4 +21,26 @@ export function useSettledArchivePaging(
     if (!needsPage || archived === null) return;
     void archived.fetchNextPage().catch(() => undefined);
   }, [archived, needsPage]);
+}
+
+/**
+ * bb's unarchive, made from a Settled row. No read after the mutation: the
+ * host's own thread feed moves the row back to its active shelf.
+ */
+export function useUnsettle(): (threadId: string) => void {
+  const sdk = useSdk();
+  return useCallback(
+    (threadId: string) => {
+      // Unarchiving reaches the thread's host, which can be offline. The row
+      // stays on the shelf, which is where the thread still is.
+      void sdk.threads.unarchive({ threadId }).then(
+        () => undefined,
+        (error: unknown) => {
+          toast.error(error instanceof Error ? error.message : "Couldn’t restore the thread.");
+          return undefined;
+        },
+      );
+    },
+    [sdk],
+  );
 }

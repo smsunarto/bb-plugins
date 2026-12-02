@@ -13,19 +13,14 @@
 
 ### Patch Changes
 
-- Settling moves the row to Settled on the click and sends bb's archive
-  request at once, one request per click, so quick settles never wait on
-  one another and a reload mid-settle loses nothing. If bb reports a
+- Settling a plain thread (no parent, children or lifecycle-owned threads,
+  and not the open thread) moves its row to Settled on the click when bb's
+  "confirm before archiving" setting is off, and sends bb's archive request
+  at once. The setting is read fresh on every settle. If bb reports a
   failure, the row goes back with a "Couldn't settle" message. "Thread
-  archived" offers Undo, and Un-settle draws the row active from the click.
-  Un-settling a row whose archive is still on its way keeps it active, and
-  settling it again keeps it settled. A thread whose archive takes others
-  with it (children, lifecycle-owned threads) still goes through bb's own
-  Archive and its confirmation when that is on.
-- A thread sent from the New thread composer shows at once as an inert row
-  until bb lists the thread it opened for the send. A send of attachments
-  alone shows as "New thread". The row is matched only by that thread's id,
-  so another client's thread never replaces it.
+  archived" offers Undo only when this window's request archived the
+  thread. Un-settle and Settle while a request is on its way end on the
+  last click. Every other settle runs bb's own Archive as before.
 - Background agents no longer rename threads. Codex's memory-consolidation
   agent renamed threads to "Consolidate agent memories" after their turn
   ended. A thread's agent now renames it only while a turn runs, once per

@@ -8,19 +8,13 @@ import {
 import { toast } from "sonner";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import {
-  beginRestore,
-  beginSettle,
   drawSettles,
-  dueUnarchives,
+  isPlainThread,
+  isSettled,
   listThreads,
-  pruneSettles,
-  settleDrawing,
-  updateSettle,
-  type Listing,
   type PendingSettle,
 } from "../../lib/optimistic-settles";
-
-const NO_LISTING: Listing = new Map();
+import { SettleRequests } from "../../lib/settle-requests";
 
 interface ActionRequest {
   id: number;
@@ -32,148 +26,110 @@ function errorMessage(error: unknown): string | undefined {
   return error instanceof Error && error.message !== "" ? error.message : undefined;
 }
 
-/**
- * bb's "confirm before archiving" setting, or null until it is read. bb asks
- * only about a thread whose archive takes others with it, and only with this
- * on; while unknown, the plugin treats it as on.
- */
-function useArchiveConfirms(): boolean | null {
-  const sdk = useSdk();
-  const [confirms, setConfirms] = useState<boolean | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    void sdk.system.config({ signal: controller.signal }).then(
-      (config) => {
-        const value = (config as { generalSettings?: { confirmThreadArchive?: unknown } })
-          .generalSettings?.confirmThreadArchive;
-        if (typeof value === "boolean") setConfirms(value);
-        return undefined;
+/** bb's "confirm before archiving" setting as the server has it now; null when unread. */
+async function readArchiveConfirms(sdk: ReturnType<typeof useSdk>): Promise<boolean | null> {
+  try {
+    const config = (await sdk.system.config()) as {
+      generalSettings?: { confirmThreadArchive?: unknown };
+    };
+    const value = config.generalSettings?.confirmThreadArchive;
+    return typeof value === "boolean" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The requests behind one list's instant settles, with their toasts. */
+function createSettleRequests(
+  sdk: ReturnType<typeof useSdk>,
+  titles: ReadonlyMap<string, string>,
+  publish: (settles: ReadonlyMap<string, PendingSettle>) => void,
+): SettleRequests {
+  const requests: SettleRequests = new SettleRequests(
+    {
+      archive: async (threadId) => (await sdk.threads.archive({ threadId })).archivedThreadIds,
+      unarchive: async (threadId) => {
+        await sdk.threads.unarchive({ threadId });
       },
-      () => undefined,
-    );
-    return () => controller.abort();
-  }, [sdk]);
-  return confirms;
+    },
+    {
+      changed: () => publish(requests.current),
+      archived: (threadId) => {
+        toast.message("Thread archived", {
+          description: titles.get(threadId),
+          action: { label: "Undo", onClick: () => requests.undo(threadId, Date.now()) },
+        });
+      },
+      failed: (threadId, request, error) => {
+        const title = titles.get(threadId) ?? "the thread";
+        toast.error(
+          request === "archive" ? `Couldn’t settle “${title}”` : `Couldn’t restore “${title}”`,
+          { description: errorMessage(error) },
+        );
+      },
+    },
+  );
+  return requests;
 }
 
 /**
- * Settles drawn from the click (lib/optimistic-settles). `settle` sends bb's
- * archive request at once and draws the thread settled until bb's list
- * catches up; a failure puts the row back with a short message. `unsettle`
- * restores a settled row the same way through bb's unarchive.
+ * Instant settles (lib/optimistic-settles, lib/settle-requests). `settle`
+ * reads bb's archive confirmation fresh; with it off and a plain thread, it
+ * sends bb's archive request and draws the row settled until bb's list shows
+ * the archive. Anything else runs `native`, bb's own Archive, with nothing
+ * drawn ahead of it. A failure puts the row back with a short message.
  *
- * Each click sends its own request, so quick settles never wait on one
- * another, and a reload mid-settle loses nothing: the request is already on
- * its way, and bb's list shows its result.
+ * `unsettle` takes back a pending settle the same way, and returns false for
+ * a thread with none, which the caller then unarchives itself.
  */
 export function usePendingSettles(threads: readonly PluginSidebarThread[]) {
   const sdk = useSdk();
-  const confirms = useArchiveConfirms();
-  const [stored, setSettles] = useState<readonly PendingSettle[]>([]);
-  const idle = stored.length === 0;
-  const listing = useMemo(() => (idle ? NO_LISTING : listThreads(threads)), [idle, threads]);
-  // A settle bb's list has caught up with is dropped in the render that sees
-  // it, so its row draws from bb from then on.
-  const settles = pruneSettles(stored, listing);
-  if (settles !== stored) setSettles(settles);
-  const current = useCommittedEvent(() => settles);
-  const titleOf = useCommittedEvent(
-    (threadId: string) => threads.find((thread) => thread.id === threadId)?.displayTitle,
-  );
+  const [titles] = useState(() => new Map<string, string>());
+  const [settles, setSettles] = useState<ReadonlyMap<string, PendingSettle>>(() => new Map());
+  const [requests] = useState(() => createSettleRequests(sdk, titles, setSettles));
+  const idle = settles.size === 0;
+  const listing = useMemo(() => (idle ? null : listThreads(threads)), [idle, threads]);
 
-  const sendUnarchive = useCommittedEvent((rootId: string, threadIds: readonly string[]) => {
-    setSettles((list) =>
-      updateSettle(list, rootId, (entry) => ({ ...entry, unarchiveSent: true })),
-    );
-    void Promise.all(threadIds.map((threadId) => sdk.threads.unarchive({ threadId }))).then(
-      () => {
-        setSettles((list) =>
-          updateSettle(list, rootId, (entry) =>
-            entry.stage === "restoring" ? { ...entry, restored: true } : entry,
-          ),
-        );
-        return undefined;
-      },
-      (error: unknown) => {
-        setSettles((list) => updateSettle(list, rootId, () => null));
-        toast.error("Couldn’t restore the thread.", { description: errorMessage(error) });
-        return undefined;
-      },
-    );
-  });
-
-  // An unarchive waits for bb's list to show the archive it undoes, so the
-  // two never race.
+  // A settle bb has answered for and its list shows ends: its row draws from bb.
   useEffect(() => {
-    for (const entry of dueUnarchives(settles, listing)) {
-      sendUnarchive(entry.rootId, entry.threadIds);
+    if (listing !== null && settles.size > 0) {
+      requests.prune((settle) => isSettled(settle, listing));
     }
-  }, [listing, sendUnarchive, settles]);
+  }, [listing, requests, settles]);
 
-  const restore = useCommittedEvent((threadId: string, threadIds?: readonly string[]) => {
-    const entry = settleDrawing(current(), threadId);
-    if (entry === undefined) {
-      // A thread bb already lists as settled: drawn active from the click.
-      setSettles((list) => [...list, beginRestore(threadId, threadIds ?? [threadId], Date.now())]);
+  const latestThreads = useCommittedEvent(() => threads);
+  const reading = useRef(new Set<string>());
+  const settle = useCommittedEvent((threadId: string, native: () => void) => {
+    const pending = requests;
+    // Settling a row whose un-settle is pending is the same settle.
+    if (pending.has(threadId)) {
+      pending.settle(threadId, Date.now());
       return;
     }
-    if (entry.stage === "restoring") return;
-    setSettles((list) =>
-      updateSettle(list, entry.rootId, (found) => ({ ...found, stage: "restoring" })),
-    );
-  });
-
-  const archived = useCommittedEvent((rootId: string, archivedIds: readonly string[]) => {
-    const entry = current().find((found) => found.rootId === rootId);
-    const threadIds = [...new Set([rootId, ...archivedIds])];
-    setSettles((list) =>
-      updateSettle(list, rootId, (found) => ({ ...found, archived: true, threadIds })),
-    );
-    if (entry?.stage === "restoring") return;
-    toast.message("Thread archived", {
-      description: titleOf(rootId),
-      action: { label: "Undo", onClick: () => restore(rootId, threadIds) },
-    });
-  });
-
-  const failed = useCommittedEvent((rootId: string, error: unknown) => {
-    const entry = current().find((found) => found.rootId === rootId);
-    setSettles((list) => updateSettle(list, rootId, () => null));
-    // An un-settle already asked for the row back.
-    if (entry?.stage === "restoring") return;
-    toast.error(`Couldn’t settle “${titleOf(rootId) ?? "the thread"}”`, {
-      description: errorMessage(error),
-    });
-  });
-
-  const settle = useCommittedEvent((threadId: string) => {
-    const entry = settleDrawing(current(), threadId);
-    if (entry !== undefined) {
-      // Settling a row whose un-settle bb has not run yet keeps it settled.
-      if (entry.stage === "restoring" && !entry.archived) {
-        setSettles((list) =>
-          updateSettle(list, entry.rootId, (found) => ({ ...found, stage: "archiving" })),
-        );
+    if (reading.current.has(threadId)) return;
+    reading.current.add(threadId);
+    void readArchiveConfirms(sdk).then((confirms) => {
+      reading.current.delete(threadId);
+      const current = latestThreads();
+      if (confirms !== false || !isPlainThread(current, threadId)) {
+        native();
+        return;
       }
-      return;
-    }
-    const begun = beginSettle(threads, threadId, Date.now());
-    if (begun === null) return;
-    setSettles((list) => [...list, begun]);
-    void sdk.threads.archive({ threadId }).then(
-      (result) => {
-        archived(threadId, result.archivedThreadIds);
-        return undefined;
-      },
-      (error: unknown) => {
-        failed(threadId, error);
-        return undefined;
-      },
-    );
+      const title = current.find((thread) => thread.id === threadId)?.displayTitle;
+      if (title !== undefined) titles.set(threadId, title);
+      pending.settle(threadId, Date.now());
+      return undefined;
+    });
+  });
+  const unsettle = useCommittedEvent((threadId: string) => requests.unsettle(threadId));
+  /** Whether a settle of the thread is under way here: reading the setting, or pending. */
+  const isSettling = useCommittedEvent((threadId: string) => {
+    const pending = requests.current.get(threadId);
+    return reading.current.has(threadId) || pending?.intent === "archived";
   });
 
   const drawn = useMemo(() => drawSettles(threads, settles), [threads, settles]);
-  return { threads: drawn, settle, unsettle: restore, confirms };
+  return { threads: drawn, settle, unsettle, isSettling };
 }
 
 /**
