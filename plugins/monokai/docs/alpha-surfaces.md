@@ -58,6 +58,9 @@ hex alpha rounds each percentage to the nearest byte.
   `--control-quiet-active` (14%) for closed ghosts and role-less outlines, and
   `--control-ghost-open-active` for open ghosts: 28%, or 14% in popovers and
   menus.
+- Every other pressable control, and every control on a mouse, screens the 8%
+  `--state-hover` layer over its own fill while pressed, one step up from
+  whatever it shows. It has no transition and never darkens a fill.
 - Keep `--input` for edges. Clip translucent control fills to `padding-box`.
   The fill must not stack under the translucent border.
 - Use the same 6% layer for user bubbles, composer shells, context cards,

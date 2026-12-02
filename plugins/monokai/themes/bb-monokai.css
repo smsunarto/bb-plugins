@@ -1973,8 +1973,8 @@
  * outline 14% to the 20% active layer through --control-outline-active, which
  * popovers and menus do not remap the way they remap --state-active. Ghosts
  * and role-less outlines take the kit's press, which reads the
- * --control-quiet-active and --control-ghost-open-active tokens. bb's own
- * buttons keep bb's press, and desktop keeps none. */
+ * --control-quiet-active and --control-ghost-open-active tokens. On a mouse,
+ * and for bb's own controls everywhere, the press layer below applies. */
 @media (pointer: coarse) {
   .dark button[data-bb-control="outline"][data-state="open"]:active:not(:disabled),
   .dark button[data-bb-control="outline"][data-state="on"]:active:not(:disabled),
@@ -1994,6 +1994,63 @@
   }
 }
 
+/* Press. A button, menu item, tab, option, or sidebar row fills the moment it
+ * is pressed, mouse or touch, one step past what it already shows: a quiet
+ * control 0 to 8%, a hovered one 8 to about 15%, a selected row 14 to about
+ * 21%, an open trigger 20 to about 26%, the ladder from --state-hover to
+ * --control-primary-active. The step is the 8% --state-hover layer painted as
+ * a background image screened over the control's own fill, so the fill and
+ * every other state (hover, open, selected, focus) stay as they are, and a
+ * coloured action or banner button only lightens. It appears and clears at once under any
+ * motion setting: an image does not interpolate, so bb's colour transitions
+ * skip it.
+ *
+ * Left out: controls that already press (bb's border-input and card buttons
+ * and kit outlines above; on touch, every kit control, whose controls.css
+ * press reads the --control-*-active tokens, and menu items, which bb's
+ * compact menus and the kit fill with --state-active); switches,
+ * checkboxes, and radios, whose thumb or mark is the feedback; empty buttons,
+ * which are invisible hit areas such as the phone header's full-width Scroll
+ * to top; and disabled controls. A sidebar thread row is pressed through its row-sized link, so
+ * its trailing actions press alone. Dark only, like the palette: light keeps
+ * bb's own states. */
+.dark
+  button:active:where(
+    :not(
+      :empty,
+      :disabled,
+      [aria-disabled="true"],
+      [role="switch"],
+      [role="checkbox"],
+      [role="radio"],
+      .border-input,
+      .border.bg-card,
+      [data-bb-control="outline"]
+    )
+  ),
+.dark [role="button"]:active:where(:not([aria-disabled="true"], [data-disabled])),
+.dark [role="tab"]:active:where(:not(:disabled, [aria-disabled="true"])),
+.dark [role="menuitem"]:active:where(:not([data-disabled])),
+.dark [role="menuitemcheckbox"]:active:where(:not([data-disabled])),
+.dark [role="menuitemradio"]:active:where(:not([data-disabled])),
+.dark [role="option"]:active:where(:not([data-disabled], [aria-disabled="true"])),
+.dark [data-sidebar="panel"] a[href]:active,
+.dark a[data-sidebar-thread-id]:active {
+  background-image: linear-gradient(var(--state-hover), var(--state-hover));
+  /* Screen only lightens: a fill already lighter than the ink, such as a
+   * filled Approve, steps up a little instead of greying down. */
+  background-blend-mode: screen;
+}
+
+@media (pointer: coarse) {
+  .dark button[data-bb-control]:active,
+  .dark [role="menuitem"]:active,
+  .dark [role="menuitemcheckbox"]:active,
+  .dark [role="menuitemradio"]:active {
+    background-image: none;
+  }
+}
+
 /* Tooltips use the same bg-primary utility as action buttons upstream, but
  * they are neutral informational surfaces. Keep the accent for links and
  * mentions; render tooltip content as an elevated dark control instead.
@@ -2004,8 +2061,10 @@
   color: var(--foreground);
 }
 
-/* Menu navigation highlights are quiet selections, not pressed actions.
- * Share the same mapping across model/reasoning popovers and all menus. */
+/* Menu navigation highlights are quiet selections, so an open or active
+ * state inside a menu rests at the hover layer. A pressed item still steps
+ * past it through the press layer above. Share the same mapping across
+ * model/reasoning popovers and all menus. */
 .dark .bg-popover,
 .dark [role="menu"] {
   --state-active: var(--state-hover);

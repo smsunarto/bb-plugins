@@ -46,8 +46,9 @@ const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/a
  *    zero icon/label shine sweep, `PluginAssetIcon` mask preservation, `10px`
  *    `text-2xs` badge preservation, lightening hover on all header toggles and
  *    small header controls, non-darkening body buttons, `:focus-visible` ring
- *    preservation under hover, touch sticky-hover safety, and zero loading
- *    height).
+ *    preservation under hover, touch sticky-hover safety, zero loading
+ *    height, and a press on every card button that never darkens and, under
+ *    bb Monokai dark, visibly lightens).
  */
 
 /** Non-card or non-visual composer banners that legitimately use `chrome: "bare"`. */
@@ -1480,6 +1481,76 @@ async function assertThemeBannerContract(
   );
 
   await assertHoverAndFocusContract(page, theme.name);
+  await assertPressContract(page, theme.name);
+}
+
+/**
+ * Presses every enabled button in a prompt-stack card with the mouse held
+ * down, and compares the fill it paints (card ground, the button's colour,
+ * and any press layer drawn as a background image) with its hover. The finger
+ * slides off before release, so no press clicks.
+ */
+async function assertPressContract(page: Page, themeName: string): Promise<void> {
+  const ids = await page.evaluate((cardAttr) => {
+    const out: string[] = [];
+    document.querySelectorAll(`[${cardAttr}] button`).forEach((btn, i) => {
+      const box = btn.getBoundingClientRect();
+      if (box.width === 0 || (btn as HTMLButtonElement).disabled) return;
+      btn.setAttribute("data-press-probe", String(i));
+      out.push(String(i));
+    });
+    return out;
+  }, CARD_ATTR);
+  expect(ids.length, `${themeName} card buttons to press`).toBeGreaterThan(5);
+  const fill = (id: string) =>
+    page.evaluate(
+      ({ id, cardAttr }) => {
+        const btn = document.querySelector(`[data-press-probe="${id}"]`)!;
+        const layers = [getComputedStyle(btn.closest(`[${cardAttr}]`)!).backgroundColor];
+        const cs = getComputedStyle(btn);
+        layers.push(cs.backgroundColor);
+        const press = /^linear-gradient\((.+), \1\)$/.exec(cs.backgroundImage);
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        for (const layer of layers) {
+          ctx.fillStyle = layer;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        if (press) {
+          ctx.globalCompositeOperation =
+            cs.backgroundBlendMode === "normal"
+              ? "source-over"
+              : (cs.backgroundBlendMode as GlobalCompositeOperation);
+          ctx.fillStyle = press[1]!;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+        return {
+          luma: 0.2126 * r! + 0.7152 * g! + 0.0722 * b!,
+          name: btn.getAttribute("aria-label") || btn.textContent?.trim().slice(0, 24),
+        };
+      },
+      { id, cardAttr: CARD_ATTR },
+    );
+  for (const id of ids) {
+    const target = page.locator(`[data-press-probe="${id}"]`);
+    if (!(await target.isVisible())) continue;
+    const box = (await target.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const hover = await fill(id);
+    await page.mouse.down();
+    const pressed = await fill(id);
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
+    expect(pressed.luma, `${themeName}:${hover.name} press never darkens`).toBeGreaterThanOrEqual(
+      hover.luma - 0.5,
+    );
+    // A dark fill steps a full 8% layer; a near-white one lightens by a level.
+    if (themeName === "bb-monokai-dark") {
+      expect(pressed.luma, `${themeName}:${hover.name} press lightens`).toBeGreaterThan(
+        hover.luma < 200 ? hover.luma + 8 : hover.luma + 0.5,
+      );
+    }
+  }
 }
 
 describe("prompt-stack banner contract", () => {
