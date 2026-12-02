@@ -3,13 +3,24 @@
  * Rendered-geometry checks for Tasks' loading states (BBP-246). Each probe opens a page cold in a
  * real browser, holds one plugin RPC, measures elements, lets the RPC go (or fail), and measures
  * them again: an element that moved or resized fails the probe. Run it against a test instance
- * seeded with the shapes the probes name (see PROBES).
+ * seeded with the shapes the probes name (the seed is below).
  *
  *   bun plugins/scott-tasks/scripts/layout-probe.ts --cdp <ws-url> --base <http://127.0.0.1:PORT>
  *     [--out <dir>] [--only <probe-name>]...
  *
  * `--cdp` is a Chromium DevTools URL, such as `agent-browser --session <id> get cdp-url`; each
- * probe opens a fresh browser context there, so other tabs cannot feed it remembered data. `--out` keeps each probe's held and
+ * probe opens a fresh browser context there, so other tabs cannot feed it remembered data.
+ *
+ * A manual check, not part of CI. Seed the instance first (`bb` routed to the test server):
+ *
+ *   bb tasks project create --name Webapp --prefix WEB
+ *   for i in 1 2 3 4 5; do bb tasks create --project WEB --title "Task $i"; done
+ *   for n in UX "Platform Engineering" "Mobile Accessibility" "Release Verification"; do
+ *     bb tasks label create --project WEB --name "$n"; done
+ *   bb tasks update WEB-3 --add-label UX,"Platform Engineering","Mobile Accessibility","Release Verification"
+ *   three presets: bb tasks preset create --name … (any three)
+ *   bb tasks project create --name Big --prefix BIG
+ *   for i in $(seq 1 113); do bb tasks create --project BIG --title "Big task $i"; done `--out` keeps each probe's held and
  * settled screenshots. Exits 1 when a probe fails.
  */
 import { mkdirSync } from "node:fs";
@@ -53,14 +64,28 @@ const KEY = `[data-task-key-crumb], header [aria-current="page"]`;
 const TASKS = "/plugins/scott-tasks/tasks";
 const TOLERANCE_PX = 0.5;
 
-/** The test instance's seeded ids. */
+/** The seeded tasks; the WEB project's id is looked up by its prefix. */
 const SEED = {
-  webProject: process.env.PROBE_WEB_PROJECT ?? "01M8T1953EKBCYAZF0YFFEX3S6",
+  webProject: "",
   labelledTask: "WEB-3",
   bigTask: "BIG-111",
 };
 
-const PROBES: Probe[] = [
+async function projectIdByPrefix(base: string, prefix: string): Promise<string> {
+  const response = await fetch(`${base}${RPC}listProjects`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  const read = (await response.json()) as {
+    result?: { projects?: { id: string; prefix: string }[] };
+  };
+  const project = read.result?.projects?.find((entry) => entry.prefix === prefix);
+  if (!project) throw new Error(`no ${prefix} project on ${base}; seed it first`);
+  return project.id;
+}
+
+const probes = (): Probe[] => [
   {
     name: "labels-detail-phone",
     about: "A task with four long labels; listLabels held: its chips draw with the task.",
@@ -109,7 +134,8 @@ const PROBES: Probe[] = [
     path: `${TASKS}/all`,
     hold: { method: "listPresets" },
     heldReady: `text=Agent presets`,
-    settled: `text=Codex reviewer`,
+    settled: `[data-sidebar-row-pending]`,
+    settledGone: true,
     targets: {
       newPreset: `[data-bb-plugin="scott-tasks"] >> text=New preset`,
       manage: `[data-bb-plugin="scott-tasks"] >> text=Manage`,
@@ -293,7 +319,8 @@ if (!values.cdp || !values.base) {
   process.exit(2);
 }
 if (values.out) mkdirSync(values.out, { recursive: true });
-const selected = PROBES.filter((probe) => !values.only || values.only.includes(probe.name));
+SEED.webProject = await projectIdByPrefix(values.base, "WEB");
+const selected = probes().filter((probe) => !values.only || values.only.includes(probe.name));
 let failed = 0;
 for (const probe of selected) {
   const result = await run(probe, values.cdp, values.base, values.out).catch((error: unknown) => ({
