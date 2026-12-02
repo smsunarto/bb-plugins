@@ -50,7 +50,7 @@ export const FILES: Ported[] = [
   r(
     "TasksView.tsx",
     "adapted",
-    "Project icon picker, first-run and agent pieces cut; bb page chrome. With yoji's sidebar cut, the project tabs and crumb take its project create, rename and delete (Sidebar.tsx NameInput and ProjectNav).",
+    "Project icon picker, first-run and agent pieces cut; bb page chrome. With yoji's sidebar cut, the project tabs and crumb take its project create, rename and delete (Sidebar.tsx NameInput and ProjectNav). The inline rename saves through saver.ts against the title it opened with.",
   ),
   r("Board.tsx"),
   r(
@@ -110,12 +110,16 @@ export const FILES: Ported[] = [
   r(
     "data.ts",
     "shim",
-    "RPC to the plugin server in place of Convex; pending writes replayed until the server's revision catches up.",
+    "RPC to the plugin server in place of Convex; pending writes replayed until the server's revision catches up. Undo asks saver.ts first, so it never removes a task with unsaved text.",
   ),
   r("textField.ts", "verbatim"),
   r("Toasts.tsx"),
   r("store.ts", "adapted", "Only the Tasks state; preferences keyed by plugin id."),
-  r("actions.tsx", "adapted", "Calendar, agents, inbox, tabs and settings actions cut."),
+  r(
+    "actions.tsx",
+    "adapted",
+    "Calendar, agents, inbox, tabs and settings actions cut. Rename saves through saver.ts against the title it opened with, and opens the task when another window saved first.",
+  ),
   r(
     "keyboard.ts",
     "adapted",

@@ -1,9 +1,11 @@
-// A title or description typed on the task page stays a draft until the server confirms it: a failed save keeps it
-// and says so, Retry and a reconnect send it again, the latest text wins, and a draft found later is sent, dropped or
-// asked about.
+// One window's saver: a title or description stays a draft until the server confirms it, a failed save keeps it and
+// says so, Retry and a reconnect send it again, the latest text wins, and a draft found later is sent, dropped or
+// asked about. Two or more windows on one task: saverWindows.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fakeLocks } from "./testing/fakeLocks";
 
-const { run, refresh, reached, tasks } = vi.hoisted(() => ({
+const { run, refresh, reached, tasks, toasts } = vi.hoisted(() => ({
+  toasts: [] as unknown[][],
   run: vi.fn<(op: { id: string; patch: Record<string, string> }) => Promise<unknown>>(),
   /** A read of the server; a test makes it bring in another window's save. */
   refresh: vi.fn<() => Promise<void>>(),
@@ -18,9 +20,16 @@ vi.mock("./data", () => ({
   onServerReached: (fn: () => void) => reached.push(fn),
   getConn: () => ({ ready: true, error: null }),
   getModel: () => ({ task: (id: string) => tasks.get(id) }),
+  confirmedHas: (id: string) => tasks.has(id),
+  guardUndo: () => undefined,
 }));
+vi.mock("./store", () => ({ toast: (...a: unknown[]) => toasts.push(a) }));
 /** The task as the model holds it now. */
 const holds = (title: string, notes = "") => void tasks.set("t1", { title, notes });
+
+/** One origin's Web Locks; a reload releases the old page's lock, as the browser does. */
+const locks = fakeLocks();
+vi.stubGlobal("navigator", { locks });
 
 /** localStorage for the node test environment. */
 const stored = new Map<string, string>();
@@ -36,9 +45,13 @@ vi.stubGlobal("localStorage", {
 
 type Saver = typeof import("./saver");
 let saver: Saver;
+/** Loads the page again: a new saver, which takes over the drafts the last one left. */
 const load = async () => {
+  if (saver) locks.release(`scott-workspace.tab:${saver.tabId}`);
   vi.resetModules();
   saver = await import("./saver");
+  saver.startSaver();
+  await vi.advanceTimersByTimeAsync(0);
 };
 
 /** A promise the test settles by hand. */
@@ -55,6 +68,7 @@ beforeEach(async () => {
   run.mockReset();
   refresh.mockReset().mockResolvedValue(undefined);
   stored.clear();
+  toasts.length = 0;
   reached.length = 0;
   tasks.clear();
   holds("", "");
@@ -107,6 +121,7 @@ describe("saving the title and description", () => {
     saver.edit("t1", "title", "AB", "A");
     saver.flush("t1", "title");
     expect(sent()).toEqual(["A"]);
+    holds("A"); // the page shows its own save at once
     first.resolve();
     await settle();
     expect(sent()).toEqual(["A", "AB"]);
@@ -142,7 +157,7 @@ describe("sending a failed draft again", () => {
     expect(saver.draftOf("t1", "title")).toMatchObject({ notes: "Mine", conflict: true });
   });
 
-  it("drops the draft of a task deleted meanwhile", async () => {
+  it("keeps the draft of a task deleted elsewhere, and offers to copy it", async () => {
     run.mockRejectedValueOnce(new Error("offline"));
     saver.edit("t1", "title", "Mine", "");
     await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
@@ -150,26 +165,33 @@ describe("sending a failed draft again", () => {
     saver.retry();
     await settle();
     expect(sent()).toEqual(["Mine"]);
-    expect(saver.draftOf("t1", "title")).toBeUndefined();
+    expect(saver.draftOf("t1", "title")?.notes).toBe("Mine");
+    expect(toasts.at(-1)).toMatchObject([
+      expect.any(String),
+      false,
+      "error",
+      { label: "Copy text" },
+    ]);
   });
 });
 
 describe("a draft found when the task opens again", () => {
   /** Leaves a failed draft of "Mine" typed over "Base", then reloads the page. */
   async function leftOver() {
-    run.mockRejectedValueOnce(new Error("offline"));
+    run.mockRejectedValue(new Error("offline"));
     holds("", "Base");
     saver.edit("t1", "notes", "Mine", "Base");
     await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
-    await load();
-    run.mockResolvedValue({});
+    await load(); // still offline: the new page's attempt fails too
+    run.mockReset().mockResolvedValue({});
   }
 
-  it("keeps text typed just before a reload, inside the pause", async () => {
+  it("keeps text typed just before a reload, inside the pause, and the new page sends it", async () => {
+    run.mockResolvedValue({});
     saver.edit("t1", "title", "Typed", "");
     await load();
-    expect(saver.draftOf("t1", "title")?.notes).toBe("Typed");
-    expect(run).not.toHaveBeenCalled();
+    expect(sent()).toEqual(["Typed"]);
+    expect(saver.draftOf("t1", "title")).toBeUndefined();
   });
 
   it("survives a reload", async () => {
@@ -219,29 +241,13 @@ describe("a draft found when the task opens again", () => {
   });
 });
 
-describe("drafts in two tabs", () => {
-  it("keeps each tab's draft when both type offline", async () => {
-    run.mockRejectedValue(new Error("Server unreachable"));
-    tasks.set("t2", { title: "Two", notes: "" });
-    holds("One");
-    // Both tabs open before either types, sharing localStorage.
-    const a = saver;
-    await load();
-    const b = saver;
-    a.edit("t1", "title", "One, from A", "One");
-    b.edit("t2", "title", "Two, from B", "Two");
-    a.edit("t1", "title", "One, from A again", "One");
-    await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
-    await load(); // either tab reloaded
-    expect(saver.draftOf("t1", "title")?.notes).toBe("One, from A again");
-    expect(saver.draftOf("t2", "title")?.notes).toBe("Two, from B");
-  });
-
+describe("drafts an earlier version stored", () => {
   it("moves drafts an earlier version kept under one key", async () => {
     stored.set(
       "scott-workspace.drafts",
       JSON.stringify({ "t1:notes": { notes: "Old draft", from: [""], at: 1 } }),
     );
+    run.mockRejectedValue(new Error("offline"));
     await load();
     expect(saver.draftOf("t1", "notes")?.notes).toBe("Old draft");
     expect(stored.has("scott-workspace.drafts")).toBe(false);

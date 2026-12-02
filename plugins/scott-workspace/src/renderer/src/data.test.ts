@@ -12,7 +12,17 @@ vi.mock("./store", () => ({
   invalidateToastUndo: vi.fn(),
 }));
 
-import { act, actMany, connect, getModel, refresh, run, undo, type Client } from "./data";
+import {
+  act,
+  actMany,
+  connect,
+  getModel,
+  guardUndo,
+  refresh,
+  run,
+  undo,
+  type Client,
+} from "./data";
 
 const newTask = {
   title: "New",
@@ -177,5 +187,32 @@ describe("undo", () => {
     expect(await undo()).toBe(false);
     expect(toast).toHaveBeenLastCalledWith("Can't undo: changed since", false, "error");
     expect(getModel().tasks.map((t) => t._id)).toEqual(shown);
+  });
+
+  it("asks the guard first: a refused undo changes nothing, sends nothing, and stays on the stack", async () => {
+    const c = fakeClient();
+    connect(c);
+    await refresh();
+    const id = "t_00000000000000000002";
+    const entry = { table: "tasks" as const, id, before: null, after: null };
+    c.run = (op) => (
+      c.calls.push({ kind: "run", input: op }),
+      Promise.resolve({ undo: [entry], revision: ++revision })
+    );
+    await act({ kind: "createTask", task: newTask, id });
+    const restore = vi.fn(() => Promise.resolve({ revision: ++revision }));
+    c.restore = restore;
+    guardUndo(() => "Can't undo: this task has text that isn't saved yet");
+    expect(await undo()).toBe(false);
+    expect(restore).not.toHaveBeenCalled();
+    expect(getModel().task(id)).toBeDefined();
+    expect(toast).toHaveBeenLastCalledWith(
+      "Can't undo: this task has text that isn't saved yet",
+      false,
+      "error",
+    );
+    guardUndo(() => null);
+    expect(await undo()).toBe(true);
+    expect(restore).toHaveBeenCalledTimes(1);
   });
 });

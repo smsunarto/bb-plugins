@@ -213,6 +213,10 @@ export default {
   "tasks.save.retry": "Retry",
   "tasks.save.keepMine": "Keep mine",
   "tasks.save.useTheirs": "Use theirs",
+  "tasks.save.gone":
+    "A task you were editing was deleted in another window. Your unsaved text is kept.",
+  "tasks.save.copy": "Copy text",
+  "tasks.save.undoUnsaved": "Can't undo: this task has text that isn't saved yet",
   "tasks.detail.properties": "Properties",
   "tasks.detail.setPriority": "Set priority",
   "tasks.detail.ofSession": "of a {length} session",

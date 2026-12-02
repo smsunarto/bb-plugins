@@ -38,6 +38,7 @@ import {
   projectMenu,
   rangePick,
   renameProject,
+  renameTitle,
   reorder,
   toggleDone,
   togglePick,
@@ -179,13 +180,14 @@ export function SubCount({
 export function TitleEdit({ t: task }: { t: Task }) {
   const t = useT();
   const [v, setV] = useState(task.title);
+  // The title as the field opened with it: the save may replace only that (saver.ts).
+  const shown = useRef(task.title);
   const done = useRef(false);
   const finish = (save: boolean) => {
     if (done.current) return;
     done.current = true;
     const title = v.trim();
-    if (save && title && title !== task.title)
-      void act({ kind: "updateTask", id: task._id, patch: { title } }, t("tasks.toast.renamed"));
+    if (save && title && title !== shown.current) renameTitle(task._id, title, shown.current);
     setUI({ editing: null });
   };
   return (

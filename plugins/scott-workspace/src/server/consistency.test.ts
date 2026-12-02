@@ -62,7 +62,9 @@ describe("a typed save racing another window", () => {
     const { taskId } = (await harness.callRpc("run", {
       op: { kind: "createTask", task: { ...newTask, title: "base" } },
     })) as { taskId: string };
-    await harness.callRpc("run", { op: { kind: "updateTask", id: taskId, patch: { title: "B" } } });
+    await harness.callRpc("run", {
+      op: { kind: "updateTask", id: taskId, patch: { title: "B" }, from: { title: ["base"] } },
+    });
     await expect(
       harness.callRpc("run", {
         op: { kind: "updateTask", id: taskId, patch: { title: "A" }, from: { title: ["base"] } },

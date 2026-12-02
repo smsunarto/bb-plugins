@@ -1,22 +1,39 @@
-// Saves a task's title and description as they're typed, and keeps what was typed until the server has it.
+// Saves every title and description edit (the task page's fields, the list's inline rename and its Rename menu), and
+// keeps what was typed until the server has it. One rule covers them all:
 //
-// Each field being edited has a draft: the text typed, and the values it may have been typed over (yoji's
-// shared/noteDrafts.ts rules). A draft is sent after a pause in typing, one request per field at a time with the latest
-// text winning, and it's dropped only once the server confirms that text. A failed save keeps the draft, marks it
-// failed for the page to show with Retry, and is tried again after each read that reaches the server. Drafts live at
-// module level and in localStorage, one key per task and field, so leaving the task, the page or the app doesn't lose
-// them, and two tabs each keep their own.
+// - A save replaces only text this window showed. Each draft's `from` starts as the text the field displayed when
+//   typing began; after a save is confirmed it becomes that saved text. The server writes only when the task still
+//   holds one of those (the op's `from`, required by the contract for title and notes) and otherwise refuses with
+//   `conflict`; the draft is then kept and waits for Keep mine or Use theirs, so both texts survive.
+// - Each tab owns its drafts. They're stored per tab (`scott-workspace.draft:<tab>:<task>:<field>`), and only the
+//   owner sends or removes them. A tab that closed or reloaded leaves its drafts behind; the next tab to load adopts
+//   them once the owner's lock is gone (Web Locks), so reopening brings the text back instead of another tab dropping
+//   it. Without Web Locks a tab adopts every other tab's drafts: the owner still holds its copy, and the server check
+//   turns a duplicate into a drop (same text) or a conflict.
+// - Absence isn't loss. A draft for a task this page shows as gone waits until the server's own snapshot says so (an
+//   optimistic delete or undo may be refused), and even then the text stays until it's copied. Undo refuses outright
+//   to remove a task this tab holds unsaved text for.
 //
-// A draft's `from` starts as the text the field showed when typing began, not what the task holds by then: a save from
-// another window that lands while this field is focused isn't on screen, so it isn't something this draft was typed
-// over. Every send first checks the draft against what the task holds now (restoreNote): a draft the task already
-// holds is dropped, one typed over a value that has since changed elsewhere waits for Keep mine or Use theirs, and a
-// draft for a deleted task is dropped. The server makes the same check as it writes (the op's `from`) and refuses with
-// `conflict` when this page hadn't seen the other save yet. So no save, retry, reconnect or reopen writes over an edit
-// made in another window.
+// A draft is sent after a pause in typing, one request per field at a time with the latest text winning. A failed save
+// keeps the draft, marked failed for Retry, and every waiting draft is tried again after each read that reaches the
+// server.
 import { useSyncExternalStore } from "react";
+import { t as tr } from "../../shared/i18n";
+import { documentText } from "../../shared/documentContent";
 import { restoreNote, type NoteDraft } from "../../shared/noteDrafts";
-import { errorText, getConn, getModel, onServerReached, refresh, run } from "./data";
+import type { UndoEntry } from "../../shared/sync";
+import {
+  confirmedHas,
+  errorText,
+  getConn,
+  getModel,
+  guardUndo,
+  onServerReached,
+  refresh,
+  run,
+  type OpReturn,
+} from "./data";
+import { toast } from "./store";
 
 export type Field = "title" | "notes";
 
@@ -29,23 +46,33 @@ export interface Draft extends NoteDraft {
 
 /** How long typing pauses before the draft is sent. */
 export const SAVE_PAUSE_MS = 400;
-/** Each draft is stored under this prefix and its `${id}:${field}`. */
-const STORAGE_PREFIX = "scott-workspace.draft:";
-/** Where round 1 kept every draft in one value; read once and moved to per-draft keys. */
+const PREFIX = "scott-workspace.draft:";
+/** Round 1 kept every draft in one value; round 2 kept one key per task and field with no owner. Both are adopted. */
 const LEGACY_KEY = "scott-workspace.drafts";
+const LOCK_PREFIX = "scott-workspace.tab:";
+const ADOPT_LOCK = "scott-workspace.adopt";
 
-/** Drafts by `${id}:${field}`, starting from what earlier pages left in localStorage. */
-const drafts = new Map<string, Draft>(load());
+/** This tab's id: a new one per page load, so a reload hands its drafts over like a closed tab does. */
+export const tabId = `w_${Math.random().toString(36).slice(2, 10)}`;
+const locks = (globalThis.navigator as Navigator | undefined)?.locks;
+// Held for the page's life; the browser releases it when the page goes, which is what marks its drafts as left behind.
+void locks?.request(LOCK_PREFIX + tabId, () => new Promise<never>(() => undefined));
+
+/** This tab's drafts by `${task}:${field}`. */
+const drafts = new Map<string, Draft>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 const inFlight = new Set<string>();
 const listeners = new Set<() => void>();
+/** What to do when a draft sent from a rename editor is sent or conflicts; not stored, so gone after a reload. */
+const hooks = new Map<string, SaveHooks>();
+/** Drafts for tasks the server has deleted that this page already told the person about. */
+const told = new Set<string>();
 
-let listening = false;
-/** From the first draft on, tries failed drafts again after each read that reaches the server. */
-function listen(): void {
-  if (listening) return;
-  listening = true;
-  onServerReached(retry);
+export interface SaveHooks {
+  /** Called with the write once it's sent, as the list's rename puts it on the undo stack. */
+  sent?: (p: Promise<OpReturn>) => void;
+  /** Called when the save waits for Keep mine or Use theirs, as the list's rename opens the task to ask. */
+  conflict?: () => void;
 }
 
 const key = (id: string, field: Field) => `${id}:${field}`;
@@ -53,38 +80,23 @@ const parse = (k: string): [string, Field] => {
   const at = k.lastIndexOf(":");
   return [k.slice(0, at), k.slice(at + 1) as Field];
 };
-
-function load(): [string, Draft][] {
-  const out = new Map<string, Draft>();
+const storageKey = (k: string) => `${PREFIX}${tabId}:${k}`;
+/** This page's localStorage, read once (reading it can throw where storage is blocked). */
+const storage: Storage | undefined = (() => {
   try {
-    const store = globalThis.localStorage;
-    if (!store) return [];
-    const legacy = store.getItem(LEGACY_KEY);
-    if (legacy) {
-      for (const [k, d] of Object.entries(JSON.parse(legacy) as Record<string, Draft>)) {
-        out.set(k, d);
-        store.setItem(STORAGE_PREFIX + k, JSON.stringify(d));
-      }
-      store.removeItem(LEGACY_KEY);
-    }
-    for (let i = 0; i < store.length; i++) {
-      const name = store.key(i);
-      if (!name?.startsWith(STORAGE_PREFIX)) continue;
-      const raw = store.getItem(name);
-      if (raw) out.set(name.slice(STORAGE_PREFIX.length), JSON.parse(raw) as Draft);
-    }
+    return globalThis.localStorage;
   } catch {
-    // Unreadable storage: start without the earlier drafts.
+    return undefined;
   }
-  return [...out];
-}
+})();
+const store = (): Storage | undefined => storage;
 
-/** Stores one field's draft, or removes it when it's gone, and redraws. Other drafts' keys are left alone. */
+/** Stores one of this tab's drafts, or removes it once it's gone, and redraws. */
 function changed(k: string): void {
   try {
     const d = drafts.get(k);
-    if (d) globalThis.localStorage?.setItem(STORAGE_PREFIX + k, JSON.stringify(d));
-    else globalThis.localStorage?.removeItem(STORAGE_PREFIX + k);
+    if (d) store()?.setItem(storageKey(k), JSON.stringify(d));
+    else store()?.removeItem(storageKey(k));
   } catch {
     // Storage full or unavailable: the draft still lives for this session.
   }
@@ -116,7 +128,7 @@ export function useDraft(
  * draft's `from`; a draft already waiting keeps its own, and stays in conflict until Keep mine or Use theirs.
  */
 export function edit(id: string, field: Field, value: string, shown: string): void {
-  listen();
+  startSaver();
   const k = key(id, field);
   const d = drafts.get(k);
   drafts.set(
@@ -135,6 +147,19 @@ export function edit(id: string, field: Field, value: string, shown: string): vo
   );
 }
 
+/** Saves `value` now, typed over `shown`: what a rename editor does when it's submitted. */
+export function save(
+  id: string,
+  field: Field,
+  value: string,
+  shown: string,
+  on: SaveHooks = {},
+): void {
+  hooks.set(key(id, field), on);
+  edit(id, field, value, shown);
+  flush(id, field);
+}
+
 /** Sends a field's draft now, as leaving the field or the task does. */
 export function flush(id: string, field: Field): void {
   const k = key(id, field);
@@ -148,6 +173,11 @@ export function retry(): void {
   for (const [k, d] of drafts) if (d.failed) void send(k);
 }
 
+/** Sends every draft that isn't being typed, sent or asked about: what a reconnect does. */
+function resume(): void {
+  for (const [k, d] of drafts) if (!d.conflict && !timers.has(k)) void send(k);
+}
+
 /** Sends a field's failed draft again. */
 export function retryField(id: string, field: Field): void {
   void send(key(id, field));
@@ -158,6 +188,8 @@ export function discard(id: string, field: Field): void {
   const k = key(id, field);
   clearTimeout(timers.get(k));
   timers.delete(k);
+  hooks.delete(k);
+  told.delete(k);
   if (drafts.delete(k)) changed(k);
 }
 
@@ -175,10 +207,6 @@ export async function keepMine(id: string, field: Field): Promise<void> {
   changed(k);
   void send(k);
 }
-
-/** The server refused a save because the field changed elsewhere (EditConflict, refusal code `conflict`). */
-const isConflict = (e: unknown): boolean =>
-  typeof e === "object" && e !== null && (e as { code?: unknown }).code === "conflict";
 
 /**
  * Adds a value the field may have been saved as. The first base, what the field showed when typing began, always stays,
@@ -198,7 +226,7 @@ type Decision = "none" | "apply" | "conflict" | "wait";
  * draft is still being typed or sent, or before the workspace has loaded.
  */
 export function reopen(id: string, field: Field): Decision {
-  listen();
+  startSaver();
   const k = key(id, field);
   if (inFlight.has(k) || timers.has(k)) return "wait";
   const r = decide(k);
@@ -206,7 +234,7 @@ export function reopen(id: string, field: Field): Decision {
   return r;
 }
 
-/** What the task holds for a field now; undefined when the task is gone. */
+/** What the task holds for a field now; undefined when the page shows the task as gone. */
 const held = (id: string, field: Field): string | undefined => getModel().task(id)?.[field];
 
 /** Checks a draft against the task before it's sent, dropping it or marking a conflict as restoreNote says. */
@@ -215,19 +243,51 @@ function decide(k: string): Decision {
   if (!d) return "none";
   if (d.conflict) return "conflict";
   if (!getConn().ready) return "wait";
-  const now = held(...parse(k));
-  const r = now === undefined ? "clear" : restoreNote(d, now);
+  const [id, field] = parse(k);
+  const now = held(id, field);
+  if (now === undefined) {
+    // Gone only on the server's word; an optimistic removal may yet be refused.
+    if (confirmedHas(id) === false) goneElsewhere(k, d, field);
+    return "wait";
+  }
+  const r = restoreNote(d, now);
   if (r === "clear") {
     drafts.delete(k);
+    hooks.delete(k);
     changed(k);
     return "none";
   }
-  if (r === "conflict") {
-    drafts.set(k, { ...d, failed: undefined, conflict: true });
-    changed(k);
-  }
+  if (r === "conflict") ask(k, d);
   return r;
 }
+
+/** Marks a draft as waiting for Keep mine or Use theirs, and tells whoever started it. */
+function ask(k: string, d: Draft): void {
+  drafts.set(k, { ...d, failed: undefined, conflict: true });
+  changed(k);
+  const on = hooks.get(k);
+  hooks.delete(k);
+  on?.conflict?.();
+}
+
+/** The task was deleted in another window: the text stays until it's copied, and the person hears about it once. */
+function goneElsewhere(k: string, d: Draft, field: Field): void {
+  if (told.has(k)) return;
+  told.add(k);
+  const text = field === "notes" ? documentText(d.notes) : d.notes;
+  toast(tr("tasks.save.gone"), false, "error", {
+    label: tr("tasks.save.copy"),
+    run: () =>
+      void globalThis.navigator?.clipboard
+        ?.writeText(text)
+        .then(() => discard(...parse(k)))
+        .catch(() => undefined),
+  });
+}
+
+/** The server refused a save because the field changed elsewhere (EditConflict, refusal code `conflict`). */
+const isConflict = (e: unknown): boolean =>
+  typeof e === "object" && e !== null && (e as { code?: unknown }).code === "conflict";
 
 async function send(k: string): Promise<void> {
   if (inFlight.has(k) || decide(k) !== "apply") return;
@@ -235,27 +295,122 @@ async function send(k: string): Promise<void> {
   const [id, field] = parse(k);
   const value = d.notes;
   inFlight.add(k);
+  // While the save is out, typing builds on text that may or may not have landed, so either is an acceptable base.
   drafts.set(k, { ...d, failed: undefined, from: addBase(d.from, value) });
   changed(k);
+  const on = hooks.get(k);
   try {
-    await run({ kind: "updateTask", id, patch: { [field]: value }, from: { [field]: d.from } });
+    const p = run({ kind: "updateTask", id, patch: { [field]: value }, from: { [field]: d.from } });
+    on?.sent?.(p);
+    if (on) hooks.set(k, { conflict: on.conflict });
+    await p;
+    hooks.delete(k);
     const now = drafts.get(k);
+    // Saved: that text is now the only base, so a later save can't replace a revert made elsewhere meanwhile.
     if (now && now.notes === value && !timers.has(k)) drafts.delete(k);
+    else if (now) drafts.set(k, { ...now, from: [value] });
   } catch (e) {
     const now = drafts.get(k);
-    // Another window saved first: keep the draft and ask, as decide() does when this page already knows, and read the
-    // other save so Use theirs shows it and Keep mine replaces it.
-    if (isConflict(e)) void refresh();
-    if (now)
-      drafts.set(
-        k,
-        isConflict(e) ? { ...now, from: d.from, conflict: true } : { ...now, failed: errorText(e) },
-      );
+    // Another window saved first: keep the draft and ask, with the bases from before this send, and read the other
+    // save so Use theirs shows it and Keep mine replaces it.
+    if (now && isConflict(e)) {
+      ask(k, { ...now, from: d.from });
+      void refresh();
+    } else if (now) drafts.set(k, { ...now, failed: errorText(e) });
   } finally {
     inFlight.delete(k);
     changed(k);
   }
   // Typed again while this one was out: send the newer text, unless a pause timer will.
   const next = drafts.get(k);
-  if (next && !next.failed && next.notes !== value && !timers.has(k)) void send(k);
+  if (next && !next.failed && !next.conflict && next.notes !== value && !timers.has(k))
+    void send(k);
+}
+
+/** Undo's guard: refuses an undo that would remove a task this tab holds unsaved text for. */
+function unsavedIn(entries: UndoEntry[]): string | null {
+  for (const e of entries)
+    if (e.table === "tasks" && e.before === null)
+      for (const field of ["title", "notes"] as const)
+        if (drafts.has(key(e.id, field))) return tr("tasks.save.undoUnsaved");
+  return null;
+}
+
+/**
+ * Takes over drafts left by tabs that are gone (their lock is released) and drafts stored by earlier versions, then
+ * sends or asks about each as a reopen would. Runs one tab at a time. A draft for a field this tab already has one for
+ * stays where it is until this tab's is settled.
+ */
+async function adopt(): Promise<void> {
+  const s = store();
+  if (!s) return;
+  const take = async (): Promise<string[]> => {
+    const live = locks
+      ? new Set(((await locks.query()).held ?? []).map((l) => l.name ?? ""))
+      : null;
+    const legacy = s.getItem(LEGACY_KEY);
+    if (legacy) {
+      try {
+        for (const [k, d] of Object.entries(JSON.parse(legacy) as Record<string, Draft>))
+          s.setItem(PREFIX + k, JSON.stringify(d));
+      } catch {
+        // Unreadable: nothing to move.
+      }
+      s.removeItem(LEGACY_KEY);
+    }
+    const names: string[] = [];
+    for (let i = 0; i < s.length; i++) {
+      const name = s.key(i);
+      if (name?.startsWith(PREFIX)) names.push(name);
+    }
+    const taken: string[] = [];
+    for (const name of names) {
+      const parts = name.slice(PREFIX.length).split(":");
+      // `<tab>:<task>:<field>`, or round 2's `<task>:<field>` with no owner.
+      const owner = parts.length === 3 ? parts[0]! : null;
+      if (owner === tabId || (owner && live?.has(LOCK_PREFIX + owner))) continue;
+      const k = parts.slice(-2).join(":");
+      const raw = s.getItem(name);
+      if (!raw) continue;
+      let d: Draft;
+      try {
+        d = JSON.parse(raw) as Draft;
+      } catch {
+        s.removeItem(name);
+        continue;
+      }
+      const mine = drafts.get(k);
+      if (mine && mine.notes !== d.notes) continue;
+      if (!mine) {
+        drafts.set(k, { ...d, failed: undefined });
+        changed(k);
+        taken.push(k);
+      }
+      s.removeItem(name);
+    }
+    return taken;
+  };
+  let taken: string[];
+  try {
+    taken = locks ? await locks.request(ADOPT_LOCK, take) : await take();
+  } catch {
+    return;
+  }
+  for (const k of taken) if (!timers.has(k)) void send(k);
+}
+
+let started = false;
+/**
+ * Starts the saver for this page: adopts drafts left behind now, resumes every waiting draft after each read that
+ * reaches the server, and guards undo. The Workspace page calls it on mount; every edit and reopen calls it too.
+ */
+export function startSaver(): void {
+  if (started) return;
+  started = true;
+  onServerReached(() => {
+    void adopt();
+    resume();
+  });
+  guardUndo(unsavedIn);
+  void adopt();
 }

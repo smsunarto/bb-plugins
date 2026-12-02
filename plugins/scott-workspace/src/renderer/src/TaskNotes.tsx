@@ -81,6 +81,13 @@ export const Notes = memo(function Notes({
   useEffect(() => {
     if (editor && !editor.isFocused && !hasDraft) show();
   }, [editor, notes, hasDraft, show]);
+  // A draft that arrives after the editor opened (taken over from a closed tab) shows here, unless typing is under way.
+  const typed = useDraft(id, "notes", (d) => d?.notes);
+  useEffect(() => {
+    if (!editor || editor.isFocused || typed === undefined || typed === shown.current) return;
+    shown.current = typed;
+    editor.commands.setContent(notesDocument(typed), { emitUpdate: false });
+  }, [editor, typed]);
   const state = <SaveState id={id} field="notes" onTheirs={show} />;
   if (!editor)
     return (

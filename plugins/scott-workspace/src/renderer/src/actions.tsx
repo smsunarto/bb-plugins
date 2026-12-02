@@ -51,7 +51,9 @@ import {
   run,
   tagAct,
   undo as undoData,
+  undoable,
 } from "./data";
+import { save as saveText } from "./saver";
 import type { BatchOp } from "../../shared/sync";
 import {
   extend,
@@ -1264,6 +1266,17 @@ export function openSelPanel(): void {
   if (sel?.kind === "task") openTaskPanel(getModel().task(sel.id));
 }
 
+/**
+ * Saves a rename typed over `shown`, the title the editor opened with, through the saver like every title edit: it's
+ * undoable, and if another window saved a different title meanwhile, both are kept and the task opens to ask.
+ */
+export function renameTitle(id: string, title: string, shown: string): void {
+  saveText(id, "title", title, shown, {
+    sent: (p) => undoable(p, tr("tasks.toast.renamed")),
+    conflict: () => openTask(id),
+  });
+}
+
 /** A small modal with the whole title to edit; Enter saves, Esc leaves it as it was. */
 export function renameTask(t: Task): void {
   openMenu({
@@ -1276,11 +1289,7 @@ export function renameTask(t: Task): void {
             {
               label: tr("tasks.rename"),
               keys: ["↵"],
-              run: () =>
-                void act(
-                  { kind: "updateTask", id: t._id, patch: { title: q } },
-                  tr("tasks.toast.renamed"),
-                ),
+              run: () => renameTitle(t._id, q, t.title),
             },
           ]
         : [],

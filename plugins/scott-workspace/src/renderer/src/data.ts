@@ -67,6 +67,18 @@ const subscribe = (l: () => void) => {
 };
 
 export const getModel = (): Model => model;
+
+/**
+ * Whether the server's last confirmed snapshot holds the task, ignoring this page's pending writes; null before the
+ * first read. An optimistic removal (a pending delete or undo) isn't the server's answer, so it can't settle a draft.
+ */
+export function confirmedHas(id: string): boolean | null {
+  if (!confirmed) return null;
+  if (confirmedIds?.snap !== confirmed)
+    confirmedIds = { snap: confirmed, ids: new Set(confirmed.tasks.map((x) => x._id)) };
+  return confirmedIds.ids.has(id);
+}
+let confirmedIds: { snap: Snap; ids: Set<string> } | null = null;
 export const useModel = (): Model => useSyncExternalStore(subscribe, getModel);
 export { subscribe as subscribeModel };
 export const getConn = (): { ready: boolean; error: string | null } => conn;
@@ -283,6 +295,22 @@ const failed = (e: unknown): null => {
   return null;
 };
 
+/** Puts a write already sent on the undo stack, with a toast offering Undo. */
+export function undoable(p: Promise<{ undo: UndoEntry[] }>, msg: ReactNode): void {
+  invalidateToastUndo();
+  remember(p);
+  toast(msg, true);
+}
+
+/**
+ * Asked before each undo is applied, even optimistically: a reason to refuse it, or null. saver.ts uses it so undo never
+ * removes a task whose text this tab hasn't saved yet.
+ */
+let undoGuard: ((entries: UndoEntry[]) => string | null) | null = null;
+export function guardUndo(fn: (entries: UndoEntry[]) => string | null): void {
+  undoGuard = fn;
+}
+
 /** Runs an undoable op (the mockup's commit()), optionally with a toast. */
 export function act(op: Op, msg?: ReactNode): Promise<OpReturn | null> {
   const p = run(op);
@@ -351,6 +379,13 @@ export async function undo(): Promise<boolean> {
   const entries = item.entries;
   if (!entries) {
     toast(t("shell.nothingToUndo"));
+    return false;
+  }
+  const refused = undoGuard?.(entries);
+  if (refused) {
+    // The step stays: once the text is saved or discarded, the server decides as usual.
+    UNDO.push(item);
+    toast(refused, false, "error");
     return false;
   }
   try {

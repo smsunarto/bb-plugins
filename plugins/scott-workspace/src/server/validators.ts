@@ -165,7 +165,18 @@ export const op = z.discriminatedUnion("kind", [
     /** Workspace has no calendar: a new task with a time is refused rather than quietly given its day. */
     time: z.undefined().optional(),
   }),
-  z.object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch, from: typedOver }),
+  z
+    .object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch, from: typedOver })
+    .superRefine((v, ctx) => {
+      // Every title and description save replaces only text its window showed (saver.ts), so none goes without `from`.
+      for (const field of ["title", "notes"] as const)
+        if (v.patch[field] !== undefined && !v.from?.[field])
+          ctx.addIssue({
+            code: "custom",
+            path: ["from", field],
+            message: `A ${field} save names the text it replaces`,
+          });
+    }),
   z.object({ kind: z.literal("setStatus"), ids: taskIds, status }),
   z.object({ kind: z.literal("setPriority"), ids: taskIds, priority: z.number() }),
   z.object({ kind: z.literal("setLength"), id: z.string(), length: z.number() }),
@@ -184,7 +195,13 @@ export type WorkspaceOp = z.infer<typeof op>;
 
 /** The edits a bulk action on picked rows is made of; each has the same fields and rules as its own op. */
 export const batchOp = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch }),
+  // No titles or descriptions in bulk: those go one at a time through saver.ts with `from`. Strict, so one sent anyway
+  // is refused rather than dropped.
+  z.object({
+    kind: z.literal("updateTask"),
+    id: z.string(),
+    patch: taskPatch.omit({ title: true, notes: true }).strict(),
+  }),
   z.object({ kind: z.literal("setStatus"), ids: taskIds, status }),
   z.object({ kind: z.literal("setPriority"), ids: taskIds, priority: z.number() }),
   z.object({
