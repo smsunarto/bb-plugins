@@ -511,6 +511,65 @@ export function typeaheadAnnouncement(state: TypeaheadMenuState): string {
   return `${resultsLength} ${resultsLength === 1 ? noun : `${noun}s`}`;
 }
 
+function MenuBody({
+  state,
+  selectedIndex,
+  listboxId,
+  onApply,
+  onDismiss,
+  registerItem,
+}: MentionMenuProps & {
+  registerItem: (index: number, element: HTMLButtonElement | null) => void;
+}) {
+  const command = state.trigger === "command";
+  switch (state.state.kind) {
+    case "hint":
+      return (
+        <MenuStatusRow onDismiss={onDismiss} className="text-muted-foreground">
+          Type to search mentions
+        </MenuStatusRow>
+      );
+    case "loading":
+      return (
+        <MenuStatusRow onDismiss={onDismiss} className="text-muted-foreground">
+          <Spinner />
+          <span>{command ? "Searching commands…" : "Searching mentions…"}</span>
+        </MenuStatusRow>
+      );
+    case "error":
+      return (
+        <MenuStatusRow onDismiss={onDismiss} className="text-destructive">
+          {command ? "Failed to load commands" : "Failed to load suggestions"}
+        </MenuStatusRow>
+      );
+  }
+  if (state.trigger === "command") {
+    return (
+      <CommandResults
+        listboxId={listboxId}
+        groups={state.state.groups}
+        refreshing={state.state.refreshing}
+        trigger={state.char}
+        selectedIndex={selectedIndex}
+        onApply={onApply}
+        registerItem={registerItem}
+        onDismiss={onDismiss}
+      />
+    );
+  }
+  return (
+    <MentionResults
+      listboxId={listboxId}
+      groups={state.state.groups}
+      refreshing={state.state.refreshing}
+      selectedIndex={selectedIndex}
+      onApply={onApply}
+      registerItem={registerItem}
+      onDismiss={onDismiss}
+    />
+  );
+}
+
 export function MentionMenu({
   state,
   selectedIndex,
@@ -523,7 +582,6 @@ export function MentionMenu({
     itemRefs.current[index] = element;
   }, []);
 
-  const innerState = state.state;
   const resultsLength = typeaheadResultsLength(state);
 
   useEffect(() => {
@@ -543,51 +601,24 @@ export function MentionMenu({
   return (
     <div className="@container/mention-menu flex max-h-(--promptbox-typeahead-max-height) flex-col overflow-hidden rounded-md border border-border bg-popover text-popover-foreground">
       <div
-        // 44px touch rows need more room than the 192px desktop list; the outer max height still bounds it.
-        className="max-h-48 min-h-0 overflow-y-auto pointer-coarse:max-h-80"
+        data-t3-typeahead-list=""
+        // One size from the first state shown to the last: the menu opens above the composer, so
+        // any change in its height moved its top edge and every row. The list's own maximum,
+        // 192px of rows on desktop and 320px of 44px touch rows, is the size; a short composer
+        // still caps it through the outer max height, and fewer rows leave space below them.
+        className="h-48 min-h-0 overflow-y-auto pointer-coarse:h-80"
         onScroll={(event) => {
           scrolledRef.current = event.currentTarget.scrollTop > 0;
         }}
       >
-        {innerState.kind === "hint" ? (
-          <MenuStatusRow onDismiss={onDismiss} className="text-muted-foreground">
-            Type to search mentions
-          </MenuStatusRow>
-        ) : innerState.kind === "loading" ? (
-          <MenuStatusRow onDismiss={onDismiss} className="text-muted-foreground">
-            <Spinner />
-            <span>
-              {state.trigger === "command" ? "Searching commands…" : "Searching mentions…"}
-            </span>
-          </MenuStatusRow>
-        ) : innerState.kind === "error" ? (
-          <MenuStatusRow onDismiss={onDismiss} className="text-destructive">
-            {state.trigger === "command" ? "Failed to load commands" : "Failed to load suggestions"}
-          </MenuStatusRow>
-        ) : state.trigger === "command" ? (
-          state.state.kind === "results" ? (
-            <CommandResults
-              listboxId={listboxId}
-              groups={state.state.groups}
-              refreshing={state.state.refreshing}
-              trigger={state.char}
-              selectedIndex={selectedIndex}
-              onApply={onApply}
-              registerItem={registerItem}
-              onDismiss={onDismiss}
-            />
-          ) : null
-        ) : state.state.kind === "results" ? (
-          <MentionResults
-            listboxId={listboxId}
-            groups={state.state.groups}
-            refreshing={state.state.refreshing}
-            selectedIndex={selectedIndex}
-            onApply={onApply}
-            registerItem={registerItem}
-            onDismiss={onDismiss}
-          />
-        ) : null}
+        <MenuBody
+          state={state}
+          selectedIndex={selectedIndex}
+          listboxId={listboxId}
+          onApply={onApply}
+          onDismiss={onDismiss}
+          registerItem={registerItem}
+        />
       </div>
     </div>
   );

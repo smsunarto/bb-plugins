@@ -23,7 +23,12 @@ export type CatalogRouting =
   | { kind: "primary"; projectId?: string };
 
 export type ProviderCatalog =
-  | { status: "loading"; models: readonly CatalogModel[] }
+  | {
+      status: "loading";
+      models: readonly CatalogModel[];
+      /** Another machine's list, shown until this one answers; none of it can be picked. */
+      borrowed?: true;
+    }
   | { status: "ready"; models: readonly CatalogModel[]; fetchedAt: number }
   | {
       status: "error";
@@ -143,6 +148,40 @@ interface LoadOptions {
   revalidate?: boolean;
 }
 
+/** The read under way may have started before the change asked about: read again after it. */
+function queueRerun(key: string, options: LoadOptions) {
+  if (!options.force && !options.revalidate) return;
+  const queued = rerun.get(key);
+  rerun.set(key, {
+    force: Boolean(queued?.force || options.force),
+    retryErrors: Boolean(queued?.retryErrors || options.retryErrors),
+    revalidate: Boolean(queued?.revalidate || options.revalidate),
+  });
+}
+
+/** Whether what is cached answers a plain read: one under way, a kept failure, or fresh models. */
+function cacheAnswers(cached: ProviderCatalog, options: LoadOptions) {
+  if (options.force || options.revalidate) return false;
+  switch (cached.status) {
+    case "loading":
+      return true;
+    case "error":
+      return !options.retryErrors;
+    case "ready":
+      return Date.now() - cached.fetchedAt < STALE_AFTER_MS;
+  }
+}
+
+/** The re-read that was to confirm a refusal's clamp failed: take the clamp back. */
+function undoClamp(key: string) {
+  const before = clamps.get(key);
+  const info = permissions.get(key);
+  if (!before || !info || rerun.has(key)) return;
+  clamps.delete(key);
+  permissions.set(key, { ...info, ceiling: before });
+  notify();
+}
+
 function load(
   sdk: PluginBrowserBbSdk,
   routing: CatalogRouting,
@@ -150,18 +189,7 @@ function load(
   options: LoadOptions = {},
 ) {
   const key = catalogKey(routing, providerId);
-  if (inFlight.has(key)) {
-    // The read under way may have started before the change asked about: read again after it.
-    if (options.force || options.revalidate) {
-      const queued = rerun.get(key);
-      rerun.set(key, {
-        force: Boolean(queued?.force || options.force),
-        retryErrors: Boolean(queued?.retryErrors || options.retryErrors),
-        revalidate: Boolean(queued?.revalidate || options.revalidate),
-      });
-    }
-    return;
-  }
+  if (inFlight.has(key)) return queueRerun(key, options);
   const cached = catalogs.get(key);
   // A re-read behind a list already shown: whatever goes wrong, the list stays as it is.
   const background = Boolean(
@@ -170,11 +198,7 @@ function load(
   // A stale model list is due a full read anyway, which reads the limit too.
   const staleModels = cached?.status === "ready" && Date.now() - cached.fetchedAt >= STALE_AFTER_MS;
   const permissionsOnly = background && !staleModels;
-  if (!options.force && !options.revalidate && cached) {
-    if (cached.status === "loading") return;
-    if (cached.status === "error" && !options.retryErrors) return;
-    if (cached.status === "ready" && Date.now() - cached.fetchedAt < STALE_AFTER_MS) return;
-  }
+  if (cached && cacheAnswers(cached, options)) return;
   inFlight.add(key);
   // A refresh keeps the models already shown; only a cold miss shows loading.
   if (!cached) publish(key, LOADING);
@@ -222,18 +246,8 @@ function load(
       return publish(key, { status: "ready", models: result.models, fetchedAt: Date.now() });
     })
     .catch((error: unknown) => {
-      if (!background) {
-        failed(error instanceof Error ? error.message : "Could not load models.");
-        return;
-      }
-      // The re-read that was to confirm a refusal's clamp failed: take the clamp back.
-      const before = clamps.get(key);
-      const info = permissions.get(key);
-      if (before && info && !rerun.has(key)) {
-        clamps.delete(key);
-        permissions.set(key, { ...info, ceiling: before });
-        notify();
-      }
+      if (background) return undoClamp(key);
+      failed(error instanceof Error ? error.message : "Could not load models.");
     })
     .finally(() => {
       inFlight.delete(key);
@@ -601,10 +615,12 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
     catalogFor: (providerId) => {
       const own = routing ? catalogs.get(catalogKey(routing, providerId)) : undefined;
       if ((own && own.status !== "loading") || lookupFailed) return own ?? LOADING;
-      // Until this machine's list arrives, show the provider's last list, so a composer that
-      // just opened, such as a thread's after the new-thread page sends, keeps its pickers.
-      const models = own?.models.length ? own.models : lastListed.get(providerId);
-      return models ? { status: "loading", models } : LOADING;
+      // Until this machine's list arrives, draw the pickers from the provider's last list, so a
+      // composer that just opened, such as a thread's after the new-thread page sends, keeps
+      // them. That list may be another machine's, so it is only shown: `borrowed` keeps the
+      // pickers from offering its models until this machine answers.
+      const borrowed = lastListed.get(providerId);
+      return borrowed ? { status: "loading", models: borrowed, borrowed: true } : LOADING;
     },
     revision: `${routing ? routingKey(routing) : "pending"}|${providers.map((p) => p.id).join(",")}`,
     loadAll: (options) => {
@@ -639,6 +655,14 @@ export function usePermissionInfo(
 /** A model's display name from its provider's most recent list, once BB has listed it. */
 export function listedModelName(providerId: string, model: string): string | undefined {
   return findCatalogModel(lastListed.get(providerId) ?? [], model)?.displayName;
+}
+
+/**
+ * The models a pick may name: none while the list is another machine's, which this machine
+ * may not run. The list stays on screen; nothing in it can be applied.
+ */
+export function pickableModels(entry: ProviderCatalog): readonly CatalogModel[] {
+  return entry.status === "loading" && entry.borrowed ? [] : entry.models;
 }
 
 export function findCatalogModel(models: readonly CatalogModel[], model: string | undefined) {

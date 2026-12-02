@@ -23,6 +23,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-pl
 import { cn } from "@/lib/utils";
 import {
   findCatalogModel,
+  pickableModels,
   type CatalogModel,
   type CatalogProvider,
   type ModelCatalog,
@@ -39,6 +40,8 @@ interface PickerItem {
   provider: CatalogProvider;
   model: CatalogModel;
   isFavorite: boolean;
+  /** Listed by another machine; shown until this one lists its provider, never applied. */
+  disabled: boolean;
 }
 
 const JUMP_KEY_COUNT = 9;
@@ -211,12 +214,14 @@ function ModelPickerContent(props: {
   const selectableProviders = catalog.providers.filter(
     (provider) => provider.available || provider.id === props.providerId,
   );
-  const allItems: PickerItem[] = selectableProviders.flatMap((provider) =>
-    catalog.catalogFor(provider.id).models.map((model) => {
+  const allItems: PickerItem[] = selectableProviders.flatMap((provider) => {
+    const entry = catalog.catalogFor(provider.id);
+    const disabled = pickableModels(entry).length === 0;
+    return entry.models.map((model) => {
       const key = starKey(provider.id, model.model);
-      return { key, provider, model, isFavorite: favorites.has(key) };
-    }),
-  );
+      return { key, provider, model, isFavorite: favorites.has(key), disabled };
+    });
+  });
   const rowsByTab = new Map<Tab, number[]>();
   for (const item of allItems) {
     rowsByTab.set(item.provider.id, [
@@ -267,7 +272,7 @@ function ModelPickerContent(props: {
   }, [highlightIndex]);
 
   const select = (item: PickerItem | undefined) => {
-    if (item) props.onSelect(item.provider.id, item.model.model);
+    if (item && !item.disabled) props.onSelect(item.provider.id, item.model.model);
   };
 
   // Capture gives the jump shortcuts priority over the composer underneath.
@@ -529,6 +534,7 @@ function ModelRow(props: {
       // Without the search box, the sheet's rows take focus themselves.
       tabIndex={props.large && props.tabStop ? 0 : -1}
       aria-selected={props.selected}
+      aria-disabled={item.disabled || undefined}
       data-index={props.index}
       data-highlighted={props.highlighted ? "" : undefined}
       onPointerMove={props.onHighlight}
@@ -559,6 +565,7 @@ function ModelRow(props: {
             "min-h-7 py-1 pointer-coarse:min-h-11",
         props.selected && "bg-foreground/[0.06] text-foreground",
         props.highlighted && "bg-foreground/[0.09] text-accent-foreground",
+        item.disabled && "cursor-not-allowed opacity-50",
       )}
     >
       <div className="min-w-0 flex-1 text-left">

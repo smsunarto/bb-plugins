@@ -1097,8 +1097,101 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       pickerOptions(OPUS_HIGH, { threads: { get: () => new Promise(() => {}) } }),
     );
     try {
-      expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
+      const model = await slot.findByRole("button", { name: "Opus 5.5" });
       expect(slot.queryByText("Host model picker")).toBeNull();
+      // The list is the new-thread page's machine's, which this thread's may not run, so
+      // neither picker offers it until this machine answers.
+      expect((model as HTMLButtonElement).disabled).toBe(true);
+      const traits = slot.container.querySelector<HTMLButtonElement>("[data-t3-traits-trigger]");
+      expect(traits?.disabled).toBe(true);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  /**
+   * A thread whose machine lists Claude Code but has not answered for Codex, after the
+   * new-thread page's machine listed Codex with a default model.
+   */
+  async function mountWithCodexPending(threadId: string) {
+    type Models = { models(args: { providerId?: string }): Promise<{ models: object[] }> };
+    const draftOptions = pickerOptions(OPUS_HIGH);
+    const draftProviders = (draftOptions.sdk as { providers: Models }).providers;
+    const draftModels = draftProviders.models;
+    draftProviders.models = async (args) => {
+      const listed = await draftModels(args);
+      if (args.providerId !== "codex") return listed;
+      const [first, ...rest] = listed.models;
+      return { ...listed, models: [{ ...first, isDefault: true }, ...rest] };
+    };
+    const draft = await mountComposer({}, undefined, draftOptions);
+    const draftSearch = await openModelPicker(draft.slot);
+    fireEvent.change(draftSearch, { target: { value: "luna" } });
+    expect(await draft.slot.findByText("GPT-6-Luna")).toBeTruthy();
+    draft.slot.lifecycle.unmount();
+
+    const options = pickerOptions(OPUS_HIGH, {
+      threads: { get: async () => ({ id: threadId, environmentId: `env-${threadId}` }) },
+    });
+    const listed = (options.sdk as { providers: Models }).providers;
+    const models = listed.models;
+    let answerCodex = () => {};
+    listed.models = (args) =>
+      args.providerId === "codex"
+        ? new Promise((resolve) => {
+            answerCodex = () => resolve(models(args));
+          })
+        : models(args);
+    const { slot } = await mountComposer({}, { kind: "thread", threadId }, options);
+    return { slot, answerCodex: () => answerCodex() };
+  }
+
+  it("shows another machine's models for a provider disabled until this machine lists it", async () => {
+    const { slot, answerCodex } = await mountWithCodexPending("t-codex-pending-rows");
+    try {
+      const search = await openModelPicker(slot);
+      fireEvent.change(search, { target: { value: "luna" } });
+      const row = (await slot.findByText("GPT-6-Luna")).closest('[role="option"]')!;
+      expect(row.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(row);
+      fireEvent.keyDown(search, { key: "Enter" });
+      fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(slot.composer.selections).toHaveLength(0);
+
+      // Once this machine answers, the open list takes picks.
+      answerCodex();
+      await waitFor(() =>
+        expect(
+          slot.getByText("GPT-6-Luna").closest('[role="option"]')!.hasAttribute("aria-disabled"),
+        ).toBe(false),
+      );
+      fireEvent.click(slot.getByText("GPT-6-Luna"));
+      await waitFor(() =>
+        expect(slot.composer.selections.at(-1)).toMatchObject({
+          providerId: "codex",
+          model: "gpt-6-luna",
+        }),
+      );
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("cycles to a provider this machine has not listed without naming another machine's model", async () => {
+    const { slot } = await mountWithCodexPending("t-codex-pending-cycle");
+    try {
+      await slot.findByRole("button", { name: "Effort: High" });
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
+      );
+      const editor = document.activeElement as HTMLElement;
+      await waitFor(() => {
+        fireEvent.keyDown(editor, { key: "ArrowRight", ctrlKey: true, altKey: true });
+        expect(slot.composer.selections.at(-1)).toMatchObject({ providerId: "codex" });
+      });
+      // BB picks the provider's default on this machine.
+      expect(slot.composer.selections.at(-1)).not.toHaveProperty("model");
     } finally {
       slot.lifecycle.unmount();
     }
