@@ -668,6 +668,13 @@ describe("anchored controls", () => {
     expect(composer.className).toContain("sticky");
     expect(composer.closest('section[aria-label="Activity"]')).toBeNull();
     expect(composer.querySelector('[aria-label="Comment"]')).not.toBeNull();
+    // A long draft scrolls inside a body capped against the panel; Send stays outside it.
+    const body = composer.querySelector<HTMLElement>("[data-comment-composer-body]")!;
+    expect(body.className).toContain("max-h-[calc(var(--tasks-panel-height,100dvh)*0.4)]");
+    expect(body.className).toContain("overflow-y-auto");
+    expect(body.querySelector('[role="textbox"][aria-label="Comment"]')).not.toBeNull();
+    expect(body.querySelector('button[aria-label="Comment"]')).toBeNull();
+    expect(composer.querySelector('button[aria-label="Comment"]')).not.toBeNull();
 
     await act(async () =>
       answerFeed({

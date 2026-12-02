@@ -304,32 +304,40 @@ export function CommentComposer({ taskId, notificationTarget }: ComposerProps) {
 
   return (
     <div className="rounded-md border border-border-hairline bg-card px-3 pb-2 pt-3 transition-colors focus-within:border-input focus-within:ring-1 focus-within:ring-ring">
-      <TasksEditor
-        value={body}
-        onChange={setBody}
-        variant="comment"
-        placeholder="Leave a comment… @-mention tasks and threads to link them"
-        ariaLabel="Comment"
-        className="min-h-11"
-        mentionItems={mentionItems}
-        onOpenThread={(threadId) => navigate.toThread(threadId)}
-        onSubmit={() => void send()}
-      />
-      {pendingFiles.length > 0 ? (
-        <div className="mt-2 flex flex-wrap gap-2">
-          {pendingFiles.map((entry) => (
-            <AttachmentChip
-              key={entry.id}
-              entry={entry}
-              onRemove={() => removeFile(entry.id)}
-              onRetry={retryUpload}
-            />
-          ))}
-        </div>
-      ) : null}
-      <FieldError role="none" className="mt-2">
-        {error}
-      </FieldError>
+      {/* A long draft scrolls here, capped at 40% of the panel the page scrolls in (or of the
+          viewport outside one), so the pinned composer never covers the task and Send stays
+          below it. A short draft is its own height, as before. */}
+      <div
+        data-comment-composer-body=""
+        className="max-h-[calc(var(--tasks-panel-height,100dvh)*0.4)] overflow-y-auto overscroll-contain"
+      >
+        <TasksEditor
+          value={body}
+          onChange={setBody}
+          variant="comment"
+          placeholder="Leave a comment… @-mention tasks and threads to link them"
+          ariaLabel="Comment"
+          className="min-h-11"
+          mentionItems={mentionItems}
+          onOpenThread={(threadId) => navigate.toThread(threadId)}
+          onSubmit={() => void send()}
+        />
+        {pendingFiles.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {pendingFiles.map((entry) => (
+              <AttachmentChip
+                key={entry.id}
+                entry={entry}
+                onRemove={() => removeFile(entry.id)}
+                onRetry={retryUpload}
+              />
+            ))}
+          </div>
+        ) : null}
+        <FieldError role="none" className="mt-2">
+          {error}
+        </FieldError>
+      </div>
       <div className="mt-2 flex items-center gap-2">
         <AgentNotificationControl
           target={notificationTarget}

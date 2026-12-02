@@ -30,6 +30,7 @@ import { StatusIcon } from "./meta.js";
 import { STATUS_LABELS } from "../list/lib.js";
 import { sortTasks } from "../../shared/sort.js";
 import { PropertiesRail, type TaskPropertyUpdate } from "./rail.js";
+import { usePanelHeightVar } from "./panel-height.js";
 import { ThreadsSection } from "./threads.js";
 import { showTaskError } from "./toast.js";
 import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
@@ -334,6 +335,8 @@ function TaskDetail({ task }: { task: Task }) {
   const navigation = useTasksNavigation();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const subtasksRef = useRef<HTMLElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  usePanelHeightVar(pageRef);
 
   const description = useDescriptionDraft(task, rpc);
   const projects = useProjects();
@@ -352,7 +355,7 @@ function TaskDetail({ task }: { task: Task }) {
   };
 
   return (
-    <div className="@container flex min-h-full flex-col bg-background">
+    <div ref={pageRef} className="@container flex min-h-full flex-col bg-background">
       {/* The article grows to the page's height (a percentage height would not resolve under a
           min-height), so its 1fr row takes the slack and the composer row ends at the bottom. */}
       <article className="grid flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_1fr_auto] @[45rem]:grid-cols-[minmax(0,1fr)_16rem] @[45rem]:grid-rows-[auto_1fr_auto] @[70rem]:grid-cols-[minmax(0,1fr)_18rem]">
