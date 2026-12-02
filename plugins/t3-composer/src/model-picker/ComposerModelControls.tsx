@@ -14,7 +14,13 @@ import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
-import { findCatalogModel, useModelCatalog, type CatalogModel, type ModelCatalog } from "./catalog";
+import {
+  findCatalogModel,
+  pickableModels,
+  useModelCatalog,
+  type CatalogModel,
+  type ModelCatalog,
+} from "./catalog";
 import { ModelPicker } from "./ModelPicker";
 import { TraitsPicker } from "./TraitsPicker";
 import {
@@ -158,8 +164,10 @@ function ModelControls(props: { hasFallback: boolean }) {
         backward,
       );
       if (!next) return;
-      // Without the provider's models yet, BB picks its default model.
-      const nextModel = catalog.catalogFor(next).models.find((candidate) => candidate.isDefault);
+      // Without this machine's list for the provider yet, BB picks its default model.
+      const nextModel = pickableModels(catalog.catalogFor(next)).find(
+        (candidate) => candidate.isDefault,
+      );
       void apply(nextModel ? { providerId: next, model: nextModel.model } : { providerId: next });
     } else {
       const effort = buildTraits(provider, model, selection).effort;

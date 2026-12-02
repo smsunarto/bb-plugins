@@ -657,6 +657,14 @@ export function listedModelName(providerId: string, model: string): string | und
   return findCatalogModel(lastListed.get(providerId) ?? [], model)?.displayName;
 }
 
+/**
+ * The models a pick may name: none while the list is another machine's, which this machine
+ * may not run. The list stays on screen; nothing in it can be applied.
+ */
+export function pickableModels(entry: ProviderCatalog): readonly CatalogModel[] {
+  return entry.status === "loading" && entry.borrowed ? [] : entry.models;
+}
+
 export function findCatalogModel(models: readonly CatalogModel[], model: string | undefined) {
   if (!model) return undefined;
   return models.find((candidate) => candidate.model === model || candidate.id === model);
