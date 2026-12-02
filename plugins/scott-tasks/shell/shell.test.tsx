@@ -296,6 +296,78 @@ describe("task pager", () => {
     await waitFor(() => expect(slot.queryByRole("button", { name: "Previous task" })).toBeNull());
   });
 
+  // BBP-246 review: the counter keeps one slot whatever it says, so "11 / 13" landing over the
+  // placeholder does not move the buttons; a 7ch slot holds any two-digit position.
+  it("keeps the pager's counter in one fixed slot through a two-digit position", async () => {
+    const tasks = Array.from({ length: 13 }, (_, index) =>
+      pagerTask(`TSK-${index + 40}`, "todo", index + 1),
+    );
+    const current = tasks[10]!;
+    let answerSiblings: (page: unknown) => void = () => {};
+    const siblings = new Promise((resolve) => (answerSiblings = resolve));
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: `task/${current.key}` },
+      {
+        rpc: seededRpc({
+          listTasks: (input: unknown) =>
+            rpcInput(input).parentTaskId === null ? siblings : { tasks: [] },
+          getTaskByKey: () => ({ task: current }),
+          listLabels: () => ({ labels: [] }),
+          listAttachments: () => ({ attachments: [] }),
+          listTaskThreads: () => ({ taskThreads: [] }),
+          listComments: () => ({ comments: [] }),
+        }),
+      },
+    );
+    await slot.findByRole("button", { name: "Previous task" });
+    const held = slot.container.querySelector("[data-pager-count]")!;
+    expect(held.className).toContain("min-w-[7ch]");
+    expect(held.className).toContain("invisible");
+    answerSiblings({ tasks, nextCursor: null });
+    await slot.findByText("11 / 13");
+    const shown = slot.container.querySelector("[data-pager-count]")!;
+    expect(shown).toBe(held);
+    expect(shown.className).toContain("min-w-[7ch]");
+    expect(shown.className).not.toContain("invisible");
+  });
+
+  // BBP-246 review: the key is the route's own and the pager's project is the task's own, so a
+  // failed or slow projects read hides neither, and only the project crumb waits or drops.
+  it("draws the task key and pager without the projects read, and drops the crumb if it fails", async () => {
+    const current = pagerTask("TSK-50", "todo", 1);
+    const next = pagerTask("TSK-51", "todo", 2);
+    let failProjects: (error: Error) => void = () => {};
+    const projectsRead = new Promise((_resolve, reject) => (failProjects = reject));
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-50" },
+      {
+        rpc: seededRpc({
+          listProjects: () => projectsRead,
+          listTasks: (input: unknown) =>
+            rpcInput(input).parentTaskId === null && rpcInput(input).projectId === PROJECT_ID
+              ? { tasks: [current, next], nextCursor: null }
+              : { tasks: [] },
+          getTaskByKey: () => ({ task: current }),
+          listLabels: () => ({ labels: [] }),
+          listAttachments: () => ({ attachments: [] }),
+          listTaskThreads: () => ({ taskThreads: [] }),
+          listComments: () => ({ comments: [] }),
+        }),
+      },
+    );
+    expect(slot.getByText("TSK-50", { selector: "[aria-current='page'], span" })).toBeTruthy();
+    expect(slot.container.querySelector("[data-crumb-pending]")).not.toBeNull();
+    await slot.findByText("1 / 2");
+    expect((slot.getByRole("button", { name: "Next task" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    failProjects(new Error("projects unavailable"));
+    await waitFor(() => expect(slot.container.querySelector("[data-crumb-pending]")).toBeNull());
+    expect(slot.getAllByText("TSK-50").length).toBeGreaterThan(0);
+  });
+
   // BBP-246 review: the task's own read has arrived, so its title and description draw at once;
   // only the rail's chips wait, held by chip-sized placeholders, one per label.
   it("draws a labelled task's page before labels load, holding its chips' place", async () => {
@@ -887,6 +959,36 @@ describe("tasks app shell", () => {
       const panel = renderSlot(navigationRegistration, { subPath: "" }, { rpc });
       expect(panel.getByText(project.name)).toBeTruthy();
       expect(panel.getByText(preset.name)).toBeTruthy();
+    });
+
+    // BBP-246 review: on a first visit, with no last-known presets, the section's heading and
+    // New preset row draw with the projects, and only the presets themselves are held.
+    it("holds the presets section's place on a first visit until presets load", async () => {
+      const preset = {
+        id: "01HZZZZZZZZZZZZZZZZZZZZZP8",
+        name: "Codex reviewer",
+        providerId: "codex",
+        modelId: "gpt-5",
+        reasoningLevel: "medium",
+        serviceTier: null,
+        permissionMode: "auto",
+        environmentKind: "project-default",
+        baseBranch: null,
+        machineId: null,
+        instructions: "",
+        builtin: false,
+        createdAt: "2026-07-15T00:00:00.000Z",
+      };
+      const presets = deferred<{ presets: (typeof preset)[] }>();
+      const rpc = seededRpc({ listPresets: () => presets.promise });
+      const panel = renderSlot(navigationRegistration, { subPath: "" }, { rpc });
+      await panel.findByText(project.name);
+      expect(panel.getByText("Agent presets")).toBeTruthy();
+      expect(panel.getByRole("button", { name: "New preset" })).toBeTruthy();
+      expect(panel.container.querySelectorAll("[data-sidebar-row-pending]")).toHaveLength(1);
+      presets.resolve({ presets: [preset] });
+      await panel.findByText(preset.name);
+      expect(panel.container.querySelectorAll("[data-sidebar-row-pending]")).toHaveLength(0);
     });
 
     it("ignores a malformed snapshot and loads normally", async () => {

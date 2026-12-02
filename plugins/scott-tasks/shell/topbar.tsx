@@ -10,6 +10,7 @@ import { useTasksUi } from "./ui-store.js";
 import type { ResolvedTasksRoute, TaskViewMode, TasksRoute } from "./routes.js";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@/lib/utils";
 import {
   Breadcrumb,
@@ -50,17 +51,76 @@ function orderedPagerPosition(ordered: readonly string[], taskKey: string): Page
   };
 }
 
+/**
+ * A task page's project crumb, on a wide bar only. Until projects load it holds a crumb's place;
+ * when the read fails or the project is unknown there is no crumb, and the key stands alone.
+ */
+function TaskProjectCrumb({
+  project,
+  pending,
+  onNavigate,
+}: {
+  project: Project | null;
+  pending: boolean;
+  onNavigate: (route: TasksRoute) => void;
+}) {
+  if (project === null && !pending) return null;
+  return (
+    <>
+      <BreadcrumbItem className="hidden min-w-0 @md:inline-flex">
+        {project === null ? (
+          <span aria-hidden data-crumb-pending="" className="flex items-center gap-2">
+            <Skeleton className="size-3 shrink-0 rounded-sm" />
+            <Skeleton className="h-3 w-20" />
+          </span>
+        ) : (
+          <BreadcrumbLink asChild>
+            <button
+              type="button"
+              className="flex min-w-0 items-center gap-2"
+              onClick={() => onNavigate({ kind: "project", projectId: project.id, view: null })}
+            >
+              <span
+                aria-hidden
+                className="size-3 shrink-0 rounded-sm"
+                style={{ backgroundColor: project.color }}
+              />
+              <span className="truncate font-medium">{project.name}</span>
+            </button>
+          </BreadcrumbLink>
+        )}
+      </BreadcrumbItem>
+      <BreadcrumbSeparator className="hidden @md:block" />
+    </>
+  );
+}
+
 function TaskDetailPager({
   taskKey,
   rows,
-  projectId,
+  scope,
+  keyProjectId,
   onNavigate,
 }: {
   taskKey: string;
   rows: readonly Pick<Task, "id" | "key">[] | null;
-  projectId: string | null | undefined;
+  /** The list the page was opened from, or null when it was opened directly. */
+  scope: { projectId: string | null } | null;
+  /** The project whose prefix the key carries, once projects load. */
+  keyProjectId: string | undefined;
   onNavigate: (route: TasksRoute) => void;
 }) {
+  // The page's own task read, shared with the detail view: a sub-task has no place among the
+  // top-level siblings, so its page shows no pager. Opened directly, the pager steps through the
+  // task's own project, known from the task itself rather than the projects list.
+  const key = taskKey.trim().toUpperCase();
+  const task = useTasksLiveQuery(["task-by-key", key], (q) =>
+    q
+      .from({ task: tasksCollection })
+      .where(({ task }) => eq(task.key, key))
+      .findOne(),
+  );
+  const projectId = scope === null ? (task.data?.projectId ?? keyProjectId) : scope.projectId;
   const siblings = useTasksLiveQuery(["task-pager", rows === null ? projectId : undefined], (q) => {
     if (rows !== null || projectId === undefined) return undefined;
     const topLevel = q
@@ -70,15 +130,6 @@ function TaskDetailPager({
       ? topLevel
       : topLevel.where(({ task }) => eq(task.projectId, projectId));
   });
-  // The page's own task read, shared with the detail view: a sub-task has no place among the
-  // top-level siblings, so its page shows no pager.
-  const key = taskKey.trim().toUpperCase();
-  const task = useTasksLiveQuery(["task-by-key", key], (q) =>
-    q
-      .from({ task: tasksCollection })
-      .where(({ task }) => eq(task.key, key))
-      .findOne(),
-  );
   const position = useMemo(() => {
     if (rows !== null)
       return orderedPagerPosition(
@@ -112,7 +163,12 @@ function TaskPager({
   };
   return (
     <div className="hidden shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground @sm:flex">
-      <span className={cn("hidden px-1 @md:inline", !position && "invisible")}>
+      {/* A fixed slot as wide as "99 / 99", counted right to left, so a position landing or
+          changing does not move the buttons beside it. */}
+      <span
+        data-pager-count=""
+        className={cn("hidden min-w-[7ch] px-1 text-right @md:inline", !position && "invisible")}
+      >
         {position ? `${position.index} / ${position.total}` : "0 / 0"}
       </span>
       <Button
@@ -338,6 +394,8 @@ const PHONE_TITLED: typeof PHONE_TABS_ONLY = {
 interface TasksTopbarProps {
   route: ResolvedTasksRoute;
   projects: Project[] | undefined;
+  /** The projects read failed: a task page drops its project crumb instead of holding it. */
+  projectsFailed?: boolean;
   pagerScope: { projectId: string | null } | null;
   pagerRows: readonly Pick<Task, "id" | "key">[] | null;
   onNavigate: (route: TasksRoute) => void;
@@ -348,6 +406,7 @@ interface TasksTopbarProps {
 export function TasksTopbar({
   route,
   projects,
+  projectsFailed = false,
   pagerScope,
   pagerRows,
   onNavigate,
@@ -425,44 +484,20 @@ export function TasksTopbar({
               <Icon name="ChevronLeft" className="size-4" />
             </CompactButton>
             <Breadcrumb className="min-w-0">
-              {/* The crumbs wait for the projects read and draw together, so the project
-                  crumb does not push the key right when it lands. */}
-              {projects === undefined ? null : (
-                <BreadcrumbList className="flex-nowrap gap-2 sm:gap-2">
-                  {project ? (
-                    <>
-                      <BreadcrumbItem className="hidden min-w-0 @md:inline-flex">
-                        <BreadcrumbLink asChild>
-                          <button
-                            type="button"
-                            className="flex min-w-0 items-center gap-2"
-                            onClick={() =>
-                              onNavigate({
-                                kind: "project",
-                                projectId: project.id,
-                                view: null,
-                              })
-                            }
-                          >
-                            <span
-                              aria-hidden
-                              className="size-3 shrink-0 rounded-sm"
-                              style={{ backgroundColor: project.color }}
-                            />
-                            <span className="truncate font-medium">{project.name}</span>
-                          </button>
-                        </BreadcrumbLink>
-                      </BreadcrumbItem>
-                      <BreadcrumbSeparator className="hidden @md:block" />
-                    </>
-                  ) : null}
-                  <BreadcrumbItem className="min-w-0">
-                    <BreadcrumbPage className="truncate font-medium text-muted-foreground">
-                      {route.taskKey}
-                    </BreadcrumbPage>
-                  </BreadcrumbItem>
-                </BreadcrumbList>
-              )}
+              <BreadcrumbList className="flex-nowrap gap-2 sm:gap-2">
+                <TaskProjectCrumb
+                  project={project}
+                  pending={projects === undefined && !projectsFailed}
+                  onNavigate={onNavigate}
+                />
+                {/* The key is the route's own, so it draws at once, whatever the projects
+                    read is doing. */}
+                <BreadcrumbItem className="min-w-0">
+                  <BreadcrumbPage className="truncate font-medium text-muted-foreground">
+                    {route.taskKey}
+                  </BreadcrumbPage>
+                </BreadcrumbItem>
+              </BreadcrumbList>
             </Breadcrumb>
           </span>
         );
@@ -507,9 +542,8 @@ export function TasksTopbar({
             <TaskDetailPager
               taskKey={route.taskKey}
               rows={pagerRows}
-              projectId={
-                pagerScope === null ? projects && (project?.id ?? null) : pagerScope.projectId
-              }
+              scope={pagerScope}
+              keyProjectId={project?.id}
               onNavigate={onNavigate}
             />
           )}

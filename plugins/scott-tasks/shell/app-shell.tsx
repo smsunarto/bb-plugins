@@ -230,6 +230,7 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
         <TasksTopbar
           route={route}
           projects={projects.data}
+          projectsFailed={projects.data === undefined && projects.error !== null}
           pagerRows={browse.pagerRows}
           pagerScope={browse.pagerScope}
           onNavigate={navigation.go}
