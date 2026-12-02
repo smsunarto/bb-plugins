@@ -80,6 +80,14 @@ type PropertyMenuState = {
   onOpenChange: (open: boolean) => void;
 };
 
+/** Name order, as the server sorts labels: case-insensitive, then by id. */
+function byLabelName(left: LabelSummary, right: LabelSummary): number {
+  const a = left.name.toLowerCase();
+  const b = right.name.toLowerCase();
+  if (a !== b) return a < b ? -1 : 1;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
 function LabelChip({ label }: { label: LabelSummary }) {
   return (
     <Badge variant="outline" className="gap-1 font-normal text-muted-foreground">
@@ -274,7 +282,8 @@ export function PropertiesRail({
   onError: (message: string) => void;
   className?: string;
 }) {
-  const chips = taskLabels(task, labelLookup(labels, labelsFresh));
+  // The rail lists a task's labels by name, as the labels list orders them.
+  const chips = taskLabels(task, labelLookup(labels, labelsFresh)).sort(byLabelName);
   const active = threads.filter(isActiveThread);
   const overdue = isTaskOverdue(task);
   const bbProjects = useQuery(bbProjectsQuery);

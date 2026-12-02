@@ -485,6 +485,53 @@ describe("task pager", () => {
     await waitFor(() => expect(rail.textContent).toContain("bug"));
   });
 
+  // Round 3: the rail drew chips in id order once names came with the task; it lists them by
+  // name, as it did from the labels list.
+  it("lists a task's rail chips by name, before and after the labels list loads", async () => {
+    const ids = [
+      "01HZZZZZZZZZZZZZZZZZZZZZL1",
+      "01HZZZZZZZZZZZZZZZZZZZZZL2",
+      "01HZZZZZZZZZZZZZZZZZZZZZL3",
+    ];
+    const names = ["UX", "mobile accessibility", "Platform Engineering"];
+    const current = {
+      ...pagerTask("TSK-31", "todo", 1),
+      labelIds: ids,
+      labels: ids.map((id, index) => ({ id, name: names[index]!, color: "red" })),
+    };
+    let answerLabels: (read: unknown) => void = () => {};
+    const labelsRead = new Promise((resolve) => (answerLabels = resolve));
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-31" },
+      {
+        rpc: seededRpc({
+          listTasks: () => ({ tasks: [current] }),
+          getTaskByKey: () => ({ task: current }),
+          listLabels: () => labelsRead,
+          listAttachments: () => ({ attachments: [] }),
+          listTaskThreads: () => ({ taskThreads: [] }),
+          listComments: () => ({ comments: [] }),
+        }),
+      },
+    );
+    await slot.findByRole("textbox", { name: "Task title" });
+    const rail = slot.getByRole("button", { name: "Edit labels (L)" }).parentElement!;
+    const order = () =>
+      [...rail.querySelectorAll('[data-slot="badge"]')].map((chip) => chip.textContent);
+    const sorted = ["mobile accessibility", "Platform Engineering", "UX"];
+    expect(order()).toEqual(sorted);
+    answerLabels({
+      labels: ids.map((id, index) => ({
+        id,
+        projectId: PROJECT_ID,
+        name: names[index]!,
+        color: "red",
+      })),
+    });
+    await waitFor(() => expect(order()).toEqual(sorted));
+  });
+
   it("skips a task deleted remotely while detail is open", async () => {
     const current = pagerTask("TSK-10", "todo", 1);
     const removed = pagerTask("TSK-11", "todo", 2);
