@@ -72,8 +72,8 @@ function settleBb(sdk: Sdk): SettleBb {
     },
     isArchived: async (threadId) => {
       try {
-        const thread = (await sdk.threads.get({ threadId })) as { archivedAt?: number | null };
-        return thread.archivedAt === undefined ? null : thread.archivedAt !== null;
+        const thread = await sdk.threads.get({ threadId });
+        return thread.archivedAt !== null;
       } catch {
         return null;
       }

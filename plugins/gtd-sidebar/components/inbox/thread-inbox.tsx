@@ -214,7 +214,7 @@ function InboxList({
   // while the sidebar sits open rather than on the next unrelated refresh.
   useSettledArchivePaging(sidebar, now);
   const pendingActions = usePendingThreadActions();
-  const { settleOwner, settleWaits, threads, unsettle } = useDrawnThreads(
+  const { settleOwner, settleWaits, drawnThreads, threads, unsettle } = useDrawnThreads(
     sidebarThreads,
     sidebar.threads,
     now,
@@ -445,7 +445,7 @@ function InboxList({
     lifecycle,
     unsettle,
     visibleActiveRows,
-    threads: sidebar.threads,
+    threads: drawnThreads,
     settleOwner,
     runAction: pendingActions.runAction,
     openNewCaptain: onNewCaptain,
@@ -610,7 +610,13 @@ function useDrawnThreads(
     const thread = sidebarThreads.find((entry) => entry.id === threadId);
     if (thread !== undefined) settleOwner.unsettle(thread);
   });
-  return { settleOwner, settleWaits: settles.waits, threads, unsettle };
+  return {
+    settleOwner,
+    settleWaits: settles.waits,
+    drawnThreads: settles.threads,
+    threads,
+    unsettle,
+  };
 }
 
 function useProjectMaps(projects: PluginSidebarThreadsState["projects"]) {
@@ -1194,7 +1200,10 @@ function useRowCommands({
   );
 
   const settle = useCommittedEvent((threadId: string) => {
-    // While a request for the thread is under way, Settle waits for bb.
+    // Settle acts on the row as it draws: active, not staying open, and with
+    // no request for it under way. Only then does the list advance.
+    const thread = threads.find((entry) => entry.id === threadId);
+    if (thread === undefined || thread.isArchived) return;
     if (staysOpen(threadId) || settleOwner.isBusy(threadId)) return;
     const settled = visibleActiveRows.find((entry) => entry.row.node.thread.id === threadId);
     if (settled !== undefined) {
@@ -1218,12 +1227,10 @@ function useRowCommands({
         if (!awaitsArchive) openThread(nextThreadId);
       }
     }
-    archiveIfActive(threads, threadId, (thread) => {
-      // The open thread and any thread the list already shows a family for
-      // take bb's own Archive: it closes the thread's panes, leaves its
-      // route, and owns the confirmation. bb's data decides the rest.
-      settleOwner.settle(thread, thread.id !== activeThreadId && isPlainThread(threads, thread.id));
-    });
+    // The open thread and any thread the list already shows a family for
+    // take bb's own Archive: it closes the thread's panes, leaves its route,
+    // and owns the confirmation. bb's data decides the rest.
+    settleOwner.settle(thread, thread.id !== activeThreadId && isPlainThread(threads, thread.id));
   });
 
   // The palette's settle row and navigation's New Captain action run through
@@ -1275,19 +1282,6 @@ function runActionIfPresent(
 ): void {
   const thread = threads.find((entry) => entry.id === threadId);
   if (thread !== undefined) runAction(toThreadActionTarget(thread), actionKey);
-}
-
-/**
- * Settle is bb's archive. An archived thread's Archive entry is Unarchive, so
- * a thread already on the Settled shelf is left where it is.
- */
-function archiveIfActive(
-  threads: readonly PluginSidebarThread[],
-  threadId: string,
-  archive: (thread: PluginSidebarThread) => void,
-): void {
-  const thread = threads.find((entry) => entry.id === threadId);
-  if (thread !== undefined && !thread.isArchived) archive(thread);
 }
 
 function useInboxTree(

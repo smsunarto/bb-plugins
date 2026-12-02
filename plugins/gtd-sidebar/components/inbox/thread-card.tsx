@@ -184,7 +184,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
   const swipeDisabled = rename.isEditing || menuState === "open";
   const threadIsUnread = thread.isUnread;
   const threadIsPinned = thread.pinnedAt !== null;
-  const canArchive = !isLongLivedThread(thread);
+  const canArchive = canSwipeArchive(thread, settleWait);
   const swipeActions = useMemo<readonly SwipeAction[]>(() => {
     if (!isCompactViewport) return [];
     const pinAction: SwipeAction = {
@@ -461,6 +461,11 @@ function DesktopThreadSummary({
       ) : null}
     </>
   );
+}
+
+/** A long-lived thread, or one whose settle is waiting on bb, offers no swipe to Archive. */
+function canSwipeArchive(thread: PluginSidebarThread, settleWait: string | null): boolean {
+  return !isLongLivedThread(thread) && settleWait === null;
 }
 
 const IDLE_SNOOZE_HINT = "Snooze is available when this thread is idle";

@@ -3457,6 +3457,21 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         assert.equal(settledCount(bb.view.slot), 0);
       });
 
+      it("settles again from a row bb restored before its list caught up", async () => {
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        const { slot } = bb.view;
+        await settleRow(slot, "a");
+        bb.archived("a");
+        await bb.answer("a");
+        await unsettleRow(slot, "a");
+        // bb answered the unarchive; its list still has the thread archived.
+        assert.deepEqual(bb.unarchive.mock.calls, [[{ threadId: "a" }]]);
+        assert.deepEqual(shelfIds(slot, "Next Action").sort(), ["a", "b"]);
+        assert.equal(waits(slot, "a", "Settle"), false);
+        await settleRow(slot, "a");
+        assert.deepEqual(bb.requested(), ["a", "a"]);
+      });
+
       it("restores every thread bb archived from the toast's Undo", async () => {
         const message = spyOn(toast, "message");
         try {

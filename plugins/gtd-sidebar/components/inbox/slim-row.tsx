@@ -245,10 +245,12 @@ function RestoreButton({
         if (!waiting) action.execute();
       }}
       className={cn(
-        "pointer-events-auto rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-default aria-disabled:opacity-35 aria-disabled:hover:text-muted-foreground",
+        "pointer-events-auto rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-default aria-disabled:hover:text-muted-foreground",
+        // A waiting button dims where it shows: always on a phone, on hover
+        // or focus on a desktop row, where it otherwise stays hidden.
         isCompactViewport
-          ? "relative z-[1] flex size-11 shrink-0 items-center justify-center hover:bg-sidebar-accent"
-          : "gtd-restore-button absolute -right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center opacity-0 focus-visible:opacity-100 group-hover/slim:opacity-100",
+          ? "relative z-[1] flex size-11 shrink-0 items-center justify-center hover:bg-sidebar-accent aria-disabled:opacity-35"
+          : "gtd-restore-button absolute -right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center opacity-0 focus-visible:opacity-100 group-hover/slim:opacity-100 focus-visible:aria-disabled:opacity-35 group-hover/slim:aria-disabled:opacity-35",
       )}
     >
       <Icon name={action.icon} className={isCompactViewport ? "size-4" : "size-3.5"} />
