@@ -395,3 +395,16 @@ test("one informing note offers no Dismiss all", async () => {
   await slot.findAllByRole("tab");
   expect(slot.queryByTestId("captain-dismiss-all")).toBeNull();
 });
+
+test("note Dismiss button keeps lighten-on-hover and adds an immediate press state with no icon glimmer", async () => {
+  const { slot } = render([], [answer]);
+  const dismiss = await slot.findByRole("button", { name: "Dismiss" });
+  expect(dismiss.className).toContain("banner-hover");
+  expect(dismiss.className).toContain("hover:text-foreground");
+  expect(dismiss.className).toContain("active:text-foreground");
+  expect(dismiss.className).toContain("active:opacity-75");
+  expect(dismiss.className).toContain("active:duration-0");
+  expect(dismiss.className).toContain("motion-reduce:transition-none");
+  const icon = dismiss.querySelector("[data-icon]");
+  expect(icon?.className ?? "").not.toContain("animate-");
+});

@@ -2559,3 +2559,160 @@ test("in the banner a working crew shows its elapsed time and a reported crew wa
   const reported = within(list).getByRole("button", { name: /BBP-302's Review thread/u });
   expect(reported.textContent).toContain("Review waiting on Captain");
 });
+
+test("reserves banner height while asks load on first visit and from cached ask layout on reload", async () => {
+  // 1. First visit while asks is still pending: renders a reserved loading banner, never null.
+  let resolveAsks!: (value: { items: QueueItem[] }) => void;
+  const firstPending = renderSlot(banner as never, {} as never, {
+    experimental_rpcContract: captainContract,
+    pluginId: "captain",
+    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
+    experimental_panel: { openTab: () => true },
+    rpc: {
+      captains: () => ({ ids: [CAPTAIN] }),
+      asks: () =>
+        new Promise<{ items: QueueItem[] }>((resolve) => {
+          resolveAsks = resolve;
+        }),
+      crew: () => ({ items: [] }),
+      activeTasks: () => ({
+        tasks: [],
+        total: 0,
+        truncated: false,
+        crewError: null,
+        unavailable: [],
+        owners: "ready",
+      }),
+    } as never,
+  });
+  const firstPlaceholder = await firstPending.findByTestId("captain-banner-loading");
+  expect(firstPlaceholder.getAttribute("aria-busy")).toBe("true");
+  expect(firstPlaceholder.getAttribute("data-reserved-asks")).toBe("0");
+
+  // Resolve with an open ask; simulate ResizeObserver reporting its 148px height so it caches.
+  const originalResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    readonly #cb: ResizeObserverCallback;
+    constructor(cb: ResizeObserverCallback) {
+      this.#cb = cb;
+    }
+    observe(target: Element) {
+      this.#cb(
+        [
+          {
+            target,
+            borderBoxSize: [{ blockSize: 148, inlineSize: 728 }],
+            contentRect: { height: 148, width: 728 },
+          } as unknown as ResizeObserverEntry,
+        ],
+        this as unknown as ResizeObserver,
+      );
+    }
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  try {
+    await act(async () => resolveAsks({ items: [decision] }));
+    await firstPending.findByTestId("captain-needs-you");
+    await waitFor(() => {
+      const raw = window.localStorage.getItem(`captain:banner-layout:${CAPTAIN}`);
+      expect(raw).not.toBeNull();
+      expect(JSON.parse(raw!)).toMatchObject({ askCount: 1, height: 148 });
+    });
+  } finally {
+    globalThis.ResizeObserver = originalResizeObserver;
+    cleanup();
+  }
+
+  // 2. Cold reload of the same Captain: reserves the cached 148px height even while captains and asks load.
+  let resolveCaptains: ((value: { ids: string[] }) => void) | undefined;
+  let resolveReloadAsks: ((value: { items: QueueItem[] }) => void) | undefined;
+  const reloadSlot = renderSlot(banner as never, {} as never, {
+    experimental_rpcContract: captainContract,
+    pluginId: "captain",
+    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
+    experimental_panel: { openTab: () => true },
+    rpc: {
+      captains: () =>
+        new Promise<{ ids: string[] }>((resolve) => {
+          resolveCaptains = resolve;
+        }),
+      asks: () =>
+        new Promise<{ items: QueueItem[] }>((resolve) => {
+          resolveReloadAsks = resolve;
+        }),
+      crew: () => ({ items: [] }),
+      activeTasks: () => ({
+        tasks: [],
+        total: 0,
+        truncated: false,
+        crewError: null,
+        unavailable: [],
+        owners: "ready",
+      }),
+    } as never,
+  });
+  const whileCaptainsPending = reloadSlot.getByTestId("captain-banner-loading");
+  expect(whileCaptainsPending.getAttribute("data-reserved-asks")).toBe("1");
+  expect(whileCaptainsPending.style.minHeight).toBe("148px");
+  // Every pulsing span inside the loading placeholder honours prefers-reduced-motion.
+  const pulses = Array.from(whileCaptainsPending.querySelectorAll(".animate-pulse"));
+  expect(pulses.length).toBeGreaterThan(0);
+  for (const el of pulses) {
+    expect(el.className).toContain("motion-reduce:animate-none");
+  }
+
+  await waitFor(() => expect(resolveCaptains).toBeDefined());
+  await act(async () => resolveCaptains!({ ids: [CAPTAIN] }));
+  await waitFor(() => expect(resolveReloadAsks).toBeDefined());
+  const whileAsksPending = reloadSlot.getByTestId("captain-banner-loading");
+  expect(whileAsksPending.style.minHeight).toBe("148px");
+
+  await act(async () => resolveReloadAsks!({ items: [decision] }));
+  await reloadSlot.findByTestId("captain-needs-you");
+  expect(reloadSlot.queryByTestId("captain-banner-loading")).toBeNull();
+  cleanup();
+
+  // 3. If the Captain was archived, captains resolves without it and clears the cached layout.
+  const archived = renderSlot(banner as never, {} as never, {
+    experimental_rpcContract: captainContract,
+    pluginId: "captain",
+    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
+    experimental_panel: { openTab: () => true },
+    rpc: { captains: () => ({ ids: [] }) } as never,
+  });
+  await waitFor(() => {
+    expect(archived.queryByTestId("captain-banner-loading")).toBeNull();
+    expect(window.localStorage.getItem(`captain:banner-layout:${CAPTAIN}`)).toBeNull();
+  });
+});
+
+test("every animate-pulse and Skeleton usage in captain honours prefers-reduced-motion", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const appDir = join(import.meta.dirname);
+  const files = readdirSync(appDir).filter(
+    (name) => name.endsWith(".tsx") && !name.includes(".test."),
+  );
+  const missing: string[] = [];
+  let pulseCount = 0;
+  for (const file of files) {
+    const lines = readFileSync(join(appDir, file), "utf8").split("\n");
+    lines.forEach((line, index) => {
+      if (line.includes("animate-pulse")) {
+        pulseCount += 1;
+        if (!line.includes("motion-reduce:animate-none")) {
+          missing.push(`${file}:${index + 1} (animate-pulse without motion-reduce:animate-none)`);
+        }
+      }
+      if (line.includes("<Skeleton")) {
+        pulseCount += 1;
+        if (!line.includes("motion-reduce:animate-none")) {
+          missing.push(`${file}:${index + 1} (<Skeleton without motion-reduce:animate-none)`);
+        }
+      }
+    });
+  }
+  expect(pulseCount).toBeGreaterThanOrEqual(30);
+  expect(missing).toEqual([]);
+});

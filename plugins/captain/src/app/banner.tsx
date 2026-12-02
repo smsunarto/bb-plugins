@@ -62,7 +62,19 @@ import {
   type SessionState,
 } from "./banner-actions.tsx";
 import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
-import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
+import {
+  BannerLoadingPlaceholder,
+  useBannerLayoutCache,
+  useRecordBannerLayout,
+  type CachedBannerLayout,
+} from "./banner-loading.tsx";
+import {
+  FOCUS_OUTLINE,
+  GROUP_TEXT_ACTION_PRESS,
+  HORIZONTAL_SCROLL,
+  TAP,
+  TEXT_ACTION_PRESS,
+} from "./banner-tokens.ts";
 export { TAP };
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
@@ -81,6 +93,7 @@ import {
   InProgressToggle,
   OverviewButton,
   useInProgressBannerState,
+  useInProgressStoredSnapshot,
   type ActiveTasksDegradedCue,
   type ActiveTasksNotices,
   type InProgressBannerState,
@@ -124,10 +137,30 @@ export function NeedsYouBanner() {
 function CaptainGate({ threadId }: { threadId: string }) {
   const captains = useRpcQuery({ contract: captainContract, method: "captains", input: NO_INPUT });
   const isCaptain = captains.data === undefined ? null : captains.data.ids.includes(threadId);
+  const { layout, save, clear } = useBannerLayoutCache(threadId);
+  const inProgress = useInProgressStoredSnapshot(threadId);
+  const loadingId = useId();
+  useEffect(() => {
+    if (isCaptain === false && layout !== null) clear();
+  }, [clear, isCaptain, layout]);
   return (
     <>
       <OverviewOnOpen threadId={threadId} isCaptain={isCaptain} />
-      {isCaptain === true ? <Banner key={threadId} captainId={threadId} /> : null}
+      {isCaptain === true ? (
+        <Banner
+          key={threadId}
+          captainId={threadId}
+          bannerLayout={layout}
+          onSaveBannerLayout={save}
+        />
+      ) : isCaptain === null && layout !== null ? (
+        <BannerLoadingPlaceholder
+          id={loadingId}
+          layout={layout}
+          inProgress={inProgress}
+          className={FRAME_CLASS_NAME}
+        />
+      ) : null}
     </>
   );
 }
@@ -207,7 +240,16 @@ function buildActiveTasksRead(
   };
 }
 
-function Banner({ captainId }: { captainId: string }) {
+function Banner({
+  captainId,
+  bannerLayout,
+  onSaveBannerLayout,
+}: {
+  captainId: string;
+  bannerLayout: CachedBannerLayout | null;
+  onSaveBannerLayout: (next: CachedBannerLayout) => void;
+}) {
+  const loadingId = useId();
   const input = useMemo(() => ({ captainId }), [captainId]);
   const asks = useRpcQuery({ contract: captainContract, method: "asks", input });
   const crew = useRpcQuery({ contract: captainContract, method: "crew", input });
@@ -228,7 +270,16 @@ function Banner({ captainId }: { captainId: string }) {
     captainId,
     tasks.data !== undefined ? activeTasks.length : null,
   );
-  if (asks.data === undefined && asks.error === null) return null;
+  if (asks.data === undefined && asks.error === null) {
+    return (
+      <BannerLoadingPlaceholder
+        id={loadingId}
+        layout={bannerLayout}
+        inProgress={inProgress}
+        className={FRAME_CLASS_NAME}
+      />
+    );
+  }
   const tasksRead = buildActiveTasksRead(tasks, activeTasks);
   const laterCount = allItems.filter(
     (item) => item.snoozedUntil !== null && item.snoozedUntil > now,
@@ -239,6 +290,8 @@ function Banner({ captainId }: { captainId: string }) {
       items={items}
       tasksRead={tasksRead}
       inProgress={inProgress}
+      bannerLayout={bannerLayout}
+      onSaveBannerLayout={onSaveBannerLayout}
       laterCount={laterCount}
       now={now}
       crewReady={crew.data !== undefined}
@@ -787,6 +840,8 @@ function Queue({
   items,
   tasksRead,
   inProgress,
+  bannerLayout,
+  onSaveBannerLayout,
   laterCount,
   now,
   crewReady,
@@ -797,6 +852,8 @@ function Queue({
   items: readonly QueueItem[];
   tasksRead: ActiveTasksRead;
   inProgress: InProgressBannerState;
+  bannerLayout: CachedBannerLayout | null;
+  onSaveBannerLayout: (next: CachedBannerLayout) => void;
   laterCount: number;
   now: number;
   crewReady: boolean;
@@ -848,12 +905,33 @@ function Queue({
           for (const note of informing) dismissNote(note.id);
         }
       : null;
+  useRecordBannerLayout({
+    root,
+    hasItem: item !== undefined && model.kind !== undefined,
+    waitingCount: waiting.length,
+    showHeader: model.showHeader,
+    asksError,
+    crewError,
+    crewReady,
+    tasksReady: tasksRead.ready,
+    layout: bannerLayout,
+    save: onSaveBannerLayout,
+  });
   if (item === undefined || model.kind === undefined) {
     const showEmpty =
       asksError !== undefined ||
       crewError !== undefined ||
       (crewReady && (tasksRead.loading || tasksRead.initialError !== null || tasksRead.ready));
-    if (!showEmpty && !root) return null;
+    if (!showEmpty && !root) {
+      return (
+        <BannerLoadingPlaceholder
+          id={id}
+          layout={bannerLayout}
+          inProgress={inProgress}
+          className={FRAME_CLASS_NAME}
+        />
+      );
+    }
     const describedBy = showEmpty ? id : undefined;
     return (
       <div
@@ -1429,6 +1507,7 @@ function SecondaryActions({
           className={cn(
             TAP,
             surface.bannerHover,
+            TEXT_ACTION_PRESS,
             "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
             !compactShipRow && "max-sm:w-full max-sm:justify-center",
           )}
@@ -2346,7 +2425,8 @@ function Detail({
           className={cn(
             surface.edge,
             surface.bannerHover,
-            "flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs transition-colors group-hover:text-foreground",
+            GROUP_TEXT_ACTION_PRESS,
+            "flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs group-hover:text-foreground",
           )}
         >
           {open ? "Less" : "More"}

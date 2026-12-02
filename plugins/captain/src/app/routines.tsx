@@ -907,7 +907,10 @@ function runText(run: RoutineRun): string {
 function RoutineRuns({ runs }: { runs: RunsRead }) {
   if (runs.data === undefined) {
     return runs.error === null ? (
-      <span aria-busy className="h-4 w-1/2 animate-pulse rounded bg-muted" />
+      <span
+        aria-busy
+        className="h-4 w-1/2 animate-pulse rounded bg-muted motion-reduce:animate-none"
+      />
     ) : (
       <Alert variant="destructive" role="none">
         <AlertDescription>Couldn't load runs · {runs.error.message}</AlertDescription>

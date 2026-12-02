@@ -900,18 +900,18 @@ function Placeholder({
         line ? (
           // A loaded one-line row: 8 + a 20px line + 8 inside its edge, and 44px on a coarse pointer.
           <Item key={index} size="xs" className={cn(TAP, "flex-nowrap items-center")}>
-            <span className="size-4 shrink-0 animate-pulse rounded bg-muted" />
+            <span className="size-4 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none" />
             <span className="flex h-5 flex-1 items-center">
-              <span className="h-4 w-3/4 animate-pulse rounded bg-muted" />
+              <span className="h-4 w-3/4 animate-pulse rounded bg-muted motion-reduce:animate-none" />
             </span>
           </Item>
         ) : (
           // A loaded two-line row: 8 + a 20px title + a 16px subline + 8 inside its edge.
           <Item key={index} size="xs" className="flex-nowrap items-start">
-            <span className="mt-0.5 size-4 shrink-0 animate-pulse rounded bg-muted" />
+            <span className="mt-0.5 size-4 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none" />
             <span className="flex flex-1 flex-col gap-2">
-              <span className="h-4 w-3/4 animate-pulse rounded bg-muted" />
-              <span className="h-3 w-1/2 animate-pulse rounded bg-muted" />
+              <span className="h-4 w-3/4 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+              <span className="h-3 w-1/2 animate-pulse rounded bg-muted motion-reduce:animate-none" />
             </span>
           </Item>
         ),
@@ -920,8 +920,8 @@ function Placeholder({
         <div className={cn("px-2 py-1", CARD_GRID)}>
           {[0, 1, 2, 3, 4, 5].map((index) => (
             <span key={index} className="flex flex-col gap-1">
-              <span className="h-32 animate-pulse rounded-lg bg-muted" />
-              <span className="h-5 w-1/2 animate-pulse rounded bg-muted" />
+              <span className="h-32 animate-pulse rounded-lg bg-muted motion-reduce:animate-none" />
+              <span className="h-5 w-1/2 animate-pulse rounded bg-muted motion-reduce:animate-none" />
             </span>
           ))}
         </div>

@@ -21,6 +21,15 @@ export function writeStoredJson(key: string, value: unknown): void {
   }
 }
 
+/** Remove a localStorage key; ignores storage refusals. */
+export function removeStoredKey(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Storage refused: ignore.
+  }
+}
+
 /**
  * Per-thread persisted browser UI state keyed under `${pluginId}:${scope}:${threadId}`.
  * Re-reads synchronously when `threadId` changes so switching threads never flashes stale state.

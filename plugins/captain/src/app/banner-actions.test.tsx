@@ -943,3 +943,33 @@ test("the wait for a form stops once no banner is mounted", async () => {
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(document.activeElement).not.toBe(late.input);
 });
+
+test("BrowserPreview toggle and Retry text actions expose press states and reduced-motion skeleton", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const sdk = browserSdk(
+    () => [listed("local")],
+    {},
+    () => {
+      throw new Error("down");
+    },
+  );
+  const ask = {
+    ...plainAccess,
+    browser: { sessionId: SESSION, threadId: "thr_crew", hostId: "host_dev", backend: "local" },
+  } as QueueItem;
+  const { slot } = render({ asks: [ask] }, { sdk });
+  await slot.findByTestId("captain-needs-you");
+  for (let step = 0; step < 6; step += 1) await act(() => vi.advanceTimersByTimeAsync(20_000));
+  const toggle = slot.getByRole("button", { name: /Headless browser/u });
+  const retry = slot.getByRole("button", { name: "Retry" });
+  for (const control of [toggle, retry]) {
+    expect(control.className).toContain("hover:text-foreground");
+    expect(control.className).toContain("active:text-foreground");
+    expect(control.className).toContain("active:opacity-75");
+    expect(control.className).toContain("active:duration-0");
+    expect(control.className).toContain("motion-reduce:transition-none");
+    expect(control.className).toContain("banner-hover");
+    expect(control.className).not.toContain("animate-pulse");
+  }
+  vi.useRealTimers();
+});

@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { NoteItem, QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { buildReviewLink } from "../contract/ship.ts";
-import { TAP } from "./banner-tokens.ts";
+import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { ReviewLinkItem } from "./ship-links-card.tsx";
 
 /**
@@ -127,6 +127,7 @@ export function NoteFooter({
         className={cn(
           TAP,
           surface.bannerHover,
+          TEXT_ACTION_PRESS,
           "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center",
         )}
         title="Dismiss — take this off the banner"

@@ -5,6 +5,7 @@
  * none of them answers an ask.
  */
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { surface } from "@bb-plugins/ui/surface";
 import {
   experimental_useRpcMutation as useRpcMutation,
   useBbNavigate,
@@ -15,7 +16,7 @@ import {
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { z } from "zod";
 import { cn } from "@bb-plugins/ui/utils";
-import { TAP } from "./banner-tokens.ts";
+import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import {
   BROWSER_PLUGIN_ID,
   browserSessionListSchema,
@@ -789,7 +790,7 @@ export function BrowserPreview({
               className={live ? "size-full object-contain" : "size-full object-contain opacity-60"}
             />
           ) : (
-            <Skeleton aria-hidden className="size-full rounded-none" />
+            <Skeleton aria-hidden className="size-full rounded-none motion-reduce:animate-none" />
           )}
         </div>
       ) : null}
@@ -800,7 +801,9 @@ export function BrowserPreview({
           onClick={() => setChosen(!open)}
           className={cn(
             TAP,
-            "flex min-h-6 min-w-0 items-center gap-1 rounded-sm text-left hover:text-foreground",
+            surface.bannerHover,
+            TEXT_ACTION_PRESS,
+            "flex min-h-6 min-w-0 items-center gap-1 rounded-sm px-1 text-left hover:text-foreground",
           )}
         >
           <span className="min-w-0 truncate" title={frame?.url}>
@@ -818,7 +821,9 @@ export function BrowserPreview({
             onClick={retry}
             className={cn(
               TAP,
-              "shrink-0 rounded-sm underline underline-offset-2 hover:text-foreground",
+              surface.bannerHover,
+              TEXT_ACTION_PRESS,
+              "shrink-0 rounded-sm px-1 underline underline-offset-2 hover:text-foreground",
             )}
           >
             Retry

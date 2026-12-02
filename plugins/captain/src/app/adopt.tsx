@@ -223,8 +223,10 @@ function LoadError({ message, retry }: { message: string; retry: () => void }) {
 function FormSkeleton() {
   const field = (
     <div className="flex flex-col gap-1.5">
-      <div className="h-[1lh] w-16 animate-pulse rounded bg-muted text-sm leading-snug" />
-      <div className={`h-9 animate-pulse rounded-md bg-muted ${TOUCH}`} />
+      <div className="h-[1lh] w-16 animate-pulse rounded bg-muted text-sm leading-snug motion-reduce:animate-none" />
+      <div
+        className={`h-9 animate-pulse rounded-md bg-muted motion-reduce:animate-none ${TOUCH}`}
+      />
     </div>
   );
   return (
@@ -233,8 +235,12 @@ function FormSkeleton() {
       {field}
       {field}
       <div className="flex justify-end gap-2">
-        <div className={`h-9 w-20 animate-pulse rounded-md bg-muted ${TOUCH}`} />
-        <div className={`h-9 w-20 animate-pulse rounded-md bg-muted ${TOUCH}`} />
+        <div
+          className={`h-9 w-20 animate-pulse rounded-md bg-muted motion-reduce:animate-none ${TOUCH}`}
+        />
+        <div
+          className={`h-9 w-20 animate-pulse rounded-md bg-muted motion-reduce:animate-none ${TOUCH}`}
+        />
       </div>
     </div>
   );
