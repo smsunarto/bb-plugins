@@ -43,11 +43,12 @@ import {
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { useLifecycle, type LifecycleApi } from "../../hooks/use-lifecycle";
 import { useHiddenWorkerActivity } from "../../hooks/use-hidden-worker-activity";
-import { useSettledArchivePaging, useUnsettle } from "../../hooks/use-settled-threads";
+import { useSettledArchivePaging } from "../../hooks/use-settled-threads";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useSidebarRefresh } from "../../hooks/use-sidebar-refresh";
 import { forgetSidebarActions, publishSidebarActions } from "../../lib/sidebar-actions-bridge";
 import {
+  ARCHIVE_ACTION_KEY,
   PIN_ACTION_KEY,
   READ_ACTION_KEY,
   toThreadActionTarget,
@@ -210,7 +211,7 @@ function InboxList({
   useSettledArchivePaging(sidebar, now);
   const { pendingSettles, pendingNewThreads, threads } = useDrawnThreads(
     sidebarThreads,
-    status === "ready",
+    activeThreadId,
     now,
   );
   const unsettle = pendingSettles.unsettle;
@@ -473,7 +474,6 @@ function InboxList({
       knownMachines={sidebar.experimental_hosts}
     >
       {pendingActions.runners}
-      {pendingSettles.runner}
       {pendingNewThreads.watcher}
       <DndContext {...sidebarDrag.contextProps}>
         <div
@@ -594,15 +594,15 @@ function shelvedCount(shelves: Record<InboxShelf, readonly VisibleInboxRow[]>): 
  */
 function useDrawnThreads(
   sidebarThreads: readonly PluginSidebarThread[],
-  ready: boolean,
+  activeThreadId: string | null | undefined,
   now: number,
 ) {
-  const pendingSettles = usePendingSettles(sidebarThreads, ready, useUnsettle());
+  const pendingSettles = usePendingSettles(sidebarThreads);
   const shelvedThreads = useMemo(
     () => pendingSettles.threads.filter((thread) => isShelvedThread(thread, now)),
     [now, pendingSettles.threads],
   );
-  const pendingNewThreads = usePendingNewThreads(shelvedThreads);
+  const pendingNewThreads = usePendingNewThreads(shelvedThreads, activeThreadId ?? null);
   return { pendingSettles, pendingNewThreads, threads: pendingNewThreads.threads };
 }
 
@@ -1189,7 +1189,12 @@ function useRowCommands({
         if (!awaitsArchive) openThread(nextThreadId);
       }
     }
-    archiveIfActive(threads, threadId, archive);
+    archiveIfActive(threads, threadId, (thread) => {
+      // A settle bb asks about runs bb's own Archive, which owns the dialog.
+      if (archiveAsksFirst(threads, thread.id, archiveConfirms)) {
+        runAction(toThreadActionTarget(thread), ARCHIVE_ACTION_KEY);
+      } else archive(thread.id);
+    });
   });
 
   // The palette's settle row and navigation's New Captain action run through
@@ -1252,10 +1257,10 @@ function runActionIfPresent(
 function archiveIfActive(
   threads: readonly PluginSidebarThread[],
   threadId: string,
-  archive: (threadId: string) => void,
+  archive: (thread: PluginSidebarThread) => void,
 ): void {
   const thread = threads.find((entry) => entry.id === threadId);
-  if (thread !== undefined && !thread.isArchived) archive(threadId);
+  if (thread !== undefined && !thread.isArchived) archive(thread);
 }
 
 function useInboxTree(

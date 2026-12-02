@@ -2,16 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useComposers, type PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import {
-  NO_PENDING_THREADS,
-  bindPending,
+  bindOpened,
   drawPendingThreads,
-  nextPendingDeadline,
+  endSend,
   pendingThreadId,
-  reconcilePending,
+  prunePending,
   readComposer,
   type ComposerTrack,
   type PendingNewThread,
-  type PendingThreads,
 } from "../../lib/pending-new-threads";
 
 interface NewThreadSend {
@@ -23,97 +21,85 @@ interface NewThreadSend {
 
 /**
  * New threads drawn from the send (lib/pending-new-threads). `threads` is
- * bb's list; the result adds a placeholder for each send bb does not list
- * yet. Render `watcher` once: it reads the composers.
+ * bb's list and `activeThreadId` the thread bb has open; the result adds a
+ * placeholder for each send bb does not list yet. Render `watcher` once: it
+ * reads the composers.
  */
-export function usePendingNewThreads(threads: readonly PluginSidebarThread[]) {
-  const [stored, setStored] = useState<PendingThreads>(NO_PENDING_THREADS);
-  // Steps at each send event and each deadline, so a placeholder ends on time.
-  const [now, setNow] = useState(() => Date.now());
+export function usePendingNewThreads(
+  threads: readonly PluginSidebarThread[],
+  activeThreadId: string | null,
+) {
+  const [stored, setPending] = useState<readonly PendingNewThread[]>([]);
   const sequence = useRef(0);
   // A send bb has listed is over for good: dropped in the render that sees
   // its thread, so settling or deleting that thread never brings it back.
-  const state = reconcilePending(stored, threads, now);
-  if (state !== stored) setStored(state);
-
-  useEffect(() => {
-    const deadline = nextPendingDeadline(state.pending, now);
-    if (deadline === null) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, deadline - Date.now()));
-    return () => clearTimeout(timer);
-  }, [state.pending, now]);
+  const pending = prunePending(stored, threads);
+  if (pending !== stored) setPending(pending);
 
   const onSend = useCommittedEvent((send: NewThreadSend) => {
-    const at = Date.now();
     const entry: PendingNewThread = {
       id: pendingThreadId(send.composerKey, ++sequence.current),
       composerKey: send.composerKey,
       projectId: send.projectId,
       providerId: send.providerId,
       text: send.text,
-      sentAt: at,
+      sentAt: Date.now(),
       listedAtSend: new Set(threads.map((thread) => thread.id)),
-      endedAt: null,
+      sending: true,
       threadId: null,
     };
-    setNow(at);
-    setStored((current) => {
-      const live = reconcilePending(current, threads, at);
-      return { ...live, pending: [...live.pending, entry] };
-    });
+    setPending((current) => [...current, entry]);
   });
   const onEnd = useCommittedEvent((composerKey: string, failed: boolean) => {
-    const at = Date.now();
-    setNow(at);
-    setStored((current) => {
-      const live = reconcilePending(current, threads, at);
-      const pending = live.pending.flatMap((entry) => {
-        if (entry.composerKey !== composerKey || entry.endedAt !== null) return [entry];
-        // A failed send leaves no thread to wait for.
-        return failed ? [] : [{ ...entry, endedAt: at }];
-      });
-      return { ...live, pending };
-    });
+    setPending((current) => endSend(current, composerKey, failed));
   });
   const onOpened = useCommittedEvent((threadId: string) => {
-    setStored((current) => bindPending(current, threadId));
+    setPending((current) => bindOpened(current, threadId));
   });
 
-  const drawn = useMemo(() => drawPendingThreads(threads, state, now), [threads, state, now]);
-  const watcher = <NewThreadSendWatcher onSend={onSend} onEnd={onEnd} onOpened={onOpened} />;
+  const drawn = useMemo(() => drawPendingThreads(threads, pending), [threads, pending]);
+  const watcher = (
+    <NewThreadSendWatcher
+      activeThreadId={activeThreadId}
+      onSend={onSend}
+      onEnd={onEnd}
+      onOpened={onOpened}
+    />
+  );
   return { threads: drawn, watcher };
 }
 
 /**
  * Reports each new-thread composer's send as it starts and ends, and each
- * thread composer that opens. It renders nothing, and re-renders with every
- * keystroke in any composer, which is why it is its own component: the list
- * itself only hears about sends.
+ * thread bb opens. It renders nothing, and re-renders with every keystroke in
+ * any composer, which is why it is its own component: the list itself only
+ * hears about sends.
  */
 function NewThreadSendWatcher({
+  activeThreadId,
   onSend,
   onEnd,
   onOpened,
 }: {
+  activeThreadId: string | null;
   onSend: (send: NewThreadSend) => void;
   onEnd: (composerKey: string, failed: boolean) => void;
   onOpened: (threadId: string) => void;
 }) {
   const composers = useComposers();
   const tracks = useRef(new Map<string, ComposerTrack>());
-  const openThreads = useRef(new Set<string>());
+  const opened = useRef(activeThreadId);
   // Every render: a composer's handle stays the same object while its draft
   // and submit state change under it.
   useEffect(() => {
+    // The thread bb opened binds first: bb leaves the new-thread composer as
+    // it opens the thread, and that send's end must find its id.
+    if (activeThreadId !== opened.current) {
+      opened.current = activeThreadId;
+      if (activeThreadId !== null) onOpened(activeThreadId);
+    }
     const onScreen = new Set<string>();
-    const threadsOnScreen = new Set<string>();
     for (const composer of composers) {
-      if (composer.scope.kind === "thread") {
-        threadsOnScreen.add(composer.scope.threadId);
-        // bb opens the thread it created once the send succeeds.
-        if (!openThreads.current.has(composer.scope.threadId)) onOpened(composer.scope.threadId);
-        continue;
-      }
       if (composer.scope.kind !== "new-thread") continue;
       const composerKey = composer.key;
       onScreen.add(composerKey);
@@ -128,7 +114,6 @@ function NewThreadSendWatcher({
       if (event?.kind === "send") onSend({ composerKey, ...event });
       else if (event?.kind === "end") onEnd(composerKey, event.failed);
     }
-    openThreads.current = threadsOnScreen;
     for (const [composerKey, track] of tracks.current) {
       if (onScreen.has(composerKey)) continue;
       // bb leaves the composer for the new thread once the send succeeds.

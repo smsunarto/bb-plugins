@@ -4,27 +4,21 @@
  * bb's new-thread composer spawns the thread with one server round trip and
  * only then lists it, so the row the user just started shows up a round trip
  * late. The sidebar sees the send through the composer (`useComposers`): its
- * `isSubmitting` turns on. From then until bb lists the thread, a placeholder
- * row stands in for it, drawn the way bb first lists a new thread: starting,
- * with the prompt as its title, on its project's Waiting shelf.
+ * `isSubmitting` turns on. From then a placeholder row stands in for it,
+ * drawn the way bb first lists a new thread: starting, with the prompt as its
+ * title (or "New thread" for a send of attachments alone), on its project's
+ * Waiting shelf.
  *
- * Each placeholder stands for one thread, and each listed thread ends at most
- * one placeholder. It ends when:
+ * A placeholder is matched to its thread only by id: the thread bb opens for
+ * the send, one it did not list at the send. It ends when:
  *
- * - the thread it is bound to is listed. bb opens the new thread once the
- *   send succeeds, so a thread composer for a thread bb did not list at the
- *   send binds the oldest placeholder still unbound;
- * - a thread bb did not list at the send turns up in the same project, as a
- *   visible root on the same provider, titled with the sent prompt, and no
- *   other placeholder has claimed it. Another client's new thread has another
- *   title;
+ * - bb lists that thread;
  * - the send fails (bb puts the submitted draft back in the composer);
- * - or a while after the send stopped without bb listing anything.
+ * - or the send ends without bb opening a thread, which leaves no id to wait
+ *   for.
  */
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 
-/** How long after its send stops a placeholder waits for bb's list. */
-export const PENDING_THREAD_TTL_MS = 15_000;
 /** The title of a placeholder sent without a prompt (attachments only). */
 export const UNTITLED_PENDING_THREAD = "New thread";
 
@@ -40,22 +34,13 @@ export interface PendingNewThread {
   /** The submitted prompt, as bb titles a new thread until it is named; may be empty. */
   text: string;
   sentAt: number;
-  /** Every thread bb listed at the send, so the new one is the one not among them. */
+  /** Every thread bb listed at the send, so the one bb opens for it is not among them. */
   listedAtSend: ReadonlySet<string>;
-  /** When the composer stopped submitting or left the screen; null while it submits. */
-  endedAt: number | null;
-  /** The thread bb opened for this send, once a composer shows it. */
+  /** True while the composer submits. */
+  sending: boolean;
+  /** The thread bb opened for this send; null until it does. */
   threadId: string | null;
 }
-
-/** The placeholders, and the threads that already ended one. */
-export interface PendingThreads {
-  pending: readonly PendingNewThread[];
-  /** Threads that ended a placeholder; none ends a second. Cleared once none wait. */
-  claimed: ReadonlySet<string>;
-}
-
-export const NO_PENDING_THREADS: PendingThreads = { pending: [], claimed: new Set() };
 
 /** What the sidebar keeps of one new-thread composer between renders. */
 export interface ComposerTrack {
@@ -129,107 +114,48 @@ export function pendingThreadId(composerKey: string, sequence: number): string {
   return `${PENDING_PREFIX}${composerKey}:${sequence}`;
 }
 
-function normalizedTitle(text: string): string {
-  return text.replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-/**
- * Whether `title` is the one bb gives a thread started with `text`: the
- * prompt itself, its first line, or its start when bb shortens it.
- */
-function titledBySend(title: string, text: string): boolean {
-  const sent = normalizedTitle(text);
-  if (sent === "") return false;
-  const shown = normalizedTitle(title)
-    .replace(/(…|\.\.\.)$/, "")
-    .trimEnd();
-  if (shown === "") return false;
-  const firstLine = normalizedTitle(text.trimStart().split("\n", 1)[0] ?? "");
-  return shown === sent || shown === firstLine || (shown.length >= 16 && sent.startsWith(shown));
-}
-
-/** Whether `thread` is new since the send, and where the send would put it. */
-function couldBeSend(pending: PendingNewThread, thread: PluginSidebarThread): boolean {
-  return (
-    !pending.listedAtSend.has(thread.id) &&
-    thread.projectId === pending.projectId &&
-    thread.parentThreadId === null &&
-    !thread.isHidden &&
-    !thread.isArchived &&
-    (pending.providerId === null || thread.providerId === pending.providerId)
-  );
-}
-
-/** The thread that ends this placeholder, among those no other placeholder claimed. */
-function arrivalFor(
-  pending: PendingNewThread,
+/** The placeholders whose thread bb does not list yet; returns `pending` itself when none ended. */
+export function prunePending(
+  pending: readonly PendingNewThread[],
   threads: readonly PluginSidebarThread[],
-  listing: ReadonlySet<string>,
-  claimed: ReadonlySet<string>,
-): string | null {
-  if (pending.threadId !== null && listing.has(pending.threadId)) return pending.threadId;
-  const arrived = threads.find(
-    (thread) =>
-      !claimed.has(thread.id) &&
-      couldBeSend(pending, thread) &&
-      titledBySend(thread.displayTitle, pending.text),
-  );
-  return arrived?.id ?? null;
+): readonly PendingNewThread[] {
+  if (!pending.some((entry) => entry.threadId !== null)) return pending;
+  const listed = new Set(threads.map((thread) => thread.id));
+  const live = pending.filter((entry) => entry.threadId === null || !listed.has(entry.threadId));
+  return live.length === pending.length ? pending : live;
 }
 
 /**
- * The placeholders `threads` has not answered yet. Oldest first, each ends on
- * its own thread, which no later one may take. Returns `state` itself when
- * none ended.
+ * Binds `threadId`, a thread bb just opened, to the oldest placeholder still
+ * waiting for its id, if bb did not list it at that send. Returns `pending`
+ * itself when none takes it.
  */
-export function reconcilePending(
-  state: PendingThreads,
-  threads: readonly PluginSidebarThread[],
-  now: number,
-): PendingThreads {
-  if (state.pending.length === 0) {
-    return state.claimed.size === 0 ? state : NO_PENDING_THREADS;
-  }
-  const listing = new Set(threads.map((thread) => thread.id));
-  const claimed = new Set(state.claimed);
-  const pending = state.pending.filter((entry) => {
-    if (entry.endedAt !== null && now - entry.endedAt >= PENDING_THREAD_TTL_MS) return false;
-    const arrived = arrivalFor(entry, threads, listing, claimed);
-    if (arrived === null) return true;
-    claimed.add(arrived);
-    return false;
-  });
-  if (pending.length === state.pending.length) return state;
-  return pending.length === 0 ? NO_PENDING_THREADS : { pending, claimed };
-}
-
-/**
- * Binds the oldest unbound placeholder to `threadId`, a thread bb opened that
- * it did not list at that send. Returns `state` itself when none takes it.
- */
-export function bindPending(state: PendingThreads, threadId: string): PendingThreads {
-  if (state.claimed.has(threadId)) return state;
-  if (state.pending.some((entry) => entry.threadId === threadId)) return state;
-  const index = state.pending.findIndex(
+export function bindOpened(
+  pending: readonly PendingNewThread[],
+  threadId: string,
+): readonly PendingNewThread[] {
+  if (pending.some((entry) => entry.threadId === threadId)) return pending;
+  const index = pending.findIndex(
     (entry) => entry.threadId === null && !entry.listedAtSend.has(threadId),
   );
-  if (index === -1) return state;
-  const pending = state.pending.map((entry, at) => (at === index ? { ...entry, threadId } : entry));
-  return { ...state, pending };
+  if (index === -1) return pending;
+  return pending.map((entry, at) => (at === index ? { ...entry, threadId } : entry));
 }
 
-/** The soonest moment after `now` a placeholder ends on the clock alone, or null. */
-export function nextPendingDeadline(
+/**
+ * A composer's send ended. A failed send leaves nothing to wait for; so does
+ * one bb opened no thread for, since there is no id to match.
+ */
+export function endSend(
   pending: readonly PendingNewThread[],
-  now: number,
-): number | null {
-  let soonest: number | null = null;
-  for (const entry of pending) {
-    if (entry.endedAt === null) continue;
-    const at = entry.endedAt + PENDING_THREAD_TTL_MS;
-    if (at > now && (soonest === null || at < soonest)) soonest = at;
-  }
-  return soonest;
+  composerKey: string,
+  failed: boolean,
+): readonly PendingNewThread[] {
+  return pending.flatMap((entry) => {
+    if (entry.composerKey !== composerKey || !entry.sending) return [entry];
+    if (failed || entry.threadId === null) return [];
+    return [{ ...entry, sending: false }];
+  });
 }
 
 // One placeholder per entry, so memoized rows keep their identity.
@@ -282,9 +208,8 @@ function placeholderFor(pending: PendingNewThread): PluginSidebarThread {
 /** bb's list with a placeholder for each send it does not list yet. */
 export function drawPendingThreads(
   threads: readonly PluginSidebarThread[],
-  state: PendingThreads,
-  now: number,
+  pending: readonly PendingNewThread[],
 ): readonly PluginSidebarThread[] {
-  const { pending } = reconcilePending(state, threads, now);
-  return pending.length === 0 ? threads : [...threads, ...pending.map(placeholderFor)];
+  const live = prunePending(pending, threads);
+  return live.length === 0 ? threads : [...threads, ...live.map(placeholderFor)];
 }

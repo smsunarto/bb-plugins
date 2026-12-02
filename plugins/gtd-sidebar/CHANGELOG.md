@@ -13,21 +13,19 @@
 
 ### Patch Changes
 
-- Settling moves the row to Settled on the click instead of after bb's archive
-  round trips, and it stays there through bb's write. Quick settles run bb's
-  archives one at a time, so none is dropped, however slow bb's cascade
-  lookup is. Settles outlive the list that took them: one still queued when
-  Settings replaces the sidebar runs when a list or the phone header mounts
-  again. Un-settling a row whose archive is still on its way keeps it active,
-  and settling it again keeps it settled. A thread whose archive takes others
-  with it (children, lifecycle-owned threads) still waits for bb's answer
-  when archive confirmation is on. A settle bb never archives (its lookup
-  failed or was dropped) returns to its shelf after a minute with a
-  "Couldn't settle" toast.
-- A thread sent from the New thread composer shows at once as an inert row,
-  until bb lists it in the same place. A send of attachments alone shows as
-  "New thread". Each row ends only on its own thread: the one bb opens for
-  the send, or one titled with the prompt, never another client's.
+- Settling moves the row to Settled on the click and sends bb's archive
+  request at once, one request per click, so quick settles never wait on
+  one another and a reload mid-settle loses nothing. If bb reports a
+  failure, the row goes back with a "Couldn't settle" message. "Thread
+  archived" offers Undo, and Un-settle draws the row active from the click.
+  Un-settling a row whose archive is still on its way keeps it active, and
+  settling it again keeps it settled. A thread whose archive takes others
+  with it (children, lifecycle-owned threads) still goes through bb's own
+  Archive and its confirmation when that is on.
+- A thread sent from the New thread composer shows at once as an inert row
+  until bb lists the thread it opened for the send. A send of attachments
+  alone shows as "New thread". The row is matched only by that thread's id,
+  so another client's thread never replaces it.
 - Background agents no longer rename threads. Codex's memory-consolidation
   agent renamed threads to "Consolidate agent memories" after their turn
   ended. A thread's agent now renames it only while a turn runs, once per

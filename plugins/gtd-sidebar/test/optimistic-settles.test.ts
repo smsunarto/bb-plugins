@@ -2,18 +2,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import {
-  SETTLE_BRIDGE_MS,
-  SETTLE_PLAN_MS,
-  addSettle,
   archiveAsksFirst,
   archiveCascade,
+  beginRestore,
   beginSettle,
-  holdsQueue,
+  drawSettles,
+  dueUnarchives,
   listThreads,
-  nextRunnable,
-  reconcileSettles,
-  settlePhase,
-  unsettlePending,
+  pruneSettles,
   type PendingSettle,
 } from "../lib/optimistic-settles.ts";
 
@@ -61,12 +57,8 @@ function archived(id: string, overrides: Partial<PluginSidebarThread> = {}) {
   return thread(id, { isArchived: true, archivedAt: 50, ...overrides });
 }
 
-function settleOf(
-  threads: readonly PluginSidebarThread[],
-  rootId: string,
-  confirms: boolean | null = null,
-): PendingSettle {
-  const settle = beginSettle(threads, rootId, 0, confirms);
+function settleOf(threads: readonly PluginSidebarThread[], rootId: string): PendingSettle {
+  const settle = beginSettle(threads, rootId, 7);
   assert.ok(settle);
   return settle;
 }
@@ -126,96 +118,51 @@ describe("archiveAsksFirst", () => {
   });
 });
 
-describe("settle queue", () => {
-  it("holds the queue from the start until the root leaves, however long the mask has run", () => {
-    const threads = [thread("a"), thread("b")];
-    const listing = listThreads(threads);
-    const a = { ...settleOf(threads, "a"), startedAt: 0 };
-    const b = settleOf(threads, "b");
-    assert.equal(nextRunnable([a, b], listing, SETTLE_PLAN_MS - 1), undefined);
-    assert.equal(nextRunnable([a, b], listThreads([thread("b")]), 1), b);
-    // The plan deadline returns the row and lets the next run.
-    assert.equal(settlePhase(a, listing, SETTLE_PLAN_MS), "done");
-    assert.equal(nextRunnable([a, b], listing, SETTLE_PLAN_MS), b);
-  });
-
-  it("never holds it again once the root was seen leaving", () => {
-    const a = { ...settleOf([thread("a")], "a"), startedAt: 0, leftAt: 5 };
-    assert.equal(holdsQueue(a, listThreads([thread("a")]), 10), false);
-  });
-
-  it("stamps a leaving root, drops ended settles and queued ones with nothing to archive", () => {
-    const threads = [thread("a"), thread("b"), thread("c")];
-    const a = { ...settleOf(threads, "a"), startedAt: 0 };
-    const b = settleOf(threads, "b");
-    const c = { ...settleOf(threads, "c"), startedAt: 0 };
-    const { settles: left } = reconcileSettles(
-      [a, b, c],
-      listThreads([archived("b"), thread("c")]),
-      7,
-    );
+describe("settles", () => {
+  it("draws a root and its cascade settled from the click", () => {
+    const threads = [thread("a"), thread("b", { lifecycleOwnerThreadId: "a" }), thread("c")];
+    const settle = settleOf(threads, "a");
+    assert.deepEqual(settle.threadIds, ["a", "b"]);
+    const drawn = drawSettles(threads, [settle]);
     assert.deepEqual(
-      left.map((entry) => [entry.rootId, entry.leftAt]),
+      drawn.map((entry) => [entry.id, entry.isArchived, entry.archivedAt]),
       [
-        ["a", 7],
-        ["c", null],
+        ["a", true, 7],
+        ["b", true, 7],
+        ["c", false, null],
       ],
     );
-    // Archived then deleted: the settle ended when the archive showed.
-    const { settles: done } = reconcileSettles(left, listThreads([archived("a"), thread("c")]), 8);
-    assert.deepEqual(
-      done.map((entry) => entry.rootId),
-      ["c"],
-    );
-    const same = reconcileSettles(done, listThreads([thread("c")]), 9);
-    assert.equal(same.settles, done);
-    assert.deepEqual(same.expired, []);
+    assert.equal(drawSettles(threads, []), threads);
   });
 
-  it("names a masked settle whose write never came by the plan deadline", () => {
-    const threads = [thread("a"), thread("b", { parentThreadId: "x" }), thread("x")];
-    const listing = listThreads(threads);
-    const a = { ...settleOf(threads, "a"), startedAt: 0 };
-    const x = { ...settleOf(threads, "x"), startedAt: 0 };
-    assert.equal(x.asksFirst, true);
-    const { settles, expired } = reconcileSettles([a, x], listing, SETTLE_PLAN_MS);
-    assert.deepEqual(
-      expired.map((entry) => entry.rootId),
-      ["a"],
-    );
-    assert.deepEqual(
-      settles.map((entry) => entry.rootId),
-      ["x"],
-    );
-  });
-
-  it("stops bridging a removed thread after the bridge deadline", () => {
-    const a = { ...settleOf([thread("a")], "a"), startedAt: 0, leftAt: 10 };
-    const gone = listThreads([]);
-    assert.equal(settlePhase(a, gone, 10 + SETTLE_BRIDGE_MS - 1), "bridging");
-    assert.equal(settlePhase(a, gone, 10 + SETTLE_BRIDGE_MS), "done");
-  });
-
-  it("lets the last click win: settling again takes back an early un-settle", () => {
+  it("holds the draw until bb answers and its list stops showing the root active", () => {
     const threads = [thread("a")];
-    const listing = listThreads(threads);
-    const started = [{ ...settleOf(threads, "a"), startedAt: 0 }];
-    const undone = unsettlePending(started, "a");
-    assert.ok(undone);
-    assert.deepEqual(undone[0]!.undoIds, ["a"]);
-    const again = addSettle(undone, settleOf(threads, "a"), listing, 1);
-    assert.equal(again.length, 1);
-    assert.deepEqual(again[0]!.undoIds, []);
-    assert.equal(again[0]!.startedAt, 0);
+    const sending = settleOf(threads, "a");
+    // bb's list moving first does not end a settle bb has not answered.
+    assert.deepEqual(pruneSettles([sending], listThreads([archived("a")])), [sending]);
+    const answered = { ...sending, archived: true };
+    assert.deepEqual(pruneSettles([answered], listThreads(threads)), [answered]);
+    assert.deepEqual(pruneSettles([answered], listThreads([archived("a")])), []);
+    // Archived, then deleted: nothing left to draw.
+    assert.deepEqual(pruneSettles([answered], listThreads([])), []);
   });
 
-  it("masks a cascade only when bb's confirmation is off", () => {
-    const threads = [thread("a"), thread("b", { lifecycleOwnerThreadId: "a" })];
-    const listing = listThreads(threads);
-    assert.equal(settlePhase(settleOf(threads, "a", null), listing, 0), "queued");
-    assert.equal(settlePhase(settleOf(threads, "a", true), listing, 0), "queued");
-    const off = settleOf(threads, "a", false);
-    assert.equal(settlePhase(off, listing, 0), "masked");
-    assert.deepEqual(off.threadIds, ["a", "b"]);
+  it("draws a restore active until bb's unarchive returns and its list shows the root", () => {
+    const restoring = beginRestore("a", ["a"], 7);
+    const listedArchived = listThreads([archived("a")]);
+    assert.equal(drawSettles([archived("a")], [restoring])[0]!.isArchived, false);
+    assert.deepEqual(pruneSettles([restoring], listedArchived), [restoring]);
+    // Its unarchive is due once bb's list shows the archive it undoes.
+    assert.deepEqual(dueUnarchives([restoring], listThreads([thread("a")])), []);
+    assert.deepEqual(dueUnarchives([restoring], listedArchived), [restoring]);
+    assert.deepEqual(dueUnarchives([{ ...restoring, unarchiveSent: true }], listedArchived), []);
+    const restored = { ...restoring, restored: true };
+    assert.deepEqual(pruneSettles([restored], listedArchived), [restored]);
+    assert.deepEqual(pruneSettles([restored], listThreads([thread("a")])), []);
+  });
+
+  it("settles nothing for a thread that is not active", () => {
+    assert.equal(beginSettle([archived("a")], "a", 0), null);
+    assert.equal(beginSettle([], "a", 0), null);
   });
 });
