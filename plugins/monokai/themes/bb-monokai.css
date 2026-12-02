@@ -2244,13 +2244,13 @@
  * whether or not bb's header-row slot container sits between them: bb inserts
  * it late, once the first plugin registers a row, and its contributors' roots
  * are `display: contents`, so a container of hidden or empty rows is 0px and
- * its arrival moves nothing. A visible row, such as kitchen-sink's status bar
- * in a narrow window with a mouse, sits in flow under the header on an opaque
- * ground, above the window's clearance band, so the stream still starts at
- * its bottom edge and scrolls under it. The layout needs no script: a marker stamped after mount let the
- * window drop a row for a frame on every load (BBP-245). The bar fades from the
- * page ground, which also paints the safe-area strip above it, to clear across a
- * tail that ignores taps. The header's action group floats on a pill, and
+ * its arrival moves nothing. A visible row sits in flow under the header on an
+ * opaque ground, above the window's clearance band, so the stream still starts
+ * at its bottom edge and scrolls under it. The layout needs no script: a marker
+ * stamped after mount let the window drop a row for a frame on every load
+ * (BBP-245). The float applies under touch only, where bb hides the
+ * scrollbar. The bar fades from the page ground, which also paints the
+ * safe-area strip above it, to clear across a tail that ignores taps. The header's action group floats on a pill, and
  * while a thread is open (app/thread-marker.ts) so does bb's app-wide sidebar
  * toggle, drawn on the header (below); other pages keep bb's plain toggle.
  * Both pills sit on the bar's opaque band, so they take the 72% popover tint
@@ -2286,27 +2286,33 @@
     pointer-events: none;
   }
 
-  /* Under the header's fade (z-index 20), over the thread window. */
-  .dark [data-split-pane-id] > header + [data-thread-header-rows] {
-    position: relative;
-    z-index: 19;
-    background: var(--background);
-  }
+  /* Touch only, where bb hides the thread's scrollbar: with a mouse the float
+   * put the scrollbar's top 48px, and with it the thumb of a long thread at
+   * its top, under the header and any row. A mouse keeps bb's stacked layout,
+   * in which a late empty container moves nothing either. */
+  @media (hover: none) and (pointer: coarse) {
+    /* Under the header's fade (z-index 20), over the thread window. */
+    .dark [data-split-pane-id] > header + [data-thread-header-rows] {
+      position: relative;
+      z-index: 19;
+      background: var(--background);
+    }
 
-  .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows]) + [data-thread-window] {
-    margin-top: calc(-1 * var(--bb-app-chrome-row-height));
-  }
+    .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows]) + [data-thread-window] {
+      margin-top: calc(-1 * var(--bb-app-chrome-row-height));
+    }
 
-  .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows]) + [data-thread-window] .thread-scrollbar {
-    scroll-padding-top: calc(var(--bb-app-chrome-row-height) + 1rem);
-  }
+    .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows]) + [data-thread-window] .thread-scrollbar {
+      scroll-padding-top: calc(var(--bb-app-chrome-row-height) + 1rem);
+    }
 
-  /* The clearance goes on the page content, after bb's scroll floor, not on
-   * the floor's container: bb sizes the floor to that container's full height,
-   * so padding there pushed the floor past the end, added a row of scroll
-   * below the stream, and lifted the sticky composer at the very bottom. */
-  .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows]) + [data-thread-window] .thread-scrollbar > div > [aria-hidden="true"] + div {
-    margin-top: var(--bb-app-chrome-row-height);
+    /* The clearance goes on the page content, after bb's scroll floor, not on
+     * the floor's container: bb sizes the floor to that container's full height,
+     * so padding there pushed the floor past the end, added a row of scroll
+     * below the stream, and lifted the sticky composer at the very bottom. */
+    .dark [data-split-pane-id] > :is(header, header + [data-thread-header-rows]) + [data-thread-window] .thread-scrollbar > div > [aria-hidden="true"] + div {
+      margin-top: var(--bb-app-chrome-row-height);
+    }
   }
 
   /* A title too long for the row fades out over its last 20px, as the

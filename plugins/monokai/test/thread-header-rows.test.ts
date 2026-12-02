@@ -5,11 +5,18 @@ import { chromium, type Browser, type Page } from "playwright";
 const themeCss = await readFile(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");
 
 let browser: Browser;
+// Headless Chromium hides scrollbars by default; this one draws classic ones a mouse can drag.
+let scrollbarBrowser: Browser;
 beforeAll(async () => {
   browser = await chromium.launch();
+  scrollbarBrowser = await chromium.launch({
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+    args: ["--disable-features=OverlayScrollbar"],
+  });
 });
 afterAll(async () => {
   await browser?.close();
+  await scrollbarBrowser?.close();
 });
 
 // bb's compact thread pane: the header, then (once a plugin registers a header
@@ -17,7 +24,7 @@ afterAll(async () => {
 // root, then the thread window. Core's classes are restated as plain CSS.
 const PANE = `
   <html class="dark">
-    <head><style>
+    <head><meta name="viewport" content="width=device-width, initial-scale=1"><style>
       :root { --bb-app-chrome-row-height: 48px; --background: #111; }
       body { margin: 0; }
       [data-split-pane-id] { display: flex; flex-direction: column; height: 100vh; }
@@ -39,10 +46,26 @@ const PANE = `
     </body>
   </html>`;
 
-async function openPane(): Promise<Page> {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+// bb hides the thread's scrollbar under this query; the theme floats the thread only there.
+const TOUCH = "(hover: none) and (pointer: coarse)";
+
+type Pointer = "touch" | "mouse";
+
+async function openPane(
+  pointer: Pointer,
+  { owner = browser, width = 390, css = "" } = {},
+): Promise<Page> {
+  const context = await owner.newContext({
+    viewport: { width, height: 844 },
+    ...(pointer === "touch" ? { hasTouch: true, isMobile: true } : {}),
+  });
+  const page = await context.newPage();
+  page.on("close", () => void context.close());
   await page.setContent(PANE);
-  await page.addStyleTag({ content: themeCss });
+  await page.addStyleTag({ content: themeCss + css });
+  expect(await page.evaluate((query) => matchMedia(query).matches, TOUCH)).toBe(
+    pointer === "touch",
+  );
   // Count only shifts after the themed pane has painted: applying the theme moves the thread once.
   await page.evaluate(async () => {
     for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
@@ -90,8 +113,10 @@ const INVISIBLE = `
   <div data-bb-plugin-root data-bb-plugin="kitchen-sink"><span hidden></span></div>
   <div data-bb-plugin-root data-bb-plugin="monokai"><span hidden></span></div>`;
 
-test("a late header-row container of invisible rows moves nothing, with no script", async () => {
-  const page = await openPane();
+const VISIBLE = `${INVISIBLE}<div data-bb-plugin-root data-bb-plugin="captain"><div class="row"></div></div>`;
+
+test("on touch, a late header-row container of invisible rows moves nothing, with no script", async () => {
+  const page = await openPane("touch");
   try {
     const floating = {
       rowsHeight: null,
@@ -114,14 +139,10 @@ test("a late header-row container of invisible rows moves nothing, with no scrip
   }
 });
 
-test("a visible row sits under the header, takes taps, and the stream starts below it", async () => {
-  const page = await openPane();
+test("on touch, a visible row sits under the header, takes taps, and the stream starts below it", async () => {
+  const page = await openPane("touch");
   try {
-    const visible = await setRows(
-      page,
-      `${INVISIBLE}<div data-bb-plugin-root data-bb-plugin="captain"><div class="row"></div></div>`,
-    );
-    expect(visible).toMatchObject({
+    expect(await setRows(page, VISIBLE)).toMatchObject({
       rowsHeight: 32,
       rowTop: 48,
       rowHit: "row",
@@ -133,5 +154,59 @@ test("a visible row sits under the header, takes taps, and the stream starts bel
     });
   } finally {
     await page.close();
+  }
+});
+
+test("with a mouse, the thread stacks under the header and a late container still moves nothing", async () => {
+  const page = await openPane("mouse");
+  try {
+    const stacked = {
+      rowsHeight: null,
+      rowTop: null,
+      rowHit: null,
+      threadTop: 48,
+      transcriptTop: 48,
+      scrollPaddingTop: "auto",
+      shifts: 0,
+    };
+    expect(await setRows(page, null)).toEqual(stacked);
+    expect(await setRows(page, INVISIBLE)).toEqual({ ...stacked, rowsHeight: 0 });
+    expect(await setRows(page, VISIBLE)).toMatchObject({
+      rowsHeight: 32,
+      rowTop: 48,
+      rowHit: "row",
+      threadTop: 80,
+      transcriptTop: 80,
+    });
+  } finally {
+    await page.close();
+  }
+});
+
+test("with a mouse, the scrollbar thumb at the top of a long thread stays draggable", async () => {
+  for (const rows of [null, VISIBLE]) {
+    const page = await openPane("mouse", {
+      owner: scrollbarBrowser,
+      width: 600,
+      css: ".thread-scrollbar { scrollbar-width: thin; } #transcript { height: 50000px; }",
+    });
+    try {
+      await setRows(page, rows);
+      const scroller = page.locator(".thread-scrollbar");
+      const box = (await scroller.boundingBox())!;
+      // The thumb's top edge, at the scrollport's right edge with the thread scrolled to the top.
+      const x = box.x + box.width - 4;
+      const y = box.y + 18;
+      expect(
+        await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.className, [x, y]),
+      ).toBe("thread-scrollbar");
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 90, { steps: 12 });
+      await page.mouse.up();
+      expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(1000);
+    } finally {
+      await page.close();
+    }
   }
 });
