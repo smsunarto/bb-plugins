@@ -101,6 +101,24 @@ it("holds while loading then expires using the last observation without another 
   expect(held()).not.toContain("500px");
   expect(storedHeight("expiry", 720)).toBe(100);
 });
+it.each(["pointerdown", "keydown", "click"])(
+  "keeps no height once the reader has sent %s inside the block",
+  (type) => {
+    const key = `details-${type}`;
+    render(key);
+    resize(720, 165);
+    expect(storedHeight(key, 720)).toBe(165);
+    // Expanding a Details (a screen reader's activation is a click alone): the taller size is the reader's state, not the block's.
+    act(() =>
+      container.firstElementChild!.firstElementChild!.dispatchEvent(
+        new Event(type, { bubbles: true }),
+      ),
+    );
+    resize(720, 261);
+    act(() => vi.advanceTimersByTime(4000));
+    expect(storedHeight(key, 720)).toBe(165);
+  },
+);
 it("settles provisional content without needing another resize", () => {
   render("provisional", false, true);
   resize(720, 180);

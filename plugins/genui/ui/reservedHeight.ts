@@ -129,7 +129,10 @@ export function storedHeight(key: string, width: number | null = null): number |
  * and `minHeight` on that element's parent. The reservation ends once the
  * content reaches it, or after RESERVE_MS with nothing left loading. While
  * the block is `provisional` (BB hasn't said yet whether its choices stay),
- * no height is remembered, but the reservation still ends as usual.
+ * no height is remembered, but the reservation still ends as usual. Once
+ * the reader presses, clicks or types in `content`, it keeps no height for
+ * the rest of this mount: an expanded Details or an opened panel is the
+ * reader's state, not the size the block next opens at.
  */
 export function useReservedHeight(key: string, loading: boolean, provisional = false) {
   const [reservation, setReservation] = useState(() => ({ key, height: heights().get(key) }));
@@ -140,6 +143,8 @@ export function useReservedHeight(key: string, loading: boolean, provisional = f
   }, [key]);
   const reserved = useRef(reserve);
   const unsettled = useRef(loading || provisional);
+  // The block the reader last pressed or typed in, by key.
+  const touched = useRef<string | null>(null);
   // The latest values for the observer's callback, set before it can next run.
   useLayoutEffect(() => {
     reserved.current = reserve;
@@ -154,7 +159,7 @@ export function useReservedHeight(key: string, loading: boolean, provisional = f
       // A reservation from another width must not suppress the new measurement.
       const held = heights().get(key, width) === null ? null : reserved.current;
       if (held === null || height >= held - 1) setReserve(null);
-      if (!unsettled.current && (held === null || height >= held - 1)) rememberHeight(key, width, height);
+      if (!unsettled.current && touched.current !== key && (held === null || height >= held - 1)) rememberHeight(key, width, height);
     },
     [key, setReserve],
   );
@@ -172,7 +177,17 @@ export function useReservedHeight(key: string, loading: boolean, provisional = f
       settle(width, height);
     });
     observer.observe(node, { box: "border-box" });
-    return () => { disposed = true; observer.disconnect(); };
+    const touch = () => {
+      touched.current = key;
+    };
+    // A click alone too: a screen reader activates a control with a click and no pointer.
+    const touches = ["pointerdown", "keydown", "click"] as const;
+    for (const type of touches) node.addEventListener(type, touch, { capture: true });
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      for (const type of touches) node.removeEventListener(type, touch, { capture: true });
+    };
   }, [node, key, settle]);
 
   // Loading can finish without a resize; reuse the current node's last observation.
@@ -187,7 +202,7 @@ export function useReservedHeight(key: string, loading: boolean, provisional = f
     const timer = window.setTimeout(() => {
       const size = measured.current;
       setReserve(null);
-      if (!unsettled.current && size?.node === node && size.key === key && size.width > 0 && size.height > 0) {
+      if (!unsettled.current && touched.current !== key && size?.node === node && size.key === key && size.width > 0 && size.height > 0) {
         rememberHeight(key, size.width, size.height);
       }
     }, RESERVE_MS);
