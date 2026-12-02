@@ -13,6 +13,7 @@
 // first paint after it; the rest mount one per frame as they come near.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { compile } from "../core";
 import { COMPONENTS, type ComponentName } from "../core/catalog";
 import type { rpcContract } from "../server";
@@ -372,7 +373,12 @@ function Example({
       onPointerDownCapture={touch}
       onKeyDownCapture={touch}
     >
-      {shown ? <ExampleBody example={example} source={source} width={width} /> : null}
+      {shown ? (
+        <ExampleBody example={example} source={source} width={width} />
+      ) : ready ? null : (
+        // Its source is on the way: the example's own box, shimmering (the Frame's my-3 margins kept).
+        <Skeleton data-gallery-placeholder="" aria-hidden className="my-3 flex-1 rounded-xl" />
+      )}
     </div>
   );
 }

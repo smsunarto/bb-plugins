@@ -177,6 +177,14 @@ describe("before the listing lands", () => {
     );
     expect(entry("Metric-v03").style.height).toBe(`${200 + 4}px`);
     expect(container.textContent).not.toContain("Loading");
+    // Each box shimmers while its source is on the way, and only then.
+    expect(entry("Metric-v03").querySelector("[data-gallery-placeholder]")).not.toBeNull();
+  });
+
+  it("stops shimmering once the sources land, mounted or not", async () => {
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    await land();
+    expect(container.querySelector("[data-gallery-placeholder]")).toBeNull();
   });
 
   it("shows a variant's own header from its address", () => {
