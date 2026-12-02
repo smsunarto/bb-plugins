@@ -226,6 +226,39 @@
         "unicorn/no-useless-spread": "off",
         "eslint/no-unused-vars": "off"
       }
+    },
+    {
+      "files": [
+        "plugins/scott-workspace/src/shared/**",
+        "plugins/scott-workspace/src/renderer/**",
+        "plugins/scott-workspace/src/server/undo.ts"
+      ],
+      "rules": {
+        "oxc/no-map-spread": "off",
+        "complexity/complexity": "off",
+        "react/exhaustive-effect-dependencies": "off",
+        "react/memo-dependencies": "off",
+        "react/no-array-index-key": "off",
+        "promise/always-return": "off",
+        "eslint/no-unmodified-loop-condition": "off",
+        "typescript/no-confusing-non-null-assertion": "off"
+      }
+    },
+    {
+      "files": ["plugins/scott-workspace/src/renderer/**"],
+      "rules": {
+        "jsx-a11y/click-events-have-key-events": "off",
+        "jsx-a11y/no-static-element-interactions": "off",
+        "jsx-a11y/no-noninteractive-element-interactions": "off",
+        "jsx-a11y/interactive-supports-focus": "off",
+        "jsx-a11y/prefer-tag-over-role": "off",
+        "jsx-a11y/no-autofocus": "off",
+        "jsx-a11y/anchor-is-valid": "off",
+        "react/refs": "off",
+        "react/purity": "off",
+        "react/set-state-in-effect": "off",
+        "react-hooks/exhaustive-deps": "off"
+      }
     }
   ]
 }

@@ -1,0 +1,79 @@
+{
+  "name": "@smsunarto/bb-plugin-scott-workspace",
+  "version": "0.1.0",
+  "description": "A keyboard-first task list, board and task page, ported from yoji.",
+  "private": true,
+  "license": "Apache-2.0",
+  "author": "Scott Sunarto",
+  "homepage": "https://github.com/smsunarto/bb-plugins/tree/main/plugins/scott-workspace#readme",
+  "bugs": {
+    "url": "https://github.com/smsunarto/bb-plugins/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/smsunarto/bb-plugins.git",
+    "directory": "plugins/scott-workspace"
+  },
+  "keywords": [
+    "bb-plugin"
+  ],
+  "type": "module",
+  "files": [
+    "dist",
+    "src",
+    "assets",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.md",
+    "PORTING.md"
+  ],
+  "engines": {
+    "bb": ">=0.49.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.132"
+  },
+  "bb": {
+    "name": "Workspace",
+    "description": "A keyboard-first task list, board and task page, with quick add, sub-tasks, bulk edits and undo.",
+    "branding": {
+      "icon": "./assets/icon.svg",
+      "logo": {
+        "light": "./assets/logo.svg",
+        "dark": "./assets/logo-dark.svg"
+      },
+      "experimental_icons": {
+        "plugin": "./assets/icon.svg"
+      }
+    },
+    "server": "./src/server/server.ts",
+    "app": "./src/app.tsx"
+  },
+  "scripts": {
+    "dev": "bb plugin dev .",
+    "build": "bb plugin build .",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-scott-workspace.tsbuildinfo",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "12.11.1",
+    "jsdom": "^29.0.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "vitest": "^4.1.1"
+  },
+  "dependencies": {
+    "@tiptap/core": "3.32.0",
+    "@tiptap/extension-placeholder": "3.32.0",
+    "@tiptap/extension-task-item": "3.32.0",
+    "@tiptap/extension-task-list": "3.32.0",
+    "@tiptap/pm": "3.32.0",
+    "@tiptap/react": "3.32.0",
+    "@tiptap/starter-kit": "3.32.0",
+    "zod": "^4.3.6"
+  }
+}

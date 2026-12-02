@@ -78,6 +78,10 @@
     {
       "name": "captain",
       "source": "./plugins/captain"
+    },
+    {
+      "name": "scott-workspace",
+      "source": "./plugins/scott-workspace"
     }
   ]
 }

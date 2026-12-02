@@ -46,6 +46,8 @@ test("leaves focus and selection rings, theme utilities, and comments alone", ()
   ).toEqual([]);
   expect(rulesIn(tsx, `// issue #128 used border-border/60\nconst a = 1;`)).toEqual([]);
   expect(rulesIn("a.css", `/* #fff 0.5px */ .x { color: var(--foreground); }`)).toEqual([]);
+  expect(rulesIn("a.css", `.x { border: 1.5px solid; font-size: 12.5px; }`)).toEqual([]);
+  expect(rulesIn("a.css", `.x { border: .5px solid; }`)).toEqual(["hairline-literal"]);
   expect(rulesIn(tsx, `const url = "https://x.test/#abc";`)).toEqual([]);
 });
 
