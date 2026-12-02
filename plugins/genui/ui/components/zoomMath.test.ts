@@ -1,14 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
+  addSample,
   clampView,
   DOUBLE_TAP_ZOOM,
+  dragView,
   FIT_VIEW,
   fitScale,
   MAX_ZOOM,
+  NO_OVERSCROLL,
   panBy,
   pinchView,
+  placeDragged,
   placeImage,
+  project,
+  releaseVelocity,
+  rubberBand,
   toggleZoom,
+  unRubberBand,
+  viewAtPlacement,
   wheelZoomFactor,
   zoomAround,
   type Point,
@@ -119,5 +128,98 @@ describe("toggleZoom", () => {
     expect(view.zoom).toBe(DOUBLE_TAP_ZOOM);
     expect(imagePointAt(view, at).x).toBeCloseTo(imagePointAt(FIT_VIEW, at).x, 6);
     expect(toggleZoom(view, at, pane, image)).toEqual(FIT_VIEW);
+  });
+});
+
+describe("project", () => {
+  it("lands a flick where UIScrollView's deceleration would", () => {
+    expect(project(1000)).toBeCloseTo(499, 6);
+    expect(project(-500)).toBeCloseTo(-249.5, 6);
+    expect(project(0)).toBe(0);
+  });
+});
+
+describe("rubberBand", () => {
+  it("follows nearly 1:1 at first and less the further it goes, never reaching the dimension", () => {
+    expect(rubberBand(1, 400)).toBeCloseTo(0.55, 2);
+    expect(rubberBand(100, 400)).toBeLessThan(100 * 0.55);
+    expect(rubberBand(1e6, 400)).toBeLessThan(400);
+    expect(rubberBand(-100, 400)).toBeCloseTo(-rubberBand(100, 400), 9);
+  });
+
+  it("is undone by unRubberBand, so a grab mid-bounce resumes the same drag", () => {
+    for (const raw of [-300, -20, 0, 15, 250]) expect(unRubberBand(rubberBand(raw, 400), 400)).toBeCloseTo(raw, 6);
+  });
+});
+
+describe("releaseVelocity", () => {
+  it("reads the last 100 ms of samples, so one jittery event doesn't decide it", () => {
+    let samples = [{ x: 0, y: 0, t: 0 }];
+    for (let t = 16; t <= 160; t += 16) samples = addSample(samples, { x: t * 2, y: -t, t });
+    expect(samples.every((sample) => 160 - sample.t <= 100)).toBe(true);
+    const velocity = releaseVelocity(samples, 165);
+    expect(velocity.x).toBeCloseTo(2000, 6);
+    expect(velocity.y).toBeCloseTo(-1000, 6);
+  });
+
+  it("is zero after the finger paused before lifting", () => {
+    const samples = [
+      { x: 0, y: 0, t: 0 },
+      { x: 40, y: 0, t: 16 },
+    ];
+    expect(releaseVelocity(samples, 400)).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe("dragView", () => {
+  const zoomed: View = { zoom: 2, cx: 0.5, cy: 0.5 };
+
+  it("pans freely inside the edges", () => {
+    const moved = dragView(zoomed, NO_OVERSCROLL, -30, 10, pane, image);
+    expect(moved.view).toEqual(panBy(zoomed, -30, 10, pane, image));
+    expect(moved.over.x).toBeCloseTo(0, 9);
+    expect(moved.over.y).toBeCloseTo(0, 9);
+  });
+
+  it("puts the drag the edge stops into the overscroll, drawn with resistance", () => {
+    // Zoomed 2× the image is 800 px wide in a 400 px pane: 200 px to the left edge.
+    const moved = dragView(zoomed, NO_OVERSCROLL, 260, 0, pane, image);
+    expect(placeImage(moved.view, pane, image).x).toBeCloseTo(0, 6);
+    expect(moved.over.x).toBeCloseTo(60, 6);
+    const drawn = placeDragged(moved.view, moved.over, pane, image);
+    expect(drawn.x).toBeGreaterThan(0);
+    expect(drawn.x).toBeLessThan(60);
+  });
+
+  it("leaves no overscroll from the clamp's rounding inside the edges", () => {
+    const phone = { width: 390, height: 700 };
+    const wide = { width: 1200, height: 800 };
+    let moved = { view: { zoom: 2.5, cx: 0.5, cy: 0.5 } as View, over: NO_OVERSCROLL };
+    for (let step = 0; step < 5; step++) moved = dragView(moved.view, moved.over, 20, 0, phone, wide);
+    expect(moved.over).toEqual({ x: 0, y: 0 });
+    expect(placeImage(moved.view, phone, wide).x).toBeCloseTo(-192.5, 6);
+  });
+
+  it("pays the overscroll off first when the drag comes back", () => {
+    const pulled = dragView(zoomed, NO_OVERSCROLL, 260, 0, pane, image);
+    const back = dragView(pulled.view, pulled.over, -40, 0, pane, image);
+    expect(back.over.x).toBeCloseTo(20, 6);
+    expect(back.view).toEqual(pulled.view);
+    const past = dragView(back.view, back.over, -50, 0, pane, image);
+    expect(past.over.x).toBeCloseTo(0, 6);
+    expect(placeImage(past.view, pane, image).x).toBeCloseTo(-30, 6);
+  });
+});
+
+describe("viewAtPlacement", () => {
+  it("recovers the view and raw overscroll of a position past the edges", () => {
+    const zoomed: View = { zoom: 2, cx: 0.5, cy: 0.5 };
+    const pulled = dragView(zoomed, NO_OVERSCROLL, 260, -30, pane, image);
+    const placed = placeImage(pulled.view, pane, image);
+    const at = viewAtPlacement(2, placed.x + pulled.over.x, placed.y + pulled.over.y, pane, image);
+    expect(at.view.cx).toBeCloseTo(pulled.view.cx, 6);
+    expect(at.view.cy).toBeCloseTo(pulled.view.cy, 6);
+    expect(at.over.x).toBeCloseTo(pulled.over.x, 6);
+    expect(at.over.y).toBeCloseTo(pulled.over.y, 6);
   });
 });

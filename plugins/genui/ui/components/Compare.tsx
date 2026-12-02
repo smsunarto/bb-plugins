@@ -538,9 +538,9 @@ function Stage(props: StageProps) {
   // Full screen, the two pictures one after the other (arrows or a swipe step between them).
   const { open, viewer } = useViewer(
     [
-      { decoded: referenceImage, caption: referenceLabel },
-      { decoded: candidateImage, caption: candidate.label },
-    ].flatMap(({ decoded, caption }) => (decoded.status === "ready" ? [{ url: decoded.url, alt: caption, caption }] : [])),
+      { id: "reference", decoded: referenceImage, caption: referenceLabel },
+      { id: "candidate", decoded: candidateImage, caption: candidate.label },
+    ].flatMap(({ id, decoded, caption }) => (decoded.status === "ready" ? [{ id, url: decoded.url, alt: caption, caption }] : [])),
   );
 
   // Live values for the native wheel listener and the gestures.
