@@ -30,8 +30,8 @@
  *   bare-`span` selectors.
  *
  * Depends on BB's prompt-stack DOM: `[data-promptbox-shell] > div:first-child`
- * holding top-level `<section>` cards directly, inside `[data-bb-plugin-root]`,
- * or inside workflow/peek wrapper `<div>`s, with collapsible disclosure bodies
+ * holding top-level `<section>` cards directly, inside a named plugin mount
+ * (`[data-bb-plugin]`), or inside workflow/peek wrapper `<div>`s, with collapsible disclosure bodies
  * rendered as `section[aria-hidden="true|false"]`.
  */
 import { BANNER_HOVER } from "@bb-plugins/ui/banner-hover";
@@ -373,8 +373,11 @@ function collectCoreCardMarks(card: Element, marks: CardMarkSets): void {
   }
 }
 
+/** bb's plugin slot mounts carry `data-bb-plugin="<id>"` (bb 0.49+). Read that name, not the
+ *  root marker: bb's build counts every `data-bb-plugin-root` literal in app.js without a
+ *  nearby `data-bb-plugin` as an unnamed root and serves the slower legacy style scope. */
 function isPluginCard(card: Element): boolean {
-  return card.parentElement?.hasAttribute("data-bb-plugin-root") === true;
+  return card.parentElement?.hasAttribute("data-bb-plugin") === true;
 }
 
 /** Collects top-level banner card `<section>` elements inside a prompt stack without
