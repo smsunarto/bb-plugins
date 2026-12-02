@@ -1,10 +1,13 @@
 import { surface } from "@bb-plugins/ui/surface";
-import { experimental_useAppPanel as useAppPanel } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_useAppPanel as useAppPanel,
+  experimental_usePluginId as usePluginId,
+} from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, type ReactNode, type RefCallback } from "react";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
-import { TAP } from "./banner-tokens.ts";
-import { useStoredThreadState } from "./collapsed-storage.ts";
+import { GROUP_TEXT_ACTION_PRESS, TAP } from "./banner-tokens.ts";
+import { readStoredJson, useStoredThreadState } from "./collapsed-storage.ts";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -117,6 +120,18 @@ export type InProgressBannerState = {
   onToggleOpen: () => void;
 };
 
+const IN_PROGRESS_STORAGE_SCOPE = "banner-in-progress";
+
+/** Read-only snapshot of persisted `{ open, lastCount }` for pre-confirmation placeholders. */
+export function useInProgressStoredSnapshot(threadId: string): InProgressStorage {
+  const pluginId = usePluginId();
+  return readStoredJson(
+    `${pluginId}:${IN_PROGRESS_STORAGE_SCOPE}:${threadId}`,
+    parseInProgressStorage,
+    DEFAULT_IN_PROGRESS_STORAGE,
+  );
+}
+
 /**
  * Single owner of per-Captain `{ open, lastCount }` banner storage. Only `Banner`
  * calls this hook and passes the state down; children never read or write storage,
@@ -127,7 +142,7 @@ export function useInProgressBannerState(
   activeCount: number | null,
 ): InProgressBannerState {
   const [stored, setStored] = useStoredThreadState(
-    "banner-in-progress",
+    IN_PROGRESS_STORAGE_SCOPE,
     captainId,
     parseInProgressStorage,
     DEFAULT_IN_PROGRESS_STORAGE,
@@ -175,23 +190,31 @@ export function InProgressLoadingRow({
   id,
   open,
   lastCount,
+  showOverview = true,
 }: {
   id: string;
   open: boolean;
   lastCount: number;
+  showOverview?: boolean;
 }) {
   const rows = open ? Math.min(lastCount, MAX_LOADING_ROWS) : 0;
   return (
     <div aria-busy="true" data-testid="captain-tasks-loading" className="flex min-w-0 flex-col">
-      <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5">
+      <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:min-h-11 pointer-coarse:py-0 max-sm:px-2.5">
         <Icon name={DEFAULT_ICON_GLYPH} aria-hidden className="size-3.5 shrink-0 text-foreground" />
         <span id={id} className="sr-only">
           Loading active tasks
         </span>
         <span aria-hidden className="flex min-w-0 flex-1 items-center">
-          <span className="h-3 w-24 animate-pulse rounded bg-muted" />
+          <span className="h-3 w-24 animate-pulse rounded bg-muted motion-reduce:animate-none" />
         </span>
-        <OverviewButton className="-mr-1.5" />
+        {showOverview ? (
+          <OverviewButton className="-mr-1.5" />
+        ) : (
+          <span aria-hidden className="flex h-5 items-center pointer-coarse:min-h-11">
+            <span className="h-3.5 w-14 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+          </span>
+        )}
       </div>
       {rows > 0 ? (
         <ul
@@ -211,12 +234,12 @@ export function InProgressLoadingRow({
                 index > 0 && surface.divider,
               )}
             >
-              <span className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted" />
+              <span className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted motion-reduce:animate-none" />
               <span className="flex min-w-0 flex-1 flex-col-reverse gap-0.5 sm:flex-row sm:items-center sm:gap-1.5">
-                <span className="h-3.5 w-12 shrink-0 animate-pulse rounded bg-muted" />
-                <span className="h-4 w-3/5 animate-pulse rounded bg-muted" />
+                <span className="h-3.5 w-12 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+                <span className="h-4 w-3/5 animate-pulse rounded bg-muted motion-reduce:animate-none" />
               </span>
-              <span className="h-3.5 w-20 shrink-0 animate-pulse rounded bg-muted" />
+              <span className="h-3.5 w-20 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none" />
             </li>
           ))}
         </ul>
@@ -426,7 +449,8 @@ export function InProgressToggle({
       <span
         className={cn(
           !view.expandedInline && surface.bannerHover,
-          "inline-flex h-5 items-center gap-1 rounded px-1.5 transition-colors group-hover:text-foreground group-focus-visible:ring-1 group-focus-visible:ring-ring pointer-coarse:h-6 pointer-coarse:rounded-md pointer-coarse:px-2",
+          GROUP_TEXT_ACTION_PRESS,
+          "inline-flex h-5 items-center gap-1 rounded px-1.5 group-hover:text-foreground group-focus-visible:ring-1 group-focus-visible:ring-ring pointer-coarse:h-6 pointer-coarse:rounded-md pointer-coarse:px-2",
           view.expandedInline && "bg-(--surface-selected) text-foreground",
           view.alertOnly && view.cueTone,
         )}

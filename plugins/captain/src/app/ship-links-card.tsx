@@ -23,7 +23,7 @@ import {
   type ShipSourceControlLink,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { TAP } from "./banner-tokens.ts";
+import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 
@@ -78,7 +78,8 @@ function SourceControlLinkItem({
       className={cn(
         TAP,
         surface.bannerHover,
-        "-ml-1.5 flex min-w-0 items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground no-underline transition-colors focus-visible:outline-1 max-sm:-ml-1 max-sm:flex-1 max-sm:py-2",
+        TEXT_ACTION_PRESS,
+        "-ml-1.5 flex min-w-0 items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground no-underline focus-visible:outline-1 max-sm:-ml-1 max-sm:flex-1 max-sm:py-2",
       )}
     >
       <Icon
@@ -147,8 +148,9 @@ export function ReviewLinkItem({
         className={cn(
           TAP,
           surface.bannerHover,
+          TEXT_ACTION_PRESS,
           edgeClass,
-          "inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline transition-colors hover:text-foreground focus-visible:outline-1 max-sm:py-2",
+          "inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1 max-sm:py-2",
         )}
       >
         <Icon name="MessageSquare" aria-hidden className="size-3.5 shrink-0" />
@@ -166,8 +168,9 @@ export function ReviewLinkItem({
       className={cn(
         TAP,
         surface.bannerHover,
+        TEXT_ACTION_PRESS,
         edgeClass,
-        "inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline transition-colors hover:text-foreground focus-visible:outline-1 max-sm:py-2",
+        "inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1 max-sm:py-2",
       )}
     >
       <Icon name="FileText" aria-hidden className="size-3.5 shrink-0" />

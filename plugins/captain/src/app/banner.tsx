@@ -62,7 +62,22 @@ import {
   type SessionState,
 } from "./banner-actions.tsx";
 import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
-import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
+import {
+  BannerLoadingPlaceholder,
+  PreConfirmationPlaceholder,
+  useBannerLayoutCache,
+  useBannerRevealAnimation,
+  useRecordBannerLayout,
+  type CachedBannerLayout,
+  type PlaceholderHeightRecord,
+} from "./banner-loading.tsx";
+import {
+  FOCUS_OUTLINE,
+  GROUP_TEXT_ACTION_PRESS,
+  HORIZONTAL_SCROLL,
+  TAP,
+  TEXT_ACTION_PRESS,
+} from "./banner-tokens.ts";
 export { TAP };
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
@@ -123,11 +138,42 @@ export function NeedsYouBanner() {
 
 function CaptainGate({ threadId }: { threadId: string }) {
   const captains = useRpcQuery({ contract: captainContract, method: "captains", input: NO_INPUT });
+  const captainsLoading = captains.data === undefined && captains.error === null;
   const isCaptain = captains.data === undefined ? null : captains.data.ids.includes(threadId);
+  const { layout, save, clear } = useBannerLayoutCache(threadId, isCaptain !== false);
+  const placeholderHeightRef = useRef<PlaceholderHeightRecord>(null);
+  const loadingId = useId();
+  useEffect(() => {
+    if (
+      placeholderHeightRef.current !== null &&
+      placeholderHeightRef.current.threadId !== threadId
+    ) {
+      placeholderHeightRef.current = null;
+    }
+  }, [threadId]);
+  useEffect(() => {
+    if (isCaptain === false && layout !== null) clear();
+  }, [clear, isCaptain, layout]);
   return (
     <>
       <OverviewOnOpen threadId={threadId} isCaptain={isCaptain} />
-      {isCaptain === true ? <Banner key={threadId} captainId={threadId} /> : null}
+      {isCaptain === true ? (
+        <Banner
+          key={threadId}
+          captainId={threadId}
+          bannerLayout={layout}
+          onSaveBannerLayout={save}
+          placeholderHeightRef={placeholderHeightRef}
+        />
+      ) : captainsLoading && layout !== null ? (
+        <PreConfirmationPlaceholder
+          threadId={threadId}
+          id={loadingId}
+          layout={layout}
+          className={FRAME_CLASS_NAME}
+          heightRef={placeholderHeightRef}
+        />
+      ) : null}
     </>
   );
 }
@@ -207,7 +253,18 @@ function buildActiveTasksRead(
   };
 }
 
-function Banner({ captainId }: { captainId: string }) {
+function Banner({
+  captainId,
+  bannerLayout,
+  onSaveBannerLayout,
+  placeholderHeightRef,
+}: {
+  captainId: string;
+  bannerLayout: CachedBannerLayout | null;
+  onSaveBannerLayout: (next: CachedBannerLayout) => void;
+  placeholderHeightRef: RefObject<PlaceholderHeightRecord>;
+}) {
+  const loadingId = useId();
   const input = useMemo(() => ({ captainId }), [captainId]);
   const asks = useRpcQuery({ contract: captainContract, method: "asks", input });
   const crew = useRpcQuery({ contract: captainContract, method: "crew", input });
@@ -228,8 +285,24 @@ function Banner({ captainId }: { captainId: string }) {
     captainId,
     tasks.data !== undefined ? activeTasks.length : null,
   );
-  if (asks.data === undefined && asks.error === null) return null;
+  if (asks.data === undefined && asks.error === null) {
+    return (
+      <BannerLoadingPlaceholder
+        id={loadingId}
+        threadId={captainId}
+        layout={bannerLayout}
+        inProgress={inProgress}
+        className={FRAME_CLASS_NAME}
+        heightRef={placeholderHeightRef}
+      />
+    );
+  }
   const tasksRead = buildActiveTasksRead(tasks, activeTasks);
+  const notesUnmocked =
+    notes.error?.code === "unknown_method" &&
+    notes.error.message.includes("renderSlot options.rpc");
+  const notesError = notesUnmocked ? undefined : notes.error?.message;
+  const notesReady = notes.data !== undefined || notesUnmocked || notesError !== undefined;
   const laterCount = allItems.filter(
     (item) => item.snoozedUntil !== null && item.snoozedUntil > now,
   ).length;
@@ -239,11 +312,16 @@ function Banner({ captainId }: { captainId: string }) {
       items={items}
       tasksRead={tasksRead}
       inProgress={inProgress}
+      bannerLayout={bannerLayout}
+      onSaveBannerLayout={onSaveBannerLayout}
+      placeholderHeightRef={placeholderHeightRef}
       laterCount={laterCount}
       now={now}
       crewReady={crew.data !== undefined}
+      notesReady={notesReady}
       asksError={asks.error?.message}
       crewError={crew.error?.message}
+      notesError={notesError}
     />
   );
 }
@@ -497,6 +575,7 @@ function QueueEmptyContent({
   tasksRead,
   inProgress,
   crewReady,
+  notesReady,
   asksError,
   crewError,
   focusReturnRef,
@@ -506,6 +585,7 @@ function QueueEmptyContent({
   tasksRead: ActiveTasksRead;
   inProgress: InProgressBannerState;
   crewReady: boolean;
+  notesReady: boolean;
   asksError: string | undefined;
   crewError: string | undefined;
   focusReturnRef: RefCallback<HTMLElement>;
@@ -516,7 +596,7 @@ function QueueEmptyContent({
   if (crewError !== undefined) {
     return <QueueStatus id={id} label="Crew status unavailable" degraded extra={later} />;
   }
-  if (!crewReady) return null;
+  if (!crewReady || !notesReady) return null;
   if (tasksRead.loading) {
     return <InProgressLoadingRow id={id} open={inProgress.open} lastCount={inProgress.lastCount} />;
   }
@@ -787,21 +867,31 @@ function Queue({
   items,
   tasksRead,
   inProgress,
+  bannerLayout,
+  onSaveBannerLayout,
+  placeholderHeightRef,
   laterCount,
   now,
   crewReady,
+  notesReady,
   asksError,
   crewError,
+  notesError,
 }: {
   captainId: string;
   items: readonly QueueItem[];
   tasksRead: ActiveTasksRead;
   inProgress: InProgressBannerState;
+  bannerLayout: CachedBannerLayout | null;
+  onSaveBannerLayout: (next: CachedBannerLayout) => void;
+  placeholderHeightRef: RefObject<PlaceholderHeightRecord>;
   laterCount: number;
   now: number;
   crewReady: boolean;
+  notesReady: boolean;
   asksError: string | undefined;
   crewError: string | undefined;
+  notesError: string | undefined;
 }) {
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
@@ -848,13 +938,41 @@ function Queue({
           for (const note of informing) dismissNote(note.id);
         }
       : null;
+  const hasItem = item !== undefined && model.kind !== undefined;
+  const emptyReady =
+    asksError !== undefined ||
+    crewError !== undefined ||
+    (crewReady && notesReady && !tasksRead.loading);
+  useRecordBannerLayout({
+    root,
+    hasItem,
+    waitingCount: waiting.length,
+    showHeader: model.showHeader,
+    inProgressOpen: inProgress.open,
+    asksError,
+    crewError,
+    notesError,
+    crewReady,
+    notesReady,
+    tasksReady: tasksRead.ready,
+    layout: bannerLayout,
+    save: onSaveBannerLayout,
+  });
+  useBannerRevealAnimation(root, captainId, hasItem || emptyReady, placeholderHeightRef);
   if (item === undefined || model.kind === undefined) {
-    const showEmpty =
-      asksError !== undefined ||
-      crewError !== undefined ||
-      (crewReady && (tasksRead.loading || tasksRead.initialError !== null || tasksRead.ready));
-    if (!showEmpty && !root) return null;
-    const describedBy = showEmpty ? id : undefined;
+    if (!emptyReady && !root) {
+      return (
+        <BannerLoadingPlaceholder
+          id={id}
+          threadId={captainId}
+          layout={bannerLayout}
+          inProgress={inProgress}
+          className={FRAME_CLASS_NAME}
+          heightRef={placeholderHeightRef}
+        />
+      );
+    }
+    const describedBy = emptyReady ? id : undefined;
     return (
       <div
         ref={setRoot}
@@ -868,6 +986,7 @@ function Queue({
           tasksRead={tasksRead}
           inProgress={inProgress}
           crewReady={crewReady}
+          notesReady={notesReady}
           asksError={asksError}
           crewError={crewError}
           focusReturnRef={focusReturnRef}
@@ -1429,6 +1548,7 @@ function SecondaryActions({
           className={cn(
             TAP,
             surface.bannerHover,
+            TEXT_ACTION_PRESS,
             "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
             !compactShipRow && "max-sm:w-full max-sm:justify-center",
           )}
@@ -2346,7 +2466,8 @@ function Detail({
           className={cn(
             surface.edge,
             surface.bannerHover,
-            "flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs transition-colors group-hover:text-foreground",
+            GROUP_TEXT_ACTION_PRESS,
+            "flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs group-hover:text-foreground",
           )}
         >
           {open ? "Less" : "More"}

@@ -59,7 +59,10 @@ export function CrewModelsSettings() {
       <div className="flex flex-col gap-3" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
         {ladders.error === null ? (
           [0, 1, 2].map((index) => (
-            <div key={index} className="h-24 animate-pulse rounded-md bg-muted" />
+            <div
+              key={index}
+              className="h-24 animate-pulse rounded-md bg-muted motion-reduce:animate-none"
+            />
           ))
         ) : (
           <Alert variant="destructive" role="none">

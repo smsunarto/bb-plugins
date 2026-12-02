@@ -40,7 +40,7 @@ export function CaptainIconSettings() {
     return (
       <div className="flex flex-col gap-2" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
         {list.error === null ? (
-          <div className="h-12 animate-pulse rounded-md bg-muted" />
+          <div className="h-12 animate-pulse rounded-md bg-muted motion-reduce:animate-none" />
         ) : (
           <div className="flex flex-wrap items-center gap-2">
             <Alert variant="destructive" role="none" className="w-auto min-w-0 flex-1 basis-48">

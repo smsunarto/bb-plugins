@@ -639,10 +639,12 @@ function DesktopWorkListSkeleton({
                 key={`c-${index}`}
                 className="flex min-w-0 items-baseline gap-2 text-xs leading-snug"
               >
-                <span className="w-12 shrink-0 animate-pulse rounded bg-muted font-mono text-2xs">
+                <span className="w-12 shrink-0 animate-pulse rounded bg-muted font-mono text-2xs motion-reduce:animate-none">
                   &nbsp;
                 </span>
-                <span className="min-w-0 flex-1 animate-pulse rounded bg-muted">&nbsp;</span>
+                <span className="min-w-0 flex-1 animate-pulse rounded bg-muted motion-reduce:animate-none">
+                  &nbsp;
+                </span>
               </li>
             ))}
           </ul>
@@ -663,11 +665,13 @@ function DesktopWorkListSkeleton({
             {Array.from({ length: fileRows }, (_, index) => (
               <li key={`f-${index}`} className={cn("min-w-0", index > 0 && surface.divider)}>
                 <div className="flex min-w-0 items-center gap-2 px-2.5 py-1 text-xs">
-                  <span className="w-3 shrink-0 animate-pulse rounded bg-muted text-2xs">
+                  <span className="w-3 shrink-0 animate-pulse rounded bg-muted text-2xs motion-reduce:animate-none">
                     &nbsp;
                   </span>
-                  <span className="min-w-0 flex-1 animate-pulse rounded bg-muted">&nbsp;</span>
-                  <span className="w-12 shrink-0 animate-pulse rounded bg-muted text-2xs">
+                  <span className="min-w-0 flex-1 animate-pulse rounded bg-muted motion-reduce:animate-none">
+                    &nbsp;
+                  </span>
+                  <span className="w-12 shrink-0 animate-pulse rounded bg-muted text-2xs motion-reduce:animate-none">
                     &nbsp;
                   </span>
                 </div>
@@ -1196,9 +1200,9 @@ function ShipSkeleton({ head, verdict }: { head: string | null; verdict: ShipSum
         {head !== null ? (
           <span className="font-mono text-2xs text-muted-foreground">{shortSha(head)}</span>
         ) : null}
-        <span className="h-4 w-28 animate-pulse rounded bg-muted" />
+        <span className="h-4 w-28 animate-pulse rounded bg-muted motion-reduce:animate-none" />
       </div>
-      <div className="h-12 w-full animate-pulse rounded-md bg-muted/60" />
+      <div className="h-12 w-full animate-pulse rounded-md bg-muted/60 motion-reduce:animate-none" />
     </div>
   );
 }
@@ -1510,8 +1514,8 @@ function DiffCommitsList({
     }
     return (
       <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading commits">
-        <div className="h-5 w-48 animate-pulse rounded bg-muted" />
-        <div className="h-5 w-72 animate-pulse rounded bg-muted" />
+        <div className="h-5 w-48 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+        <div className="h-5 w-72 animate-pulse rounded bg-muted motion-reduce:animate-none" />
       </div>
     );
   }
@@ -1583,8 +1587,8 @@ function DiffDialogBody({
   if (diff.data === undefined) {
     return (
       <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading diff">
-        <div className="h-6 w-64 animate-pulse rounded bg-muted" />
-        <div className="h-48 w-full animate-pulse rounded-md bg-muted" />
+        <div className="h-6 w-64 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+        <div className="h-48 w-full animate-pulse rounded-md bg-muted motion-reduce:animate-none" />
       </div>
     );
   }
