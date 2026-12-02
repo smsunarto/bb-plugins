@@ -8,13 +8,19 @@ The parent resumes this same thread on Astra high for fixes and retests.
 Use the supplied `remote_test.py` helper for repeated mechanics. Its `--help`
 lists arguments. Preserve the run ID across capacity reservations and reports.
 
-1. Run `capacity` and inspect `bb thread list --include-hidden --json` for other
-   work, including other accounts on this physical machine. Compare load, available
-   memory, disk space, and reservations with the proposed workload. A full queue
-   or a resource conflict means wait. Report the selected machine as overloaded
-   only after three capacity samples at least ten seconds apart show insufficient
-   capacity. Coordinate shared resources with active work under other accounts;
-   per-account reservations alone cannot protect cross-account workloads.
+1. Run `capacity`, then list other work on this physical machine with
+   `bb thread list --machine <id> --include-hidden --json`: once for the
+   assignment's Machine ID, and once for each other machine ID you know runs on
+   the same physical machine, such as another account's. Each call stops at 200
+   threads; when one returns 200, repeat it with `--offset 200`, `--offset 400`,
+   and so on until a page is shorter. If you cannot tell which machine IDs share
+   this physical machine, page the list without `--machine` instead.
+   Compare load, available memory, disk space, and reservations with the
+   proposed workload. A full queue or a resource conflict means wait. Report
+   the selected machine as overloaded only after three capacity samples at
+   least ten seconds apart show insufficient capacity. Coordinate shared
+   resources with active work under other accounts; per-account reservations
+   alone cannot protect cross-account workloads.
    Auth failures require 1Password credentials or a question to the user through
    the parent before another machine is considered. Never print credentials.
 2. Reserve `--resource machine-setup` with `claim` before changing shared tools,
