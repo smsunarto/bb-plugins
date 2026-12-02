@@ -145,6 +145,13 @@ const subscribe = (l: () => void) => {
 /** The draft for a field, if one is waiting for the server. */
 export const draftOf = (id: string, field: Field): Draft | undefined => drafts.get(key(id, field));
 
+/**
+ * What a field shows outside its own editor (a list row, a rename editor opening): this tab's text while its save
+ * waits or failed. Not a draft waiting for Keep mine or Use theirs, which may be another tab's and isn't the task's.
+ */
+export const pendingText = (d: Draft | undefined): string | undefined =>
+  d && !d.conflict ? d.notes : undefined;
+
 /** The draft for a field, or what `pick` takes from it, redrawing only when that changes. */
 export function useDraft(id: string, field: Field): Draft | undefined;
 export function useDraft<T>(id: string, field: Field, pick: (d: Draft | undefined) => T): T;

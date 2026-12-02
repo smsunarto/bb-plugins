@@ -53,7 +53,7 @@ import {
   undo as undoData,
   undoable,
 } from "./data";
-import { retryField, save as saveText } from "./saver";
+import { draftOf, pendingText, retryField, save as saveText } from "./saver";
 import type { BatchOp } from "../../shared/sync";
 import {
   extend,
@@ -1286,17 +1286,19 @@ export function renameTitle(id: string, title: string, shown: string): void {
 
 /** A small modal with the whole title to edit; Enter saves, Esc leaves it as it was. */
 export function renameTask(t: Task): void {
+  // Opens on what the row shows: this tab's unsaved title, if any, so the rename builds on it.
+  const shown = pendingText(draftOf(t._id, "title")) ?? t.title;
   openMenu({
     ctx: <Id t={t} />,
     placeholder: tr("tasks.taskTitle"),
-    text: { initial: t.title },
+    text: { initial: shown },
     items: (q) =>
-      q && q !== t.title
+      q && q !== shown
         ? [
             {
               label: tr("tasks.rename"),
               keys: ["↵"],
-              run: () => renameTitle(t._id, q, t.title),
+              run: () => renameTitle(t._id, q, shown),
             },
           ]
         : [],

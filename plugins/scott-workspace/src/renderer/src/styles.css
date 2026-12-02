@@ -345,6 +345,12 @@
     color: var(--text);
   }
 }
+/* A row's failed title save (RowTitle): Retry in the save-state red, after .btn so it wins. */
+[data-bb-plugin="scott-workspace"] .ti-retry {
+  margin-left: calc(var(--spacing) * 2);
+  background: none;
+  color: var(--red);
+}
 [data-bb-plugin="scott-workspace"] .btn.icon {
   width: 28px;
   padding: 0;
@@ -2860,7 +2866,8 @@
     margin-left: auto;
   }
   [data-bb-plugin="scott-workspace"] .bulk button,
-  [data-bb-plugin="scott-workspace"] .save-state .btn {
+  [data-bb-plugin="scott-workspace"] .save-state .btn,
+  [data-bb-plugin="scott-workspace"] .ti-retry {
     min-height: 44px;
     min-width: 44px;
     justify-content: center;

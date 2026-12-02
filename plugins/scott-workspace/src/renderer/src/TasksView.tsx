@@ -68,7 +68,7 @@ import {
   toggledSubtask,
   type Group,
 } from "../../shared/tasksModel";
-import { useDraft } from "./saver";
+import { draftOf, pendingText, retryField, useDraft } from "./saver";
 import { TitleText } from "./TitleText";
 import "./subtasks.css";
 import { keyCap, keyText } from "./platform";
@@ -179,19 +179,44 @@ export function SubCount({
 }
 
 /**
- * A row's or card's title: what was typed while its save waits or failed (an offline rename keeps showing, with the
- * failure's Retry in a toast), else the task's.
+ * A row's or card's title: what this tab typed while its save waits or failed (an offline rename keeps showing), else
+ * the task's. A failed save says so with Retry here, since the rename editor that sent it has closed.
  */
 export function RowTitle({ t: task }: { t: Task }) {
-  const typed = useDraft(task._id, "title", (d) => d?.notes);
-  return <TitleText title={typed ?? task.title} links />;
+  const t = useT();
+  const typed = useDraft(task._id, "title", pendingText);
+  const failed = useDraft(task._id, "title", (d) =>
+    pendingText(d) === undefined ? undefined : d?.failed,
+  );
+  return (
+    <>
+      <TitleText title={typed ?? task.title} links />
+      {failed !== undefined ? (
+        <button
+          type="button"
+          className="btn ti-retry"
+          title={t("tasks.save.failed", { what: t("tasks.save.title"), error: failed })}
+          aria-label={`${t("tasks.save.failed", { what: t("tasks.save.title"), error: failed })} ${t("tasks.save.retry")}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            retryField(task._id, "title");
+          }}
+        >
+          {t("tasks.save.retry")}
+        </button>
+      ) : null}
+    </>
+  );
 }
 
 export function TitleEdit({ t: task }: { t: Task }) {
   const t = useT();
-  const [v, setV] = useState(task.title);
+  // Opens on what the row shows: this tab's unsaved title, if any, so typing builds on it (saver.ts edit).
+  const [initial] = useState(() => pendingText(draftOf(task._id, "title")) ?? task.title);
+  const [v, setV] = useState(initial);
   // The title as the field opened with it: the save may replace only that (saver.ts).
-  const shown = useRef(task.title);
+  const shown = useRef(initial);
   const done = useRef(false);
   const finish = (save: boolean) => {
     if (done.current) return;
