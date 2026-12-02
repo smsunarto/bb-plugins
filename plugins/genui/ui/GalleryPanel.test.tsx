@@ -222,6 +222,20 @@ describe("the listing", () => {
     expect(entryReads).toBe(8);
   });
 
+  it("keeps the examples drawn while a reload lists them again", async () => {
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    await land();
+    const reload = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Reload the examples"]',
+    )!;
+    act(() => reload.click());
+    expect(listCalls()).toHaveLength(2);
+    expect(container.textContent).not.toContain("Couldn't read");
+    expect(mounted(entry("Metric"))).toBe(true);
+    await land();
+    expect(mounted(entry("Metric"))).toBe(true);
+  });
+
   it("says so when it fails", async () => {
     act(() => root.render(<GalleryPanel subPath="" />));
     await act(async () => listing.reject?.(new Error("offline")));

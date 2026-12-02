@@ -36,7 +36,7 @@ type Listing =
   /** `generation` is the reload this listing answers; examples remount when it changes. */
   | { status: "ready"; names: readonly string[]; generation: number };
 
-/** Sources read so far, by file, kept across routes; a reload clears them. */
+/** Sources read so far, by file, kept across routes; a reload overwrites them. */
 const sourceCache = new Map<string, string>();
 
 function base(file: string): string {
@@ -91,10 +91,8 @@ function useGalleryListing(scope: string): { listing: Listing; version: number; 
       live = false;
     };
   }, [rpc, scope, generation]);
-  const reload = useCallback(() => {
-    sourceCache.clear();
-    setGeneration((value) => value + 1);
-  }, []);
+  // The examples keep their sources until the new ones land, then remount with them.
+  const reload = useCallback(() => setGeneration((value) => value + 1), []);
   return { listing, version, reload };
 }
 
