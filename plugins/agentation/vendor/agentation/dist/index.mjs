@@ -9491,6 +9491,7 @@ var css12 = '@charset "UTF-8";\n/* Reset box-model and set borders */\n/* ======
 // src/components/page-toolbar-css/index.tsx
 import { Fragment as Fragment5, jsx as jsx19, jsxs as jsxs15 } from "react/jsx-runtime";
 import { createElement } from "react";
+var reducedMotionCss = "/* bb: reduced motion for what upstream leaves moving. Spins, springs, scale-ins and slides\n   become short fades; looping status pulses stop, and the dot's colour still shows the state. */\n@media (prefers-reduced-motion: reduce) {\n  .styles-module__toolbarContainer___dIhma.styles-module__entrance___sgHd8,\n  .styles-module__badge___2XsgF.styles-module__entrance___sgHd8,\n  .styles-module__themeIcon___w7lAm,\n  .styles-module__dropdownMenu___k73ER,\n  .styles-module__cycleButtonText___fD1LR,\n  .styles-module__cycleButtonText___mbbnD,\n  .styles-module__placement___zcxv8,\n  .styles-module__connectorDot___yvf7C {\n    animation: styles-module__fadeIn___b9qmf 150ms ease-out both;\n  }\n  .styles-module__toolbarContainer___dIhma.styles-module__hiding___1td44 {\n    animation: styles-module__fadeOut___6Ut6- 150ms ease-out forwards;\n  }\n  .styles-module__marker___6sQrs.styles-module__enter___WFIki,\n  .styles-module__marker___6sQrs.styles-module__exit___fyOJ0,\n  .styles-module__marker___6sQrs.styles-module__clearing___FQ--7,\n  .styles-module__renumber___nCTxD,\n  .styles-module__renumber___16lvD,\n  .styles-module__exitUp___AFDRW,\n  .styles-module__enterUp___CPlXb,\n  .styles-module__exitDown___-1yAy,\n  .styles-module__enterDown___DDuFR {\n    animation-duration: 1ms;\n    animation-delay: 0ms !important;\n  }\n  .styles-module__mcpIndicator___zGJeL,\n  .styles-module__connectionIndicatorConnected___IY8pR,\n  .styles-module__connectionIndicatorConnecting___QmSLH,\n  .styles-module__mcpNavIndicator___cl9pO,\n  .styles-module__mcpNavIndicator___auBHI,\n  .styles-module__mcpStatusDot___ibgkc,\n  .styles-module__mcpStatusDot___8AMxP {\n    animation: none !important;\n  }\n}";
 var shadowCss = [
   css12,
   css4,
@@ -9503,7 +9504,8 @@ var shadowCss = [
   css6,
   css10,
   css11,
-  css8
+  css8,
+  reducedMotionCss
 ].join("\n");
 function identifyElementWithReact(element, reactMode = "filtered", attributeNames) {
   const { name: elementName, path } = identifyElement(element, attributeNames);

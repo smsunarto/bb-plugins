@@ -445,14 +445,17 @@ struct UsageRow: View {
         let started = remaining.rounded() < 100
         let pace = started && showsPace ? Pace.of(window, now: now) : nil
         VStack(alignment: .leading, spacing: 6) {
+            // Digits that change in place keep one width (tabular), so the row doesn't jitter.
             let label = Text("\(window.label) \(Format.percent(remaining)) left")
                 .font(.body)
                 .fontWeight(.medium)
+                .monospacedDigit()
                 .lineLimit(1)
             let reset = started ? window.resetDate.map { reset in
                 Text(Format.resets(reset, now: now))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize()
             } : nil
@@ -475,6 +478,7 @@ struct UsageRow: View {
                 Text(pace.text)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
                     .lineLimit(2)
             }
         }
@@ -547,12 +551,14 @@ struct ExtraUsageRow: View {
                     Text("Extra usage \(Format.money(left, currency: currency)) left")
                         .font(.body)
                         .fontWeight(.medium)
+                        .monospacedDigit()
                         .lineLimit(1)
                         .layoutPriority(1)
                     Spacer(minLength: 8)
                     Text("of \(Format.money(limit, currency: currency, cents: false)) a month")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .monospacedDigit()
                         .lineLimit(1)
                 }
                 UsageBar(remaining: min(100, left / limit * 100), tint: tint, pace: nil)
@@ -704,6 +710,7 @@ struct AccountCard: View {
                     Text(subtitle)
                         .font(.footnote)
                         .foregroundStyle(isError ? Color(nsColor: .systemRed) : .secondary)
+                        .monospacedDigit()
                         .lineLimit(isError ? 4 : 1)
                         .help(isError ? account.error ?? "" : "")
                     if let routing {
@@ -711,6 +718,7 @@ struct AccountCard: View {
                         Text(routing.0)
                             .font(.footnote)
                             .fontWeight(.semibold)
+                            .monospacedDigit()
                             .foregroundStyle(routing.1)
                             .lineLimit(1)
                             .layoutPriority(1)

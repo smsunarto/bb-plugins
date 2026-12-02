@@ -10,7 +10,25 @@ diff --git a/dist/index.js b/dist/index.js
    );
  }
  function isReactPage() {
-@@ -9671,7 +9671,12 @@
+@@ -9559,6 +9559,7 @@
+ // src/components/page-toolbar-css/index.tsx
+ var import_jsx_runtime19 = require("react/jsx-runtime");
+ var import_react20 = require("react");
++var reducedMotionCss = "/* bb: reduced motion for what upstream leaves moving. Spins, springs, scale-ins and slides\n   become short fades; looping status pulses stop, and the dot's colour still shows the state. */\n@media (prefers-reduced-motion: reduce) {\n  .styles-module__toolbarContainer___dIhma.styles-module__entrance___sgHd8,\n  .styles-module__badge___2XsgF.styles-module__entrance___sgHd8,\n  .styles-module__themeIcon___w7lAm,\n  .styles-module__dropdownMenu___k73ER,\n  .styles-module__cycleButtonText___fD1LR,\n  .styles-module__cycleButtonText___mbbnD,\n  .styles-module__placement___zcxv8,\n  .styles-module__connectorDot___yvf7C {\n    animation: styles-module__fadeIn___b9qmf 150ms ease-out both;\n  }\n  .styles-module__toolbarContainer___dIhma.styles-module__hiding___1td44 {\n    animation: styles-module__fadeOut___6Ut6- 150ms ease-out forwards;\n  }\n  .styles-module__marker___6sQrs.styles-module__enter___WFIki,\n  .styles-module__marker___6sQrs.styles-module__exit___fyOJ0,\n  .styles-module__marker___6sQrs.styles-module__clearing___FQ--7,\n  .styles-module__renumber___nCTxD,\n  .styles-module__renumber___16lvD,\n  .styles-module__exitUp___AFDRW,\n  .styles-module__enterUp___CPlXb,\n  .styles-module__exitDown___-1yAy,\n  .styles-module__enterDown___DDuFR {\n    animation-duration: 1ms;\n    animation-delay: 0ms !important;\n  }\n  .styles-module__mcpIndicator___zGJeL,\n  .styles-module__connectionIndicatorConnected___IY8pR,\n  .styles-module__connectionIndicatorConnecting___QmSLH,\n  .styles-module__mcpNavIndicator___cl9pO,\n  .styles-module__mcpNavIndicator___auBHI,\n  .styles-module__mcpStatusDot___ibgkc,\n  .styles-module__mcpStatusDot___8AMxP {\n    animation: none !important;\n  }\n}";
+ var shadowCss = [
+   css12,
+   css4,
+@@ -9571,7 +9572,8 @@
+   css6,
+   css10,
+   css11,
+-  css8
++  css8,
++  reducedMotionCss
+ ].join("\n");
+ function identifyElementWithReact(element, reactMode = "filtered", attributeNames) {
+   const { name: elementName, path } = identifyElement(element, attributeNames);
+@@ -9671,7 +9673,12 @@
  }
  function PageFeedbackToolbarCSS(props = {}) {
    const pathname = usePagePath(props.useHashLocation ?? false);
@@ -24,7 +42,7 @@ diff --git a/dist/index.js b/dist/index.js
    const portalHost = useFeedbackPortal(props.portalContainer);
    if (!portalHost) return null;
    return (0, import_react_dom3.createPortal)(/* @__PURE__ */ (0, import_react20.createElement)(
-@@ -9710,9 +9715,13 @@
+@@ -9710,9 +9717,13 @@
    sessionId: initialSessionId,
    onSessionCreated,
    webhookUrl,
@@ -39,7 +57,7 @@ diff --git a/dist/index.js b/dist/index.js
    const [, updateFrameScroll] = (0, import_react19.useState)(0);
    const [pageEvents] = (0, import_react19.useState)(() => createPageEvents(document, () => updateFrameScroll((value) => value + 1)));
    (0, import_react19.useEffect)(() => {
-@@ -9774,22 +9783,27 @@
+@@ -9774,22 +9785,27 @@
    (0, import_react19.useLayoutEffect)(() => {
      installAnimationFreeze();
    }, []);
@@ -72,7 +90,7 @@ diff --git a/dist/index.js b/dist/index.js
    (0, import_react19.useEffect)(() => {
      const stop = (e) => {
        const wrapper = portalWrapperRef.current;
-@@ -9846,7 +9860,6 @@
+@@ -9846,7 +9862,6 @@
    const [editingTargetElements, setEditingTargetElements] = (0, import_react19.useState)([]);
    const [scrollY, setScrollY] = (0, import_react19.useState)(0);
    const [isScrolling, setIsScrolling] = (0, import_react19.useState)(false);
@@ -80,7 +98,7 @@ diff --git a/dist/index.js b/dist/index.js
    const [isFrozen, setIsFrozen] = (0, import_react19.useState)(false);
    const [showSettings, setShowSettings] = (0, import_react19.useState)(false);
    const [settingsPage, setSettingsPage] = (0, import_react19.useState)(
-@@ -9965,7 +9978,7 @@
+@@ -9965,7 +9980,7 @@
        portalWrapperRef.current?.classList.remove(styles_module_default3.disableTransitions);
      });
    }, []);
@@ -89,7 +107,7 @@ diff --git a/dist/index.js b/dist/index.js
    const effectiveReactMode = isDevMode && settings.reactEnabled ? OUTPUT_TO_REACT_MODE[settings.outputDetail] : "off";
    const [currentSessionId, setCurrentSessionId] = (0, import_react19.useState)(
      useHashLocation ? null : initialSessionId ?? null
-@@ -10627,7 +10640,18 @@
+@@ -10627,7 +10642,18 @@
        }, 300);
      }
      setIsActive(false);
@@ -109,7 +127,7 @@ diff --git a/dist/index.js b/dist/index.js
    const freezeAnimations = (0, import_react19.useCallback)(() => {
      if (isFrozen) return;
      freeze();
-@@ -10826,7 +10850,7 @@
+@@ -10826,7 +10852,7 @@
      const evaluateHover = (x, y, piercing) => {
        const normalElement = deepElementFromPoint(x, y);
        const elementUnder = piercing ? pierceElementFromPoint(x, y) : normalElement;
@@ -118,7 +136,7 @@ diff --git a/dist/index.js b/dist/index.js
          elementUnder,
          "[data-feedback-toolbar], [data-annotation-popup], [data-annotation-marker]"
        )) {
-@@ -10846,7 +10870,7 @@
+@@ -10846,7 +10872,7 @@
      };
      const handleMouseMove = (e) => {
        const target = e.composedPath()[0] || e.target;
@@ -127,7 +145,7 @@ diff --git a/dist/index.js b/dist/index.js
          target,
          "[data-feedback-toolbar], [data-annotation-popup], [data-annotation-marker]"
        )) {
-@@ -10878,7 +10902,7 @@
+@@ -10878,7 +10904,7 @@
        pageEvents.removeEventListener("mouseleave", clearHover);
        window.removeEventListener("blur", clearHover);
      };
@@ -136,7 +154,7 @@ diff --git a/dist/index.js b/dist/index.js
    const startEditAnnotation = (0, import_react19.useCallback)((annotation, trigger) => {
      if (editingAnnotation && !editExiting) {
        editPopupRef.current?.shake();
-@@ -10945,7 +10969,7 @@
+@@ -10945,7 +10971,7 @@
          return;
        }
        const target = e.composedPath()[0] || e.target;
@@ -145,7 +163,7 @@ diff --git a/dist/index.js b/dist/index.js
        if (closestCrossingShadow(target, "[data-annotation-popup]")) return;
        if (closestCrossingShadow(target, "[data-annotation-marker]")) return;
        if (isPrimaryMultiSelectModifierActive(e) && !pendingAnnotation && !editingAnnotation) {
-@@ -11069,7 +11093,8 @@
+@@ -11069,7 +11095,8 @@
      settings.blockInteractions,
      effectiveReactMode,
      attributeNames,
@@ -155,7 +173,7 @@ diff --git a/dist/index.js b/dist/index.js
    ]);
    (0, import_react19.useEffect)(() => {
      if (!isActive) return;
-@@ -11102,7 +11127,7 @@
+@@ -11102,7 +11129,7 @@
        if (e.button !== 0) return;
        justFinishedDragRef.current = false;
        const target = e.composedPath()[0] || e.target;
@@ -164,7 +182,7 @@ diff --git a/dist/index.js b/dist/index.js
        if (closestCrossingShadow(target, "[data-annotation-marker]")) return;
        if (closestCrossingShadow(target, "[data-annotation-popup]")) return;
        const textTags = /* @__PURE__ */ new Set([
-@@ -11249,7 +11274,7 @@
+@@ -11249,7 +11276,7 @@
            "NAV"
          ]);
          for (const el of candidateElements) {
@@ -173,7 +191,7 @@ diff --git a/dist/index.js b/dist/index.js
              continue;
            const rect = viewportRect(el);
            if (rect.width > window.innerWidth * 0.8 && rect.height > window.innerHeight * 0.5)
-@@ -11298,7 +11323,7 @@
+@@ -11298,7 +11325,7 @@
      };
      pageEvents.addEventListener("mousemove", handleMouseMove, { passive: true });
      return () => pageEvents.removeEventListener("mousemove", handleMouseMove);
@@ -182,7 +200,7 @@ diff --git a/dist/index.js b/dist/index.js
    (0, import_react19.useEffect)(() => {
      if (!isActive) return;
      const handleMouseUp = (e) => {
-@@ -11314,7 +11339,7 @@
+@@ -11314,7 +11341,7 @@
          const selector = "button, a, input, img, p, h1, h2, h3, h4, h5, h6, li, label, td, th";
          pageEvents.querySelectorAll(selector).forEach((el) => {
            if (!(el instanceof HTMLElement)) return;
@@ -191,7 +209,7 @@ diff --git a/dist/index.js b/dist/index.js
              return;
            const rect = viewportRect(el);
            if (rect.width > window.innerWidth * 0.8 && rect.height > window.innerHeight * 0.5)
-@@ -11796,7 +11821,7 @@
+@@ -11796,7 +11823,7 @@
          for (const p of samplePoints) {
            const el = deepElementFromPoint(p.x, p.y);
            if (!el || seenElements.has(el)) continue;
@@ -200,7 +218,7 @@ diff --git a/dist/index.js b/dist/index.js
            seenElements.add(el);
            const { name } = identifyElement(el);
            if (!elementNames.includes(name)) {
-@@ -12052,7 +12077,7 @@
+@@ -12052,7 +12079,7 @@
        const target = e.composedPath()[0] || e.target;
        const isTyping = target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
        if (e.key === "Escape") {
@@ -209,7 +227,7 @@ diff --git a/dist/index.js b/dist/index.js
            e.preventDefault();
            e.stopPropagation();
          }
-@@ -12242,7 +12267,7 @@
+@@ -12242,7 +12269,7 @@
            "data-feedback-toolbar": true,
            "data-agentation-toolbar": true,
            "data-dragging": isDraggingToolbar || void 0,
@@ -218,7 +236,7 @@ diff --git a/dist/index.js b/dist/index.js
              left: toolbarPosition.x,
              top: toolbarPosition.y,
              right: "auto",
-@@ -12261,6 +12286,10 @@
+@@ -12261,6 +12288,10 @@
                      ref: (node) => {
                        controlsRef.current = node;
                        node?.toggleAttribute("inert", !isActive);
@@ -241,7 +259,25 @@ diff --git a/dist/index.mjs b/dist/index.mjs
    );
  }
  function isReactPage() {
-@@ -9603,7 +9603,12 @@
+@@ -9491,6 +9491,7 @@
+ // src/components/page-toolbar-css/index.tsx
+ import { Fragment as Fragment5, jsx as jsx19, jsxs as jsxs15 } from "react/jsx-runtime";
+ import { createElement } from "react";
++var reducedMotionCss = "/* bb: reduced motion for what upstream leaves moving. Spins, springs, scale-ins and slides\n   become short fades; looping status pulses stop, and the dot's colour still shows the state. */\n@media (prefers-reduced-motion: reduce) {\n  .styles-module__toolbarContainer___dIhma.styles-module__entrance___sgHd8,\n  .styles-module__badge___2XsgF.styles-module__entrance___sgHd8,\n  .styles-module__themeIcon___w7lAm,\n  .styles-module__dropdownMenu___k73ER,\n  .styles-module__cycleButtonText___fD1LR,\n  .styles-module__cycleButtonText___mbbnD,\n  .styles-module__placement___zcxv8,\n  .styles-module__connectorDot___yvf7C {\n    animation: styles-module__fadeIn___b9qmf 150ms ease-out both;\n  }\n  .styles-module__toolbarContainer___dIhma.styles-module__hiding___1td44 {\n    animation: styles-module__fadeOut___6Ut6- 150ms ease-out forwards;\n  }\n  .styles-module__marker___6sQrs.styles-module__enter___WFIki,\n  .styles-module__marker___6sQrs.styles-module__exit___fyOJ0,\n  .styles-module__marker___6sQrs.styles-module__clearing___FQ--7,\n  .styles-module__renumber___nCTxD,\n  .styles-module__renumber___16lvD,\n  .styles-module__exitUp___AFDRW,\n  .styles-module__enterUp___CPlXb,\n  .styles-module__exitDown___-1yAy,\n  .styles-module__enterDown___DDuFR {\n    animation-duration: 1ms;\n    animation-delay: 0ms !important;\n  }\n  .styles-module__mcpIndicator___zGJeL,\n  .styles-module__connectionIndicatorConnected___IY8pR,\n  .styles-module__connectionIndicatorConnecting___QmSLH,\n  .styles-module__mcpNavIndicator___cl9pO,\n  .styles-module__mcpNavIndicator___auBHI,\n  .styles-module__mcpStatusDot___ibgkc,\n  .styles-module__mcpStatusDot___8AMxP {\n    animation: none !important;\n  }\n}";
+ var shadowCss = [
+   css12,
+   css4,
+@@ -9503,7 +9504,8 @@
+   css6,
+   css10,
+   css11,
+-  css8
++  css8,
++  reducedMotionCss
+ ].join("\n");
+ function identifyElementWithReact(element, reactMode = "filtered", attributeNames) {
+   const { name: elementName, path } = identifyElement(element, attributeNames);
+@@ -9603,7 +9605,12 @@
  }
  function PageFeedbackToolbarCSS(props = {}) {
    const pathname = usePagePath(props.useHashLocation ?? false);
@@ -255,7 +291,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
    const portalHost = useFeedbackPortal(props.portalContainer);
    if (!portalHost) return null;
    return createPortal3(/* @__PURE__ */ createElement(
-@@ -9642,9 +9647,13 @@
+@@ -9642,9 +9649,13 @@
    sessionId: initialSessionId,
    onSessionCreated,
    webhookUrl,
@@ -270,7 +306,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
    const [, updateFrameScroll] = useState11(0);
    const [pageEvents] = useState11(() => createPageEvents(document, () => updateFrameScroll((value) => value + 1)));
    useEffect8(() => {
-@@ -9706,22 +9715,27 @@
+@@ -9706,22 +9717,27 @@
    useLayoutEffect10(() => {
      installAnimationFreeze();
    }, []);
@@ -303,7 +339,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
    useEffect8(() => {
      const stop = (e) => {
        const wrapper = portalWrapperRef.current;
-@@ -9778,7 +9792,6 @@
+@@ -9778,7 +9794,6 @@
    const [editingTargetElements, setEditingTargetElements] = useState11([]);
    const [scrollY, setScrollY] = useState11(0);
    const [isScrolling, setIsScrolling] = useState11(false);
@@ -311,7 +347,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
    const [isFrozen, setIsFrozen] = useState11(false);
    const [showSettings, setShowSettings] = useState11(false);
    const [settingsPage, setSettingsPage] = useState11(
-@@ -9897,7 +9910,7 @@
+@@ -9897,7 +9912,7 @@
        portalWrapperRef.current?.classList.remove(styles_module_default3.disableTransitions);
      });
    }, []);
@@ -320,7 +356,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
    const effectiveReactMode = isDevMode && settings.reactEnabled ? OUTPUT_TO_REACT_MODE[settings.outputDetail] : "off";
    const [currentSessionId, setCurrentSessionId] = useState11(
      useHashLocation ? null : initialSessionId ?? null
-@@ -10559,7 +10572,18 @@
+@@ -10559,7 +10574,18 @@
        }, 300);
      }
      setIsActive(false);
@@ -340,7 +376,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
    const freezeAnimations = useCallback8(() => {
      if (isFrozen) return;
      freeze();
-@@ -10758,7 +10782,7 @@
+@@ -10758,7 +10784,7 @@
      const evaluateHover = (x, y, piercing) => {
        const normalElement = deepElementFromPoint(x, y);
        const elementUnder = piercing ? pierceElementFromPoint(x, y) : normalElement;
@@ -349,7 +385,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
          elementUnder,
          "[data-feedback-toolbar], [data-annotation-popup], [data-annotation-marker]"
        )) {
-@@ -10778,7 +10802,7 @@
+@@ -10778,7 +10804,7 @@
      };
      const handleMouseMove = (e) => {
        const target = e.composedPath()[0] || e.target;
@@ -358,7 +394,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
          target,
          "[data-feedback-toolbar], [data-annotation-popup], [data-annotation-marker]"
        )) {
-@@ -10810,7 +10834,7 @@
+@@ -10810,7 +10836,7 @@
        pageEvents.removeEventListener("mouseleave", clearHover);
        window.removeEventListener("blur", clearHover);
      };
@@ -367,7 +403,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
    const startEditAnnotation = useCallback8((annotation, trigger) => {
      if (editingAnnotation && !editExiting) {
        editPopupRef.current?.shake();
-@@ -10877,7 +10901,7 @@
+@@ -10877,7 +10903,7 @@
          return;
        }
        const target = e.composedPath()[0] || e.target;
@@ -376,7 +412,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
        if (closestCrossingShadow(target, "[data-annotation-popup]")) return;
        if (closestCrossingShadow(target, "[data-annotation-marker]")) return;
        if (isPrimaryMultiSelectModifierActive(e) && !pendingAnnotation && !editingAnnotation) {
-@@ -11001,7 +11025,8 @@
+@@ -11001,7 +11027,8 @@
      settings.blockInteractions,
      effectiveReactMode,
      attributeNames,
@@ -386,7 +422,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
    ]);
    useEffect8(() => {
      if (!isActive) return;
-@@ -11034,7 +11059,7 @@
+@@ -11034,7 +11061,7 @@
        if (e.button !== 0) return;
        justFinishedDragRef.current = false;
        const target = e.composedPath()[0] || e.target;
@@ -395,7 +431,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
        if (closestCrossingShadow(target, "[data-annotation-marker]")) return;
        if (closestCrossingShadow(target, "[data-annotation-popup]")) return;
        const textTags = /* @__PURE__ */ new Set([
-@@ -11181,7 +11206,7 @@
+@@ -11181,7 +11208,7 @@
            "NAV"
          ]);
          for (const el of candidateElements) {
@@ -404,7 +440,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
              continue;
            const rect = viewportRect(el);
            if (rect.width > window.innerWidth * 0.8 && rect.height > window.innerHeight * 0.5)
-@@ -11230,7 +11255,7 @@
+@@ -11230,7 +11257,7 @@
      };
      pageEvents.addEventListener("mousemove", handleMouseMove, { passive: true });
      return () => pageEvents.removeEventListener("mousemove", handleMouseMove);
@@ -413,7 +449,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
    useEffect8(() => {
      if (!isActive) return;
      const handleMouseUp = (e) => {
-@@ -11246,7 +11271,7 @@
+@@ -11246,7 +11273,7 @@
          const selector = "button, a, input, img, p, h1, h2, h3, h4, h5, h6, li, label, td, th";
          pageEvents.querySelectorAll(selector).forEach((el) => {
            if (!(el instanceof HTMLElement)) return;
@@ -422,7 +458,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
              return;
            const rect = viewportRect(el);
            if (rect.width > window.innerWidth * 0.8 && rect.height > window.innerHeight * 0.5)
-@@ -11728,7 +11753,7 @@
+@@ -11728,7 +11755,7 @@
          for (const p of samplePoints) {
            const el = deepElementFromPoint(p.x, p.y);
            if (!el || seenElements.has(el)) continue;
@@ -431,7 +467,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
            seenElements.add(el);
            const { name } = identifyElement(el);
            if (!elementNames.includes(name)) {
-@@ -11984,7 +12009,7 @@
+@@ -11984,7 +12011,7 @@
        const target = e.composedPath()[0] || e.target;
        const isTyping = target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
        if (e.key === "Escape") {
@@ -440,7 +476,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
            e.preventDefault();
            e.stopPropagation();
          }
-@@ -12174,7 +12199,7 @@
+@@ -12174,7 +12201,7 @@
            "data-feedback-toolbar": true,
            "data-agentation-toolbar": true,
            "data-dragging": isDraggingToolbar || void 0,
@@ -449,7 +485,7 @@ diff --git a/dist/index.mjs b/dist/index.mjs
              left: toolbarPosition.x,
              top: toolbarPosition.y,
              right: "auto",
-@@ -12193,6 +12218,10 @@
+@@ -12193,6 +12220,10 @@
                      ref: (node) => {
                        controlsRef.current = node;
                        node?.toggleAttribute("inert", !isActive);
