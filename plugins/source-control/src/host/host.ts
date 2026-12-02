@@ -73,6 +73,16 @@ async function watch(name: string, checkout: Checkout, context: Context): Promis
  * git about the branch's own upstream; GitButler about its target's remote,
  * and for a `track`, which may name a branch no stack applies, about the
  * branch's too. Both ask about `origin`, so GitHub is asked at most once.
+ *
+ * A GitButler `track` asks about the branch whether or not a stack applies
+ * it, though the write for an applied branch reads only the target's
+ * answer. Which stacks apply is known only from a `but status`: read before
+ * the queue, it would be paid on every GitButler track and could be stale
+ * by the time the write runs. The question is paid only in the layout
+ * below, bounded, remembered, and asked outside the queue. It reaches GitHub
+ * only when the branch tracks its own name on a GitHub remote other than
+ * `origin`, `origin` is on GitHub, and nothing else sets where it pushes
+ * (`forkQuestion` in git-workspace.ts).
  */
 async function primeFork(
   resolved: { checkout: Checkout; provider: ProviderKind },
@@ -291,6 +301,7 @@ export default experimental_defineHostEntry({
       // nothing asks, so no write there waits on GitHub. Plain git asks only when the answer
       // can change where the branch publishes. GitButler asks whenever its target tracks a
       // remote other than origin: which branches a push takes is known only inside the queue.
+      // A GitButler track also asks about the branch, applied or not (see `primeFork`).
       const forge = primed(hostForge);
       if (action.kind === "push" || action.kind === "track")
         await primeFork(resolved, action, forge.ask, signal).catch(() => null);

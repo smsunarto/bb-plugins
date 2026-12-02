@@ -180,9 +180,17 @@ test("a write acts on what its own question found, without asking again", async 
   now += KNOWN_MS;
   expect(await cache.ask(REPO, signal)).toBeNull();
   expect(await write.answered(REPO, signal)).toEqual(PARENT);
-  // A repository its question did not ask about: what the forge last knew.
-  expect(await write.answered({ owner: "me", name: "other" }, signal)).toBeUndefined();
   expect(forge.asked()).toBe(2);
+});
+
+test("a write's answer for a repository its question did not ask about is GitHub cannot say, whatever the forge remembers", async () => {
+  const OTHER = { owner: "me", name: "other" };
+  const cache = cachedParentOf(
+    stubForge({ "me/other": { parent: "project/app", defaultBranch: "main" } }),
+  );
+  expect(await cache.ask(OTHER, signal)).toEqual(PARENT);
+  expect(await cache.known(OTHER, signal)).toEqual(PARENT);
+  expect(await primed(cache).answered(OTHER, signal)).toBeUndefined();
 });
 
 test("only origin is asked about, and only a fork of the tracked remote's repository counts", async () => {
