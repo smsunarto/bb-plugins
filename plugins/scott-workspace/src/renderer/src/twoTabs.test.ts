@@ -7,6 +7,7 @@ import {
   pause,
   quota,
   resetServer,
+  server,
   serverHas,
   serverText,
   settle,
@@ -232,5 +233,20 @@ describe("BBP-250 finding 9: a rename submitted offline", () => {
     a.saver.retryField(task, "title");
     await pause();
     expect(serverText(task).title).toBe("Renamed offline");
+  });
+});
+
+describe("undo on versions", () => {
+  it("walks back two actions on one task, one undo at a time", async () => {
+    const a = await window("A");
+    await a.data.act({ kind: "setStatus", ids: [task], status: "done" });
+    await a.data.act({ kind: "setPriority", ids: [task], priority: 2 });
+    await a.sync();
+    expect(await a.data.undo()).toBe(true);
+    expect(await a.data.undo()).toBe(true);
+    const t = server()
+      .snapshot()
+      .tasks.find((x) => x._id === task)!;
+    expect([t.status, t.priority]).toEqual(["todo", 0]);
   });
 });
