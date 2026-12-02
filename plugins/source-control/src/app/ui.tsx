@@ -53,6 +53,50 @@ export const HEADER_ACTION_CLASS = `shrink-0 ${COARSE_TARGET_CLASS}`;
 export const TEXT_LINK =
   "h-auto shrink-0 p-0 text-[12px] leading-4 font-normal text-muted-foreground hover:text-foreground";
 
+/**
+ * Retry's own 44px target under a finger, at any width (a phone turned on its
+ * side is wider than `md`): the button itself, not a pseudo-element, so it stays
+ * inside a row sized with `RETRY_ROW_CLASS`.
+ */
+const RETRY_TARGET_CLASS = "pointer-coarse:h-11 pointer-coarse:min-w-11";
+
+/** A row holding a RetryButton: as tall as the button's target under a finger, so no target reaches the next row. */
+export const RETRY_ROW_CLASS = "pointer-coarse:min-h-11 pointer-coarse:py-0";
+
+/**
+ * A source's Retry, as a muted text link that keeps its width while it runs:
+ * the word stays for layout and a spinner covers it, so the line beside it
+ * never loses room. `name` says what it retries, for a screen reader.
+ */
+export function RetryButton({
+  pending,
+  onClick,
+  name,
+}: {
+  pending: boolean;
+  onClick: () => void;
+  name?: string;
+}) {
+  return (
+    <Button
+      variant="link"
+      size="sm"
+      onClick={onClick}
+      disabled={pending}
+      aria-busy={pending || undefined}
+      aria-label={pending ? "Retrying…" : name}
+      className={cx(TEXT_LINK, "relative", RETRY_TARGET_CLASS)}
+    >
+      <span className={pending ? "invisible" : undefined}>Retry</span>
+      {pending ? (
+        <span className="absolute inset-0 flex items-center justify-center">
+          <Spinner className="size-3" />
+        </span>
+      ) : null}
+    </Button>
+  );
+}
+
 /** A folded section's header button: its CollapsibleTrigger, chevron first. */
 export const DISCLOSURE =
   "flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent p-0 text-start";

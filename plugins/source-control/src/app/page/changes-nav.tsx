@@ -33,7 +33,7 @@ import { Input } from "@bb-plugins/ui/input";
 import { Item } from "@bb-plugins/ui/item";
 import { Separator } from "@bb-plugins/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
-import { TEXT_LINK } from "../ui.tsx";
+import { RETRY_ROW_CLASS, RetryButton, TEXT_LINK } from "../ui.tsx";
 import { useGo, useNow } from "./hooks.ts";
 import { Chevron, HostIcon, StackIcon, StateIcon } from "./icons.tsx";
 import {
@@ -541,12 +541,12 @@ function SourceLine({
     : checkoutsProblemLine(where, state.checkouts, now);
   const retry = () =>
     state.kind === "host" ? sources.refetchHost(state.id) : sources.refetchAccount(state.id);
-  const retrying = state.kind === "host" && sources.retrying.has(state.id);
+
   return (
     <Item
       asChild
       size="row"
-      className="min-w-0"
+      className={cx("min-w-0", RETRY_ROW_CLASS)}
       data-testid="sc-source-problem"
       data-source={state.id}
     >
@@ -562,16 +562,10 @@ function SourceLine({
           {label}
           {problem ? <span className="sr-only">. {problem}</span> : null}
         </span>
-        <Button
-          variant="link"
-          size="sm"
+        <RetryButton
+          pending={state.kind === "host" && sources.retrying.has(state.id)}
           onClick={retry}
-          disabled={retrying}
-          aria-busy={retrying || undefined}
-          className={TEXT_LINK}
-        >
-          {retrying ? "Retrying…" : "Retry"}
-        </Button>
+        />
       </li>
     </Item>
   );

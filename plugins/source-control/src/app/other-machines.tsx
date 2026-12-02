@@ -7,13 +7,14 @@
  *
  * Folded, it reads nothing. Opened, it reads each host on its own: one that is
  * slow or offline stays pending, or shows its last read and why it is old,
- * without holding the others back. Each of the repository's checkouts there
+ * with a Retry, without holding the others back. Each of the repository's checkouts there
  * can be opened, in a thread on it, or given a new chat; where to is read on
  * the click, since it can change any time before.
  */
 import {
   experimental_Icon as Icon,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
+  experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate,
   useRpc,
@@ -29,7 +30,7 @@ import { StateBadge } from "./page/rail.tsx";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { DISCLOSURE, DisclosureChevron, Pending } from "./ui.tsx";
+import { DISCLOSURE, DisclosureChevron, Pending, RetryButton } from "./ui.tsx";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item, ItemActions, ItemContent, ItemFooter, ItemMedia } from "@bb-plugins/ui/item";
 
@@ -202,6 +203,8 @@ function HostSection({
   changeKey,
   now,
   openReview,
+  retrying,
+  retry,
 }: {
   host: Host;
   source: HostRows | undefined;
@@ -209,6 +212,9 @@ function HostSection({
   changeKey: ChangeKey | null;
   now: number;
   openReview: OpenReview;
+  /** Whether a Retry of this host is reading it now. */
+  retrying: boolean;
+  retry: (hostId: string) => void;
 }) {
   const rows = useMemo(() => repositoryRows(source, repo, changeKey), [source, repo, changeKey]);
   const checkouts = useMemo(
@@ -237,6 +243,13 @@ function HostSection({
           >
             {note}
           </span>
+        ) : null}
+        {problem ? (
+          <RetryButton
+            pending={retrying}
+            onClick={() => retry(host.hostId)}
+            name={`Retry ${host.name}`}
+          />
         ) : null}
       </header>
       {source?.read ? (
@@ -296,6 +309,18 @@ function Hosts({
     keys,
     enabled: keys.length > 0,
   });
+  // Retry reads the host's troubled checkouts now, back-off or not, then its rows again.
+  const retryHost = useRpcMutation({ contract: sourceControlContract, method: "retryHost" });
+  const retrying = useMemo(
+    () => new Set(retryHost.pendingInputs.map((input) => input.hostId)),
+    [retryHost.pendingInputs],
+  );
+  const retry = (id: string) => {
+    void retryHost
+      .mutate({ hostId: id })
+      .catch(() => undefined)
+      .finally(() => void reads.refetchKeys([id]));
+  };
   if (!list.data)
     return list.error ? (
       <p className="m-0 px-3 py-2 text-[12px] leading-4 text-muted-foreground">
@@ -325,6 +350,8 @@ function Hosts({
           changeKey={changeKey}
           now={now}
           openReview={openReview}
+          retrying={retrying.has(host.hostId)}
+          retry={retry}
         />
       ))}
     </div>

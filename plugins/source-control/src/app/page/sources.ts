@@ -230,7 +230,14 @@ export function useChangeSources(): ChangeSources {
   const refetchHosts = useRef(local.refetchKeys);
   const refetchInbox = useRef(inbox.refetchKeys);
   const retryHostNow = useRef(retryHost.mutate);
-  const [retrying, setRetrying] = useState<ReadonlySet<string>>(NO_HOSTS);
+  // The hosts a Retry is reading, from this hook's calls still waiting on the server.
+  const retrying = useMemo<ReadonlySet<string>>(
+    () =>
+      retryHost.pendingInputs.length === 0
+        ? NO_HOSTS
+        : new Set(retryHost.pendingInputs.map((input) => input.hostId)),
+    [retryHost.pendingInputs],
+  );
   useLayoutEffect(() => {
     refetchHosts.current = local.refetchKeys;
     refetchInbox.current = inbox.refetchKeys;
@@ -240,18 +247,10 @@ export function useChangeSources(): ChangeSources {
     () => ({
       // Retry reads the host's troubled checkouts on the host, then the rows again.
       refetchHost: (id: string) => {
-        setRetrying((now) => new Set(now).add(id));
         void retryHostNow
           .current({ hostId: id })
           .catch(() => undefined)
-          .finally(() => {
-            setRetrying((now) => {
-              const next = new Set(now);
-              next.delete(id);
-              return next;
-            });
-            void refetchHosts.current([id]);
-          });
+          .finally(() => void refetchHosts.current([id]));
       },
       refetchAccount: (login: string) => void refetchInbox.current([login]),
     }),

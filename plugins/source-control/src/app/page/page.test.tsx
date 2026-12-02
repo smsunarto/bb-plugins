@@ -366,6 +366,8 @@ test("Retry on a host's line reads that host again, and says so until the read e
   const busy = await within(line).findByRole("button", { name: "Retrying…" });
   expect(busy.hasAttribute("disabled")).toBe(true);
   expect(busy.getAttribute("aria-busy")).toBe("true");
+  // The word stays in place under the spinner, so the line beside it keeps its room.
+  expect(busy.textContent).toBe("Retry");
   finish();
   await within(line).findByRole("button", { name: "Retry" });
 });

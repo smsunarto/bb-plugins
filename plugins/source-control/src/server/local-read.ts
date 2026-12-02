@@ -85,12 +85,24 @@ export function createLocalReads(deps: {
   /** What the last read of each checkout found this lifetime, by `checkoutId`, oldest first. */
   const seen = boundedCache<string, CheckoutSeen>(SEEN_MAX);
   /**
-   * Each checkout's reads in the order they started, and the latest that has
-   * landed: a read that ends after a later one landed, such as a slow read a
-   * Retry overtook, is dropped rather than put back over a newer answer.
+   * Each checkout's reads in the order they started, and the latest of them
+   * that has landed: any read, and an answer (a workspace, or no repository or
+   * branch). A read ending after a later one landed, such as a slow read a Retry
+   * overtook, is dropped rather than put over newer news; a failure never drops
+   * an answer, so a Retry that fails at once leaves a slower good read to land.
    */
   let started = 0;
-  const landed = boundedCache<string, number>(SEEN_MAX);
+  const landed = boundedCache<string, { read: number; answer: number }>(SEEN_MAX);
+  /** Whether the `order`th read, an answer or not, is still news; if so it is recorded as landed. */
+  const land = (id: string, order: number, answered: boolean): boolean => {
+    const last = landed.get(id) ?? { read: 0, answer: 0 };
+    if ((answered ? last.answer : last.read) > order) return false;
+    landed.set(id, {
+      read: Math.max(last.read, order),
+      answer: answered ? Math.max(last.answer, order) : last.answer,
+    });
+    return true;
+  };
   /** When each slow checkout was last tried, and how long background reads wait after that. */
   const slowRetry = boundedCache<string, { at: number; wait: number }>(SEEN_MAX);
   /**
@@ -170,8 +182,7 @@ export function createLocalReads(deps: {
               ),
             ).pipe(Effect.result)
           : null;
-        if ((landed.get(id) ?? 0) > order) return;
-        landed.set(id, order);
+        if (!land(id, order, answer?._tag === "Success" && answer.success.ok)) return;
         const previous = store.local(hostId, path);
         if (answer === null) {
           next = failed(previous, offline(placement));

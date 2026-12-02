@@ -188,19 +188,25 @@ export function createForgeReads(deps: {
     return result;
   });
 
+  /** Whether the thread's pull request is due a watched read. */
+  const due = (threadId: string, placement: Placement): boolean => {
+    const found = target(threadId, placement);
+    if (!found) return false;
+    const last = attempted.get(forgeScope(found.key, placement.hostId));
+    return (
+      last === undefined ||
+      deps.now() - last >= forgeInterval(store.forge(found.key, placement.hostId))
+    );
+  };
+
   return {
     readForge,
     act,
-    /** Whether the thread's pull request is due a watched read. */
-    due(threadId: string, placement: Placement): boolean {
-      const found = target(threadId, placement);
-      if (!found) return false;
-      const last = attempted.get(forgeScope(found.key, placement.hostId));
-      return (
-        last === undefined ||
-        deps.now() - last >= forgeInterval(store.forge(found.key, placement.hostId))
-      );
-    },
+    /** The thread's pull request read when it is due; nothing otherwise. */
+    readIfDue: (threadId: string, placement: Placement) =>
+      Effect.suspend(() =>
+        due(threadId, placement) ? Effect.asVoid(readForge(threadId, placement)) : Effect.void,
+      ),
   };
 }
 

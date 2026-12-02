@@ -79,3 +79,16 @@ test("a fresh read starts its own beside a running one, which a resend of it and
   await expect(old).resolves.toBe("before");
   expect(stale.started[0]!.aborted).toBe(false);
 });
+
+test("a background read begun after a Retry answered runs its own read, not one begun before the Retry", async () => {
+  const old = slowRead();
+  const caller = new AbortController();
+  const signal = new AbortController().signal;
+  share("k-after-retry", caller.signal, old.load).catch(() => undefined);
+  expect(await share("k-after-retry", signal, async () => "current", "retry-4")).toBe("current");
+  // The first read's caller leaves; the read lingers for a resend.
+  caller.abort();
+  const next = share("k-after-retry", signal, async () => "current");
+  old.answer("pre-Retry");
+  expect(await next).toBe("current");
+});

@@ -181,6 +181,8 @@ type Host = {
   delayMs?: number;
   /** Never answers a range read, while its workspace reads still answer. */
   rangeHung?: boolean;
+  /** Never answers a watch-lease renewal. */
+  renewHung?: boolean;
   /** Never answers a workspace read of these paths, while the rest of the host answers. */
   hungPaths?: string[];
   /** Answers a workspace read of these paths as a checkout with no branch checked out. */
@@ -354,17 +356,18 @@ function fakeInbox(world: World, login: string): Run {
   return { code: 0, stdout: JSON.stringify({ data }), stderr: "" };
 }
 
-/** A host's workspace read, after its delay, counting the reads in flight. */
+/** A host's workspace read, after its delay, counting the reads in flight; it fails as the host did when it started. */
 async function fakeWorkspace(world: World, host: Host, path?: string) {
   if (host.daemonDeadline) throw new Error("host plugin call call-7 exceeded its deadline");
   if (path !== undefined && host.hungPaths?.includes(path)) return new Promise(() => undefined);
+  const { failure } = host;
   if (host.delayMs) {
     world.inFlight = (world.inFlight ?? 0) + 1;
     world.maxInFlight = Math.max(world.maxInFlight ?? 0, world.inFlight);
     await new Promise((resolve) => setTimeout(resolve, host.delayMs));
     world.inFlight -= 1;
   }
-  if (host.failure) return { ok: false, error: host.failure };
+  if (failure) return { ok: false, error: failure };
   const other = path === undefined ? undefined : host.checkouts?.[path];
   if (other === null) return { ok: true, value: { state: "not-git", path } };
   if (path !== undefined && host.detachedPaths?.includes(path))
@@ -760,7 +763,8 @@ async function start(
               host.files,
               host.commits,
             );
-      if (method === "renewWatch") return { watching: true };
+      if (method === "renewWatch")
+        return host.renewHung ? new Promise(() => undefined) : { watching: true };
       if (method === "forgeAccounts") return { ok: true, value: { accounts: host.ghAccounts } };
       if (host.forgeLive && (method === "forgeReview" || method === "forgeCall"))
         return liveHostForge(world, hostId, method, input);
@@ -1130,6 +1134,8 @@ describe("a slow host", () => {
     await vi.advanceTimersByTimeAsync(15 * 60_000);
     // Every ~60 s pass would be 15 reads; the back-off allows about 3 (at +1, +3, +7, +15 min).
     expect(hostCalls("workspace").length - slowSince).toBeLessThanOrEqual(4);
+    // …and does read it again once each wait ends.
+    expect(hostCalls("workspace").length - slowSince).toBeGreaterThanOrEqual(3);
     // The checkout recovers: Retry reads it now, back-off or not, and it clears.
     world.hosts["host-a"]!.hungPaths = [];
     const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
@@ -1244,6 +1250,8 @@ describe("a slow host", () => {
     // Fifteen minute passes; the back-off allows a read at about +2, +4, +8 and +16 min.
     await vi.advanceTimersByTimeAsync(15 * 60_000);
     expect(reads() - slowSince).toBeLessThanOrEqual(4);
+    // …and does read it again once each wait ends.
+    expect(reads() - slowSince).toBeGreaterThanOrEqual(3);
     stop();
   });
 
@@ -1261,6 +1269,8 @@ describe("a slow host", () => {
     // Every pass would read about ten times in fifteen minutes; the back-off allows four.
     await vi.advanceTimersByTimeAsync(15 * 60_000);
     expect(reads() - slowSince).toBeLessThanOrEqual(4);
+    // …and does read it again once each wait ends.
+    expect(reads() - slowSince).toBeGreaterThanOrEqual(3);
     stop();
   });
 
@@ -1318,6 +1328,220 @@ describe("a slow host", () => {
     await vi.advanceTimersByTimeAsync(2 * 60_000);
     expect(hostCalls("workspace").length).toBeGreaterThan(afterRetries);
     list();
+  });
+});
+
+describe("a slow host: Retries and lease renewals", () => {
+  const HOME = "/Users/scott/bb-plugins";
+
+  test("a Retry that fails at once leaves a slower background read that succeeds to land", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const host = world.hosts["host-a"]!;
+    const { harness, checkout } = await start(world, { workspaceDeadlineMs: 5_000 });
+    const refresh = async () => {
+      const done = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+      await vi.advanceTimersByTimeAsync(100);
+      await done;
+    };
+    await refresh();
+    host.failure = { code: "failed", message: "but crashed" };
+    await refresh();
+    const before = (await checkout("thread-a")).local;
+    expect(before.problem).toMatchObject({ kind: "failed" });
+    // A background read starts that answers in 2 s…
+    host.failure = undefined;
+    host.delayMs = 2_000;
+    const background = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    // …and a Retry pressed after it fails at once.
+    host.delayMs = undefined;
+    host.failure = { code: "failed", message: "but crashed again" };
+    const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    await retry;
+    expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "failed" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await background;
+    const after = (await checkout("thread-a")).local;
+    expect(after.problem).toBeNull();
+    expect(after.read!.at).toBeGreaterThan(before.read!.at);
+  });
+
+  test("a slow read that times out after a Retry failed does not replace the Retry's answer", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const host = world.hosts["host-a"]!;
+    const { harness, checkout } = await start(world, { workspaceDeadlineMs: 5_000 });
+    const placed = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    await placed;
+    host.failure = { code: "failed", message: "but crashed" };
+    const failing = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    await failing;
+    // A background read hangs; the Retry after it fails at once.
+    host.hungPaths = [HOME];
+    const slow = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    host.hungPaths = [];
+    const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    await retry;
+    const retried = (await checkout("thread-a")).local;
+    expect(retried.problem).toMatchObject({ kind: "failed" });
+    // The older read times out later: its slow answer is older news, so the checkout stays as Retry left it.
+    await vi.advanceTimersByTimeAsync(6_000);
+    await slow;
+    expect((await checkout("thread-a")).local).toEqual(retried);
+  });
+
+  test("Retry reads a host's troubled checkouts at once, within the shared permits", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const host = world.hosts["host-a"]!;
+    const paths = ["/w/one", "/w/two", "/w/three", "/w/four"];
+    host.checkouts = Object.fromEntries(paths.map((path) => [path, workspace(path)]));
+    paths.forEach((path, index) => {
+      world.threads[`thread-w${index}`] = { hostId: "host-a", path };
+    });
+    const { harness, checkout } = await start(world, { workspaceDeadlineMs: 5_000 });
+    host.failure = { code: "failed", message: "but crashed" };
+    for (const index of paths.keys()) {
+      const done = harness.behavior.callRpc("refreshThread", { threadId: `thread-w${index}` });
+      await vi.advanceTimersByTimeAsync(100);
+      await done;
+    }
+    host.failure = undefined;
+    host.delayMs = 1_000;
+    world.maxInFlight = 0;
+    const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+    // Three at once, then the fourth: two seconds, not four.
+    await vi.advanceTimersByTimeAsync(2_100);
+    await retry;
+    expect(world.maxInFlight).toBe(3);
+    for (const index of paths.keys())
+      expect((await checkout(`thread-w${index}`)).local.problem).toBeNull();
+  });
+
+  test("a watch tick reads the pull request while its lease renewal hangs", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    world.pullRequests["scott/route-gh"] = [PR];
+    const { harness, hostCalls } = await start(world);
+    const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The renewal comes due a minute after the read, and hangs from then on.
+    world.hosts["host-a"]!.renewHung = true;
+    await vi.advanceTimersByTimeAsync(58_000);
+    const renewals = hostCalls("renewWatch").length;
+    const gh = world.ghCalls.length;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(hostCalls("renewWatch").length).toBeGreaterThan(renewals);
+    expect(world.ghCalls.length).toBeGreaterThan(gh);
+    stop();
+  });
+
+  test("a Retry pressed while another runs reads a checkout that failed since, and joins the one already retrying", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const host = world.hosts["host-a"]!;
+    host.checkouts = { "/w/a": workspace("/w/a"), "/w/b": workspace("/w/b") };
+    world.threads["ta"] = { hostId: "host-a", path: "/w/a" };
+    world.threads["tb"] = { hostId: "host-a", path: "/w/b" };
+    const { harness, checkout, hostCalls } = await start(world, { workspaceDeadlineMs: 5_000 });
+    const refresh = async (threadId: string) => {
+      const done = harness.behavior.callRpc("refreshThread", { threadId });
+      await vi.advanceTimersByTimeAsync(100);
+      await done;
+    };
+    const readsOf = (path: string) =>
+      hostCalls("workspace").filter((call) => (call.input as { path: string }).path === path)
+        .length;
+    await refresh("tb");
+    host.failure = { code: "failed", message: "but crashed" };
+    await refresh("ta");
+    // Retry reads /w/a, which takes a second.
+    host.failure = undefined;
+    host.delayMs = 1_000;
+    const first = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    // /w/b fails meanwhile, then recovers; Retry is pressed again.
+    host.delayMs = undefined;
+    host.failure = { code: "failed", message: "but crashed" };
+    await refresh("tb");
+    expect((await checkout("tb")).local.problem).toMatchObject({ kind: "failed" });
+    host.failure = undefined;
+    const aBefore = readsOf("/w/a");
+    const second = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+    await vi.advanceTimersByTimeAsync(1_300);
+    await Promise.all([first, second]);
+    expect((await checkout("tb")).local.problem).toBeNull();
+    expect((await checkout("ta")).local.problem).toBeNull();
+    // /w/a's Retry was still running: the second press joined it.
+    expect(readsOf("/w/a")).toBe(aBefore);
+  });
+
+  test("a Retry of a host with many troubled checkouts leaves another host's Retry a permit between its waves", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const { harness, hostCalls } = await start(world, { workspaceDeadlineMs: 5_000 });
+    for (const [hostId, count] of [
+      ["host-a", 9],
+      ["host-b", 1],
+    ] as const) {
+      const host = world.hosts[hostId]!;
+      host.failure = { code: "failed", message: "unavailable" };
+      for (let index = 0; index < count; index += 1) {
+        const path = `/work/${index}`;
+        (host.checkouts ??= {})[path] = workspace(path);
+        world.threads[`${hostId}-${index}`] = { hostId, path };
+        const done = harness.behavior.callRpc("refreshThread", { threadId: `${hostId}-${index}` });
+        await vi.advanceTimersByTimeAsync(50);
+        await done;
+      }
+      host.failure = undefined;
+    }
+    world.hosts["host-a"]!.delayMs = 1_000;
+    const onB = () => hostCalls("workspace").filter((call) => call.hostId === "host-b").length;
+    const before = onB();
+    const a = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+    await vi.advanceTimersByTimeAsync(10);
+    const b = harness.behavior.callRpc("retryHost", { hostId: "host-b" });
+    // host-a's first wave of three ends at 1 s; host-b's read goes before its second.
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(onB() - before).toBe(1);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await Promise.all([a, b]);
+  });
+
+  test("a Retry pressed while the host's Retry runs joins it: each checkout is read once", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const host = world.hosts["host-a"]!;
+    const paths = ["/w/one", "/w/two", "/w/three"];
+    host.checkouts = Object.fromEntries(paths.map((path) => [path, workspace(path)]));
+    paths.forEach((path, index) => {
+      world.threads[`thread-w${index}`] = { hostId: "host-a", path };
+    });
+    const { harness, checkout, hostCalls } = await start(world, { workspaceDeadlineMs: 5_000 });
+    host.failure = { code: "failed", message: "but crashed" };
+    for (const index of paths.keys()) {
+      const done = harness.behavior.callRpc("refreshThread", { threadId: `thread-w${index}` });
+      await vi.advanceTimersByTimeAsync(100);
+      await done;
+    }
+    host.failure = undefined;
+    host.delayMs = 1_000;
+    const before = hostCalls("workspace").length;
+    const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+    await vi.advanceTimersByTimeAsync(100);
+    const again = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await Promise.all([retry, again]);
+    expect(hostCalls("workspace").length - before).toBe(3);
+    for (const index of paths.keys())
+      expect((await checkout(`thread-w${index}`)).local.problem).toBeNull();
   });
 });
 
