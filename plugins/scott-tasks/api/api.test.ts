@@ -680,52 +680,6 @@ describe("Tasks RPC domain API: bb lookups and comments", () => {
     await harness.dispose();
   });
 
-  // BBP-246 review: the task page named its dispatch target by raw id until the bb-projects read
-  // landed, then the shorter name let the rail's row un-wrap and the page jumped 50px. Round 2:
-  // waiting on bb for that name held back every local project row, linked or not.
-  it("lists local projects at once, with the linked name stored from a background lookup", async () => {
-    let release: (projects: { id: string; name: string }[]) => void = () => {};
-    const held = new Promise<{ id: string; name: string }[]>((resolve) => {
-      release = resolve;
-    });
-    const { bb, harness } = createFakePluginHost({
-      pluginId: "tasks",
-      sdk: { projects: { list: () => held } },
-    });
-    const store = createStore(bb);
-    registerTasksApi(bb, store);
-    const linked = store.tasks.createProject({ name: "Webapp", prefix: "WEB", color: "teal" });
-    store.tasks.updateProject(linked.id, { linkedBbProjectId: "proj_web" });
-    store.tasks.createProject({ name: "API", prefix: "API", color: "orange" });
-    const read = async () =>
-      new Map(
-        tasksRpcContract.listProjects.output
-          .parse(await harness.callRpc("listProjects", {}))
-          .projects.map((project) => [project.prefix, project]),
-      );
-
-    // bb's lookup is held: both local rows still answer, the linked one without a name yet.
-    const first = await read();
-    expect([...first.keys()].sort()).toEqual(["API", "WEB"]);
-    expect(first.get("WEB")?.linkedBbProjectName).toBeNull();
-    expect(first.get("API")?.linkedBbProjectName).toBeNull();
-
-    const signalsBefore = harness.realtimeSignals.length;
-    release([{ id: "proj_web", name: "webapp" }]);
-    await expect
-      .poll(() => harness.realtimeSignals.slice(signalsBefore))
-      .toEqual([{ channel: "projects:changed", payload: { projectId: null } }]);
-    expect((await read()).get("WEB")?.linkedBbProjectName).toBe("webapp");
-    // Reads in the same burst share one lookup, and an unchanged name publishes nothing more.
-    expect(harness.sdk.callsTo("projects.list")).toHaveLength(1);
-    expect(harness.realtimeSignals.slice(signalsBefore)).toHaveLength(1);
-
-    // A new link drops the old link's name until its own is looked up.
-    store.tasks.updateProject(linked.id, { linkedBbProjectId: "proj_other" });
-    expect(store.tasks.getProject(linked.id)?.linkedBbProjectName).toBeNull();
-    await harness.dispose();
-  });
-
   it("lists machines as id/name options from the BB SDK", async () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",

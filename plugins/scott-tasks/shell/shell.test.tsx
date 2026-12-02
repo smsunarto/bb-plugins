@@ -296,34 +296,6 @@ describe("task pager", () => {
     await waitFor(() => expect(slot.queryByRole("button", { name: "Previous task" })).toBeNull());
   });
 
-  // BBP-246 review: the dispatch target drew as a raw id until the bb-projects read landed.
-  it("names the dispatch target from the project before the bb-projects read answers", async () => {
-    const linked = {
-      ...project,
-      linkedBbProjectId: "proj_web",
-      linkedBbProjectName: "webapp",
-    };
-    const current = pagerTask("TSK-60", "todo", 1);
-    const slot = renderSlot(
-      app.navPanels[0]!,
-      { subPath: "task/TSK-60" },
-      {
-        rpc: seededRpc({
-          listProjects: () => ({ projects: [linked] }),
-          listBbProjects: () => new Promise(() => {}),
-          getTaskByKey: () => ({ task: current }),
-          listLabels: () => ({ labels: [] }),
-          listAttachments: () => ({ attachments: [] }),
-          listTaskThreads: () => ({ taskThreads: [] }),
-          listComments: () => ({ comments: [] }),
-        }),
-      },
-    );
-    await slot.findByRole("textbox", { name: "Task title" });
-    await slot.findByText("webapp");
-    expect(slot.queryByText("proj_web")).toBeNull();
-  });
-
   // BBP-246 review: the counter keeps one slot whatever it says, so "11 / 13" landing over the
   // placeholder does not move the buttons. Round 2: a 7ch slot did not hold "111 / 113"; the slot
   // is sized from the sidebar's count of the same top-level tasks before the order loads.
@@ -716,6 +688,37 @@ describe("anchored controls", () => {
     await slot.findByText("First comment");
     expect(slot.container.querySelector("[data-comment-composer]")).toBe(composer);
     expect(article.lastElementChild).toBe(composer);
+  });
+
+  // Round 4: the linked name is no longer stored with the project. The target's own row says "…"
+  // until bb's projects answer, so the name landing changes text and moves nothing.
+  it("draws the dispatch target's row before bb's projects answer, and names it in place", async () => {
+    const linked = { ...project, linkedBbProjectId: "proj_web" };
+    const current = pagerTask("TSK-80", "todo", 1);
+    let answerBb: (read: unknown) => void = () => {};
+    const bbRead = new Promise((resolve) => (answerBb = resolve));
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-80" },
+      {
+        rpc: seededRpc({
+          listProjects: () => ({ projects: [linked] }),
+          listBbProjects: () => bbRead,
+          getTaskByKey: () => ({ task: current }),
+          listLabels: () => ({ labels: [] }),
+          listAttachments: () => ({ attachments: [] }),
+          listTaskThreads: () => ({ taskThreads: [] }),
+          listComments: () => ({ comments: [] }),
+        }),
+      },
+    );
+    const target = await slot.findByRole("button", { name: "Dispatch target: …" });
+    const row = target.parentElement!;
+    expect(row.className).toContain("basis-full");
+    expect(slot.queryByText("proj_web")).toBeNull();
+    await act(async () => answerBb({ bbProjects: [{ id: "proj_web", name: "webapp" }] }));
+    expect(await slot.findByRole("button", { name: "Dispatch target: webapp" })).toBe(target);
+    expect(target.parentElement).toBe(row);
   });
 
   it("holds the project title's swatch slot before projects load", async () => {

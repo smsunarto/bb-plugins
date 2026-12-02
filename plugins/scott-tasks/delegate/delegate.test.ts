@@ -996,7 +996,6 @@ describe("delegation seed prompt", () => {
       color: "blue",
       folderId: null,
       linkedBbProjectId: "proj_tasks",
-      linkedBbProjectName: null,
       createdAt: "2026-07-15T17:00:00.000Z",
     };
     const task: Task = {

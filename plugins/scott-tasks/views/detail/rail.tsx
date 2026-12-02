@@ -172,7 +172,8 @@ function DispatchTargetMenu({
   trigger,
 }: {
   project: Project;
-  bbProjects: readonly BbProjectOption[];
+  /** bb's projects, or undefined while they load. */
+  bbProjects: readonly BbProjectOption[] | undefined;
   onError: (message: string) => void;
   trigger: PropertyTrigger;
 }) {
@@ -181,10 +182,12 @@ function DispatchTargetMenu({
   const [selection, setSelection] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const linkedBbProjectId = project.linkedBbProjectId;
+  // The name comes from bb's own projects read; until it answers the row says "…", which takes the
+  // row's own place, so the name landing changes only its text.
   const linkedName =
-    bbProjects.find((candidate) => candidate.id === linkedBbProjectId)?.name ??
-    project.linkedBbProjectName ??
-    undefined;
+    bbProjects === undefined
+      ? "…"
+      : bbProjects.find((candidate) => candidate.id === linkedBbProjectId)?.name;
 
   const save = async (linkedId: string | null) => {
     if (saving) return;
@@ -227,7 +230,7 @@ function DispatchTargetMenu({
         <BbProjectLinkPicker
           value={selection}
           onChange={setSelection}
-          bbProjects={bbProjects}
+          bbProjects={bbProjects ?? []}
           noneLabel={linkedBbProjectId !== null ? "Unlink" : "Not linked"}
         />
         <div className="mt-3 flex items-center justify-between gap-2">
@@ -415,7 +418,7 @@ export function PropertiesRail({
             {project !== undefined ? (
               <DispatchTargetMenu
                 project={project}
-                bbProjects={bbProjects.data ?? []}
+                bbProjects={bbProjects.data}
                 onError={onError}
                 trigger={RAIL_TRIGGER}
               />

@@ -524,28 +524,6 @@ async function listTaskPullRequests(
 
 type TasksRpcHandlers = PluginRpcHandlers<typeof tasksRpcContract>;
 
-/**
- * bb's project names by id, read in-process and kept for a few seconds so a burst of reads
- * shares one. A failed read names nothing, and the app falls back to its own bb-projects read.
- */
-const bbProjectNamesCache = new WeakMap<
-  BbPluginApi,
-  { at: number; names: Promise<Map<string, string>> }
->();
-const BB_PROJECT_NAMES_TTL_MS = 5_000;
-
-function bbProjectNames(bb: BbPluginApi): Promise<Map<string, string>> {
-  const now = Date.now();
-  const cached = bbProjectNamesCache.get(bb);
-  if (cached && now - cached.at < BB_PROJECT_NAMES_TTL_MS) return cached.names;
-  const names = Promise.resolve()
-    .then(() => bb.sdk.projects.list({ includePersonal: true }))
-    .then((projects) => new Map(projects.map((project) => [project.id, project.name])))
-    .catch(() => new Map<string, string>());
-  bbProjectNamesCache.set(bb, { at: now, names });
-  return names;
-}
-
 function folderAndProjectHandlers(
   bb: BbPluginApi,
   store: TasksApiStore,
@@ -587,14 +565,11 @@ function folderAndProjectHandlers(
     createProject(input) {
       const project = store.tasks.createProject(input);
       publishProjectsChanged(bb, project.id);
-      if (project.linkedBbProjectId !== null) refreshLinkedBbProjectNames(bb, store);
       return { project };
     },
     updateProject(input) {
       const { projectId, ...changes } = input;
-      const project = updateProject(bb, store, projectId, changes);
-      if (changes.linkedBbProjectId) refreshLinkedBbProjectNames(bb, store);
-      return { project };
+      return { project: updateProject(bb, store, projectId, changes) };
     },
     renameProjectPrefix(input) {
       try {
@@ -624,31 +599,9 @@ function folderAndProjectHandlers(
       return { ok: true, deleted };
     },
     listProjects(input) {
-      const projects = store.tasks.listProjects(input.folderId);
-      // Local rows answer at once, with the linked names stored last time; bb's current names are
-      // looked up after, and a change is published so readers fetch the projects again.
-      if (projects.some((project) => project.linkedBbProjectId !== null)) {
-        refreshLinkedBbProjectNames(bb, store);
-      }
-      return { projects };
+      return { projects: store.tasks.listProjects(input.folderId) };
     },
   };
-}
-
-/** Look up bb's names for linked projects in the background and store any that changed. */
-export function refreshLinkedBbProjectNames(bb: BbPluginApi, store: TasksApiStore): void {
-  // Off the read path; a failure, as when the plugin stops mid-lookup, keeps the stored names.
-  bbProjectNames(bb)
-    .then(recordNames)
-    .catch((error: unknown) => {
-      bb.log.warn(`failed to store linked bb project names: ${errorMessage(error)}`);
-    });
-  function recordNames(names: Map<string, string>): void {
-    if (names.size === 0) return;
-    if (store.transaction(() => store.tasks.recordLinkedBbProjectNames(names))) {
-      publishProjectsChanged(bb, null);
-    }
-  }
 }
 
 function buildUpdateSystemComments(
