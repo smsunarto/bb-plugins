@@ -62,7 +62,8 @@ hex alpha rounds each percentage to the nearest byte.
   `--state-active` over its own fill while pressed. Dark screens it
   (`--bb-monokai-press-blend`), so it never darkens a fill; Light uses bb's own
   active layer. A touch shows it from touchdown, and reduced motion removes
-  its transition.
+  its transition for the press and its release only. Open and toggled-on
+  outlines press to `--control-outline-active` (20%).
 - Keep `--input` for edges. Clip translucent control fills to `padding-box`.
   The fill must not stack under the translucent border.
 - Use the same 6% layer for user bubbles, composer shells, context cards,

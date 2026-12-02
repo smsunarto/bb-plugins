@@ -811,7 +811,7 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
     expect(hoverCheck.hoverLuma, `${themeName}:${selector} must lighten on hover`).toBeGreaterThan(
       hoverCheck.restLuma,
     );
-    if (themeName === "default-light") {
+    if (themeName.endsWith("-light")) {
       expect(hoverCheck.btnShadow, `${themeName}:${selector} light hover edge`).toContain("inset");
     }
   }
@@ -866,7 +866,7 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
     expect(check.btnBg, `${themeName}:${ctrl.name} must use shared toggle hover fill`).toBe(
       sharedToggleHoverBg,
     );
-    if (ctrl.onPopover && themeName === "default-light") {
+    if (ctrl.onPopover && themeName.endsWith("-light")) {
       expect(
         check.hoverLuma,
         `${themeName}:${ctrl.name} never darkens on popover`,
@@ -877,7 +877,7 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
         `${themeName}:${ctrl.name} must lighten (never darken) on hover`,
       ).toBeGreaterThan(check.restLuma);
     }
-    if (themeName === "default-light") {
+    if (themeName.endsWith("-light")) {
       expect(check.btnShadow, `${themeName}:${ctrl.name} light hover edge`).toContain("inset");
     } else {
       expect(check.btnShadow, `${themeName}:${ctrl.name} dark hover no shadow`).toBe("none");
@@ -1013,7 +1013,7 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
     expect(after.fillLuma, `${themeName}:${ctrl.name} never darkens`).toBeGreaterThanOrEqual(
       before.fillLuma,
     );
-    if (themeName === "default-light") {
+    if (themeName.endsWith("-light")) {
       if (ctrl.bordered) {
         expect(after.shadow, `${themeName}:${ctrl.name} shadow intact (no doubled edge)`).toBe(
           before.shadow,
@@ -1181,7 +1181,7 @@ async function assertThemeBannerContract(
     rpivPreHover.hoverLuma,
     `${theme.name}:real TodoBanner lightens on hover without t3-composer`,
   ).toBeGreaterThan(rpivPreHover.restLuma);
-  if (theme.name === "default-light") {
+  if (theme.name.endsWith("-light")) {
     expect(
       rpivPreHover.btnShadow,
       `${theme.name}:real TodoBanner light hover edge without t3-composer`,
@@ -1490,23 +1490,30 @@ async function assertThemeBannerContract(
  * and any press layer drawn as a background image) with its hover. The finger
  * slides off before release, so no press clicks.
  */
-async function assertPressContract(page: Page, themeName: string): Promise<void> {
-  const ids = await page.evaluate((cardAttr) => {
+async function assertPressContract(
+  page: Page,
+  themeName: string,
+  cardSel = `[${CARD_ATTR}]`,
+): Promise<void> {
+  const ids = await page.evaluate((cardSel) => {
     const out: string[] = [];
-    document.querySelectorAll(`[${cardAttr}] button`).forEach((btn, i) => {
+    document.querySelectorAll(`${cardSel} button`).forEach((btn, i) => {
       const box = btn.getBoundingClientRect();
       if (box.width === 0 || (btn as HTMLButtonElement).disabled) return;
       btn.setAttribute("data-press-probe", String(i));
       out.push(String(i));
     });
     return out;
-  }, CARD_ATTR);
+  }, cardSel);
   expect(ids.length, `${themeName} card buttons to press`).toBeGreaterThan(5);
   const fill = (id: string) =>
     page.evaluate(
-      ({ id, cardAttr }) => {
+      ({ id, cardSel }) => {
         const btn = document.querySelector(`[data-press-probe="${id}"]`)!;
-        const layers = [getComputedStyle(btn.closest(`[${cardAttr}]`)!).backgroundColor];
+        const layers = [
+          getComputedStyle(document.body).backgroundColor,
+          getComputedStyle(btn.closest(cardSel)!).backgroundColor,
+        ];
         const cs = getComputedStyle(btn);
         layers.push(cs.backgroundColor);
         const press = /^linear-gradient\((.+), \1\)$/.exec(cs.backgroundImage);
@@ -1529,7 +1536,7 @@ async function assertPressContract(page: Page, themeName: string): Promise<void>
           name: btn.getAttribute("aria-label") || btn.textContent?.trim().slice(0, 24),
         };
       },
-      { id, cardAttr: CARD_ATTR },
+      { id, cardSel },
     );
   for (const id of ids) {
     const target = page.locator(`[data-press-probe="${id}"]`);
@@ -1551,6 +1558,106 @@ async function assertPressContract(page: Page, themeName: string): Promise<void>
       );
     }
   }
+}
+
+/** bb's prompt stack, which holds every banner card whether or not t3-composer tags it. */
+const PROMPT_STACK_SECTION = "[data-promptbox-shell] > div:first-child section";
+
+/**
+ * Presses every enabled prompt-stack button with a finger held through
+ * Chromium's gesture path, which sets `:active` as a phone does, so the kit's
+ * own coarse-pointer press applies. The press must never darken the button's
+ * resting fill. The finger slides off before it lifts, so no press clicks.
+ */
+async function assertTouchPressContract(
+  page: Page,
+  themeName: string,
+  cardSel: string,
+): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  const ids = await page.evaluate((cardSel) => {
+    const out: string[] = [];
+    document.querySelectorAll(`${cardSel} button`).forEach((btn, i) => {
+      const box = btn.getBoundingClientRect();
+      if (box.width === 0 || (btn as HTMLButtonElement).disabled) return;
+      btn.setAttribute("data-touch-probe", String(i));
+      out.push(String(i));
+    });
+    return out;
+  }, cardSel);
+  expect(ids.length, `${themeName} card buttons to touch`).toBeGreaterThan(5);
+  const fill = (id: string) =>
+    page.evaluate(
+      ({ id, cardSel }) => {
+        const btn = document.querySelector(`[data-touch-probe="${id}"]`)!;
+        const cs = getComputedStyle(btn);
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        for (const layer of [
+          getComputedStyle(document.body).backgroundColor,
+          getComputedStyle(btn.closest(cardSel)!).backgroundColor,
+          cs.backgroundColor,
+        ]) {
+          ctx.fillStyle = layer;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        const press = /^linear-gradient\((.+), \1\)$/.exec(cs.backgroundImage);
+        if (press) {
+          ctx.globalCompositeOperation =
+            cs.backgroundBlendMode === "normal"
+              ? "source-over"
+              : (cs.backgroundBlendMode as GlobalCompositeOperation);
+          ctx.fillStyle = press[1]!;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+        return {
+          luma: 0.2126 * r! + 0.7152 * g! + 0.0722 * b!,
+          active: btn.matches(":active"),
+          name: btn.getAttribute("aria-label") || btn.textContent?.trim().slice(0, 24),
+        };
+      },
+      { id, cardSel },
+    );
+  const send = (type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number, y: number) =>
+    cdp.send("Input.emulateTouchFromMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  let pressedCount = 0;
+  for (const id of ids) {
+    const target = page.locator(`[data-touch-probe="${id}"]`);
+    await target.scrollIntoViewIfNeeded();
+    if (!(await target.isVisible())) continue;
+    const box = (await target.boundingBox())!;
+    const x = Math.round(box.x + box.width / 2);
+    const y = Math.round(box.y + box.height / 2);
+    // Skip a button another element covers at its centre; a finger would not reach it.
+    const reachable = await page.evaluate(
+      ({ id, x, y }) =>
+        document.elementFromPoint(x, y)?.closest("button")?.getAttribute("data-touch-probe") === id,
+      { id, x, y },
+    );
+    if (!reachable) continue;
+    const rest = await fill(id);
+    await send("mousePressed", x, y);
+    await page
+      .waitForFunction(
+        (id) => document.querySelector(`[data-touch-probe="${id}"]`)!.matches(":active"),
+        id,
+        { timeout: 1000 },
+      )
+      .catch(() => {});
+    const pressed = await fill(id);
+    for (let step = 1; step <= 4; step++) await send("mouseMoved", x, y + step * 20);
+    await send("mouseReleased", x, y + 80);
+    // A tap that the page holds back from :active leaves only Chrome's sticky
+    // hover, which is the kit's hover, not a press.
+    if (!pressed.active) continue;
+    pressedCount++;
+    expect(
+      pressed.luma,
+      `${themeName}:${rest.name} touch press never darkens`,
+    ).toBeGreaterThanOrEqual(rest.luma - 0.5);
+  }
+  expect(pressedCount, `${themeName} buttons a finger pressed`).toBeGreaterThan(5);
+  await cdp.detach();
 }
 
 describe("prompt-stack banner contract", () => {
@@ -1643,7 +1750,7 @@ describe("prompt-stack banner contract", () => {
     expect(appCss).not.toContain("section.rounded-b-none.border-border");
   });
 
-  test("rendered real plugin and core banners share computed frame, hairlines, insets, steady typography, lightening hover, focus rings, and touch safety across all 3 themes", async () => {
+  test("rendered real plugin and core banners share computed frame, hairlines, insets, steady typography, lightening hover, focus rings, and touch safety across all 4 themes", async () => {
     const plugins = await renderRealPluginBanners();
     const bodyMarkup = buildBodyMarkup(plugins);
     const tailwindCss = await compileRealTailwindCss(bodyMarkup);
@@ -1701,21 +1808,7 @@ describe("prompt-stack banner contract", () => {
           --state-active: color-mix(in oklab, var(--ink) 22.5%, transparent);
         }
       `;
-      const themes: readonly ThemeSpec[] = [
-        {
-          name: "bb-monokai-dark",
-          htmlClass: "dark",
-          themeCss: `${defaultDarkCss}\n${monokaiCss}`,
-        },
-        {
-          name: "default-dark",
-          htmlClass: "dark",
-          themeCss: defaultDarkCss,
-        },
-        {
-          name: "default-light",
-          htmlClass: "",
-          themeCss: `
+      const defaultLightCss = `
             :root {
               --canvas: oklch(1 0 0);
               --ink: oklch(0.3211 0 0);
@@ -1737,7 +1830,27 @@ describe("prompt-stack banner contract", () => {
               --state-hover: color-mix(in oklab, var(--ink) 5.9%, transparent);
               --state-active: color-mix(in oklab, var(--ink) 11.8%, transparent);
             }
-          `,
+          `;
+      const themes: readonly ThemeSpec[] = [
+        {
+          name: "bb-monokai-dark",
+          htmlClass: "dark",
+          themeCss: `${defaultDarkCss}\n${monokaiCss}`,
+        },
+        {
+          name: "default-dark",
+          htmlClass: "dark",
+          themeCss: defaultDarkCss,
+        },
+        {
+          name: "default-light",
+          htmlClass: "",
+          themeCss: defaultLightCss,
+        },
+        {
+          name: "bb-monokai-light",
+          htmlClass: "",
+          themeCss: `${defaultLightCss}\n${monokaiCss}`,
         },
       ];
 
@@ -1751,6 +1864,62 @@ describe("prompt-stack banner contract", () => {
           bodyMarkup,
           taggerScript,
         );
+      }
+
+      // Light Monokai banner presses never darken without t3-composer's card
+      // marker either, by mouse and by a finger that sets :active.
+      const monokaiLight = themes.find((theme) => theme.name === "bb-monokai-light")!;
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.setContent(
+        buildBannerFixtureHtml(
+          monokaiLight,
+          tailwindCss,
+          controlsCss,
+          pluginStylesheetsCss,
+          bodyMarkup,
+        ),
+      );
+      await assertPressContract(page, "bb-monokai-light unmarked", PROMPT_STACK_SECTION);
+      for (const tagged of [false, true]) {
+        const coarseCtx = await browser.newContext({
+          viewport: { width: 900, height: 1100 },
+          hasTouch: true,
+          isMobile: true,
+        });
+        const coarsePage = await coarseCtx.newPage();
+        await coarsePage.setContent(
+          buildBannerFixtureHtml(
+            monokaiLight,
+            tailwindCss,
+            controlsCss,
+            pluginStylesheetsCss,
+            bodyMarkup,
+          ),
+        );
+        // Without a viewport meta a mobile page lays out wider and scales, so touch points miss.
+        await coarsePage.evaluate(() =>
+          document.head.insertAdjacentHTML(
+            "afterbegin",
+            '<meta name="viewport" content="width=device-width, initial-scale=1" />',
+          ),
+        );
+        if (tagged) {
+          await coarsePage.addScriptTag({ content: taggerScript });
+          await coarsePage.evaluate(() => {
+            const mount = (
+              window as unknown as {
+                __mountPromptStackBannerStyle: (d: Document, s: AbortSignal) => () => void;
+              }
+            ).__mountPromptStackBannerStyle;
+            mount(document, new AbortController().signal);
+          });
+        }
+        await assertTouchPressContract(
+          coarsePage,
+          `bb-monokai-light touch${tagged ? "" : " unmarked"}`,
+          tagged ? `[${CARD_ATTR}]` : PROMPT_STACK_SECTION,
+        );
+        await coarseCtx.close();
       }
 
       // Touch sticky-hover safety: under @media (hover: none), a tapped/sticky-hovered
@@ -1790,5 +1959,5 @@ describe("prompt-stack banner contract", () => {
     } finally {
       await browser.close();
     }
-  }, 30_000);
+  }, 120_000);
 });

@@ -11,6 +11,10 @@ import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
  * cancelled (the touch became a scroll), or slides more than 10px away (a
  * swipe or a drag). The theme styles the attribute exactly like `:active`.
  *
+ * When a press ends, the control keeps `data-monokai-released` for a moment,
+ * so under reduced motion the theme can keep its fill from fading back: a
+ * transition takes its timing from the style it changes to.
+ *
  * bb's phone sidebar toggle is transparent over a copy the theme draws on the
  * thread header or the content shell, so a press on it also sets
  * `data-monokai-toggle-pressed` on `<html>` for the copy to take the press.
@@ -20,6 +24,7 @@ import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
  */
 export const PRESSED_ATTR = "data-monokai-pressed";
 export const TOGGLE_PRESSED_ATTR = "data-monokai-toggle-pressed";
+export const RELEASED_ATTR = "data-monokai-released";
 
 /** Kept in step with the press rules in themes/bb-monokai.css. */
 export const PRESSABLE = [
@@ -39,6 +44,9 @@ const SIDEBAR_TOGGLE = '[data-testid="app-sidebar-trigger-overlay"] > [data-side
 /** How far a press may slide before it counts as a swipe or drag (apple-design §10). */
 const SLOP_PX = 10;
 
+/** Covers the frame `:active` clears in, and Chromium's short hold of `:active` after a tap. */
+const RELEASE_MS = 250;
+
 interface Press {
   element: Element;
   toggle: boolean;
@@ -53,12 +61,28 @@ export function mountPressState({
   if (signal.aborted) return () => {};
   const root = doc.documentElement;
   const presses = new Map<number, Press>();
+  const released = new Map<Element, ReturnType<typeof setTimeout>>();
+  /** Presses that slid away: a held mouse button keeps `:active` until it lifts. */
+  const slid = new Map<number, Element>();
+
+  function markReleased(element: Element) {
+    clearTimeout(released.get(element));
+    element.setAttribute(RELEASED_ATTR, "");
+    released.set(
+      element,
+      setTimeout(() => {
+        released.delete(element);
+        element.removeAttribute(RELEASED_ATTR);
+      }, RELEASE_MS),
+    );
+  }
 
   function release(pointerId: number) {
     const press = presses.get(pointerId);
     if (!press) return;
     presses.delete(pointerId);
     press.element.removeAttribute(PRESSED_ATTR);
+    markReleased(press.element);
     if (press.toggle && ![...presses.values()].some((p) => p.toggle)) {
       root.removeAttribute(TOGGLE_PRESSED_ATTR);
     }
@@ -70,6 +94,7 @@ export function mountPressState({
   }
 
   function onDown(event: PointerEvent) {
+    slid.delete(event.pointerId);
     if (!event.isPrimary || event.button > 0) return;
     const target = event.target instanceof Element ? event.target.closest(PRESSABLE) : null;
     if (!target) return;
@@ -85,11 +110,17 @@ export function mountPressState({
   function onMove(event: PointerEvent) {
     const press = presses.get(event.pointerId);
     if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > SLOP_PX) {
+      slid.set(event.pointerId, press.element);
       release(event.pointerId);
     }
   }
 
   function onEnd(event: PointerEvent) {
+    const element = slid.get(event.pointerId);
+    if (element) {
+      slid.delete(event.pointerId);
+      markReleased(element);
+    }
     release(event.pointerId);
   }
 
@@ -102,6 +133,12 @@ export function mountPressState({
 
   const dispose = () => {
     releaseAll();
+    for (const [element, timer] of released) {
+      clearTimeout(timer);
+      element.removeAttribute(RELEASED_ATTR);
+    }
+    released.clear();
+    slid.clear();
     doc.removeEventListener("pointerdown", onDown, listen);
     doc.removeEventListener("pointerup", onEnd, listen);
     doc.removeEventListener("pointercancel", onEnd, listen);

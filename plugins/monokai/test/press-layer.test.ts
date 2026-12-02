@@ -4,9 +4,8 @@
  * Nothing here forces :active. The page runs the real theme, t3-composer's
  * stylesheet, and the bundled app/press-state.ts content script.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFile } from "node:fs/promises";
-import ts from "typescript";
 import {
   chromium,
   type Browser,
@@ -18,12 +17,15 @@ import {
 const themeCss = await readFile(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");
 const t3Css = await readFile(new URL("../../t3-composer/app.css", import.meta.url), "utf8");
 
-/** The content script as a classic page script: types stripped, exports dropped. */
+// The tsconfig types only bun:test, so name the one Bun global this file uses.
+const { Bun: bun } = globalThis as unknown as {
+  Bun: { Transpiler: new (options: { loader: "ts" }) => { transformSync(code: string): string } };
+};
+
+/** The content script as a page script: types stripped, exports dropped. */
 async function bundlePressState(): Promise<string> {
   const source = await readFile(new URL("../app/press-state.ts", import.meta.url), "utf8");
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  });
+  const outputText = new bun.Transpiler({ loader: "ts" }).transformSync(source);
   return `${outputText.replace(/^export /gm, "")}
 window.__pressAbort = new AbortController();
 mountPressState({ signal: window.__pressAbort.signal, document });`;
@@ -43,6 +45,8 @@ const BB_TOKENS = `:root {
 const HOST_CSS = `@layer utilities {
   .host-press { transition: background-color 150ms; }
   .host-press:active { background-color: var(--state-active); }
+  .host-fade { opacity: 0.7; transition: opacity 150ms; }
+  .host-fade:hover { opacity: 1; }
 }`;
 
 const BOX = "display: block; width: 160px; height: 32px; margin: 4px 0;";
@@ -76,9 +80,14 @@ function fixtureHtml(htmlClass: string, htmlAttrs = ""): string {
   <div style="position: relative; ${BOX}"><button id="row-hit" type="button" aria-label="Open task" style="position: absolute; inset: 0"></button></div>
   <header style="position: relative; ${BOX}"><button id="scroll-top" type="button" aria-label="Scroll to top" style="position: absolute; inset: 0"></button></header>
   <div data-t3-prompt-stack-card=""><button id="banner" type="button" style="${BOX}">Banner action</button></div>
+  <div data-promptbox-shell=""><div><section><button id="banner-bare" type="button" style="${BOX}">Unmarked banner action</button></section></div></div>
   <div data-t3-composer="" data-promptbox="">
     <button id="voice" type="button" data-t3-composer-voice="" style="display: block">Mic</button>
+    <button id="mic-disc" type="button" data-t3-composer-voice="" data-promptbox-submit-action="" style="display: block">Compact mic</button>
+    <div data-t3-composer-controls=""><button id="model-pill" type="button" style="display: block">Opus 5.5</button></div>
   </div>
+  <button id="outline-on" type="button" data-bb-control="outline" data-state="on" aria-pressed="true" class="border-input" style="${BOX}">Blink</button>
+  <button id="fade-close" type="button" class="host-fade" style="${BOX}">Close</button>
   <div data-testid="app-sidebar-trigger-overlay" data-panel-shelf="closed"><button id="toggle" type="button" data-sidebar="trigger" style="${BOX}">Toggle</button></div>
   <div data-split-pane-id="pane-1"><header id="thread-header" style="position: relative; height: 48px"></header></div>
 </body>
@@ -95,6 +104,7 @@ const PRESSED = [
   "thread-row",
   "row-hit",
   "voice",
+  "model-pill",
 ] as const;
 const UNPRESSED = [
   "disabled",
@@ -112,6 +122,9 @@ const PHONE: BrowserContextOptions = {
   hasTouch: true,
   isMobile: true,
 };
+
+// Each held touch waits 350 ms, and a test holds a dozen controls.
+setDefaultTimeout(30_000);
 
 let browser: Browser;
 beforeAll(async () => {
@@ -148,12 +161,14 @@ function fill(page: Page, id: string) {
       blend: cs.backgroundBlendMode,
       bg: cs.backgroundColor,
       transition: cs.transitionDuration,
+      opacity: cs.opacity,
       animations: el.getAnimations().length,
     };
   }, id);
 }
 
 async function centre(page: Page, id: string) {
+  await page.locator(`#${id}`).scrollIntoViewIfNeeded();
   const box = (await page.locator(`#${id}`).boundingBox())!;
   return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
 }
@@ -268,12 +283,62 @@ describe("bb Monokai press layer", () => {
 
   test("Light keeps prompt-stack banner presses from darkening; Dark lightens them", async () => {
     await withPage(DESKTOP, fixtureHtml(""), async (page) => {
-      expect((await mouseHeld(page, "banner")).held.image).toBe("none");
+      for (const id of ["banner", "banner-bare"]) {
+        expect((await mouseHeld(page, id)).held.image, id).toBe("none");
+      }
     });
     await withPage(DESKTOP, fixtureHtml("dark"), async (page) => {
-      const { held } = await mouseHeld(page, "banner");
-      expect(held.image).toMatch(/^linear-gradient/);
-      expect(held.blend).toBe("screen");
+      for (const id of ["banner", "banner-bare"]) {
+        const { held } = await mouseHeld(page, id);
+        expect(held.image, id).toMatch(/^linear-gradient/);
+        expect(held.blend, id).toBe("screen");
+      }
+    });
+  });
+
+  for (const scheme of ["dark", "light"] as const) {
+    test(`${scheme}: t3-composer's filled mic disc dims past its hover when held`, async () => {
+      const html = fixtureHtml(scheme === "dark" ? "dark" : "");
+      await withPage(DESKTOP, html, async (page) => {
+        const { held } = await mouseHeld(page, "mic-disc");
+        expect(held.opacity, "mouse").toBe("0.55");
+      });
+      await withPage(PHONE, html, async (page, cdp) => {
+        const { x, y } = await centre(page, "mic-disc");
+        expect((await fill(page, "mic-disc")).opacity).toBe("1");
+        await touch(cdp, "touchStart", x, y);
+        await page.waitForTimeout(350);
+        expect((await fill(page, "mic-disc")).opacity, "touch held").toBe("0.55");
+        await touch(cdp, "touchEnd");
+      });
+    });
+  }
+
+  test("a toggled-on outline presses past its selected fill, by mouse and from touchdown", async () => {
+    await withPage(DESKTOP, fixtureHtml("dark"), async (page) => {
+      const { rest, held } = await mouseHeld(page, "outline-on");
+      expect(held.bg).not.toBe(rest.bg);
+      expect(held.bg).toBe("rgba(235, 235, 236, 0.2)");
+    });
+    await withPage(PHONE, fixtureHtml("dark"), async (page, cdp) => {
+      const rest = await fill(page, "outline-on");
+      const { x, y } = await centre(page, "outline-on");
+      await touch(cdp, "touchStart", x, y);
+      await page.waitForTimeout(350);
+      const held = await fill(page, "outline-on");
+      expect(held.bg).not.toBe(rest.bg);
+      expect(held.bg).toBe("rgba(235, 235, 236, 0.2)");
+      await touch(cdp, "touchEnd");
+    });
+  });
+
+  test("under reduced motion a hover outside a press keeps its transition", async () => {
+    await withPage({ ...DESKTOP, reducedMotion: "reduce" }, fixtureHtml("dark"), async (page) => {
+      const { x, y } = await centre(page, "fade-close");
+      await page.mouse.move(x, y);
+      const hovered = await fill(page, "fade-close");
+      expect(hovered.transition).toBe("0.15s");
+      expect(hovered.animations).toBe(1);
     });
   });
 

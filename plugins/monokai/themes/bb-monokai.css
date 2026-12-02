@@ -1555,6 +1555,22 @@
   background-color: var(--surface-selected);
 }
 
+/* An open or toggled-on outline already sits on the selected layer, so its
+ * press steps to the 20% --control-outline-active layer, on a mouse and from
+ * touchdown. */
+.dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"])[data-state="on"]:active:not(:disabled),
+.dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"])[data-state="on"][data-monokai-pressed]:not(:disabled),
+.dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"])[data-state="open"]:active:not(:disabled),
+.dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"])[data-state="open"][data-monokai-pressed]:not(:disabled),
+.dark button.border.bg-card[data-state="open"]:active:not(:disabled),
+.dark button.border.bg-card[data-state="open"][data-monokai-pressed]:not(:disabled),
+.dark button[data-bb-control="outline"][data-state="on"]:active:not(:disabled),
+.dark button[data-bb-control="outline"][data-state="on"][data-monokai-pressed]:not(:disabled),
+.dark button[data-bb-control="outline"][data-state="open"]:active:not(:disabled),
+.dark button[data-bb-control="outline"][data-state="open"][data-monokai-pressed]:not(:disabled) {
+  background-color: var(--control-outline-active);
+}
+
 /* Focus indicators draw inside their control. bb's rings (Tailwind box-shadow)
  * and outlines extend 1-3px outside the box, and every `overflow: hidden`
  * ancestor (truncating rows, message action rows, the sidebar header, scroll
@@ -1972,23 +1988,12 @@
 
 /* Shared @bb-plugins/ui filled actions press on touch. Their fills above are
  * unlayered, so the kit's own coarse-pointer press cannot show through. Each
- * press lightens one step past the fill's hover or open state: primary 20% to
- * 28%, secondary 8% to the 14% selected layer, and an open or toggled-on
- * outline 14% to the 20% active layer through --control-outline-active, which
- * popovers and menus do not remap the way they remap --state-active. Ghosts
+ * press lightens one step past the fill's hover state: primary 20% to 28%, and secondary 8% to the 14% selected layer. Open and
+ * toggled-on outlines press above, on a mouse too. Ghosts
  * and role-less outlines take the kit's press, which reads the
  * --control-quiet-active and --control-ghost-open-active tokens. On a mouse,
  * and for bb's own controls everywhere, the press layer below applies. */
 @media (pointer: coarse) {
-  .dark button[data-bb-control="outline"][data-state="open"]:active:not(:disabled),
-  .dark button[data-bb-control="outline"][data-state="on"]:active:not(:disabled),
-  /* A caller's border-input matches bb's border-input press above, which
-   * outranks the plain role selector; these tie it and come later. */
-  .dark button[data-bb-control="outline"].border-input[data-state="open"]:active:not(:disabled),
-  .dark button[data-bb-control="outline"].border-input[data-state="on"]:active:not(:disabled) {
-    background-color: var(--control-outline-active);
-  }
-
   .dark button[data-bb-control="primary"]:active:not(:disabled) {
     background-color: var(--control-primary-active);
   }
@@ -2081,44 +2086,51 @@ a[data-sidebar-thread-id][data-monokai-pressed] {
   }
 }
 
-/* t3-composer's round composer buttons and its project and environment
- * picker rows hover with a background shorthand that outranks the press
- * layer and resets its image. */
-[data-t3-composer][data-promptbox] button[data-t3-composer-voice]:not([data-promptbox-submit-action]):active,
-[data-t3-composer][data-promptbox] button[data-t3-composer-voice]:not([data-promptbox-submit-action])[data-monokai-pressed],
-[data-t3-composer][data-promptbox] button[data-t3-composer-save-draft]:active,
-[data-t3-composer][data-promptbox] button[data-t3-composer-save-draft][data-monokai-pressed],
-[data-bb-portaled-overlay] [cmdk-item][role="option"][data-selected="true"]:active:where(:not([data-disabled="true"])),
-[data-bb-portaled-overlay] [cmdk-item][role="option"][data-selected="true"][data-monokai-pressed]:where(:not([data-disabled="true"])) {
-  background-image: linear-gradient(var(--state-active), var(--state-active));
-  background-blend-mode: var(--bb-monokai-press-blend, normal);
+/* t3-composer's filled discs (Send, the compact mic, Stop) are solid ink,
+ * where a layer of the same ink cannot show. They dim one step past their
+ * 0.7 hover instead, at once, and fade back. */
+[data-t3-composer][data-promptbox] button[data-promptbox-submit-action]:enabled:active,
+[data-t3-composer][data-promptbox] button[data-promptbox-submit-action][data-monokai-pressed]:enabled,
+[data-t3-composer][data-promptbox] button[data-t3-composer-stop]:enabled:active,
+[data-t3-composer][data-promptbox] button[data-t3-composer-stop][data-monokai-pressed]:enabled {
+  opacity: 0.55;
+  transition-duration: 0s;
 }
 
-@media not (pointer: coarse) {
-  [data-t3-composer][data-promptbox] button[data-t3-composer-actions-menu]:active,
-  [data-t3-composer][data-promptbox] button[data-t3-composer-actions-menu][data-monokai-pressed] {
-    background-image: linear-gradient(var(--state-active), var(--state-active));
-    background-blend-mode: var(--bb-monokai-press-blend, normal);
-  }
+/* Light keeps prompt-stack banners from darkening, with or without
+ * t3-composer's card marker: its --state-active is a darker layer, and a
+ * banner's hover only lightens. The kit's own touch press reads these
+ * tokens, which here take the banner hover fills (controls.css
+ * banner-hover), so a banner press never steps below its hover. */
+:root:not(.dark) [data-promptbox-shell] > div:first-child {
+  --control-quiet-active: var(--background);
+  --control-ghost-open-active: var(--background);
+  --control-primary-active: color-mix(in oklab, var(--foreground) 88%, var(--background));
 }
 
-/* Light keeps prompt-stack banners from darkening: its --state-active is a
- * darker layer, and a banner's hover only lightens. */
 :root:not(.dark) [data-t3-prompt-stack-card] button:active,
 :root:not(.dark) [data-t3-prompt-stack-card] button[data-monokai-pressed],
 :root:not(.dark) [data-t3-prompt-stack-card] [role="button"]:active,
 :root:not(.dark) [data-t3-prompt-stack-card] [role="button"][data-monokai-pressed],
 :root:not(.dark) [data-t3-prompt-stack-card] [role="tab"]:active,
-:root:not(.dark) [data-t3-prompt-stack-card] [role="tab"][data-monokai-pressed] {
+:root:not(.dark) [data-t3-prompt-stack-card] [role="tab"][data-monokai-pressed],
+:root:not(.dark) [data-promptbox-shell] > div:first-child button:active,
+:root:not(.dark) [data-promptbox-shell] > div:first-child button[data-monokai-pressed],
+:root:not(.dark) [data-promptbox-shell] > div:first-child [role="button"]:active,
+:root:not(.dark) [data-promptbox-shell] > div:first-child [role="button"][data-monokai-pressed],
+:root:not(.dark) [data-promptbox-shell] > div:first-child [role="tab"]:active,
+:root:not(.dark) [data-promptbox-shell] > div:first-child [role="tab"][data-monokai-pressed] {
   background-image: none;
 }
 
 /* Under reduced motion a press changes its fill at once, in and out,
- * including the fills and scales bb and the kit transition on `:active`.
- * The rule holds at rest too, or the release would fade back. It outranks
- * the kit's motion classes, so it needs !important. */
+ * including the fills and scales bb and the kit transition on `:active`, as
+ * the kit's own coarse press does. app/press-state.ts keeps the control
+ * `data-monokai-released` for a moment after the press ends, so the release
+ * does not fade back either. Hover and every other transition outside a
+ * press keep their timing. */
 @media (prefers-reduced-motion: reduce) {
-  button:where(
+  button:active:where(
       :not(
         :disabled,
         [aria-disabled="true"],
@@ -2130,15 +2142,55 @@ a[data-sidebar-thread-id][data-monokai-pressed] {
         header > button:empty
       )
     ),
-  [role="button"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="tab"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="option"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="menuitem"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="menuitemcheckbox"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="menuitemradio"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [data-sidebar="panel"] a[href],
-  a[data-sidebar-thread-id] {
-    transition-duration: 0s !important;
+  button[data-monokai-pressed]:where(
+      :not(
+        :disabled,
+        [aria-disabled="true"],
+        [data-disabled=""],
+        [data-disabled="true"],
+        [role="switch"],
+        [role="checkbox"],
+        [role="radio"],
+        header > button:empty
+      )
+    ),
+  button[data-monokai-released]:where(
+      :not(
+        :disabled,
+        [aria-disabled="true"],
+        [data-disabled=""],
+        [data-disabled="true"],
+        [role="switch"],
+        [role="checkbox"],
+        [role="radio"],
+        header > button:empty
+      )
+    ),
+  [role="button"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="button"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="button"][data-monokai-released]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="tab"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="tab"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="tab"][data-monokai-released]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="option"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="option"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="option"][data-monokai-released]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitem"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitem"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitem"][data-monokai-released]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitemcheckbox"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitemcheckbox"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitemcheckbox"][data-monokai-released]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitemradio"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitemradio"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitemradio"][data-monokai-released]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [data-sidebar="panel"] a[href]:active,
+  [data-sidebar="panel"] a[href][data-monokai-pressed],
+  [data-sidebar="panel"] a[href][data-monokai-released],
+  a[data-sidebar-thread-id]:active,
+  a[data-sidebar-thread-id][data-monokai-pressed],
+  a[data-sidebar-thread-id][data-monokai-released] {
+    transition-duration: 0s;
   }
 }
 

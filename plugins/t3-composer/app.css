@@ -201,7 +201,7 @@
   padding: 0 8px;
   border: 0;
   border-radius: 9999px;
-  background: transparent;
+  background-color: transparent;
   box-shadow: none;
   color: var(--foreground);
   font-size: 13px;
@@ -212,7 +212,7 @@
 [data-t3-composer][data-promptbox]
   [data-t3-composer-controls]
   button:is(:hover, [data-state="open"], [aria-expanded="true"]) {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
   color: var(--foreground);
 }
 
@@ -245,7 +245,7 @@
 [data-t3-composer][data-promptbox]
   [data-t3-composer-voice]:not([data-promptbox-submit-action]):hover,
 [data-t3-composer][data-promptbox] [data-t3-composer-save-draft]:hover {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
 /* Accept hint beside Send while a ghost prompt suggestion is shown. The outer
@@ -310,19 +310,19 @@
   margin: 0;
   padding: 0;
   border-radius: 9999px;
-  background: var(--foreground);
+  background-color: var(--foreground);
   color: var(--background);
   box-shadow: none;
   transition: opacity 150ms;
 }
 
 [data-t3-composer][data-promptbox] [data-promptbox-submit-action]:enabled:hover {
-  background: var(--foreground);
+  background-color: var(--foreground);
   opacity: 0.7;
 }
 
 [data-t3-composer][data-promptbox] [data-promptbox-submit-action]:disabled {
-  background: var(--foreground);
+  background-color: var(--foreground);
   color: var(--background);
   opacity: 0.3;
 }
@@ -342,7 +342,7 @@
 }
 
 [data-t3-composer][data-promptbox] [data-t3-composer-stop] {
-  background: var(--foreground);
+  background-color: var(--foreground);
   color: var(--background);
 }
 
@@ -402,7 +402,7 @@
   padding: 0 8px;
   border: 0;
   border-radius: 9999px;
-  background: transparent;
+  background-color: transparent;
   box-shadow: none;
   font-size: 13px;
   font-weight: 400;
@@ -411,7 +411,7 @@
 [data-t3-composer][data-promptbox]
   [data-t3-permission]
   button:is(:hover, [data-state="open"], [aria-expanded="true"]) {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
 [data-t3-composer][data-promptbox] [data-t3-permission] button svg[data-icon="ChevronDown"] {
@@ -526,7 +526,7 @@
   padding: 0 8px;
   border: 0;
   border-radius: 9999px;
-  background: transparent;
+  background-color: transparent;
   box-shadow: none;
   font-size: 13px;
 }
@@ -846,7 +846,7 @@
 }
 
 [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu][data-state="open"] {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
 /* The composer's menus keep the kit's card (bg-popover, rounded-md, shadow-md and its
@@ -1024,7 +1024,7 @@
     padding: 4px 2px;
     border: 0;
     border-radius: 2px;
-    background: transparent;
+    background-color: transparent;
   }
 
   [data-t3-composer][data-promptbox] [data-prompt-suggestion-accept-pill] {
@@ -1286,7 +1286,7 @@
 
 :is([aria-label="Project"], [aria-label="Environment"])[data-bb-portaled-overlay]
   [cmdk-item][data-selected="true"] {
-  background: var(--state-hover);
+  background-color: var(--state-hover);
 }
 
 :is([aria-label="Project"], [aria-label="Environment"])[data-bb-portaled-overlay] [cmdk-separator] {
@@ -1368,11 +1368,11 @@
 }
 
 [data-t3-model-picker-popover] [role="option"][aria-selected="true"] {
-  background: transparent;
+  background-color: transparent;
 }
 
 [data-t3-model-picker-popover] [role="option"][data-highlighted] {
-  background: var(--state-hover);
+  background-color: var(--state-hover);
   color: var(--foreground);
 }
 
