@@ -16,6 +16,7 @@ import {
 } from "../core/review.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import type { LocalReads } from "./local-read.ts";
+import { checkoutId } from "./placement.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
@@ -261,14 +262,26 @@ export function createReviewSources(deps: {
         { concurrency: "unbounded" },
       ).pipe(Effect.map((entries): Record<string, HostRows> => Object.fromEntries(entries))),
     watchHost,
-    /** The list's Retry: read the host's checkouts that have a problem now, back-off or not. */
+    /**
+     * The list's Retry: read the host's checkouts that have a problem now, back-off
+     * or not, as many at once as there are shared permits, so one slow checkout
+     * holds up none of the others and another host's Retry still takes a permit
+     * between this host's waves. A checkout whose Retry is already queued or running
+     * is joined, not read again; each press picks the checkouts troubled at that moment.
+     */
     retryHost: (hostId: string) =>
-      Effect.forEach(
-        checkoutsOn(store, hostId).filter(
-          (each) => store.local(each.hostId, each.path).problem !== null,
+      Effect.suspend(() =>
+        Effect.forEach(
+          checkoutsOn(store, hostId).filter(
+            (each) => store.local(each.hostId, each.path).problem !== null,
+          ),
+          (each) =>
+            deps.share(
+              `retry-checkout:${checkoutId(each)}`,
+              checkoutPermits.withPermit(deps.local.readCheckout(each, { retry: true })),
+            ),
+          { concurrency: CHECKOUT_CONCURRENCY, discard: true },
         ),
-        (each) => checkoutPermits.withPermit(deps.local.readCheckout(each, { retry: true })),
-        { discard: true },
       ),
     forgetHost,
     pruneRemovedHosts,

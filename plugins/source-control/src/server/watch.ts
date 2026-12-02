@@ -46,8 +46,12 @@ export function createWatch(deps: {
       ).pipe(Effect.ignore);
     });
 
-  const forgeIfDue = (threadId: string, placement: Placement) =>
-    forge.due(threadId, placement) ? forge.readForge(threadId, placement) : Effect.void;
+  /** Renew the lease and read GitHub when due, at once: a renewal that hangs holds up no pull request read. */
+  const keepAndRead = (threadId: string, placement: Placement) =>
+    Effect.all([renewLease(placement), forge.readIfDue(threadId, placement)], {
+      concurrency: "unbounded",
+      discard: true,
+    });
 
   /** One look at a watched thread: renew the lease, read GitHub when due, catch up after a reconnect. */
   const tick = Effect.fnUntraced(function* (threadId: string) {
@@ -57,7 +61,7 @@ export function createWatch(deps: {
     const facet = store.local(placement.hostId, placement.path);
     if (!(yield* placements.connected(placement.hostId))) {
       if (facet.problem?.kind !== "host-offline") yield* local.readCheckout(placement);
-      yield* forgeIfDue(threadId, placement);
+      yield* forge.readIfDue(threadId, placement);
       return;
     }
     // Back from offline, or never read: the lease lapsed with it, so read once. A
@@ -66,11 +70,9 @@ export function createWatch(deps: {
       if (facet.problem?.kind !== "host-slow" || local.due(placement))
         return yield* deps.refresh(threadId);
       // The lease keeps the host's change signals coming, and a signal reads at once.
-      yield* renewLease(placement);
-      return yield* forgeIfDue(threadId, placement);
+      return yield* keepAndRead(threadId, placement);
     }
-    yield* renewLease(placement);
-    yield* forgeIfDue(threadId, placement);
+    yield* keepAndRead(threadId, placement);
   });
 
   /** Changes of the checkout's branch: the forge again when a thread's Change moved. */
