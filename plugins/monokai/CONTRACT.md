@@ -479,6 +479,25 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   - an open ghost, at `--state-active`, presses to 28%, or to 14% inside
     popovers and menus, where `--state-active` is the 8% hover layer
     (`--control-ghost-open-active`).
+
+  Every other button, menu item, tab, option, and sidebar or list row, and
+  every control on a mouse, presses by layering `--state-active` over its own
+  fill as a background image, in Dark and Light. Dark screens the 20% layer
+  (8% in popovers and menus), so a coloured or near-white fill only lightens;
+  Light lays bb's own active layer on normally. A Light prompt-stack banner
+  control, with or without t3-composer's card marker and whatever its kit or
+  bb button shape, presses to the banner hover fill (`--background`) with no
+  layer, so a banner press never darkens; filled primary actions keep their
+  lighter banner primary press. A touch shows the layer from touchdown and drops it when the touch
+  turns into a scroll or slides away. Under reduced motion a press and its
+  release change at once; hover and other transitions keep their timing.
+  t3-composer's solid ink discs (Send, the compact mic, Stop) dim to 55%
+  opacity instead, one step past their 0.7 hover, and an open or toggled-on
+  outline presses from its 14% selected layer to the 20% active layer. Disabled controls
+  (`disabled`, `aria-disabled="true"`, `data-disabled` empty or `"true"`),
+  switches, checkboxes, radios, and the transparent Scroll to top hit area do
+  not press.
+
 - `--input`, `--border`, `--sidebar-border`, and `--border-hairline` are the
   composer's hairline edge: 18% ink flattened opaque on the panel, so edges
   that meet at a rounded corner do not stack into a bright stub. They draw at

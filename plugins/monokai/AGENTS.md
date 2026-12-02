@@ -44,6 +44,13 @@
 - Route sidebars (Settings, Plugins, Skills, a plugin's nav panel) reserve the home indicator once, with their column's own end padding, and publish `--sidebar-list-bottom-inset: 0px`. A plugin sidebar that scrolls its own list fills the column's content box, which already ends above the strip. `test/route-drawer-inset.test.ts` checks the last row's position in Chromium.
 - Private contracts: `[data-app-content-shell]`, `[data-testid="plugin-panel-body"]`, and bb's `--bb-content-bottom-inset` on the shell. `test/plugin-page-marker.test.ts` covers mount, navigation, and disposal; recheck in a browser at phone size after bb upgrades.
 
+## Press state
+
+- `app/press-state.ts` sets `data-monokai-pressed` on the control under a finger from pointerdown, and clears it on lift, pointercancel (a scroll), a slide past 10px, dragstart, and window blur. Chromium and WebKit can hold `:active` back on touch, so the theme styles the attribute exactly like `:active`. Keep its `PRESSABLE` list in step with the press rules in `themes/bb-monokai.css`.
+- When a press ends, by pointer or by a Space or Enter keyup, the control keeps `data-monokai-released` for 250 ms, so the theme's reduced-motion rule also covers the release; hover transitions outside a press keep their timing.
+- A press on bb's transparent phone sidebar toggle also sets `data-monokai-toggle-pressed` on `<html>`, and the theme presses the copy it draws on the thread header or content shell. This stands in for `:has()`, which the theme bans.
+- Private contracts: the roles and `data-*` hooks in `PRESSABLE`, `[data-testid="app-sidebar-trigger-overlay"] > [data-sidebar="trigger"]`, and bb's prompt stack `[data-promptbox-shell] > div:first-child`, where a Light banner press takes the banner hover fill (`--background`) and no layer, whatever the button shape. `test/press-layer.test.ts` covers held mouse and touch presses in Dark and Light.
+
 ## Palette-independent files
 
 - `app/ui-font-bridge.ts` writes `--bb-monokai-ui-font` on `<html>`. Only the theme's `--font-sans` reads it, so the UI font setting does nothing under another palette.
