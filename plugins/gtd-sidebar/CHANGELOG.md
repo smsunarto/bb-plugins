@@ -13,6 +13,12 @@
 
 ### Patch Changes
 
+- bb 0.51 cleanups: the list no longer reads the host's deprecated
+  `searchQuery` (bb always passes `""`; the quick palette owns thread search),
+  hidden Review and Arena worker lists are read 500 rows a page instead of
+  unbounded, and "GTD Sidebar: settle thread" registers through
+  `app.commands.register` instead of the deprecated `commandPaletteAction`.
+  No visible change.
 - Settling a plain thread moves its row to Settled as soon as bb's archive
   request goes out. Before anything is drawn, the sidebar reads bb's
   "confirm before archiving" setting and asks bb whether anything follows

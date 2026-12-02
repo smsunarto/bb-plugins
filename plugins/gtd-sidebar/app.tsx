@@ -64,7 +64,7 @@ export default definePluginApp((app) => {
     mount: ({ signal }) => mountNewThreadFabStyle(document, signal),
   });
 
-  app.slots.commandPaletteAction({
+  app.commands.register({
     id: "settle-thread",
     title: "GTD Sidebar: settle thread",
     // Hidden on a thread that stays open, such as a Captain (lib/long-lived).
