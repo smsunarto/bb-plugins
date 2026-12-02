@@ -506,8 +506,6 @@ const ansiForegrounds = [
 // wrong role.
 const darkTokenEntries: Record<string, string> = {
   "--bb-monokai-active": "1",
-  // Pressed controls screen the active layer over their fill, so a press only lightens.
-  "--bb-monokai-press-blend": "screen",
   "--bb-monokai-ground-content": palette.ground.content,
   "--bb-monokai-shell-panel": palette.shell.panel,
   "--bb-monokai-code-ink": palette.text.ink,

@@ -1342,32 +1342,32 @@
   {
     "file": "plugins/t3-composer/app.css",
     "rule": "raw-color",
-    "source": "background-color: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background-color: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background-color: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background-color: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
     "source": "background: color-mix(in srgb, var(--foreground) 14%, var(--background));"
   },
   {
     "file": "plugins/t3-composer/app.css",
     "rule": "raw-color",
     "source": "background: color-mix(in srgb, var(--foreground) 5%, var(--background));"
+  },
+  {
+    "file": "plugins/t3-composer/app.css",
+    "rule": "raw-color",
+    "source": "background: color-mix(in srgb, var(--foreground) 8%, transparent);"
+  },
+  {
+    "file": "plugins/t3-composer/app.css",
+    "rule": "raw-color",
+    "source": "background: color-mix(in srgb, var(--foreground) 8%, transparent);"
+  },
+  {
+    "file": "plugins/t3-composer/app.css",
+    "rule": "raw-color",
+    "source": "background: color-mix(in srgb, var(--foreground) 8%, transparent);"
+  },
+  {
+    "file": "plugins/t3-composer/app.css",
+    "rule": "raw-color",
+    "source": "background: color-mix(in srgb, var(--foreground) 8%, transparent);"
   },
   {
     "file": "plugins/t3-composer/app.css",
