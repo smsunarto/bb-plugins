@@ -1,4 +1,4 @@
-import type { TasksClient } from "./tasks-client.ts";
+import type { TasksClient, TasksPageQuery } from "./tasks-client.ts";
 
 /**
  * Narrow tracker CRUD seam for Captain's server modules. Today
@@ -86,13 +86,7 @@ export type CreateTrackerProjectInput = {
   linkedBbProjectId: string;
 };
 
-export type ListOpenTasksInput = {
-  projectId: string;
-  limit: number;
-  cursor?: string;
-  search?: string;
-  statuses?: readonly string[];
-};
+export type ListOpenTasksInput = TasksPageQuery;
 
 export type CreateTrackerTaskInput = {
   projectId: string;
@@ -179,13 +173,7 @@ export class TasksTrackerBackend implements TrackerBackend {
   }
 
   listOpenTasks(input: ListOpenTasksInput): Promise<TrackerTaskPage> {
-    return this.#client.openTasksPage(
-      input.projectId,
-      input.limit,
-      input.cursor,
-      input.search,
-      input.statuses,
-    );
+    return this.#client.openTasksPage(input);
   }
 
   listSubtasks(taskId: string): Promise<TrackerTask[]> {

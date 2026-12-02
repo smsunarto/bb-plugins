@@ -9,7 +9,7 @@ import { firstLine } from "../owners.ts";
 import { OPEN_STATUSES } from "../tasks-client.ts";
 import type { CrewReport } from "../store.ts";
 import { TrackerError, type TrackerComment, type TrackerTaskPullRequests } from "../tracker.ts";
-import { oneLine } from "./create.ts";
+import { oneLine, PRIORITIES } from "./create.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** Statuses `task status` sets; the rest follow dispatch, verdicts and shipping. */
@@ -62,9 +62,8 @@ function withFirstLines(
 
 /** The order `task list` prints: work nearest done first, as the Overview ranks it. */
 const LIST_ORDER: readonly string[] = [...OPEN_STATUSES].reverse();
-/** Tasks' priorities, most urgent first; a task without one sorts as `none`. */
-const PRIORITIES = ["urgent", "high", "medium", "low", "none"];
 const rankOf = (order: readonly string[], value: string) => {
+  // A value outside the order, such as a priority newer than this list, sorts last.
   const index = order.indexOf(value);
   return index === -1 ? order.length : index;
 };
@@ -97,7 +96,7 @@ export function taskListCommand(deps: CommandDeps, owners: Owners) {
   return cliCommand({
     summary: "List this Captain's own open tasks: key, status, priority and title",
     description:
-      "The tasks on this Captain's Overview, never another Captain's. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title and updatedAt, plus truncated, unavailable (repos Tasks could not list) and owners (pending until older tasks are placed with their Captains).",
+      "The tasks on this Captain's Overview, never another Captain's, read from Tasks by the ids this Captain recorded. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title (exactly as stored) and updatedAt, plus owners (pending until older tasks are placed with their Captains).",
     options: {
       status: {
         type: "string",
@@ -120,7 +119,7 @@ export function taskListCommand(deps: CommandDeps, owners: Owners) {
             key: task.key,
             status: task.status,
             priority: task.priority ?? "none",
-            title: oneLine(task.title),
+            title: task.title,
             updatedAt: task.updatedAt,
           }))
           .sort(
@@ -129,24 +128,18 @@ export function taskListCommand(deps: CommandDeps, owners: Owners) {
               rankOf(PRIORITIES, a.priority) - rankOf(PRIORITIES, b.priority) ||
               (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
           );
-        const notes = [
-          ...(read.unavailable.length === 0
-            ? []
-            : [`warning: tasks not read from ${read.unavailable.join(", ")}`]),
-          ...(read.truncated ? ["warning: a repo has more open tasks than one read lists"] : []),
-          ...(read.owners === "ready"
-            ? []
-            : [`warning: older tasks not yet placed with their Captains (${read.owners})`]),
-        ];
-        const stderr = notes.length === 0 ? {} : { stderr: `${notes.join("\n")}\n` };
+        const stderr =
+          read.owners === "ready"
+            ? {}
+            : {
+                stderr: `warning: older tasks not yet placed with their Captains (${read.owners})\n`,
+              };
         if (json) {
           return {
             exitCode: 0,
             stdout: `${JSON.stringify({
               ok: true,
               tasks,
-              truncated: read.truncated,
-              unavailable: read.unavailable,
               owners: read.owners,
             })}\n`,
             ...stderr,
@@ -155,7 +148,9 @@ export function taskListCommand(deps: CommandDeps, owners: Owners) {
         const lines =
           tasks.length === 0
             ? [`no ${statuses.join(" or ")} tasks`]
-            : tasks.map((task) => `${task.key}  ${task.status}  ${task.priority}  ${task.title}`);
+            : tasks.map(
+                (task) => `${task.key}  ${task.status}  ${task.priority}  ${oneLine(task.title)}`,
+              );
         return { exitCode: 0, stdout: `${lines.join("\n")}\n`, ...stderr };
       });
     },

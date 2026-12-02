@@ -10,13 +10,13 @@ import {
 import { buildSourceControlLink, FULL_SHA_RE } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { ensureStorageRoot } from "./commands/deps.ts";
-import { type CrewThread, crewThreadState, isActive, joinCrew } from "./crew.ts";
+import { type CrewThread, crewThreadState, isActive, joinCrew, taskPrefix } from "./crew.ts";
 import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { OwnerBackfill, OwnersState } from "./owners.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipLinkSource } from "./ship-data.ts";
-import { ACTIVE_STATUSES, OPEN_STATUSES } from "./tasks-client.ts";
+import { ACTIVE_STATUSES, OPEN_STATUSES, TASK_IDS_MAX } from "./tasks-client.ts";
 import { isStaleTrackerCursor, type TrackerFieldValue, type TrackerTask } from "./tracker.ts";
 
 /**
@@ -190,17 +190,18 @@ function withSourceControl(
   });
 }
 
-export type OwnedTasks = OpenTasksRead & {
+export type OwnedTasks = {
+  tasks: TrackerTask[];
   /** Whether older tasks have been placed with their Captains yet (`owners.ts`). */
   owners: OwnersState;
 };
 
 /**
- * The Captain's own tasks in `statuses` (open statuses only), as Tasks reads
- * them, priority included, in Tasks' board order. The same owned set the
- * Overview lists, with no crew or verdict reads and no row cap past
- * `TASKS_READ_MAX` per repo. Waits up to `OWNERS_WAIT_MS` on the owner
- * backfill, as the Overview does, and says in `owners` whether it finished.
+ * Every task the Captain owns (`owners.ts`) in `statuses`, read from Tasks by
+ * its recorded ids, so no project size can hide one. Kept to the Captain's
+ * repos, as the Overview is. Waits up to `OWNERS_WAIT_MS` for the owner
+ * backfill before reading the ids, and says in `owners` whether it finished.
+ * Rejects when any read fails, so a partial list never looks complete.
  */
 export async function ownedTasks(
   deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
@@ -208,11 +209,27 @@ export async function ownedTasks(
   statuses: readonly string[],
   owners: Owners = NO_BACKFILL,
 ): Promise<OwnedTasks> {
-  const [read] = await Promise.all([
-    readScopedTasks(deps, captainId, statuses),
-    settledWithin(owners.ensure(), OWNERS_WAIT_MS),
-  ]);
-  return { ...read, tasks: ownedOf(deps, captainId, read.tasks), owners: owners.state() };
+  await settledWithin(owners.ensure(), OWNERS_WAIT_MS);
+  const prefixes = new Set(
+    (deps.registry.get(captainId)?.repos ?? []).map((repo) => repo.tasksProjectKey),
+  );
+  const ids = [...deps.store.ownedTaskIds(captainId)];
+  const tasks: TrackerTask[] = [];
+  for (let start = 0; start < ids.length; start += TASK_IDS_MAX) {
+    const taskIds = ids.slice(start, start + TASK_IDS_MAX);
+    let cursor: string | undefined;
+    do {
+      const page = await deps.tracker.listOpenTasks({
+        taskIds,
+        statuses,
+        limit: TASK_IDS_MAX,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      tasks.push(...page.tasks.filter((task) => prefixes.has(taskPrefix(task.key))));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+  }
+  return { tasks, owners: owners.state() };
 }
 
 /** The tasks of a read the Captain owns, in the read's order. */

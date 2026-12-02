@@ -100,6 +100,20 @@ export const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review"] as 
 /** The statuses of a task currently under way, as the Captain banner lists them. */
 export const ACTIVE_STATUSES = ["in_progress", "in_review"] as const;
 
+/** Tasks' own cap on `listTasks` task ids per call. */
+export const TASK_IDS_MAX = 500;
+
+/** A `listTasks` read: one project's tasks, the given tasks, or the given tasks in one project. */
+export type TasksPageQuery = {
+  projectId?: string;
+  /** At most `TASK_IDS_MAX`. */
+  taskIds?: readonly string[];
+  limit: number;
+  cursor?: string;
+  search?: string;
+  statuses?: readonly string[];
+};
+
 /** Tasks' own cap on `crewSnapshot` thread ids and `taskFields` task ids per call. */
 const SNAPSHOT_MAX_THREADS = 500;
 
@@ -219,21 +233,20 @@ export function createTasksClient(
   }
 
   /**
-   * One page of a project's tasks in Tasks' board order, at most `limit`
-   * (Tasks' cap is 500); `nextCursor` reads the next page, null after the last.
-   * Defaults to all open statuses; pass `statuses` to narrow the query.
+   * One page of tasks in Tasks' board order, at most `limit` (Tasks' cap is
+   * 500); `nextCursor` reads the next page, null after the last. Narrow by
+   * `projectId`, by `taskIds` (at most `TASK_IDS_MAX`) or both. Defaults to all
+   * open statuses; pass `statuses` to narrow the query.
    */
   async function openTasksPage(
-    projectId: string,
-    limit: number,
-    cursor?: string,
-    search?: string,
-    statuses: readonly string[] = OPEN_STATUSES,
+    query: TasksPageQuery,
   ): Promise<{ tasks: TasksTask[]; nextCursor: string | null }> {
+    const { projectId, taskIds, limit, cursor, search, statuses = OPEN_STATUSES } = query;
     const page = await call(
       "listTasks",
       {
-        projectId,
+        ...(projectId === undefined ? {} : { projectId }),
+        ...(taskIds === undefined ? {} : { taskIds }),
         statuses,
         limit,
         ...(cursor === undefined ? {} : { cursor }),

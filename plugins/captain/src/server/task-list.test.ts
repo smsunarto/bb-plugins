@@ -4,8 +4,6 @@ import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.
 type Listed = {
   ok: boolean;
   tasks: { key: string; status: string; priority: string; title: string; updatedAt: string }[];
-  truncated: boolean;
-  unavailable: string[];
   owners: string;
 };
 
@@ -70,7 +68,7 @@ describe("bb captain task list", () => {
       priority: "high",
       title: "Mine, next",
     });
-    expect(mine).toMatchObject({ ok: true, truncated: false, unavailable: [], owners: "ready" });
+    expect(mine).toMatchObject({ ok: true, owners: "ready" });
 
     const theirs = await listJson(both, "--status", "backlog,todo");
     expect(theirs.tasks.map((task) => task.key)).toEqual([
@@ -96,19 +94,38 @@ describe("bb captain task list", () => {
     expect(none.stdout).toBe("no in_review tasks\n");
   });
 
-  test("a repo Tasks cannot list is named, and the others' tasks stay", async () => {
-    const { host, both, own, list, listJson } = await twoCaptains();
-    own("BBPLUGINS-1", [both], { status: "todo" });
-    own("RAMPAGE-1", [both], { status: "todo" });
-    const rampage = host.tasks.projects.find((project) => project.prefix === "RAMPAGE");
-    if (rampage === undefined) throw new Error("no rampage project");
-    host.tasks.failing.add(`listTasks:${rampage.id}`);
-    const listed = await listJson(both);
-    expect(listed.tasks.map((task) => task.key)).toEqual(["BBPLUGINS-1"]);
-    expect(listed.unavailable).toEqual([rampage.name]);
-    const text = await list(both);
-    expect(text.stdout).toBe("BBPLUGINS-1  todo  none  Task BBPLUGINS-1\n");
-    expect(text.stderr).toContain(`warning: tasks not read from ${rampage.name}`);
+  test("an owned task past thousands of unowned ones in a shared project is listed", async () => {
+    const { plugins, both, own, listJson } = await twoCaptains();
+    for (let index = 1; index <= 2_000; index += 1) {
+      own(`BBPLUGINS-${index}`, [both], { status: "todo" });
+    }
+    own("BBPLUGINS-2001", [plugins], { status: "todo" });
+    const mine = await listJson(plugins, "--status", "todo");
+    expect(mine.tasks.map((task) => task.key)).toEqual(["BBPLUGINS-2001"]);
+    // More owned ids than one Tasks call takes are read in batches, none lost.
+    const theirs = await listJson(both, "--status", "todo");
+    expect(theirs.tasks).toHaveLength(2_000);
+  });
+
+  test("--json keeps the title exactly; text puts it on one line", async () => {
+    const { plugins, own, list, listJson } = await twoCaptains();
+    own("BBPLUGINS-1", [plugins], { status: "todo", title: "Fix\tspacing\nhere" });
+    const listed = await listJson(plugins);
+    expect(listed.tasks[0]?.title).toBe("Fix\tspacing\nhere");
+    const text = await list(plugins);
+    expect(text.stdout).toBe("BBPLUGINS-1  todo  none  Fix spacing here\n");
+  });
+
+  test("a failed Tasks read refuses rather than printing a partial list", async () => {
+    const { host, plugins, own, list } = await twoCaptains();
+    own("BBPLUGINS-1", [plugins], { status: "todo" });
+    host.tasks.failing.add("listTasks");
+    const result = await list(plugins, "--json");
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout ?? "")).toMatchObject({
+      ok: false,
+      error: { code: "refused" },
+    });
   });
 
   test("refuses a status that is not open, and another Captain from a Captain thread", async () => {

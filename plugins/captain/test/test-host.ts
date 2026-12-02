@@ -1681,6 +1681,7 @@ export type CaptainHost = Awaited<ReturnType<typeof captainHost>>;
 function listFakeTasks<
   P extends { id: string; prefix: string },
   T extends {
+    id: string;
     key: string;
     status: string;
     title: string;
@@ -1707,6 +1708,9 @@ function listFakeTasks<
       ? undefined
       : tasks.projects.find((entry) => entry.id === input["projectId"]);
   const statuses = input["statuses"] as string[] | undefined;
+  const taskIds = input["taskIds"] as string[] | undefined;
+  // Tasks' contract caps `taskIds` at its page limit.
+  if (taskIds !== undefined && taskIds.length > 500) throw new Error("taskIds: too many ids");
   const search = input["search"] as string | undefined;
   const parentTaskId = input["parentTaskId"] as string | null | undefined;
   const matching = tasks.tasks
@@ -1717,6 +1721,7 @@ function listFakeTasks<
     )
     .filter((task) => parentTaskId === undefined || (task.parentTaskId ?? null) === parentTaskId)
     .filter((task) => statuses === undefined || statuses.includes(task.status))
+    .filter((task) => taskIds === undefined || taskIds.includes(task.id))
     .filter(
       (task) => search === undefined || `${task.title}\n${task.description ?? ""}`.includes(search),
     );
