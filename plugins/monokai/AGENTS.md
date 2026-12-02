@@ -49,7 +49,7 @@
 - `app/press-state.ts` sets `data-monokai-pressed` on the control under a finger from pointerdown, and clears it on lift, pointercancel (a scroll), a slide past 10px, dragstart, and window blur. Chromium and WebKit can hold `:active` back on touch, so the theme styles the attribute exactly like `:active`. Keep its `PRESSABLE` list in step with the press rules in `themes/bb-monokai.css`.
 - When a press ends, the control keeps `data-monokai-released` for 250 ms, so the theme's reduced-motion rule also covers the release; hover transitions outside a press keep their timing.
 - A press on bb's transparent phone sidebar toggle also sets `data-monokai-toggle-pressed` on `<html>`, and the theme presses the copy it draws on the thread header or content shell. This stands in for `:has()`, which the theme bans.
-- Private contracts: the roles and `data-*` hooks in `PRESSABLE`, and `[data-testid="app-sidebar-trigger-overlay"] > [data-sidebar="trigger"]`. `test/press-layer.test.ts` covers held mouse and touch presses in Dark and Light.
+- Private contracts: the roles and `data-*` hooks in `PRESSABLE`, `[data-testid="app-sidebar-trigger-overlay"] > [data-sidebar="trigger"]`, and bb's prompt stack `[data-promptbox-shell] > div:first-child`, where Light banner presses skip the layer and the kit's touch press tokens take the banner hover fills. `test/press-layer.test.ts` covers held mouse and touch presses in Dark and Light.
 
 ## Palette-independent files
 

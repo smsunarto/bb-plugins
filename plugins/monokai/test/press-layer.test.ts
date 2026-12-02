@@ -45,7 +45,7 @@ const BB_TOKENS = `:root {
 const HOST_CSS = `@layer utilities {
   .host-press { transition: background-color 150ms; }
   .host-press:active { background-color: var(--state-active); }
-  .host-fade { opacity: 0.7; transition: opacity 150ms; }
+  .host-fade { opacity: 0.7; transition: opacity 2s; }
   .host-fade:hover { opacity: 1; }
 }`;
 
@@ -332,12 +332,27 @@ describe("bb Monokai press layer", () => {
     });
   });
 
+  test("under reduced motion a filled disc dims and recovers at once", async () => {
+    await withPage({ ...DESKTOP, reducedMotion: "reduce" }, fixtureHtml("dark"), async (page) => {
+      const { x, y } = await centre(page, "mic-disc");
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      const held = await fill(page, "mic-disc");
+      expect(held.opacity).toBe("0.55");
+      expect(held.animations).toBe(0);
+      await page.mouse.up();
+      const released = await fill(page, "mic-disc");
+      expect(released.transition, "released").toBe("0s");
+      expect(released.animations, "released").toBe(0);
+    });
+  });
+
   test("under reduced motion a hover outside a press keeps its transition", async () => {
     await withPage({ ...DESKTOP, reducedMotion: "reduce" }, fixtureHtml("dark"), async (page) => {
       const { x, y } = await centre(page, "fade-close");
       await page.mouse.move(x, y);
       const hovered = await fill(page, "fade-close");
-      expect(hovered.transition).toBe("0.15s");
+      expect(hovered.transition).toBe("2s");
       expect(hovered.animations).toBe(1);
     });
   });
