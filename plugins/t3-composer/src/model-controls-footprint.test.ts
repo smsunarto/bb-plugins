@@ -1,60 +1,138 @@
+/**
+ * Lays the composer's action row out in Chromium with this plugin's app.css and checks
+ * where the permission mode lands as the row's contents change (BBP-247). The row mirrors
+ * PromptBoxActionRow's markup; `.row`, `.left`, `.right` and `.submit` stand in for its
+ * Tailwind classes at the same one-class specificity, so app.css wins where it would in bb.
+ */
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { chromium, type Browser, type Page } from "playwright";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-const css = readFileSync(new URL("../app.css", import.meta.url), "utf8").replace(
-  /\/\*[\s\S]*?\*\//g,
-  "",
-);
-const SLOT = "[data-t3-composer][data-promptbox] [data-t3-composer-controls]";
+const APP_CSS = readFileSync(new URL("../app.css", import.meta.url), "utf8");
 
-/** Declarations of every rule whose selector is exactly `selector`, in source order. */
-function declarations(selector: string, source = css) {
-  const found: Record<string, string> = {};
-  const pattern = /([^{}]+)\{([^{}]*)\}/g;
-  for (const [, rawSelector, body] of source.matchAll(pattern)) {
-    if (rawSelector!.trim() !== selector) continue;
-    for (const line of body!.split(";")) {
-      const [property, ...value] = line.split(":");
-      if (property?.trim() && value.length) found[property.trim()] = value.join(":").trim();
-    }
-  }
-  return found;
+const TAILWIND_STAND_INS = `
+  * { box-sizing: border-box; margin: 0; }
+  body { padding: 16px; font: 14px/20px sans-serif; }
+  button { display: inline-flex; align-items: center; padding: 0; border: 0; height: 28px; }
+  .row { position: relative; display: flex; flex-shrink: 0; flex-direction: row; flex-wrap: wrap;
+    align-items: center; gap: 12px; padding: 4px 12px 8px; }
+  .left { display: flex; min-width: 36px; flex: 1 1 0%; flex-direction: row; align-items: center;
+    gap: 4px; }
+  .right { display: flex; min-width: 0; max-width: 100%; flex-shrink: 0; flex-direction: row;
+    flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; }
+  .submit { display: flex; flex-shrink: 0; flex-direction: row; align-items: center; }
+  .contents { display: contents; }
+  .perm { display: flex; min-width: 0; align-items: center; }
+  .circle { width: 44px; height: 44px; flex-shrink: 0; }
+`;
+
+/** A label of a fixed width, so the fixture does not depend on the machine's fonts. */
+const label = (width: number) => `<span style="display:inline-block;width:${width}px"></span>`;
+
+/** This plugin's model and effort pills, Opus 5.5 and Medium. */
+const T3_PICKERS = `<button data-t3-model-picker-trigger>${label(78)}</button><button data-t3-traits-trigger>${label(58)}</button>`;
+/** BB's own picker, shown until the machine lists its models. */
+const BB_PICKER = `<button aria-keyshortcuts="Meta+Shift+M">${label(150)}</button>`;
+
+function actionRow({ pickers, draft }: { pickers: string; draft: boolean }) {
+  const voice = `<span><button class="circle" data-t3-composer-voice data-promptbox-expanded-only></button></span>`;
+  return `
+    <form data-t3-composer data-promptbox>
+      <div class="row" data-promptbox-action-row>
+        <div class="left" data-promptbox-expanded-only data-promptbox-standard-actions>
+          <button class="circle" data-t3-composer-actions-menu aria-label="Attach files"></button>
+          <div data-t3-composer-controls>${pickers}</div>
+          <span class="perm" data-t3-permission><button>${label(36)}</button></span>
+        </div>
+        <div class="right" data-promptbox-standard-actions>
+          <span class="contents" data-t3-composer-save-action></span>
+          ${draft ? voice : ""}
+          <div class="submit" data-promptbox-submit-group><button class="circle"></button></div>
+        </div>
+      </div>
+    </form>`;
 }
 
-function containerBlock(query: string) {
-  const start = css.indexOf(`@container t3-composer (${query})`);
-  const blocks: string[] = [];
-  for (let at = start; at !== -1; at = css.indexOf(`@container t3-composer (${query})`, at + 1)) {
-    let depth = 0;
-    const open = css.indexOf("{", at);
-    for (let i = open; i < css.length; i += 1) {
-      if (css[i] === "{") depth += 1;
-      if (css[i] === "}") depth -= 1;
-      if (depth === 0) {
-        blocks.push(css.slice(open + 1, i));
-        break;
+let browser: Browser;
+
+beforeAll(async () => {
+  browser = await chromium.launch({ headless: true });
+});
+
+afterAll(async () => {
+  await browser.close();
+});
+
+async function openPage(device: "phone" | "desktop", width: number) {
+  const context = await browser.newContext(
+    device === "phone"
+      ? { viewport: { width, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 }
+      : { viewport: { width, height: 900 } },
+  );
+  const page = await context.newPage();
+  await page.setContent(
+    `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${TAILWIND_STAND_INS}</style><style>${APP_CSS}</style><main></main>`,
+  );
+  return page;
+}
+
+type Geometry = { permission: number; permissionTop: number; plusTop: number; overlap: number };
+
+async function layOut(page: Page, row: string): Promise<Geometry> {
+  await page.evaluate((html) => {
+    document.querySelector("main")!.innerHTML = html;
+  }, row);
+  return page.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const permission = box("[data-t3-permission]");
+    const right = box("[data-promptbox-action-row] > .right");
+    return {
+      permission: Math.round(permission.x),
+      permissionTop: Math.round(permission.top),
+      plusTop: Math.round(box("[data-t3-composer-actions-menu]").top),
+      overlap: Math.max(0, Math.round(permission.right - right.left)),
+    };
+  });
+}
+
+describe("the permission mode's place in the action row", () => {
+  it("stays put on a phone while a draft is typed and cleared", async () => {
+    const page = await openPage("phone", 390);
+    const empty = await layOut(page, actionRow({ pickers: T3_PICKERS, draft: false }));
+    const typing = await layOut(page, actionRow({ pickers: T3_PICKERS, draft: true }));
+    const cleared = await layOut(page, actionRow({ pickers: T3_PICKERS, draft: false }));
+
+    expect(typing).toEqual(empty);
+    expect(cleared).toEqual(empty);
+    expect(empty.permissionTop).toBe(empty.plusTop);
+    expect(empty.overlap).toBe(0);
+  });
+
+  for (const [device, width] of [
+    ["phone", 390],
+    ["phone", 440],
+    ["desktop", 1440],
+    ["desktop", 480],
+  ] as const) {
+    it(`stays put on a ${width}px ${device} when this plugin's pickers replace BB's`, async () => {
+      const page = await openPage(device, width);
+      for (const draft of [false, true]) {
+        const bb = await layOut(page, actionRow({ pickers: BB_PICKER, draft }));
+        const t3 = await layOut(page, actionRow({ pickers: T3_PICKERS, draft }));
+        expect(t3).toEqual(bb);
+        expect(t3.overlap).toBe(0);
       }
-    }
+    });
   }
-  return blocks.join("\n");
-}
 
-describe("the model controls' footprint", () => {
-  it("is a fixed width that its pills cannot change", () => {
-    const slot = declarations(SLOT, css.slice(0, css.indexOf("@container")));
-    expect(slot["flex"]).toBe("0 1 13rem");
-    expect(slot["width"]).toBe("13rem");
-    expect(slot["flex-wrap"]).toBe("nowrap");
-  });
-
-  it("has its own fixed width in a narrow composer", () => {
-    const narrow = declarations(SLOT, containerBlock("max-width: 520px"));
-    expect(narrow["flex-basis"]).toBe("12rem");
-    expect(narrow["width"]).toBe("12rem");
-    expect(narrow["flex-wrap"]).toBeUndefined();
-  });
-
-  it("takes no room while it holds nothing", () => {
-    expect(declarations(`${SLOT}:empty`)["display"]).toBe("none");
+  it("follows the + button directly when the model slot holds nothing", async () => {
+    const page = await openPage("desktop", 1440);
+    await layOut(page, actionRow({ pickers: "", draft: false }));
+    const gap = await page.evaluate(
+      () =>
+        document.querySelector("[data-t3-permission]")!.getBoundingClientRect().left -
+        document.querySelector("[data-t3-composer-actions-menu]")!.getBoundingClientRect().right,
+    );
+    expect(gap).toBe(4);
   });
 });
