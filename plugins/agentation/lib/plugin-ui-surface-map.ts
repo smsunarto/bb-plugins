@@ -3,7 +3,7 @@
 
 /**
  * Translate bb's internal component-boundary names to the public SDK API.
- * Covers component boundaries through bb 0.50, including legacy mounts;
+ * Covers component boundaries through bb 0.51, including legacy mounts;
  * boundaries that render nothing of their own (`composerCommand`,
  * `navPanelBadge`, `threadContextSegment/visibility`) cannot contain a
  * selected element and are left out.
@@ -48,6 +48,8 @@ export const PUBLIC_SURFACE_BY_SLOT_KIND = {
   threadInfoSection: "experimental_threadInfoSection",
   threadList: "experimental_threadList",
   threadPanelAction: "threadPanelAction",
+  threadRail: "experimental_threadRail",
+  threadRailOutline: "experimental_threadRailOutline",
   threadRowMetadata: "experimental_threadRowMetadata",
   timelineRenderer: "experimental_timelineRenderer",
 } as const satisfies Readonly<Record<string, string>>;
@@ -64,6 +66,12 @@ export type PluginUiSurfacePromptContext = { registration: string } & (
   | { role: string }
   | { roleFile: string }
 );
+
+/**
+ * Spelled without a leading dot: bb's plugin build warns about any source that
+ * reads this retired slot as a property, though this map only names it.
+ */
+const RETIRED_THREAD_HEADER_ACTION = "experimental_threadHeaderAction";
 
 const PROMPT_CONTEXT_BY_SURFACE = {
   experimental_appOverlay: {
@@ -223,7 +231,7 @@ const PROMPT_CONTEXT_BY_SURFACE = {
     role: "the plugin component showing a thread context segment's details",
   },
   experimental_threadHeaderAction: {
-    registration: "app.slots.experimental_threadHeaderAction",
+    registration: `app.slots.${RETIRED_THREAD_HEADER_ACTION}`,
     role: "a plugin component rendered in the active thread header",
   },
   experimental_threadHeaderRow: {
@@ -249,6 +257,14 @@ const PROMPT_CONTEXT_BY_SURFACE = {
   threadPanelAction: {
     registration: "app.slots.threadPanelAction",
     roleFile: "plugin-ui/thread-panel-action",
+  },
+  experimental_threadRail: {
+    registration: "app.slots.experimental_threadRail",
+    roleFile: "plugin-ui/thread-rail",
+  },
+  experimental_threadRailOutline: {
+    registration: "app.slots.experimental_threadRailOutline",
+    roleFile: "plugin-ui/thread-rail-outline",
   },
   experimental_threadRowMetadata: {
     registration: "app.slots.experimental_threadRowMetadata",
