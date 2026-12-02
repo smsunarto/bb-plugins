@@ -265,8 +265,11 @@ export function LiveUi({
   });
   // During render, before the children that mount with this source run their entrances.
   const tracked = useRef<{ source: string; streaming: boolean } | null>(null);
+  // oxlint-disable-next-line react/refs -- read and set during render on purpose: the children's entrances read the cadence in this same render
   if (tracked.current?.source !== source || tracked.current.streaming !== streaming) {
+    // oxlint-disable-next-line react/refs
     tracked.current = { source, streaming };
+    // oxlint-disable-next-line react/purity -- the time this source arrived, taken once per change by the guard above
     trackStream(entrance.stream, streaming, performance.now());
   }
 
@@ -309,8 +312,10 @@ export function useBlockAnswerTarget(
   const block = useBlockAnswers(sheet, stateKey);
   const mode: Answers["target"] = target.kind === "gallery" ? "gallery" : block.composer ? "composer" : "direct";
   // A later user message after a draft emptied with this block's answers in it: they were sent.
+  // `block` re-runs it when the block's answers change, so answers staged after supersession are marked too.
   useEffect(() => {
     if (superseded) sheet.supersede(stateKey);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies
   }, [superseded, sheet, stateKey, block]);
   const stage = useCallback(
     async (question: string, answer: { readonly text: string; readonly selection: Selection } | null) => {
@@ -350,12 +355,16 @@ export function useBlockAnswerTarget(
 /** The gallery's stand-in for the composer: what this example's picks would put in the user's message. */
 function AnswersPreview({ text }: { text: string }) {
   return (
+    // <output> is phrasing content and can't hold this <p>.
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role
     <div role="status" className="mt-3 flex min-w-0 flex-col gap-1 rounded-lg bg-surface-recessed px-3 py-2">
       <span className="text-xs font-medium leading-4 text-muted-foreground">In a thread, your message would get</span>
       <p className="m-0 whitespace-pre-wrap text-[13px] leading-5 text-foreground [overflow-wrap:anywhere]">{text}</p>
     </div>
   );
 }
+
+const NO_SOURCE_FILES: readonly SourceFile[] = [];
 
 /**
  * Wraps the rendered content. A chat reply shows the content alone; with
@@ -366,7 +375,7 @@ export function Frame({
   source,
   language = "ui",
   diagnostics,
-  files = [],
+  files = NO_SOURCE_FILES,
   gallery,
   children,
 }: {
@@ -390,6 +399,8 @@ export function Frame({
     <div
       {...motion}
       data-bb-image-preview-ignore=""
+      // A <fieldset> brings form styling and semantics an example isn't.
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role
       role="group"
       aria-label={exampleTitle(gallery)}
       className="group/genui not-prose my-3 flex flex-col gap-2"
