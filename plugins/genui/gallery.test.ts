@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { collectLoads, compile, dataKey, evaluate, formatDiagnostics, initialState, probeInteractions, type LoadedData } from "./core";
@@ -8,6 +8,7 @@ import { COMPONENTS, TAUGHT_COMPONENTS } from "./core/catalog";
 import { listGallery, loadGalleryFile, readGallery, readGallerySpec } from "./data-source";
 import { examplesOf } from "./examples";
 import { GALLERY_LAYOUT } from "./ui/galleryLayout.generated";
+import { galleryFingerprint, galleryInputs } from "./scripts/gallery-fingerprint.mjs";
 
 function errorNodes(nodes: readonly UiNode[]): string[] {
   const found: string[] = [];
@@ -50,13 +51,30 @@ describe("gallery", () => {
   it("has a size measured from every example's current source", async () => {
     const stale: string[] = [];
     for (const name of await listGallery()) {
-      const hash = createHash("sha1").update(await readFile(path.join(import.meta.dirname, "gallery", name))).digest("hex").slice(0, 10);
+      const hash = galleryFingerprint(path.join(import.meta.dirname, "gallery"), name);
       const entry = GALLERY_LAYOUT.entries[name];
       if (entry?.hash !== hash || entry.sizes.length !== GALLERY_LAYOUT.widths.length * 2 || entry.sizes.some((size, at) => at % 2 === 0 && size <= 0))
         stale.push(name);
     }
     expect(stale, "run node scripts/measure-gallery.mjs against a BB with this build").toEqual([]);
     expect(Object.keys(GALLERY_LAYOUT.entries).sort()).toEqual(await listGallery());
+  });
+
+  // Logs.ui draws the log it Loads: a shorter log is a shorter example.
+  it("fingerprints the files an example reads along with its spec", async () => {
+    const source = await readGallerySpec("Logs.ui");
+    expect(galleryInputs(path.join(import.meta.dirname, "gallery"), source)).toEqual(["data/logs/vitest-run.log"]);
+    const dir = await mkdtemp(path.join(tmpdir(), "gallery-fingerprint-"));
+    try {
+      await mkdir(path.join(dir, "data/logs"), { recursive: true });
+      await writeFile(path.join(dir, "Logs.ui"), source);
+      await writeFile(path.join(dir, "data/logs/vitest-run.log"), "one line\n");
+      const shorter = galleryFingerprint(dir, "Logs.ui");
+      await writeFile(path.join(dir, "data/logs/vitest-run.log"), "one line\ntwo lines\n");
+      expect(galleryFingerprint(dir, "Logs.ui")).not.toBe(shorter);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("names every example after a component", async () => {

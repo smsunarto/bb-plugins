@@ -1,7 +1,8 @@
 // Measures every gallery example as BB renders it and writes
 // ui/galleryLayout.generated.ts, the sizes the gallery page reserves before an
 // example renders (see ui/galleryLayout.ts). Run it after adding or changing a
-// gallery/*.ui spec; gallery.test.ts names the specs whose sizes are stale.
+// gallery/*.ui spec or a file one reads; gallery.test.ts names the specs whose
+// sizes are stale.
 // Needs a running BB with this plugin built and reloaded, the bb Monokai theme
 // and web lookups on (some examples load pictures from the web).
 //
@@ -11,11 +12,11 @@
 // `get cdp-url`); otherwise Playwright launches Chromium. Widths up to 400 are
 // measured as a phone (touch, a viewport 40 px wider than the column), wider
 // ones in a 1440×900 desktop window with the column narrowed to the width.
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { galleryFingerprint } from "./gallery-fingerprint.mjs";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
@@ -34,11 +35,7 @@ const PADDING = 40;
 const specs = readdirSync(path.join(root, "gallery"))
   .filter((name) => name.endsWith(".ui"))
   .sort((a, b) => a.localeCompare(b));
-const hashOf = (name) =>
-  createHash("sha1")
-    .update(readFileSync(path.join(root, "gallery", name)))
-    .digest("hex")
-    .slice(0, 10);
+const hashOf = (name) => galleryFingerprint(path.join(root, "gallery"), name);
 
 // Runs in the page: mounts every example by scrolling through the gallery,
 // waits until no size changes for a while, then reads each entry's height and
