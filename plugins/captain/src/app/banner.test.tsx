@@ -776,6 +776,8 @@ function focusHiddenLink(
     value: (selector: string) =>
       selector === ":focus-visible" ? how === "keyboard" : matches(selector),
   });
+  const scrollIntoView = vi.fn();
+  link.scrollIntoView = scrollIntoView;
   box.append(link);
   let scrollTop = 0;
   Object.defineProperty(box, "scrollTop", {
@@ -789,7 +791,7 @@ function focusHiddenLink(
   // The browser scrolls the clipped box to bring the focused link into view.
   scrollTop = 32;
   fireEvent.scroll(box);
-  return { link, scrollTop: () => scrollTop };
+  return { link, scrollTop: () => scrollTop, scrollIntoView };
 }
 
 test("Tab onto a link hidden in the collapsed detail opens it", async () => {
@@ -844,6 +846,44 @@ test("Tab onto a link hidden in the collapsed plan opens the plan", async () => 
   expect(read.getAttribute("aria-expanded")).toBe("false");
   focusHiddenLink(card, "keyboard", clampedPlan(card));
   expect(read.getAttribute("aria-expanded")).toBe("true");
+});
+
+test("a link Tab reveals far down a long plan is scrolled into view once the plan opens", async () => {
+  const detail = Array.from({ length: 40 }, (_, index) => `Step ${index + 1}.`).join("\n\n");
+  const { slot } = render(CAPTAIN, [{ ...planDecision, detail }]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const read = slot.getByRole("button", { name: "Read plan" });
+  const { link, scrollIntoView } = focusHiddenLink(card, "keyboard", clampedPlan(card));
+  expect(read.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(link);
+  expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+  // The open plan scrolls in its own box, which now holds the link.
+  const box = document.getElementById(read.getAttribute("aria-controls")!)!;
+  expect(box.contains(link)).toBe(true);
+  expect(scrollIntoView.mock.contexts).toEqual([link]);
+});
+
+test("a table scrolling sideways inside the collapsed plan leaves it closed", async () => {
+  const { slot } = render(CAPTAIN, [planDecision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const clamp = clampedPlan(card);
+  const table = document.createElement("div");
+  table.style.overflowX = "auto";
+  const link = document.createElement("a");
+  link.href = "#cell";
+  link.textContent = "cell";
+  const matches = link.matches.bind(link);
+  Object.defineProperty(link, "matches", {
+    value: (selector: string) => (selector === ":focus-visible" ? true : matches(selector)),
+  });
+  table.append(link);
+  clamp.prepend(table);
+  act(() => link.focus());
+  table.scrollLeft = 40;
+  fireEvent.scroll(table);
+  expect(slot.getByRole("button", { name: "Read plan" }).getAttribute("aria-expanded")).toBe(
+    "false",
+  );
 });
 
 test("a pointer focus on a link in the collapsed plan leaves it closed at its first lines", async () => {
