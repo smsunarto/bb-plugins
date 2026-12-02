@@ -9,7 +9,7 @@
 // measurement. A height this browser measured itself (the user's fonts and
 // settings) wins over the shipped one.
 import { GALLERY_LAYOUT } from "./galleryLayout.generated";
-import { persistedStore } from "./reservedHeight";
+import { forgetHeights, persistedStore } from "./reservedHeight";
 
 export type GalleryLayout = {
   /** Column widths measured, in CSS px, ascending. */
@@ -53,11 +53,15 @@ export function shippedSize(
 
 /** Where each example's entry height is kept as it last settled in this browser, at the column width it was laid out at. */
 export const GALLERY_HEIGHTS_KEY = "bb.genui.gallery-heights.v2";
+/** Each example's block key (its state in localStorage and its height in reservedHeight.ts) starts with this. */
+export const GALLERY_BLOCK_PREFIX = "bb.genui.gallery-v2:";
 /**
- * Earlier keys, dropped on first use: v1 (BBP-244's first build) saved
- * heights with Source open, which would hold a closed example too tall.
+ * Earlier keys and block prefixes, dropped on first use: builds before v2
+ * saved heights with Source or a Details open, which would hold a closed
+ * example too tall.
  */
 const RETIRED_KEYS = ["bb.genui.gallery-heights"];
+const RETIRED_BLOCK_PREFIX = "bb.genui.gallery:";
 const persisted = persistedStore(GALLERY_HEIGHTS_KEY, 400);
 let retired = false;
 const entryHeights = {
@@ -66,9 +70,12 @@ const entryHeights = {
       retired = true;
       try {
         for (const key of RETIRED_KEYS) localStorage.removeItem(key);
+        for (const key of Object.keys(localStorage))
+          if (key.startsWith(RETIRED_BLOCK_PREFIX)) localStorage.removeItem(key);
       } catch {
         // Storage unavailable: nothing was kept under them either.
       }
+      forgetHeights(RETIRED_BLOCK_PREFIX);
     }
     return persisted.store();
   },

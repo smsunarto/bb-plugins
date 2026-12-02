@@ -9,6 +9,7 @@ import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GalleryPanel } from "./GalleryPanel";
 import {
+  GALLERY_BLOCK_PREFIX,
   GALLERY_HEIGHTS_KEY,
   queueMount,
   reservedEntryHeight,
@@ -92,6 +93,12 @@ beforeAll(() => {
   localStorage.setItem(
     "bb.genui.gallery-heights",
     JSON.stringify([["Metric-v01.ui", [COLUMN, 999]]]),
+  );
+  // An earlier build's block: a Details left open, saved at its expanded height.
+  localStorage.setItem("bb.genui.gallery:Metric-v02.ui", JSON.stringify({ open: true }));
+  localStorage.setItem(
+    "bb.genui.heights",
+    JSON.stringify([["bb.genui.gallery:Metric-v02.ui", [COLUMN, 261]]]),
   );
   localStorage.setItem(
     GALLERY_HEIGHTS_KEY,
@@ -322,6 +329,18 @@ describe("the listing", () => {
     await act(async () => listing.reject?.(new Error("offline")));
     expect(container.textContent).toContain("Couldn't list the examples: offline");
   });
+
+  it("shows a failure only on the route it failed for", async () => {
+    act(() => root.render(<GalleryPanel subPath="Metric-v01" />));
+    await act(async () => listing.reject?.(new Error("probe error")));
+    expect(container.textContent).toContain("Couldn't list the examples: probe error");
+    // On to the component while its own listing is on the way: its examples are pending, not failed.
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    expect(container.textContent).not.toContain("probe error");
+    expect(entries()).toHaveLength(FILES.length);
+    await land();
+    expect(mounted(entry("Metric"))).toBe(true);
+  });
 });
 
 describe("reserved sizes", () => {
@@ -338,7 +357,7 @@ describe("reserved sizes", () => {
   it("holds the rendered UI at its shipped size while what it loads arrives", async () => {
     act(() => root.render(<GalleryPanel subPath="Metric" />));
     await land();
-    expect(storedHeight("bb.genui.gallery:Metric.ui", COLUMN)).toBe(150);
+    expect(storedHeight(`${GALLERY_BLOCK_PREFIX}Metric.ui`, COLUMN)).toBe(150);
   });
 
   it("remembers a settled height only until the example is touched", async () => {
@@ -363,9 +382,15 @@ describe("reserved sizes", () => {
     expect(saved.find(([file]) => file === "Metric-v01.ui")).toBeUndefined();
   });
 
-  it("drops heights saved under the retired key", () => {
+  it("drops heights saved under the retired keys", async () => {
     expect(reservedEntryHeight("Metric-v01.ui", COLUMN)).not.toBe(999);
     expect(localStorage.getItem("bb.genui.gallery-heights")).toBeNull();
+    // The earlier build's block: its state and its expanded height are gone; the shipped size holds instead.
+    expect(localStorage.getItem("bb.genui.gallery:Metric-v02.ui")).toBeNull();
+    expect(storedHeight("bb.genui.gallery:Metric-v02.ui")).toBeNull();
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    await land();
+    expect(storedHeight(`${GALLERY_BLOCK_PREFIX}Metric-v02.ui`, COLUMN)).toBe(150);
   });
 
   it("interpolates the shipped size between measured widths and clamps outside them", () => {

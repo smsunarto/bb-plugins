@@ -20,7 +20,7 @@ import type { rpcContract } from "../server";
 import type { GalleryExample } from "./FrameFooter";
 import { GalleryHeader, groupAnchor, type GallerySelection } from "./GalleryHeader";
 import { componentsIn, GALLERY_GROUPS } from "./gallery-search";
-import { GALLERY_FILES, queueMount, rememberEntryHeight, reservedEntryHeight, shippedSize } from "./galleryLayout";
+import { GALLERY_BLOCK_PREFIX, GALLERY_FILES, queueMount, rememberEntryHeight, reservedEntryHeight, shippedSize } from "./galleryLayout";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useMotionScope } from "./components/motion";
@@ -33,7 +33,8 @@ const PREPAINT_BELOW = 0.5;
 
 type Listing =
   | { status: "loading" }
-  | { status: "failed"; message: string }
+  /** `scope` is the route it failed for: another route's own listing is still on the way. */
+  | { status: "failed"; message: string; scope: string }
   /**
    * `scope` is the route it read sources for: another route's sources are
    * still on the way. `generation` is the reload it answers; examples remount
@@ -106,7 +107,7 @@ function useGalleryListing(scope: string): { listing: Listing; version: number; 
       setVersion((value) => value + 1);
     };
     const fail = (cause: unknown) => {
-      if (live) setListing({ status: "failed", message: cause instanceof Error ? cause.message : String(cause) });
+      if (live) setListing({ status: "failed", message: cause instanceof Error ? cause.message : String(cause), scope });
     };
     void rpc.call("gallery_list", { scope }).then(land, fail);
     return () => {
@@ -174,6 +175,7 @@ export function GalleryPanel({ subPath }: { subPath: string }) {
   const generation = listing.status === "ready" ? listing.generation : 0;
   // Ready for this route only once its own sources are read; until then an unread one is pending, not missing.
   const listed = listing.status === "ready" && covers(listing.scope, scopeOf(subPath));
+  const failed = listing.status === "failed" && listing.scope === scopeOf(subPath) ? listing.message : null;
   const examples = useMemo(() => examplesByComponent(names), [names]);
   const exampleCount = [...examples.values()].reduce((total, files) => total + files.length, 0);
   const route = routeOf(subPath, names);
@@ -202,8 +204,8 @@ export function GalleryPanel({ subPath }: { subPath: string }) {
           onReload={reload}
         />
         <div ref={body} data-gallery-body="" className="mt-6 flex flex-col gap-10">
-          {listing.status === "failed" ? (
-            <Notice>Couldn&apos;t list the examples: {listing.message}</Notice>
+          {failed !== null ? (
+            <Notice>Couldn&apos;t list the examples: {failed}</Notice>
           ) : (
             <GalleryBody
               route={route}
@@ -426,7 +428,7 @@ function Example({
 
 function ExampleBody({ example, source, width }: { example: GalleryExample; source: string | undefined; width: number | null }) {
   const { file } = example;
-  const stateKey = `bb.genui.gallery:${file}`;
+  const stateKey = `${GALLERY_BLOCK_PREFIX}${file}`;
   // Before LiveUi mounts and reads it: the UI's measured size, held while what it Loads arrives.
   useState(() => {
     const size = width === null ? null : shippedSize(file, width);

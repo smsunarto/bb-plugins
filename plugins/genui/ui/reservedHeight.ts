@@ -42,6 +42,13 @@ export class HeightStore {
     while (this.entries.size > this.max) this.entries.delete(this.entries.keys().next().value!);
   }
 
+  /** Drops every key starting with `prefix`; whether any was there. */
+  forget(prefix: string): boolean {
+    const keys = [...this.entries.keys()].filter((key) => key.startsWith(prefix));
+    for (const key of keys) this.entries.delete(key);
+    return keys.length > 0;
+  }
+
   serialize(): string {
     return JSON.stringify([...this.entries]);
   }
@@ -118,6 +125,11 @@ export function seedHeight(key: string, width: number, height: number): void {
   if (store.get(key, width) === null && height > 0) store.set(key, width, height);
 }
 
+/** Forgets the heights of every block whose key starts with `prefix`. */
+export function forgetHeights(prefix: string): void {
+  if (heights().forget(prefix)) blocks.save();
+}
+
 /** The height block `key` last settled at, laid out at about `width`; at any width when `width` is null. */
 export function storedHeight(key: string, width: number | null = null): number | null {
   return heights().get(key, width);
@@ -129,12 +141,15 @@ export function storedHeight(key: string, width: number | null = null): number |
  * and `minHeight` on that element's parent. The reservation ends once the
  * content reaches it, or after RESERVE_MS with nothing left loading. While
  * the block is `provisional` (BB hasn't said yet whether its choices stay),
- * no height is remembered, but the reservation still ends as usual. Once
- * the reader presses, clicks or types in `content`, it keeps no height for
- * the rest of this mount: an expanded Details or an opened panel is the
- * reader's state, not the size the block next opens at.
+ * no height is remembered, but the reservation still ends as usual. With
+ * `untilTouched` (the gallery's examples, which hold no reader state across
+ * pages), once the reader presses, clicks or types in `content` it keeps no
+ * height for the rest of this mount: an expanded Details is the reader's
+ * state, not the size the example next opens at. A chat block keeps
+ * remembering, so a press while it loads (selecting text, starting a scroll)
+ * doesn't lose the height it settles at.
  */
-export function useReservedHeight(key: string, loading: boolean, provisional = false) {
+export function useReservedHeight(key: string, loading: boolean, provisional = false, untilTouched = false) {
   const [reservation, setReservation] = useState(() => ({ key, height: heights().get(key) }));
   if (reservation.key !== key) setReservation({ key, height: heights().get(key) });
   const reserve = reservation.key === key ? reservation.height : heights().get(key);
@@ -181,14 +196,14 @@ export function useReservedHeight(key: string, loading: boolean, provisional = f
       touched.current = key;
     };
     // A click alone too: a screen reader activates a control with a click and no pointer.
-    const touches = ["pointerdown", "keydown", "click"] as const;
+    const touches = untilTouched ? (["pointerdown", "keydown", "click"] as const) : [];
     for (const type of touches) node.addEventListener(type, touch, { capture: true });
     return () => {
       disposed = true;
       observer.disconnect();
       for (const type of touches) node.removeEventListener(type, touch, { capture: true });
     };
-  }, [node, key, settle]);
+  }, [node, key, settle, untilTouched]);
 
   // Loading can finish without a resize; reuse the current node's last observation.
   const settled = !loading && !provisional;

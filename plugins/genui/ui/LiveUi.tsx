@@ -257,6 +257,8 @@ export function LiveUi({
     stateKey,
     holds > 0 || files.some((file) => file.status === "reading"),
     superseded === null,
+    // A gallery example's size after the reader opens something in it is not its own.
+    inGallery,
   );
   const [entrance] = useState(() => {
     const remount = MOUNTED.has(stateKey);
