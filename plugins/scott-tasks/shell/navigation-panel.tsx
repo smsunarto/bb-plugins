@@ -26,11 +26,9 @@ function TasksNavigationPanelContent({ subPath }: PluginNavPanelProps) {
         route={route}
         folders={folders.data}
         projects={projects.data}
-        summaries={summaries.data?.projects}
+        summaries={summaries.data}
         presets={presets.data}
-        presetsPendingCount={
-          isAwaitingFirstResult(presets) ? (summaries.data?.presetCount ?? 1) : null
-        }
+        presetsPending={isAwaitingFirstResult(presets)}
         activeTasks={activeTasks.phase === "ready" ? activeTasks.tasks : undefined}
         isLoading={
           isAwaitingFirstResult(folders) ||

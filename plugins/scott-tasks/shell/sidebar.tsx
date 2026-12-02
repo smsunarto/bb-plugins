@@ -119,38 +119,25 @@ function PendingSidebarRow() {
 }
 
 /**
- * The agent presets, or on a first visit, before they load, the section's heading and New
- * preset row with a row's place for each preset the sidebar summary counted: the section is
- * there, at its final height, when projects draw.
+ * The agent presets under their New preset action. The action comes first and the section is
+ * the sidebar's last, so presets loading, failing, or growing in number move nothing on screen.
  */
 function PresetsSection({
   presets,
   onOpen,
 }: {
-  presets: Preset[] | { pending: number };
+  /** The presets, or while they load, or when their read failed and only the action shows. */
+  presets: Preset[] | "pending" | "failed";
   onOpen: (editing: Preset | null) => void;
 }) {
-  if (!Array.isArray(presets)) {
-    return (
-      <>
-        <SectionHeader label="Agent presets" />
-        <div className="flex flex-col">
-          {Array.from({ length: presets.pending }, (_, index) => (
-            <PendingSidebarRow key={`preset-${index + 1}-of-${presets.pending}`} />
-          ))}
-          {presets.pending === 0 ? (
-            <EmptyState className="mx-2 my-1" message="No presets yet." />
-          ) : null}
-          <NewPresetRow onOpen={onOpen} />
-        </div>
-      </>
-    );
-  }
+  const rows = Array.isArray(presets) ? presets : [];
   return (
     <>
       <SectionHeader label="Agent presets" />
       <div className="flex flex-col">
-        {presets.map((preset) => (
+        <NewPresetRow onOpen={onOpen} />
+        {presets === "pending" ? <PendingSidebarRow /> : null}
+        {rows.map((preset) => (
           <SidebarRow key={preset.id} onClick={() => onOpen(preset)}>
             <Icon name="Bot" className="size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 truncate">{preset.name}</span>
@@ -166,10 +153,9 @@ function PresetsSection({
             ) : null}
           </SidebarRow>
         ))}
-        {presets.length === 0 ? (
+        {Array.isArray(presets) && presets.length === 0 ? (
           <EmptyState className="mx-2 my-1" message="No presets yet." />
         ) : null}
-        <NewPresetRow onOpen={onOpen} />
       </div>
     </>
   );
@@ -188,13 +174,10 @@ interface TasksSidebarProps {
   route: TasksRoute;
   folders: Folder[] | undefined;
   projects: Project[] | undefined;
-  summaries: readonly SidebarProjectSummary[] | undefined;
+  summaries: SidebarProjectSummary[] | undefined;
   presets: Preset[] | undefined;
-  /**
-   * How many presets the sidebar summary counted while the presets themselves have not loaded,
-   * as on a first visit with no last-known list; null once they have.
-   */
-  presetsPendingCount?: number | null;
+  /** Presets have not loaded yet, as on a first visit with no last-known list. */
+  presetsPending?: boolean;
   activeTasks: Task[] | undefined;
   isLoading: boolean;
   onNavigate: (route: TasksRoute) => void;
@@ -325,7 +308,7 @@ export function TasksSidebar({
   projects,
   summaries,
   presets,
-  presetsPendingCount = null,
+  presetsPending = false,
   activeTasks,
   isLoading,
   onNavigate,
@@ -370,12 +353,10 @@ export function TasksSidebar({
               onNavigate={onNavigate}
               onNewProject={onNewProject}
             />
-            {presets || presetsPendingCount !== null ? (
-              <PresetsSection
-                presets={presets ?? { pending: presetsPendingCount ?? 0 }}
-                onOpen={(editing) => setPresetDialog({ key: Date.now(), editing })}
-              />
-            ) : null}
+            <PresetsSection
+              presets={presets ?? (presetsPending ? "pending" : "failed")}
+              onOpen={(editing) => setPresetDialog({ key: Date.now(), editing })}
+            />
           </>
         )}
       </nav>

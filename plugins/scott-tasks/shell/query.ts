@@ -103,11 +103,9 @@ export const projectsQuery = queryOptions({
 
 export const sidebarSummaryQuery = queryOptions({
   queryKey: tasksKeys.sidebarSummary,
-  // Its preset count lets the sidebar hold the presets section at its final height before the
-  // presets themselves load.
-  queryFn: () => tasksRpc().call("sidebarSummary"),
+  queryFn: async () => (await tasksRpc().call("sidebarSummary")).projects,
   ...snapshot("sidebar-summary", () =>
-    readQuerySnapshot("sidebar-summary", tasksRpcContract.sidebarSummary.output),
+    readQuerySnapshot("sidebar-summary", tasksRpcContract.sidebarSummary.output.shape.projects),
   ),
 });
 

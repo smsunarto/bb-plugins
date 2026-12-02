@@ -772,8 +772,6 @@ export const tasksRpcContract = defineRpcContract({
             })
             .strict(),
         ),
-        /** How many agent presets there are, so the sidebar holds their rows before they load. */
-        presetCount: z.number().int().nonnegative().optional(),
       })
       .strict(),
   },

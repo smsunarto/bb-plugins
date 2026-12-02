@@ -140,8 +140,8 @@ function TaskDetailPager({
   const expectedTotal =
     rows?.length ??
     position?.total ??
-    summaries.data?.projects
-      .filter((summary) => projectId === null || summary.projectId === projectId)
+    summaries.data
+      ?.filter((summary) => projectId === null || summary.projectId === projectId)
       .reduce((sum, summary) => sum + summary.taskCount, 0);
   if (pending) {
     return <TaskPager position={null} expectedTotal={expectedTotal} onNavigate={onNavigate} />;
