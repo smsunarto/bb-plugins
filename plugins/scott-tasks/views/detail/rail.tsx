@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type {
   BbProjectOption,
   Label,
+  LabelSummary,
   Preset,
   Project,
   Task,
@@ -14,6 +15,7 @@ import { errorMessage } from "../../shared/errors.js";
 import { useQuery } from "@tanstack/react-query";
 import { useTasksRpc } from "../../shell/data.js";
 import { bbProjectsQuery } from "../../shell/query.js";
+import { labelLookup, taskLabels } from "../../shell/task-labels.js";
 import { PriorityIcon, StatusIcon, formatDueDate, isActiveThread } from "./meta.js";
 import { activeWorkLabel, isTaskOverdue, PRIORITY_LABELS, STATUS_LABELS } from "../list/lib.js";
 import {
@@ -76,7 +78,15 @@ type PropertyMenuState = {
   onOpenChange: (open: boolean) => void;
 };
 
-function LabelChip({ label }: { label: Label }) {
+/** Name order, as the server sorts labels: case-insensitive, then by id. */
+function byLabelName(left: LabelSummary, right: LabelSummary): number {
+  const a = left.name.toLowerCase();
+  const b = right.name.toLowerCase();
+  if (a !== b) return a < b ? -1 : 1;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
+function LabelChip({ label }: { label: LabelSummary }) {
   return (
     <Badge variant="outline" className="gap-1 font-normal text-muted-foreground">
       <span
@@ -162,7 +172,8 @@ function DispatchTargetMenu({
   trigger,
 }: {
   project: Project;
-  bbProjects: readonly BbProjectOption[];
+  /** bb's projects, or undefined while they load. */
+  bbProjects: readonly BbProjectOption[] | undefined;
   onError: (message: string) => void;
   trigger: PropertyTrigger;
 }) {
@@ -171,7 +182,12 @@ function DispatchTargetMenu({
   const [selection, setSelection] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const linkedBbProjectId = project.linkedBbProjectId;
-  const linkedName = bbProjects.find((candidate) => candidate.id === linkedBbProjectId)?.name;
+  // The name comes from bb's own projects read; until it answers the row says "…", which takes the
+  // row's own place, so the name landing changes only its text.
+  const linkedName =
+    bbProjects === undefined
+      ? "…"
+      : bbProjects.find((candidate) => candidate.id === linkedBbProjectId)?.name;
 
   const save = async (linkedId: string | null) => {
     if (saving) return;
@@ -214,7 +230,7 @@ function DispatchTargetMenu({
         <BbProjectLinkPicker
           value={selection}
           onChange={setSelection}
-          bbProjects={bbProjects}
+          bbProjects={bbProjects ?? []}
           noneLabel={linkedBbProjectId !== null ? "Unlink" : "Not linked"}
         />
         <div className="mt-3 flex items-center justify-between gap-2">
@@ -266,7 +282,8 @@ export function PropertiesRail({
   onError: (message: string) => void;
   className?: string;
 }) {
-  const taskLabels = (labels ?? []).filter((label) => task.labelIds.includes(label.id));
+  // The rail lists a task's labels by name, as the labels list orders them.
+  const chips = taskLabels(task, labelLookup(labels)).sort(byLabelName);
   const active = threads.filter(isActiveThread);
   const overdue = isTaskOverdue(task);
   const bbProjects = useQuery(bbProjectsQuery);
@@ -361,16 +378,20 @@ export function PropertiesRail({
             }
           />
 
-          <ProjectMenu
-            task={task}
-            project={project}
-            projects={projects}
-            onMoveToProject={onMoveToProject}
-            trigger={RAIL_TRIGGER}
-          />
+          {/* The project has its own row in both layouts: its name lands with the projects read,
+              and on a phone a chip of that new width would rewrap the labels after it. */}
+          <div className="flex min-w-0 basis-full">
+            <ProjectMenu
+              task={task}
+              project={project}
+              projects={projects}
+              onMoveToProject={onMoveToProject}
+              trigger={RAIL_TRIGGER}
+            />
+          </div>
 
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 @[45rem]:px-2 @[45rem]:py-1">
-            {taskLabels.map((label) => (
+            {chips.map((label) => (
               <LabelChip key={label.id} label={label} />
             ))}
             <LabelsPicker
@@ -395,16 +416,25 @@ export function PropertiesRail({
             />
           </div>
 
-          {project !== undefined ? (
-            <DispatchTargetMenu
-              project={project}
-              bbProjects={bbProjects.data ?? []}
-              onError={onError}
-              trigger={RAIL_TRIGGER}
-            />
-          ) : (
-            <div className="hidden text-sm text-muted-foreground @[45rem]:block">…</div>
-          )}
+          {/* The dispatch target has its own row in both layouts, drawn as its button from the
+              first render, so its name arriving with the projects moves nothing. */}
+          <div className="flex min-w-0 basis-full">
+            {project !== undefined ? (
+              <DispatchTargetMenu
+                project={project}
+                // Undefined only while bb's projects load; a failed read names the target by id.
+                bbProjects={bbProjects.isPending ? undefined : (bbProjects.data ?? [])}
+                onError={onError}
+                trigger={RAIL_TRIGGER}
+              />
+            ) : (
+              <Button size="sm" {...RAIL_TRIGGER} disabled>
+                <Icon name="ArrowUpRight" className="size-3.5 shrink-0" />
+                <span className="sr-only">Dispatch target: </span>
+                <span className="truncate text-muted-foreground">…</span>
+              </Button>
+            )}
+          </div>
 
           <div className="mt-1.5 basis-full @[45rem]:mt-3">
             <DispatchControl

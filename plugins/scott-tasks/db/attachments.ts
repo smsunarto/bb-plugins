@@ -162,6 +162,59 @@ export function createAttachmentStore(
     return requireAttachment(id);
   }
 
+  /** Record an image's pixel size, or that its header holds none (`null`). */
+  function setAttachmentImageSize(
+    id: string,
+    size: { width: number; height: number } | null,
+  ): void {
+    db.prepare<[number, number, string]>(
+      "UPDATE attachments SET image_width = ?, image_height = ? WHERE id = ?",
+    ).run(size?.width ?? 0, size?.height ?? 0, id);
+  }
+
+  /** The recorded pixel sizes of these attachments, in one read; ids without one are absent. */
+  function attachmentImageSizes(
+    ids: readonly string[],
+  ): Map<string, { width: number; height: number }> {
+    const sizes = new Map<string, { width: number; height: number }>();
+    const unique = [...new Set(ids)];
+    for (let start = 0; start < unique.length; start += 500) {
+      const batch = unique.slice(start, start + 500);
+      const rows = db
+        .prepare<string[], { id: string; image_width: number; image_height: number }>(
+          `
+          SELECT id, image_width, image_height FROM attachments
+          WHERE id IN (${batch.map(() => "?").join(", ")})
+            AND image_width > 0 AND image_height > 0
+        `,
+        )
+        .all(...batch);
+      for (const row of rows)
+        sizes.set(row.id, { width: row.image_width, height: row.image_height });
+    }
+    return sizes;
+  }
+
+  /**
+   * Image attachments whose size has not been read yet, oldest first. `after` continues past the
+   * last attachment a caller already tried, so rows it could not read do not come back first.
+   */
+  function listUnsizedImageAttachments(
+    limit: number,
+    after?: Pick<Attachment, "createdAt" | "id">,
+  ): Attachment[] {
+    return db
+      .prepare<[string, string, number], AttachmentRow>(
+        `
+        SELECT * FROM attachments
+        WHERE is_image = 1 AND image_width IS NULL AND (created_at, id) > (?, ?)
+        ORDER BY created_at, id LIMIT ?
+      `,
+      )
+      .all(after?.createdAt ?? "", after?.id ?? "", limit)
+      .map(attachmentFromRow);
+  }
+
   function deleteAttachment(id: string): boolean {
     return db.prepare<[string]>("DELETE FROM attachments WHERE id = ?").run(id).changes > 0;
   }
@@ -174,6 +227,9 @@ export function createAttachmentStore(
     listAttachmentsForComment,
     listCommentAttachmentsForTask,
     updateAttachment,
+    setAttachmentImageSize,
+    attachmentImageSizes,
+    listUnsizedImageAttachments,
     deleteAttachment,
   };
 }

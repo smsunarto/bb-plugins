@@ -8,6 +8,7 @@ import {
   type TaskThread,
 } from "../shared/contract.js";
 import { TASKS_PAGE_MAX_LIMIT } from "../shared/pagination.js";
+import { trackPendingActivity } from "./pending-activity.js";
 import { tasksQueryClient, tasksRpc, type TasksRpc } from "./query.js";
 
 /**
@@ -21,7 +22,10 @@ type Expression = IR.BasicExpression;
 /** The flat filter a live query's `where` can push down to the server. */
 export interface TaskSubset {
   taskId?: string;
+  /** A task page's key: the read brings its parent and sub-tasks with it. */
   taskKey?: string;
+  /** Tasks by key alone, as a card in a message shows one. */
+  taskKeys?: string[];
   taskIds?: string[];
   projectId?: string;
   parentTaskId?: string | null;
@@ -81,8 +85,14 @@ const EQ_SUBSET_FIELDS: Readonly<
 
 /** Which subset field an `inArray(field, values)` term fills. */
 const IN_SUBSET_FIELDS: Readonly<
-  Record<string, "taskIds" | "parentTaskIds" | "statuses" | "priorities">
-> = { id: "taskIds", parentTaskId: "parentTaskIds", status: "statuses", priority: "priorities" };
+  Record<string, "taskIds" | "taskKeys" | "parentTaskIds" | "statuses" | "priorities">
+> = {
+  id: "taskIds",
+  key: "taskKeys",
+  parentTaskId: "parentTaskIds",
+  status: "statuses",
+  priority: "priorities",
+};
 
 /** Fold one non-label term into the subset, or report that it cannot be pushed down. */
 function readSubsetTerm(subset: TaskSubset, term: Expression): void {
@@ -127,7 +137,7 @@ function chunks<T>(items: readonly T[]): T[][] {
   return result;
 }
 
-type TaskListInput = Omit<TaskSubset, "taskId" | "taskKey" | "parentTaskIds">;
+type TaskListInput = Omit<TaskSubset, "taskId" | "taskKey" | "taskKeys" | "parentTaskIds">;
 
 /** Every page of one listTasks query. */
 export async function listAllTasks(rpc: TasksRpc, input: TaskListInput = {}): Promise<Task[]> {
@@ -154,8 +164,19 @@ export async function listAllTasks(rpc: TasksRpc, input: TaskListInput = {}): Pr
 async function loadTasks(subset: TaskSubset): Promise<Task[]> {
   const rpc = tasksRpc();
   if (subset.taskKey !== undefined) {
-    const { task } = await rpc.call("getTaskByKey", { taskKey: subset.taskKey });
-    return task === null ? [] : [task];
+    // A task page reads by key; its parent and sub-tasks come in the same read, so their rows
+    // are there when the page first draws instead of arriving a round trip later.
+    const { task, related = [] } = await rpc.call("getTaskByKey", {
+      taskKey: subset.taskKey,
+      withRelated: true,
+    });
+    return task === null ? [] : [task, ...related];
+  }
+  if (subset.taskKeys !== undefined) {
+    const found = await Promise.all(
+      subset.taskKeys.map(async (taskKey) => (await rpc.call("getTaskByKey", { taskKey })).task),
+    );
+    return found.filter((task) => task !== null);
   }
   if (subset.taskId !== undefined) {
     const { task } = await rpc.call("getTask", { taskId: subset.taskId });
@@ -322,20 +343,45 @@ export const tasksCollection = createCollection(
     // A property edit draws on the click and rolls back when the server refuses it.
     onUpdate: async ({ transaction }) => {
       await Promise.all(
-        transaction.mutations.map((mutation) =>
-          updateServerTask(mutation.original.id, taskEdit(mutation.changes)),
-        ),
+        transaction.mutations.map(async (mutation) => {
+          // The activity lines the edit writes show now, not a round trip later, under the ids the
+          // server will give their rows.
+          const activity = trackPendingActivity(mutation.original, mutation.modified);
+          try {
+            const written = await updateServerTask(
+              mutation.original.id,
+              taskEdit(mutation.changes),
+              activity.ids,
+            );
+            activity.confirm(written);
+          } catch (error) {
+            activity.refuse();
+            throw error;
+          }
+        }),
       );
       return { refetch: false };
     },
   }),
 );
 
-/** Write fields to the server and take its answer into the collection. */
-async function updateServerTask(taskId: string, edit: TaskEdit): Promise<void> {
-  const result = await tasksRpc().call("updateTask", { taskId, ...edit });
+/**
+ * Write fields to the server and take its answer into the collection; returns the ids of the
+ * activity lines it wrote.
+ */
+async function updateServerTask(
+  taskId: string,
+  edit: TaskEdit,
+  activityIds: readonly string[],
+): Promise<string[]> {
+  const result = await tasksRpc().call("updateTask", {
+    taskId,
+    ...edit,
+    ...(activityIds.length > 0 ? { activityIds: [...activityIds] } : {}),
+  });
   if (!result.ok) throw new TaskWriteRefusedError(result.error.message);
   await writeServerTask(result.task);
+  return result.activityIds ?? [];
 }
 
 export class TaskGoneError extends Error {
@@ -439,7 +485,8 @@ export async function settlePendingStatus(
  * a field that matches none of the shown row, its confirmed base, and the
  * edits pending at the time. Those pending edits may confirm or roll back in
  * any combination without counting. The server stamps `updatedAt`,
- * re-derives `position`, and sorts `labelIds`, so those do not count either.
+ * re-derives `position`, and sorts `labelIds`, so those do not count either; `labels`
+ * follows `labelIds`.
  */
 export function changedSinceIntent(intent: TaskIntent, latest: Task): boolean {
   if (localEditCount(latest.id) !== intent.edits) return true;
@@ -481,7 +528,7 @@ const COMPARED_TASK_FIELDS = {
   parentTaskId: true,
   createdAt: true,
   labelIds: true,
-} as const satisfies Record<Exclude<keyof Task, "position" | "updatedAt">, true>;
+} as const satisfies Record<Exclude<keyof Task, "position" | "updatedAt" | "labels">, true>;
 
 type TaskField = keyof typeof COMPARED_TASK_FIELDS;
 
@@ -507,7 +554,7 @@ export async function writeTaskStatus(taskId: string, status: TaskStatus): Promi
     await editTask(taskId, { status });
     return;
   }
-  await updateServerTask(taskId, { status });
+  await updateServerTask(taskId, { status }, []);
 }
 
 export interface BoardMove {

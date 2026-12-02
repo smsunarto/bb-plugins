@@ -112,12 +112,21 @@ export const sidebarSummaryQuery = queryOptions({
 export const presetsQuery = queryOptions({
   queryKey: tasksKeys.presets,
   queryFn: async () => (await tasksRpc().call("listPresets")).presets,
+  // The sidebar lists presets under the projects; painting both from the last-known value keeps
+  // the presets section from arriving a read later than the projects above it.
+  ...snapshot("presets", () =>
+    readQuerySnapshot("presets", tasksRpcContract.listPresets.output.shape.presets),
+  ),
 });
 
 /** Every project's labels: one read serves the list, board, detail, and dialogs. */
 export const labelsQuery = queryOptions({
   queryKey: tasksKeys.labels,
   queryFn: async () => (await tasksRpc().call("listLabels", {})).labels,
+  // Rows draw their label chips from the last-known labels instead of placeholders.
+  ...snapshot("labels", () =>
+    readQuerySnapshot("labels", tasksRpcContract.listLabels.output.shape.labels),
+  ),
 });
 
 export const openTaskCountQuery = queryOptions({
@@ -133,6 +142,11 @@ export const machinesQuery = queryOptions({
 export const bbProjectsQuery = queryOptions({
   queryKey: tasksKeys.bbProjects,
   queryFn: async () => (await tasksRpc().call("listBbProjects")).bbProjects,
+  // The task rail names a project's dispatch target from this list; the last-known names paint
+  // with the rail instead of the raw id that a later read swaps for a narrower name.
+  ...snapshot("bb-projects", () =>
+    readQuerySnapshot("bb-projects", tasksRpcContract.listBbProjects.output.shape.bbProjects),
+  ),
 });
 
 export function attachmentsQuery(taskId: string) {

@@ -21,7 +21,7 @@ export interface ResponsiveOverlayContextValue {
   onOpenChange: (open: boolean) => void;
 }
 
-const RESPONSIVE_DRAWER_REALIZE_FALLBACK_MS = 120;
+const DRAWER_ENTER_FALLBACK_MS = 120;
 
 export const COMPACT_SHEET_CONTENT_STYLE: React.CSSProperties = {
   width: "auto",
@@ -268,47 +268,25 @@ interface ResponsiveDrawerShellProps extends DrawerDismissalHandlers {
   children: React.ReactNode;
 }
 
-export function useResponsiveDrawerRealization({
-  open,
-  enabled = true,
-}: {
-  open: boolean;
-  enabled?: boolean;
-}): { isContentRealized: boolean; realizeContent: () => void } {
-  const [isContentRealized, setIsContentRealized] = React.useState(false);
-  const realizeContent = React.useCallback(() => setIsContentRealized(true), []);
-
+/**
+ * True from a drawer that mounts open until the frame after its body is laid out. The panel
+ * first paints below the screen at its final height, then slides in, so the sheet never grows
+ * after it is visible, and creating the body stays apart from the transform's frames.
+ */
+function useDrawerEnter(open: boolean): boolean {
+  const [entering, setEntering] = React.useState(open);
   React.useEffect(() => {
-    if (!enabled || !open || isContentRealized) {
-      return;
-    }
-
-    let firstFrame: number | null = null;
-    let secondFrame: number | null = null;
-    firstFrame = window.requestAnimationFrame(() => {
-      firstFrame = null;
-      secondFrame = window.requestAnimationFrame(() => {
-        secondFrame = null;
-        realizeContent();
-      });
+    if (!entering) return;
+    let frame = window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(() => setEntering(false));
     });
-    const fallback = window.setTimeout(realizeContent, RESPONSIVE_DRAWER_REALIZE_FALLBACK_MS);
-
+    const fallback = window.setTimeout(() => setEntering(false), DRAWER_ENTER_FALLBACK_MS);
     return () => {
-      if (firstFrame !== null) {
-        window.cancelAnimationFrame(firstFrame);
-      }
-      if (secondFrame !== null) {
-        window.cancelAnimationFrame(secondFrame);
-      }
+      window.cancelAnimationFrame(frame);
       window.clearTimeout(fallback);
     };
-  }, [enabled, isContentRealized, open, realizeContent]);
-
-  return {
-    isContentRealized: enabled && isContentRealized,
-    realizeContent,
-  };
+  }, [entering]);
+  return entering;
 }
 
 export function ResponsiveDrawerShell({
@@ -326,9 +304,11 @@ export function ResponsiveDrawerShell({
   onInteractOutside,
   children,
 }: ResponsiveDrawerShellProps) {
-  const { isContentRealized } = useResponsiveDrawerRealization({ open });
+  // Mounted from the first open and kept, so a close can animate out and a reopen keeps the body.
+  const [hasOpened, setHasOpened] = React.useState(open);
+  if (open && !hasOpened) setHasOpened(true);
 
-  if (!open && !isContentRealized) {
+  if (!hasOpened) {
     return null;
   }
 
@@ -347,11 +327,7 @@ export function ResponsiveDrawerShell({
       onPointerDownOutside={onPointerDownOutside}
       onInteractOutside={onInteractOutside}
     >
-      {isContentRealized ? (
-        children
-      ) : (
-        <div aria-hidden="true" className="min-h-32" data-responsive-drawer-placeholder="" />
-      )}
+      {children}
     </PersistentResponsiveDrawerShell>
   );
 }
@@ -606,74 +582,55 @@ type PersistentDrawerDrag = {
   height: number;
 };
 
-export function PersistentResponsiveDrawerShell({
-  open,
-  onOpenChange,
-  onAfterCloseAutoFocus,
-  closeOnBackdropClick = true,
-  srLabel,
-  labelledBy,
-  describedBy,
-  contentClassName,
-  motionDurationMs = 220,
-  onContentAnimationEnd,
-  onEscapeKeyDown,
-  onPointerDownOutside,
-  onInteractOutside,
-  initialFocusRef,
-  children,
-}: PersistentResponsiveDrawerShellProps) {
-  const panelRef = React.useRef<HTMLDivElement>(null);
-  const backdropRef = React.useRef<HTMLDivElement>(null);
-  const backdropPointerDownRef = React.useRef<PointerEvent | null>(null);
-  const dragRef = React.useRef<PersistentDrawerDrag | null>(null);
-  const settledStateRef = React.useRef<boolean | null>(null);
-  const labelId = React.useId();
-  const portalScopeProps = usePortalScopeProps();
-  const transition = `transform ${motionDurationMs}ms ${PERSISTENT_DRAWER_EASING}`;
-  const backdropTransition = `opacity ${motionDurationMs}ms ${PERSISTENT_DRAWER_EASING}`;
+/** Closing: blur a focused field and drop the keyboard inset first, so the page settles. */
+function useDrawerClose(
+  panelRef: React.RefObject<HTMLDivElement | null>,
+  onOpenChange: (open: boolean) => void,
+) {
   const onOpenChangeRef = React.useRef(onOpenChange);
   React.useLayoutEffect(() => {
     onOpenChangeRef.current = onOpenChange;
   }, [onOpenChange]);
-  const requestClose = React.useCallback(() => {
-    blurActiveKeyboardInputWithin(panelRef.current);
-    resetDrawerKeyboardStyles(panelRef.current);
-    onOpenChangeRef.current(false);
-  }, []);
   const prepareCloseAutoFocus = React.useCallback(() => {
     blurActiveKeyboardInputWithin(panelRef.current);
     resetDrawerKeyboardStyles(panelRef.current);
-  }, []);
+  }, [panelRef]);
+  const requestClose = React.useCallback(() => {
+    prepareCloseAutoFocus();
+    onOpenChangeRef.current(false);
+  }, [prepareCloseAutoFocus]);
+  return { requestClose, prepareCloseAutoFocus };
+}
 
-  usePersistentOverlayFocus({
-    onAfterCloseAutoFocus,
-    onBeforeCloseAutoFocus: prepareCloseAutoFocus,
-    onEscapeKeyDown,
-    open,
-    panelRef,
-    initialFocusRef,
-    requestClose,
-  });
+/** Whether an outside-press handler kept the drawer open, as Radix's dismissable layer asks. */
+function outsideDismissPrevented(
+  originalEvent: PointerEvent | null,
+  onPointerDownOutside: ((event: DrawerPointerDownOutsideEvent) => void) | undefined,
+  onInteractOutside: ((event: DrawerPointerDownOutsideEvent) => void) | undefined,
+): boolean {
+  if (originalEvent === null) return false;
+  const outsideEvent: DrawerPointerDownOutsideEvent = new CustomEvent(
+    "dismissableLayer.pointerDownOutside",
+    { cancelable: true, detail: { originalEvent } },
+  );
+  onPointerDownOutside?.(outsideEvent);
+  onInteractOutside?.(outsideEvent);
+  return outsideEvent.defaultPrevented;
+}
 
-  const handleBackdropClick = () => {
-    const originalEvent = backdropPointerDownRef.current;
-    backdropPointerDownRef.current = null;
-    if (!closeOnBackdropClick) return;
-    if (originalEvent !== null) {
-      const outsideEvent: DrawerPointerDownOutsideEvent = new CustomEvent(
-        "dismissableLayer.pointerDownOutside",
-        { cancelable: true, detail: { originalEvent } },
-      );
-      onPointerDownOutside?.(outsideEvent);
-      onInteractOutside?.(outsideEvent);
-      if (outsideEvent.defaultPrevented) return;
-    }
-    requestClose();
-  };
-
-  useDrawerKeyboardInset(panelRef, open);
-
+/** Reports once per open or close when the drawer's motion settles, by transition or timer. */
+function useDrawerSettleReport({
+  open,
+  entering,
+  motionDurationMs,
+  onContentAnimationEnd,
+}: {
+  open: boolean;
+  entering: boolean;
+  motionDurationMs: number;
+  onContentAnimationEnd: ((open: boolean) => void) | undefined;
+}): (settledOpen: boolean) => void {
+  const settledStateRef = React.useRef<boolean | null>(null);
   const reportSettled = React.useCallback(
     (settledOpen: boolean) => {
       if (settledStateRef.current === settledOpen) {
@@ -687,10 +644,30 @@ export function PersistentResponsiveDrawerShell({
 
   React.useEffect(() => {
     settledStateRef.current = null;
+    if (entering) return;
     const timeout = window.setTimeout(() => reportSettled(open), motionDurationMs + 50);
     return () => window.clearTimeout(timeout);
-  }, [motionDurationMs, open, reportSettled]);
+  }, [entering, motionDurationMs, open, reportSettled]);
+  return reportSettled;
+}
 
+/** Dragging the handle: the panel follows the finger, then closes past a distance or speed. */
+function usePersistentDrawerDrag({
+  open,
+  panelRef,
+  backdropRef,
+  transition,
+  backdropTransition,
+  requestClose,
+}: {
+  open: boolean;
+  panelRef: React.RefObject<HTMLDivElement | null>;
+  backdropRef: React.RefObject<HTMLDivElement | null>;
+  transition: string;
+  backdropTransition: string;
+  requestClose: () => void;
+}) {
+  const dragRef = React.useRef<PersistentDrawerDrag | null>(null);
   const setDragPosition = React.useCallback(
     (offsetY: number, height: number, animate: boolean) => {
       const panel = panelRef.current;
@@ -703,7 +680,7 @@ export function PersistentResponsiveDrawerShell({
       backdrop.style.transition = animate ? backdropTransition : "none";
       backdrop.style.opacity = String(Math.max(0, Math.min(1, 1 - offsetY / height)));
     },
-    [backdropTransition, transition],
+    [backdropRef, backdropTransition, panelRef, transition],
   );
 
   const handleDragStart = React.useCallback(
@@ -725,7 +702,7 @@ export function PersistentResponsiveDrawerShell({
       setDragPosition(0, height, false);
       event.preventDefault();
     },
-    [open, setDragPosition],
+    [open, panelRef, setDragPosition],
   );
 
   const handleDragMove = React.useCallback(
@@ -770,6 +747,76 @@ export function PersistentResponsiveDrawerShell({
     [requestClose, setDragPosition],
   );
 
+  return { handleDragStart, handleDragMove, finishDrag };
+}
+
+export function PersistentResponsiveDrawerShell({
+  open,
+  onOpenChange,
+  onAfterCloseAutoFocus,
+  closeOnBackdropClick = true,
+  srLabel,
+  labelledBy,
+  describedBy,
+  contentClassName,
+  motionDurationMs = 220,
+  onContentAnimationEnd,
+  onEscapeKeyDown,
+  onPointerDownOutside,
+  onInteractOutside,
+  initialFocusRef,
+  children,
+}: PersistentResponsiveDrawerShellProps) {
+  const panelRef = React.useRef<HTMLDivElement>(null);
+  const backdropRef = React.useRef<HTMLDivElement>(null);
+  const backdropPointerDownRef = React.useRef<PointerEvent | null>(null);
+  const labelId = React.useId();
+  const portalScopeProps = usePortalScopeProps();
+  const transition = `transform ${motionDurationMs}ms ${PERSISTENT_DRAWER_EASING}`;
+  const backdropTransition = `opacity ${motionDurationMs}ms ${PERSISTENT_DRAWER_EASING}`;
+  const { requestClose, prepareCloseAutoFocus } = useDrawerClose(panelRef, onOpenChange);
+
+  usePersistentOverlayFocus({
+    onAfterCloseAutoFocus,
+    onBeforeCloseAutoFocus: prepareCloseAutoFocus,
+    onEscapeKeyDown,
+    open,
+    panelRef,
+    initialFocusRef,
+    requestClose,
+  });
+
+  const handleBackdropClick = () => {
+    const originalEvent = backdropPointerDownRef.current;
+    backdropPointerDownRef.current = null;
+    if (
+      closeOnBackdropClick &&
+      !outsideDismissPrevented(originalEvent, onPointerDownOutside, onInteractOutside)
+    ) {
+      requestClose();
+    }
+  };
+
+  useDrawerKeyboardInset(panelRef, open);
+  const entering = useDrawerEnter(open);
+  const shown = open && !entering;
+
+  const reportSettled = useDrawerSettleReport({
+    open,
+    entering,
+    motionDurationMs,
+    onContentAnimationEnd,
+  });
+
+  const { handleDragStart, handleDragMove, finishDrag } = usePersistentDrawerDrag({
+    open,
+    panelRef,
+    backdropRef,
+    transition,
+    backdropTransition,
+    requestClose,
+  });
+
   const portalTarget = typeof document === "undefined" ? null : document.body;
   if (portalTarget === null) {
     return null;
@@ -788,7 +835,7 @@ export function PersistentResponsiveDrawerShell({
         // panel stays selectable: menus opt it out through `contentClassName`.
         className="fixed inset-0 z-50 bg-black/40 select-none"
         style={{
-          opacity: open ? 1 : 0,
+          opacity: shown ? 1 : 0,
           pointerEvents: open ? "auto" : "none",
           transition: backdropTransition,
         }}
@@ -816,7 +863,7 @@ export function PersistentResponsiveDrawerShell({
           contentClassName,
         )}
         style={{
-          transform: open ? "translate3d(0, 0, 0)" : "translate3d(0, 100%, 0)",
+          transform: shown ? "translate3d(0, 0, 0)" : "translate3d(0, 100%, 0)",
           transition,
           willChange: open ? "transform" : undefined,
         }}

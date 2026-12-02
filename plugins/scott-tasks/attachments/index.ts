@@ -1,10 +1,16 @@
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Attachment, Task, TasksStore } from "../db";
-import { attachmentDownloadUrl, MAX_ATTACHMENT_SIZE_BYTES } from "../shared/attachments";
+import {
+  attachmentDownloadUrl,
+  MAX_ATTACHMENT_SIZE_BYTES,
+  spliceImageSizes,
+  unsizedImages,
+} from "../shared/attachments";
 import type { AttachmentOwner } from "../shared/contract";
 import { errorMessage } from "../shared/errors";
+import { IMAGE_SIZE_HEADER_BYTES, readImageSize } from "./image-size";
 
 const INLINE_RASTER_MIMES = new Set([
   "image/png",
@@ -77,7 +83,7 @@ function escapeRegExp(value: string): string {
 
 function removeAttachmentDescriptionReferences(markdown: string, attachmentId: string): string {
   const url = escapeRegExp(attachmentDownloadUrl(attachmentId));
-  return markdown.replace(new RegExp(`!\\[[^\\]]*\\]\\(${url}\\)`, "g"), "");
+  return markdown.replace(new RegExp(`!\\[[^\\]]*\\]\\(${url}(?:&w=\\d+&h=\\d+)?\\)`, "g"), "");
 }
 
 function pluginDataDirectory(bb: BbPluginApi): string {
@@ -98,6 +104,64 @@ function requireStoreRoot(store: TasksStore): string {
     throw new Error("Tasks attachment helpers require registerAttachments(bb, store) first");
   }
   return root;
+}
+
+/**
+ * Markdown bodies whose attachment images carry their recorded pixel size, so the editor reserves
+ * their box. One database read covers every body; no read opens a blob, so a list of tasks and a
+ * single task give the same text.
+ */
+export function sizeMarkdownImages(store: TasksStore, bodies: readonly string[]): string[] {
+  // Each body's Markdown is parsed once, here; the splice below reuses what it found.
+  const imagesByBody = bodies.map(unsizedImages);
+  const ids = imagesByBody.flatMap((images) => images.map(({ attachmentId }) => attachmentId));
+  if (ids.length === 0) return [...bodies];
+  const sizes = store.attachmentImageSizes(ids);
+  return bodies.map((body, index) =>
+    spliceImageSizes(body, imagesByBody[index]!, (id) => sizes.get(id)),
+  );
+}
+
+async function readStoredImageHeader(root: string, attachment: Attachment): Promise<Uint8Array> {
+  const file = await open(pathInside(root, attachment.blobPath), "r");
+  try {
+    const header = new Uint8Array(IMAGE_SIZE_HEADER_BYTES);
+    const { bytesRead } = await file.read(header, 0, header.length, 0);
+    return header.subarray(0, bytesRead);
+  } finally {
+    await file.close();
+  }
+}
+
+/**
+ * Record the size of images uploaded before sizes were recorded at upload, a few at a time off
+ * the request path, in one sweep over the unsized rows. A header with no size the reader knows is
+ * recorded as unsized (0×0) so it is not read again. A blob that cannot be read stays unrecorded
+ * for a later pass to retry; the sweep moves past it, so failing rows never hold up the rest.
+ * Returns how many rows it recorded.
+ */
+export async function recordStoredImageSizes(
+  store: TasksStore,
+  root: string,
+  batchSize = 16,
+): Promise<number> {
+  let recorded = 0;
+  let after: Attachment | undefined;
+  for (;;) {
+    const batch = store.listUnsizedImageAttachments(batchSize, after);
+    if (batch.length === 0) return recorded;
+    for (const attachment of batch) {
+      after = attachment;
+      let header: Uint8Array;
+      try {
+        header = await readStoredImageHeader(root, attachment);
+      } catch {
+        continue;
+      }
+      store.setAttachmentImageSize(attachment.id, readImageSize(header) ?? null);
+      recorded += 1;
+    }
+  }
 }
 
 function pathInside(root: string, blobPath: string): string {
@@ -306,9 +370,9 @@ async function persistAttachment(
   owner: AttachmentOwner,
   fileName: string,
   mime: string,
-  sizeBytes: number,
-  writeBlob: (path: string) => Promise<void>,
+  bytes: Uint8Array,
 ): Promise<Attachment> {
+  const sizeBytes = bytes.byteLength;
   if (sizeBytes > MAX_ATTACHMENT_SIZE_BYTES) {
     throw new AttachmentRequestError(413, "attachment exceeds the 25 MB limit");
   }
@@ -327,7 +391,9 @@ async function persistAttachment(
 
   try {
     await mkdir(dirname(absolutePath), { recursive: true });
-    await writeBlob(absolutePath);
+    await writeFile(absolutePath, bytes);
+    if (attachment.isImage)
+      store.setAttachmentImageSize(attachment.id, readImageSize(bytes) ?? null);
     return store.updateAttachment(attachment.id, {
       blobPath,
     });
@@ -348,8 +414,7 @@ export async function saveAttachmentFromBytes(
     options.owner,
     options.fileName,
     options.mime ?? inferMimeFromBytes(bytes, options.fileName),
-    bytes.byteLength,
-    (destinationPath) => writeFile(destinationPath, bytes),
+    bytes,
   );
 }
 
@@ -438,6 +503,13 @@ export function registerAttachments(
 ): void {
   const root = pluginDataDirectory(bb);
   storeRoots.set(store, root);
+  // Off the load path: images uploaded before sizes were recorded get theirs once. A blob that
+  // could not be read is retried on the next load.
+  setTimeout(() => {
+    recordStoredImageSizes(store, root).catch((error: unknown) => {
+      bb.log.warn(`failed to record stored image sizes: ${errorMessage(error)}`);
+    });
+  }, 0);
 
   bb.http.route(
     "POST",
@@ -451,14 +523,14 @@ export function registerAttachments(
           parameters.owner,
           parameters.fileName,
           parameters.mime,
-          body.byteLength,
-          (destinationPath) => writeFile(destinationPath, body),
+          body,
         );
         publishAttachmentChanged(bb, store, attachment);
+        const size = store.attachmentImageSizes([attachment.id]).get(attachment.id);
         return context.json(
           {
             attachmentId: attachment.id,
-            url: attachmentDownloadUrl(attachment.id),
+            url: attachmentDownloadUrl(attachment.id, size),
           },
           201,
         );

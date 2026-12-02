@@ -115,12 +115,12 @@ export function activeWorkLabel(
   return `${threads.length} agents working`;
 }
 
-interface LabelOverflow {
-  visible: Label[];
-  hidden: Label[];
+interface LabelOverflow<T> {
+  visible: T[];
+  hidden: T[];
 }
 
-export function partitionLabels(labels: readonly Label[], maxVisible: number): LabelOverflow {
+export function partitionLabels<T>(labels: readonly T[], maxVisible: number): LabelOverflow<T> {
   if (labels.length <= maxVisible) {
     return { visible: [...labels], hidden: [] };
   }

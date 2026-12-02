@@ -1,10 +1,15 @@
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
 import { createTasksStore } from "../db";
 import { attachmentDownloadUrl, MAX_ATTACHMENT_SIZE_BYTES } from "../shared/attachments";
-import { deleteAttachmentById, registerAttachments } from ".";
+import {
+  deleteAttachmentById,
+  recordStoredImageSizes,
+  registerAttachments,
+  sizeMarkdownImages,
+} from ".";
 
 function setup(options?: Parameters<typeof registerAttachments>[2]) {
   const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
@@ -40,6 +45,52 @@ async function upload(
     body,
     headers: { "content-type": mime },
   });
+}
+
+function pngHeader(width: number, height: number): Buffer {
+  const header = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+  header.write("IHDR", 12, "ascii");
+  header.writeUInt32BE(width, 16);
+  header.writeUInt32BE(height, 20);
+  return header;
+}
+
+/** An image row as uploads made it before they recorded sizes; without `bytes`, its blob is missing. */
+async function legacyImage(
+  store: ReturnType<typeof setup>["store"],
+  root: string,
+  taskId: string,
+  fileName: string,
+  bytes?: Buffer,
+) {
+  const directory = join("blobs", `legacy-${fileName}`);
+  // The blob is on disk before its row, as an upload leaves it.
+  if (bytes) {
+    await mkdir(join(root, directory), { recursive: true });
+    await writeFile(join(root, directory, fileName), bytes);
+  }
+  return store.createAttachment({
+    owner: { kind: "task", taskId },
+    fileName,
+    mime: "image/png",
+    sizeBytes: bytes?.length ?? 1,
+    blobPath: join(directory, fileName),
+    isImage: true,
+  });
+}
+
+/** Let registerAttachments' load-time pass finish, so a test's own passes do not race it. */
+async function settleLoadPass(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** Set rows' creation time, so their order does not hang on rows made in the same millisecond. */
+function backdate(bb: ReturnType<typeof setup>["bb"], ids: readonly string[], at: string) {
+  const update = bb.storage
+    .database()
+    .prepare<[string, string]>("UPDATE attachments SET created_at = ? WHERE id = ?");
+  for (const id of ids) update.run(at, id);
 }
 
 describe("task attachments", () => {
@@ -424,6 +475,107 @@ describe("task attachments", () => {
       await expect(
         deleteAttachmentById(bb, store, "01JZZZZZZZZZZZZZZZZZZZZZZZ"),
       ).resolves.toBeNull();
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  // BBP-246 review: sizes are recorded once, off the request path, for images uploaded before
+  // uploads recorded them; reads then never open a blob.
+  it("records the sizes of earlier images once and marks unsupported headers", async () => {
+    const { harness, root, store, task } = setup();
+    try {
+      const legacy = await legacyImage(store, root, task.id, "old.png", pngHeader(320, 200));
+      const unsupported = await legacyImage(store, root, task.id, "odd.png", Buffer.from("text"));
+      // The background pass from registerAttachments may already have run.
+      await recordStoredImageSizes(store, root);
+
+      expect(store.attachmentImageSizes([legacy.id, unsupported.id, legacy.id])).toEqual(
+        new Map([[legacy.id, { width: 320, height: 200 }]]),
+      );
+      // An unsupported header is recorded as unsized and not read again.
+      expect(store.listUnsizedImageAttachments(10)).toEqual([]);
+      expect(await recordStoredImageSizes(store, root)).toBe(0);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  // Review finding 7: a blob that cannot be read now may be readable later.
+  it("leaves a blob it cannot read unsized and sizes it once the blob is back", async () => {
+    const { harness, root, store, task } = setup();
+    try {
+      await settleLoadPass();
+      // The blob is unreadable when the pass runs, as on a volume not yet mounted.
+      const image = await legacyImage(store, root, task.id, "late.png");
+      const blob = join(root, image.blobPath);
+      await recordStoredImageSizes(store, root);
+      expect(store.listUnsizedImageAttachments(10).map(({ id }) => id)).toEqual([image.id]);
+      const markdown = `![late](${attachmentDownloadUrl(image.id)})`;
+      expect(sizeMarkdownImages(store, [markdown])).toEqual([markdown]);
+
+      await mkdir(dirname(blob), { recursive: true });
+      await writeFile(blob, pngHeader(64, 48));
+      expect(await recordStoredImageSizes(store, root)).toBe(1);
+      expect(store.listUnsizedImageAttachments(10)).toEqual([]);
+      // List and detail reads size descriptions and comments through this one call.
+      expect(sizeMarkdownImages(store, [markdown, `See ${markdown}`])).toEqual([
+        `![late](${attachmentDownloadUrl(image.id, { width: 64, height: 48 })})`,
+        `See ![late](${attachmentDownloadUrl(image.id, { width: 64, height: 48 })})`,
+      ]);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("sizes a readable image behind more unreadable rows than one batch holds", async () => {
+    const { bb, harness, root, store, task } = setup();
+    try {
+      await settleLoadPass();
+      const batchSize = 4;
+      const unreadable = [];
+      for (let index = 0; index < batchSize * 2 + 1; index += 1) {
+        const missing = await legacyImage(store, root, task.id, `gone-${index}.png`);
+        unreadable.push(missing.id);
+      }
+      const good = await legacyImage(store, root, task.id, "good.png", pngHeader(10, 20));
+      backdate(bb, unreadable, "2000-01-01T00:00:00.000Z");
+      backdate(bb, [good.id], "2000-01-02T00:00:00.000Z");
+      expect(store.listUnsizedImageAttachments(batchSize * 3).at(-1)?.id).toBe(good.id);
+
+      // One sweep reaches the good row; a second retries only the unreadable ones.
+      expect(await recordStoredImageSizes(store, root, batchSize)).toBe(1);
+      expect(store.attachmentImageSizes([good.id]).get(good.id)).toEqual({ width: 10, height: 20 });
+      expect(await recordStoredImageSizes(store, root, batchSize)).toBe(0);
+      expect(
+        store
+          .listUnsizedImageAttachments(batchSize * 3)
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual([...unreadable].sort());
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("records an uploaded image's size and returns it in the upload URL", async () => {
+    const { harness, store, task } = setup();
+    try {
+      const header = Buffer.alloc(24);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+      header.write("IHDR", 12, "ascii");
+      header.writeUInt32BE(48, 16);
+      header.writeUInt32BE(30, 20);
+      const response = await upload(harness, task.id, header, "shot.png");
+      const { attachmentId, url } = (await response.json()) as {
+        attachmentId: string;
+        url: string;
+      };
+      expect(url).toBe(attachmentDownloadUrl(attachmentId, { width: 48, height: 30 }));
+      expect(store.attachmentImageSizes([attachmentId]).get(attachmentId)).toEqual({
+        width: 48,
+        height: 30,
+      });
     } finally {
       await harness.dispose();
     }

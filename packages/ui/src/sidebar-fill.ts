@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useLayoutEffect, type RefObject } from "react";
 
 /**
  * workaround:agent-instructions/sidebar-fill (manual removal; see workarounds.json)
@@ -66,9 +66,13 @@ export function mountSidebarColumnFill(root: HTMLElement): () => void {
   };
 }
 
-/** Fill bb's left sidebar column with `ref`'s element while it is mounted and `enabled`. */
+/**
+ * Fill bb's left sidebar column with `ref`'s element while it is mounted and `enabled`. It
+ * observes in a layout effect, before the first paint, so that frame is already filled; from a
+ * passive effect the root painted once at its content height and then jumped (BBP-246).
+ */
 export function useSidebarColumnFill(ref: RefObject<HTMLElement | null>, enabled = true): void {
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = ref.current;
     return root && enabled ? mountSidebarColumnFill(root) : undefined;
   }, [ref, enabled]);

@@ -4,11 +4,14 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createComment, createStore } from "../../api/index.js";
 import type { Attachment, DisplayComment } from "../../shared/contract.js";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { setTasksRpc, tasksQueryClient, type TasksRpc } from "../../shell/query.js";
 import {
   AgentNotificationControl,
   AttachmentTracks,
   agentNotificationTarget,
   CommentComposer,
+  TaskActivity,
 } from "./task-activity.js";
 
 const { rpcCall } = vi.hoisted(() => ({ rpcCall: vi.fn() }));
@@ -352,5 +355,24 @@ describe("CommentComposer", () => {
       releaseSend();
       await harness.dispose();
     }
+  });
+});
+
+describe("TaskActivity", () => {
+  // BBP-246: the empty line drew after the feed loaded and pushed the composer down. Round 4: the
+  // composer is no longer below the feed, so the feed holds no place and says nothing until loaded.
+  it("draws the composer apart from the feed and the empty line once loaded", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const feed = new Promise((resolve) => (answer = resolve));
+    setTasksRpc({ call: () => feed } as unknown as TasksRpc);
+    const { container } = render(
+      <QueryClientProvider client={tasksQueryClient}>
+        <TaskActivity taskId="01HZZZZZZZZZZZZZZZZZZZZZT9" />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByText("No activity yet.")).toBeNull();
+    expect(container.querySelector('[aria-label="Comment"]')).toBeNull();
+    answer({ comments: [] });
+    await screen.findByText("No activity yet.");
   });
 });

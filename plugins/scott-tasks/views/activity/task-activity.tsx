@@ -16,6 +16,7 @@ import { TasksEditor } from "../../editor/tasks-editor.js";
 import { experimental_saveFile, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useQuery } from "@tanstack/react-query";
 import { useMentionItems, useTasksRpc } from "../../shell/data.js";
+import { isPendingActivity, useActivityWithPending } from "../../shell/pending-activity.js";
 import { commentsQuery } from "../../shell/query.js";
 import { Lightbox } from "../detail/attachments.js";
 import {
@@ -162,21 +163,35 @@ export function AttachmentTracks({
   );
 }
 
+/** Each segment with its offset in the body, a stable key for segments that can repeat. */
+function withOffsets<T extends { text: string }>(segments: readonly T[]) {
+  let at = 0;
+  return segments.map((segment) => {
+    const entry = { segment, at };
+    at += segment.text.length;
+    return entry;
+  });
+}
+
 function SystemEvent({ comment, nowMs }: { comment: Comment; nowMs: number }) {
   return (
-    <div className="relative z-[1] my-2 flex items-center gap-2 text-xs text-muted-foreground">
+    <div
+      data-activity-line=""
+      data-pending-activity={isPendingActivity(comment.id) || undefined}
+      className="relative z-[1] my-2 flex items-center gap-2 text-xs text-muted-foreground"
+    >
       <span
         aria-hidden
         className="mx-1.5 size-2 shrink-0 rounded-full border border-border bg-background"
       />
       <span className="min-w-0 truncate">
-        {splitSystemBody(comment.body, comment.authorName).map((segment, index) =>
+        {withOffsets(splitSystemBody(comment.body, comment.authorName)).map(({ segment, at }) =>
           segment.bold ? (
-            <span key={index} className="font-medium text-foreground/80">
+            <span key={at} className="font-medium text-foreground/80">
               {segment.text}
             </span>
           ) : (
-            <span key={index}>{segment.text}</span>
+            <span key={at}>{segment.text}</span>
           ),
         )}
         <span className="text-muted-foreground">
@@ -288,33 +303,41 @@ export function CommentComposer({ taskId, notificationTarget }: ComposerProps) {
   };
 
   return (
-    <div className="mt-6 rounded-md border border-border-hairline bg-card px-3 pb-2 pt-3 transition-colors focus-within:border-input focus-within:ring-1 focus-within:ring-ring">
-      <TasksEditor
-        value={body}
-        onChange={setBody}
-        variant="comment"
-        placeholder="Leave a comment… @-mention tasks and threads to link them"
-        ariaLabel="Comment"
-        className="min-h-11"
-        mentionItems={mentionItems}
-        onOpenThread={(threadId) => navigate.toThread(threadId)}
-        onSubmit={() => void send()}
-      />
-      {pendingFiles.length > 0 ? (
-        <div className="mt-2 flex flex-wrap gap-2">
-          {pendingFiles.map((entry) => (
-            <AttachmentChip
-              key={entry.id}
-              entry={entry}
-              onRemove={() => removeFile(entry.id)}
-              onRetry={retryUpload}
-            />
-          ))}
-        </div>
-      ) : null}
-      <FieldError role="none" className="mt-2">
-        {error}
-      </FieldError>
+    <div className="rounded-md border border-border-hairline bg-card px-3 pb-2 pt-3 transition-colors focus-within:border-input focus-within:ring-1 focus-within:ring-ring">
+      {/* A long draft scrolls here, capped at 40% of the panel the page scrolls in (or of the
+          viewport outside one), so the pinned composer never covers the task and Send stays
+          below it. A short draft is its own height, as before. */}
+      <div
+        data-comment-composer-body=""
+        className="max-h-[calc(var(--tasks-panel-height,100dvh)*0.4)] overflow-y-auto overscroll-contain"
+      >
+        <TasksEditor
+          value={body}
+          onChange={setBody}
+          variant="comment"
+          placeholder="Leave a comment… @-mention tasks and threads to link them"
+          ariaLabel="Comment"
+          className="min-h-11"
+          mentionItems={mentionItems}
+          onOpenThread={(threadId) => navigate.toThread(threadId)}
+          onSubmit={() => void send()}
+        />
+        {pendingFiles.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {pendingFiles.map((entry) => (
+              <AttachmentChip
+                key={entry.id}
+                entry={entry}
+                onRemove={() => removeFile(entry.id)}
+                onRetry={retryUpload}
+              />
+            ))}
+          </div>
+        ) : null}
+        <FieldError role="none" className="mt-2">
+          {error}
+        </FieldError>
+      </div>
       <div className="mt-2 flex items-center gap-2">
         <AgentNotificationControl
           target={notificationTarget}
@@ -406,14 +429,22 @@ interface TaskActivityProps {
   taskId: string;
 }
 
-export function TaskActivity({ taskId }: TaskActivityProps) {
+/** The task's activity feed with the lines of its edits still on their way. */
+function useTaskActivity(taskId: string) {
   const feed = useActivityFeed(taskId);
-  const nowMs = useNowTick();
-  const comments = useMemo(() => feed.data ?? [], [feed.data]);
-  const notificationTarget = useMemo(() => agentNotificationTarget(comments), [comments]);
+  const loaded = useMemo(() => feed.data ?? [], [feed.data]);
+  const comments = useActivityWithPending(taskId, loaded);
+  return { feed, comments };
+}
 
+export function TaskActivity({ taskId }: TaskActivityProps) {
+  const { feed, comments } = useTaskActivity(taskId);
+  const nowMs = useNowTick();
+
+  // Nothing is drawn below the feed (the composer is the page's own row, see
+  // `TaskCommentComposer`), so the feed grows as it loads and holds no place for itself.
   return (
-    <section aria-label="Activity">
+    <section aria-label="Activity" data-task-activity="">
       <Separator className="mt-6" />
       <h2 className="pb-3 pt-4 text-sm font-semibold">Activity</h2>
       <div
@@ -426,7 +457,7 @@ export function TaskActivity({ taskId }: TaskActivityProps) {
         {feed.error ? (
           <div className="text-xs text-destructive">{errorMessage(feed.error)}</div>
         ) : null}
-        {comments.length === 0 && !feed.isLoading && !feed.error ? (
+        {comments.length === 0 && !feed.error && !feed.isLoading ? (
           <EmptyState message="No activity yet." />
         ) : null}
         {comments.map((comment) =>
@@ -437,7 +468,16 @@ export function TaskActivity({ taskId }: TaskActivityProps) {
           ),
         )}
       </div>
-      <CommentComposer taskId={taskId} notificationTarget={notificationTarget} />
     </section>
   );
+}
+
+/**
+ * The task's comment composer, which the detail page draws in its own row pinned to the bottom,
+ * apart from the feed, so the feed loading or growing never moves it.
+ */
+export function TaskCommentComposer({ taskId }: TaskActivityProps) {
+  const { comments } = useTaskActivity(taskId);
+  const notificationTarget = useMemo(() => agentNotificationTarget(comments), [comments]);
+  return <CommentComposer taskId={taskId} notificationTarget={notificationTarget} />;
 }

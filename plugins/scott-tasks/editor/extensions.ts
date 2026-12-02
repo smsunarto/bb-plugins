@@ -16,6 +16,7 @@ import { Suggestion, type SuggestionProps } from "@tiptap/suggestion";
 import type { IconSvgElement } from "@hugeicons/react";
 import BubbleChatIcon from "@hugeicons/core-free-icons/BubbleChatIcon";
 import { isAllowedEditorLink } from "./links.js";
+import { imageUrlSize } from "../shared/attachments.js";
 
 export type MentionItem =
   | { type: "task"; id: string; key: string; title: string }
@@ -341,6 +342,33 @@ const SafeLink = Link.extend({
   },
 });
 
+/**
+ * An image whose URL carries its pixel size (`w`, `h`) renders with that size and ratio, so its
+ * box is reserved before the file loads and the text below it does not move. The size stays in
+ * the URL, so the markdown keeps plain image syntax.
+ */
+const SizedImage = Image.extend({
+  renderHTML({ HTMLAttributes }) {
+    const attributes: Record<string, unknown> = {
+      ...this.options.HTMLAttributes,
+      ...HTMLAttributes,
+    };
+    const size = typeof attributes.src === "string" ? imageUrlSize(attributes.src) : undefined;
+    if (!size) return ["img", attributes];
+    const { width, height } = size;
+    return [
+      "img",
+      {
+        ...attributes,
+        width,
+        height,
+        "data-sized": "",
+        style: `aspect-ratio: auto ${width} / ${height}; width: min(100%, ${width}px, calc(24rem * ${width} / ${height}))`,
+      },
+    ];
+  },
+});
+
 export function createEditorExtensions(options?: {
   placeholder?: () => string;
   mentionHandle?: MentionSuggestionHandle;
@@ -352,7 +380,7 @@ export function createEditorExtensions(options?: {
       autolink: true,
       isAllowedUri: (href) => isAllowedEditorLink(href),
     }),
-    Image.configure({ allowBase64: false }),
+    SizedImage.configure({ allowBase64: false }),
     TightTaskList,
     TaskItem.configure({ nested: true }),
     MarkdownTable.configure({ renderWrapper: true }),

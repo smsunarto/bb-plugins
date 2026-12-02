@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -60,6 +60,153 @@ describe("Tasks RPC domain API", () => {
       expect.objectContaining({ id: attachment.id, fileName: "sketch.png", sizeBytes: 42 }),
     ]);
     expect(result.comments[0]?.attachments[0]).not.toHaveProperty("blobPath");
+    await harness.dispose();
+  });
+
+  // An image without a stored size pushed the description down when it loaded (BBP-246).
+  it("gives attachment images their pixel size on upload and in every task read", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
+    const store = createStore(bb);
+    registerAttachments(bb, store.tasks);
+    registerTasksApi(bb, store);
+    const project = store.tasks.createProject({ name: "Images", prefix: "IMG", color: "blue" });
+    const task = store.tasks.createTask({ projectId: project.id, title: "Hero" });
+    const header = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+    header.write("IHDR", 12, "ascii");
+    header.writeUInt32BE(702, 16);
+    header.writeUInt32BE(361, 20);
+    const uploaded = await harness.fetchHttp(
+      "POST",
+      `/attachments/upload?taskId=${task.id}&fileName=hero.png&mime=image%2Fpng`,
+      { body: header, headers: { "content-type": "image/png" } },
+    );
+    const { attachmentId, url } = (await uploaded.json()) as { attachmentId: string; url: string };
+    const size = { width: 702, height: 361 };
+    expect(url).toBe(attachmentDownloadUrl(attachmentId, size));
+
+    // A description written without the size, as an agent or an older client writes it.
+    store.tasks.updateTask(task.id, {
+      description: `![hero](${attachmentDownloadUrl(attachmentId)})`,
+    });
+    const read = tasksRpcContract.getTask.output.parse(
+      await harness.callRpc("getTask", { taskId: task.id }),
+    );
+    expect(read.task?.description).toBe(`![hero](${attachmentDownloadUrl(attachmentId, size)})`);
+    await harness.dispose();
+  });
+
+  // BBP-246 review: list rows and a task page share one row per task, so every read must give the
+  // same text, and a list read must not open image blobs.
+  it("sizes images from recorded sizes alike in list, single and comment reads, without blobs", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
+    const store = createStore(bb);
+    registerAttachments(bb, store.tasks);
+    registerTasksApi(bb, store);
+    const project = store.tasks.createProject({ name: "Images", prefix: "IMG", color: "blue" });
+    const task = store.tasks.createTask({ projectId: project.id, title: "Hero" });
+    const header = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+    header.write("IHDR", 12, "ascii");
+    header.writeUInt32BE(640, 16);
+    header.writeUInt32BE(480, 20);
+    const uploaded = await harness.fetchHttp(
+      "POST",
+      `/attachments/upload?taskId=${task.id}&fileName=hero.png&mime=image%2Fpng`,
+      { body: header, headers: { "content-type": "image/png" } },
+    );
+    const { attachmentId } = (await uploaded.json()) as { attachmentId: string };
+    const unsized = `![hero](${attachmentDownloadUrl(attachmentId)})`;
+    const sized = `![hero](${attachmentDownloadUrl(attachmentId, { width: 640, height: 480 })})`;
+    store.tasks.updateTask(task.id, { description: `${unsized} \`${unsized}\`` });
+    await createComment(bb, store, {
+      taskId: task.id,
+      authorName: "You",
+      source: { kind: "user" },
+      body: unsized,
+      notify: false,
+      awaitDelivery: false,
+    });
+
+    // The size is recorded, so the blob is no longer needed to read it.
+    const blobPath = store.tasks.getAttachment(attachmentId)!.blobPath;
+    const database = bb.storage
+      .database()
+      .prepare<[], { name: string; file: string }>("PRAGMA database_list")
+      .all()
+      .find((entry) => entry.name === "main")!;
+    await rm(join(dirname(database.file), blobPath));
+
+    const expected = `${sized} \`${unsized}\``;
+    const single = tasksRpcContract.getTask.output.parse(
+      await harness.callRpc("getTask", { taskId: task.id }),
+    );
+    const byKey = tasksRpcContract.getTaskByKey.output.parse(
+      await harness.callRpc("getTaskByKey", { taskKey: task.key }),
+    );
+    const list = tasksRpcContract.listTasks.output.parse(
+      await harness.callRpc("listTasks", { projectId: project.id }),
+    );
+    const comments = tasksRpcContract.listComments.output.parse(
+      await harness.callRpc("listComments", { taskId: task.id }),
+    );
+    expect(single.task?.description).toBe(expected);
+    expect(byKey.task?.description).toBe(expected);
+    expect(list.tasks.find((entry) => entry.id === task.id)?.description).toBe(expected);
+    expect(comments.comments.find((entry) => entry.source.kind === "user")?.body).toBe(sized);
+    await harness.dispose();
+  });
+
+  it("returns a task page's parent and sub-tasks with the task when asked", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
+    const store = createStore(bb);
+    registerTasksApi(bb, store);
+    const project = store.tasks.createProject({ name: "Pages", prefix: "PG", color: "blue" });
+    const parent = store.tasks.createTask({ projectId: project.id, title: "Parent" });
+    const child = store.tasks.createTask({
+      projectId: project.id,
+      title: "Child",
+      parentTaskId: parent.id,
+    });
+
+    const plain = tasksRpcContract.getTaskByKey.output.parse(
+      await harness.callRpc("getTaskByKey", { taskKey: parent.key }),
+    );
+    expect(plain.related).toBeUndefined();
+    const withChildren = tasksRpcContract.getTaskByKey.output.parse(
+      await harness.callRpc("getTaskByKey", { taskKey: parent.key, withRelated: true }),
+    );
+    expect(withChildren.related?.map((task) => task.id)).toEqual([child.id]);
+    const withParent = tasksRpcContract.getTaskByKey.output.parse(
+      await harness.callRpc("getTaskByKey", { taskKey: child.key, withRelated: true }),
+    );
+    expect(withParent.related?.map((task) => task.id)).toEqual([parent.id]);
+    await harness.dispose();
+  });
+
+  // BBP-246 review: the client shows an edit's activity lines at once under ids it chose, and
+  // matches each to the server's row by id, never by its words.
+  it("writes an edit's activity lines under the ids the client chose, once each", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
+    const store = createStore(bb);
+    registerTasksApi(bb, store);
+    const project = store.tasks.createProject({ name: "Ids", prefix: "IDS", color: "blue" });
+    const task = store.tasks.createTask({ projectId: project.id, title: "Pick" });
+    const chosen = ["01HZZZZZZZZZZZZZZZZZZZZZA1", "01HZZZZZZZZZZZZZZZZZZZZZA2"];
+    const update = async (input: object) =>
+      tasksRpcContract.updateTask.output.parse(
+        await harness.callRpc("updateTask", { taskId: task.id, ...input }),
+      );
+
+    const first = await update({ status: "done", priority: "high", activityIds: chosen });
+    expect(first).toMatchObject({ ok: true, activityIds: chosen });
+    expect(store.tasks.listComments(task.id).map(({ id }) => id)).toEqual(chosen);
+
+    // A write replaying a taken id gets a fresh one, and an edit with fewer lines uses fewer ids.
+    const second = await update({ status: "todo", activityIds: chosen });
+    expect(second.ok && second.activityIds).toHaveLength(1);
+    expect(second.ok && second.activityIds?.[0]).not.toBe(chosen[0]);
+    expect(store.tasks.listComments(task.id)).toHaveLength(3);
     await harness.dispose();
   });
 
@@ -129,7 +276,9 @@ describe("Tasks RPC domain API", () => {
     });
     await harness.dispose();
   });
+});
 
+describe("Tasks RPC domain API: agent comments", () => {
   it("persists one successful notification to the latest replying agent", async () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
@@ -503,7 +652,9 @@ describe("Tasks RPC domain API", () => {
     expect(harness.sdk.callsTo("providers.list")).toHaveLength(1);
     await harness.dispose();
   });
+});
 
+describe("Tasks RPC domain API: bb lookups and comments", () => {
   it("lists bb workspace projects as id/name options", async () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
@@ -845,7 +996,9 @@ describe("Tasks RPC domain API", () => {
     );
     await harness.dispose();
   });
+});
 
+describe("Tasks RPC domain API: projects and tasks", () => {
   it("removes task and comment attachment blobs when deleting a task", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
     const store = createStore(bb);
@@ -1195,6 +1348,13 @@ describe("Tasks RPC domain API", () => {
       key: task.key,
       labelIds: [label.id],
     });
+    // BBP-246 review: a task brings its labels' names and colours, so its chips draw with it.
+    const chip = { id: label.id, name: "Backend", color: label.color };
+    expect(found.task?.labels).toEqual([chip]);
+    const listed = tasksRpcContract.listTasks.output.parse(
+      await harness.callRpc("listTasks", { projectId: project.id }),
+    );
+    expect(listed.tasks.find(({ id }) => id === task.id)?.labels).toEqual([chip]);
 
     const caseInsensitive = tasksRpcContract.getTaskByKey.output.parse(
       await harness.callRpc("getTaskByKey", {
@@ -1294,7 +1454,9 @@ describe("Tasks RPC domain API", () => {
 
     await harness.dispose();
   });
+});
 
+describe("Tasks RPC domain API: thread links", () => {
   it("lists a thread's task links and every task's live links in one read each", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
     const store = createStore(bb);
@@ -1778,7 +1940,9 @@ describe("Tasks RPC domain API", () => {
     expect(refreshCalls).toBe(1);
     await harness.dispose();
   });
+});
 
+describe("Tasks RPC domain API: moves", () => {
   it("moves a task and its sub-tasks to another project, keeping old keys resolvable", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
     const store = createStore(bb);

@@ -62,7 +62,7 @@ describe("tasks storage", () => {
       expect(
         db.prepare<[], { count: number }>("SELECT COUNT(*) AS count FROM schema_version").get()
           ?.count,
-      ).toBe(14);
+      ).toBe(16);
     } finally {
       await harness.dispose();
     }
@@ -252,7 +252,9 @@ describe("tasks storage", () => {
       await harness.dispose();
     }
   });
+});
 
+describe("tasks storage: keys and queries", () => {
   it("allocates sequential per-project task keys transactionally", async () => {
     const { harness, store } = setup();
     try {
@@ -669,7 +671,9 @@ describe("tasks storage", () => {
       await harness.dispose();
     }
   });
+});
 
+describe("tasks storage: comments and threads", () => {
   it("lists task comments in chronological order", async () => {
     const { db, harness, store } = setup();
     try {

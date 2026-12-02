@@ -41,6 +41,13 @@ export interface Project {
   createdAt: string;
 }
 
+/** A label as a task's chip draws it: its id, name, and colour. */
+export interface LabelSummary {
+  id: string;
+  name: string;
+  color: string;
+}
+
 export interface Task {
   id: string;
   projectId: string;
@@ -212,6 +219,8 @@ export interface UpdateLabelInput {
 }
 
 export interface CreateCommentInput {
+  /** An id the caller chose, used when no comment has it yet. */
+  id?: string;
   taskId: string;
   source: CommentSource;
   authorName: string;

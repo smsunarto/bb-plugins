@@ -23,13 +23,14 @@ import {
 import { attachmentsQuery, tasksKeys } from "../../shell/query.js";
 import { useTasksNavigation } from "../../shell/routes.js";
 import { TasksEditor } from "../../editor/tasks-editor.js";
-import { TaskActivity } from "../activity/task-activity.js";
+import { TaskActivity, TaskCommentComposer } from "../activity/task-activity.js";
 import { AttachmentsGrid, uploadAttachment } from "./attachments.js";
 import { createDescriptionSaver, type DescriptionSaver } from "./description-save.js";
 import { StatusIcon } from "./meta.js";
 import { STATUS_LABELS } from "../list/lib.js";
 import { sortTasks } from "../../shared/sort.js";
 import { PropertiesRail, type TaskPropertyUpdate } from "./rail.js";
+import { usePanelHeightVar } from "./panel-height.js";
 import { ThreadsSection } from "./threads.js";
 import { showTaskError } from "./toast.js";
 import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
@@ -55,7 +56,7 @@ function SubTaskDonut({ subtasks, onClick }: { subtasks: Task[]; onClick: () => 
         variant="outline"
         size="sm"
         onClick={onClick}
-        className="h-6 gap-1 rounded-full px-2 font-normal text-muted-foreground"
+        className="h-6 gap-1 rounded-full px-2 font-normal tabular-nums text-muted-foreground"
       >
         <span
           aria-hidden
@@ -334,6 +335,8 @@ function TaskDetail({ task }: { task: Task }) {
   const navigation = useTasksNavigation();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const subtasksRef = useRef<HTMLElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  usePanelHeightVar(pageRef);
 
   const description = useDescriptionDraft(task, rpc);
   const projects = useProjects();
@@ -352,8 +355,10 @@ function TaskDetail({ task }: { task: Task }) {
   };
 
   return (
-    <div className="@container min-h-full bg-background pb-[var(--plugin-page-bottom-inset,0px)]">
-      <article className="grid min-h-full grid-cols-[minmax(0,1fr)] @[45rem]:grid-cols-[minmax(0,1fr)_16rem] @[45rem]:grid-rows-[auto_1fr] @[70rem]:grid-cols-[minmax(0,1fr)_18rem]">
+    <div ref={pageRef} className="@container flex min-h-full flex-col bg-background">
+      {/* The article grows to the page's height (a percentage height would not resolve under a
+          min-height), so its 1fr row takes the slack and the composer row ends at the bottom. */}
+      <article className="grid flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_1fr_auto] @[45rem]:grid-cols-[minmax(0,1fr)_16rem] @[45rem]:grid-rows-[auto_1fr_auto] @[70rem]:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="mx-auto w-full min-w-0 max-w-[49rem] px-4 pb-4 pt-5 @[45rem]:col-start-1 @[45rem]:row-start-1 @[45rem]:px-8 @[45rem]:pb-7 @[45rem]:pt-12 @[70rem]:px-10">
           {parentTask || subtasks.length ? (
             <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -395,7 +400,7 @@ function TaskDetail({ task }: { task: Task }) {
           onUpdate={updateTask}
           onMoveToProject={(projectId) => void moveToProject(projectId)}
           onError={showTaskError}
-          className="mx-auto w-full max-w-[55rem] px-4 pb-4 @[45rem]:col-start-2 @[45rem]:row-span-2 @[45rem]:row-start-1 @[45rem]:max-w-none @[45rem]:p-0"
+          className="mx-auto w-full max-w-[55rem] px-4 pb-4 @[45rem]:col-start-2 @[45rem]:row-span-3 @[45rem]:row-start-1 @[45rem]:max-w-none @[45rem]:p-0"
         >
           {threads.length > 0 ? (
             <div className="w-full @[45rem]:mt-4">
@@ -413,7 +418,7 @@ function TaskDetail({ task }: { task: Task }) {
             </div>
           ) : null}
         </PropertiesRail>
-        <div className="mx-auto w-full min-w-0 max-w-[49rem] px-4 pb-14 @[45rem]:col-start-1 @[45rem]:row-start-2 @[45rem]:px-8 @[70rem]:px-10">
+        <div className="mx-auto w-full min-w-0 max-w-[49rem] px-4 pb-6 @[45rem]:col-start-1 @[45rem]:row-start-2 @[45rem]:px-8 @[70rem]:px-10">
           <TasksEditor
             value={description.value}
             onChange={description.onChange}
@@ -426,6 +431,15 @@ function TaskDetail({ task }: { task: Task }) {
             onOpenThread={(threadId) => navigate.toThread(threadId)}
           />
 
+          <SubTasksSection
+            ref={subtasksRef}
+            task={task}
+            subtasks={subtasks}
+            onCreate={createSubtask}
+          />
+
+          {/* Files sit below the sub-tasks, so only the activity feed is under the grid that
+              grows when they load. */}
           <div className="mb-1 mt-3 flex items-center gap-1">
             <Hint label="Attach file">
               <Button
@@ -463,16 +477,18 @@ function TaskDetail({ task }: { task: Task }) {
             onError={showTaskError}
           />
 
-          <SubTasksSection
-            ref={subtasksRef}
-            task={task}
-            subtasks={subtasks}
-            onCreate={createSubtask}
-          />
-
           <div className="mt-1">
             <TaskActivity taskId={task.id} />
           </div>
+        </div>
+        {/* The composer is the article's last row, pinned to the bottom of the page, so nothing
+            above it (activity, attachments, sub-tasks, the rail on a phone) moves it as it loads.
+            It takes the page's bottom inset as its own padding, so its background covers it. */}
+        <div
+          data-comment-composer
+          className="sticky bottom-0 z-10 mx-auto w-full min-w-0 max-w-[49rem] bg-background px-4 pb-[calc(0.75rem+var(--plugin-page-bottom-inset,0px))] pt-2 @[45rem]:col-start-1 @[45rem]:row-start-3 @[45rem]:px-8 @[45rem]:pb-[calc(1.5rem+var(--plugin-page-bottom-inset,0px))] @[70rem]:px-10"
+        >
+          <TaskCommentComposer taskId={task.id} />
         </div>
       </article>
     </div>

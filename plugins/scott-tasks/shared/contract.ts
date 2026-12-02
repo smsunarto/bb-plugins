@@ -88,6 +88,8 @@ const projectSchema = z
   })
   .strict();
 
+const labelSummarySchema = z.object({ id: idSchema, name: z.string(), color: z.string() }).strict();
+
 const taskSchema = z
   .object({
     id: idSchema,
@@ -104,6 +106,11 @@ const taskSchema = z
     createdAt: z.string(),
     updatedAt: z.string(),
     labelIds: z.array(idSchema),
+    /**
+     * The task's labels with their names and colours, in `labelIds` order, so its chips draw with
+     * the task. Writes send `labelIds`; a local edit leaves this as the server last sent it.
+     */
+    labels: z.array(labelSummarySchema).optional(),
   })
   .strict();
 
@@ -261,7 +268,14 @@ const tasksDomainErrorSchema = z
   .strict();
 
 const taskMutationResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), task: taskSchema }).strict(),
+  z
+    .object({
+      ok: z.literal(true),
+      task: taskSchema,
+      /** The ids of the activity lines the write added, in order. */
+      activityIds: z.array(idSchema).optional(),
+    })
+    .strict(),
   z.object({ ok: z.literal(false), error: tasksDomainErrorSchema }).strict(),
 ]);
 
@@ -309,6 +323,11 @@ const updateTaskInputSchema = z
     parentTaskId: idSchema.nullable().optional(),
     labelIds: taskLabelsSchema.optional(),
     authorName: nonBlankStringSchema.default("You"),
+    /**
+     * Ids the client chose for the activity lines this edit writes, in order, so it can show the
+     * lines at once and match each to the server's row. Lines beyond these get the server's ids.
+     */
+    activityIds: z.array(idSchema).max(16).optional(),
   })
   .strict()
   .refine(
@@ -486,8 +505,16 @@ export const tasksRpcContract = defineRpcContract({
     output: z.object({ task: taskSchema.nullable() }).strict(),
   },
   getTaskByKey: {
-    input: z.object({ taskKey: nonBlankStringSchema }).strict(),
-    output: z.object({ task: taskSchema.nullable() }).strict(),
+    input: z
+      .object({
+        taskKey: nonBlankStringSchema,
+        // Also return the task's parent and sub-tasks, so a page shows them with the task.
+        withRelated: z.boolean().optional(),
+      })
+      .strict(),
+    output: z
+      .object({ task: taskSchema.nullable(), related: z.array(taskSchema).optional() })
+      .strict(),
   },
   updateTask: {
     input: updateTaskInputSchema,
@@ -752,6 +779,7 @@ export type Task = z.infer<typeof taskSchema>;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export type Label = z.infer<typeof labelSchema>;
+export type LabelSummary = z.infer<typeof labelSummarySchema>;
 export type Comment = z.infer<typeof commentSchema>;
 export type CommentProvider = z.infer<typeof commentProviderSchema>;
 export type DisplayComment = z.infer<typeof displayCommentSchema>;

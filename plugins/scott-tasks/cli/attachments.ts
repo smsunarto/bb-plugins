@@ -84,7 +84,10 @@ export function attachmentCommands({ bb, store, domain }: CliDeps) {
           return input.options.json
             ? JSON.stringify({
                 attachment,
-                url: attachmentDownloadUrl(attachment.id),
+                url: attachmentDownloadUrl(
+                  attachment.id,
+                  store.tasks.attachmentImageSizes([attachment.id]).get(attachment.id),
+                ),
               })
             : `Added attachment ${attachment.fileName}  ${attachment.id}`;
         });

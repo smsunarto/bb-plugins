@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { Folder, Preset, Project, SidebarProjectSummary, Task } from "../shared/contract.js";
 import { useTasksRpc } from "./data.js";
 import type { TasksRoute } from "./routes.js";
@@ -9,6 +9,7 @@ import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Separator } from "@bb-plugins/ui/separator";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { useSidebarColumnFill } from "@bb-plugins/ui/sidebar-fill";
 import { Hint } from "../components/hint.js";
 import { cn } from "@/lib/utils";
 
@@ -92,8 +93,8 @@ function SidebarSkeleton() {
   return (
     <DelayedLoading>
       <div className="flex flex-col gap-2 px-2 pt-2">
-        {["w-3/4", "w-2/3", "w-4/5", "w-3/5", "w-2/3"].map((width, index) => (
-          <div className="flex h-7 items-center gap-2 px-2" key={index}>
+        {["w-3/4", "w-2/3", "w-4/5", "w-3/5", "w-1/2"].map((width) => (
+          <div className="flex h-7 items-center gap-2 px-2" key={width}>
             <Skeleton className="size-3 rounded-sm" />
             <Skeleton className={cn("h-3", width)} />
           </div>
@@ -103,16 +104,202 @@ function SidebarSkeleton() {
   );
 }
 
+/** A sidebar row's place while its data loads: the row's height, an icon and a name. */
+function PendingSidebarRow() {
+  return (
+    <div
+      aria-hidden
+      data-sidebar-row-pending=""
+      className="flex h-8 items-center gap-2.5 px-2.5 max-md:pointer-coarse:h-11"
+    >
+      <Skeleton className="size-3.5 shrink-0 rounded-sm" />
+      <Skeleton className="h-3 w-24" />
+    </div>
+  );
+}
+
+/**
+ * The agent presets under their New preset action. The action comes first and the section is
+ * the sidebar's last, so presets loading, failing, or growing in number move nothing on screen.
+ */
+function PresetsSection({
+  presets,
+  onOpen,
+}: {
+  /** The presets, or while they load, or when their read failed and only the action shows. */
+  presets: Preset[] | "pending" | "failed";
+  onOpen: (editing: Preset | null) => void;
+}) {
+  const rows = Array.isArray(presets) ? presets : [];
+  return (
+    <>
+      <SectionHeader label="Agent presets" />
+      <div className="flex flex-col">
+        <NewPresetRow onOpen={onOpen} />
+        {presets === "pending" ? <PendingSidebarRow /> : null}
+        {rows.map((preset) => (
+          <SidebarRow key={preset.id} onClick={() => onOpen(preset)}>
+            <Icon name="Bot" className="size-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{preset.name}</span>
+            {preset.environmentKind === "new-worktree" ? (
+              <Hint label="Spawns a new worktree" side="left">
+                <span
+                  aria-label="Spawns a new worktree"
+                  className="flex shrink-0 text-muted-foreground/70"
+                >
+                  <Icon name="GitBranch" className="size-3" />
+                </span>
+              </Hint>
+            ) : null}
+          </SidebarRow>
+        ))}
+        {Array.isArray(presets) && presets.length === 0 ? (
+          <EmptyState className="mx-2 my-1" message="No presets yet." />
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+function NewPresetRow({ onOpen }: { onOpen: (editing: Preset | null) => void }) {
+  return (
+    <SidebarRow onClick={() => onOpen(null)}>
+      <Icon name="Plus" className="size-3.5 shrink-0" />
+      <span className="flex-1">New preset</span>
+    </SidebarRow>
+  );
+}
+
 interface TasksSidebarProps {
   route: TasksRoute;
   folders: Folder[] | undefined;
   projects: Project[] | undefined;
   summaries: SidebarProjectSummary[] | undefined;
   presets: Preset[] | undefined;
+  /** Presets have not loaded yet, as on a first visit with no last-known list. */
+  presetsPending?: boolean;
   activeTasks: Task[] | undefined;
   isLoading: boolean;
   onNavigate: (route: TasksRoute) => void;
   onNewProject: () => void;
+}
+
+function WorkspaceRows({
+  route,
+  summaries,
+  activeTasks,
+  onNavigate,
+}: Pick<TasksSidebarProps, "route" | "summaries" | "activeTasks" | "onNavigate">) {
+  const totalTasks = useMemo(
+    () => (summaries ?? []).reduce((sum, entry) => sum + entry.taskCount, 0),
+    [summaries],
+  );
+  return (
+    <div className="flex flex-col">
+      <SidebarRow active={route.kind === "all"} onClick={() => onNavigate({ kind: "all" })}>
+        <Icon name="ListView" className="size-3.5 shrink-0" />
+        <span className="flex-1">All tasks</span>
+        {summaries ? <RowCount value={totalTasks} /> : null}
+      </SidebarRow>
+      <SidebarRow active={route.kind === "active"} onClick={() => onNavigate({ kind: "active" })}>
+        <Icon name="Zap" className="size-3.5 shrink-0" />
+        <span className="flex-1">Active</span>
+        {activeTasks && activeTasks.length > 0 ? <WorkingDot /> : null}
+        {activeTasks ? <RowCount value={activeTasks.length} /> : null}
+      </SidebarRow>
+      <SidebarRow active={route.kind === "backlog"} onClick={() => onNavigate({ kind: "backlog" })}>
+        <Icon name="Circle" className="size-3.5 shrink-0" />
+        <span className="flex-1">Backlog</span>
+      </SidebarRow>
+    </div>
+  );
+}
+
+function ProjectsSection({
+  route,
+  folders,
+  projects,
+  summaries,
+  onNavigate,
+  onNewProject,
+}: Pick<
+  TasksSidebarProps,
+  "route" | "folders" | "projects" | "summaries" | "onNavigate" | "onNewProject"
+>) {
+  const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(new Set());
+  const summaryByProject = useMemo(
+    () => new Map((summaries ?? []).map((entry) => [entry.projectId, entry])),
+    [summaries],
+  );
+  const activeProjectId = route.kind === "project" ? route.projectId : null;
+  const allProjects = projects ?? [];
+  const allFolders = folders ?? [];
+  const toggleFolder = (folderId: string) =>
+    setCollapsedFolders((current) => {
+      const next = new Set(current);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      return next;
+    });
+  const projectRow = (project: Project) => (
+    <ProjectRow
+      key={project.id}
+      project={project}
+      summary={summaryByProject.get(project.id)}
+      active={activeProjectId === project.id}
+      onClick={() => onNavigate({ kind: "project", projectId: project.id, view: null })}
+    />
+  );
+
+  const rootFolders = allFolders.filter((f) => f.parentFolderId === null);
+  const childFolders = allFolders.filter((f) => f.parentFolderId !== null);
+  const knownFolderIds = new Set(allFolders.map((f) => f.id));
+  const ungrouped = allProjects.filter(
+    (p) => p.folderId === null || !knownFolderIds.has(p.folderId),
+  );
+
+  const renderFolder = (folder: Folder, indent: boolean): ReactNode => (
+    <Collapsible
+      key={folder.id}
+      open={!collapsedFolders.has(folder.id)}
+      onOpenChange={() => toggleFolder(folder.id)}
+      className={cn(indent && "pl-3")}
+    >
+      <CollapsibleTrigger className="group mt-3 flex min-h-7 w-full items-center gap-1.5 rounded-md px-2 text-xs font-semibold text-muted-foreground hover:text-foreground max-md:pointer-coarse:min-h-11">
+        <Icon
+          name="ChevronDown"
+          className="size-3 transition-transform group-data-[state=closed]:-rotate-90"
+        />
+        {folder.name}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex flex-col">
+        {allProjects.filter((p) => p.folderId === folder.id).map(projectRow)}
+        {indent
+          ? null
+          : childFolders
+              .filter((f) => f.parentFolderId === folder.id)
+              .map((child) => renderFolder(child, true))}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+
+  return (
+    <>
+      {ungrouped.length > 0 || rootFolders.length > 0 ? <SectionHeader label="Projects" /> : null}
+      {ungrouped.length > 0 ? (
+        <div className="flex flex-col">{ungrouped.map(projectRow)}</div>
+      ) : null}
+      {rootFolders.map((folder) => renderFolder(folder, false))}
+      {allProjects.length > 0 ? (
+        <div className="mt-2">
+          <SidebarRow onClick={onNewProject}>
+            <Icon name="Plus" className="size-3.5 shrink-0" />
+            <span className="flex-1">New project</span>
+          </SidebarRow>
+        </div>
+      ) : null}
+    </>
+  );
 }
 
 export function TasksSidebar({
@@ -121,167 +308,55 @@ export function TasksSidebar({
   projects,
   summaries,
   presets,
+  presetsPending = false,
   activeTasks,
   isLoading,
   onNavigate,
   onNewProject,
 }: TasksSidebarProps) {
-  const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(new Set());
   const rpc = useTasksRpc();
   const [presetDialog, setPresetDialog] = useState<{
     key: number;
     editing: Preset | null;
   } | null>(null);
-  const summaryByProject = useMemo(
-    () => new Map((summaries ?? []).map((entry) => [entry.projectId, entry])),
-    [summaries],
-  );
-  const totalTasks = useMemo(
-    () => (summaries ?? []).reduce((sum, entry) => sum + entry.taskCount, 0),
-    [summaries],
-  );
-  const activeProjectId = route.kind === "project" ? route.projectId : null;
-  const openProject = (projectId: string) => onNavigate({ kind: "project", projectId, view: null });
-  const toggleFolder = (folderId: string) =>
-    setCollapsedFolders((current) => {
-      const next = new Set(current);
-      if (next.has(folderId)) next.delete(folderId);
-      else next.add(folderId);
-      return next;
-    });
 
-  const rootFolders = (folders ?? []).filter((f) => f.parentFolderId === null);
-  const childFolders = (folders ?? []).filter((f) => f.parentFolderId !== null);
-  const knownFolderIds = new Set((folders ?? []).map((f) => f.id));
-  const ungrouped = (projects ?? []).filter(
-    (p) => p.folderId === null || !knownFolderIds.has(p.folderId),
-  );
-
-  const renderFolder = (folder: Folder, indent: boolean) => {
-    const collapsed = collapsedFolders.has(folder.id);
-    const folderProjects = (projects ?? []).filter((p) => p.folderId === folder.id);
-    const children = childFolders.filter((f) => f.parentFolderId === folder.id);
-    return (
-      <Collapsible
-        key={folder.id}
-        open={!collapsed}
-        onOpenChange={() => toggleFolder(folder.id)}
-        className={cn(indent && "pl-3")}
-      >
-        <CollapsibleTrigger className="group mt-3 flex min-h-7 w-full items-center gap-1.5 rounded-md px-2 text-xs font-semibold text-muted-foreground hover:text-foreground max-md:pointer-coarse:min-h-11">
-          <Icon
-            name="ChevronDown"
-            className="size-3 transition-transform group-data-[state=closed]:-rotate-90"
-          />
-          {folder.name}
-        </CollapsibleTrigger>
-        <CollapsibleContent className="flex flex-col">
-          {folderProjects.map((project) => (
-            <ProjectRow
-              key={project.id}
-              project={project}
-              summary={summaryByProject.get(project.id)}
-              active={activeProjectId === project.id}
-              onClick={() => openProject(project.id)}
-            />
-          ))}
-          {!indent ? children.map((child) => renderFolder(child, true)) : null}
-        </CollapsibleContent>
-      </Collapsible>
-    );
-  };
+  // workaround:agent-instructions/sidebar-fill (manual removal; see workarounds.json)
+  // bb's sidebar block is only as tall as its content, so `h-full` left the Manage footer just
+  // under the last section, and it dropped each time projects or presets drew. Filling the
+  // column pins it to the bottom from the first frame.
+  const rootRef = useRef<HTMLDivElement>(null);
+  useSidebarColumnFill(rootRef);
 
   return (
-    <div data-bb-plugin="scott-tasks" className="flex h-full min-h-0 flex-col bg-sidebar">
+    <div
+      ref={rootRef}
+      data-bb-plugin="scott-tasks"
+      className="flex h-full min-h-0 flex-col bg-sidebar"
+    >
       <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
         <SectionHeader label="Workspace" />
-        <div className="flex flex-col">
-          <SidebarRow active={route.kind === "all"} onClick={() => onNavigate({ kind: "all" })}>
-            <Icon name="ListView" className="size-3.5 shrink-0" />
-            <span className="flex-1">All tasks</span>
-            {summaries ? <RowCount value={totalTasks} /> : null}
-          </SidebarRow>
-          <SidebarRow
-            active={route.kind === "active"}
-            onClick={() => onNavigate({ kind: "active" })}
-          >
-            <Icon name="Zap" className="size-3.5 shrink-0" />
-            <span className="flex-1">Active</span>
-            {activeTasks && activeTasks.length > 0 ? <WorkingDot /> : null}
-            {activeTasks ? <RowCount value={activeTasks.length} /> : null}
-          </SidebarRow>
-          <SidebarRow
-            active={route.kind === "backlog"}
-            onClick={() => onNavigate({ kind: "backlog" })}
-          >
-            <Icon name="Circle" className="size-3.5 shrink-0" />
-            <span className="flex-1">Backlog</span>
-          </SidebarRow>
-        </div>
+        <WorkspaceRows
+          route={route}
+          summaries={summaries}
+          activeTasks={activeTasks}
+          onNavigate={onNavigate}
+        />
         {isLoading ? (
           <SidebarSkeleton />
         ) : (
           <>
-            {ungrouped.length > 0 || rootFolders.length > 0 ? (
-              <SectionHeader label="Projects" />
-            ) : null}
-            {ungrouped.length > 0 ? (
-              <>
-                <div className="flex flex-col">
-                  {ungrouped.map((project) => (
-                    <ProjectRow
-                      key={project.id}
-                      project={project}
-                      summary={summaryByProject.get(project.id)}
-                      active={activeProjectId === project.id}
-                      onClick={() => openProject(project.id)}
-                    />
-                  ))}
-                </div>
-              </>
-            ) : null}
-            {rootFolders.map((folder) => renderFolder(folder, false))}
-            {(projects ?? []).length > 0 ? (
-              <div className="mt-2">
-                <SidebarRow onClick={onNewProject}>
-                  <Icon name="Plus" className="size-3.5 shrink-0" />
-                  <span className="flex-1">New project</span>
-                </SidebarRow>
-              </div>
-            ) : null}
-            {presets ? (
-              <>
-                <SectionHeader label="Agent presets" />
-                <div className="flex flex-col">
-                  {presets.map((preset) => (
-                    <SidebarRow
-                      key={preset.id}
-                      onClick={() => setPresetDialog({ key: Date.now(), editing: preset })}
-                    >
-                      <Icon name="Bot" className="size-3.5 shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">{preset.name}</span>
-                      {preset.environmentKind === "new-worktree" ? (
-                        <Hint label="Spawns a new worktree" side="left">
-                          <span
-                            aria-label="Spawns a new worktree"
-                            className="flex shrink-0 text-muted-foreground/70"
-                          >
-                            <Icon name="GitBranch" className="size-3" />
-                          </span>
-                        </Hint>
-                      ) : null}
-                    </SidebarRow>
-                  ))}
-                  {presets.length === 0 ? (
-                    <EmptyState className="mx-2 my-1" message="No presets yet." />
-                  ) : null}
-                  <SidebarRow onClick={() => setPresetDialog({ key: Date.now(), editing: null })}>
-                    <Icon name="Plus" className="size-3.5 shrink-0" />
-                    <span className="flex-1">New preset</span>
-                  </SidebarRow>
-                </div>
-              </>
-            ) : null}
+            <ProjectsSection
+              route={route}
+              folders={folders}
+              projects={projects}
+              summaries={summaries}
+              onNavigate={onNavigate}
+              onNewProject={onNewProject}
+            />
+            <PresetsSection
+              presets={presets ?? (presetsPending ? "pending" : "failed")}
+              onOpen={(editing) => setPresetDialog({ key: Date.now(), editing })}
+            />
           </>
         )}
       </nav>

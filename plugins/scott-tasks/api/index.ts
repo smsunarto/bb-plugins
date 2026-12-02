@@ -25,8 +25,10 @@ import {
   publishAttachmentChanged,
   removeAttachmentBlobs,
   saveAttachmentFromBytes,
+  sizeMarkdownImages,
 } from "../attachments";
 import { deliverCommentToLatestAgent, deliverParentNotification } from "../steer";
+import { labelChangeBody, labelsChanged, taskChangeBodies } from "../shared/activity";
 import { displayName } from "../shared/display-name";
 import { errorMessage } from "../shared/errors";
 import { isSideChatShapedThread } from "../shared/side-chat";
@@ -131,17 +133,22 @@ export function updateProject(
 }
 
 function apiTask(store: TasksApiStore, task: StoredTask): Task {
-  return {
-    ...task,
-    labelIds: store.tasks.taskLabelIds([task.id]).get(task.id) ?? [],
-  };
+  return apiTasks(store, [task])[0]!;
 }
 
+/** Tasks as the API returns them, the same text from every read, list or single. */
 function apiTasks(store: TasksApiStore, tasks: StoredTask[]): Task[] {
-  const labelsByTask = store.tasks.taskLabelIds(tasks.map((task) => task.id));
-  return tasks.map((task) => ({
+  const labelsByTask = store.tasks.taskLabels(tasks.map((task) => task.id));
+  const descriptions = sizeMarkdownImages(
+    store.tasks,
+    tasks.map((task) => task.description),
+  );
+  return tasks.map((task, index) => ({
     ...task,
-    labelIds: labelsByTask.get(task.id) ?? [],
+    description: descriptions[index]!,
+    labelIds: (labelsByTask.get(task.id) ?? []).map((label) => label.id),
+    // The names and colours come with the task, so its chips draw with it, not a labels read later.
+    labels: labelsByTask.get(task.id) ?? [],
   }));
 }
 
@@ -160,36 +167,24 @@ function replaceTaskLabels(
   }
 }
 
-function labelsChanged(before: readonly string[], after: readonly string[]): boolean {
-  if (before.length !== after.length) return true;
-  const afterSet = new Set(after);
-  return before.some((labelId) => !afterSet.has(labelId));
-}
-
-function labelChangeBody(store: TasksApiStore, taskId: string, authorName: string): string {
-  const names = store.tasks
-    .listLabelsForTask(taskId)
-    .map((label) => label.name)
-    .sort((left, right) => left.localeCompare(right));
-  return names.length === 0
-    ? `Labels cleared by ${authorName}`
-    : `Labels changed to ${names.join(", ")} by ${authorName}`;
-}
-
+/** Write activity lines, with the caller's chosen ids in order where given; returns their ids. */
 function writeSystemComments(
   store: TasksApiStore,
   taskId: string,
   authorName: string,
   bodies: readonly string[],
-): void {
-  for (const body of bodies) {
-    store.tasks.createComment({
-      taskId,
-      source: { kind: "system", origin: null },
-      authorName,
-      body,
-    });
-  }
+  ids: readonly string[] = [],
+): string[] {
+  return bodies.map(
+    (body, index) =>
+      store.tasks.createComment({
+        ...(ids[index] === undefined ? {} : { id: ids[index] }),
+        taskId,
+        source: { kind: "system", origin: null },
+        authorName,
+        body,
+      }).id,
+  );
 }
 
 function attachmentMetadata(attachment: StoredAttachment): AttachmentMetadata {
@@ -617,22 +612,10 @@ function buildUpdateSystemComments(
   nextLabelIds: readonly string[] | undefined,
   authorName: string,
 ): string[] {
-  const bodies: string[] = [];
-  if (updated.status !== current.status) {
-    bodies.push(`Status changed to ${displayName(updated.status)} by ${authorName}`);
-  }
-  if (updated.priority !== current.priority) {
-    bodies.push(`Priority changed to ${displayName(updated.priority)} by ${authorName}`);
-  }
-  if (updated.dueDate !== current.dueDate) {
-    bodies.push(
-      updated.dueDate === null
-        ? `Due date removed by ${authorName}`
-        : `Due date changed to ${updated.dueDate} by ${authorName}`,
-    );
-  }
+  const bodies = taskChangeBodies(current, updated, authorName);
   if (nextLabelIds && labelsChanged(beforeLabelIds, nextLabelIds)) {
-    bodies.push(labelChangeBody(store, current.id, authorName));
+    const names = store.tasks.listLabelsForTask(current.id).map((label) => label.name);
+    bodies.push(labelChangeBody(names, authorName));
   }
   return bodies;
 }
@@ -680,7 +663,12 @@ function taskHandlers(
     },
     getTaskByKey(input) {
       const task = store.tasks.getTaskByKey(input.taskKey);
-      return { task: task ? apiTask(store, task) : null };
+      if (!task) return { task: null };
+      if (!input.withRelated) return { task: apiTask(store, task) };
+      const parent =
+        task.parentTaskId === null ? undefined : store.tasks.getTask(task.parentTaskId);
+      const related = [...(parent ? [parent] : []), ...store.tasks.listSubtasks(task.id)];
+      return { task: apiTask(store, task), related: apiTasks(store, related) };
     },
     updateTask(input) {
       try {
@@ -705,13 +693,19 @@ function taskHandlers(
             input.labelIds,
             input.authorName,
           );
-          writeSystemComments(store, current.id, input.authorName, bodies);
-          return { task: apiTask(store, updated), systemCommentsWritten: bodies.length };
+          const activityIds = writeSystemComments(
+            store,
+            current.id,
+            input.authorName,
+            bodies,
+            input.activityIds,
+          );
+          return { task: apiTask(store, updated), activityIds };
         });
 
         publishTasksChanged(bb, result.task.id, result.task.projectId);
-        if (result.systemCommentsWritten > 0) publishCommentsChanged(bb, result.task.id);
-        return { ok: true, task: result.task };
+        if (result.activityIds.length > 0) publishCommentsChanged(bb, result.task.id);
+        return { ok: true, task: result.task, activityIds: result.activityIds };
       } catch (error) {
         if (error instanceof TasksStoreError) return storeFailure(error);
         throw error;
@@ -852,9 +846,14 @@ function labelCommentAndAttachmentHandlers(
       const attachmentsByComment = store.tasks.listCommentAttachmentsForTask(input.taskId);
       const threadInfo = await resolveAgentThreadInfo(bb, comments);
       const providerBadges = await resolveProviderBadges(bb, threadInfo);
+      const bodies = sizeMarkdownImages(
+        store.tasks,
+        comments.map((comment) => comment.body),
+      );
       return {
-        comments: comments.map((comment) => ({
+        comments: comments.map((comment, index) => ({
           ...comment,
+          body: bodies[index]!,
           source: displayCommentSource(comment.source, threadInfo, providerBadges),
           attachments:
             comment.source.kind === "system"

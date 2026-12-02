@@ -1,6 +1,13 @@
 import { accentColor } from "../shared/colors.js";
 import { createUlid, requireNonEmpty, TasksStoreError, type PluginDatabase } from "./shared";
-import type { CreateLabelInput, Label, Project, TaskLabel, UpdateLabelInput } from "./types";
+import type {
+  CreateLabelInput,
+  Label,
+  LabelSummary,
+  Project,
+  TaskLabel,
+  UpdateLabelInput,
+} from "./types";
 
 interface LabelRow {
   id: string;
@@ -152,8 +159,9 @@ export function createLabelStore(
       .map(labelFromRow);
   }
 
-  function taskLabelIds(taskIds: readonly string[]): Map<string, string[]> {
-    const labelsByTask = new Map<string, string[]>();
+  /** Each task's labels, by label id, with the names and colours a chip draws. */
+  function taskLabels(taskIds: readonly string[]): Map<string, LabelSummary[]> {
+    const labelsByTask = new Map<string, LabelSummary[]>();
     for (const taskId of taskIds) labelsByTask.set(taskId, []);
 
     for (let offset = 0; offset < taskIds.length; offset += 500) {
@@ -161,16 +169,21 @@ export function createLabelStore(
       if (ids.length === 0) continue;
       const placeholders = ids.map(() => "?").join(", ");
       const rows = db
-        .prepare<string[], TaskLabelRow>(
+        .prepare<string[], TaskLabelRow & Pick<LabelRow, "name" | "color">>(
           `
-            SELECT task_id, label_id
-            FROM task_labels
-            WHERE task_id IN (${placeholders})
-            ORDER BY task_id, label_id
+            SELECT tl.task_id, tl.label_id, l.name, l.color
+            FROM task_labels tl
+            JOIN labels l ON l.id = tl.label_id
+            WHERE tl.task_id IN (${placeholders})
+            ORDER BY tl.task_id, tl.label_id
           `,
         )
         .all(...ids);
-      for (const row of rows) labelsByTask.get(row.task_id)?.push(row.label_id);
+      for (const row of rows) {
+        labelsByTask
+          .get(row.task_id)
+          ?.push({ id: row.label_id, name: row.name, color: accentColor(row.color) });
+      }
     }
     return labelsByTask;
   }
@@ -186,6 +199,6 @@ export function createLabelStore(
     removeTaskLabel,
     listTaskLabels,
     listLabelsForTask,
-    taskLabelIds,
+    taskLabels,
   };
 }

@@ -1,4 +1,4 @@
-import { eq } from "@tanstack/react-db";
+import { inArray } from "@tanstack/react-db";
 import type {
   ExperimentalThreadActionTabProps,
   PluginMessageDirectiveProps,
@@ -33,12 +33,14 @@ function useTaskEmbed(taskKey: string): {
   retry: () => void;
 } {
   const key = taskKey.toUpperCase();
-  const query = useTasksLiveQuery(["task-by-key", key], (q) =>
+  // `inArray` rather than `eq`: a card reads its own task, not a task page's parent and
+  // sub-tasks with their descriptions.
+  const query = useTasksLiveQuery(["task-embed", key], (q) =>
     key === ""
       ? undefined
       : q
           .from({ task: tasksCollection })
-          .where(({ task }) => eq(task.key, key))
+          .where(({ task }) => inArray(task.key, [key]))
           .findOne(),
   );
   const state: TaskEmbedState = query.isError
