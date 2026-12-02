@@ -180,7 +180,7 @@ const probes = (): Probe[] => [
       path: `${TASKS}/task/${SEED.labelledTask}`,
       hold: { method: "listComments", fail: true },
       heldReady: COMMENT,
-      settled: `section[aria-label="Activity"] .text-destructive`,
+      settled: `[data-task-activity] .text-destructive`,
       targets: { comment: COMMENT },
     },
     {
@@ -195,7 +195,7 @@ const probes = (): Probe[] => [
       targets: {
         comment: COMMENT,
         subTask: `button:has-text("Add sub-task")`,
-        activity: `section[aria-label="Activity"] h2`,
+        activity: `[data-task-activity] h2`,
       },
     },
   ]),

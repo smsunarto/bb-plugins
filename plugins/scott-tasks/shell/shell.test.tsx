@@ -666,7 +666,8 @@ describe("anchored controls", () => {
     expect(article.tagName).toBe("ARTICLE");
     expect(article.lastElementChild).toBe(composer);
     expect(composer.className).toContain("sticky");
-    expect(composer.closest('section[aria-label="Activity"]')).toBeNull();
+    expect(slot.container.querySelector("[data-task-activity]")).not.toBeNull();
+    expect(composer.closest("[data-task-activity]")).toBeNull();
     expect(composer.querySelector('[aria-label="Comment"]')).not.toBeNull();
     // A long draft scrolls inside a body capped against the panel; Send stays outside it.
     const body = composer.querySelector<HTMLElement>("[data-comment-composer-body]")!;

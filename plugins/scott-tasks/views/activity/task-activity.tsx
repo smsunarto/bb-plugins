@@ -444,7 +444,7 @@ export function TaskActivity({ taskId }: TaskActivityProps) {
   // Nothing is drawn below the feed (the composer is the page's own row, see
   // `TaskCommentComposer`), so the feed grows as it loads and holds no place for itself.
   return (
-    <section aria-label="Activity">
+    <section aria-label="Activity" data-task-activity="">
       <Separator className="mt-6" />
       <h2 className="pb-3 pt-4 text-sm font-semibold">Activity</h2>
       <div
