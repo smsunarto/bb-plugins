@@ -167,20 +167,24 @@ function replaceTaskLabels(
   }
 }
 
+/** Write activity lines, with the caller's chosen ids in order where given; returns their ids. */
 function writeSystemComments(
   store: TasksApiStore,
   taskId: string,
   authorName: string,
   bodies: readonly string[],
-): void {
-  for (const body of bodies) {
-    store.tasks.createComment({
-      taskId,
-      source: { kind: "system", origin: null },
-      authorName,
-      body,
-    });
-  }
+  ids: readonly string[] = [],
+): string[] {
+  return bodies.map(
+    (body, index) =>
+      store.tasks.createComment({
+        ...(ids[index] === undefined ? {} : { id: ids[index] }),
+        taskId,
+        source: { kind: "system", origin: null },
+        authorName,
+        body,
+      }).id,
+  );
 }
 
 function attachmentMetadata(attachment: StoredAttachment): AttachmentMetadata {
@@ -731,13 +735,19 @@ function taskHandlers(
             input.labelIds,
             input.authorName,
           );
-          writeSystemComments(store, current.id, input.authorName, bodies);
-          return { task: apiTask(store, updated), systemCommentsWritten: bodies.length };
+          const activityIds = writeSystemComments(
+            store,
+            current.id,
+            input.authorName,
+            bodies,
+            input.activityIds,
+          );
+          return { task: apiTask(store, updated), activityIds };
         });
 
         publishTasksChanged(bb, result.task.id, result.task.projectId);
-        if (result.systemCommentsWritten > 0) publishCommentsChanged(bb, result.task.id);
-        return { ok: true, task: result.task };
+        if (result.activityIds.length > 0) publishCommentsChanged(bb, result.task.id);
+        return { ok: true, task: result.task, activityIds: result.activityIds };
       } catch (error) {
         if (error instanceof TasksStoreError) return storeFailure(error);
         throw error;

@@ -184,6 +184,32 @@ describe("Tasks RPC domain API", () => {
     await harness.dispose();
   });
 
+  // BBP-246 review: the client shows an edit's activity lines at once under ids it chose, and
+  // matches each to the server's row by id, never by its words.
+  it("writes an edit's activity lines under the ids the client chose, once each", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
+    const store = createStore(bb);
+    registerTasksApi(bb, store);
+    const project = store.tasks.createProject({ name: "Ids", prefix: "IDS", color: "blue" });
+    const task = store.tasks.createTask({ projectId: project.id, title: "Pick" });
+    const chosen = ["01HZZZZZZZZZZZZZZZZZZZZZA1", "01HZZZZZZZZZZZZZZZZZZZZZA2"];
+    const update = async (input: object) =>
+      tasksRpcContract.updateTask.output.parse(
+        await harness.callRpc("updateTask", { taskId: task.id, ...input }),
+      );
+
+    const first = await update({ status: "done", priority: "high", activityIds: chosen });
+    expect(first).toMatchObject({ ok: true, activityIds: chosen });
+    expect(store.tasks.listComments(task.id).map(({ id }) => id)).toEqual(chosen);
+
+    // A write replaying a taken id gets a fresh one, and an edit with fewer lines uses fewer ids.
+    const second = await update({ status: "todo", activityIds: chosen });
+    expect(second.ok && second.activityIds).toHaveLength(1);
+    expect(second.ok && second.activityIds?.[0]).not.toBe(chosen[0]);
+    expect(store.tasks.listComments(task.id)).toHaveLength(3);
+    await harness.dispose();
+  });
+
   it("deletes through the typed RPC policy and rejects saved-description references", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
     const store = createStore(bb);

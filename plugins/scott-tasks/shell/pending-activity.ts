@@ -1,41 +1,32 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import {
   DEFAULT_AUTHOR_NAME,
   labelChangeBody,
   labelsChanged,
   taskChangeBodies,
 } from "../shared/activity.js";
-import type { Comment, DisplayComment, Label, Task } from "../shared/contract.js";
+import type { DisplayComment, Label, Task } from "../shared/contract.js";
+import { createClientUlid } from "../shared/ulid.js";
 import { tasksKeys, tasksQueryClient } from "./query.js";
 
 /**
- * Activity lines an edit will write, shown from the moment of the edit. The server writes the
- * same lines a round trip later; showing them at once means the server's rows land where these
- * already stand, so the composer below does not move when they arrive.
+ * Activity lines an edit will write, shown from the moment of the edit, whether or not the
+ * task's activity has loaded. Each line has the id the server will give its row, sent with the
+ * edit, so the server's row lands in the line's place as the same element, once, and two edits
+ * that write the same words never stand in for each other.
  */
 interface PendingLine {
   id: string;
   taskId: string;
   body: string;
   createdAt: string;
-  /** How many server rows already carried this body when the edit was made. */
-  baseCount: number;
-  /** When the server confirmed the edit, or null while it is on its way. */
-  confirmedAt: number | null;
+  addedAt: number;
 }
 
-/** A confirmed edit's line stops waiting for its server row after this long. */
-export const PENDING_ACTIVITY_GRACE_MS = 10_000;
-
-const PENDING_ID_PREFIX = "pending-activity-";
-
-/** Whether an activity row is an edit's line still waiting for the server's. */
-export function isPendingActivity(commentId: string): boolean {
-  return commentId.startsWith(PENDING_ID_PREFIX);
-}
+/** A line the server wrote but the task's activity never showed is forgotten after this long. */
+const FORGET_UNSEEN_MS = 10 * 60_000;
 
 let lines: readonly PendingLine[] = [];
-let sequence = 0;
 const listeners = new Set<() => void>();
 
 function publish(next: readonly PendingLine[]): void {
@@ -48,17 +39,23 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-function countBodies(comments: readonly Comment[] | undefined, body: string): number {
-  return (comments ?? []).filter(
-    (comment) => comment.source.kind === "system" && comment.body === body,
-  ).length;
+function without(ids: ReadonlySet<string>): void {
+  if (lines.some((line) => ids.has(line.id))) publish(lines.filter((line) => !ids.has(line.id)));
 }
 
-function labelNames(labelIds: readonly string[]): string[] | null {
-  const labels = tasksQueryClient.getQueryData<Label[]>(tasksKeys.labels);
-  if (!labels) return null;
-  const byId = new Map(labels.map((label) => [label.id, label.name]));
-  const names = labelIds.map((id) => byId.get(id));
+/** Whether an activity row is an edit's line still waiting for the server's. */
+export function isPendingActivity(commentId: string): boolean {
+  return lines.some((line) => line.id === commentId);
+}
+
+/** Label names for a label edit: the loaded list, else the names the task brought. */
+function labelNames(before: Task, after: Task): string[] | null {
+  const listed = tasksQueryClient.getQueryData<Label[]>(tasksKeys.labels) ?? [];
+  const byId = new Map<string, string>();
+  for (const label of [...(before.labels ?? []), ...(after.labels ?? []), ...listed]) {
+    byId.set(label.id, label.name);
+  }
+  const names = after.labelIds.map((id) => byId.get(id));
   return names.every((name) => name !== undefined) ? (names as string[]) : null;
 }
 
@@ -66,47 +63,45 @@ function labelNames(labelIds: readonly string[]): string[] | null {
 export function pendingActivityBodies(before: Task, after: Task): string[] {
   const bodies = taskChangeBodies(before, after, DEFAULT_AUTHOR_NAME);
   if (labelsChanged(before.labelIds, after.labelIds)) {
-    const names = labelNames(after.labelIds);
+    const names = labelNames(before, after);
     if (names !== null) bodies.push(labelChangeBody(names, DEFAULT_AUTHOR_NAME));
   }
   return bodies;
 }
 
-/**
- * Show an edit's activity lines while it is on its way, when the task's activity is loaded.
- * Returns how to settle them: on confirm they stay until the server's rows arrive; on refusal
- * they go, as the server wrote nothing.
- */
-export function trackPendingActivity(
-  before: Task,
-  after: Task,
-): { confirm(): void; refuse(): void } {
-  const comments = tasksQueryClient.getQueryData<DisplayComment[]>(tasksKeys.comments(before.id));
-  const bodies = comments === undefined ? [] : pendingActivityBodies(before, after);
-  if (bodies.length === 0) return { confirm() {}, refuse() {} };
-  const createdAt = new Date().toISOString();
+export interface PendingActivity {
+  /** The ids to send with the edit, one per line, in order. */
+  ids: string[];
+  /** The server wrote the edit; `written` are the ids its lines took. Unused lines go. */
+  confirm(written: readonly string[]): void;
+  /** The server refused the edit and wrote nothing. */
+  refuse(): void;
+}
+
+/** Show an edit's activity lines now, and settle them by the server's answer. */
+export function trackPendingActivity(before: Task, after: Task): PendingActivity {
+  const bodies = pendingActivityBodies(before, after);
+  const now = Date.now();
+  const createdAt = new Date(now).toISOString();
   const added = bodies.map((body) => ({
-    id: `${PENDING_ID_PREFIX}${(sequence += 1)}`,
+    id: createClientUlid(now),
     taskId: before.id,
     body,
     createdAt,
-    baseCount: countBodies(comments, body),
-    confirmedAt: null,
+    addedAt: now,
   }));
-  const ids = new Set(added.map((line) => line.id));
-  publish([...lines, ...added]);
+  const ids = added.map((line) => line.id);
+  if (added.length > 0) {
+    publish([...lines.filter((line) => now - line.addedAt < FORGET_UNSEEN_MS), ...added]);
+  }
   return {
-    confirm() {
-      const now = Date.now();
-      publish(lines.map((line) => (ids.has(line.id) ? { ...line, confirmedAt: now } : line)));
-      setTimeout(() => {
-        if (lines.some((line) => ids.has(line.id))) {
-          publish(lines.filter((line) => !ids.has(line.id)));
-        }
-      }, PENDING_ACTIVITY_GRACE_MS);
+    ids,
+    confirm(written) {
+      const used = new Set(written);
+      without(new Set(ids.filter((id) => !used.has(id))));
     },
     refuse() {
-      publish(lines.filter((line) => !ids.has(line.id)));
+      without(new Set(ids));
     },
   };
 }
@@ -125,17 +120,23 @@ function asComment(line: PendingLine): DisplayComment {
 }
 
 /**
- * The task's activity with the lines of its edits still on their way after it. A line goes once
- * the server's own row for it has arrived.
+ * The task's activity with the lines of its edits still on their way after it. A line stands
+ * until the server's row with its id is in the activity; no timer and no outstanding read
+ * removes it before then.
  */
 export function useActivityWithPending(
   taskId: string,
   comments: readonly DisplayComment[],
 ): readonly DisplayComment[] {
   const pending = useSyncExternalStore(subscribe, () => lines);
-  const waiting = pending.filter(
-    (line) => line.taskId === taskId && countBodies(comments, line.body) <= line.baseCount,
-  );
+  const shown = new Set(comments.map((comment) => comment.id));
+  const mine = pending.filter((line) => line.taskId === taskId);
+  const waiting = mine.filter((line) => !shown.has(line.id));
+  const arrived = mine.length - waiting.length;
+  useEffect(() => {
+    // The server's rows are in: their lines are done.
+    if (arrived > 0) without(new Set(comments.map((comment) => comment.id)));
+  }, [arrived, comments]);
   return waiting.length === 0 ? comments : [...comments, ...waiting.map(asComment)];
 }
 

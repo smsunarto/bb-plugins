@@ -221,6 +221,8 @@ export interface UpdateLabelInput {
 }
 
 export interface CreateCommentInput {
+  /** An id the caller chose, used when no comment has it yet. */
+  id?: string;
   taskId: string;
   source: CommentSource;
   authorName: string;

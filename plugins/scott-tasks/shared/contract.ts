@@ -273,7 +273,14 @@ const tasksDomainErrorSchema = z
   .strict();
 
 const taskMutationResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), task: taskSchema }).strict(),
+  z
+    .object({
+      ok: z.literal(true),
+      task: taskSchema,
+      /** The ids of the activity lines the write added, in order. */
+      activityIds: z.array(idSchema).optional(),
+    })
+    .strict(),
   z.object({ ok: z.literal(false), error: tasksDomainErrorSchema }).strict(),
 ]);
 
@@ -321,6 +328,11 @@ const updateTaskInputSchema = z
     parentTaskId: idSchema.nullable().optional(),
     labelIds: taskLabelsSchema.optional(),
     authorName: nonBlankStringSchema.default("You"),
+    /**
+     * Ids the client chose for the activity lines this edit writes, in order, so it can show the
+     * lines at once and match each to the server's row. Lines beyond these get the server's ids.
+     */
+    activityIds: z.array(idSchema).max(16).optional(),
   })
   .strict()
   .refine(

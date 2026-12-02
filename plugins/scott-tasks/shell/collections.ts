@@ -344,11 +344,16 @@ export const tasksCollection = createCollection(
     onUpdate: async ({ transaction }) => {
       await Promise.all(
         transaction.mutations.map(async (mutation) => {
-          // The activity lines the edit writes show now, not a round trip later.
+          // The activity lines the edit writes show now, not a round trip later, under the ids the
+          // server will give their rows.
           const activity = trackPendingActivity(mutation.original, mutation.modified);
           try {
-            await updateServerTask(mutation.original.id, taskEdit(mutation.changes));
-            activity.confirm();
+            const written = await updateServerTask(
+              mutation.original.id,
+              taskEdit(mutation.changes),
+              activity.ids,
+            );
+            activity.confirm(written);
           } catch (error) {
             activity.refuse();
             throw error;
@@ -360,11 +365,23 @@ export const tasksCollection = createCollection(
   }),
 );
 
-/** Write fields to the server and take its answer into the collection. */
-async function updateServerTask(taskId: string, edit: TaskEdit): Promise<void> {
-  const result = await tasksRpc().call("updateTask", { taskId, ...edit });
+/**
+ * Write fields to the server and take its answer into the collection; returns the ids of the
+ * activity lines it wrote.
+ */
+async function updateServerTask(
+  taskId: string,
+  edit: TaskEdit,
+  activityIds: readonly string[],
+): Promise<string[]> {
+  const result = await tasksRpc().call("updateTask", {
+    taskId,
+    ...edit,
+    ...(activityIds.length > 0 ? { activityIds: [...activityIds] } : {}),
+  });
   if (!result.ok) throw new TaskWriteRefusedError(result.error.message);
   await writeServerTask(result.task);
+  return result.activityIds ?? [];
 }
 
 export class TaskGoneError extends Error {
@@ -537,7 +554,7 @@ export async function writeTaskStatus(taskId: string, status: TaskStatus): Promi
     await editTask(taskId, { status });
     return;
   }
-  await updateServerTask(taskId, { status });
+  await updateServerTask(taskId, { status }, []);
 }
 
 export interface BoardMove {

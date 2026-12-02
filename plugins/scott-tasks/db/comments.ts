@@ -1,3 +1,4 @@
+import { ULID_PATTERN } from "../shared/contract.js";
 import {
   createUlid,
   nowIso,
@@ -99,7 +100,11 @@ export function createCommentStore(
   }
 
   function createComment(input: CreateCommentInput): Comment {
-    const id = createUlid();
+    // A chosen id that is taken, as by a replayed write, gets a fresh one instead.
+    const id =
+      input.id !== undefined && ULID_PATTERN.test(input.id) && !getCommentRow.get(input.id)
+        ? input.id
+        : createUlid();
     deps.requireTask(input.taskId);
     const columns = commentSourceColumns(input.source);
     db.prepare<
