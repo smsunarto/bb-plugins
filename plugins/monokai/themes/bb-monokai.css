@@ -2097,14 +2097,16 @@ a[data-sidebar-thread-id][data-monokai-pressed] {
   transition-duration: 0s;
 }
 
-/* Light keeps prompt-stack banners from darkening, with or without
- * t3-composer's card marker: its --state-active is a darker layer, and a
- * banner's hover only lightens. The kit's own touch press reads these
- * tokens, which here take the banner hover fills (controls.css
- * banner-hover), so a banner press never steps below its hover. */
+/* Light keeps prompt-stack banner presses from darkening, with or without
+ * t3-composer's card marker, whatever kit or bb button shape the banner uses:
+ * its --state-active is a darker layer, the kit's touch presses (plain,
+ * ghost, outline, secondary, link) step to darker fills, and a banner's hover
+ * only lightens. A pressed banner control takes the banner hover fill
+ * (controls.css banner-hover: --background) and no press layer. Filled
+ * primary, foreground, and destructive actions keep their own fill; the kit's
+ * primary press reads --control-primary-active, here the lighter banner
+ * hover primary. */
 :root:not(.dark) [data-promptbox-shell] > div:first-child {
-  --control-quiet-active: var(--background);
-  --control-ghost-open-active: var(--background);
   --control-primary-active: color-mix(in oklab, var(--foreground) 88%, var(--background));
 }
 
@@ -2121,6 +2123,21 @@ a[data-sidebar-thread-id][data-monokai-pressed] {
 :root:not(.dark) [data-promptbox-shell] > div:first-child [role="tab"]:active,
 :root:not(.dark) [data-promptbox-shell] > div:first-child [role="tab"][data-monokai-pressed] {
   background-image: none;
+}
+
+:root:not(.dark) [data-t3-prompt-stack-card] button:active:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-t3-prompt-stack-card] button[data-monokai-pressed]:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-t3-prompt-stack-card] [role="button"]:active:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-t3-prompt-stack-card] [role="button"][data-monokai-pressed]:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-t3-prompt-stack-card] [role="tab"]:active:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-t3-prompt-stack-card] [role="tab"][data-monokai-pressed]:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-promptbox-shell] > div:first-child button:active:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-promptbox-shell] > div:first-child button[data-monokai-pressed]:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-promptbox-shell] > div:first-child [role="button"]:active:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-promptbox-shell] > div:first-child [role="button"][data-monokai-pressed]:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-promptbox-shell] > div:first-child [role="tab"]:active:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)),
+:root:not(.dark) [data-promptbox-shell] > div:first-child [role="tab"][data-monokai-pressed]:where(:not(:disabled, [data-bb-control="primary"], .bg-primary, .bg-foreground, .bg-destructive)) {
+  background-color: var(--background);
 }
 
 /* Under reduced motion a press changes its fill at once, in and out,

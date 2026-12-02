@@ -11,7 +11,8 @@ import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
  * cancelled (the touch became a scroll), or slides more than 10px away (a
  * swipe or a drag). The theme styles the attribute exactly like `:active`.
  *
- * When a press ends, the control keeps `data-monokai-released` for a moment,
+ * When a press ends, by pointer or by releasing Space or Enter on a focused
+ * control, the control keeps `data-monokai-released` for a moment,
  * so under reduced motion the theme can keep its fill from fading back: a
  * transition takes its timing from the style it changes to.
  *
@@ -124,10 +125,18 @@ export function mountPressState({
     release(event.pointerId);
   }
 
+  /** Space and Enter press a focused control from the keyboard; mark its release too. */
+  function onKeyUp(event: KeyboardEvent) {
+    if (event.key !== " " && event.key !== "Enter") return;
+    const target = event.target instanceof Element ? event.target.closest(PRESSABLE) : null;
+    if (target) markReleased(target);
+  }
+
   const listen = { capture: true, passive: true } as const;
   doc.addEventListener("pointerdown", onDown, listen);
   doc.addEventListener("pointerup", onEnd, listen);
   doc.addEventListener("pointercancel", onEnd, listen);
+  doc.addEventListener("keyup", onKeyUp, listen);
   doc.addEventListener("dragstart", releaseAll, listen);
   doc.defaultView?.addEventListener("blur", releaseAll);
 
@@ -142,6 +151,7 @@ export function mountPressState({
     doc.removeEventListener("pointerdown", onDown, listen);
     doc.removeEventListener("pointerup", onEnd, listen);
     doc.removeEventListener("pointercancel", onEnd, listen);
+    doc.removeEventListener("keyup", onKeyUp, listen);
     doc.removeEventListener("pointermove", onMove, true);
     doc.removeEventListener("dragstart", releaseAll, listen);
     doc.defaultView?.removeEventListener("blur", releaseAll);

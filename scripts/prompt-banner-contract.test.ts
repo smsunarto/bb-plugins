@@ -141,7 +141,51 @@ interface RenderedPluginMarkup {
   readonly stripSummaryHtml: string;
   readonly prWatchHtml: string;
   readonly rpivTodoHtml: string;
+  /** The To-do banner as a phone renders it, open, with a truncated row opened as a plain kit button. */
+  readonly rpivTodoCoarseHtml: string;
   readonly devinStartingHtml: string;
+}
+
+/**
+ * Renders as a phone: `(pointer: coarse)` matches, and every element reports
+ * overflowing text, so a To-do row truncates and becomes a button. Returns
+ * the restore function.
+ */
+function stubCoarseTruncation(): () => void {
+  const win = window as unknown as { matchMedia: (query: string) => MediaQueryList };
+  const global = globalThis as unknown as { ResizeObserver: unknown };
+  const matchMedia = win.matchMedia;
+  const resizeObserver = global.ResizeObserver;
+  const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+  win.matchMedia = (query: string) =>
+    query === "(pointer: coarse)"
+      ? ({
+          matches: true,
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        } as unknown as MediaQueryList)
+      : matchMedia.call(window, query);
+  global.ResizeObserver = class {
+    constructor(private readonly callback: () => void) {}
+    observe() {
+      setTimeout(() => this.callback(), 0);
+    }
+    unobserve() {}
+    disconnect() {}
+  };
+  Object.defineProperty(proto, "scrollWidth", { configurable: true, get: () => 400 });
+  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 100 });
+  return () => {
+    win.matchMedia = matchMedia;
+    global.ResizeObserver = resizeObserver;
+    delete proto.scrollWidth;
+    delete proto.clientWidth;
+  };
 }
 
 /** Renders the real React plugin banners via the SDK test harness and returns their DOM HTML. */
@@ -457,6 +501,46 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     rpivLoaded.unmount();
     cleanup();
 
+    // 5b. The same banner on a phone, open, with its truncated row opened: a plain kit button.
+    const restoreCoarse = stubCoarseTruncation();
+    let rpivTodoCoarseHtml: string;
+    try {
+      const rpivCoarse = renderSlot(
+        { component: TodoBanner },
+        {},
+        {
+          composer: { scope: { kind: "thread", threadId: "thr_guard_rpiv_coarse" } },
+          sdk: { subscribe: () => () => {} },
+          rpc: {
+            getRpivTodos: () => ({
+              items: [
+                {
+                  id: "1",
+                  text: "Fix the banner press so a long task title truncates on a phone",
+                  status: "in_progress",
+                },
+                { id: "2", text: "Next task", status: "pending" },
+              ],
+              truncated: false,
+            }),
+          },
+        },
+      );
+      // The banner opens on entry by default; open it only if it did not.
+      const toggle = await rpivCoarse.findByRole("button", { name: /To-do list/ });
+      if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+      await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+      const row = await rpivCoarse.findByRole("button", { name: /#1 Fix the banner press/ });
+      fireEvent.click(row);
+      await waitFor(() => expect(row.getAttribute("aria-expanded")).toBe("true"));
+      expect(row.getAttribute("data-slot"), "coarse To-do row is a kit button").toBe("button");
+      rpivTodoCoarseHtml = rpivCoarse.container.innerHTML;
+      rpivCoarse.unmount();
+      cleanup();
+    } finally {
+      restoreCoarse();
+    }
+
     // 6. Real Devin CloudBanner (starting state)
     devinQueryClient.clear();
     const devinStarting = renderSlot(
@@ -479,6 +563,7 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       stripSummaryHtml,
       prWatchHtml,
       rpivTodoHtml,
+      rpivTodoCoarseHtml,
       devinStartingHtml,
     };
   } finally {
@@ -1621,6 +1706,7 @@ async function assertTouchPressContract(
   const send = (type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number, y: number) =>
     cdp.send("Input.emulateTouchFromMouseEvent", { type, x, y, button: "left", clickCount: 1 });
   let pressedCount = 0;
+  const pressedNames: string[] = [];
   for (const id of ids) {
     const target = page.locator(`[data-touch-probe="${id}"]`);
     await target.scrollIntoViewIfNeeded();
@@ -1651,12 +1737,17 @@ async function assertTouchPressContract(
     // hover, which is the kit's hover, not a press.
     if (!pressed.active) continue;
     pressedCount++;
+    pressedNames.push(rest.name ?? "");
     expect(
       pressed.luma,
       `${themeName}:${rest.name} touch press never darkens`,
     ).toBeGreaterThanOrEqual(rest.luma - 0.5);
   }
   expect(pressedCount, `${themeName} buttons a finger pressed`).toBeGreaterThan(5);
+  expect(
+    pressedNames,
+    `${themeName} pressed the phone To-do card's open truncated row`,
+  ).toContainEqual(expect.stringMatching(/^#1 Fix the banner press/));
   await cdp.detach();
 }
 
@@ -1753,7 +1844,14 @@ describe("prompt-stack banner contract", () => {
   test("rendered real plugin and core banners share computed frame, hairlines, insets, steady typography, lightening hover, focus rings, and touch safety across all 4 themes", async () => {
     const plugins = await renderRealPluginBanners();
     const bodyMarkup = buildBodyMarkup(plugins);
-    const tailwindCss = await compileRealTailwindCss(bodyMarkup);
+    // The phone To-do card joins only the touch passes; its classes compile with the rest.
+    const coarseTodoCard = `
+          <div data-bb-plugin-root="" data-bb-plugin="kitchen-sink" class="contents">
+            <section data-card-kind="plugin-rpiv-todo-coarse" aria-label="kitchen-sink" class="rounded-lg border border-border bg-surface-raised-solid empty:hidden">
+              ${plugins.rpivTodoCoarseHtml}
+            </section>
+          </div>`;
+    const tailwindCss = await compileRealTailwindCss(bodyMarkup + coarseTodoCard);
     const controlsCss = readFileSync("packages/ui/src/controls.css", "utf8");
     const monokaiCss = readFileSync("plugins/monokai/themes/bb-monokai.css", "utf8");
     // Load every tracked runtime plugin stylesheet (including plugins/monokai/app/*.css)
@@ -1903,6 +2001,11 @@ describe("prompt-stack banner contract", () => {
             '<meta name="viewport" content="width=device-width, initial-scale=1" />',
           ),
         );
+        await coarsePage.evaluate((card) => {
+          document
+            .querySelector("[data-promptbox-shell] > div:first-child")!
+            .insertAdjacentHTML("beforeend", card);
+        }, coarseTodoCard);
         if (tagged) {
           await coarsePage.addScriptTag({ content: taggerScript });
           await coarsePage.evaluate(() => {

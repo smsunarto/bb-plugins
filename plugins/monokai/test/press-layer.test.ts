@@ -47,6 +47,7 @@ const HOST_CSS = `@layer utilities {
   .host-press:active { background-color: var(--state-active); }
   .host-fade { opacity: 0.7; transition: opacity 2s; }
   .host-fade:hover { opacity: 1; }
+  .host-fill-fade { transition: background-color 150ms; }
 }`;
 
 const BOX = "display: block; width: 160px; height: 32px; margin: 4px 0;";
@@ -87,6 +88,7 @@ function fixtureHtml(htmlClass: string, htmlAttrs = ""): string {
     <div data-t3-composer-controls=""><button id="model-pill" type="button" style="display: block">Opus 5.5</button></div>
   </div>
   <button id="outline-on" type="button" data-bb-control="outline" data-state="on" aria-pressed="true" class="border-input" style="${BOX}">Blink</button>
+  <button id="outline-on-key" type="button" data-bb-control="outline" data-state="on" aria-pressed="true" class="border-input host-fill-fade" style="${BOX}">Blink (keyboard)</button>
   <button id="fade-close" type="button" class="host-fade" style="${BOX}">Close</button>
   <div data-testid="app-sidebar-trigger-overlay" data-panel-shelf="closed"><button id="toggle" type="button" data-sidebar="trigger" style="${BOX}">Toggle</button></div>
   <div data-split-pane-id="pane-1"><header id="thread-header" style="position: relative; height: 48px"></header></div>
@@ -342,6 +344,24 @@ describe("bb Monokai press layer", () => {
       expect(held.animations).toBe(0);
       await page.mouse.up();
       const released = await fill(page, "mic-disc");
+      expect(released.transition, "released").toBe("0s");
+      expect(released.animations, "released").toBe(0);
+    });
+  });
+
+  test("under reduced motion a keyboard press releases at once", async () => {
+    await withPage({ ...DESKTOP, reducedMotion: "reduce" }, fixtureHtml("dark"), async (page) => {
+      await page.mouse.move(1400, 880);
+      await page.locator("#outline-on-key").focus();
+      const rest = await fill(page, "outline-on-key");
+      expect(rest.transition, "at rest the host fade stays").toBe("0.15s");
+      await page.keyboard.down(" ");
+      const held = await fill(page, "outline-on-key");
+      expect(held.bg).toBe("rgba(235, 235, 236, 0.2)");
+      expect(held.animations).toBe(0);
+      await page.keyboard.up(" ");
+      const released = await fill(page, "outline-on-key");
+      expect(released.bg).toBe(rest.bg);
       expect(released.transition, "released").toBe("0s");
       expect(released.animations, "released").toBe(0);
     });

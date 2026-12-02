@@ -484,10 +484,11 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   every control on a mouse, presses by layering `--state-active` over its own
   fill as a background image, in Dark and Light. Dark screens the 20% layer
   (8% in popovers and menus), so a coloured or near-white fill only lightens;
-  Light lays bb's own active layer on normally. Light prompt-stack banners,
-  with or without t3-composer's card marker, skip it and point the kit's
-  touch press tokens at the banner hover fills, so a banner press never
-  darkens. A touch shows the layer from touchdown and drops it when the touch
+  Light lays bb's own active layer on normally. A Light prompt-stack banner
+  control, with or without t3-composer's card marker and whatever its kit or
+  bb button shape, presses to the banner hover fill (`--background`) with no
+  layer, so a banner press never darkens; filled primary actions keep their
+  lighter banner primary press. A touch shows the layer from touchdown and drops it when the touch
   turns into a scroll or slides away. Under reduced motion a press and its
   release change at once; hover and other transitions keep their timing.
   t3-composer's solid ink discs (Send, the compact mic, Stop) dim to 55%
