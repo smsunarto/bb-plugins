@@ -17,6 +17,7 @@ import type { TasksClient } from "./tasks-client.ts";
  */
 
 export {
+  isPermanentTasksRefusal as isPermanentTrackerRefusal,
   isStaleTasksCursor as isStaleTrackerCursor,
   TasksError as TrackerError,
 } from "./tasks-client.ts";

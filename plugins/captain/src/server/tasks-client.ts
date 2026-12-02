@@ -131,6 +131,30 @@ export function isStaleTasksCursor(error: unknown): boolean {
   );
 }
 
+/** Refusal codes of input Tasks will never take, however often it is sent. */
+const INVALID_CODES = new Set(["invalid", "invalid_input"]);
+
+/**
+ * Whether Tasks refused for good: the task is gone (`not_found` carrying
+ * Tasks' `task_not_found`), or the input fails its validation. The code is the
+ * one bb's RPC route answered with, on the `BbHttpError` cause; the HTTP
+ * status alone is not enough, as bb also answers 404 for a plugin that is not
+ * running. A timeout, any other refusal and a codeless failure may pass.
+ */
+export function isPermanentTasksRefusal(error: unknown): error is TasksError {
+  if (!(error instanceof TasksError) || error.timedOut) return false;
+  const cause: unknown = error.cause;
+  if (typeof cause !== "object" || cause === null || !("code" in cause)) return false;
+  if (typeof cause.code !== "string") return false;
+  if (INVALID_CODES.has(cause.code)) return true;
+  // bb's SDK builds the message from the refusal's own: `HTTP 404: task_not_found: …`.
+  return (
+    cause.code === "not_found" &&
+    cause instanceof Error &&
+    /\btask_not_found\b/u.test(cause.message)
+  );
+}
+
 export type TasksClient = ReturnType<typeof createTasksClient>;
 
 /**

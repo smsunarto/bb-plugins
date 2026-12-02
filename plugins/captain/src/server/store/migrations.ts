@@ -316,6 +316,13 @@ export const MIGRATIONS: readonly string[] = [
   // carry a `next_attempt_at`. A task's reports in post order, as `task show` lists them.
   "CREATE INDEX crew_reports_due ON crew_reports (next_attempt_at, id)",
   "CREATE INDEX crew_reports_by_task ON crew_reports (task_id, created_at, id)",
+  // `mirror_abandoned_at` is when Tasks refused a verdict's copy for good (its
+  // task gone, or input it never takes); the copy is no longer owed, until the
+  // verdict on that task and field is recorded again, which clears it.
+  `ALTER TABLE issue_verdicts ADD COLUMN mirror_abandoned_at INTEGER;
+   DROP INDEX issue_verdicts_unmirrored;
+   CREATE INDEX issue_verdicts_unmirrored ON issue_verdicts (recorded_at)
+   WHERE mirrored_at IS NULL AND mirror_abandoned_at IS NULL`,
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);

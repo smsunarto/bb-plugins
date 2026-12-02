@@ -17,7 +17,12 @@ import {
   type Store,
 } from "./store.ts";
 import type { CrewRow as TasksCrewRow, TasksCrewRuntime } from "./tasks-client.ts";
-import { TrackerError, type TrackerBackend, type TrackerFieldValue } from "./tracker.ts";
+import {
+  isPermanentTrackerRefusal,
+  TrackerError,
+  type TrackerBackend,
+  type TrackerFieldValue,
+} from "./tracker.ts";
 
 /**
  * Captain's own record of crew work: which thread works on which task
@@ -27,7 +32,9 @@ import { TrackerError, type TrackerBackend, type TrackerFieldValue } from "./tra
  *
  * Verdicts are Captain's alone: `recordVerdict` writes the store, then copies
  * the field to Tasks, and `mirrorPending` retries a copy Tasks missed on each
- * check pass, with no limit. Tasks' fields are read once per task, for the
+ * check pass, with no limit while the failure may pass. A copy Tasks refuses
+ * for good (its task deleted, or input it never takes) is abandoned instead,
+ * so it cannot hold back later copies. Tasks' fields are read once per task, for the
  * verdicts it held before Captain kept them: from a crew read's rows, or by
  * `carryPending` and `verdicts` for owned tasks (`issue_verdicts_carried`).
  * Such a read never replaces a verdict on record.
@@ -361,26 +368,49 @@ async function readTrackerVerdicts(
  * Copies of Captain's verdicts to the Tasks field, kept while Tasks is the
  * tracker. A copy is owed while its row's `mirrored_at` is null. Each copy
  * re-reads the row when its turn comes, one at a time per task and field, and
- * marks only the verdict it sent, so a newer verdict is copied on top.
+ * marks only the verdict it sent, so a newer verdict is copied on top. A copy
+ * Tasks refuses for good is marked abandoned the same way and owed no more.
  */
 function createVerdictMirrors(
   deps: Pick<IssuesDeps, "bb" | "store" | "tracker" | "fields" | "now">,
   disposed: () => boolean,
   landed: () => void,
 ) {
-  const inFlight = new Map<string, Promise<void>>();
+  const inFlight = new Map<string, Promise<Error | null>>();
 
-  async function copyNow(taskId: string, field: string): Promise<void> {
-    const verdict = deps.store.owedVerdict(taskId, field);
-    if (verdict === null) return;
-    await deps.fields.ensure();
-    await deps.tracker.setField({ taskId, key: field, value: verdict.value, head: verdict.head });
-    if (disposed()) return;
-    if (deps.store.markVerdictMirrored(verdict, deps.now())) landed();
+  /**
+   * Tasks' refusal of this verdict's copy when it refused for good and the
+   * copy was abandoned; null when a newer verdict replaced it meanwhile, which
+   * stays owed. Rethrows any other failure.
+   */
+  function abandon(verdict: IssueVerdict, error: unknown): Error | null {
+    if (disposed() || !isPermanentTrackerRefusal(error)) throw error;
+    if (!deps.store.markVerdictMirrorAbandoned(verdict, deps.now())) return null;
+    deps.bb.log.warn(
+      `verdict copy to Tasks abandoned: ${verdict.taskKey} ${verdict.field}: ${error.message}`,
+    );
+    return error;
   }
 
-  /** Copy the current verdict of this task and field, after any copy of it in flight. Throws the tracker's error. */
-  function copy(taskId: string, field: string): Promise<void> {
+  async function copyNow(taskId: string, field: string): Promise<Error | null> {
+    const verdict = deps.store.owedVerdict(taskId, field);
+    if (verdict === null) return null;
+    await deps.fields.ensure();
+    try {
+      await deps.tracker.setField({ taskId, key: field, value: verdict.value, head: verdict.head });
+    } catch (error) {
+      return abandon(verdict, error);
+    }
+    if (!disposed() && deps.store.markVerdictMirrored(verdict, deps.now())) landed();
+    return null;
+  }
+
+  /**
+   * Copy the current verdict of this task and field, after any copy of it in
+   * flight. Resolves to Tasks' refusal when it refused the copy for good and
+   * the copy was abandoned, else null. Throws any other tracker error.
+   */
+  function copy(taskId: string, field: string): Promise<Error | null> {
     const key = bindingKey(taskId, field);
     const next = (inFlight.get(key) ?? Promise.resolve())
       .catch(() => undefined)
@@ -395,7 +425,11 @@ function createVerdictMirrors(
 
   return {
     copy,
-    /** Send Tasks the copies it owes, oldest first and a few per call; the first failure ends the call. Never throws. */
+    /**
+     * Send Tasks the copies it owes, oldest first and a few per call. A copy
+     * Tasks refuses for good is abandoned and the call goes on; any other
+     * failure ends the call. Never throws.
+     */
     async pending(signal?: AbortSignal): Promise<void> {
       try {
         for (const verdict of deps.store.unmirroredVerdicts(MIRRORS_PER_PASS)) {
@@ -799,8 +833,8 @@ export function createIssues(deps: IssuesDeps) {
     },
     /**
      * Record a verdict, then copy it to Tasks. The store is the record: a copy
-     * Tasks refuses or misses is retried by `mirrorPending`, and the returned
-     * warning says so. A rerun with the same value and head keeps the first
+     * Tasks misses is retried by `mirrorPending`, one it refuses for good is
+     * abandoned, and the returned warning says which. A rerun with the same value and head keeps the first
      * written time.
      */
     async recordVerdict(
@@ -816,8 +850,9 @@ export function createIssues(deps: IssuesDeps) {
       );
       refreshReads();
       try {
-        await mirrors.copy(task.id, field);
-        return null;
+        const refusal = await mirrors.copy(task.id, field);
+        if (refusal === null) return null;
+        return `warning: ${task.key} ${field} not copied to Tasks, which refuses it for good; no retry: ${refusal.message}`;
       } catch (error) {
         if (!(error instanceof TrackerError)) throw error;
         return `warning: ${task.key} ${field} not copied to Tasks yet; the next check retries: ${error.message}`;

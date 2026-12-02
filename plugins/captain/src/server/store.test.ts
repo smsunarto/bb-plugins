@@ -131,6 +131,8 @@ describe("Captain storage migration histories", () => {
       "crew_reports",
       "crew_reports_due",
       "crew_reports_by_task",
+      // A verdict copy Tasks refuses for good is abandoned (BBP-196); the owed index skips it.
+      "issue_verdicts",
     ]);
     expect(MIGRATIONS.slice(firstIssueSlot - 6, firstIssueSlot)).toEqual([
       askHead,
