@@ -53,6 +53,16 @@ export const MIGRATIONS = [
    ALTER TABLE documents ADD COLUMN notes_ver TEXT;
    ALTER TABLE tombstones ADD COLUMN wid TEXT;
    UPDATE documents SET title_ver = 'r' || rev, notes_ver = 'r' || rev WHERE tbl = 'tasks';`,
+  // Which tasks name each project and tag, indexed, so undo can ask whether any task still uses one without reading
+  // every task (anyTaskNames). Kept by every task write (Docs.index).
+  `CREATE TABLE task_refs (task TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('project', 'tag')), name TEXT NOT NULL, PRIMARY KEY (kind, name, task));
+   CREATE INDEX task_refs_by_task ON task_refs (task);
+   INSERT OR IGNORE INTO task_refs (task, kind, name)
+     SELECT id, 'project', json_extract(doc, '$.project') FROM documents
+     WHERE tbl = 'tasks' AND json_type(doc, '$.project') = 'text';
+   INSERT OR IGNORE INTO task_refs (task, kind, name)
+     SELECT documents.id, 'tag', tags.value FROM documents, json_each(documents.doc, '$.tags') AS tags
+     WHERE documents.tbl = 'tasks' AND tags.type = 'text';`,
 ];
 
 /** What the client reads of a document besides its fields: its row version, and a task's field versions. */
@@ -141,26 +151,26 @@ export class Docs {
     return row ? { title: row.title_ver ?? "r0", notes: row.notes_ver ?? "r0" } : null;
   }
 
-  /**
-   * Whether any task names one of `projects` or `tags`. Matches the quoted id or name in the stored JSON first, so only
-   * the few documents that could hold it are parsed, and no task is read into JavaScript.
-   */
+  /** Whether any task names one of `projects` or `tags`: an indexed lookup that reads no task (task_refs). */
   anyTaskNames(projects: ReadonlySet<string>, tags: ReadonlySet<string>): boolean {
-    const has = (sql: string, values: Iterable<string>) => {
-      const q = this.db.prepare<[string, string], { x: number }>(sql);
-      for (const v of values) if (q.get(JSON.stringify(v), v)) return true;
-      return false;
-    };
-    return (
-      has(
-        "SELECT 1 AS x FROM documents WHERE tbl = 'tasks' AND instr(doc, ?) > 0 AND json_extract(doc, '$.project') = ? LIMIT 1",
-        projects,
-      ) ||
-      has(
-        "SELECT 1 AS x FROM documents WHERE tbl = 'tasks' AND instr(doc, ?) > 0 AND EXISTS (SELECT 1 FROM json_each(doc, '$.tags') WHERE value = ?) LIMIT 1",
-        tags,
-      )
+    const q = this.db.prepare<[string, string], { x: number }>(
+      "SELECT 1 AS x FROM task_refs WHERE kind = ? AND name = ? LIMIT 1",
     );
+    for (const p of projects) if (q.get("project", p)) return true;
+    for (const g of tags) if (q.get("tag", g)) return true;
+    return false;
+  }
+
+  /** Records which project and tags a task names (task_refs), or forgets them when it's gone (`fields` null). */
+  private index(id: string, fields: object | null): void {
+    this.db.prepare("DELETE FROM task_refs WHERE task = ?").run(id);
+    if (!fields) return;
+    const { project, tags } = fields as { project?: unknown; tags?: unknown };
+    const add = this.db.prepare(
+      "INSERT OR IGNORE INTO task_refs (task, kind, name) VALUES (?, ?, ?)",
+    );
+    if (typeof project === "string") add.run(id, "project", project);
+    if (Array.isArray(tags)) for (const g of tags) if (typeof g === "string") add.run(id, "tag", g);
   }
 
   /** Every document in `table`, oldest first. */
@@ -203,6 +213,7 @@ export class Docs {
         "INSERT INTO documents (id, tbl, doc, created_at, num, rev, title_ver, notes_ver) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(id, table, JSON.stringify(fields), created, numOf(fields), rev, ver, ver);
+    if (table === "tasks") this.index(id, fields);
     this.db.prepare("DELETE FROM tombstones WHERE id = ?").run(id);
     return id;
   }
@@ -221,6 +232,7 @@ export class Docs {
           "UPDATE documents SET doc = ?, num = ?, rev = ?, title_ver = COALESCE(?, title_ver), notes_ver = COALESCE(?, notes_ver) WHERE tbl = ? AND id = ?",
         )
         .run(JSON.stringify(fields), numOf(fields), rev, title, notes, table, id);
+      this.index(id, fields);
       return;
     }
     this.db
@@ -249,6 +261,7 @@ export class Docs {
       )
       .get(table, id)?.created_at;
     this.db.prepare("DELETE FROM documents WHERE tbl = ? AND id = ?").run(table, id);
+    if (table === "tasks") this.index(id, null);
     this.db
       .prepare(
         "INSERT INTO tombstones (id, tbl, rev, created_at, wid) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET rev = excluded.rev, created_at = excluded.created_at, wid = excluded.wid",

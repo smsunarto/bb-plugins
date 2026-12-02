@@ -73,8 +73,8 @@ export function restoreEntries(docs: Docs, entries: UndoEntry[]): number[] {
  * Throws (so the transaction writes nothing) when the restore left what no normal write could: two tags with one name,
  * a project or tag name the restore took away that a task still names, or a restored task naming one that's gone.
  * Reads only what the restore could have broken: the tags table (small) when it touched a tag or a task's tags, the
- * restored tasks by id, and, when it removed or renamed a project or tag, one existence query that reads
- * no task into memory (Docs.anyTaskNames). `after` is each entry's document as the action left it.
+ * restored tasks by id, and, when it removed or renamed a project or tag, an indexed lookup that reads no
+ * task (Docs.anyTaskNames). `after` is each entry's document as the action left it.
  */
 function checkRestored(docs: Docs, entries: UndoEntry[], after: (Fields | null)[]): void {
   const touched = (table: UndoEntry["table"]) => entries.some((e) => e.table === table);
