@@ -19,10 +19,34 @@ const WORKER_CHANGES = new Set([
   "thread-deleted",
 ]);
 
+/** bb's largest `threads.list` page; a short page ends the read. */
+export const WORKER_PAGE_SIZE = 500;
+
 /** How long a burst of worker changes waits for quiet before one lookup. */
 const BURST_DEBOUNCE_MS = 250;
 /** The longest a steady stream of changes holds its lookup back. */
 const BURST_MAX_WAIT_MS = 1000;
+
+/** Every unarchived thread one worker plugin started, read a page at a time. */
+async function listWorkers(
+  sdk: PluginBrowserBbSdk,
+  originPluginId: string,
+  signal: AbortSignal,
+): Promise<WorkerList> {
+  const workers: WorkerList[number][] = [];
+  for (let offset = 0; ; offset += WORKER_PAGE_SIZE) {
+    const page = await sdk.threads.list({
+      originPluginId,
+      includeHidden: true,
+      archived: false,
+      limit: WORKER_PAGE_SIZE,
+      offset,
+      signal,
+    });
+    workers.push(...page);
+    if (page.length < WORKER_PAGE_SIZE || signal.aborted) return workers;
+  }
+}
 
 /** Running hidden workers per owning thread, across every worker plugin's list. */
 function runningByOwner(lists: readonly WorkerList[]): Map<string, number> {
@@ -79,12 +103,7 @@ export function useHiddenWorkerActivity(
       try {
         const results = await Promise.allSettled(
           WORKER_PLUGINS.map((originPluginId) =>
-            sdk.threads.list({
-              originPluginId,
-              includeHidden: true,
-              archived: false,
-              signal: controller.signal,
-            }),
+            listWorkers(sdk, originPluginId, controller.signal),
           ),
         );
         if (controller.signal.aborted) return;

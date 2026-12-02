@@ -312,6 +312,36 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
       assert.equal(calls, 6);
     });
 
+    it("reads each worker list a bounded page at a time until a short page", async () => {
+      const { WORKER_PAGE_SIZE } = await import("../hooks/use-hidden-worker-activity.ts");
+      const filler = Array.from({ length: WORKER_PAGE_SIZE }, (_, index) =>
+        review(`idle-${index}`, "idle"),
+      );
+      const calls: { originPluginId?: string; limit?: number; offset?: number }[] = [];
+      const { slot } = await mountReviews(async (args) => {
+        calls.push({
+          originPluginId: args?.originPluginId,
+          limit: args?.limit,
+          offset: args?.offset,
+        });
+        if (args?.originPluginId !== "review") return [];
+        // A full first page, then the running review on a short second page.
+        return args.offset === 0 ? filler : [review()];
+      });
+      assert.deepEqual(
+        calls.filter((call) => call.originPluginId === "review"),
+        [
+          { originPluginId: "review", limit: WORKER_PAGE_SIZE, offset: 0 },
+          { originPluginId: "review", limit: WORKER_PAGE_SIZE, offset: WORKER_PAGE_SIZE },
+        ],
+      );
+      assert.deepEqual(
+        calls.filter((call) => call.originPluginId === "scott-engineering"),
+        [{ originPluginId: "scott-engineering", limit: WORKER_PAGE_SIZE, offset: 0 }],
+      );
+      assert.equal(slot.container.textContent, "other:nextAction:true,parent:waiting:false");
+    });
+
     it("keeps an idle parent waiting until every hidden review finishes", async () => {
       let reviews = [review(), review("second")];
       const { slot, change } = await mountReviews(async () => reviews);
