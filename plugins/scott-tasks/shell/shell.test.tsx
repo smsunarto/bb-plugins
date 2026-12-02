@@ -403,15 +403,50 @@ describe("task pager", () => {
         }),
       },
     );
-    expect(slot.getByText("TSK-50", { selector: "[aria-current='page'], span" })).toBeTruthy();
-    expect(slot.container.querySelector("[data-crumb-pending]")).not.toBeNull();
+    // Round 2: the key comes first, so the project after it pending, failing, or landing never
+    // moves it: the same node, with nothing before it in its row, in every state.
+    const key = slot.container.querySelector("[data-task-key-crumb]")!;
+    expect(key.textContent).toBe("TSK-50");
+    expect(key.previousElementSibling).toBeNull();
+    expect(key.nextElementSibling?.querySelector("[data-crumb-pending]")).not.toBeNull();
     await slot.findByText("1 / 2");
     expect((slot.getByRole("button", { name: "Next task" }) as HTMLButtonElement).disabled).toBe(
       false,
     );
     failProjects(new Error("projects unavailable"));
     await waitFor(() => expect(slot.container.querySelector("[data-crumb-pending]")).toBeNull());
-    expect(slot.getAllByText("TSK-50").length).toBeGreaterThan(0);
+    expect(slot.container.querySelector("[data-task-key-crumb]")).toBe(key);
+    expect(key.previousElementSibling).toBeNull();
+    expect(key.nextElementSibling).toBeNull();
+  });
+
+  it("names the task's project after its key once projects load", async () => {
+    const current = pagerTask("TSK-60", "todo", 1);
+    let answerProjects: (read: unknown) => void = () => {};
+    const projectsRead = new Promise((resolve) => (answerProjects = resolve));
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-60" },
+      {
+        rpc: seededRpc({
+          listProjects: () => projectsRead,
+          getTaskByKey: () => ({ task: current }),
+          listLabels: () => ({ labels: [] }),
+          listAttachments: () => ({ attachments: [] }),
+          listTaskThreads: () => ({ taskThreads: [] }),
+          listComments: () => ({ comments: [] }),
+        }),
+      },
+    );
+    const key = await waitFor(() => slot.container.querySelector("[data-task-key-crumb]")!);
+    answerProjects({ projects: [project] });
+    await waitFor(() =>
+      expect(key.nextElementSibling?.querySelector("button")?.getAttribute("aria-label")).toBe(
+        `Project: ${project.name}`,
+      ),
+    );
+    expect(slot.container.querySelector("[data-task-key-crumb]")).toBe(key);
+    expect(key.previousElementSibling).toBeNull();
   });
 
   // BBP-246 review: the task's own read has arrived, so its title and description draw at once.

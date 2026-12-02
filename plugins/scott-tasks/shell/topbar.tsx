@@ -12,14 +12,6 @@ import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@/lib/utils";
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-} from "@bb-plugins/ui/breadcrumb";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Hint } from "../components/hint.js";
 
@@ -52,8 +44,9 @@ function orderedPagerPosition(ordered: readonly string[], taskKey: string): Page
 }
 
 /**
- * A task page's project crumb, on a wide bar only. Until projects load it holds a crumb's place;
- * when the read fails or the project is unknown there is no crumb, and the key stands alone.
+ * A task page's project, after its key on a wide bar only. Until projects load it holds the
+ * project's place; when the read fails or the project is unknown it is gone. It comes after the
+ * key, with nothing after it, so neither its arrival nor its absence moves the key.
  */
 function TaskProjectCrumb({
   project,
@@ -66,32 +59,28 @@ function TaskProjectCrumb({
 }) {
   if (project === null && !pending) return null;
   return (
-    <>
-      <BreadcrumbItem className="hidden min-w-0 @md:inline-flex">
-        {project === null ? (
-          <span aria-hidden data-crumb-pending="" className="flex items-center gap-2">
-            <Skeleton className="size-3 shrink-0 rounded-sm" />
-            <Skeleton className="h-3 w-20" />
-          </span>
-        ) : (
-          <BreadcrumbLink asChild>
-            <button
-              type="button"
-              className="flex min-w-0 items-center gap-2"
-              onClick={() => onNavigate({ kind: "project", projectId: project.id, view: null })}
-            >
-              <span
-                aria-hidden
-                className="size-3 shrink-0 rounded-sm"
-                style={{ backgroundColor: project.color }}
-              />
-              <span className="truncate font-medium">{project.name}</span>
-            </button>
-          </BreadcrumbLink>
-        )}
-      </BreadcrumbItem>
-      <BreadcrumbSeparator className="hidden @md:block" />
-    </>
+    <span className="hidden min-w-0 items-center @md:inline-flex">
+      {project === null ? (
+        <span aria-hidden data-crumb-pending="" className="flex items-center gap-2">
+          <Skeleton className="size-3 shrink-0 rounded-sm" />
+          <Skeleton className="h-3 w-20" />
+        </span>
+      ) : (
+        <button
+          type="button"
+          aria-label={`Project: ${project.name}`}
+          className="flex min-w-0 items-center gap-2 text-muted-foreground transition-colors hover:text-foreground"
+          onClick={() => onNavigate({ kind: "project", projectId: project.id, view: null })}
+        >
+          <span
+            aria-hidden
+            className="size-3 shrink-0 rounded-sm"
+            style={{ backgroundColor: project.color }}
+          />
+          <span className="truncate">{project.name}</span>
+        </button>
+      )}
+    </span>
   );
 }
 
@@ -507,22 +496,22 @@ export function TasksTopbar({
             >
               <Icon name="ChevronLeft" className="size-4" />
             </CompactButton>
-            <Breadcrumb className="min-w-0">
-              <BreadcrumbList className="flex-nowrap gap-2 sm:gap-2">
-                <TaskProjectCrumb
-                  project={project}
-                  pending={projects === undefined && !projectsFailed}
-                  onNavigate={onNavigate}
-                />
-                {/* The key is the route's own, so it draws at once, whatever the projects
-                    read is doing. */}
-                <BreadcrumbItem className="min-w-0">
-                  <BreadcrumbPage className="truncate font-medium text-muted-foreground">
-                    {route.taskKey}
-                  </BreadcrumbPage>
-                </BreadcrumbItem>
-              </BreadcrumbList>
-            </Breadcrumb>
+            {/* The key is the route's own, so it draws at once and first: the project after
+                it may arrive late or not at all without moving it. */}
+            <span className="flex min-w-0 items-center gap-3">
+              <span
+                aria-current="page"
+                data-task-key-crumb=""
+                className="shrink-0 font-medium text-muted-foreground"
+              >
+                {route.taskKey}
+              </span>
+              <TaskProjectCrumb
+                project={project}
+                pending={projects === undefined && !projectsFailed}
+                onNavigate={onNavigate}
+              />
+            </span>
           </span>
         );
     }
